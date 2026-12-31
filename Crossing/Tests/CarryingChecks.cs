@@ -17,23 +17,59 @@ namespace Crossing
             .Where(i=>m.Open(i) && m.SpanNearY(i)==m.SpanFarY(i))
             .OrderByDescending(m.SpanY).Take(2).ToArray();
 
+        private static RidgeMap CarryingSurvey(bool compact) =>
+            PassageBoard(m=>CarryingPair(m).Length==2,
+                "two surveyed traffic decks",compact,compact ? 4 : ProjectSeed);
+
+        private static void CheckCarryingSurvey(RidgeMap survey,bool compact)
+        {
+            Require(survey.SourceSeed is int actual && survey.SameSurvey(RidgeMap.Generate(actual,compact)) &&
+                (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
+                (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact) && survey.Playable(),
+                $"Unexpected capacity survey {survey.Code}");
+            Console.WriteLine($"PASS carrying survey {survey.Code} stamp={survey.SurveyStamp:X16} seed={survey.SourceSeed}");
+        }
+
+        private static RidgeMap FieldReliefSurvey(bool compact) =>
+            // The compact bottleneck remains in CarryingSurvey. This
+            // second reach has turning space for its largest rigs.
+            PassageBoard(m=>FieldSlot(m.ForDeployment(),i=>m.SpanNearY(i)==m.SpanFarY(i))>=0,
+                "aligned field relief",compact,compact ? 119 : ProjectSeed).ForDeployment();
+
+        private static IEnumerable<Checks.Family> CarryingFamilies()
+        {
+            yield return Checks.Family.Probe(WardUnsupportedTurn,"carrying.ward-unsupported");
+            yield return Checks.Family.Probe(WardSupportedTurn,"carrying.ward-supported");
+            yield return Checks.Family.Probe(SameBankFreight,"carrying.loaded-thimble");
+            foreach(bool compact in new[]{false,true})
+            {
+                string width=compact ? "C" : "W";
+                string prefix="carrying."+width+".";
+                yield return Checks.Family.Probe(() => CheckCarryingSurvey(CarryingSurvey(compact),compact),prefix+"survey");
+                yield return Checks.Family.Probe(() => FieldRelief(FieldReliefSurvey(compact)),prefix+"field-relief");
+                yield return Checks.Family.Probe(() => CarryingThroughput(CarryingSurvey(compact),savedSetup:true),
+                    prefix+"throughput");
+                yield return Checks.Family.Probe(() => CarryingLeads(CarryingSurvey(compact)),prefix+"leads");
+                foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
+                    yield return Checks.Family.Probe(() => CarryingArea(CarryingSurvey(compact).ForDeployment(),kind),
+                        prefix+"hull."+kind);
+                yield return Checks.Family.Probe(() => CarryingDetours(CarryingSurvey(compact).ForDeployment()),prefix+"detours");
+                yield return Checks.Family.Probe(() => CarryingEvacuation(CarryingSurvey(compact)),prefix+"evacuation");
+                yield return Checks.Family.Probe(() => CarryingExits(CarryingSurvey(compact)),prefix+"exits");
+            }
+        }
+
         internal static void CarryingChecks()
         {
-            WardLanding();
+            WardUnsupportedTurn();
+            WardSupportedTurn();
             SameBankFreight();
             foreach(bool compact in new[]{false,true})
             {
-                int seed=compact ? 4 : ProjectSeed;
-                var survey=PassageBoard(m=>CarryingPair(m).Length==2,
-                    "two surveyed traffic decks",compact,seed);
-                Require(survey.SourceSeed is int actual && survey.SameSurvey(RidgeMap.Generate(actual,compact)) && (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
-                    (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact) && survey.Playable(),$"Unexpected capacity survey {survey.Code}");
+                var survey=CarryingSurvey(compact);
+                CheckCarryingSurvey(survey,compact);
                 var map=survey.ForDeployment();
-                // Keep the compact bottleneck. A second surveyed reach
-                // provides the turning space missing for its largest rigs.
-                var fieldSurvey=PassageBoard(m=>FieldSlot(m.ForDeployment(),i=>m.SpanNearY(i)==m.SpanFarY(i))>=0,
-                    "aligned field relief",compact,compact ? 119 : seed);
-                FieldRelief(fieldSurvey.ForDeployment());
+                FieldRelief(FieldReliefSurvey(compact));
                 CarryingThroughput(survey);
                 CarryingLeads(survey);
                 foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
@@ -50,21 +86,54 @@ namespace Crossing
         // lose the route entirely after either bridge fell. Keep both
         // crossings closed in the public clearance query. If the survey
         // changes, retain the narrow passage and a real breach control.
-        private static void SameBankFreight()
+        private const int SameBankFreightSeed=116658273;
+        internal sealed record SameBankFreightInputs(int Tick,int Freight,int Node,int X,int Y,int Cargo);
+
+        internal static (Duel Game,SameBankFreightInputs Inputs) AuthorSameBankFreight()
         {
             const Hull kind=Hull.Thimble;
+            var field=Scenario.Situation.Proposals(RidgeMap.Generate(SameBankFreightSeed,true));
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
-                survey:RidgeMap.Generate(116658273,true));
+                survey:field);
             CapacityStart(game);
-            int node=HomeNode(game.View(0).HomePad);
-            Order(game,0,Maneuver.Train,Own(game,0,Hull.Base).Id,(int)kind);
+            var opening=game.View(0);
+            int node=HomeNode(opening.HomePad),host=Own(game,0,Hull.Base).Id;
+            Order(game,0,Maneuver.Train,host,(int)kind);
+            var queued=game.View(0);
+            var paid=Actor(game,0,host).Jobs.Single();
+            Require(paid.Kind==kind && paid.Alloy==game.Config.Price(kind) &&
+                queued.Stock==opening.Stock-paid.Alloy,
+                "Freight collector did not reserve a paid training slot.");
             Until(game,game.Config.Duration(kind)+Duel.Rate,
                 ()=>game.View(0).Units.Any(c=>c.Seat==0 && c.Kind==kind),"Missing freight collector");
             int id=Own(game,0,kind).Id;
+            var beforeLoad=game.View(0);
             Order(game,0,Maneuver.Gather,id,node);
             Until(game,CarryingSeconds*Duel.Rate,()=>Actor(game,0,id).Cargo>0,"Missing freight load");
             Order(game,0,Maneuver.Stop,id);
             var rig=Actor(game,0,id);
+            var loaded=game.View(0);
+            Require(rig.Cargo==game.Config.Load(false) && loaded.Stock==beforeLoad.Stock &&
+                loaded.Delivered==beforeLoad.Delivered,
+                "Freight control lost its full load or credited it before delivery.");
+            return (game,new SameBankFreightInputs(game.Tick,id,node,rig.X,rig.Y,rig.Cargo));
+        }
+
+        internal static bool AtSameBankFreightCut(Duel game,SameBankFreightInputs inputs)
+        {
+            var view=game.View(0);
+            var rig=view.ReportedContact(inputs.Freight);
+            return game.Tick==inputs.Tick && game.SourceSeed==SameBankFreightSeed && game.CheckpointTerrain.Span!=0 &&
+                HomeNode(view.HomePad)==inputs.Node && rig!=null && rig.Seat==0 && rig.Kind==Hull.Thimble &&
+                rig.State==Work.Idle && (rig.X,rig.Y,rig.Cargo)==(inputs.X,inputs.Y,inputs.Cargo) &&
+                rig.Cargo==game.Config.Load(false);
+        }
+
+        private static void SameBankFreight()
+        {
+            const Hull kind=Hull.Thimble;
+            var (game,inputs)=Scenario.Situation.Load<SameBankFreightInputs>("same-bank-freight");
+            var rig=Actor(game,0,inputs.Freight);
             var known=game.View(0).Layout;
             var closed=known.WithPassages(default);
             var start=(rig.X,rig.Y);
@@ -81,48 +150,50 @@ namespace Crossing
             SurveyRoute(closed,west,start,kind,"Same-bank return ");
         }
 
-        // A Ward has to turn on land, then drive straight through the
-        // narrow throat. On this surveyed lip a dry offset lies inside the
-        // longitudinal interval but outside the deck. Treating it as already
-        // on the steel discarded a provably open turn in both directions.
-        private static void WardLanding()
+        private static void WardUnsupportedTurn()
         {
             const Hull kind=Hull.Ward;
             // Retain the original false-positive fixture. Both straight
             // translations fit separately, but the second would yaw a Ward
             // on unsupported ground. An alternate legal route is allowed.
+            var field=RidgeMap.Generate(615,true,RidgeConfig.Standard.CoverCount).ForDeployment();
+            int id=Enumerable.Range(0,field.PublicCount).Single(i=>
+                field.BridgeAnchor(i,0)==(480000,-458000) && field.BridgeAnchor(i,1)==(514000,-458000));
+            var one=field.WithPassages(PassageSet.Only(id));
+            var a=one.Approach(id,0);
+            var b=one.Approach(id,1);
+            var t=TurnAt(one,id,kind,0);
+            int x=a.X+Battlefield.CornerPad,y=a.Y+one.LaneClearance(id)+Battlefield.CornerPad;
+            int arrival=RidgeConvoy.Bearing(a.X-x,a.Y-y);
+            Require(RidgeConvoy.Fits(one,kind,x,y,arrival) && !RidgeConvoy.Fits(one,kind,x,y) &&
+                !RidgeConvoy.Fits(one,kind,a.X,a.Y) && !RidgeConvoy.Fits(one,kind,t.X,t.Y) &&
+                RidgeConvoy.Clear(one,kind,x,y,a.X,a.Y,arrival) &&
+                RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y) &&
+                !RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y,arrival) &&
+                !RidgeConvoy.Clear(one,kind,x,y,b.X,b.Y) &&
+                !RidgeConvoy.Clear(one.WithPassages(default),kind,a.X,a.Y,b.X,b.Y),
+                $"Ward lost incompatible-heading control on {one.Code} {id}");
+            var alternative=RidgeConvoy.Plan(one,kind,x,y,b.X,b.Y,heading:arrival);
+            if(alternative!=null)
             {
-                var field=RidgeMap.Generate(615,true,RidgeConfig.Standard.CoverCount).ForDeployment();
-                int id=Enumerable.Range(0,field.PublicCount).Single(i=>
-                    field.BridgeAnchor(i,0)==(480000,-458000) && field.BridgeAnchor(i,1)==(514000,-458000));
-                var one=field.WithPassages(PassageSet.Only(id));
-                var a=one.Approach(id,0);
-                var b=one.Approach(id,1);
-                var t=TurnAt(one,id,kind,0);
-                int x=a.X+Battlefield.CornerPad,y=a.Y+one.LaneClearance(id)+Battlefield.CornerPad;
-                int arrival=RidgeConvoy.Bearing(a.X-x,a.Y-y);
-                Require(RidgeConvoy.Fits(one,kind,x,y,arrival) && !RidgeConvoy.Fits(one,kind,x,y) &&
-                    !RidgeConvoy.Fits(one,kind,a.X,a.Y) && !RidgeConvoy.Fits(one,kind,t.X,t.Y) &&
-                    RidgeConvoy.Clear(one,kind,x,y,a.X,a.Y,arrival) &&
-                    RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y) &&
-                    !RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y,arrival) &&
-                    !RidgeConvoy.Clear(one,kind,x,y,b.X,b.Y) &&
-                    !RidgeConvoy.Clear(one.WithPassages(default),kind,a.X,a.Y,b.X,b.Y),
-                    $"Ward lost incompatible-heading control on {one.Code} {id}");
-                var alternative=RidgeConvoy.Plan(one,kind,x,y,b.X,b.Y,heading:arrival);
-                if(alternative!=null)
+                Require(alternative.Count>0 && alternative.Last()==b,"Ward alternate stopped short");
+                foreach(var p in alternative)
                 {
-                    Require(alternative.Count>0 && alternative.Last()==b,"Ward alternate stopped short");
-                    foreach(var p in alternative)
-                    {
-                        Require(RidgeConvoy.Clear(one,kind,x,y,p.X,p.Y,arrival),
-                            $"Ward turned without clearance at {x}/{y}");
-                        if((x,y)!=p)arrival=RidgeConvoy.Bearing(p.X-x,p.Y-y);
-                        (x,y)=p;
-                    }
+                    Require(RidgeConvoy.Clear(one,kind,x,y,p.X,p.Y,arrival),
+                        $"Ward turned without clearance at {x}/{y}");
+                    if((x,y)!=p)arrival=RidgeConvoy.Bearing(p.X-x,p.Y-y);
+                    (x,y)=p;
                 }
             }
+        }
 
+        // A Ward has to turn on land, then drive straight through the
+        // narrow throat. On this surveyed lip a dry offset lies inside the
+        // longitudinal interval but outside the deck. Treating it as already
+        // on the steel discarded a provably open turn in both directions.
+        private static void WardSupportedTurn()
+        {
+            const Hull kind=Hull.Ward;
             // Choose physical prerequisites before consulting the planner. A
             // pair of aligned sweeps with incompatible headings is no turn.
             bool Fits(RidgeMap m,int i)
@@ -699,7 +770,7 @@ namespace Crossing
         // terrain and the original crew. The open twin keeps automatic
         // dispatch. Fund one more order than all doors plus a queued successor
         // with a legal match preset, leaving costs and production clocks alone.
-        private static void CarryingThroughput(RidgeMap survey)
+        private static void CarryingThroughput(RidgeMap survey,bool savedSetup=false)
         {
             const Hull kind=Hull.Scout;
             const int count=RidgeSite.ExitCount+2;
@@ -707,40 +778,60 @@ namespace Crossing
             RidgeMap? opening=null;
             int draw=0,applied=-1;
             var expected=Array.Empty<(int X,int Y)>();
-            int Run(bool park)
+            int start=0,host=0,stock=0;
+            var initialScouts=Array.Empty<int>();
+            var supported=Array.Empty<(int X,int Y)>();
+            var doors=Array.Empty<(int X,int Y)>();
+            var paid=Array.Empty<Job>();
+            var scale=survey.Scale;
+
+            bool Covers(Contact unit,(int X,int Y) point)
+            {
+                long dx=unit.X-point.X,dy=unit.Y-point.Y,gap=scale.Gap(kind,unit.Kind);
+                return dx*dx+dy*dy<gap*gap;
+            }
+
+            Duel Prepare()
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,
-                    survey:opening??survey,deployments:draw);
+                    survey:opening??survey,deployments:draw,origin:nameof(CarryingThroughput));
                 CapacityStart(d);
                 opening??=d.CheckpointTerrain;
                 Require(d.CheckpointTerrain.SameDeposits(opening),"Exit controls need the same occupied terrain");
-                int start=d.Tick, host=Own(d,0,Hull.Base).Id;
-                var existing=d.View(0).Units.Where(u=>u.Seat==0 && u.Kind==kind).Select(u=>u.Id).ToHashSet();
+                start=d.Tick;
+                host=Own(d,0,Hull.Base).Id;
+                initialScouts=d.View(0).Units.Where(u=>u.Seat==0 && u.Kind==kind).Select(u=>u.Id).ToArray();
                 for(int i=0;i<count;i++) Order(d,0,Maneuver.Train,host,(int)kind);
-                var paid=Actor(d,0,host).Jobs;
-                int stock=d.View(0).Stock, blockedAt=0, delay=0;
-                var parked=new List<int>();
-                var terrain=d.View(0).Layout;
+                var view=d.View(0);
+                paid=Actor(d,0,host).Jobs.ToArray();
+                Require(paid.Length==count,$"{survey.Code} lost initial paid capacity");
+                stock=view.Stock;
+                var terrain=view.Layout;
+                scale=terrain.Scale;
                 var hq=new RidgeSite(Actor(d,0,host));
-                applied=d.View(0).HomePad;
-                var founders=d.View(0).Units.Where(u=>u.Speed>0 && !RidgeStats.Marine(u.Kind)).ToArray();
-                var supported=Enumerable.Range(0,RidgeSite.ExitCount)
+                applied=view.HomePad;
+                var founders=view.Units.Where(u=>u.Speed>0 && !RidgeStats.Marine(u.Kind)).ToArray();
+                supported=Enumerable.Range(0,RidgeSite.ExitCount)
                     .Select(i=>RidgeConvoy.Door(hq,kind,i))
                     .Where(p=>RidgeConvoy.Fits(terrain,kind,p.X,p.Y)).ToArray();
-                var doors=supported.Where(p=>!founders.Any(u=>Covers(u,p))).ToArray();
+                doors=supported.Where(p=>!founders.Any(u=>Covers(u,p))).ToArray();
                 Require(doors.Length>0 && doors.Distinct().Count()==doors.Length,
                     $"{survey.Code} no scout stands or overlapping exits");
+                if(savedSetup) Advance(d,paid[0].Duration+paid[0].DeployTicks);
+                return d;
+            }
+
+            int Run(bool park,Duel d)
+            {
+                var existing=initialScouts.ToHashSet();
+                int blockedAt=0,delay=0;
+                var parked=new List<int>();
                 if(!park) expected=doors;
                 else Require(doors.SequenceEqual(expected),"Exit comparison changed the opening");
-                bool Covers(Contact u,(int X,int Y) p)
-                {
-                    long dx=u.X-p.X,dy=u.Y-p.Y,gap=terrain.Scale.Gap(kind,u.Kind);
-                    return dx*dx+dy*dy<gap*gap;
-                }
                 for(int i=0;i<paid.Length;i++)
                 {
                     int cycle=paid[i].Duration+paid[i].DeployTicks;
-                    Advance(d,cycle);
+                    if(!savedSetup || i!=0) Advance(d,cycle);
                     var producer=Actor(d,0,host);
                     if(producer.State==Work.Blocked)
                     {
@@ -815,7 +906,35 @@ namespace Crossing
             // Keep an additional full-capacity control on that same private survey.
             void Compare()
             {
-                int open=Run(false),recovered=Run(true);
+                var natural=Prepare();
+                if (!savedSetup)
+                {
+                    int directOpen=Run(false,natural);
+                    int directRecovered=Run(true,Prepare());
+                    Require(directOpen==directRecovered,$"{survey.Code} production cadence changed after clearing a door");
+                    return;
+                }
+
+                // Both branches pay and release the first order naturally.
+                // The next order in the adverse branch parks that first Scout.
+                var recipe=new Scenario.Situation("carrying/scout-throughput/first-release",1,Scenario.Origin.Recorded);
+                var cut=recipe.Capture(natural);
+                var parked=recipe.Restore(cut);
+                Require(natural.Tick==start+paid[0].Duration+paid[0].DeployTicks &&
+                    parked.Tick==natural.Tick && cut.Draw==draw && cut.Assigned==natural.StartDraw &&
+                    cut.Applied==(natural.Recording?.InputCount ?? -1) && parked.Recording?.InputCount==0 &&
+                    parked.CheckpointTerrain.SameDeposits(natural.CheckpointTerrain) &&
+                    parked.SaveState().SequenceEqual(natural.SaveState()),
+                    $"{survey.Code} changed the paid departure before the fork");
+                for(int seat=0;seat<natural.SeatCount;seat++)
+                {
+                    var before=natural.View(seat);
+                    var after=parked.View(seat);
+                    Require(SeatPacket(before).SequenceEqual(SeatPacket(after)) &&
+                        after.Units.All(u=>u.Seat==seat || u.Jobs.Length==0),
+                        $"{survey.Code} changed or disclosed seat {seat} knowledge at the fork");
+                }
+                int open=Run(false,natural),recovered=Run(true,parked);
                 Require(open==recovered,$"{survey.Code} production cadence changed after clearing a door");
             }
             Compare();

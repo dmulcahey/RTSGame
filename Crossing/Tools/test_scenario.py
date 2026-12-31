@@ -1143,6 +1143,51 @@ class Batches(unittest.TestCase):
             with self.subTest(command=command, jobs=jobs), self.assertRaises(ValueError):
                 discover(command, *jobs)
 
+    def test_bound_case_discovery_preserves_original_owners(self):
+        bindings = {
+            "BOARD_LIBRARY": {"DuelChecks.BoardLibraryChecks": ["deposit-access", "fresh-coast.inlet-1C"],
+                              "DuelChecks.ShoreAgreement": ["shore.dispatch"],
+                              "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
+        }
+        routes = [[f"case:public/{suite}/{owner}", suite, owner] for suite, groups in bindings.items() for owner in groups]
+        catalogue = dict(managedRoutes=routes, originalManagedAdmissions={"ordinary": [row[0] for row in routes]},
+                         managedProbeChildren={owner: leaves for groups in bindings.values() for owner, leaves in groups.items()})
+        inventory = self.root / "Tools/checkout_inventory.json"
+        inventory.parent.mkdir()
+        inventory.write_text(json.dumps(catalogue))
+        dll = self.root / "Checks.dll"
+
+        def discover(suite, jobs):
+            output = Namespace(stdout=json.dumps(jobs).encode())
+            with patch.object(scenario, "PROJECT", self.root), patch.object(scenario.isolation, "command", return_value=output):
+                return scenario.discover_jobs(dll, ["--suite-jobs", suite])
+
+        def listing(suite):
+            groups = bindings[suite]
+            leaves = [(owner, name) for owner, group in groups.items() for name in group]
+            return [dict(key=f"{suite}.{name}", suite=suite, owner=owner, resource="native",
+                         ticket=f"{index:064X}", openings=False) for index, (owner, name) in enumerate(leaves)]
+
+        for suite, groups in bindings.items():
+            jobs = listing(suite)
+            self.assertEqual(discover(suite, jobs[::-1]), jobs[::-1])
+            owner = jobs[-1]["owner"] if len(groups) > 1 else "DuelChecks.Other"
+            for damaged in (jobs[1:], jobs + jobs[:1], [dict(jobs[0], key=f"{suite}.other"), *jobs[1:]],
+                            [dict(jobs[0], owner=owner), *jobs[1:]], [dict(jobs[0], owner=None), *jobs[1:]]):
+                with self.assertRaises(ValueError):
+                    discover(suite, damaged)
+            row = dict(key=suite, args=["suite", suite])
+            opts = Namespace(purpose="local")
+            for registration in ({}, {suite: dict(entry(suite), localFamilies=False)}):
+                with self.assertRaisesRegex(ValueError, "Missing compiled local family registration"):
+                    scenario.suite_jobs([row], dll, registration, opts)
+
+        _, suite, owner = routes.pop(0)
+        inventory.write_text(json.dumps(catalogue))
+        jobs = [job for job in listing(suite) if job["owner"] != owner]
+        with self.assertRaisesRegex(ValueError, "invalid original owner"):
+            discover(suite, jobs)
+
     def test_opening_packet_preserves_case_evidence_and_exact_unfinished_prefix(self):
         suite = "SCALE_OPENING"
         row = dict(key=suite, args=["suite", suite], inputs={})

@@ -146,30 +146,47 @@ def requested_suites(commands):
 
 
 FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
-RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES"}
+OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY",))
+RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES"}
 
 
 def verify_recorded_cases(jobs, catalogue, provider):
     """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
-    expected = {key for key, suite, *_ in catalogue["managedRoutes"] if suite == provider}
-    if provider in FOCUS_PROBE_SUITES or provider == "RIDGE_ROLES":
-        # Retain original IDs while checking every independently schedulable case.
-        prefix = f"case:public/{provider}/"
+    prefix = f"case:public/{provider}/"
+    owners_required = provider in OWNER_BOUND_CASE_SUITES
+    routes = [(key, owner) for key, suite, owner, *_ in catalogue["managedRoutes"] if suite == provider]
+    expected = dict(routes)
+    if owners_required:
+        # Every frozen owner must contribute its own fully enumerated family.
+        frozen = {key for key in catalogue["originalManagedAdmissions"]["ordinary"] if key.startswith(prefix)}
+        if (not frozen or len(routes) != len(expected) or not frozen <= expected.keys()
+                or any(key != prefix + owner for key, owner in routes)):
+            raise ValueError("Recorded scenario cases have an invalid original owner")
+        parents = routes
+    elif provider in FOCUS_PROBE_SUITES or provider == "RIDGE_ROLES":
         owner = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
-        parent = prefix + owner
-        expansions = catalogue.get("managedProbeChildren")
+        parents = [(prefix + owner, owner)]
+    else:
+        parents = ()
+
+    expansions = catalogue.get("managedProbeChildren")
+    child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"
+    for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
-                       or not re.fullmatch(r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+", name)
+                       or not re.fullmatch(child_pattern, name)
+                       or len(provider) + 1 + len(name) > 80
                        or prefix + name in expected for name in children)
                 or len(set(children)) != len(children)):
             raise ValueError("Recorded scenario cases have an invalid probe expansion")
-        expected.remove(parent)
-        expected.update(prefix + name for name in children)
-    observed = [f"case:public/{provider}/" + row["key"].removeprefix(provider + ".") for row in jobs]
-    if (not expected or len(observed) != len(expected) or set(observed) != expected
-            or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)):
+        del expected[parent]
+        expected.update((prefix + name, owner) for name in children)
+    observed = [prefix + row["key"].removeprefix(provider + ".") for row in jobs]
+    if (not expected or len(observed) != len(expected) or set(observed) != expected.keys()
+            or len({key.casefold() for key in expected}) != len(expected)
+            or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)
+            or owners_required and any(job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
         raise ValueError("Recorded scenario cases differ from the checkout inventory")
 
 
@@ -1521,6 +1538,9 @@ def suite_jobs(rows, frozen, names, opts):
     official = opts.purpose == "official"
     sharded = suite_policy("ShardedSuites") if official else set()
     local = set() if official else {key for key, entry in names.items() if entry.get("localFamilies") is True}
+    requested = {row["args"][1] for row in rows if row["args"][0] == "suite"}
+    if not official and (missing := (requested & RECORDED_CASE_SUITES) - local):
+        raise ValueError("Missing compiled local family registration: " + ", ".join(sorted(missing)))
     if local:
         require_scope("local", local)
         if any(names[k]["host"] or names[k]["execution"] != "managed"

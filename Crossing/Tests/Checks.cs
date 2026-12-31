@@ -301,7 +301,7 @@ internal static partial class Checks
             () => RunFamilies("RIDGE_ROLES"), () => ProbeFamilies(RoleProbes(), originalTitle:true)),
         new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),
         new("OUTPOST", Policy.Managed, "construction", DuelChecks.OutpostChecks),
-        new("BOARD_LIBRARY", Policy.Managed, "coast movement harvest production bridges", () => RunProbes(DuelChecks.BoardLibraryChecks, DuelChecks.ShoreAgreement, DuelChecks.CarryingChecks)),
+        new("BOARD_LIBRARY", Policy.Managed, "coast movement harvest production bridges", BoardLibrary, DuelChecks.BoardLibraryFamilies),
         new("OPPOSED_COAST", Policy.Managed, "coast combat", DuelChecks.OpposedCoast),
         new("COAST_EXPEDITION", Policy.Managed, "coast", DuelChecks.CoastExpedition),
         new("COAST_OPENING", Policy.Managed, "coast", DuelChecks.CoastOpening),
@@ -341,6 +341,12 @@ internal static partial class Checks
                 .OrderBy(k => k, StringComparer.Ordinal).Select(k => new { key = k, value = Environment.GetEnvironmentVariable(k) }),
             workers = Environment.ProcessorCount,
             rules = RidgeConfig.Standard.Digest, architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture })));
+
+    private static void BoardLibrary()
+    {
+        if (selected != null) RunFamilies("BOARD_LIBRARY");
+        else RunProbes(DuelChecks.BoardLibraryChecks, DuelChecks.ShoreAgreement, DuelChecks.CarryingChecks);
+    }
 
     private static void ScaleOpening()
     {

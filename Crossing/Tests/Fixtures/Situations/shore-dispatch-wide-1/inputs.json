@@ -1,0 +1,33 @@
+{
+  "Seed": 68231,
+  "Compact": false,
+  "Seat": 1,
+  "Tick": 2,
+  "Worker": 6,
+  "Mainland": {
+    "X": 917508,
+    "Y": -1343533,
+    "Heading": 3552
+  },
+  "Refused": {
+    "X": 917508,
+    "Y": -1343534,
+    "Heading": 3552
+  },
+  "Coast": {
+    "X": 915915,
+    "Y": -1362499,
+    "Heading": 3552
+  },
+  "Island": {
+    "X": -192000,
+    "Y": -1290781,
+    "Heading": 0
+  },
+  "PointerX": 915162,
+  "PointerY": -1371466,
+  "DryLength": 9000,
+  "BeachDx": -1000,
+  "BeachDy": -11831,
+  "CoastIdentity": "06C7D4DDF136AF16E50EA75B47ED51A40EAEE6D5154CD2C4437F1FEEDBDCE812"
+}

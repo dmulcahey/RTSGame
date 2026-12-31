@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -444,13 +445,14 @@ namespace Crossing
 
         // The outlines and terrain cells are public. Check the edge itself
         // and one millimetre to either side, including the short island faces.
-        private static (bool Rock,bool Shoulder) ShoreContours(RidgeMap map,RidgeCoast original)
+        private static (bool Rock,bool Shoulder) ShoreContours(RidgeMap map,RidgeCoast? original=null)
         {
             var sea=map.Coast ?? throw new InvalidOperationException("Missing shore in seat report");
-            Require(sea.Land.SequenceEqual(original.Land) && sea.Rocks.SequenceEqual(original.Rocks) &&
-                sea.Shores.ToArray().SequenceEqual(original.Shores.ToArray()) &&
-                sea.Cuts.ToArray().SequenceEqual(original.Cuts.ToArray()),map.Code+" changed coastal survey");
-            foreach(var edge in original.Shores)
+            if(original!=null)
+                Require(sea.Land.SequenceEqual(original.Land) && sea.Rocks.SequenceEqual(original.Rocks) &&
+                    sea.Shores.ToArray().SequenceEqual(original.Shores.ToArray()) &&
+                    sea.Cuts.ToArray().SequenceEqual(original.Cuts.ToArray()),map.Code+" changed coastal survey");
+            foreach(var edge in sea.Shores)
             {
                 var lip=edge.At(edge.Length/2);
                 var dry=lip.At(-1);
@@ -656,162 +658,256 @@ namespace Crossing
             ShoreDispatch();
         }
 
-        internal static void ShoreDispatch()
+        internal static IEnumerable<Checks.Family> ShoreAgreementFamilies()
         {
+            yield return Checks.Family.Probe(ReturnShore,"shore.return-fold");
+            yield return Checks.Family.Probe(OuterHeadland,"shore.outer-headland");
+            // Both widths supply the actual rock and shoulder witnesses for
+            // each seat. Keep their four saved dispatches in one verdict.
+            yield return Checks.Family.Probe(ShoreDispatch,"shore.dispatch");
+        }
+
+        internal sealed record ShoreDispatchLot(int X,int Y,int Heading);
+        internal sealed record ShoreDispatchInputs(int Seed,bool Compact,int Seat,int Tick,int Worker,
+            ShoreDispatchLot Mainland,ShoreDispatchLot Refused,ShoreDispatchLot Coast,ShoreDispatchLot Island,
+            int PointerX,int PointerY,int DryLength,int BeachDx,int BeachDy,string CoastIdentity);
+
+        private static string CoastIdentity(RidgeCoast coast) =>
+            ScenarioFiles.Hash(System.Text.Encoding.UTF8.GetBytes(ScenarioFiles.Json(new
+            {
+                coast.Left,coast.Right,coast.Top,coast.Bottom,coast.ShelfTop,
+                land=coast.Land.ToArray().Select(r=>new{r.L,r.T,r.R,r.B}),
+                rocks=coast.Rocks.ToArray().Select(r=>new{r.L,r.T,r.R,r.B}),
+                shores=coast.Shores.ToArray().Select(r=>new{r.X,r.Y,r.DX,r.DY,r.Length,r.Region}),
+                cuts=coast.Cuts.ToArray().Select(r=>new{r.X,r.Y,r.EndX,r.EndY,r.Region,r.ApronDepth})
+            })));
+
+        internal static (Duel Game,ShoreDispatchInputs Inputs) AuthorShoreDispatch(bool compact,int seat)
+        {
+            if((uint)seat>=RidgeCapacity.PairedSeats) throw new ArgumentOutOfRangeException(nameof(seat));
+            int seed=compact ? 615 : 68231;
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
+            var original=RidgeMap.Generate(seed,compact);
+            var survey=Scenario.Situation.Proposals(original);
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Shore readiness");
+            game.Step();
+            // The old second-seat branch inherits the first foundation.
+            // Reproduce that exact occupied prefix while authoring its cut.
+            if(seat==1)
+            {
+                var prefix=PrepareShoreDispatch(game,original,seed,compact,0);
+                CheckShoreDispatch(game,prefix.Inputs,prefix.Contours);
+            }
+            return (game,PrepareShoreDispatch(game,original,seed,compact,seat).Inputs);
+        }
+
+        private static (ShoreDispatchInputs Inputs,(bool Rock,bool Shoulder) Contours) PrepareShoreDispatch(
+            Duel game,RidgeMap original,int seed,bool compact,int seat)
+        {
+            var sea=original.Coast;
+            var contours=ShoreContours(ShelterPacket(game,seat).Layout,sea);
+            Require(original.ShelfTop==sea.ShelfTop &&
+                original.Grade(OriginX,original.ShelfTop)==sea.Bed(OriginX,original.ShelfTop),
+                original.Code+" disconnected inland drainage");
+            var ground=game.View(seat).Layout;
+            var map=ground.Survey;
+            var depot=ground.Scale.Site(Hull.Depot);
+            int id=Own(game,seat,Hull.Worker).Id;
+            // A rotated footing may need an inland setback. Locate
+            // the first supported station and the next millimetre
+            // outside it, using the matching physical shore normal.
+            (ShoreSite lip,RidgeSite valid,RidgeSite refused) Mainland()
+            {
+                foreach(var p in sea.Beaches(seat,OriginX,sea.Top,true).OrderBy(s=>s.Y))
+                {
+                    RidgeSite Lot(int distance)
+                    {
+                        var q=p.At(-distance);
+                        return new RidgeSite(0,seat,Hull.Depot,q.X,q.Y,p.Heading,ground.Scale);
+                    }
+                    int rejected=0;
+                    for(int depth=depot.HalfY;depth<=depot.HalfY+p.Pier.WetLength;depth+=RidgeMap.ReliefPitch)
+                    {
+                        if(!ground.Fits(Lot(depth))) { rejected=depth;continue; }
+                        int low=rejected,high=depth;
+                        while(high-low>1)
+                        {
+                            int mid=(low+high)/2;
+                            if(ground.Fits(Lot(mid))) high=mid; else low=mid;
+                        }
+                        var planned=Lot(high);
+                        var invalid=Lot(low);
+                        if(!RidgeSiting.WorkFaces(ground,planned).Contains(planned.Approach(0)) ||
+                            Math.Abs(planned.X-invalid.X)+Math.Abs(planned.Y-invalid.Y)!=1) break;
+                        return (p,planned,invalid);
+                    }
+                }
+                throw new InvalidOperationException($"{map.Code} missing supported shore depot {seat}");
+            }
+            var (shore,site,bad)=Mainland();
+            game.StageReach(id,site.Approach(0));
+            var v=ShelterPacket(game,seat);
+            // An island row is a rib of dry ground. Its centre can
+            // be a rock, a steep slope or the tip of the island.
+            // Use only the worker's decoded survey to fix a legal
+            // destination before testing selection or dispatch.
+            var hand=v.Units.Single(c=>c.Id==id);
+            RidgeSite IslandLot()
+            {
+                var chart=v.Layout;
+                var coast=chart.Coast;
+                int detached=0,supported=0;
+                bool Suitable(RidgeSite candidate)
+                {
+                    if(!coast.Disconnected(hand.X,hand.Y,candidate.X,candidate.Y)) return false;
+                    detached++;
+                    if(!chart.Fits(candidate)) return false;
+                    supported++;
+                    var faces=RidgeSiting.WorkFaces(chart,candidate).ToArray();
+                    return faces.Length>0 && faces.All(f=>coast.Disconnected(hand.X,hand.Y,f.X,f.Y));
+                }
+                foreach(var a in coast.Islands)
+                {
+                    var middle=RidgeSiting.Site(chart,0,seat,Hull.Depot,(a.L+a.R)/2,(a.T+a.B)/2);
+                    if(Suitable(middle)) return middle;
+                }
+                Console.WriteLine($"ISLAND {map.Code} seat={seat} rib centres detached={detached} supported={supported}");
+                foreach(var a in coast.Islands)
+                for(int y=a.T;y<=a.B;y+=RidgeMap.ReliefPitch)
+                for(int x=a.L;x<=a.R;x+=RidgeMap.ReliefPitch)
+                for(int h=0;h<RidgeHeading.HalfTurn;h+=RidgeHeading.QuarterTurn)
+                {
+                    var candidate=RidgeSiting.Site(chart,0,seat,Hull.Depot,x,y,h);
+                    if(Suitable(candidate)) return candidate;
+                }
+                throw new InvalidOperationException($"{map.Code} seat {seat} no isolated depot with a work face, "+
+                    $"ribs={coast.Islands.Length} detached={detached} supported={supported} from {hand.X}/{hand.Y}");
+            }
+            var pointer=shore.At(shore.Pier.DryLength-1);
+            static ShoreDispatchLot Point(RidgeSite lot)=>new(lot.X,lot.Y,lot.Heading);
+            var inputs=new ShoreDispatchInputs(seed,compact,seat,game.Tick,id,Point(site),Point(bad),
+                new ShoreDispatchLot(shore.X,shore.Y,shore.Heading),Point(IslandLot()),pointer.X,pointer.Y,
+                shore.Pier.DryLength,shore.DX,shore.DY,CoastIdentity(sea));
+            return (inputs,contours);
+        }
+
+        internal static void ShoreDispatch()
+        {
             var rock=new bool[RidgeCapacity.PairedSeats];
             var raised=new bool[RidgeCapacity.PairedSeats];
-            foreach(var (seed,compact) in new[]{(68231,false),(615,true)})
+            foreach(bool compact in new[]{false,true})
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var map=RidgeMap.Generate(seed,compact);
-                var sea=map.Coast;
-                Require(map.ShelfTop==sea.ShelfTop && map.Grade(OriginX,map.ShelfTop)==sea.Bed(OriginX,map.ShelfTop),
-                    map.Code+" disconnected inland drainage");
-                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Shore readiness");
-                game.Step();
-                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-                {
-                    var cover=ShoreContours(ShelterPacket(game,seat).Layout,sea);
-                    rock[seat]|=cover.Rock;
-                    raised[seat]|=cover.Shoulder;
-                    var ground=game.View(seat).Layout;
-                    var depot=ground.Scale.Site(Hull.Depot);
-                    int id=Own(game,seat,Hull.Worker).Id;
-                    // A rotated footing may need an inland setback. Locate
-                    // the first supported station and the next millimetre
-                    // outside it, using the matching physical shore normal.
-                    (ShoreSite lip,RidgeSite valid,RidgeSite refused) Mainland()
-                    {
-                        foreach(var p in sea.Beaches(seat,OriginX,sea.Top,true).OrderBy(s=>s.Y))
-                        {
-                            RidgeSite Lot(int distance)
-                            {
-                                var q=p.At(-distance);
-                                return new RidgeSite(0,seat,Hull.Depot,q.X,q.Y,p.Heading,ground.Scale);
-                            }
-                            int rejected=0;
-                            for(int depth=depot.HalfY;depth<=depot.HalfY+p.Pier.WetLength;depth+=RidgeMap.ReliefPitch)
-                            {
-                                if(!ground.Fits(Lot(depth))) { rejected=depth;continue; }
-                                int low=rejected,high=depth;
-                                while(high-low>1)
-                                {
-                                    int mid=(low+high)/2;
-                                    if(ground.Fits(Lot(mid))) high=mid; else low=mid;
-                                }
-                                var planned=Lot(high);
-                                var invalid=Lot(low);
-                                if(!RidgeSiting.WorkFaces(ground,planned).Contains(planned.Approach(0)) ||
-                                    Math.Abs(planned.X-invalid.X)+Math.Abs(planned.Y-invalid.Y)!=1) break;
-                                return (p,planned,invalid);
-                            }
-                        }
-                        throw new InvalidOperationException($"{map.Code} missing supported shore depot {seat}");
-                    }
-                    var (shore,site,bad)=Mainland();
-                    var lot=(site.X,site.Y);
-                    game.StageReach(id,site.Approach(0));
-                    var v=ShelterPacket(game,seat);
-                    var hidden=SeatPacket(game.View(1-seat));
-                    void Reject(RidgeSite denied)
-                    {
-                        Require(!v.Layout.Fits(denied) &&
-                            RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,denied.X,denied.Y,out var why,heading:denied.Heading)==null &&
-                            why.Length>0 && !game.Apply(seat,new Directive(Maneuver.PlaceDepot,id,denied.X,denied.Y,denied.Heading)) &&
-                            game.View(seat).Stock==v.Stock,map.Code+$" accepted invalid lot {denied.X}/{denied.Y}");
-                    }
-                    Reject(bad);
-                    Reject(new RidgeSite(0,seat,Hull.Depot,shore.X,shore.Y,shore.Heading,ground.Scale));
-                    // An island row is a rib of dry ground. Its centre can
-                    // be a rock, a steep slope or the tip of the island.
-                    // Use only the worker's decoded survey to fix a legal
-                    // destination before testing selection or dispatch.
-                    var hand=v.Units.Single(c=>c.Id==id);
-                    RidgeSite IslandLot()
-                    {
-                        var chart=v.Layout;
-                        var coast=chart.Coast;
-                        int detached=0,supported=0;
-                        bool Suitable(RidgeSite candidate)
-                        {
-                            if(!coast.Disconnected(hand.X,hand.Y,candidate.X,candidate.Y)) return false;
-                            detached++;
-                            if(!chart.Fits(candidate)) return false;
-                            supported++;
-                            var faces=RidgeSiting.WorkFaces(chart,candidate).ToArray();
-                            return faces.Length>0 && faces.All(f=>coast.Disconnected(hand.X,hand.Y,f.X,f.Y));
-                        }
-                        foreach(var a in coast.Islands)
-                        {
-                            var middle=RidgeSiting.Site(chart,0,seat,Hull.Depot,(a.L+a.R)/2,(a.T+a.B)/2);
-                            if(Suitable(middle)) return middle;
-                        }
-                        Console.WriteLine($"ISLAND {map.Code} seat={seat} rib centres detached={detached} supported={supported}");
-                        foreach(var a in coast.Islands)
-                        for(int y=a.T;y<=a.B;y+=RidgeMap.ReliefPitch)
-                        for(int x=a.L;x<=a.R;x+=RidgeMap.ReliefPitch)
-                        for(int h=0;h<RidgeHeading.HalfTurn;h+=RidgeHeading.QuarterTurn)
-                        {
-                            var candidate=RidgeSiting.Site(chart,0,seat,Hull.Depot,x,y,h);
-                            if(Suitable(candidate)) return candidate;
-                        }
-                        throw new InvalidOperationException($"{map.Code} seat {seat} no isolated depot with a work face, "+
-                            $"ribs={coast.Islands.Length} detached={detached} supported={supported} from {hand.X}/{hand.Y}");
-                    }
-                    var island=IslandLot();
-                    var face=RidgeSiting.WorkFaces(v.Layout,island).First();
-                    Require(Duel.FieldRoute(hand.X,hand.Y,face.X,face.Y,v.Layout,Hull.Worker)==null,
-                        $"{map.Code} seat {seat} reached detached island work face {face}");
-                    Require(RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,island.X,island.Y,
-                        out var reason,heading:island.Heading)?.Id==id && reason.Length==0,
-                        $"{map.Code} seat {seat} refused supported island lot {island.X}/{island.Y}: {reason}");
-                    Scenario.Order(game,seat,new Directive(Maneuver.PlaceDepot,id,island.X,island.Y,island.Heading));
-                    var awaiting=ShelterPacket(game,seat);
-                    var assigned=awaiting.Units.Single(c=>c.Id==id);
-                    Require(assigned.RouteHeld && assigned.Standby==Standby.NoLane && assigned.FoundationId==0 &&
-                        assigned.Placement && assigned.State==Work.Build && assigned.PlannedKind==Hull.Depot &&
-                        (assigned.PlannedX,assigned.PlannedY,assigned.PlannedHeading)==(island.X,island.Y,island.Heading) &&
-                        assigned.PaidAlloy==cfg.Price(Hull.Depot) &&
-                        awaiting.Stock==v.Stock-cfg.Price(Hull.Depot) && hidden.SequenceEqual(SeatPacket(game.View(1-seat))),
-                        map.Code+" unreachable island advanced, leaked or charged incorrectly");
-                    Order(game,seat,Maneuver.Stop,id);
-                    Require(game.View(seat).Stock==v.Stock,map.Code+" held job did not release payment");
-                    Order(game,seat,Maneuver.Stop,id);
-                    Require(game.View(seat).Stock==v.Stock && hidden.SequenceEqual(SeatPacket(game.View(1-seat))),
-                        map.Code+" repeated stop paid twice or disclosed the island reservation");
-                    var pointer=shore.At(shore.Pier.DryLength-1);
-                    Require(v.Layout.Coast!.TryDock(pointer.X,pointer.Y,out var dock,shore.Pier.DryLength) &&
-                        dock.Region==seat && dock.Heading==shore.Heading &&
-                        v.Layout.Coast.TryDock(dock.X,dock.Y,out _,0,dock.Heading) &&
-                        !v.Layout.Coast.TryDock(pointer.X,pointer.Y,out _,0,dock.Heading) &&
-                        !game.Apply(seat,new Directive(Maneuver.PlaceDock,id,pointer.X,pointer.Y,dock.Heading)) &&
-                        game.View(seat).Stock==v.Stock,map.Code+" preview assistance changed a submitted order");
-                    Require(RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,lot.X,lot.Y,out var need,heading:site.Heading)?.Id==id &&
-                        need.Length==0 && RidgeSiting.WorkFaces(v.Layout,site).Contains(site.Approach(0)),
-                        map.Code+" dry lip has no builder or service face");
-                    var order=new Directive(Maneuver.PlaceDepot,id,lot.X,lot.Y,site.Heading);
-                    Scenario.Order(game,seat,order);
-                    var paid=ShelterPacket(game,seat);
-                    var worker=paid.Units.Single(c=>c.Id==id);
-                    Require((worker.PlannedX,worker.PlannedY)==lot && paid.Stock==v.Stock-cfg.Price(Hull.Depot) &&
-                        hidden.SequenceEqual(SeatPacket(game.View(1-seat))),map.Code+" quote, location or disclosure");
-                    Order(game,seat,Maneuver.Stop,id);
-                    Require(game.View(seat).Stock==v.Stock,map.Code+" cancelled site charged");
-                    Scenario.Order(game,seat,order);
-                    game.Step();
-                    var built=ShelterPacket(game,seat);
-                    var foundation=built.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot);
-                    Require(At(foundation,lot) && foundation.Heading==site.Heading && foundation.BuildTicks>0 && built.Stock==paid.Stock &&
-                        !built.Layout.Fits(site) && built.Layout.Structures.Any(b=>b.Id==foundation.Id &&
-                            (b.X,b.Y,b.HalfX,b.HalfY)==(lot.X,lot.Y,site.HalfX,site.HalfY)),
-                        map.Code+" moved, resized, overlapping or unpaid foundation");
-                    Console.WriteLine($"PASS {map.Code} seat {seat}, {sea.Shores.Length} straight edges and {sea.Cuts.Length} cuts, inlet seam, island rock={cover.Rock} shoulder={cover.Shoulder}, open water, dock snap, depot {lot} and 1 mm denial");
-                }
+                var (game,inputs)=Scenario.Situation.Load<ShoreDispatchInputs>(
+                    $"shore-dispatch-{(compact ? "compact" : "wide")}-{seat}");
+                Require(inputs.Compact==compact && inputs.Seat==seat && inputs.Seed==(compact ? 615 : 68231),
+                    "Saved shore branch changed its survey or seat");
+                var cover=CheckShoreDispatch(game,inputs);
+                rock[seat]|=cover.Rock;
+                raised[seat]|=cover.Shoulder;
             }
             // Require each independent physical control in both seat reports.
             Require(rock.All(ok=>ok) && raised.All(ok=>ok),"Generated charts lack island rock or exposed shoulder controls");
+        }
+
+        private static (bool Rock,bool Shoulder) CheckShoreDispatch(Duel game,ShoreDispatchInputs inputs,
+            (bool Rock,bool Shoulder)? authoredContours=null)
+        {
+            int seat=inputs.Seat,id=inputs.Worker;
+            Require(game.Tick==inputs.Tick && game.Tick==1+seat && game.SourceSeed==inputs.Seed &&
+                game.AllActiveSeatsReady && game.StagedSource,
+                "Saved shore dispatch missed its occupied pre-order boundary");
+            var cfg=game.Config;
+            var ground=game.View(seat).Layout;
+            var map=ground.Survey;
+            var sea=map.Coast;
+            Require(map.ShelfTop==sea.ShelfTop && map.Grade(OriginX,map.ShelfTop)==sea.Bed(OriginX,map.ShelfTop),
+                map.Code+" disconnected inland drainage");
+            var v=ShelterPacket(game,seat);
+            var coast=v.Layout.Coast;
+            Require(CoastIdentity(coast)==inputs.CoastIdentity,
+                map.Code+" restored seat coastline differs from the independently generated coast");
+            var cover=authoredContours??ShoreContours(v.Layout);
+            var hand=v.Units.Single(c=>c.Id==id && c.Seat==seat && c.Kind==Hull.Worker);
+            var hidden=SeatPacket(game.View(1-seat));
+            RidgeSite Lot(ShoreDispatchLot p)=>new(0,seat,Hull.Depot,p.X,p.Y,p.Heading,ground.Scale);
+            var site=Lot(inputs.Mainland);
+            var bad=Lot(inputs.Refused);
+            var coastLot=Lot(inputs.Coast);
+            var island=Lot(inputs.Island);
+            var lot=(site.X,site.Y);
+            var pointer=(X:inputs.PointerX,Y:inputs.PointerY);
+            Require(coast.Beaches(seat,OriginX,coast.Top,true).Any(shore=>
+                (shore.X,shore.Y,shore.Heading)==(coastLot.X,coastLot.Y,coastLot.Heading) &&
+                (shore.DX,shore.DY)==(inputs.BeachDx,inputs.BeachDy) &&
+                shore.Pier.DryLength==inputs.DryLength && shore.At(inputs.DryLength-1)==pointer),
+                map.Code+" restored source beach, pier or snap pointer changed");
+            Require(At(hand,site.Approach(0)) && v.Stock==cfg.StartAlloy && hand.FoundationId==0 &&
+                !hand.Placement && Math.Abs(site.X-bad.X)+Math.Abs(site.Y-bad.Y)==1 &&
+                (seat==0 || game.View(0).Units.Any(c=>c.Seat==0 && c.Kind==Hull.Depot && c.BuildTicks>0)),
+                "Saved shore cut lost the worker, 1 mm edge or earlier foundation");
+            void Reject(RidgeSite denied)
+            {
+                Require(!v.Layout.Fits(denied) &&
+                    RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,denied.X,denied.Y,out var why,heading:denied.Heading)==null &&
+                    why.Length>0 && !game.Apply(seat,new Directive(Maneuver.PlaceDepot,id,denied.X,denied.Y,denied.Heading)) &&
+                    game.View(seat).Stock==v.Stock,map.Code+$" accepted invalid lot {denied.X}/{denied.Y}");
+            }
+            Reject(bad);
+            Reject(coastLot);
+            var islandFaces=RidgeSiting.WorkFaces(v.Layout,island).ToArray();
+            Require(v.Layout.Fits(island) && v.Layout.Coast.Disconnected(hand.X,hand.Y,island.X,island.Y) &&
+                islandFaces.Length>0 && islandFaces.All(f=>v.Layout.Coast.Disconnected(hand.X,hand.Y,f.X,f.Y)),
+                map.Code+" saved island lot lost its detached work frontage");
+            var face=islandFaces[0];
+            Require(Duel.FieldRoute(hand.X,hand.Y,face.X,face.Y,v.Layout,Hull.Worker)==null,
+                $"{map.Code} seat {seat} reached detached island work face {face}");
+            Require(RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,island.X,island.Y,
+                out var reason,heading:island.Heading)?.Id==id && reason.Length==0,
+                $"{map.Code} seat {seat} refused supported island lot {island.X}/{island.Y}: {reason}");
+            Scenario.Order(game,seat,new Directive(Maneuver.PlaceDepot,id,island.X,island.Y,island.Heading));
+            var awaiting=ShelterPacket(game,seat);
+            var assigned=awaiting.Units.Single(c=>c.Id==id);
+            Require(assigned.RouteHeld && assigned.Standby==Standby.NoLane && assigned.FoundationId==0 &&
+                assigned.Placement && assigned.State==Work.Build && assigned.PlannedKind==Hull.Depot &&
+                (assigned.PlannedX,assigned.PlannedY,assigned.PlannedHeading)==(island.X,island.Y,island.Heading) &&
+                assigned.PaidAlloy==cfg.Price(Hull.Depot) &&
+                awaiting.Stock==v.Stock-cfg.Price(Hull.Depot) && hidden.SequenceEqual(SeatPacket(game.View(1-seat))),
+                map.Code+" unreachable island advanced, leaked or charged incorrectly");
+            Order(game,seat,Maneuver.Stop,id);
+            Require(game.View(seat).Stock==v.Stock,map.Code+" held job did not release payment");
+            Order(game,seat,Maneuver.Stop,id);
+            Require(game.View(seat).Stock==v.Stock && hidden.SequenceEqual(SeatPacket(game.View(1-seat))),
+                map.Code+" repeated stop paid twice or disclosed the island reservation");
+            Require(v.Layout.Coast!.TryDock(pointer.X,pointer.Y,out var dock,inputs.DryLength) &&
+                dock.Region==seat && dock.Heading==coastLot.Heading &&
+                v.Layout.Coast.TryDock(dock.X,dock.Y,out _,0,dock.Heading) &&
+                !v.Layout.Coast.TryDock(pointer.X,pointer.Y,out _,0,dock.Heading) &&
+                !game.Apply(seat,new Directive(Maneuver.PlaceDock,id,pointer.X,pointer.Y,dock.Heading)) &&
+                game.View(seat).Stock==v.Stock,map.Code+" preview assistance changed a submitted order");
+            Require(RidgeSiting.SelectBuilder(v,new[]{id},Hull.Depot,lot.X,lot.Y,out var need,heading:site.Heading)?.Id==id &&
+                need.Length==0 && RidgeSiting.WorkFaces(v.Layout,site).Contains(site.Approach(0)),
+                map.Code+" dry lip has no builder or service face");
+            var order=new Directive(Maneuver.PlaceDepot,id,lot.X,lot.Y,site.Heading);
+            Scenario.Order(game,seat,order);
+            var paid=ShelterPacket(game,seat);
+            var worker=paid.Units.Single(c=>c.Id==id);
+            Require((worker.PlannedX,worker.PlannedY)==lot && paid.Stock==v.Stock-cfg.Price(Hull.Depot) &&
+                hidden.SequenceEqual(SeatPacket(game.View(1-seat))),map.Code+" quote, location or disclosure");
+            Order(game,seat,Maneuver.Stop,id);
+            Require(game.View(seat).Stock==v.Stock,map.Code+" cancelled site charged");
+            Scenario.Order(game,seat,order);
+            game.Step();
+            var built=ShelterPacket(game,seat);
+            var foundation=built.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot);
+            Require(At(foundation,lot) && foundation.Heading==site.Heading && foundation.BuildTicks>0 && built.Stock==paid.Stock &&
+                !built.Layout.Fits(site) && built.Layout.Structures.Any(b=>b.Id==foundation.Id &&
+                    (b.X,b.Y,b.HalfX,b.HalfY)==(lot.X,lot.Y,site.HalfX,site.HalfY)),
+                map.Code+" moved, resized, overlapping or unpaid foundation");
+            Console.WriteLine($"PASS {map.Code} seat {seat}, {sea.Shores.Length} straight edges and {sea.Cuts.Length} cuts, inlet seam, island rock={cover.Rock} shoulder={cover.Shoulder}, open water, dock snap, depot {lot} and 1 mm denial");
+            return cover;
         }
     }
 }

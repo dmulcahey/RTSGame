@@ -1,5 +1,20 @@
 {
   "cases": {
+    "BOARD_LIBRARY.carrying.loaded-thimble": [
+      "same-bank-freight"
+    ],
+    "BOARD_LIBRARY.deposit-activation": [
+      "private-deposit-activation"
+    ],
+    "BOARD_LIBRARY.private-travel": [
+      "private-travel-geometry"
+    ],
+    "BOARD_LIBRARY.shore.dispatch": [
+      "shore-dispatch-wide-0",
+      "shore-dispatch-wide-1",
+      "shore-dispatch-compact-0",
+      "shore-dispatch-compact-1"
+    ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ]

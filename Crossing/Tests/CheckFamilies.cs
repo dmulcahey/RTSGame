@@ -11,7 +11,7 @@ internal static partial class Checks
 {
     // Serial runs and isolated tickets enumerate the same executable cases.
     // A family owns all steps sharing a duel, socket, recorder or replay.
-    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null, string? ProbeTitle = null)
+    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null, string? ProbeTitle = null, string? Owner = null)
     {
         internal static Family Probe(Action test, string? name = null) =>
             new(name ?? test.Method.Name, test, true);
@@ -63,6 +63,18 @@ internal static partial class Checks
     {
         yield return new(nameof(LayoutChecks), LayoutChecks.Run);
         yield return new(nameof(FilmChecks), FilmChecks.Run);
+    }
+
+    // A case keeps its original assertion owner when a suite is partitioned.
+    // Resolve it from the actual producing delegate, independently of the label.
+    internal static IEnumerable<Family> FromProbe(Action original, IEnumerable<Family> cases)
+    {
+        string owner = original.Method.DeclaringType!.Name + "." + original.Method.Name;
+        foreach (var item in cases)
+        {
+            if (item.Owner != null) throw new InvalidDataException("Repeated assertion owner.");
+            yield return item with { Owner = owner };
+        }
     }
 
     private static Family[] Discover(string suite)
@@ -449,9 +461,9 @@ internal static partial class Checks
         static string Hash(object data) => ScenarioFiles.Hash(Encoding.UTF8.GetBytes(ScenarioFiles.Json(data)));
         string Seal() => Hash(new { stage, stageReuse, official, pairedScale, build = typeof(Checks).Module.ModuleVersionId,
             controls = OpeningControls(), keep = HostRecordings.Keep,
-            due = named ? null : jobs.Select(j => new { j.Key, j.Resource, j.Openings }) });
+            due = named ? null : jobs.Select(j => new { j.Key, j.Resource, j.Openings, j.Case.Owner }) });
         string seal = Seal();
-        string Ticket(Job item) => Hash(new { seal, item.Key, item.Resource, item.Openings });
+        string Ticket(Job item) => Hash(new { seal, item.Key, item.Resource, item.Openings, item.Case.Owner });
         void VerifyControls()
         {
             if (Seal() != seal) throw new InvalidDataException("Controls changed during checks.");
@@ -464,7 +476,7 @@ internal static partial class Checks
         }
         if (args.Length == index)
         {
-            Console.Write(ScenarioFiles.Json(jobs.Select(j => new { key = j.Key, suite = j.Suite,
+            Console.Write(ScenarioFiles.Json(jobs.Select(j => new { key = j.Key, suite = j.Suite, owner = j.Case.Owner,
                 resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, ticket = Ticket(j) })));
             return;
         }

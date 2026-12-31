@@ -689,7 +689,7 @@ namespace Crossing
             Console.WriteLine($"PASS occupied off-axis service {inlet.Code} pickup={load} return={door} blocked control");
         }
 
-        private static void FreshCoasts()
+        private static void FreshInlet()
         {
             int cover=RidgeConfig.Standard.CoverCount;
             // Compact 1 was refused when the nearest and largest eastern
@@ -699,56 +699,65 @@ namespace Crossing
                 inlet.SourceSeed==1 && inlet.Playable(RidgeConfig.Standard) &&
                 inlet.SameSurvey(RidgeMap.Generate(1,true,cover)),"Lost the compact inland opening");
             VerifyInletService(inlet);
+        }
+
+        private static void FreshCoast(int seed,bool compact)
+        {
+            int cover=RidgeConfig.Standard.CoverCount;
             var field=RidgeConfig.Setting(RidgeConfig.CoverIndex);
             int change=cover==field.Min ? field.Max : field.Min;
+            Require(RidgeMap.TryRollBoard(seed,compact,cover,null,out var map) &&
+                map.Expanded && map.Rich && map.AutomaticDistricts && map.AcceptsRoster(RidgeCapacity.PairedSeats) &&
+                map.Capacity==map.Homelands.Length && map.Capacity<=RidgeMap.MaxHomelands && map.PairedDrawCount>0 &&
+                (map.Width,map.Height)==RidgeMap.SurveyDimensions(compact) &&
+                map.Coast.Right-map.Coast.Left==map.Width*1000 &&
+                map.Coast.Bottom-map.Coast.Top==map.Height*1000 && map.CoverCount==cover &&
+                map.SourceSeed==(seed&int.MaxValue) && map.SameSurvey(RidgeMap.Generate(seed,compact,cover)),
+                $"Fresh roll seed={seed} compact={compact} returned v{RidgeMap.Version} {map.Code}");
+            Require(map.Playable(RidgeConfig.Standard) &&
+                RidgeConfig.Standard.TrySet(RidgeConfig.CoverIndex,change,out var mismatched) &&
+                !map.Playable(mismatched) &&
+                !RidgeMap.TryRollBoard(seed,compact,field.Max+field.Step,map,out var retained) && retained==map,
+                $"Opening settings disagreement or invalid roll replaced survey {map.Code}");
+            // A new survey must start the same match that Playable admitted.
+            // Seed zero previously put a headquarters on unsupported ground.
+            if(map.SourceSeed==0)
+            {
+                foreach(int draw in new[]{0,map.PairedDrawCount-1}.Distinct())
+                {
+                    var watch=Scenario.Watch(Side.Custodians,RidgeConfig.Standard,map,draw,origin:nameof(FreshCoasts));
+                    var pair=map.PairedHomes(watch.AssignedOpening);
+                    for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                    {
+                        var report=watch.Observe(seat);
+                        int pad=seat==0 ? pair.First : pair.Second;
+                        var hq=RidgeHomestead.FoundingHQ(report,seat);
+                        Require(report.HomePad==pad && report.HomeFor(1-seat)<0 &&
+                            report.Layout.SameSurvey(map) && report.Layout.FreePlacement &&
+                            hq!=null && (hq.X,hq.Y)==map.Pad(pad) && new RidgeSite(hq).Foundation(report.Layout).Supported &&
+                            report.Stock==report.Config.StartAlloy && report.Rare==report.Config.StartRare,
+                            $"Invalid or disclosed opening {map.Code} draw={draw} seat={seat}");
+                    }
+                    watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
+                    Require(watch.Tick==1,$"Fresh Watch did not start {map.Code} draw={draw}");
+                }
+            }
+            Require(map.Resite(map.Station,change,compact,out var edited) &&
+                edited.CoverCount==change && edited.SourceSeed==map.SourceSeed &&
+                RidgeMap.TryBlueprint(edited.Blueprint(),out var loaded) && loaded.SameSurvey(edited) &&
+                edited.Resite(map.Station,cover,compact,out var original) && original.SameSurvey(map),
+                $"Cover edit changed survey generation seed={seed} compact={compact} {map.Code}");
+            Require(!map.Resite(map.Station,field.Max+field.Step,compact,out var kept) && kept==map,
+                "Invalid cover edit replaced the original survey");
+            Console.WriteLine($"BOARD draw={seed} compact={compact} seed={map.SourceSeed} board={map.Code} stamp={map.SurveyStamp:X16}");
+        }
+
+        private static void FreshCoasts()
+        {
+            FreshInlet();
             foreach(int seed in new[]{int.MinValue,-76039,int.MaxValue})
             foreach(bool compact in new[]{false,true})
-            {
-                Require(RidgeMap.TryRollBoard(seed,compact,cover,null,out var map) &&
-                    map.Expanded && map.Rich && map.AutomaticDistricts && map.AcceptsRoster(RidgeCapacity.PairedSeats) &&
-                    map.Capacity==map.Homelands.Length && map.Capacity<=RidgeMap.MaxHomelands && map.PairedDrawCount>0 &&
-                    (map.Width,map.Height)==RidgeMap.SurveyDimensions(compact) &&
-                    map.Coast.Right-map.Coast.Left==map.Width*1000 &&
-                    map.Coast.Bottom-map.Coast.Top==map.Height*1000 && map.CoverCount==cover &&
-                    map.SourceSeed==(seed&int.MaxValue) && map.SameSurvey(RidgeMap.Generate(seed,compact,cover)),
-                    $"Fresh roll seed={seed} compact={compact} returned v{RidgeMap.Version} {map.Code}");
-                Require(map.Playable(RidgeConfig.Standard) &&
-                    RidgeConfig.Standard.TrySet(RidgeConfig.CoverIndex,change,out var mismatched) &&
-                    !map.Playable(mismatched) &&
-                    !RidgeMap.TryRollBoard(seed,compact,field.Max+field.Step,map,out var retained) && retained==map,
-                    $"Opening settings disagreement or invalid roll replaced survey {map.Code}");
-                // A new survey must start the same match that Playable admitted.
-                // Seed zero previously put a headquarters on unsupported ground.
-                if(map.SourceSeed==0)
-                {
-                    foreach(int draw in new[]{0,map.PairedDrawCount-1}.Distinct())
-                    {
-                        var watch=Scenario.Watch(Side.Custodians,RidgeConfig.Standard,map,draw);
-                        var pair=map.PairedHomes(watch.AssignedOpening);
-                        for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-                        {
-                            var report=watch.Observe(seat);
-                            int pad=seat==0 ? pair.First : pair.Second;
-                            var hq=RidgeHomestead.FoundingHQ(report,seat);
-                            Require(report.HomePad==pad && report.HomeFor(1-seat)<0 &&
-                                report.Layout.SameSurvey(map) && report.Layout.FreePlacement &&
-                                hq!=null && (hq.X,hq.Y)==map.Pad(pad) && new RidgeSite(hq).Foundation(report.Layout).Supported &&
-                                report.Stock==report.Config.StartAlloy && report.Rare==report.Config.StartRare,
-                                $"Invalid or disclosed opening {map.Code} draw={draw} seat={seat}");
-                        }
-                        watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
-                        Require(watch.Tick==1,$"Fresh Watch did not start {map.Code} draw={draw}");
-                    }
-                }
-                Require(map.Resite(map.Station,change,compact,out var edited) &&
-                    edited.CoverCount==change && edited.SourceSeed==map.SourceSeed &&
-                    RidgeMap.TryBlueprint(edited.Blueprint(),out var loaded) && loaded.SameSurvey(edited) &&
-                    edited.Resite(map.Station,cover,compact,out var original) && original.SameSurvey(map),
-                    $"Cover edit changed survey generation seed={seed} compact={compact} {map.Code}");
-                Require(!map.Resite(map.Station,field.Max+field.Step,compact,out var kept) && kept==map,
-                    "Invalid cover edit replaced the original survey");
-                Console.WriteLine($"BOARD draw={seed} compact={compact} seed={map.SourceSeed} board={map.Code} stamp={map.SurveyStamp:X16}");
-            }
+                FreshCoast(seed,compact);
             Console.WriteLine("PASS normalized coast draws, Watch openings, private home pads and cover edits");
         }
 
@@ -929,31 +938,51 @@ namespace Crossing
             Console.WriteLine($"PASS occupied supply {physical.Code} {physical.SurveyStamp:X16} rejected sealed frontage");
         }
 
-        internal static void PrivateTravelGeometry()
+        internal sealed record PrivateTravelInputs(int Walker,int Node,int X,int Y);
+
+        internal static (Duel Game,PrivateTravelInputs Inputs) AuthorPrivateTravelGeometry()
         {
             const int player=0;
-            var authority=RidgeMap.Reference.WithPrivateDeposits();
+            var authority=FreezeSupplyGeometry(RidgeMap.Reference);
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority);
             CommitRoster(game);
             game.Step();
             var initial=game.View(player);
             var held=game.TestTravelDeposits(player);
-            Require(!held.HasPrivateDeposits && ReferenceEquals(held,game.TestTravelDeposits(player)) &&
-                held.SameDeposits(initial.Layout),"Route reader was not bound to the lawful seat.");
             int walker=Own(game,player,Hull.Worker).Id;
-            int node=-1;
+            var candidate=game.CaptureCheckpoint().Restore();
+            candidate.RestoreKnowledge(game.CaptureKnowledge());
             foreach(int i in Enumerable.Range(0,authority.DrySites))
             {
                 var p=authority.Site(i);
                 if(!authority.Active(game.Config,i) || initial.KnownSeam(i) ||
                     held.Blocked(p.X,p.Y) || !RidgeConvoy.Fits(held,Hull.Worker,p.X,p.Y)) continue;
-                if(game.Apply(player,new Directive(Maneuver.March,walker,p.X,p.Y)))
-                { node=i;break; }
+                if(candidate.Apply(player,new Directive(Maneuver.March,walker,p.X,p.Y)))
+                    return (game,new PrivateTravelInputs(walker,i,p.X,p.Y));
             }
-            Require(node>=0,"A hidden obstacle rejected every prospective route.");
+            throw new InvalidOperationException("A hidden obstacle rejected every prospective route.");
+        }
+
+        internal static void PrivateTravelGeometry()
+        {
+            const int player=0;
+            var (game,inputs)=Scenario.Situation.Load<PrivateTravelInputs>("private-travel-geometry");
+            var authority=game.CheckpointTerrain;
+            var initial=game.View(player);
+            var held=game.TestTravelDeposits(player);
+            int node=inputs.Node,walker=inputs.Walker;
+            Require(game.Tick==2 && authority.HasPrivateDeposits && (uint)node<authority.DrySites &&
+                walker==Own(game,player,Hull.Worker).Id && !held.HasPrivateDeposits &&
+                ReferenceEquals(held,game.TestTravelDeposits(player)) && held.SameDeposits(initial.Layout),
+                "Route reader was not bound to the lawful seat.");
             var site=authority.Site(node);
-            Require(authority.Blocked(site.X,site.Y) && !held.TrySite(node,out _),
+            Require((site.X,site.Y)==(inputs.X,inputs.Y) && authority.Active(game.Config,node) &&
+                !initial.KnownSeam(node) && !held.Blocked(site.X,site.Y) &&
+                RidgeConvoy.Fits(held,Hull.Worker,site.X,site.Y) && authority.Blocked(site.X,site.Y) &&
+                !held.TrySite(node,out _),
                 "Missing private collision control.");
+            Require(game.Apply(player,new Directive(Maneuver.March,walker,site.X,site.Y)),
+                "The hidden deposit rejected a prospective route.");
             game.SetObserverFixture(walker,authority.PickupAt(node,RidgeLayout.SlotCount/2));
             game.Step();
             var revealed=game.TestTravelDeposits(player);
@@ -969,23 +998,20 @@ namespace Crossing
         }
 
 
-        // Stage only the initial approach. Move by a real order, then edit
-        // the live Solo rules. A missing wall cannot survive on restore and
-        // a reactivated one must never enclose an already occupied square.
-        internal static void PrivateDepositActivation()
+        internal sealed record PrivateDepositActivationInputs(int Node,int Worker,int X,int Y,int ApproachX,int ApproachY);
+
+        internal static (Duel Game,PrivateDepositActivationInputs Inputs) AuthorPrivateDepositActivation()
         {
             int fronts=GridField("alloyFronts");
             var rules=Preset((fronts,1),(GridField("alloyRegion"),1),(GridField("fog"),0));
-            var field=RidgeMap.Reference.WithPrivateDeposits();
+            var field=FreezeSupplyGeometry(RidgeMap.Reference);
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,field);
             CommitRoster(game);
             game.Step();
-            var initial=game.View(0);
             var held=game.TestPhysicalDeposits;
             Require(held.HasPrivateDeposits && held.SameDeposits(field),
                 "Deactivation changed the recorded deposit table.");
-            int id=-1;
-            (int X,int Y) approach=default;
+            int worker=Own(game,0,Hull.Worker).Id;
             foreach(int i in Enumerable.Range(0,field.DrySites))
             {
                 var p=field.Site(i);
@@ -993,16 +1019,35 @@ namespace Crossing
                 var entry=field.PickupAt(i,RidgeLayout.SlotCount/2);
                 if(!RidgeConvoy.Fits(field,Hull.Worker,entry.X,entry.Y) ||
                     !RidgeConvoy.Clear(held,Hull.Worker,entry.X,entry.Y,p.X,p.Y)) continue;
-                id=i;
-                approach=entry;
-                break;
+                return (game,new PrivateDepositActivationInputs(i,worker,p.X,p.Y,entry.X,entry.Y));
             }
-            Require(id>=0,"No passable disabled alloy approach.");
+            throw new InvalidOperationException("No passable disabled alloy approach.");
+        }
+
+        // Stage only the initial approach. Move by a real order, then edit
+        // the live Solo rules. A missing wall cannot survive on restore and
+        // a reactivated one must never enclose an already occupied square.
+        internal static void PrivateDepositActivation()
+        {
+            int fronts=GridField("alloyFronts");
+            var rules=Preset((fronts,1),(GridField("alloyRegion"),1),(GridField("fog"),0));
+            var (game,inputs)=Scenario.Situation.Load<PrivateDepositActivationInputs>("private-deposit-activation");
+            var field=game.CheckpointTerrain;
+            var initial=game.View(0);
+            var held=game.TestPhysicalDeposits;
+            int id=inputs.Node,worker=inputs.Worker;
+            var approach=(X:inputs.ApproachX,Y:inputs.ApproachY);
+            Require(game.Tick==2 && game.Solo && game.Config.Equals(rules) && (uint)id<field.DrySites &&
+                worker==Own(game,0,Hull.Worker).Id && held.HasPrivateDeposits && held.SameDeposits(field),
+                "Deactivation changed the recorded deposit table or opening situation.");
             var site=field.Site(id);
-            Require(!initial.Layout.TrySite(id,out _) && !initial.Layout.Blocked(site.X,site.Y) &&
+            Require((site.X,site.Y)==(inputs.X,inputs.Y) && !field.Active(rules,id) &&
+                approach==field.PickupAt(id,RidgeLayout.SlotCount/2) &&
+                RidgeConvoy.Fits(field,Hull.Worker,approach.X,approach.Y) &&
+                RidgeConvoy.Clear(held,Hull.Worker,approach.X,approach.Y,site.X,site.Y) &&
+                !initial.Layout.TrySite(id,out _) && !initial.Layout.Blocked(site.X,site.Y) &&
                 !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !held.Blocked(site.X,site.Y) && field.Blocked(site.X,site.Y),
                 "An inactive field still has a hidden physical obstacle.");
-            int worker=Own(game,0,Hull.Worker).Id;
             game.SetObserverFixture(worker,approach);
             Order(game,0,Maneuver.March,worker,site.X,site.Y);
             for(int i=0;i<15*Duel.Rate;i++)
@@ -1034,6 +1079,31 @@ namespace Crossing
                 "Disabling a live field left a collision or an observable position.");
             Console.WriteLine("PASS disabled crossing, occupied activation refused, cleared reactivation, both restores");
         }
+        internal static IEnumerable<Checks.Family> BoardLibraryFamilies() =>
+            Checks.FromProbe(BoardLibraryChecks, BoardCases())
+                .Concat(Checks.FromProbe(ShoreAgreement, ShoreAgreementFamilies()))
+                .Concat(Checks.FromProbe(CarryingChecks, CarryingFamilies()));
+
+        private static IEnumerable<Checks.Family> BoardCases()
+        {
+            yield return Checks.Family.Probe(PrivateDepositGeometry,"private-deposit-geometry");
+            yield return Checks.Family.Probe(DepositAccessChecks,"deposit-access");
+            yield return Checks.Family.Probe(OccupiedDepositAccess,"occupied-deposit");
+            yield return Checks.Family.Probe(OccupiedCrewAccess,"occupied-crew");
+            yield return Checks.Family.Probe(PrivateTravelGeometry,"private-travel");
+            yield return Checks.Family.Probe(PrivateDepositActivation,"deposit-activation");
+            yield return Checks.Family.Probe(SurveyRecords,"survey-records");
+            yield return Checks.Family.Probe(FreshInlet,"fresh-coast.inlet-1C");
+            foreach(int seed in new[]{int.MinValue,-76039,int.MaxValue})
+            foreach(bool compact in new[]{false,true})
+            {
+                string width=compact ? "C" : "W";
+                yield return Checks.Family.Probe(() => FreshCoast(seed,compact),
+                    "fresh-coast.seed-"+seed.ToString(CultureInfo.InvariantCulture)+width);
+            }
+            yield return Checks.Family.Probe(SavedBoardLibrary,"saved-boards");
+        }
+
         public static void BoardLibraryChecks()
         {
             PrivateDepositGeometry();

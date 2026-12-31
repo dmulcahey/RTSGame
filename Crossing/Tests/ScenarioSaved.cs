@@ -27,9 +27,23 @@ namespace Crossing
             {
                 var recipes = new Dictionary<string, Recipe>(StringComparer.Ordinal)
                 {
+                    ["same-bank-freight"] = Define(DuelChecks.AuthorSameBankFreight,
+                        "Paid Thimble stopped with its entire load uncredited", DuelChecks.AtSameBankFreightCut),
                     ["queued-intent"] = Define(DuelChecks.AuthorQueuedIntent, "Before first March, two human reports",
                         (d, x) => d.Tick == 1 && !d.Solo && !d.Paused && x.FirstX != x.SecondX),
+                    ["private-travel-geometry"] = Define(DuelChecks.AuthorPrivateTravelGeometry,
+                        "Before March toward a hidden deposit", (d, x) => d.Tick == 2 && d.CheckpointTerrain.HasPrivateDeposits),
+                    ["private-deposit-activation"] = Define(DuelChecks.AuthorPrivateDepositActivation,
+                        "Before testing occupied activation", (d, x) => d.Tick == 2 && d.Solo && d.CheckpointTerrain.HasPrivateDeposits)
                 };
+                foreach (int seat in new[] { 0, 1 })
+                {
+                    foreach (bool compact in new[] { false, true })
+                        recipes.Add($"shore-dispatch-{(compact ? "compact" : "wide")}-{seat}",
+                            Define(() => DuelChecks.AuthorShoreDispatch(compact, seat), "Before the selected worker orders a shore lot",
+                                (d, x) => x.Seat == seat && x.Compact == compact && x.Seed == (compact ? 615 : 68231) &&
+                                    d.Tick == 1 + seat && x.Tick == d.Tick && d.AllActiveSeatsReady));
+                }
                 return recipes;
             }
 
