@@ -2630,9 +2630,10 @@ namespace Crossing
             return (guard.Id,rival.Id);
         }
 
-        internal static Duel RidgeVolleyFixture(bool repair = false, RidgeConfig? config = null)
+        internal static Duel RidgeVolleyFixture(bool repair = false, RidgeConfig? config = null,
+            RidgeMap? survey = null, bool recordOpening = false)
         {
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config);
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config, survey:survey);
             var ready = new Directive(Maneuver.Commit, 1);
             if (!game.Apply(0, ready) || !game.Apply(1, ready) || !game.AllActiveSeatsReady)
                 throw new InvalidOperationException("volley fixture failed readiness");
@@ -2680,7 +2681,12 @@ namespace Crossing
                 // the lowest ID. It still fires in the same simultaneous tick.
                 if (row == 0 && column == 1) guard.Health = 1;
             }
-            Scenario.Staged(game);
+            if(recordOpening)
+            {
+                game.MarkStagedFixture();
+                Scenario.Record(game);
+            }
+            else Scenario.Staged(game);
             if (repair)
             {
                 // In service reach, under observation by an unarmed opponent.

@@ -7,6 +7,17 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal (int Worker,int Patient) SightVolleyRepair()
+        {
+            var worker=units.Single(u=>u.Seat==0 && u.Kind==Hull.Worker && u.State==Work.Repair);
+            return (worker.Id,worker.RepairId);
+        }
+
+        internal bool AtSightVolleyRepair(int worker,int patient) =>
+            Find(worker) is {Seat:0,Kind:Hull.Worker,State:Work.Repair} repair && repair.RepairId==patient &&
+            Find(patient) is {Seat:0,Kind:Hull.Worker} target && target.Health==target.Maximum-7 &&
+            units.Count(u=>u.Kind==Hull.Patrol)==14*5 && units.Count(u=>u.Kind==Hull.Patrol && u.Health==1)==1;
+
         private sealed partial class CandidateGrid
         {
             // Compare both copies of the dirty input against the live
@@ -1580,6 +1591,7 @@ namespace Crossing
             var game=source.CaptureCheckpoint().Restore();
             using var journal=Scenario.Record(game,1,1,watch:true);
             int lost=game.FirstStoredDisclosure(0);
+            using var gameplay=Scenario.TimedGameplay(game,"volley-lethal-window");
             game.Step();
             Require(game.KnowsActor(0,lost),"Foreign disclosure retired at launch");
             Until(game,RidgeFlightPath.LongestLife,()=>!game.KnowsActor(0,lost),
@@ -1590,7 +1602,7 @@ namespace Crossing
             Require(!game.KnowsActor(0,lost) && game.FirstStoredDisclosure(0)!=first,
                 "Volley did not disturb compact disclosure order");
 
-            CheckPrivateWindow(game,journal,"casualty",first);
+            using(Scenario.TimingVerification()) CheckPrivateWindow(game,journal,"casualty",first);
         }
 
         // Stage an extra observer at the founding HQ, then retire that
@@ -1605,6 +1617,7 @@ namespace Crossing
             var near=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>home.ExitAt(i,gap))
                 .First(p=>RidgeConvoy.Fits(owner.Layout,Hull.Heavy,p.X,p.Y));
             int eye=game.StageScaleActor(0,Hull.Heavy,near,hold:true);
+            using var gameplay=Scenario.TimedGameplay(game,"building-sight-window");
             game.Step();
             var held=game.View(0);
             var prior=held.Exploration!.Buildings.ToArray();
@@ -1619,7 +1632,7 @@ namespace Crossing
                 !sites[1].VisibleNow && sites[1].LastSeenTick==held.Tick && live.ReportedContact(home.Id)==null &&
                 !game.View(1).Exploration!.Buildings.ToArray().Any(b=>b.Id==home.Id || b.Id==house),
                 "Window needs a visible site and an older remembered site exclusive to its viewer");
-            CheckPrivateWindow(game,journal,"building sight loss");
+            using(Scenario.TimingVerification()) CheckPrivateWindow(game,journal,"building sight loss");
             Require(held.Exploration.Buildings.ToArray().SequenceEqual(prior) &&
                 live.Exploration.Buildings.ToArray().SequenceEqual(sites),"Window changed held building markers");
         }
@@ -1669,6 +1682,7 @@ namespace Crossing
             // the same ID while leaving all saved actor fields unchanged.
             var game=source.CaptureCheckpoint().Restore();
             using var journal=game.Record(RidgeFlightPath.LongestLife+2,1);
+            using var gameplay=Scenario.TimedGameplay(game,"volley-recycled-sighting");
             game.Step();
             bool Hit(BattleEvent e)=>e.Phase==RidgeEventPhase.Impact && e.Damage>0 && !e.Lethal;
             Until(game,RidgeFlightPath.LongestLife,()=>game.View(0).Events.Any(Hit),
@@ -1718,6 +1732,7 @@ namespace Crossing
             Require(journal.InputCount==second+1 && moved.SameSighting(again) && moved.X==again.X+1,
                 "Editing a continuing actor severed its sighting");
 
+            using var verification=Scenario.TimingVerification();
             var file=journal.Capture().Encode();
             var history=RecordedMatch.Read(file);
             history.Verify();
@@ -1782,27 +1797,32 @@ namespace Crossing
         private static void IndependentKnowledge(bool saved=false)
         {
             var prior=saved ? null : RidgeMap.Reference.WithPrivateDeposits();
-            Duel Setup()
+            Duel Setup(string branch)
             {
-                var game=saved ? Scenario.Situation.Load<IndependentSightInputs>("sight-independent").Game :
+                var game=saved ? Scenario.Situation.Load<IndependentSightInputs>("sight-independent",startGameplay:false).Game :
                     PrepareIndependentSight(prior!);
                 // Build the live knowledge grid and preserve the transition
                 // into the first measured tick on every independent branch.
+                using var gameplay=Scenario.TimedGameplay(game,branch);
                 game.PrepareKnowledge();
                 game.Step();
                 return game;
             }
-            var game=Setup();
-            var silent=Setup();
+            var game=Setup("observed-sight-start");
+            var silent=Setup("silent-sight-start");
             MatchSightOpening(game,silent);
-            var state=game.SaveState();
             var old=game.KnowledgeWork;
-            var readers=SightReaders(game);
-            for(int i=0;i<8;i++)
-                for(int viewer=0;viewer<game.SeatCount;viewer++) readers[viewer].ReadSnapshot(game.View(viewer));
-            Require(game.KnowledgeWork==old && game.SaveState().SequenceEqual(state),
-                "Diagnostics changed knowledge or history");
-            game.Step(); silent.Step();
+            using(Scenario.TimedGameplay(game,"observed-sight-step"))
+            {
+                var state=game.SaveState();
+                var readers=SightReaders(game);
+                for(int i=0;i<8;i++)
+                    for(int viewer=0;viewer<game.SeatCount;viewer++) readers[viewer].ReadSnapshot(game.View(viewer));
+                Require(game.KnowledgeWork==old && game.SaveState().SequenceEqual(state),
+                    "Diagnostics changed knowledge or history");
+                game.Step();
+            }
+            using(Scenario.TimedGameplay(silent,"silent-sight-step")) silent.Step();
             var quiet=game.KnowledgeWork;
             Require(quiet==silent.KnowledgeWork && quiet.Full==old.Full && quiet.Tests==old.Tests &&
                 game.SaveState().SequenceEqual(silent.SaveState()),
@@ -1970,7 +1990,7 @@ namespace Crossing
             (Duel Game,StationarySightInputs Inputs) Setup()
             {
                 if(!saved) return PrepareStationarySight(prior!,record:false);
-                var cut=Scenario.Situation.Load<StationarySightInputs>("sight-stationary");
+                var cut=Scenario.Situation.Load<StationarySightInputs>("sight-stationary",startGameplay:false);
                 cut.Game.PrepareKnowledge();
                 cut.Game.CheckKnowledgeRows();
                 return cut;
@@ -2089,7 +2109,7 @@ namespace Crossing
             (Duel Game,RemappedSightInputs Inputs) Setup()
             {
                 if(!saved) return PrepareRemappedSight(prior!,record:false);
-                var cut=Scenario.Situation.Load<RemappedSightInputs>("sight-remapped");
+                var cut=Scenario.Situation.Load<RemappedSightInputs>("sight-remapped",startGameplay:false);
                 cut.Game.PrepareKnowledge();
                 cut.Game.CheckKnowledgeRows();
                 return cut;
@@ -2380,7 +2400,7 @@ namespace Crossing
             var deployment=saved ? null : DenseSightDeployment(RidgeMap.Reference);
             (Duel Game,int Target) Setup()
             {
-                var (game,input)=saved ? Scenario.Situation.Load<DenseSightInputs>("sight-dense") :
+                var (game,input)=saved ? Scenario.Situation.Load<DenseSightInputs>("sight-dense",startGameplay:false) :
                     PrepareDenseSight(deployment!,record:false);
                 game.PrepareKnowledge();
                 game.CheckKnowledgeRows();
@@ -2446,20 +2466,79 @@ namespace Crossing
             Require(allocator.Store.Live==0,"Dense sight retained a native lease.");
         }
 
+        private const int SurveySaturationSeed=68231;
+        internal sealed record SurveySaturationInputs(int Tick,int Patrols);
+
+        private static RidgeConfig SurveySaturationRules() => CapacityRules(("fog",1),
+            ("sightPercent",RidgeConfig.Setting(GridField("sightPercent")).Max),("weatherTicks",0));
+
+        internal static (Duel Game,SurveySaturationInputs Inputs) AuthorSurveySaturation()
+        {
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(SurveySaturationSeed));
+            var game=CapacityGame(SurveySaturationRules(),survey:map);
+            Scenario.Record(game,seed:SurveySaturationSeed);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            int patrols=game.StageMarchingLines(Duel.IndexedRoster,true);
+            Require(patrols==Duel.IndexedRoster,"Incomplete survey formation");
+            return (game,new SurveySaturationInputs(game.Tick,patrols));
+        }
+
+        internal static bool AtSurveySaturationCut(Duel game,SurveySaturationInputs inputs) =>
+            inputs.Tick==1 && game.Tick==inputs.Tick && game.StagedSource && game.AllActiveSeatsReady &&
+            game.SourceSeed==SurveySaturationSeed && game.Config.Equals(SurveySaturationRules()) &&
+            inputs.Patrols==Duel.IndexedRoster && SurveySaturationPatrols(game).Count==inputs.Patrols;
+
+        private static HashSet<(int Seat,int Id)> SurveySaturationPatrols(Duel game) =>
+            Enumerable.Range(0,game.SeatCount).SelectMany(seat=>game.View(seat).Units
+                .Where(u=>u.Seat==seat && u.Kind==Hull.Patrol).Select(u=>(seat,u.Id))).ToHashSet();
+
+        internal static int SurveySaturationHistoryInputs=>4+Duel.IndexedRoster;
+
+        internal static void VerifySurveySaturationHistory(Duel game,RecordedMatch cut) =>
+            VerifySurveySaturationHistory(game,cut,cut.Input);
+
+        private static void VerifySurveySaturationHistory(Duel game,RecordedMatch cut,Func<int,MatchInput> input)
+        {
+            Require(cut.Staged && cut.Seed==SurveySaturationSeed && cut.StartTick==0 && cut.EndTick==game.Tick &&
+                cut.InputCount==SurveySaturationHistoryInputs,"Changed saturated survey formation history");
+            var patrols=SurveySaturationPatrols(game);
+            for(int i=0;i<cut.InputCount;i++)
+            {
+                var row=input(i);
+                Require(row.Accepted && (i<2 ? row.Tick==0 && row.Seat==i && row.Origin==InputOrigin.Player && row.Order.Same(Ready) :
+                    row.Tick==1 && (i<4 ? row.Origin==InputOrigin.Fixture && row.Seat==-1 :
+                        row.Origin==InputOrigin.Player && row.Order.Action==Maneuver.March)),
+                    $"Wrong saturated survey formation operation {i}");
+                if(i>=4 && !patrols.Remove((row.Seat,row.Order.Unit)))
+                    throw new System.IO.InvalidDataException($"Duplicate or foreign saturated survey patrol at operation {i}.");
+            }
+            if(patrols.Count!=0) throw new System.IO.InvalidDataException("Saturated survey patrol is missing its march.");
+        }
+
         // Stage a dense march on a previously explored lane. Live Admin
         // optics shrink the visible area without deleting any history.
         private static void SurveySaturation()
         {
             int field=GridField("sightPercent");
             var sight=RidgeConfig.Setting(field);
-            var rules=CapacityRules(("fog",1),("sightPercent",sight.Max),("weatherTicks",0));
-            var game=CapacityGame(rules);
-            using var capture=Scenario.Record(game,seed:68231);
-            CapacityStart(game);
-            game.StageScaleDuel();
-            Require(game.StageMarchingLines(Duel.IndexedRoster,true)==Duel.IndexedRoster,"Incomplete survey formation");
-            var original=game.View(0).Exploration!;
-            Scenario.Order(game,0,new Directive(Maneuver.Tune,field,sight.Min,game.ConfigRevision));
+            var (game,_)=Scenario.Situation.Load<SurveySaturationInputs>("sight-survey-saturation",startGameplay:false);
+            using var capture=game.Recording!;
+            using(Scenario.TimingVerification())
+            {
+                var opening=capture.Capture();
+                VerifySurveySaturationHistory(game,opening);
+                // Preserve the original accepted input count but omit the
+                // second patrol by repeating the first one's actual command.
+                RejectRecording(()=>VerifySurveySaturationHistory(game,opening,i=>opening.Input(i==5 ? 4 : i)),
+                    "duplicate and missing saturated survey patrol");
+            }
+            RidgeExploration original;
+            using(Scenario.TimedGameplay(game,"survey-saturation-tune"))
+            {
+                original=game.View(0).Exploration!;
+                Scenario.Order(game,0,new Directive(Maneuver.Tune,field,sight.Min,game.ConfigRevision));
+            }
             var start=capture.Capture();
             var scan=start.Fork(game.Tick);
             scan.ScanExploration();
@@ -2470,8 +2549,8 @@ namespace Crossing
             // reuse against the same origins with strip skipping disabled.
             for(int tick=0;tick<3;tick++)
             {
-                game.Step();
-                scan.Step();
+                using(Scenario.TimedGameplay(game,$"survey-saturation-live-{tick}")) game.Step();
+                using(Scenario.TimedGameplay(scan,$"survey-saturation-scan-{tick}")) scan.Step();
                 game.CheckKnowledgeRows();
                 Require(game.SaveState().SequenceEqual(scan.SaveState()),"Saturated survey changed gameplay");
                 for(int seat=0;seat<game.SeatCount;seat++)
@@ -2531,15 +2610,55 @@ namespace Crossing
             throw new InvalidOperationException($"No screened patrol survey sample on {map.Code}");
         }
 
+        private const int SurveyClearingSeed=68231;
+        internal sealed record SurveyClearingInputs(int Grove,int X,int Y,int TX,int TY);
+
+        internal static (Duel Game,SurveyClearingInputs Inputs) AuthorSurveyClearing()
+        {
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(SurveyClearingSeed,false));
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),survey:map);
+            Scenario.Record(game,seed:SurveyClearingSeed);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Crossing readiness");
+            var (id,x,y,tx,ty)=SurveyStand(game,game.CheckpointTerrain);
+            return (game,new SurveyClearingInputs(id,x,y,tx,ty));
+        }
+
+        internal static bool AtSurveyClearingCut(Duel game,SurveyClearingInputs inputs)
+        {
+            var map=game.CheckpointTerrain;
+            var (id,x,y,tx,ty)=inputs;
+            if(game.Tick!=0 || game.StagedSource || !game.AllActiveSeatsReady ||
+                game.SourceSeed!=SurveyClearingSeed || !game.Config.Equals(RiverSettings()) ||
+                !Enumerable.Range(0,map.GroveCount).Any(i=>id==RidgeFeature.Grove(0,i))) return false;
+            var lip=RidgeFeature.Point(map,id,x,y);
+            return RidgeFeature.WoodlotContains(map,id,tx,ty) && game.OpenProjectStand(Hull.Patrol,x,y) &&
+                map.FireLine(x,y,lip.X,lip.Y) && !map.Clear(x,y,tx,ty) && map.WithClearings(1UL<<id).Clear(x,y,tx,ty);
+        }
+
+        internal static void VerifySurveyClearingHistory(Duel game,RecordedMatch cut)
+        {
+            Require(!cut.Staged && cut.Seed==SurveyClearingSeed && cut.StartTick==0 && cut.EndTick==game.Tick &&
+                cut.InputCount==RidgeCapacity.PairedSeats,"Changed clearing survey readiness history");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var row=cut.Input(seat);
+                Require(row.Tick==0 && row.Seat==seat && row.Origin==InputOrigin.Player && row.Accepted &&
+                    row.Order.Same(Ready),"Missing clearing survey readiness order");
+            }
+        }
+
         // The real clearing command must retire both endpoint and strip
         // proofs for its observer, while the other seat retains its woods.
         private static void SurveyClearing()
         {
-            var map=RidgeMap.Generate(68231,false).WithPrivateDeposits();
-            var game=CrossingMatch(map,RiverSettings());
-            var scan=CrossingMatch(map,RiverSettings());
+            var (game,inputs)=Scenario.Situation.Load<SurveyClearingInputs>("sight-survey-clearing",startGameplay:false);
+            var map=game.CheckpointTerrain;
+            var (scan,control)=Scenario.Situation.Load<SurveyClearingInputs>("sight-survey-clearing",
+                startGameplay:false,openingTerrain:map);
+            Require(inputs==control,"Mismatched clearing survey inputs");
+            MatchSightOpening(game,scan);
             scan.ScanExploration();
-            var (id,x,y,tx,ty)=SurveyStand(game,map);
+            var (id,x,y,tx,ty)=inputs;
             int Stage(Duel d) => TerrainStand(d,map,0,Hull.Patrol,x,y);
             var initial=game.ExplorationCost(0);
             var prior=scan.ExplorationCost(0);
@@ -2552,15 +2671,23 @@ namespace Crossing
             long rays=game.ExplorationCost(0).Rays-initial.Rays;
             long all=scan.ExplorationCost(0).Rays-prior.Rays;
             Require(rays<all,$"Clearing control exercised no blocked samples {rays}/{all}");
-            Require(!game.Apply(1,new Directive(Maneuver.ClearSite,patrol,id)),
-                "Rival commanded the survey patrol");
-            Order(game,0,Maneuver.ClearSite,patrol,id);
-            Order(scan,0,Maneuver.ClearSite,patrol,id);
-            int budget=Duel.Rate*60;
-            while(!game.View(0).Layout.Cleared(id) && budget-->0)
+            int steps=0;
+            using(Scenario.TimedGameplay(game,"survey-clearing-live"))
             {
-                game.Step();
-                scan.Step();
+                Require(!game.Apply(1,new Directive(Maneuver.ClearSite,patrol,id)),
+                    "Rival commanded the survey patrol");
+                Order(game,0,Maneuver.ClearSite,patrol,id);
+                int budget=Duel.Rate*60;
+                while(!game.View(0).Layout.Cleared(id) && budget-->0)
+                {
+                    game.Step();
+                    steps++;
+                }
+            }
+            using(Scenario.TimedGameplay(scan,"survey-clearing-scan"))
+            {
+                Order(scan,0,Maneuver.ClearSite,patrol,id);
+                Advance(scan,steps);
             }
             var cleared=game.View(0);
             var rival=game.View(1);
@@ -2612,7 +2739,8 @@ namespace Crossing
             }
             live.PhaseChanged+=phase=>Read(live,phase);
             full.PhaseChanged+=phase=>Read(full,phase);
-            live.Step(); full.Step();
+            using(Scenario.TimedGameplay(live,"survey-phase-live")) live.Step();
+            using(Scenario.TimedGameplay(full,"survey-phase-scan")) full.Step();
             Require(matched==2*live.SeatCount && cuts.Count==0 &&
                 live.SaveState().SequenceEqual(full.SaveState()),"Missing or divergent observation boundary");
         }
@@ -3248,9 +3376,35 @@ namespace Crossing
             Require(SurveyWall(wallSurvey,false)==SurveyWall(wallSurvey,true),"A distant reserve amplified local wall repair");
         }
 
+        internal sealed record SightVolleyInputs(int Worker,int Patient);
+
+        internal static (Duel Game,SightVolleyInputs Inputs) AuthorSightVolley()
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=Duel.RidgeVolleyFixture(repair:true,survey:survey,recordOpening:true);
+            var (worker,patient)=game.SightVolleyRepair();
+            return (game,new SightVolleyInputs(worker,patient));
+        }
+
+        internal static bool AtSightVolleyCut(Duel game,SightVolleyInputs inputs) =>
+            game.Tick==0 && game.StagedSource && game.AllActiveSeatsReady &&
+            game.AtSightVolleyRepair(inputs.Worker,inputs.Patient);
+
+        internal static void VerifySightVolleyHistory(Duel game,RecordedMatch cut)
+        {
+            Require(cut.Staged && cut.StartTick==0 && cut.EndTick==0 && cut.InputCount==2,
+                "Changed pre-volley service history");
+            var fixture=cut.Input(0);
+            var repair=cut.Input(1);
+            var (worker,patient)=game.SightVolleyRepair();
+            Require(fixture.Tick==0 && fixture.Seat==-1 && fixture.Origin==InputOrigin.Fixture && fixture.Accepted &&
+                repair.Tick==0 && repair.Seat==0 && repair.Origin==InputOrigin.Player && repair.Accepted &&
+                repair.Order.Same(new Directive(Maneuver.Repair,worker,patient)),"Missing original pre-volley service order");
+        }
+
         private static void SkippedSightings()
         {
-            var live=Duel.RidgeVolleyFixture(repair:true);
+            var (live,_)=Scenario.Situation.Load<SightVolleyInputs>("sight-volley-gap",startGameplay:false);
             var plain=live.CaptureCheckpoint().Restore();
             plain.RestoreKnowledge(live.CaptureKnowledge());
             MatchSightOpening(live,plain);
@@ -3265,10 +3419,17 @@ namespace Crossing
             // endpoint. Keep the private streams separate through two gaps.
             for(int gap=0;gap<2;gap++)
             {
-                live.Step(); plain.Step();
-                plain.CheckUnpublished(scan:true);
-                int reused=live.CheckUnpublished();
-                Require(gap==0 || reused>0,"No per-viewer observer survived a shared grid reset.");
+                using(Scenario.TimedGameplay(live,$"volley-gap-live-{gap}")) live.Step();
+                using(Scenario.TimedGameplay(plain,$"volley-gap-scan-{gap}"))
+                {
+                    plain.Step();
+                    plain.CheckUnpublished(scan:true);
+                }
+                using(Scenario.TimedGameplay(live,$"volley-gap-reuse-{gap}"))
+                {
+                    int reused=live.CheckUnpublished();
+                    Require(gap==0 || reused>0,"No per-viewer observer survived a shared grid reset.");
+                }
             }
             Require(live.SaveState().SequenceEqual(plain.SaveState()),"Gap changed committed state.");
             for(int seat=0;seat<live.SeatCount;seat++)

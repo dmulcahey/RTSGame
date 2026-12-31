@@ -265,6 +265,15 @@
     "SIGHTING_GAP.sight.stationary": [
       "sight-stationary"
     ],
+    "SIGHTING_GAP.sight.survey-clearing": [
+      "sight-survey-clearing"
+    ],
+    "SIGHTING_GAP.sight.survey-saturation": [
+      "sight-survey-saturation"
+    ],
+    "SIGHTING_GAP.sight.volley-gap": [
+      "sight-volley-gap"
+    ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"
     ],

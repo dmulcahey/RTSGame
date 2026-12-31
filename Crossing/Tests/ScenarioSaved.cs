@@ -180,6 +180,15 @@ namespace Crossing
                     DuelChecks.AtCombatWireTransitCut, historyInputs: 2, verifyHistory: DuelChecks.VerifyCombatWireTransitHistory));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
+                recipes.Add("sight-survey-saturation", Define(DuelChecks.AuthorSurveySaturation,
+                    "Dense march before live Admin optics reduction", DuelChecks.AtSurveySaturationCut,
+                    historyInputs:DuelChecks.SurveySaturationHistoryInputs, verifyHistory:DuelChecks.VerifySurveySaturationHistory));
+                recipes.Add("sight-survey-clearing", Define(DuelChecks.AuthorSurveyClearing,
+                    "Both seats Ready before matched patrol staging at an uncleared grove", DuelChecks.AtSurveyClearingCut,
+                    historyInputs:RidgeCapacity.PairedSeats, verifyHistory:DuelChecks.VerifySurveyClearingHistory));
+                recipes.Add("sight-volley-gap", Define(DuelChecks.AuthorSightVolley,
+                    "Staged repair volley before its first launch with the original service order", DuelChecks.AtSightVolleyCut,
+                    historyInputs:2, verifyHistory:DuelChecks.VerifySightVolleyHistory));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
                     "Reserve staged before knowledge measurement", DuelChecks.AtIndependentSightCut));
                 recipes.Add("sight-stationary", Define(DuelChecks.AuthorStationarySight,
