@@ -518,16 +518,28 @@ namespace Crossing
         internal RecordedMatch(MatchInputs inputs, MatchMark[] marks, int interval, int frequency, int? seed,
             bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null,
             ReadOnlyMemory<int>? checkpoints=null)
+            : this(inputs,marks,interval,frequency,seed,stagedAtStart,scale??RidgeScale.Default,knowledge,
+                InspectOpening(marks[0],scale??RidgeScale.Default),checkpoints) { }
+
+        private static (int Version,int Speed) InspectOpening(MatchMark mark,RidgeScaleSnapshot scale)
+        {
+            Duel.CheckpointIdentity opening=default;
+            int version=mark.Inspect(scale,null,ref opening);
+            return (version,opening.Speed);
+        }
+
+        private RecordedMatch(MatchInputs inputs, MatchMark[] marks, int interval, int frequency, int? seed,
+            bool stagedAtStart, RidgeScaleSnapshot scale, MatchKnowledge? knowledge,
+            (int Version,int Speed) inspectedOpening, ReadOnlyMemory<int>? checkpoints=null)
         {
             Inputs = inputs;
             Marks = marks;
             SnapshotEvery = interval;
             FingerprintEvery = frequency;
             Seed = seed;
-            Scale = scale ?? RidgeScale.Default;
-            Duel.CheckpointIdentity opening=default;
-            StateVersion = marks[0].Inspect(Scale,null,ref opening);
-            GuardSpeedMmPerSecond=opening.Speed;
+            Scale = scale;
+            StateVersion = inspectedOpening.Version;
+            GuardSpeedMmPerSecond=inspectedOpening.Speed;
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
             Timeline=new MatchTimeline(new object(),Inputs,

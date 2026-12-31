@@ -664,7 +664,10 @@ namespace Crossing
                     MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!,scale,null,ref opening)==Duel.StateFormat,
                         "Fixture format changed during replay.");
             }
-            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge);
+            // The parser already inspected this exact opening at its scale
+            // and required the current state format. Retain only its metadata.
+            return new RecordedMatch(events, marks, snapshot, frequency, seed, staged, scale,knowledge,
+                (Duel.StateFormat,opening.Speed));
         }
     }
 }
