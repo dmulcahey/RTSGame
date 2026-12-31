@@ -29,7 +29,7 @@ CHANNELS = {
     'Walkers': 'MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
                'RidgeFlightState RidgeOrders DuelOrders',
     'Contacts': 'DuelTypes RidgeConfig RidgeCandidates',
-    'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture',
+    'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture RidgeIncidentInput',
     'Save.Mobile': 'ActorState',
     'Save.Contacts': 'ActorState MatchFile',
     'Save.Queue': 'ActorState',
@@ -70,7 +70,7 @@ GROUPS = {
     'Link': 'ReportChanges DuelTransport DuelOrders DuelLink',
     'Client': '''
         RidgeInfrastructureCues RidgePassageDesk RidgeSpanControls
-        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans RidgePanel
+        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans RidgeIncidentInput RidgePanel
         RidgeCommandBar RidgeSpecialists RidgeWalkerCompute
         RidgeFleetView RidgeSelection RidgeIndustry RidgeRoles RidgeCollectors RidgeEffects
         RidgeRemains RidgeShroud RidgeProjection RidgeMotion RidgeIntent ViewRig RidgeImpulses

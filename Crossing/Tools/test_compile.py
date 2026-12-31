@@ -743,6 +743,8 @@ class ServerProcess {{
                                                ["Mobile", "Sites", "Wire.Contacts", "Wire.Orders", "Wire.SiteBytes"])])
         with patch.dict(limits.READERS, {"Client/RidgeOrders.cs": set()}):
             self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["Walkers"])])
+        with patch.dict(limits.READERS, {"Client/RidgeIncidentInput.cs": set()}):
+            self.assertEqual(list(missing()), [("Client/RidgeIncidentInput.cs", ["Command.Orders"])])
         # Grid allocation still sizes production loads by installed capacity.
         # Admin now presents only the host's effective, changeable site pool.
         grid = "Core/RidgeGrid.cs"
