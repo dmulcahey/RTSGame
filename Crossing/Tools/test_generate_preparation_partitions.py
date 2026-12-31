@@ -148,6 +148,13 @@ class Partitions(unittest.TestCase):
         baseline = run("valid")
         source.write_text(json.dumps(self.facts, sort_keys=True, indent=2))
         self.assertEqual(run("reordered"), baseline)
+        for key, wrong in (("schema", True), ("schema", 1.0), ("compilerErrors", False),
+                           ("compilerErrors", 0.0), ("compilerErrors", 1)):
+            with self.subTest(key=key, value=wrong):
+                source.write_text(json.dumps({**json.loads(valid), key: wrong}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Unsupported or failed compiler facts"):
+                    run("invalid-version-or-errors")
+                self.assertFalse((self.root / "invalid-version-or-errors").exists())
         source.write_text(valid.replace('"compilerErrors": 0', '"compilerErrors": 1, "compilerErrors": 0', 1))
         with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
             run("ambiguous-facts")

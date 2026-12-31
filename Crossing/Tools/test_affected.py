@@ -77,6 +77,20 @@ class Routing(unittest.TestCase):
                 for name in required:
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                         affected.selection([path], {}, {k: v for k, v in runtime.items() if k != name})
+        generators = {"Tools/test_generate_preparation_markers.py", "Tools/test_generate_preparation_partitions.py"}
+        converter = "Tools/test_convert_preparation.py"
+        for path, consumers in (
+                ("Tools/PreparationDiscovery/Program.cs", generators | {converter}),
+                ("Tools/PreparationDiscovery/Discovery.csproj", generators | {converter}),
+                ("Tools/generate_preparation_markers.py", {"Tools/test_generate_preparation_markers.py"}),
+                ("Tools/generate_preparation_partitions.py", {"Tools/test_generate_preparation_partitions.py"}),
+                ("Tools/convert_preparation.py", generators | {converter}),
+                ("Tools/convert_inherited_preparation.py", {converter})):
+            plan = affected.selection([path], {}, runtime)
+            self.assertFalse(plan["unclassified"])
+            self.assertEqual(required | consumers, set(plan["checks"]))
+            with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+                affected.selection([path], {}, {k: v for k, v in runtime.items() if k not in consumers})
         prose = affected.selection(["Tests/SCENARIOS.md"], {}, inventory)
         self.assertNotIn(adapters, prose["checks"])
         self.assertIn("skill-shell", prose["checks"])
@@ -99,6 +113,25 @@ class Routing(unittest.TestCase):
                              set(plan["checks"]))
             with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                 affected.selection([path], {}, inventory)
+        saved = "Crossing/Tests/Fixtures/Situations/"
+        direct = json.loads((ROOT / saved / "catalogue.json").read_bytes())["cases"]
+        nested = json.loads((ROOT / "Crossing/Tools/checkout_inventory.json").read_bytes())["scenarioNestedRuns"]
+        owners = {case.partition(".")[0] for case in direct.keys() | nested.keys()}
+        available = checks.inventory({suite: dict(execution="managed") for suite in owners | {"SYNTHETIC_INPUT"}})
+        baseline = {"SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"}
+        all_inputs = affected.selection([saved + "catalogue.json"], {}, available)
+        self.assertEqual(baseline | owners, set(all_inputs["checks"]))
+        with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+            affected.selection([saved + "catalogue.json"], {}, fixtures)
+        with self.assertRaisesRegex(ValueError, "Unbound saved situation"):
+            affected.selection([saved + "missing-reader/original.rcm"], {}, available)
+        for recipe in ("action-query-courier-0", "prerequisite-assembly-bay"):
+            expected = {case.partition(".")[0] for case, ids in direct.items() if recipe in ids}
+            if "RULE_PREREQUISITES" in expected:
+                expected.add("SCENARIOS")
+            for companion in ("original.rcm", "inputs.json", "source.json", "expected.json"):
+                plan = affected.selection([saved + recipe + "/" + companion], {}, available)
+                self.assertEqual(baseline | expected, set(plan["checks"]))
         authority = "Crossing/Tests/Fixtures/Scenarios/position-issue-authority/deposits.json"
         plan = affected.selection([authority], {}, fixtures)
         self.assertLessEqual({"SYNTHETIC_INPUT", "Tools/test_positions.py", "scenario-examples"}, set(plan["checks"]))

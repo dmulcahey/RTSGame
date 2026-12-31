@@ -125,6 +125,13 @@ class Markers(unittest.TestCase):
         normal = run("valid")
         source.write_text(json.dumps(empty, sort_keys=True, indent=2), encoding="utf-8")
         self.assertEqual(run("reordered"), normal)
+        for key, wrong in (("schema", True), ("schema", 1.0), ("compilerErrors", False),
+                           ("compilerErrors", 0.0), ("compilerErrors", 1)):
+            with self.subTest(key=key, value=wrong):
+                source.write_text(json.dumps({**json.loads(valid), key: wrong}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Unsupported or failed compiler facts"):
+                    run("invalid-version-or-errors")
+                self.assertFalse((self.root / "invalid-version-or-errors").exists())
         source.write_text(valid.replace('"compilerErrors": 0', '"compilerErrors": 1, "compilerErrors": 0', 1),
                           encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):

@@ -16,6 +16,13 @@ GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkd
 EXAMPLES = "Tools/scenario_examples.sh"
 ROUTING = "Tools/affected.py"
 OPERATIONS = "Tools/preparation_operations.json"
+DISCOVERY = {"Tools/PreparationDiscovery/Discovery.csproj", "Tools/PreparationDiscovery/Program.cs"}
+PREPARATION_TOOLS = {
+    "Tools/generate_preparation_markers.py": "Tools/test_generate_preparation_markers.py",
+    "Tools/generate_preparation_partitions.py": "Tools/test_generate_preparation_partitions.py",
+    "Tools/convert_preparation.py": "Tools/test_convert_preparation.py",
+    "Tools/convert_inherited_preparation.py": "Tools/test_convert_preparation.py",
+}
 VERIFIER = "Crossing/" + ROUTING
 SKILLS = ".agents/skills/"
 SKILL_TESTS = {
@@ -72,6 +79,8 @@ def owner(path):
         return "synthetic"
     if path.startswith("Tests/Fixtures/PositionIssue/") or path == "Tests/PositionIssueFixture.cs":
         return "position issue"
+    if path in DISCOVERY or path in PREPARATION_TOOLS:
+        return "preparation"
     if path in (OPERATIONS, "Tools/generate_semantic_adapters.py", "Tools/preparation_source.py",
                 "Tests/ScenarioPreparationOperationCatalogue.g.cs", "Tests/ScenarioSemanticSetup.cs"):
         return "preparation"
@@ -195,11 +204,28 @@ def owner_checks(area, paths):
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
     elif area == "preparation":
         required.update(("SCENARIOS", "Tools/test_scenario.py", "Tools/test_generate_semantic_adapters.py"))
-        if "Tools/preparation_source.py" in paths:
-            required.update(("Tools/test_generate_preparation_markers.py",
-                             "Tools/test_generate_preparation_partitions.py"))
+        # The compiler emits the facts for both generators and the converter.
+        # A single generator edit keeps its own provider and the shared checks.
+        if (DISCOVERY.intersection(paths) or OPERATIONS in paths or "Tools/preparation_source.py" in paths
+                or "Tools/convert_preparation.py" in paths):
+            required.update(PREPARATION_TOOLS.values())
+        else:
+            required.update(PREPARATION_TOOLS[path] for path in paths if path in PREPARATION_TOOLS)
     elif area == "synthetic":
         required.update(("SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"))
+        # A saved situation can have multiple owners, including an enclosing
+        # suite that exercises a child without naming its recipe directly.
+        prefix = workspace.SITUATIONS.removeprefix("Crossing/")
+        saved = {path.removeprefix(prefix) for path in paths if path.startswith(prefix)}
+        if saved:
+            readers = scenario.situation_catalogue(runtime=True)
+            catalogue = Path(workspace.SITUATION_CATALOGUE).name
+            ids = {path.partition("/")[0] for path in saved if path != catalogue}
+            unknown = ids.difference(recipe for group in readers.values() for recipe in group)
+            if unknown:
+                raise ValueError(f"Unbound saved situation inputs: {sorted(unknown)}")
+            required.update(case.partition(".")[0] for case, recipes in readers.items()
+                            if catalogue in saved or ids.intersection(recipes))
         if any(p.startswith("Tests/Fixtures/Scenarios/position-issue-authority/") for p in paths):
             required.update((EXAMPLES, "Tools/test_positions.py"))
     elif area == "position issue":

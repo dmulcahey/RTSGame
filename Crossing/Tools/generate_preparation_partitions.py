@@ -13,7 +13,7 @@ from typing import Any
 import json
 import re
 
-from preparation_source import close, digest, mask_source
+from preparation_source import close, digest, mask_source, require_compiler_facts
 from checkout_checks import compiler_partition_parent, compiler_partition_suffix
 from convert_preparation import strict_json
 
@@ -175,8 +175,7 @@ def complete_group(inventory: dict[str, Any], root_id: str,
 
 def discover(root: Path, facts: dict[str, Any], inventory: dict[str, Any],
              root_id: str, parent_selector: str) -> dict[str, Any]:
-    if facts.get("schema") != 1 or facts.get("compilerErrors") != 0:
-        raise ValueError("Unsupported or failed compiler facts")
+    require_compiler_facts(facts)
     owner, frozen = complete_group(inventory, root_id, parent_selector)
     parents = [row for row in facts["methods"] if row["declaringType"] + "." + row["name"] == "Crossing." + parent_selector
                and not row["parameters"]]

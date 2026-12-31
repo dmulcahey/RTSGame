@@ -16,7 +16,7 @@ import json
 import re
 
 from convert_preparation import strict_json
-from preparation_source import digest
+from preparation_source import digest, require_compiler_facts
 
 IDENT = re.compile(r"[A-Za-z_]\w*\Z")
 SITE = re.compile(r"(?:early|phase)-[a-z0-9]+-[0-9a-f]{12}\Z")
@@ -49,8 +49,7 @@ def active_routes(inventory: dict[str, Any], ordinary_providers: set[str],
 
 
 def graph_nodes(facts: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    if facts.get("schema") != 1 or facts.get("compilerErrors") != 0:
-        raise ValueError("Unsupported or failed compiler facts")
+    require_compiler_facts(facts)
     nodes = {row["id"]: row for row in facts["graphNodes"]}
     if len(nodes) != len(facts["graphNodes"]):
         raise ValueError("Repeated compiler method identity")
@@ -115,7 +114,7 @@ def select_roots(facts: dict[str, Any], routes: dict[str, tuple[str, str]],
 
 def marker_rows(facts: dict[str, Any], selection: Selection, mode: str,
                 excluded: set[str]) -> tuple[list[dict[str, Any]], Counter[str]]:
-    if mode not in ("early", "observation") or facts.get("schema") != 1 or facts.get("compilerErrors") != 0:
+    if mode not in ("early", "observation"):
         raise ValueError("Unsupported compiler facts or mode")
     nodes = graph_nodes(facts)
     edges: dict[str, set[str]] = defaultdict(set)
