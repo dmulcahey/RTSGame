@@ -123,7 +123,7 @@ class Submissions(unittest.TestCase):
                 self.assertEqual(submissions.width(3, "managed"), 3 if owner == "calibration" else 1)
 
     def test_wide_calibrated_submission_is_bounded_by_host_and_parent(self):
-        large = {"cpu_count": 32, "memory_mib": 65536}
+        large = {"cpu_count": 18, "memory_mib": 49152}
         small = {"cpu_count": 8, "memory_mib": 16384}
         with patch.dict(os.environ, clear=True), \
              patch.object(submissions.isolation, "_inherited", return_value=None), \
@@ -132,10 +132,16 @@ class Submissions(unittest.TestCase):
             load.return_value = {"hardware": large, "resources": {"light": {"limit": 25}}}
             self.assertEqual(submissions.width(1000, "light"), 25)
             load.return_value = {"hardware": large, "resources": {}}
-            self.assertEqual(submissions.width(1000, "light"), 4)
+            self.assertEqual(submissions.limit(55, host=large), 54)
+            self.assertEqual(submissions.width(1000, "light"), 54)
+            self.assertGreater(submissions.width(1000, "native"), 3)
+            self.assertGreater(submissions.width(1000, "managed"), 4)
+            self.assertEqual(submissions.width(1000, "light", "native", "managed"), 54)
+            self.assertEqual(submissions.width(1000, "editor"), 2)
+            self.assertEqual(submissions.width(1000, "gpu"), 1)
             load.return_value = {"hardware": small, "resources": {"light": {"limit": 12},
                                                                   "managed": {"limit": 4}}}
-            self.assertEqual(submissions.width(1000, "light", "managed"), 12)
+            self.assertEqual(submissions.width(1000, "light", "managed"), 16)
             with patch.dict(os.environ, CROSSING_MAX_JOBS="20"):
                 load.return_value = {"hardware": large, "resources": {"light": {"limit": 25}}}
                 self.assertEqual(submissions.width(1000, "light"), 20)

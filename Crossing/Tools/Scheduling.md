@@ -6,7 +6,7 @@ Start in the Git root with the [pinned tools](dependencies/README.md). The proje
 
 Choose the [purpose](../README.md#project-checks) before queuing. Local builds and authorized installations use bounded checks and never launch or wait for official jobs. Full regression, long benchmarks, whole-match certification and sustained scale runs require an explicit official release commission and sealed inputs. Never queue these in the background for local delivery. The launcher reserves capacity only during the relevant phase. Preparation, verification of a previous receipt and report analysis can run separately.
 
-Use bounded diagnosis and safety checks until independent functional acceptance on the joined signed default (Step 6). Defer performance experiments, worker-count trials and population ramps until that decision. Then address measured ordinary costs before scaling. Stop the affected work for regressions, repair and repeat invalidated checks.
+Use bounded diagnosis and safety checks until independent functional acceptance on the joined signed default (Step 6). R4 includes bounded scheduler checks for admission, backoff, mixed work and identical completed results. Defer game performance experiments, engine worker tuning and population ramps until that decision. Then address measured ordinary costs before scaling. Stop the affected work for regressions, repair and repeat invalidated checks.
 
 | Work | Entry point |
 | --- | --- |
@@ -22,7 +22,9 @@ Use bounded diagnosis and safety checks until independent functional acceptance 
 | Graphics-intensive replay | Add `--gpu` to the functional replay |
 | Exclusive window | Other live Watch including the pinned desk, staged workloads from 60 ticks, live GPU clock traces, `--timing`, scorecard, `--crossing` or `--mesh SLOT measure` |
 
-Read current limits from [the scheduler](../../benchmark/isolation.py). Each row shows the class, starting limit, engine workers per job, host ceiling for that worker count and configured limit. The configured limit uses the starting value until calibration qualifies a change. Current pressure and competing reservations can reduce actual admission further.
+Lightweight tests share a host-wide ceiling of three slots per logical CPU across `light`, `managed` and `native`. A machine with 18 logical CPUs can admit at most 54 of these jobs in total. Each new start charges its expected CPU use against the latest reading until a fresh sample measures the load. The scheduler keeps each job’s memory reservation throughout its run. A calibrated profile can restrict the class further. Editor, player, Blender and GPU jobs retain their separate worker and resource limits.
+
+Read the host ceiling and each class’s worker count, feasible maximum and configured limit from [the scheduler](../../benchmark/isolation.py). The figures are upper bounds. Competing reservations and measured contention can reduce actual concurrency.
 
 ```sh
 Crossing/Tools/python.sh -B - <<'PYTHON'
@@ -30,11 +32,13 @@ import sys
 sys.path.insert(0, 'benchmark')
 import isolation
 profile = isolation.load_profile()
-for kind, start in isolation.INITIAL.items():
+host = profile['hardware']
+print('Host test slots', isolation.host_slot_ceiling(host))
+for kind in isolation.COST:
     row = profile['resources'].get(kind, {})
     workers = row.get('workers', isolation.WORKERS.get(kind, 1))
-    ceiling = isolation.capacity(profile['hardware'], isolation._cost(kind, workers))
-    print(kind, start, workers, ceiling, row.get('limit', start))
+    ceiling = isolation.capacity(host, isolation._cost(kind, workers))
+    print(kind, workers, ceiling, isolation.resource_limit(kind, host, row))
 PYTHON
 ```
 
@@ -114,9 +118,9 @@ Scope each job to the project it uses. A checkout-wide reservation also covers n
 
 ## Compare a complete runner
 
-Use this comparison and the calibration below for authorized tuning after Step 6. Reading existing receipts for diagnosis requires no trial.
+Keep the comparison and profile calibration below for authorized tuning after Step 6. R4 can verify the admission calculations without installing a profile. Reading existing receipts for diagnosis requires no trial.
 
-[Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions within the selected classes and shared host budget. More than 24 submissions are possible when the selected classes, host and inherited job limit allow them. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
+[Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. The dispatcher caps submissions at the same host ceiling, with lower limits for the selected classes, available resources and inherited job count. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
 
 Choose [workspace retention](dependencies/README.md#use-a-disposable-workspace) before submitting work. Save required evidence outside the copy. Use the disposable default for one workload. Request `--retention held` only when a named later command needs the same workspace. Release it after the final consumer finishes.
 
@@ -165,7 +169,7 @@ Each measured batch is exclusive. Only one calibration request at a time can sto
 
 Long builds can share the Mac with unrelated functional work. An inherited job must match a live registry entry, its process tree, project and ticket. File contents alone never authorize a job. Functional work shares a lock and timing operations claim exclusive access. A waiting measurement drains earlier work before newer jobs enter.
 
-Start `--levels` at one and increase. During calibration, `--jobs` sets the number of jobs per repeat and must be at least the highest requested level. The driver rejects any requested level above the simultaneous capacity calculated from this host’s CPU equivalents, memory and GPU reservations at the requested worker count. Live pressure, headroom and exclusivity checks still apply to each admission. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
+Start `--levels` at one and increase. During calibration, `--jobs` sets the number of jobs per repeat and must be at least the highest requested level. The driver rejects a level above the shared host ceiling or the simultaneous capacity calculated from this host’s CPU equivalents, memory and GPU reservations at the requested worker count. Live pressure, headroom and exclusivity checks still apply to each admission. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
 
 Review a qualified candidate first. Run the second command only when authorized to change the scheduler profile. These commands reject missing, changed or insufficient evidence. Promotion merges one class into the private host profile. An unsuccessful trial leaves the active profile unchanged.
 
@@ -174,7 +178,7 @@ benchmark/run-comparison.sh --calibrate --adapter "$adapter" --review "$report"
 benchmark/run-comparison.sh --calibrate --adapter "$adapter" --promote "$report"
 ```
 
-The queue and profile live under the per-user system temporary directory. Keep accepted receipts separately. An absent, invalid or hardware-mismatched profile returns to conservative limits. To restore those limits intentionally, run the following when no other calibration is being installed. It leaves live owners, other workspaces, recordings and the installed app alone.
+The queue and profile live under the per-user system temporary directory. Keep accepted receipts separately. Let all current jobs and calibration windows finish before switching to an incompatible scheduler. With an absent, invalid or hardware-mismatched profile, tests use adaptive admission and engines use their default limits. To restore those defaults intentionally, run the following when no other calibration is being installed. It leaves live owners, other workspaces, recordings and the installed app alone.
 
 ```sh
 Crossing/Tools/python.sh -B - <<'PY'

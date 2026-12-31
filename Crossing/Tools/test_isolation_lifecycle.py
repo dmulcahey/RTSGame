@@ -128,7 +128,7 @@ class PlayerMemory(unittest.TestCase):
         with patch.object(isolation, '_observe', return_value=room), \
                 patch.object(isolation, 'sample', side_effect=[busy, room]), \
                 patch.object(isolation.fcntl, 'flock') as lock:
-            state = dict(jobs=[job])
+            state = dict(jobs=[job], sampled=1)
             self.assertEqual(isolation._admit(state, job, None, {}), 'landscape headroom')
             lock.assert_not_called()
             self.assertFalse(job['active'])
@@ -1083,7 +1083,8 @@ esac
         root = isolation._directory()
         self.now = 100.
         with ExitStack() as peers:
-            for i in range(isolation.INITIAL['native']):
+            limit = isolation.resource_limit('native', isolation.hardware(), {})
+            for i in range(limit):
                 path = self.root / f'peer-{i}'
                 path.mkdir()
                 job = isolation._request('native', path, None, None)
@@ -1115,7 +1116,7 @@ esac
                     isolation.slot('native', wait=3, project=self.project) as lease:
                 opened.assert_called_once()
                 pause.assert_called_once()
-                self.assertEqual(lease['limit'], isolation.INITIAL['native'])
+                self.assertEqual(lease['limit'], limit)
                 self.assertEqual(sum(job['active'] for job in isolation._queue_snapshot()['jobs']), lease['limit'])
         self.assertEqual(self.report()['blocked_s'], {'class limit': .01, 'memory pressure': .2})
         self.assertNotIn(str(self.root), self.log.getvalue())

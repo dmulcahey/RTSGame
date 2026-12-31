@@ -554,7 +554,7 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group()
     for verb in ('out', 'review', 'promote'):
         mode.add_argument('--' + verb, type=Path, metavar='DIR')
-    parser.add_argument('--resource', choices=sorted(isolation.INITIAL))
+    parser.add_argument('--resource', choices=sorted(isolation.COST))
     parser.add_argument('--levels', type=lambda text: [int(n) for n in text.split(',')])
     for name in ('jobs', 'workers', 'repeats'):
         parser.add_argument('--' + name, type=int)

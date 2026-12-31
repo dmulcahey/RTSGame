@@ -42,7 +42,7 @@ def jobs(text):
 
 def limit(requested, *, host=None):
     host = isolation.hardware() if host is None else host
-    ceiling = max(1, isolation.capacity(host, *isolation.COST.values()))
+    ceiling = isolation.host_slot_ceiling(host)
     inherited = os.environ.get("CROSSING_MAX_JOBS")
     if inherited is not None:
         ceiling = min(ceiling, jobs(inherited))
@@ -65,7 +65,7 @@ def width(requested, *resources):
         row = profile["resources"].get(name, {})
         cost = isolation._cost(name, row.get("workers", isolation.WORKERS.get(name)))
         costs.append(cost)
-        count += min(row.get("limit", isolation.INITIAL[name]), isolation.capacity(host, cost))
+        count += isolation.resource_limit(name, host, row)
     return min(max(1, count), max(1, isolation.capacity(host, *costs)), limit(requested, host=host))
 
 
