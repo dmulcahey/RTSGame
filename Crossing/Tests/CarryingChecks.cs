@@ -937,14 +937,19 @@ namespace Crossing
             void Compare(Duel natural,CarryingThroughputInputs inputs,bool saved)
             {
                 var (start,draw,assigned,_,host,stock,initialScouts,supported,doors,paid)=inputs;
-                int applied=saved ? 0 : 2+count;
+                // The uninterrupted control starts before both Ready calls and
+                // all paid tickets. Only a rebased journal may start at release.
+                bool rebased=saved && natural.Recording?.StartTick==natural.Tick;
+                int applied=rebased ? 0 : 2+count;
                 var heldGame=natural.CaptureCheckpoint().Restore();
                 heldGame.RestoreKnowledge(natural.CaptureKnowledge());
                 Scenario.Record(heldGame,origin:"carrying/scout-throughput/first-release");
                 Require(natural.Tick==start+paid[0].Duration+paid[0].DeployTicks &&
                     heldGame.Tick==natural.Tick && natural.StartDraw==assigned &&
                     (natural.Deployment==null || natural.Deployment.RequestedDraw==draw) &&
-                    natural.Recording?.InputCount==applied && heldGame.Recording?.InputCount==0 &&
+                    natural.Recording?.StartTick==(rebased ? natural.Tick : 0) &&
+                    natural.Recording.InputCount==applied && heldGame.Recording?.InputCount==0 &&
+                    heldGame.Recording.StartTick==natural.Tick &&
                     heldGame.CheckpointTerrain.SameDeposits(natural.CheckpointTerrain) &&
                     heldGame.SaveState().SequenceEqual(natural.SaveState()),
                     $"{survey.Code} changed the paid departure before the fork");
