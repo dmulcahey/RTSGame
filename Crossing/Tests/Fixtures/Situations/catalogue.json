@@ -91,6 +91,18 @@
     "DUE_WORK.StandingProducers.Seat1": [
       "due-standing-producers-1"
     ],
+    "HARVEST_LANES.ConstructionSupply.FourthLot": [
+      "harvest-construction-opening"
+    ],
+    "HARVEST_LANES.ConstructionSupply.ThirdCrew": [
+      "harvest-construction-opening"
+    ],
+    "HARVEST_LANES.PaidSite": [
+      "harvest-paid-depot"
+    ],
+    "HARVEST_LANES.RecordedSupply": [
+      "harvest-recorded-supply"
+    ],
     "PACKET_CHANGES.Combat": [
       "packet-combat"
     ],

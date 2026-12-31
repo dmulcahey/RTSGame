@@ -137,6 +137,15 @@ namespace Crossing
                 recipes.Add("prerequisite-assembly-bay", Define(DuelChecks.AuthorPrerequisiteAssembly,
                     "Commissioned powered assembly bay before any purchase", DuelChecks.AtPrerequisiteAssemblyCut,
                     historyInputs:4, verifyHistory:DuelChecks.VerifyPrerequisiteAssemblyHistory));
+                recipes.Add("harvest-recorded-supply", Define(DuelChecks.AuthorHarvestRecordedSupply,
+                    "Commissioned receivers and paid Thimble before loading", DuelChecks.AtHarvestRecordedSupplyCut,
+                    historyInputs:5, verifyHistory:DuelChecks.VerifyHarvestRecordedSupplyHistory));
+                recipes.Add("harvest-paid-depot", Define(DuelChecks.AuthorHarvestPaidDepot,
+                    "Ready before builder reservation and depot order", DuelChecks.AtHarvestPaidDepotCut,
+                    historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestPaidDepotHistory));
+                recipes.Add("harvest-construction-opening", Define(DuelChecks.AuthorHarvestConstructionOpening,
+                    "Ready before testing alternate construction lots and crews", DuelChecks.AtHarvestConstructionOpeningCut,
+                    historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestConstructionOpeningHistory));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,

@@ -822,6 +822,33 @@
     "DuelChecks.PrerequisiteChecks": [
       "StudyQuote",
       "AssemblyBay"
+    ],
+    "DuelChecks.HarvestLaneChecks": [
+      "FrontierReceivingTraffic",
+      "PickupChoice",
+      "PickupRecovery",
+      "RareCrewSupply.SplitSeams",
+      "RareCrewSupply.SingleSeam",
+      "DistantSupply",
+      "ConstructionSupply.ServiceFrontage",
+      "ConstructionSupply.FourthLot",
+      "ConstructionSupply.ThirdCrew",
+      "ConstructionSupply.PaidTower",
+      "DeliveryMisses.Seat0",
+      "DeliveryMisses.Seat1",
+      "ResourceGeometry",
+      "HarvestSiting.Wide",
+      "HarvestSiting.Compact",
+      "PaidBridgeRetry",
+      "PaidSite",
+      "EconomicBodies",
+      "WorkingBridge",
+      "SupplyCompetition",
+      "RecordedSupply",
+      "SupplyVolume",
+      "PickupChanges",
+      "ReservationStorage",
+      "ReservationOrders"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

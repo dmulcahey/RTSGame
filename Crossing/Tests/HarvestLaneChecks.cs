@@ -1078,25 +1078,66 @@ namespace Crossing
         // The two-seat opening is production play. Reuse the ready cut,
         // compare the old site scan to the new selection, and check actual
         // payment against the amount removed from the home deposit.
-        private static void RecordedSupply()
+        internal sealed record HarvestRecordedSupplyInputs(int Tick,int Rig,int Trainer);
+
+        internal static (Duel Game,HarvestRecordedSupplyInputs Inputs) AuthorHarvestRecordedSupply()
         {
-            var game=IndustrialStart(1,Side.FarShore);
-            using var setup=Scenario.Record(game,seed:IndustrialSeed);
+            var survey=Scenario.Situation.Proposals(ConvoyBoard(IndustrialSeed));
+            var game=IndustrialStart(1,Side.FarShore,survey);
+            Scenario.Record(game,Duel.Rate,1,seed:IndustrialSeed);
             IndustrialReady(game,0,false);
             for(int seat=0;seat<game.SeatCount;seat++)
                 Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-            Order(game,1,Maneuver.Train,Own(game,1,Hull.Base).Id,(int)Hull.Thimble);
+            int trainer=Own(game,1,Hull.Base).Id;
+            Order(game,1,Maneuver.Train,trainer,(int)Hull.Thimble);
             Until(game,game.Config.Duration(Hull.Thimble)+Duel.Rate,
                 ()=>game.View(1).Units.Any(c=>c.Seat==1 && c.Kind==Hull.Thimble),"Missing trained Thimble");
-            int rig=Own(game,1,Hull.Thimble).Id;
-            var situation=new Scenario.Situation("r55/harvest/recorded-supply",1,Scenario.Origin.Recorded);
-            var ready=situation.Capture(game);
-            byte[] Delivery(bool scan,out (int Receivers,int Stands) visited,
+            return (game,new HarvestRecordedSupplyInputs(game.Tick,Own(game,1,Hull.Thimble).Id,trainer));
+        }
+
+        internal static bool AtHarvestRecordedSupplyCut(Duel game,HarvestRecordedSupplyInputs inputs)
+        {
+            if(game.Tick!=inputs.Tick || game.Tick<=0 || game.Solo || !game.AllActiveSeatsReady ||
+                game.StagedSource || game.SourceSeed!=IndustrialSeed) return false;
+            var west=game.View(0);
+            var east=game.View(1);
+            return west.Own==Side.Custodians && east.Own==Side.FarShore &&
+                west.Delivered==0 && east.Delivered==0 &&
+                west.ReportedContact(RidgeHomestead.OpeningId(0,1)) is {Seat:0,Kind:Hull.Worker,Cargo:0} &&
+                east.ReportedContact(inputs.Trainer) is {Seat:1,Kind:Hull.Base} &&
+                east.ReportedContact(inputs.Rig) is {Seat:1,Kind:Hull.Thimble,Cargo:0};
+        }
+
+        internal static void VerifyHarvestRecordedSupplyHistory(Duel game,RecordedMatch prefix)
+        {
+            VerifyHarvestReadiness(game,prefix,inputs:5);
+            Require(!prefix.Staged && prefix.Seed==IndustrialSeed &&
+                prefix.SnapshotEvery==Duel.Rate && prefix.FingerprintEvery==1,
+                "Recorded supply lost its natural start, survey or delivery cadence");
+            int trainer=Own(game,1,Hull.Base).Id;
+            void Command(int index,int seat,Directive expected)
+            {
+                var entry=prefix.Input(index);
+                Require(entry.Origin==InputOrigin.Player && entry.Accepted && entry.Tick==0 &&
+                    entry.Seat==seat && entry.Order.Same(expected),"Missing original industrial setup command");
+            }
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                Command(RidgeCapacity.PairedSeats+seat,seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission));
+            Command(4,1,new Directive(Maneuver.Train,trainer,(int)Hull.Thimble));
+        }
+
+        private static void RecordedSupply()
+        {
+            const string id="harvest-recorded-supply";
+            var (game,inputs)=Scenario.Situation.Load<HarvestRecordedSupplyInputs>(id,startGameplay:false);
+            using var journal=game.Recording!;
+            var baseline=ForkHarvestComparison(game,journal,out var reference);
+            using var controlJournal=reference;
+            int rig=inputs.Rig;
+            byte[] Delivery(Duel branch,MatchRecording recording,bool scan,out (int Receivers,int Stands) visited,
                 out (int Collectors,int Hits,int Reads) work)
             {
-                var branch=situation.Restore(ready,snapshotEvery:Duel.Rate,fingerprintEvery:1);
-                RequireHarvestCut(game,branch);
-                var recording=branch.Recording!;
+                using var timing=Scenario.TimedGameplay(branch,scan ? "scan" : "indexed");
                 var initial=branch.View(0);
                 int worker=RidgeHomestead.OpeningId(0,1),node=HomeNode(initial.HomePad);
                 branch.BeginSupplyChecks(scan);
@@ -1146,8 +1187,17 @@ namespace Crossing
                 CapacityReplay(recording,branch);
                 return recording.Capture().Encode();
             }
-            var control=Delivery(true,out var full,out var all);
-            var indexed=Delivery(false,out var scoped,out var selected);
+            (int Receivers,int Stands) full=default;
+            (int Collectors,int Hits,int Reads) all=default;
+            byte[] control=Array.Empty<byte>();
+            int preDispatch=controlJournal.InputCount;
+            Scenario.Situation.CompareDirect(id,inputs,baseline,"scan",()=>
+            {
+                control=Delivery(baseline,controlJournal,true,out full,out all);
+                return (control,controlJournal.InputCount-preDispatch);
+            },validEndReport:true);
+            var indexed=Delivery(game,journal,false,out var scoped,out var selected);
+            RequireHarvestCut(game,baseline);
             Console.WriteLine($"HARVEST collectors/hits/reads scan={all} indexed={selected}");
             Require(selected.Collectors>0 && selected.Collectors<all.Collectors && all.Hits==0 &&
                 selected.Hits>0 && selected.Reads<all.Reads,"Industrial sleep or approach reuse missing");
@@ -1178,20 +1228,52 @@ namespace Crossing
 
         // Repeated paid dispatch to the identical lot reuses only terrain.
         // Verify the charge, refund, repeat payment and exact final build.
-        private static void PaidSite()
+        internal sealed record HarvestPaidDepotInputs(int Tick,int Crew,int X,int Y);
+
+        private static RidgeConfig HarvestPaidDepotRules() => CapacityRules(("startAlloy",2000),("Depot.ticks",30));
+
+        internal static (Duel Game,HarvestPaidDepotInputs Inputs) AuthorHarvestPaidDepot()
         {
-            var game=CapacityGame(CapacityRules(("startAlloy",2000),("Depot.ticks",30)),solo:false);
-            using var setup=Scenario.Record(game,seed:IndustrialSeed);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(IndustrialSeed));
+            var game=CapacityGame(HarvestPaidDepotRules(),solo:false,survey:survey);
+            Scenario.Record(game,Duel.Rate,1,seed:IndustrialSeed);
             CapacityStart(game);
             int crew=Own(game,0,Hull.Worker).Id;
             var lot=LotPoint(game,0,crew,Hull.Depot,1);
-            var situation=new Scenario.Situation("r55/harvest/paid-depot",1,Scenario.Origin.Recorded);
-            var ready=situation.Capture(game);
-            byte[] Build(bool scan)
+            return (game,new HarvestPaidDepotInputs(game.Tick,crew,lot.X,lot.Y));
+        }
+
+        internal static bool AtHarvestPaidDepotCut(Duel game,HarvestPaidDepotInputs inputs)
+        {
+            if(game.Tick!=1 || inputs.Tick!=game.Tick || game.Solo || !game.AllActiveSeatsReady ||
+                game.StagedSource || game.SourceSeed!=IndustrialSeed || !game.Config.Equals(HarvestPaidDepotRules()))
+                return false;
+            var view=game.View(0);
+            return view.ReportedContact(inputs.Crew) is {Seat:0,Kind:Hull.Worker,Placement:false,PaidAlloy:0} &&
+                !view.Units.Any(c=>c.Seat==0 && c.Kind==Hull.Depot) &&
+                RidgeSiting.Probe(view,inputs.Crew,Hull.Depot,inputs.X,inputs.Y).Length==0;
+        }
+
+        internal static void VerifyHarvestPaidDepotHistory(Duel game,RecordedMatch prefix)
+        {
+            Require(game.Tick==1 && !prefix.Staged && prefix.Seed==IndustrialSeed &&
+                prefix.SnapshotEvery==Duel.Rate && prefix.FingerprintEvery==1,
+                "Paid depot lost its natural start, survey or dispatch cadence");
+            VerifyHarvestReadiness(game,prefix,inputs:2);
+        }
+
+        private static void PaidSite()
+        {
+            const string id="harvest-paid-depot";
+            var (game,inputs)=Scenario.Situation.Load<HarvestPaidDepotInputs>(id,startGameplay:false);
+            using var indexed=game.Recording!;
+            var baseline=ForkHarvestComparison(game,indexed,out var reference);
+            using var control=reference;
+            int crew=inputs.Crew;
+            var lot=(inputs.X,inputs.Y);
+            byte[] Build(Duel branch,MatchRecording journal,bool scan)
             {
-                var branch=situation.Restore(ready,snapshotEvery:Duel.Rate,fingerprintEvery:1);
-                RequireHarvestCut(game,branch);
-                var journal=branch.Recording!;
+                using var timing=Scenario.TimedGameplay(branch,scan ? "scan" : "indexed");
                 branch.BeginSupplyChecks(scan);
                 int stock=branch.View(0).Stock;
                 int paid=stock-branch.Config.Price(Hull.Depot);
@@ -1210,7 +1292,15 @@ namespace Crossing
                 CapacityReplay(journal,branch);
                 return journal.Capture().Encode();
             }
-            Require(Build(true).SequenceEqual(Build(false)),"Paid dispatch or construction replay changed");
+            byte[] controlBytes=Array.Empty<byte>();
+            int preDispatch=control.InputCount;
+            Scenario.Situation.CompareDirect(id,inputs,baseline,"scan",()=>
+            {
+                controlBytes=Build(baseline,control,true);
+                return (controlBytes,control.InputCount-preDispatch);
+            },validEndReport:true);
+            Require(controlBytes.SequenceEqual(Build(game,indexed,false)),"Paid dispatch or construction replay changed");
+            RequireHarvestCut(game,baseline);
             Console.WriteLine("PASS paid depot approach, one charge, released builder and exact replay under both supply selectors");
         }
 
@@ -1423,21 +1513,60 @@ namespace Crossing
         private static Duel HarvestConstructionField() =>
             CapacityGame(CapacityRules(("startAlloy",2000)),solo:false,survey:SupplyBidSurvey());
 
+        internal sealed record HarvestConstructionInputs(int Tick,int Home,int Stock);
+
+        internal static (Duel Game,HarvestConstructionInputs Inputs) AuthorHarvestConstructionOpening()
+        {
+            // The authored survey keeps its original exact mineral rows.
+            // Readiness still runs through the two real player commands.
+            var game=HarvestConstructionField();
+            game.MarkStagedFixture();
+            Scenario.Record(game,Duel.Rate,1);
+            CapacityStart(game);
+            var owner=game.View(0);
+            return (game,new HarvestConstructionInputs(game.Tick,Own(game,0,Hull.Base).Id,owner.Stock));
+        }
+
+        internal static bool AtHarvestConstructionOpeningCut(Duel game,HarvestConstructionInputs inputs)
+        {
+            if(game.Tick!=1 || inputs.Tick!=game.Tick || game.Solo || !game.AllActiveSeatsReady ||
+                !game.StagedSource || !game.FreeSites || game.SourceSeed!=615 ||
+                !game.Config.Equals(CapacityRules(("startAlloy",2000)))) return false;
+            var owner=game.View(0);
+            return owner.Stock==inputs.Stock &&
+                owner.ReportedContact(inputs.Home) is {Seat:0,Kind:Hull.Base} &&
+                owner.Units.Count(u=>u.Seat==0 && u.Kind==Hull.Worker && !u.Placement)>=3 &&
+                !owner.Units.Any(u=>u.Seat==0 && (u.Placement || u.Kind==Hull.Tower));
+        }
+
+        internal static void VerifyHarvestConstructionOpeningHistory(Duel game,RecordedMatch prefix)
+        {
+            Require(game.Tick==1 && prefix.StagedAtStart && prefix.Seed==615 &&
+                prefix.SnapshotEvery==Duel.Rate && prefix.FingerprintEvery==1,
+                "Construction bids lost their staged occupied opening or original cadence");
+            VerifyHarvestReadiness(game,prefix,inputs:2);
+        }
+
+        private static void VerifyHarvestReadiness(Duel game,RecordedMatch prefix,int inputs)
+        {
+            Require(prefix.StartTick==0 && prefix.EndTick==game.Tick && prefix.InputCount==inputs,
+                "Harvest cut lost its original player prefix");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=prefix.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Missing original harvest readiness");
+            }
+        }
+
         private sealed record HarvestConstructionBid(bool FourthLot)
         {
             internal void Run()
             {
-                // Record legal readiness on the authored survey. The
-                // independent dispatch control alone chooses which bids to refuse.
-                var game=HarvestConstructionField();
-                game.MarkStagedFixture();
-                using var setup=Scenario.Record(game,Duel.Rate,1);
-                CapacityStart(game);
-                var situation=new Scenario.Situation("r55/harvest/construction-opening",1,Scenario.Origin.Authored);
-                var ready=situation.Capture(game);
-                var branch=situation.Restore(ready);
-                RequireHarvestCut(game,branch);
-                branch.SiteBids(FourthLot);
+                var (game,_)=Scenario.Situation.Load<HarvestConstructionInputs>("harvest-construction-opening");
+                using var recording=game.Recording!;
+                // The independent dispatch control alone chooses which bids to refuse.
+                game.SiteBids(FourthLot);
             }
         }
 
@@ -1554,6 +1683,19 @@ namespace Crossing
             for(int seat=0;seat<live.SeatCount;seat++)
                 Require(Report(live.View(seat)).SequenceEqual(Report(restored.View(seat))),
                     $"Harvest situation changed the allowed view for seat {seat}");
+        }
+
+        private static Duel ForkHarvestComparison(Duel game,MatchRecording journal,out MatchRecording reference)
+        {
+            using var verification=Scenario.TimingVerification();
+            var cut=journal.Capture();
+            var checkpoint=game.CaptureCheckpoint();
+            var baseline=checkpoint.Restore();
+            baseline.RestoreKnowledge(game.CaptureKnowledge());
+            Require(checkpoint.State.SequenceEqual(baseline.SaveState()),"Harvest cut changed authoritative state");
+            RequireHarvestCut(game,baseline);
+            reference=baseline.Continue(cut);
+            return baseline;
         }
 
         private static void ReservationOrders()
