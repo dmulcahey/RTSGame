@@ -831,65 +831,81 @@ namespace Crossing
 
         internal static void RecordedScoutMarch()
         {
-            var (game,inputs)=Scenario.Situation.Load<RecordedScoutMarchInputs>(ScoutMarchSituation);
+            var (game,inputs)=Scenario.Situation.Load<RecordedScoutMarchInputs>(ScoutMarchSituation,startGameplay:false);
             using var log=game.Recording!;
             var layout=game.View(0).Layout;
             var (home,goals,scouts)=(inputs.Home,inputs.Goals,inputs.Scouts);
             int tick=game.Tick,start=log.InputCount;
             var denied=new Directive(Maneuver.Train,home,(int)Hull.Base);
-            Require(!game.Apply(0,denied),"Invalid player order accepted before scout plan");
-            game.Think(0);
-            game.Step();
-            var history=RecordedMatch.Read(log.Capture().Encode());
-            var live=game.PreparedMarchWork;
-            var marches=history.Inputs.Skip(start).Where(i=>i.Order.Action==Maneuver.March).ToArray();
-            Require(!history.Staged && history.Input(start).Origin==InputOrigin.Player &&
-                history.Input(start+1).Tick==tick && history.Input(start+1).Origin==InputOrigin.Controller &&
-                history.Input(history.InputCount-1).Origin==InputOrigin.Decision &&
-                live.Prepared>=2 && live.Used>=2,
-                $"Live scout plan at {tick} staged={history.Staged} free={layout.FreePlacement} " +
-                $"goals={goals} scouts={scouts} attempts={history.InputCount-start} " +
-                $"marches={marches.Length} destinations={marches.Select(i=>(i.Order.X,i.Order.Y)).Distinct().Count()} " +
-                $"hints={live.Hints} groups={live.Groups} prepared={live.Prepared} used={live.Used} " +
-                $"origins={history.Input(start).Origin}/{history.Input(start+1).Origin}/{history.Input(history.InputCount-1).Origin}");
-
-            // The same operations with a cut after every attempt must never
-            // borrow the following input, even within a compatible run.
-            var serial=history.Open(tick,start);
-            for(int i=start;i<history.InputCount;i++)
+            using(Scenario.TimedGameplay(game,"scout-first-plan"))
             {
-                serial.Advance(tick,i+1);
-                Require(serial.Tick==tick && serial.Applied==i+1 && serial.Game.PreparedMarchWork.Used==0,
-                    $"Scout cut crossed its requested boundary at {i}");
+                Require(!game.Apply(0,denied),"Invalid player order accepted before scout plan");
+                game.Think(0);
+                game.Step();
             }
-            serial.Advance(game.Tick,history.InputCount);
-            var expected=game.SaveState();
-            Require(serial.Game.SaveState().SequenceEqual(expected),"Individual scout replay changed the outcome");
+            using(Scenario.TimingVerification())
+            {
+                var history=RecordedMatch.Read(log.Capture().Encode());
+                var live=game.PreparedMarchWork;
+                var marches=history.Inputs.Skip(start).Where(i=>i.Order.Action==Maneuver.March).ToArray();
+                Require(!history.Staged && history.Input(start).Origin==InputOrigin.Player &&
+                    history.Input(start+1).Tick==tick && history.Input(start+1).Origin==InputOrigin.Controller &&
+                    history.Input(history.InputCount-1).Origin==InputOrigin.Decision &&
+                    live.Prepared>=2 && live.Used>=2,
+                    $"Live scout plan at {tick} staged={history.Staged} free={layout.FreePlacement} " +
+                    $"goals={goals} scouts={scouts} attempts={history.InputCount-start} " +
+                    $"marches={marches.Length} destinations={marches.Select(i=>(i.Order.X,i.Order.Y)).Distinct().Count()} " +
+                    $"hints={live.Hints} groups={live.Groups} prepared={live.Prepared} used={live.Used} " +
+                    $"origins={history.Input(start).Origin}/{history.Input(start+1).Origin}/{history.Input(history.InputCount-1).Origin}");
 
-            var cursor=history.Open(tick,start);
-            using var attempts=cursor.Game.Record();
-            cursor.Advance(game.Tick,history.InputCount);
-            var replay=cursor.Game.PreparedMarchWork;
-            Require(cursor.Tick==game.Tick && cursor.Applied==history.InputCount &&
-                cursor.Game.SaveState().SequenceEqual(expected),"Scout replay changed the clock, cursor or outcome");
-            Require((live.Groups,live.Prepared,live.Guides,live.Used)==
-                    (replay.Groups,replay.Prepared,replay.Guides,replay.Used),
-                $"Scout routes at {tick} (groups, prepared, guides, used) live " +
-                $"{(live.Groups,live.Prepared,live.Guides,live.Used)} replay " +
-                $"{(replay.Groups,replay.Prepared,replay.Guides,replay.Used)}");
-            Require(attempts.InputCount==history.InputCount-start-1,"Replay lost or repeated a scout attempt");
-            for(int i=0;i<attempts.InputCount;i++)
-                Require(SameReceipt(attempts.Input(i),history.Input(start+i)),
-                    $"Scout attempt {i} changed tick, origin, order or result");
+                // The same operations with a cut after every attempt must never
+                // borrow the following input, even within a compatible run.
+                var expected=game.SaveState();
+                var serial=history.Open(tick,start);
+                using(Scenario.TimingReplay(serial))
+                {
+                    for(int i=start;i<history.InputCount;i++)
+                    {
+                        serial.Advance(tick,i+1);
+                        Require(serial.Tick==tick && serial.Applied==i+1 && serial.Game.PreparedMarchWork.Used==0,
+                            $"Scout cut crossed its requested boundary at {i}");
+                    }
+                    serial.Advance(game.Tick,history.InputCount);
+                    Require(serial.Game.SaveState().SequenceEqual(expected),"Individual scout replay changed the outcome");
+                }
+
+                var cursor=history.Open(tick,start);
+                using(Scenario.TimingReplay(cursor))
+                {
+                    using var attempts=cursor.Game.Record();
+                    cursor.Advance(game.Tick,history.InputCount);
+                    var replay=cursor.Game.PreparedMarchWork;
+                    Require(cursor.Tick==game.Tick && cursor.Applied==history.InputCount &&
+                        cursor.Game.SaveState().SequenceEqual(expected),"Scout replay changed the clock, cursor or outcome");
+                    Require((live.Groups,live.Prepared,live.Guides,live.Used)==
+                            (replay.Groups,replay.Prepared,replay.Guides,replay.Used),
+                        $"Scout routes at {tick} (groups, prepared, guides, used) live " +
+                        $"{(live.Groups,live.Prepared,live.Guides,live.Used)} replay " +
+                        $"{(replay.Groups,replay.Prepared,replay.Guides,replay.Used)}");
+                    Require(attempts.InputCount==history.InputCount-start-1,"Replay lost or repeated a scout attempt");
+                    for(int i=0;i<attempts.InputCount;i++)
+                        Require(SameReceipt(attempts.Input(i),history.Input(start+i)),
+                            $"Scout attempt {i} changed tick, origin, order or result");
+                }
+            }
 
             // Recompute a live controller decision from the identical saved
             // report. Replaying old inputs alone cannot expose stale AI state.
-            Until(game,game.Config.ThinkTicks,()=>game.Config.PlanDue(game.Tick),"Next scout decision");
+            using(Scenario.TimedGameplay(game,"scout-next-plan-clock"))
+                Until(game,game.Config.ThinkTicks,()=>game.Config.PlanDue(game.Tick),"Next scout decision");
             var cold=game.CaptureCheckpoint().Restore();
-            using var restored=cold.Record();
+            cold.RestoreKnowledge(game.CaptureKnowledge());
+            RequireHarvestCut(game,cold);
+            using var restored=Scenario.Record(cold);
+            Scenario.Situation.CompareBranch(ScoutMarchSituation,cold,"restored-next-plan");
             int first=log.InputCount;
-            game.Think(0);
-            cold.Think(0);
+            using(Scenario.TimedGameplay(game,"scout-next-live-plan")) game.Think(0);
+            using(Scenario.TimedGameplay(cold,"scout-next-restored-plan")) cold.Think(0);
             Require(restored.InputCount>1 && restored.InputCount==log.InputCount-first,
                 "Restored scout plan lost or added an input");
             for(int i=0;i<restored.InputCount;i++)
@@ -898,6 +914,7 @@ namespace Crossing
             Require(cold.SaveState().SequenceEqual(game.SaveState()),
                 "Restored scout plan changed the next state");
             Scenario.Situation.CheckResult(game,log,log.Capture());
+            Scenario.Situation.CheckResult(cold,restored,restored.Capture());
         }
 
         private const string PreparedMarchSituation="shared-route-prepared-march";
