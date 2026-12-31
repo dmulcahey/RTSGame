@@ -116,13 +116,14 @@ namespace Crossing
                 var copy = (byte[])bytes.Clone();
                 if (!string.Equals(Hash(copy), sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Wrong retained situation bytes.");
-                var history = RecordedMatch.Read(copy, scale ?? RidgeScale.Default);
+                var history = RecordedMatch.Read(copy, scale ?? RidgeScale.Default, out var terrain);
                 if (history.Staged != (origin == Origin.Authored))
                     throw new InvalidDataException("Wrong retained situation origin.");
                 var point = history.Timeline.At(tick, applied);
-                var cursor = new MatchCursor(history);
+                var cursor = history.Timeline.Open(history.Timeline.At(history.StartTick, 0), terrain);
                 cursor.Advance(point.Tick, point.Applied);
-                return Track(cursor.VerifiedGame, $"{origin} {sha256} at {tick}/{applied}");
+                return Track(cursor.VerifiedGame, $"{origin} {sha256} at {tick}/{applied}",
+                    openingTerrain: terrain);
             }
 
             // A refusal witness has no game-valued result and cannot supply
@@ -191,7 +192,9 @@ namespace Crossing
                 // Keep all real prerequisite commands in the normal failure
                 // bundle. Validate from the opening once, before publishing.
                 var prefix = trace.Capture.Capture();
-                scope.VerifyTrace(prefix);
+                var terrain = game.CheckpointTerrain.DepositGround();
+                VerifyHistory(prefix, scope.reportVerification, terrain);
+                trace.VerifiedTerrain = terrain;
                 trace.VerifiedSetup = trace.Sealed = prefix;
                 trace.Capture.Dispose();
                 return Seal(game, game, prefix, p, key);
@@ -224,13 +227,17 @@ namespace Crossing
                         throw new InvalidDataException("The live source moved during capture.");
                     var p = Inputs(source, Request(source), prefix.InputCount);
                     var key = Key(p);
+                    // Check one live producer cold before letting its terrain
+                    // seed the independent seal and subsequent trace checks.
                     scope.VerifyTrace(prefix);
+                    var terrain = source.CheckpointTerrain.DepositGround();
                     var copy = source.CaptureCheckpoint().Restore();
                     copy.RestoreKnowledge(source.CaptureKnowledge());
                     if (source.Recording != trace.Capture || trace.Capture.InputCount != prefix.InputCount ||
                         Inputs(copy, p.Draw, prefix.InputCount).Identity != p.Identity || Key(p) != key)
                         throw new InvalidDataException("The isolated copy lost the verified source cut.");
                     var next = Seal(source, copy, prefix, p, key);
+                    trace.VerifiedTerrain = terrain;
                     owner = scope;
                     captured = p;
                     saved = next;
@@ -248,14 +255,14 @@ namespace Crossing
                     // A restored branch can close its valid recording before
                     // the test mutates that same live game for an adverse control.
                     var game = saved.Restore(Key(input));
-                    Record(game, snapshotEvery, fingerprintEvery, origin: saved.Label);
+                    Record(game, snapshotEvery, fingerprintEvery, origin: saved.Label, openingTerrain: saved.Terrain);
                     return game;
                 }
             }
 
             private Cut Seal(Duel source, Duel detached, RecordedMatch prefix, Parameters p, string key)
             {
-                var terrain = source.CheckpointTerrain;
+                var terrain = source.CheckpointTerrain.DepositGround();
                 var rules = source.Config;
                 using var recorder = detached.Record(prefix.SnapshotEvery, prefix.FingerprintEvery, seed:prefix.Seed);
                 var cut = recorder.Capture();
@@ -266,9 +273,9 @@ namespace Crossing
                 // window. No decoded object or backing bytes leave this owner.
                 var bytes = cut.Encode();
                 var digest = Hash(bytes);
-                var decoded = RecordedMatch.Read(bytes, terrain.Scale, rules);
+                var decoded = RecordedMatch.Read(bytes, terrain.Scale, out var verifiedTerrain, rules, terrain);
                 if (decoded.Seed != prefix.Seed || decoded.Staged != prefix.Staged ||
-                    decoded.EndTick != prefix.EndTick || decoded.InputCount != 0 ||
+                    decoded.EndTick != prefix.EndTick || decoded.InputCount != 0 || verifiedTerrain == null ||
                     !decoded.Timeline.Knowledge.SameWindow(cut.Timeline.Knowledge))
                     throw new InvalidDataException("Encoded situation changed during readback.");
                 var opening = source.Participants.Paired && source.Deployment is RidgeDeployment plan
@@ -276,7 +283,7 @@ namespace Crossing
                     : null;
                 string placement = p.Draw.HasValue ? $"draw {p.Draw}/{p.Assigned}" : $"roster {source.SeatCount}";
                 string label = $"{name} {key} {placement} at {prefix.EndTick}/{prefix.InputCount} {digest}";
-                return new Cut(key, decoded, terrain, p.Assigned, prefix.InputCount, prefix.FinalFingerprint,
+                return new Cut(key, decoded, verifiedTerrain, p.Assigned, prefix.InputCount, prefix.FinalFingerprint,
                     label, bytes, digest, opening);
             }
 
@@ -299,9 +306,9 @@ namespace Crossing
                         var next = Prepare(scope, inputs, key, setup);
                         var first = next.Restore(key);
                         saved = next;
-                        return Track(first, next.Label, snapshotEvery, fingerprintEvery);
+                        return Track(first, next.Label, snapshotEvery, fingerprintEvery, next.Terrain);
                     }
-                    return Track(saved.Restore(key), saved.Label, snapshotEvery, fingerprintEvery);
+                    return Track(saved.Restore(key), saved.Label, snapshotEvery, fingerprintEvery, saved.Terrain);
                 }
             }
 
@@ -413,13 +420,13 @@ namespace Crossing
                 // still restore before either command, at the original timer.
                 Require(!control.Apply(1, cancel) && control.Apply(0, cancel) && journal.InputCount == 5,
                     "The original recorder lost subsequent commands.");
-                var continued = RecordedMatch.Read(journal.Capture().Encode());
-                Require(!trace.Replayed(continued), "An earlier cursor covered commands appended after capture.");
-                continued.Verify();
+                Require(!trace.Replayed(journal.Capture()), "An earlier cursor covered commands appended after capture.");
+                var (continued, continuedEnd) = ReplayExport(control, journal, field);
+                var continuedStart = continued.Timeline.Open(continued.Timeline.At(1, 3), field).VerifiedGame;
                 var restoredLive = liveRecipe.Restore(capturedInput);
                 Require(continued.InputCount == 5 && continued.EndTick == 2 &&
-                    continued.Open(1, 3).VerifiedGame.SaveState().SequenceEqual(state) &&
-                    continued.Open(2, 5).VerifiedGame.SaveState().SequenceEqual(control.SaveState()) &&
+                    continuedStart.SaveState().SequenceEqual(state) &&
+                    continuedEnd.Applied == 5 && continuedEnd.VerifiedGame.SaveState().SequenceEqual(control.SaveState()) &&
                     restoredLive.Tick == 1 && restoredLive.SaveState().SequenceEqual(state) &&
                     restoredLive.Recording!.InputCount == 0 && Home(restoredLive).QueueTicks == paid.Duration,
                     "Continued replay or restored cut lost its exact cursor.");
@@ -660,7 +667,7 @@ namespace Crossing
                     game.Step();
                     return game;
                 }
-                Record(trio);
+                Record(trio, openingTerrain: deployment.Map);
                 CheckOpeningKnowledge(trio, trio.Recording!, staged:false);
                 Begin(trio);
                 var trioInputs = Inputs(trio, null, 3);

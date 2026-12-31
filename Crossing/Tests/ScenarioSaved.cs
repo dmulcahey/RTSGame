@@ -470,7 +470,7 @@ namespace Crossing
                 return (saved.Cut, saved.Bytes, saved.Game.CheckpointTerrain);
             }
 
-            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes) ReadSaved(string id, string directory,
+            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes, byte[]? ReplayedDigest) ReadSaved(string id, string directory,
                 byte[]? original = null, byte[]? authored = null, RidgeMap? openingTerrain = null)
             {
                 try { return Decode(id, directory, original, authored, openingTerrain); }
@@ -480,7 +480,7 @@ namespace Crossing
                 }
             }
 
-            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes) Decode(string id, string directory,
+            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes, byte[]? ReplayedDigest) Decode(string id, string directory,
                 byte[]? original, byte[]? authored, RidgeMap? prior)
             {
                 var recipe = ResolveRecipe(id);
@@ -523,7 +523,11 @@ namespace Crossing
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
                 recipe.VerifyHistory?.Invoke(game,cut);
-                return (game, values, cut, bytes);
+                // A late checkpoint can restore the right result without proving the prefix.
+                // Reuse only an opening-to-end replay of every input and verification mark.
+                byte[]? replayed = cursor.LoadedMark == 0 && cursor.VerifiedMarks == cut.FingerprintCount
+                    ? System.Security.Cryptography.SHA256.HashData(bytes) : null;
+                return (game, values, cut, bytes, replayed);
             }
 
             private static void CrossingHistory(Duel game, RecordedMatch cut)
@@ -738,6 +742,11 @@ namespace Crossing
                     game = saved.Game;
                     values = saved.Values;
                     recording = Register(game, game.Continue(saved.Cut), id, game.CheckpointTerrain);
+                    // Finish re-encodes the actual recorder and checks this digest. An appended
+                    // order, step or changed knowledge window still requires its own full replay.
+                    if (saved.ReplayedDigest != null && current.Value is Scenario owner)
+                        owner.matches.Single(t => ReferenceEquals(t.Capture, recording) &&
+                            ReferenceEquals(t.Game, game)).ReplayedDigest = saved.ReplayedDigest;
                 }
                 // The first sibling remains cold. On subsequent author runs
                 // preserve the same independent plan and deposit checks in replay.
