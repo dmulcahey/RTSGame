@@ -257,6 +257,12 @@ namespace Crossing
                         "pending", "roster", "allied", "scout" })
                     recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"retake-recovery-{seat}",
+                        Define(() => DuelChecks.AuthorRecoverySelection(seat),
+                            "Housed worker and observed wreck before reserving bridge escrow",
+                            (d,x) => DuelChecks.AtRecoverySelectionCut(d, x, seat), historyInputs:9,
+                            verifyHistory:(d,cut) => DuelChecks.VerifyRecoverySelectionHistory(d, cut, seat)));
                 recipes.Add("combat-archive-projectile-flight",
                     Define(DuelChecks.AuthorProjectileFlightArchive,
                         "Quiet minimum-speed Watch before staging archive flight grammar",

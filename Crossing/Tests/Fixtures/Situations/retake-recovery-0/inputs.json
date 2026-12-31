@@ -1,0 +1,13 @@
+{
+  "Seat": 0,
+  "Tick": 56,
+  "Home": 3,
+  "Resident": 5,
+  "Idle": 7,
+  "Wreck": 24,
+  "Engineer": 21,
+  "Rival": 22,
+  "Span": 10,
+  "NearY": -326000,
+  "FarY": -326000
+}

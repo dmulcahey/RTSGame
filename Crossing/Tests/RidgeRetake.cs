@@ -427,22 +427,105 @@ namespace Crossing
             Console.WriteLine("PASS unfunded recovery left the hull and balance unchanged");
         }
 
-        internal static void RecoverySelection(int seat)
-        {
-            // A selected engineer can release its own unspent bridge payment.
-            // A separate idle crew must not borrow it or interrupt it to strip.
-            var cfg = Preset((GridField("startAlloy"), 180), (GridField("capacity"), 12),
+        internal sealed record RecoverySelectionInputs(int Seat, int Tick, int Home, int Resident,
+            int Idle, int Wreck, int Engineer, int Rival, int Span, int NearY, int FarY);
+
+        private static RidgeConfig RecoverySelectionRules() =>
+            Preset((GridField("startAlloy"), 180), (GridField("capacity"), 12),
                 (GridField("fs.newBridge"), 150), (GridField("cu.newBridge"), 150),
                 (GridField("salvagePercent"), 50), (GridField("captureTicks"), 3));
+
+        internal static (Duel Game, RecoverySelectionInputs Inputs) AuthorRecoverySelection(int seat)
+        {
+            var cfg = RecoverySelectionRules();
             Console.WriteLine($"CHECK recovery seat {seat}: open matched deployment");
-            var d = DeployedMatch(cfg);
+            var ground = Scenario.Situation.Proposals(RidgeMap.Reference);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, survey: ground);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Deployment readiness");
             int home = Own(d, seat, Hull.Base).Id, resident = Own(d, seat, Hull.Worker).Id;
             Console.WriteLine($"CHECK recovery seat {seat}: shelter worker {resident} on {d.View(seat).Layout.Code}");
             Order(d, seat, Maneuver.Shelter, resident, home);
             Until(d, 20 * Rate, () => d.View(seat).Residents.Length == 1, "No sheltered worker");
             int idle = Own(d, seat, Hull.Worker).Id;
             Console.WriteLine($"CHECK recovery seat {seat}, tick {d.Tick}: select and stage local field works");
-            var (id, engineer, rival, crossing) = RecoveryEscrowSite(d, seat);
+            var (id, engineer, rival, span, near, far) = RecoveryEscrowSite(d, seat);
+            return (d, new RecoverySelectionInputs(seat, d.Tick, home, resident, idle, id, engineer, rival,
+                span, near, far));
+        }
+
+        internal static bool AtRecoverySelectionCut(Duel game, RecoverySelectionInputs input, int seat)
+        {
+            if (input.Seat != seat || game.Tick != input.Tick || game.Tick <= 0 || game.Solo ||
+                !game.AllActiveSeatsReady || !game.StagedSource || !game.Config.Equals(RecoverySelectionRules()))
+                return false;
+            var view = ShelterPacket(game, seat);
+            var map = view.Layout;
+            if (!map.IsField(input.Span) || map.BuiltMask.Contains(input.Span) ||
+                !map.CanBridge(input.Span, input.NearY, input.FarY))
+                return false;
+            return view.Stock == game.Config.StartAlloy &&
+                view.Residents.Length == 1 && view.Residents.Single().Id == input.Resident &&
+                view.Residents.Single().Host == input.Home &&
+                view.Wrecks.Length == 1 && view.Wrecks.Single() is { Reusable: true } wreck &&
+                wreck.Id == input.Wreck && view.ReportedContact(input.Home) is { Kind: Hull.Base } home &&
+                home.Seat == seat && view.ReportedContact(input.Idle) is { Kind: Hull.Worker, State: Work.Idle } idle &&
+                idle.Seat == seat && view.ReportedContact(input.Engineer) is { Kind: Hull.Worker, PaidAlloy: 0 } engineer &&
+                engineer.Seat == seat && idle.Id != engineer.Id &&
+                game.View(1 - seat).ReportedContact(input.Rival) is { Kind: Hull.Worker } rival && rival.Seat == 1 - seat;
+        }
+
+        internal static void VerifyRecoverySelectionHistory(Duel game, RecordedMatch cut, int seat)
+        {
+            Require(cut.StartTick == 0 && cut.EndTick == game.Tick && cut.Staged && !cut.StagedAtStart &&
+                cut.InputCount == 9, "Recovery lost the original ready, shelter and casualty history");
+            for (int s = 0; s < RidgeCapacity.PairedSeats; ++s)
+            {
+                var ready = cut.Input(s);
+                Require(ready.Origin == InputOrigin.Player && ready.Seat == s && ready.Tick == 0 &&
+                    ready.Accepted && ready.Order.Same(Ready), "Recovery lost an original readiness order");
+            }
+            var shelter = cut.Input(2);
+            var attack = cut.Input(8);
+            Require(shelter.Origin == InputOrigin.Player && shelter.Seat == seat && shelter.Tick == 0 &&
+                shelter.Accepted && shelter.Order.Action == Maneuver.Shelter &&
+                attack.Origin == InputOrigin.Player && attack.Seat == seat &&
+                attack.Accepted && attack.Order.Action == Maneuver.Attack && attack.Tick <= 20 * Rate &&
+                attack.Tick + 1 == cut.EndTick,
+                "Recovery lost the actual shelter order or lethal shot");
+            for (int i = 3; i < 8; ++i)
+            {
+                var edit = cut.Input(i);
+                Require(edit.Origin == InputOrigin.Fixture && edit.Seat == -1 && edit.Accepted &&
+                    edit.Tick == attack.Tick && edit.Data != null, "Recovery lost an original placement or damage fixture");
+            }
+            var timeline = cut.Timeline;
+            var cursor = timeline.Open(timeline.At(0, 0), game.CheckpointTerrain);
+            cursor.Advance(attack.Tick, 3);
+            var housed = cursor.VerifiedGame.View(seat).Residents;
+            Require(housed.Length == 1 && housed.Single().Id == shelter.Order.Unit &&
+                housed.Single().Host == shelter.Order.X,
+                "The replay did not shelter the actual ordered worker");
+            cursor.Advance(cut.EndTick, cut.InputCount);
+            var replayed = cursor.VerifiedGame;
+            int victim = attack.Order.X;
+            Require(replayed.View(seat).Events.Any(e => e.Tick == replayed.Tick &&
+                    e.Source == attack.Order.Unit && e.Target == victim && e.Phase == RidgeEventPhase.Instant && e.Lethal) &&
+                replayed.View(1 - seat).HonourRoll.Any(c => c.Lineage == victim && c.Members == 0) &&
+                replayed.SaveState().SequenceEqual(game.SaveState()) &&
+                Enumerable.Range(0, RidgeCapacity.PairedSeats).All(s =>
+                    SeatPacket(replayed.View(s)).SequenceEqual(SeatPacket(game.View(s)))),
+                "Recovery replay changed the casualty, crew loss, pre-escrow authority or either private report");
+        }
+
+        internal static void RecoverySelection(int seat)
+        {
+            var (d, input) = Scenario.Situation.Load<RecoverySelectionInputs>($"retake-recovery-{seat}", startGameplay: false);
+            var cfg = d.Config;
+            int home = input.Home, idle = input.Idle, engineer = input.Engineer, rival = input.Rival, id = input.Wreck;
+            var crossing = RidgeBridgePermit.Place(d.View(seat).Layout, engineer, input.Span, input.NearY, input.FarY);
+            // A selected engineer can release its own unspent bridge payment.
+            // A separate idle crew must not borrow it or interrupt it to strip.
+            using var gameplay = Scenario.TimedGameplay(d, $"recovery-selection-{seat}");
             // Escrow a new crossing. Repair is unavailable until the deck has been built.
             Console.WriteLine($"CHECK recovery seat {seat}, tick {d.Tick}: pay exact field permit {crossing.X}");
             CheckPermit(d, seat, new Directive(Maneuver.Engineer, engineer, crossing.X), false);
@@ -487,7 +570,8 @@ namespace Crossing
             Console.WriteLine($"PASS seat {seat}: mixed recovery selection, sheltered and queued capacity, refund and rebuild");
         }
 
-        private static (int HullId, int Engineer, int Rival, Directive Crossing) RecoveryEscrowSite(Duel d, int seat)
+        private static (int HullId, int Engineer, int Rival, int Span, int NearY, int FarY)
+            RecoveryEscrowSite(Duel d, int seat)
         {
             var map = d.OccupiedFixtureGround;
             int service = RetakeCrewDistance(map, Hull.Patrol);
@@ -531,8 +615,7 @@ namespace Crossing
                             int gun = TerrainStand(d, map, seat, Hull.Heavy, shot.X, shot.Y);
                             int id = TerrainStand(d, map, 1 - seat, Hull.Patrol, centre.X, centre.Y);
                             RetakeCasualty(d, seat, gun, id);
-                            var order = RidgeBridgePermit.Place(map, engineer, span, near, far);
-                            return (id, engineer, rival, order);
+                            return (id, engineer, rival, span, near, far);
                         }
                     }
                 }

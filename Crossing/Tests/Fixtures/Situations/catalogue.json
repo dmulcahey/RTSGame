@@ -70,6 +70,12 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST": [
+      "retake-recovery-0"
+    ],
+    "DUEL_MANAGED.RetakeChecks.RECOVERY_SECOND": [
+      "retake-recovery-1"
+    ],
     "DUE_WORK.FieldSelection": [
       "due-idle-roster"
     ],
@@ -178,6 +184,18 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "RETAKE.RetakeChecks.RECOVERY_FIRST": [
+      "retake-recovery-0"
+    ],
+    "RETAKE.RetakeChecks.RECOVERY_SECOND": [
+      "retake-recovery-1"
+    ],
+    "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
+      "retake-recovery-0"
+    ],
+    "RIDGE_MANAGED.RetakeChecks.RECOVERY_SECOND": [
+      "retake-recovery-1"
+    ],
     "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Denial": [
       "faction-denial-normal-0",
       "faction-denial-normal-1",
@@ -249,6 +267,12 @@
     ],
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
+    ],
+    "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
+      "retake-recovery-0"
+    ],
+    "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_SECOND": [
+      "retake-recovery-1"
     ],
     "ROSTER_AI.eight-ai": [
       "roster-controllers-eight-ai"
