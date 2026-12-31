@@ -34,7 +34,8 @@ namespace Crossing
             int paths=0;
             double minSpacing=double.MaxValue,longest=0;
             bool curved=false;
-            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved);
+            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved,
+                retainFailedApproach:true);
             Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutRoutes={paths}");
         }
     }

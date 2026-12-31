@@ -500,7 +500,7 @@ namespace Crossing
         // A rally can select another clear door. An open deck may serve
         // a spur without an independent route between the two settlements.
         private static double ScoutApproach(RidgeMap land,RidgeDeployment deployment,int seat,int seed,
-            string label,ref int paths)
+            string label,ref int paths,Duel.RecordingCheckpoint? opening)
         {
             var rules=deployment.Config;
             int pad=deployment[seat].Pad,far=deployment[1-seat].Pad;
@@ -519,6 +519,7 @@ namespace Crossing
             }
             var target=deployment.Home(1-seat).Pickup;
             int tried=0,incomplete=0;
+            var attempts=opening.HasValue ? new List<(int Exit,int X,int Y,Battlefield.RouteResolution Result)>() : null;
             for(int i=0;i<RidgeSite.ExitCount;i++)
             {
                 var door=RidgeConvoy.Door(home.Site,Hull.Scout,i);
@@ -528,6 +529,7 @@ namespace Crossing
                 tried++;
                 var leg=RidgeConvoy.PlanLeg(null,land,Hull.Scout,door.X,door.Y,target.X,target.Y);
                 if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete++;
+                attempts?.Add((i,door.X,door.Y,leg.Resolution));
                 var route=leg.AsStack();
                 if(route==null) continue;
                 double length=CheckSurveySegments(land,route,door,target,Hull.Scout,label+" ");
@@ -559,8 +561,32 @@ namespace Crossing
                 paths++;
                 return length;
             }
-            throw new InvalidOperationException($"{label} {land.Code} no verified scout route from {tried} fitting exits " +
+            var failure=new InvalidOperationException($"{label} {land.Code} no verified scout route from {tried} fitting exits " +
                 $"at {home.Site.X}/{home.Site.Y} to {target}: {incomplete} Incomplete, {tried-incomplete} Unreachable");
+            if(opening is { } checkpoint)
+            {
+                string? recoveryError=null;
+                try
+                {
+                    var restored=checkpoint.Restore();
+                    using var evidence=Scenario.Record(restored,origin:"private scout approach");
+                    failure.Data["Match"]=restored;
+                    var terrain=restored.CheckpointTerrain;
+                    Require(terrain.HasPrivateDeposits && terrain.SameSurvey(land) &&
+                        terrain.SameDeposits(deployment.Map) && checkpoint.State.SequenceEqual(restored.SaveState()),
+                        "Recovered scout approach changed the occupied checkpoint");
+                    var pair=RidgeDeployment.CreatePair(deployment.Roster,terrain,restored.Config,deployment.RequestedDraw);
+                    Require(pair.AssignedDraw==deployment.AssignedDraw && pair[seat].Equals(deployment[seat]) &&
+                        pair[1-seat].Equals(deployment[1-seat]) && pair.Home(1-seat).Pickup==target,
+                        "Recovered scout approach changed a start or the target pickup");
+                }
+                catch(Exception error) when(HostRecordings.OptionalCaptureError(error)) { recoveryError=error.Message; }
+                failure.Data["Expected"]="A swept Scout route from a fitting headquarters exit to the selected opposing pickup";
+                failure.Data["Actual"]=new { seed, survey=land.SurveyStamp, deployment.RequestedDraw, deployment.AssignedDraw,
+                    seat, hull=Hull.Scout.ToString(), target=new { target.X,target.Y },
+                    attempts=attempts!.Select(row=>new { row.Exit,row.X,row.Y,result=row.Result.ToString() }).ToArray(), recoveryError };
+            }
+            throw failure;
         }
 
         private static void Survey(int count)
@@ -630,7 +656,7 @@ namespace Crossing
             Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} districtRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestDistrictMetres={longest*.001:F1}");
         }
         private static void CheckSurveyPairs(RidgeMap host,int seed,ref int paths,ref double minSpacing,
-            ref double longest,ref bool curved)
+            ref double longest,ref bool curved,bool retainFailedApproach=false)
         {
             var checkedHomes=new HashSet<(int Seat,int Pad)>();
             var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
@@ -645,6 +671,9 @@ namespace Crossing
                     (draw==deployment.AssignedDraw)==(deployment.DrawChange.Length==0),
                     $"{host.Code} unresolved opening substitution");
                 var land=OccupiedPair(deployment);
+                // The public seed cannot recreate the authority's sampled deposits.
+                // Pin this exact occupied opening before checking either direction.
+                var opening=retainFailedApproach ? new Duel(deployment).CaptureCheckpoint() : (Duel.RecordingCheckpoint?)null;
                 for(int seat=0;seat<roster.Count;seat++)
                 {
                     int home=deployment[seat].Pad;
@@ -668,7 +697,7 @@ namespace Crossing
                             .Any(p=>RidgeConvoy.Fits(land,Hull.Patrol,p.X,p.Y)),
                         $"{label} no construction or muster space");
                     curved|=CheckHomeAccess(land,start,home,label,seed==0);
-                    longest=Math.Max(longest,ScoutApproach(land,deployment,seat,seed,label,ref paths));
+                    longest=Math.Max(longest,ScoutApproach(land,deployment,seat,seed,label,ref paths,opening));
                 }
             }
             Require(checkedHomes.Count>=roster.Count,$"{host.Code} missing occupied starts");
