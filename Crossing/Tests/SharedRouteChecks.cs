@@ -990,7 +990,32 @@ namespace Crossing
                 CapacityReplay(record,game);
                 Scenario.Situation.CheckResult(game,record,record.Capture());
             }
-            game.CheckRouteLease(orders.AsSpan(0,2).ToArray());
+            var lease=orders.AsSpan(0,2).ToArray();
+            // This control temporarily replaces a seat's route projection.
+            // Compare the actual decisions and final legal reports without
+            // treating that injected transient projection as a played prefix.
+            Scenario.Situation.CompareDirect(PreparedMarchSituation,inputs,game,"route-lease",() =>
+            {
+                using var decisions=game.Record();
+                game.CheckRouteLease(lease);
+                var stopFirst=new Directive(Maneuver.Stop,lease[0].Unit);
+                var expected=new[]{stopFirst,new Directive(Maneuver.Stop,lease[1].Unit),lease[0],lease[1],stopFirst,lease[0]};
+                Require(decisions.InputCount==expected.Length,"Route lease lost one of its six decisions");
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                for(int i=0;i<expected.Length;i++)
+                {
+                    var row=decisions.Input(i);
+                    Require(row.Tick==game.Tick && row.Seat==0 && row.Origin==InputOrigin.Player &&
+                        row.Order.Same(expected[i]) && (i==2 || row.Accepted),$"Changed route-lease decision {i}");
+                    writer.Write(row.Tick);
+                    writer.Write(row.Seat);
+                    writer.Write((byte)row.Origin);
+                    writer.Write(row.Accepted);
+                    DirectiveCodec.Write(writer,row.Order);
+                }
+                return (bytes.ToArray(),decisions.InputCount);
+            },validEndReport:true);
         }
 
         // Exercise fractional starts on today's survey. Both scouts leave
@@ -1175,6 +1200,16 @@ namespace Crossing
                 return result.Encode();
             }
 
+            void CheckChanges(Duel game,BerthOrdersInputs inputs,ShoreSite site,string mode)
+            {
+                Scenario.Situation.CompareDirect(BerthOrdersSituation,inputs,game,mode,()=>
+                {
+                    byte[] evidence=Array.Empty<byte>();
+                    Scenario.Isolated(()=>evidence=game.CheckBerthChanges(inputs.Boat,inputs.Dock,site));
+                    return (evidence,0);
+                },validEndReport:false);
+            }
+
             // Keep the uninterrupted scan as the control. Only the identical
             // authored setup is shared. Each branch issues and replays its own
             // real orders and owns its own candidate scratch.
@@ -1195,7 +1230,7 @@ namespace Crossing
 
                 var scan=Return(source,record,inputs,scan:true);
                 record.Dispose();
-                Scenario.Isolated(()=>source.CheckBerthChanges(inputs.Boat,inputs.Dock,site));
+                CheckChanges(source,inputs,site,"scan-berth-changes");
                 using var indexRecord=indexed.Recording!;
                 comparison=(indexed,inputs,site,scan,Return(indexed,indexRecord,inputs,scan:false));
             }
@@ -1204,7 +1239,7 @@ namespace Crossing
             // near, dead, unknown and foreign claims on that same live game.
             Scenario.Probe(RecordedReturns);
             var (indexed,inputs,site,scan,index)=comparison ?? throw new InvalidOperationException("Missing berth comparison");
-            Scenario.Isolated(()=>indexed.CheckBerthChanges(inputs.Boat,inputs.Dock,site));
+            CheckChanges(indexed,inputs,site,"indexed-berth-changes");
             Require(scan.SequenceEqual(index),"Berth indexing changed recorded commands or movement");
         }
 
@@ -2335,8 +2370,16 @@ namespace Crossing
                 $"Berth work (scan={scan}), sites={berthSites}, plans={berthPlans}, bodies={berthBodies}/{units.Count}");
         }
 
-        internal void CheckBerthChanges(int id,int dock,ShoreSite site)
+        internal byte[] CheckBerthChanges(int id,int dock,ShoreSite site)
         {
+            using var evidence=new MemoryStream();
+            using var writer=new BinaryWriter(evidence);
+            void Check(bool actual,bool expected,string failure)
+            {
+                writer.Write(actual);
+                Require(actual==expected,failure);
+            }
+
             var ship=Find(id)!;
             var pier=Find(dock)!;
             int seat=ship.Seat;
@@ -2344,40 +2387,49 @@ namespace Crossing
             var remote=layout.Coast!.Shoals[^1];
             var owner=RidgeAdd(seat,Hull.Skimmer,remote);
             bool Occupied() => OccupiedBerth(ship,dock,site);
-            Require(!Occupied(),"Unassigned boat claimed a berth");
+            Check(Occupied(),false,"Unassigned boat claimed a berth");
             owner.Returning=true;
             owner.Receiver=dock;
-            Require(Occupied() && !BlockedApproach(site,ship),"Remote reservation or inbound distance changed");
+            Check(Occupied(),true,"Remote reservation was ignored");
+            Check(BlockedApproach(site,ship),false,"Remote reservation blocked inbound");
             owner.Receiver=ship.Id;
-            Require(!Occupied(),"Retarget kept the old berth");
+            Check(Occupied(),false,"Retarget kept the old berth");
             owner.Receiver=dock;
-            Require(Occupied(),"Lost repeated claim");
+            Check(Occupied(),true,"Lost repeated claim");
             owner.Receiver=-1;
-            Require(!Occupied(),"Release without movement left a claim");
+            Check(Occupied(),false,"Release without movement left a claim");
             int spacing=site.Marine.Separation;
             // Extend away from the berth. With an oblique lip, always
             // adding X can put this witness inside the projected lane.
             int sign=site.Exit.X<site.Berth.X ? -1 : 1;
             owner.X=site.Exit.X+sign*spacing;
             owner.Y=site.Exit.Y;
-            Require(!Occupied(),"Exact hull spacing occupied the slip");
+            Check(Occupied(),false,"Exact hull spacing occupied the slip");
             owner.X-=sign*.25;
-            Require(Occupied(),"Rounded position hid a sub-millimetre intrusion");
+            Check(Occupied(),true,"Rounded position hid a sub-millimetre intrusion");
             owner.Receiver=dock;
-            Require(Occupied() && BlockedApproach(site,ship),"Near inbound claim missed");
+            Check(Occupied(),true,"Near inbound claim missed");
+            Check(BlockedApproach(site,ship),true,"Near inbound claim did not block approach");
             owner.Health=0;
-            Require(!Occupied() && !BerthClaimed(ship,dock) && !BlockedApproach(site,ship),"Dead hull held a berth");
+            Check(Occupied(),false,"Dead hull occupied the berth");
+            Check(BerthClaimed(ship,dock),false,"Dead hull kept a berth claim");
+            Check(BlockedApproach(site,ship),false,"Dead hull blocked the approach");
             units.Remove(owner);
             ship.X=ship.TargetX=remote.X;
             ship.Y=ship.TargetY=remote.Y;
-            Require(SeaLaunch(pier,site),"Empty approach did not admit a launch");
-            Require(Departure(pier,site,out var parking) && parking!=site.Exit,"Missing open departure");
+            Check(SeaLaunch(pier,site),true,"Empty approach did not admit a launch");
+            Check(Departure(pier,site,out var parking),true,"Missing open departure");
+            Require(parking!=site.Exit,"Open departure stopped at the exit");
+            writer.Write(parking.X);
+            writer.Write(parking.Y);
             var other=RidgeAdd(1-seat,Hull.Ferry,site.At(site.Pier.ExitDistance+spacing-1));
-            Require(!RidgeVisible(seat,other) && !Occupied() && !SeaLaunch(pier,site),
-                "Undisclosed hull influenced planning or was ignored by physical launch");
+            Check(RidgeVisible(seat,other),false,"Foreign hull was disclosed early");
+            Check(Occupied(),false,"Undisclosed hull influenced planning");
+            Check(SeaLaunch(pier,site),false,"Physical launch ignored an undisclosed hull");
             ship.X=site.Exit.X;
             ship.Y=site.Exit.Y;
-            Require(RidgeVisible(seat,other) && Occupied(),"Disclosed hull did not block the approach");
+            Check(RidgeVisible(seat,other),true,"Nearby foreign hull remained undisclosed");
+            Check(Occupied(),true,"Disclosed hull did not block the approach");
             other.X=remote.X;
             other.Y=remote.Y;
             other.Receiver=dock;
@@ -2386,11 +2438,19 @@ namespace Crossing
             other.TargetY=parking.Y;
             ship.X=remote.X;
             ship.Y=remote.Y;
-            Require(!Occupied() && Departure(pier,site,out var goal) && goal==parking,
-                "Foreign receiver or destination leaked into a berth choice");
+            Check(Occupied(),false,"Foreign receiver leaked into a berth choice");
+            Check(Departure(pier,site,out var goal),true,"Foreign claim prevented departure");
+            Require(goal==parking,"Foreign destination changed the berth choice");
+            writer.Write(goal.X);
+            writer.Write(goal.Y);
             ship.TargetX=parking.X;
             ship.TargetY=parking.Y;
-            Require(Departure(pier,site,out goal) && goal!=parking,"Owner's parking claim was ignored");
+            Check(Departure(pier,site,out goal),true,"Owner's parking claim prevented departure");
+            Require(goal!=parking,"Owner's parking claim was ignored");
+            writer.Write(goal.X);
+            writer.Write(goal.Y);
+            writer.Flush();
+            return evidence.ToArray();
         }
 
         internal void CheckSkimmerRoute(int id,int dock,ShoreSite slip)
