@@ -561,8 +561,25 @@ class BatchEditor(unittest.TestCase):
             editor.invoke("command", "editor", "quit")
         cli.assert_not_called()
 
+    upm_pipe = ("[Unity Package Manager (Upm)]\nApplication terminated due to an uncaught exception:\n"
+                "  Error: write EPIPE\n    at WriteWrap.onWriteComplete (node:internal/test:61:2) {\n"
+                "  errno: -32,\n  code: 'EPIPE',\n  syscall: 'write'\n}\n")
+
+    def test_helper_failure_needs_native_cleanup_even_without_pipeline(self):
+        # The import reader uses the same check without a Pipeline server.
+        editor = Editor(self.project)
+        editor.log = self.logs / "import.log"
+        event = self.pipeline_startup(editor) + "CodeReloadManager destroyed\n" + self.upm_pipe
+        with self.assertRaisesRegex(ValueError, "uncaught exception"):
+            editor_pipeline.verify_editor_log(event, self.project)
+
     def test_pipeline_rejects_incomplete_or_foreign_shutdown(self):
+        upm = self.upm_pipe
         for case, error in (("split", None), ("whole", None), ("startup", "Incomplete Editor shutdown"),
+                            ("late pipe", None), ("early pipe", "uncaught exception"),
+                            ("other failure", "uncaught exception"), ("unknown writer", "uncaught exception"),
+                            ("repeated failure", "uncaught exception"), ("wrong code", "uncaught exception"),
+                            ("short pipe", "uncaught exception"), ("extra failure", "uncaught exception"),
                             ("reload", "Incomplete Editor shutdown"), ("restart", "Incomplete Editor shutdown"),
                             ("missing", "Missing fresh Pipeline"),
                             ("wrong project", "Wrong engine, project or Editor mode"),
@@ -598,6 +615,20 @@ class BatchEditor(unittest.TestCase):
             if case == "restart":
                 restart = "[Pipeline] Pipeline started (HTTP port 7800, protocol transport port 52742)\n"
                 teardown = teardown.replace("Cleanup mono\n", restart + "Cleanup mono\n")
+            if case in {"early pipe", "repeated failure"}:
+                startup += upm
+            if case in {"late pipe", "repeated failure"}:
+                teardown += upm
+            if case == "wrong code":
+                teardown += upm.replace("code: 'EPIPE'", "code: 'EIO'")
+            if case == "extra failure":
+                teardown += upm.replace("write EPIPE", "write EPIPE\n  Error: read EIO")
+            if case == "short pipe":
+                teardown += upm.split("    at ")[0]
+            if case == "other failure":
+                teardown += upm.replace("write EPIPE", "read EIO")
+            if case == "unknown writer":
+                teardown += upm.split("\n", 1)[1]
             if case == "current leak":
                 teardown += "Mesh: Destroy may not be called from edit mode\n"
             if case != "missing":
@@ -611,6 +642,10 @@ class BatchEditor(unittest.TestCase):
                 if error:
                     with self.assertRaisesRegex(ValueError, error):
                         editor.stop()
+                elif case == "late pipe":
+                    with patch("sys.stderr", new_callable=io.StringIO) as report:
+                        editor.stop()
+                    self.assertIn("EPIPE after Editor shutdown", report.getvalue())
                 else:
                     editor.stop()
                 self.assertEqual(wait.call_count, 2)

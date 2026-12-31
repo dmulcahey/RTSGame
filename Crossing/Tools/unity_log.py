@@ -21,6 +21,21 @@ def verify_editor_log(text, project, *, log=None, engine=None):
                     for index, line in enumerate(lines) if re.match(r"^\s*-logFile(?:\s|=|$)", line)]
         if operands != [[str(log)]]:
             raise ValueError("Editor log belongs to a different invocation.")
+    # A clean Editor exit alone can conceal an earlier helper failure.
+    # UPM may still write to the closed pipe after native teardown. Report
+    # that precise sequence without excusing faults while the Editor runs.
+    fatal = "Application terminated due to an uncaught exception:"
+    if fatal in text:
+        # Keep the exception tied to its writer and the end of this run,
+        # allowing stack line numbers to vary with the bundled runtime.
+        prefix, marker, event = text.rpartition("\nCodeReloadManager destroyed\n")
+        failure = (r"\[Unity Package Manager \(Upm\)\]\n" + re.escape(fatal) +
+                   r"\n  Error: write EPIPE\n(?:    at [^\n]+\n)*    at [^\n]+ \{\n"
+                   r"  errno: -32,\n  code: 'EPIPE',\n  syscall: 'write'\n\}\s*")
+        if (not marker or "Cleanup mono" not in prefix.splitlines() or text.count(fatal) != 1
+                or not re.search("(?m)^" + failure + r"\Z", event)):
+            raise ValueError("Editor log records an uncaught exception. Inspect the affected process.")
+        print("Unity Package Manager reported EPIPE after Editor shutdown.", file=sys.stderr)
     return lines
 
 
