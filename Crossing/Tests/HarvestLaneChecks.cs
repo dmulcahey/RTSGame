@@ -1468,7 +1468,7 @@ namespace Crossing
 
         internal static void ValidateHarvestLaneCoverage(Checks.Family[] cases)
         {
-            Action[] originals={FrontierReceivingTraffic,HarvestServiceFrontage,HarvestPaidTower,ResourceGeometry,
+            Action[] originals={FrontierReceivingTraffic,PortablePickupRecoveryMatched,HarvestServiceFrontage,HarvestPaidTower,ResourceGeometry,
                 PaidBridgeRetry,PaidSite,EconomicBodies,WorkingBridge,
                 SupplyCompetition,RecordedSupply,SupplyVolume,PickupChanges,ReservationStorage,ReservationOrders};
             foreach(Action original in originals)

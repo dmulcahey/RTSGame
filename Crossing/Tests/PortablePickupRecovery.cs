@@ -7,6 +7,24 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal void CheckPickupTraffic(int workerId,int foreignId,bool ordered)
+        {
+            var worker=Find(workerId)!;
+            var body=Find(foreignId)!;
+            if(worker.Seat==body.Seat || !RidgeVisible(worker.Seat,body) ||
+                (body.Path is { Count:>0 })!=ordered || body.Stalled!=0)
+                throw new InvalidOperationException("Expected a disclosed body with the requested private order");
+            var index=candidates??=new CandidateGrid();
+            index.BuildSensors(this,null);
+            foreach(var grid in new CandidateGrid?[]{null,index})
+            {
+                using var scratch=new DetourScratch(this);
+                Parked(worker,worker.X,worker.Y,grid,scratch.Boxes,keepDestination:false);
+                if(!scratch.Boxes.Any(b=>b.L+b.R==2*body.MapX && b.T+b.B==2*body.MapY))
+                    throw new InvalidOperationException("A disclosed pickup obstacle disappeared with its private order");
+            }
+        }
+
         internal (int Slot,int Stalled,int Nominal,int Body) PortablePickupProbe(int workerId,int lane)
         {
             var worker=Find(workerId) ?? throw new InvalidOperationException("Missing authored pickup worker");
@@ -157,6 +175,45 @@ namespace Crossing
             PortablePickupRecovery(setup,occupied,allOccupied:true);
         }
 
+        private static void PickupOrderPrivacy(PickupSetup setup,Duel stalled)
+        {
+            var (seat,carrier)=(setup.Seat,setup.Carrier);
+            var worker=Actor(stalled,seat,carrier);
+            int gap=Duel.Gap(Hull.Worker,Hull.Worker,stalled.Scale);
+            // Place a disclosed worker off the apron. Only its owner's
+            // queued motion differs when the stalled worker has to replan.
+            var map=stalled.View(seat).Layout;
+            var lanes=from dx in new[]{-1,1,0}
+                      from dy in new[]{-1,1,0}
+                      where dx!=0 || dy!=0
+                      let p=(X:worker.X+dx*3*gap,Y:worker.Y+dy*3*gap)
+                      let q=(X:p.X+dx*gap,Y:p.Y+dy*gap)
+                      where stalled.OpenProjectStand(Hull.Worker,p.X,p.Y) &&
+                          stalled.OpenProjectStand(Hull.Worker,q.X,q.Y) &&
+                          RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,q.X,q.Y) &&
+                          setup.Faces.All(f=>!Duel.TargetOverlap(Hull.Worker,f.X,f.Y,Hull.Worker,p.X,p.Y,map.Scale))
+                      select (p,q);
+            var lane=lanes.First();
+            var situation=new Scenario.Situation("r55/traffic/disclosed-body",1,Scenario.Origin.Authored);
+            var input=situation.Capture(stalled);
+            (int Slot,(int X,int Y)[] Route) Retry(bool order)
+            {
+                var d=situation.Restore(input);
+                int foreign=d.StageLandmarkActor(1-seat,Hull.Worker,lane.p.X,lane.p.Y);
+                if(order) Scenario.Order(d,1-seat,new Directive(Maneuver.March,foreign,lane.q.X,lane.q.Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+                var contact=d.View(seat).ReportedContact(foreign);
+                Require(contact is {HasOwnerFacts:false} && At(contact,lane.p),"Foreign order changed the visible pickup pose");
+                d.CheckPickupTraffic(carrier,foreign,order);
+                Advance(d,1);
+                return (d.PortablePickupProbe(carrier,PortableFreeLane).Slot,d.OrderedNorth(carrier));
+            }
+            var stopped=Retry(false);
+            var departing=Retry(true);
+            Require(stopped.Slot==PortableFreeLane && departing.Slot==stopped.Slot && stopped.Route.Length>0 &&
+                stopped.Route.SequenceEqual(departing.Route),"A private foreign order changed the pickup retry");
+        }
+
         private static void PortablePickupRecovery(PickupSetup setup,Duel d,bool allOccupied)
         {
             var map=d.View(setup.Seat).Layout;
@@ -184,6 +241,7 @@ namespace Crossing
                 Require((d.PortablePickupProbe(carrier,lane).Body!=0)==(allOccupied || lane!=freeLane),
                     $"Unexpected actual body on authored alternate face {lane}");
 
+            if(!allOccupied) PickupOrderPrivacy(setup,d);
             Advance(d,1);
             Require(d.PortablePickupProbe(carrier,1).Body==blocker,"The nominal alternate unexpectedly cleared before the ordinary retry");
             var chosen=d.PortablePickupProbe(carrier,freeLane);
