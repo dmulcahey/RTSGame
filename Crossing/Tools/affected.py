@@ -191,6 +191,8 @@ def owner_checks(area, paths):
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
     elif area == "synthetic":
         required.update(("SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"))
+        if any(p.startswith("Tests/Fixtures/Scenarios/position-issue-authority/") for p in paths):
+            required.update((EXAMPLES, "Tools/test_positions.py"))
     elif area == "position issue":
         required.update((EXAMPLES, "scenario-examples", "Tools/test_positions.py", "Tools/test_checks.py"))
     elif area == "examples":

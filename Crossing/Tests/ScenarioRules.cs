@@ -80,10 +80,12 @@ namespace Crossing
 
         internal static RecordedMatch Capture(RidgeConfig config, int seed, int starts, int ticks, bool solo,
             int? guardProjectileSpeed = null)
+            => Capture(Start(config, seed, starts, solo, guardProjectileSpeed), ticks);
+
+        internal static RecordedMatch Capture(Duel game, int ticks)
         {
-            var game = Start(config, seed, starts, solo, guardProjectileSpeed);
             using var recording = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
-            if (solo)
+            if (game.Solo)
             {
                 // A local human commits once. The production host owns the
                 // computer seat, controller cadence, readiness and clock.

@@ -82,6 +82,9 @@ class Routing(unittest.TestCase):
                              set(plan["checks"]))
             with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                 affected.selection([path], {}, inventory)
+        authority = "Crossing/Tests/Fixtures/Scenarios/position-issue-authority/deposits.json"
+        plan = affected.selection([authority], {}, fixtures)
+        self.assertLessEqual({"SYNTHETIC_INPUT", "Tools/test_positions.py", "scenario-examples"}, set(plan["checks"]))
         for part in ("PositionIssueFixture.cs", "Fixtures/PositionIssue/match.rcm",
                      "Fixtures/PositionIssue/issue.json", "Fixtures/PositionIssue/steps.json"):
             plan = affected.selection(["Crossing/Tests/" + part], {}, inventory)

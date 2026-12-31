@@ -16,16 +16,23 @@ namespace Crossing
                 Directory.Exists(output) || File.Exists(output))
                 throw new ArgumentException("Choose a fresh absolute synthetic capture root.");
             const int seed = 68231, tick = 3, seat = 0, headquarters = 3;
-            var source = ScenarioRules.Capture(RidgeConfig.Standard, seed, 0, tick, solo: true);
+            // Reopen the same private geology before asking production to assign the homes.
+            var rules = RidgeConfig.Standard;
+            var survey = Scenario.Situation.DepositSurvey(RidgeMap.Generate(seed, coverCount: rules.CoverCount),
+                "position-issue-authority", nameof(PositionIssueFixture));
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, true, survey, 0);
+            var source = ScenarioRules.Capture(game, tick);
             if (source.EndTick != tick || source.Staged || source.SnapshotEvery != 60 || source.FingerprintEvery != 15)
                 throw new InvalidDataException("Expected the synthetic three-tick Solo recording with 60/15 capture cadence.");
 
             var replay = new RidgeWatch(source);
             replay.Seek(tick, source.InputCount);
             DuelView view = replay.Display(seat);
-            if (!view.Solo || view.Seat != seat ||
-                view.Units.Single(c => c.Seat == seat && c.Kind == Hull.Base).Id != headquarters)
-                throw new InvalidDataException("Wrong synthetic Solo headquarters or audience.");
+            var home = view.Units.Single(c => c.Seat == seat && c.Kind == Hull.Base);
+            if (!view.Solo || view.Seat != seat || home.Id != headquarters ||
+                (home.X, home.Y, replay.Applied) != (-1285000, -651000, 14))
+                throw new InvalidDataException($"Wrong synthetic Solo headquarters, audience or cursor at draw {game.StartDraw}, " +
+                    $"position ({home.X}, {home.Y}), {replay.Applied} orders.");
 
             var note = new MatchIssue(view, seat, new[] { headquarters }, headquarters, IssueTest.Actor, replay.RecordingApplied)
                 { description = "Synthetic checkout position issue" };
