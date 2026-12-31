@@ -138,13 +138,125 @@ namespace Crossing
                 return (game, values, cut);
             }
 
+            // The original setup runs only for explicit equivalence checks. Both
+            // passes use the registered case body, including its independent oracles.
+            private sealed class Comparison
+            {
+                private readonly HashSet<string> required;
+                internal readonly bool Author;
+                internal Comparison(bool author, HashSet<string> required)
+                { Author = author; this.required = required; }
+                internal readonly HashSet<string> Used = new(StringComparer.Ordinal);
+                internal readonly Dictionary<MatchRecording, (string Id, int Index, string Start)> Active = new();
+                internal readonly List<(string Id, string Start, string End, int Commands)> Results = new();
+
+                internal void Begin(string id, Duel game, object values, MatchRecording recording)
+                {
+                    if (!required.Contains(id) || !ResolveRecipe(id).AtBoundary(game, values))
+                        throw new InvalidDataException($"Unexpected start for {id}.");
+                    Used.Add(id);
+                    Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
+                }
+
+                internal void End(Duel game, MatchRecording recording, RecordedMatch history)
+                {
+                    if (!Active.Remove(recording, out var cut)) return;
+                    using var bytes = new MemoryStream();
+                    using var writer = new BinaryWriter(bytes, Encoding.UTF8, true);
+                    if (history.InputCount < cut.Index) throw new InvalidDataException("Lost pre-cut input.");
+                    for (int i = cut.Index; i < history.InputCount; ++i)
+                    {
+                        var input = history.Input(i);
+                        writer.Write(input.Tick);
+                        writer.Write(input.Seat);
+                        writer.Write((byte)input.Origin);
+                        writer.Write(input.Accepted);
+                        DirectiveCodec.Write(writer, input.Order);
+                        writer.Write(input.Data?.Length ?? -1);
+                        if (input.Data != null) writer.Write(input.Data);
+                    }
+                    Results.Add((cut.Id, cut.Start, State(game, bytes.ToArray()), history.InputCount - cut.Index));
+                }
+
+                private static string State(Duel game, byte[] extra)
+                {
+                    using var bytes = new MemoryStream();
+                    using var writer = new BinaryWriter(bytes, Encoding.UTF8, true);
+                    writer.Write(Hash(extra));
+                    writer.Write(Hash(game.SaveState()));
+                    var window = MatchKnowledge.Window(game, MatchRecording.Checkpoint(game, 0));
+                    writer.Write(window.WindowBytes);
+                    window.WriteWindow(writer);
+                    for (int seat = 0; seat < game.SeatCount; seat++)
+                        DuelWire.WriteView(writer, game.View(seat));
+                    return Hash(bytes.ToArray());
+                }
+            }
+
+            private static readonly System.Threading.AsyncLocal<Comparison?> comparison = new();
+
+            internal static void CheckResult(Duel game, MatchRecording source, RecordedMatch history) =>
+                comparison.Value?.End(game, source, history);
+
+            internal static void CompareCase(string key)
+            {
+                if (!OwnsRecordingRoot(Home))
+                    throw new InvalidOperationException("Compare a saved case only in a case-owned recording directory.");
+                var pieces = key.Split('.', 2);
+                using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), 1 << 20));
+                if (comparison.Value != null || pieces.Length != 2 || !Checks.CanRecordCase(pieces[0], pieces[1]) ||
+                    catalogue.RootElement.GetProperty("version").GetInt32() != 1 ||
+                    !catalogue.RootElement.GetProperty("cases").TryGetProperty(key, out var group))
+                    throw new InvalidDataException($"Unknown local saved case {key}.");
+                var ids = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var element in group.EnumerateArray())
+                    if (element.GetString() is not string id || !Known(id) || !ids.Add(id))
+                        throw new InvalidDataException("Invalid saved case membership.");
+                if (ids.Count == 0) throw new InvalidDataException("Empty saved case.");
+                Comparison Run(bool author)
+                {
+                    var run = new Comparison(author, ids);
+                    comparison.Value = run;
+                    try
+                    {
+                        Checks.RepeatCase(pieces[0], pieces[1]);
+                        if (!run.Used.SetEquals(ids) || run.Active.Count != 0 || run.Results.Count < ids.Count)
+                            throw new InvalidDataException($"Missing required transition in {key}.");
+                        return run;
+                    }
+                    finally { comparison.Value = null; }
+                }
+                var original = Run(true);
+                var restored = Run(false);
+                if (!original.Results.SequenceEqual(restored.Results))
+                    throw new InvalidDataException($"Changed state, commands or player knowledge in {key}.");
+                Console.WriteLine($"EQUIVALENT {key} branches={restored.Results.Count} commands={restored.Results.Sum(r => r.Commands)}");
+            }
+
             internal static (Duel Game, T Inputs) Load<T>(string id) where T : class
             {
-                if (ResolveRecipe(id).Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
-                var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
-                Register(saved.Game, saved.Game.Continue(saved.Cut), id);
-                Scenario.StartTimedGameplay(saved.Game);
-                return (saved.Game, (T)saved.Values);
+                var recipe = ResolveRecipe(id);
+                if (recipe.Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
+                var run = comparison.Value;
+                Duel game;
+                object values;
+                MatchRecording recording;
+                if (run?.Author == true)
+                {
+                    (game, values) = recipe.Author();
+                    recording = game.Recording ?? Record(game,
+                        MatchRecording.DefaultSnapshotEvery, MatchRecording.DefaultFingerprintEvery);
+                }
+                else
+                {
+                    var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
+                    game = saved.Game;
+                    values = saved.Values;
+                    recording = Register(game, game.Continue(saved.Cut), id);
+                }
+                run?.Begin(id, game, values, recording);
+                Scenario.StartTimedGameplay(game);
+                return (game, (T)values);
             }
 
             private static void Author(string id, string directory, bool save)

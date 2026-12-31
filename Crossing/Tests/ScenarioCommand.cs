@@ -12,7 +12,8 @@ namespace Crossing
     internal static class ScenarioCommand
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
-                  fixture prepare (watch-clock|solo-admin) --output DIRECTORY
+                  fixture prepare RECIPE --output DIRECTORY
+                  fixture compare SUITE.CASE
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
@@ -165,6 +166,12 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 Scenario.Situation.VerifySaved(Path.GetFullPath(subject));
                             else ScenarioCase.VerifySynthetic(subject);
                             Console.WriteLine("Verified synthetic recipe, recording, companions and assertions.");
+                        }
+                        else if (action == "compare")
+                        {
+                            string subject = a.Word();
+                            a.End();
+                            Scenario.Situation.CompareCase(subject);
                         }
                         else if (action == "checkout")
                         {

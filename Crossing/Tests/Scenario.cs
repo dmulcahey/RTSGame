@@ -553,6 +553,7 @@ namespace Crossing
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Capture.Capture();
                     if (!ReferenceEquals(history, trace.VerifiedSetup)) VerifyTrace(history);
+                    Situation.CheckResult(trace.Game, trace.Capture, history);
                     if (history.Staged) staged++;
                     if (!publish) continue;
                     if (required) HostRecordings.StoreRequired(directory, history);

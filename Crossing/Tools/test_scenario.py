@@ -125,6 +125,29 @@ class Batches(unittest.TestCase):
             self.assertEqual(set(selected), set(first.iterdir()))
             self.assertEqual(set(scenario.runtime_files(args, self.names, False)),
                              set(first.iterdir()) | set(other.iterdir()))
+            comparison = ["fixture", "compare", "M.A"]
+            runtime = scenario.comparison_inputs(comparison)
+            self.assertEqual(set(runtime), {*selected, catalogue})
+            with self.assertRaisesRegex(ValueError, "Unknown saved situation case"):
+                scenario.comparison_inputs(["fixture", "compare", "M.C"])
+            with self.assertRaisesRegex(ValueError, "one registered"):
+                scenario.comparison_inputs(comparison + ["other"])
+            ambient = self.root / "personal-recordings"
+            ambient.mkdir()
+            sentinel = ambient / "untouched"
+            sentinel.write_bytes(b"player")
+            def compare(dll, request, host, *, project, env):
+                self.assertEqual(request, comparison)
+                self.assertNotEqual(project, self.root)
+                self.assertEqual(env["CROSSING_CASE_RECORD_DIR"], env["CROSSING_RECORD_DIR"])
+                self.assertNotEqual(Path(env["CROSSING_RECORD_DIR"]), ambient)
+                self.assertEqual((project / catalogue.relative_to(self.root)).read_bytes(), catalogue.read_bytes())
+                self.assertTrue((project / first.relative_to(self.root)).is_dir())
+                self.assertFalse((project / other.relative_to(self.root)).exists())
+                return 0
+            with patch.dict(os.environ, {"CROSSING_RECORD_DIR": str(ambient)}), patch.object(scenario, "invoke", compare):
+                self.assertEqual(scenario.compare_situation(None, comparison, runtime), 0)
+            self.assertEqual(sentinel.read_bytes(), b"player")
             pinned = {path: scenario.digest(path) for path in selected}
             with scenario.case_process(self.root / "records", pinned) as (worker, _):
                 owned = worker / first.relative_to(self.root)

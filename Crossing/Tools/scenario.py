@@ -1027,6 +1027,38 @@ def situation_files(bindings):
             yield path
 
 
+def comparison_inputs(args):
+    from workspace import SITUATION_CATALOGUE
+
+    if len(args) != 3 or args[:2] != ["fixture", "compare"]:
+        raise ValueError("Expected one registered situation case")
+    key = args[2]
+    require_scope("local", {key.partition(".")[0]})
+    source = PROJECT / Path(SITUATION_CATALOGUE).relative_to("Crossing")
+    seal = digest(source)
+    catalogue = situation_catalogue()
+    if key not in catalogue:
+        raise ValueError("Unknown saved situation case")
+    selected = {key: catalogue[key]}
+    return {source: seal, **{file: digest(file) for file in situation_files(selected)}}
+
+
+def compare_situation(dll, args, runtime):
+    # Never inherit a rotating recorder or let caller cwd select the test.
+    records = Path(tempfile.mkdtemp(prefix="crossing-comparison-")).resolve()
+    complete = False
+    try:
+        with case_process(records, runtime) as (project, env):
+            status = invoke(dll, args, False, project=project, env=env)
+        complete = status == 0
+        return status
+    finally:
+        if complete:
+            shutil.rmtree(records)
+        else:
+            print(f"Preserved comparison failure in {records}", file=sys.stderr)
+
+
 def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
     """Freeze only the production helper, rule and fixture inputs consumed by this case."""
     suite = args[1] if args[0] == "suite" else None
@@ -2588,15 +2620,19 @@ def main(argv):
               "Long suites and their automatic reruns require --purpose official on sealed release inputs.")
         return 0
     require_scope(opts.purpose, requested_suites([argv]))
+    comparison = comparison_inputs(argv) if argv[:2] == ["fixture", "compare"] else None
+    if comparison is not None and (opts.purpose != "local" or menu_digest is not None):
+        raise ValueError("Saved case comparisons are local checks only")
     with isolation.producer("scenario", PROJECT) as owner, release_source(opts.purpose):
-        if argv[0] == "suite":
+        if argv[0] == "suite" or comparison is not None:
             isolation.require_counter_access("native")
         if menu_digest is not None and not isolation._inherited():
             code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)
         else:
             with prepare() as (dll, _):
                 names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-            code = invoke(dll, argv, host_for(argv, names), purpose=opts.purpose)
+            code = (compare_situation(dll, argv, comparison) if comparison is not None else
+                    invoke(dll, argv, host_for(argv, names), purpose=opts.purpose))
         owner["result"] = code if code >= 0 else 128-code
         return owner["result"]
 
