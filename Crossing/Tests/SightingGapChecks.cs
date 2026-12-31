@@ -1594,6 +1594,7 @@ namespace Crossing
             using var gameplay=Scenario.TimedGameplay(game,"volley-lethal-window");
             game.Step();
             Require(game.KnowsActor(0,lost),"Foreign disclosure retired at launch");
+            Scenario.Situation.CompareBranch(SightVolleyRecipe,game,"lethal-window");
             Until(game,RidgeFlightPath.LongestLife,()=>!game.KnowsActor(0,lost),
                 "First foreign row survived the volley");
             Require(game.View(0).Events.Any(e=>e.Phase==RidgeEventPhase.Impact && e.Tick==game.Tick &&
@@ -1677,7 +1678,7 @@ namespace Crossing
             Console.WriteLine($"PASS {label} window tick {game.Tick}, {cold.Length} bytes cold and restored");
         }
 
-        private static void RecycledKnowledge(Duel source)
+        private static void RecycledKnowledge(Duel source,SightVolleyInputs inputs)
         {
             // Use a real earlier cue. Only an explicit fixture can replace
             // the same ID while leaving all saved actor fields unchanged.
@@ -1696,6 +1697,7 @@ namespace Crossing
                 old=held.Units.First(u=>u.Seat!=0 && u.Kind==Hull.Patrol &&
                     held.Events.Any(e=>Hit(e) && e.Target==u.Id && u.InSighting(e)));
                 cue=held.Events.First(e=>Hit(e) && e.Target==old.Id && old.InSighting(e));
+                Scenario.Situation.CompareBranch(SightVolleyRecipe,game,"recycled-journal");
                 var original=game.CaptureKnowledge();
                 game.StageObservedTransfer(old.Seat,old.Id);
                 fresh=Actor(game,0,old.Id);
@@ -1719,9 +1721,16 @@ namespace Crossing
             Require(restored.SameSighting(fresh) && !restored.InSighting(cue) &&
                 state.SequenceEqual(seek.SaveState()) && SeatPacket(game.View(0)).SequenceEqual(SeatPacket(seek.View(0))),
                 "A seek changed an uninterrupted disclosure or canonical state");
-            seek.StageObservedTransfer(old.Seat,old.Id);
-            Require(!restored.SameSighting(Actor(seek,0,old.Id)),
-                "The reattached identity was not fenced against another reuse");
+            Scenario.Situation.CompareDirect(SightVolleyRecipe,inputs,seek,"recycled-reattachment",()=>
+            {
+                seek.StageObservedTransfer(old.Seat,old.Id);
+                var replacement=Actor(seek,0,old.Id);
+                Require(!restored.SameSighting(replacement),
+                    "The reattached identity was not fenced against another reuse");
+                string result=ScenarioFiles.Json(new { replacement.Id, Previous=restored.Sighting,
+                    Current=replacement.Sighting, Cue=replacement.InSighting(cue) });
+                return (System.Text.Encoding.UTF8.GetBytes(result),0);
+            },validEndReport:true);
 
             using var continued=Scenario.TimedGameplay(game,"volley-recycled-journal");
             int first=journal.InputCount;
@@ -1740,7 +1749,8 @@ namespace Crossing
                 "Editing a continuing actor severed its sighting");
 
             using var verification=Scenario.TimingVerification();
-            var file=journal.Capture().Encode();
+            var recorded=journal.Capture();
+            var file=recorded.Encode();
             var history=RecordedMatch.Read(file,game.Scale,out var verifiedTerrain,openingTerrain:ground);
             Scenario.VerifyHistory(history,null,verifiedTerrain);
             var reader=history.Timeline.Open(history.Timeline.At(history.StartTick,0),verifiedTerrain);
@@ -1765,6 +1775,7 @@ namespace Crossing
             broken.FixtureIds(out int length);
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(broken.Data.AsSpan(length),int.MaxValue);
             RejectRecording(()=>Scenario.VerifyHistory(history,null,verifiedTerrain),"replacement absent from the fixture");
+            Scenario.Situation.CheckResult(game,journal,recorded);
             Console.WriteLine("PASS recorded identical replacement, adjacent edit, cue fence and rewind");
         }
 
@@ -3388,6 +3399,7 @@ namespace Crossing
             Require(SurveyWall(wallSurvey,false)==SurveyWall(wallSurvey,true),"A distant reserve amplified local wall repair");
         }
 
+        private const string SightVolleyRecipe="sight-volley-gap";
         internal sealed record SightVolleyInputs(int Worker,int Patient);
 
         internal static (Duel Game,SightVolleyInputs Inputs) AuthorSightVolley()
@@ -3416,43 +3428,49 @@ namespace Crossing
 
         private static void SkippedSightings()
         {
-            var (live,_)=Scenario.Situation.Load<SightVolleyInputs>("sight-volley-gap",startGameplay:false);
+            var (live,inputs)=Scenario.Situation.Load<SightVolleyInputs>(SightVolleyRecipe,startGameplay:false);
             var plain=live.CaptureCheckpoint().Restore();
             plain.RestoreKnowledge(live.CaptureKnowledge());
             MatchSightOpening(live,plain);
             WindowRankChecks(live);
-            RecycledKnowledge(live);
+            RecycledKnowledge(live,inputs);
             for(int seat=0;seat<live.SeatCount;seat++)
             {
                 live.View(seat);
                 plain.View(seat);
             }
-            // An omitted volley may be the first disclosure of either
-            // endpoint. Keep the private streams separate through two gaps.
-            for(int gap=0;gap<2;gap++)
+            Scenario.Situation.CompareDirect(SightVolleyRecipe,inputs,plain,"unpublished-full-scan",()=>
             {
-                using(Scenario.TimedGameplay(live,$"volley-gap-live-{gap}")) live.Step();
-                using(Scenario.TimedGameplay(plain,$"volley-gap-scan-{gap}"))
+                // An omitted volley may be the first disclosure of either
+                // endpoint. Keep the private streams separate through two gaps.
+                for(int gap=0;gap<2;gap++)
                 {
-                    plain.Step();
-                    plain.CheckUnpublished(scan:true);
+                    using(Scenario.TimedGameplay(live,$"volley-gap-live-{gap}")) live.Step();
+                    using(Scenario.TimedGameplay(plain,$"volley-gap-scan-{gap}"))
+                    {
+                        plain.Step();
+                        plain.CheckUnpublished(scan:true);
+                    }
+                    using(Scenario.TimedGameplay(live,$"volley-gap-reuse-{gap}"))
+                    {
+                        int reused=live.CheckUnpublished();
+                        Require(gap==0 || reused>0,"No per-viewer observer survived a shared grid reset.");
+                    }
                 }
-                using(Scenario.TimedGameplay(live,$"volley-gap-reuse-{gap}"))
+                Require(live.SaveState().SequenceEqual(plain.SaveState()),"Gap changed committed state.");
+                var reports=new string[live.SeatCount];
+                for(int seat=0;seat<live.SeatCount;seat++)
                 {
-                    int reused=live.CheckUnpublished();
-                    Require(gap==0 || reused>0,"No per-viewer observer survived a shared grid reset.");
+                    var a=live.View(seat);
+                    var b=plain.View(seat);
+                    var packet=SeatPacket(b);
+                    Require(a.Events.Length>0 && a.Events.SequenceEqual(b.Events) &&
+                        SeatPacket(a).SequenceEqual(packet) && a.Units.Zip(b.Units,(x,y)=>x.SameSighting(y)).All(x=>x),
+                        $"Skipped volley differed from ordered sight for seat {seat}.");
+                    reports[seat]=ScenarioFiles.Hash(packet);
                 }
-            }
-            Require(live.SaveState().SequenceEqual(plain.SaveState()),"Gap changed committed state.");
-            for(int seat=0;seat<live.SeatCount;seat++)
-            {
-                var a=live.View(seat);
-                var b=plain.View(seat);
-                Require(a.Events.Length>0 && a.Events.SequenceEqual(b.Events) &&
-                    SeatPacket(a).SequenceEqual(SeatPacket(b)) &&
-                    a.Units.Zip(b.Units,(x,y)=>x.SameSighting(y)).All(x=>x),
-                    $"Skipped volley differed from ordered sight for seat {seat}.");
-            }
+                return (System.Text.Encoding.UTF8.GetBytes(string.Join(",",reports)),0);
+            },validEndReport:true);
         }
 
         private static void JammedSightings()
