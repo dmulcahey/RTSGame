@@ -127,9 +127,11 @@ namespace Crossing
     {
         internal static void MagazineChecks()
         {
-            var d = Match(Preset((GridField("magazine"), 2)));
-            int west = d.SpanFixture(0, Hull.Heavy, 0, -4000);
-            int east = d.SpanFixture(1, Hull.Heavy, 0, 4000);
+            var (d,span) = DeployedFieldDeck("mutual Heavy fire and retreat", new[]
+                { (Hull.Heavy,-4000,0), (Hull.Heavy,4000,0), (Hull.Heavy,-5000,0) },
+                Preset((GridField("magazine"), 2)));
+            int west = FieldDeckActor(d, 0, Hull.Heavy, span, -4000);
+            int east = FieldDeckActor(d, 1, Hull.Heavy, span, 4000);
             d.Step();
             Require(Actor(d,0,west).Rounds == 2 && Actor(d,1,east).Rounds == 2 &&
                 ShelterPacket(d,1).Units.Single(c => c.Id == west).Rounds == 0,
@@ -156,18 +158,20 @@ namespace Crossing
             d.Step();
             Require(Actor(d,0,west).X < last.X, "Empty Heavy could not retreat");
 
-            d = Match(Preset((GridField("magazine"),1)));
-            int gun = d.SpanFixture(0,Hull.Heavy,0,-15000);
-            int witness = d.SpanFixture(1,Hull.Worker,0,-6000);
-            Order(d,0,Maneuver.Breach,gun,0);
+            (d,span) = DeployedFieldDeck("last bridge round", new[]
+                { (Hull.Heavy,-15000,0), (Hull.Worker,-6000,0) },
+                Preset((GridField("magazine"),1)));
+            int gun = FieldDeckActor(d,0,Hull.Heavy,span,-15000);
+            int witness = FieldDeckActor(d,1,Hull.Worker,span,-6000);
+            Order(d,0,Maneuver.Breach,gun,span);
             d.Step();
-            Require(Actor(d,0,gun).Rounds == 1 && d.View(0).Passages[0].Health == d.Config.SpanHP,
+            Require(Actor(d,0,gun).Rounds == 1 && d.View(0).Passages[span].Health == d.Config.SpanHP,
                 "An approach spent bridge ammunition");
             Until(d,6*Duel.Rate,()=>Actor(d,0,gun).Rounds == 0,"Last bridge shot");
-            int bridge = d.View(0).Passages[0].Health;
+            int bridge = d.View(0).Passages[span].Health;
             Advance(d,period+1);
             Require(bridge == d.Config.SpanHP-d.Config.Shot(Hull.Heavy,Hull.Depot,d.Config.Damage(Hull.Heavy)) &&
-                d.View(0).Passages[0].Health == bridge && Actor(d,1,witness).Health == RidgeStats.Hits(Hull.Worker),
+                d.View(0).Passages[span].Health == bridge && Actor(d,1,witness).Health == RidgeStats.Hits(Hull.Worker),
                 "Bridge got a free, missing or duplicate shot");
 
             for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
@@ -223,8 +227,14 @@ namespace Crossing
                 Require(ShelterPacket(d,0).Units.Single(c=>c.Id==worker).AmmoPack == 4,
                     "Courier pack missing in owner packet");
             Order(d,seat,Maneuver.Stop,worker);
+            var report=d.View(seat);
+            int deposit=RidgeLayout.HomeNode(report.HomePad);
+            Require(report.Remaining[deposit]>0 &&
+                RidgeStanding.WorkerGatherEligibility(report,report.ReportedContact(other)!,deposit)=="" &&
+                RidgeStanding.WorkerGatherEligibility(report,report.ReportedContact(worker)!,deposit).Contains("ammunition"),
+                "Expected a live home seam that only the empty hand can gather");
             Require(W().AmmoPack == 4 && W().ResupplyId == 0 && d.View(seat).Stock == 2 &&
-                !d.Apply(seat,new Directive(Maneuver.Gather,worker,RidgeLayout.HomeNode(hq.Pad))),
+                !d.Apply(seat,new Directive(Maneuver.Gather,worker,deposit)),
                 "Stop refunded or dropped a collected pack, or permitted mixed loads");
             Order(d,seat,Maneuver.Resupply,worker,gun);
             var origin=W();
@@ -259,7 +269,11 @@ namespace Crossing
         private static void CourierInterruption(int seat)
         {
             var d = CourierBoard(seat,out int worker,out int gun,100);
-            int loaded = d.SpanFixture(seat,Hull.Worker,0,0,ore:true);
+            var field=d.OccupiedFixtureGround;
+            var home=Own(d,seat,Hull.Base);
+            var stand=SurveyStands(field,(home.X,home.Y)).First(p=>d.OpenProjectStand(Hull.Worker,p.X,p.Y) &&
+                Battlefield.Length(p.X-home.X,p.Y-home.Y)>d.Config.Reach(Hull.Heavy));
+            int loaded=d.StageCrossingActor(seat,Hull.Worker,stand.X,stand.Y,ore:true);
             Require(!d.Apply(seat,new Directive(Maneuver.Resupply,loaded,gun)) &&
                 Actor(d,seat,loaded).Cargo == 7, "Loaded hauler lost ore on a courier assignment");
             Order(d,seat,Maneuver.Resupply,worker,gun);
@@ -267,7 +281,6 @@ namespace Crossing
             Require(!d.Apply(seat,new Directive(Maneuver.Resupply,second,gun)),
                 "Two funded workers claimed the same gun");
             var old = Actor(d,seat,gun);
-            var home=Own(d,seat,Hull.Base);
             March(d,seat,gun,Duel.GunRetreat(home.X,home.Y,old.X,old.Y));
             d.Step();
             Require(Actor(d,seat,worker).ResupplyId == 0 && d.View(seat).Stock == 100 &&
@@ -347,10 +360,12 @@ namespace Crossing
             Require(loaded.ResupplyId==gun && loaded.Duty==Duty.Service && Gun().Rounds==0 &&
                 d.View(seat).Stock==paid && !At(loaded,(loaded.TargetX,loaded.TargetY)),
                 "Expected a paid, moving courier before introducing danger");
-            // Return the staged threat to its actual stand on this
-            // survey. A hidden guard must not hold up a paid journey.
-            int enemy=d.SpanFixture(1-seat,Hull.Patrol,0,0);
-            var guard=Actor(d,1-seat,enemy);
+            // A real opening guard returns to its concealed home stand
+            // after the deliberate threat. It cannot hold up a paid journey from there.
+            var guard=Own(d,1-seat,Hull.Patrol);
+            int enemy=guard.Id;
+            Order(d,1-seat,Maneuver.Stance,enemy,(int)FirePolicy.Hold);
+            Require(d.View(seat).ReportedContact(enemy)==null,"Courier threat requires a concealed origin");
             d.StageCourierThreat(enemy,gun);
             Require(d.View(seat).ReportedContact(enemy)!=null,"Courier guard was unseen");
             Until(d,Duel.Rate,()=>Crew().Standby==Standby.Unsafe,

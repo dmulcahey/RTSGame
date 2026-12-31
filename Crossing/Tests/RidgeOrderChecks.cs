@@ -370,7 +370,7 @@ namespace Crossing
 
         private static void ReturningCrewOrder()
         {
-            var d = Match(Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
+            var d = DeployedMatch(Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
                 (GridField("startingGuards"), 1), (GridField("fog"), 0)));
             int hq = Own(d, 0, Hull.Base).Id, guard = Own(d, 0, Hull.Patrol).Id;
             d.StrikeSite(Own(d, 0, Hull.Worker).Id);

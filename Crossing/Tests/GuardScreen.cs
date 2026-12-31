@@ -23,13 +23,16 @@ namespace Crossing
 
         private static void RunScreen(int seat, FirePolicy stance)
         {
-            var d = Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0),(GridField("magazine"),16)));
+            var rules=Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0),(GridField("magazine"),16));
             int dir = seat == 0 ? 1 : -1, other = 1-seat;
-            int load = d.SpanFixture(seat, Hull.Worker, 0, -3500*dir, ore:true);
-            int decoy = d.SpanFixture(other, Hull.Worker, 0, 1200*dir);
-            int heavy = d.SpanFixture(other, Hull.Heavy, 0, 6000*dir);
+            var (d,span)=DeployedFieldDeck("loaded escort and raider",new[]
+                { (Hull.Worker,-3500*dir,0), (Hull.Worker,1200*dir,0), (Hull.Heavy,6000*dir,0),
+                    (Hull.Patrol,-1500*dir,-1800), (Hull.Patrol,-1500*dir,1800) },rules);
+            int load = FieldDeckActor(d,seat,Hull.Worker,span,-3500*dir,ore:true);
+            int decoy = FieldDeckActor(d,other,Hull.Worker,span,1200*dir);
+            int heavy = FieldDeckActor(d,other,Hull.Heavy,span,6000*dir);
             var guns = new[] { -1800, 1800 }.Select(y =>
-                d.SpanFixture(seat, Hull.Patrol, 0, -1500*dir, y)).ToArray();
+                FieldDeckActor(d,seat,Hull.Patrol,span,-1500*dir,y)).ToArray();
             foreach (int id in guns)
             {
                 Order(d, seat, Maneuver.Escort, id, load);
@@ -79,10 +82,12 @@ namespace Crossing
 
         private static void CounterVolley(int seat)
         {
-            var d = Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0),(GridField("magazine"),16)),solo:true);
+            var rules=Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0),(GridField("magazine"),16));
             int other = 1-seat, dir = seat == 0 ? 1 : -1;
-            int g = d.SpanFixture(seat, Hull.Patrol, 0, -4500*dir);
-            int h = d.SpanFixture(other, Hull.Heavy, 0, 4000*dir);
+            var (d,span)=DeployedFieldDeck("scoped Guard and Heavy volley",new[]
+                { (Hull.Patrol,-4500*dir,0), (Hull.Heavy,4000*dir,0) },rules,solo:true);
+            int g = FieldDeckActor(d,seat,Hull.Patrol,span,-4500*dir);
+            int h = FieldDeckActor(d,other,Hull.Heavy,span,4000*dir);
             Order(d, seat, Maneuver.Stance, g, (int)FirePolicy.Free);
             Order(d, other, Maneuver.Stance, h, (int)FirePolicy.Free);
             d.Step();
@@ -131,23 +136,39 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Generate(68231));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Depot raid readiness");
             int other=1-seat;
-            int worker=Own(d,other,Hull.Worker).Id;
+            var crew=Own(d,other,Hull.Worker);
+            int worker=crew.Id;
             int gun=Own(d,seat,Hull.Patrol).Id;
-            var lot=LotPoint(d,other,worker,Hull.Depot,other==0?1:-1);
+            var opening=d.View(other);
+            int reach=Actor(d,seat,gun).Reach;
+            System.Collections.Generic.IEnumerable<(int X,int Y)> FiringStands(RidgeSite site,RidgeBody body,RidgeMap map) =>
+                Enumerable.Range(0,RidgeSite.ExitCount)
+                    .Select(i=>site.ExitAt(i,d.Scale.Service(Hull.Patrol)+3000))
+                    .Where(p=>d.OpenForStage(gun,p.X,p.Y) &&
+                        RidgeBody.Point(p.X,p.Y).To(body).Within(map,reach));
+            bool Usable(RidgeSite candidate) =>
+                FiringStands(candidate,new RidgeBody(candidate),opening.Layout).Any() &&
+                RidgeSiting.WorkFaces(opening.Layout,candidate).Any(p=>
+                    d.OpenForStage(worker,p.X,p.Y) &&
+                    Duel.FieldRoute(crew.X,crew.Y,p.X,p.Y,opening.Layout,Hull.Worker)!=null);
+
+            // The raid needs a working depot and a clear approach. A
+            // surveyed HQ has no guaranteed development flank.
+            var lot=LotPoint(d,other,worker,Hull.Depot,0,suitable:Usable);
             Order(d,other,Maneuver.PlaceDepot,worker,lot.X,lot.Y);
-            Until(d,Rate*60,()=>d.View(other).Units.Any(c=>c.Seat==other && c.Kind==Hull.Depot && c.BuildTicks==0),
+            var build=Actor(d,other,worker);
+            Require(build.Placement && !build.RouteHeld && build.PaidAlloy==cfg.Price(Hull.Depot) &&
+                d.View(other).Stock==opening.Stock-build.PaidAlloy,"Raid depot did not reserve a paid approach");
+            int travel=AdminTravelTicks(d,other,worker);
+            Until(d,checked(travel+cfg.Duration(Hull.Depot)+Rate),
+                ()=>d.View(other).Units.Any(c=>c.Seat==other && c.Kind==Hull.Depot && c.BuildTicks==0),
                 "Raid requires a real working depot");
             var depot=Own(d,other,Hull.Depot);
-            var site=new RidgeSite(depot);
-            var map=d.View(other).Layout;
-            // Stage against the occupied face. An open centre ray can
-            // cross entirely different cover from the guard's actual shot.
-            var body=RidgeBody.From(depot);
-            int reach=Actor(d,seat,gun).Reach;
-            var fire=Enumerable.Range(0,RidgeSite.ExitCount)
-                .Select(i=>site.ExitAt(i,d.Scale.Service(Hull.Patrol)+3000))
-                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) &&
-                    RidgeBody.Point(p.X,p.Y).To(body).Within(map,reach));
+            Require(At(depot,lot),"Paid depot completed at an unexpected position");
+
+            // Check the actual occupied face again after construction.
+            // Its centre ray need not match the guard's real shot.
+            var fire=FiringStands(new RidgeSite(depot),RidgeBody.From(depot),d.View(other).Layout).First();
             d.SetObserverFixture(gun,fire);
             var view=d.View(seat);
             var target=view.ReportedContact(depot.Id) ??
