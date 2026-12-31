@@ -229,6 +229,11 @@ def migrated_case_bindings(catalogue, provider):
 
 TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
 TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+LAND_ADMISSION = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
+ACTOR_STATE_ROOT = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
+LAND_EVACUATION = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/shelter-evacuate")
+LAND_PAID_TICKET = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/paid-ticket-private")
+POWER_CUT = re.compile(r"SCENARIOS\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])")
 
 
 def tactical_targets():
@@ -265,7 +270,9 @@ TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTI
 def shared_span_owners(selector):
     if selector == TACTICAL_GROUP:
         return TACTICAL_SPANS
-    power = re.fullmatch(r"SCENARIOS\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
+    if selector == LAND_ADMISSION:
+        return {LAND_EVACUATION: ("evacuation-and-paid-ticket",)}
+    power = POWER_CUT.fullmatch(selector)
     if power:
         site, seat = power[1].lower(), power[2]
         root = "case:public/SCENARIOS/DuelChecks.PowerCut"
@@ -558,15 +565,19 @@ def reviewed_gameplay(catalogue, admissions):
     bindings.update({(root, name): root.split("/")[1] for (root, name, _), match in zip(whole, pairs, strict=True) if match})
     bindings.update({key: bindings[runner] for key, runner in relocated.items() if runner in bindings})
     bound = bindings.keys() | multiple.keys()
+    coupled = {LAND_PAID_TICKET: LAND_ADMISSION} if bindings.get(LAND_EVACUATION) == LAND_ADMISSION else {}
 
     def report(group):
         case_bindings = [dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
-                              execution="not-selected" if (root, name) in bound else "unbound",
+                              execution="not-selected" if (root, name) in bound or (root, name) in coupled else "unbound",
+                              **({"assertedWith": coupled[(root, name)]} if (root, name) in coupled else {}),
                               **({"executionRoot": relocated[(root, name)][0]} if (root, name) in relocated else {}),
                               **({"selectors": multiple[(root, name)]} if (root, name) in multiple else {}))
                          for root, name, kind in group]
         exact = sum((root, name) in bound for root, name, _ in group)
-        return dict(reviewed=len(group), exactSelectorAndPredicates=exact, unboundChildren=len(group) - exact,
+        assertions = sum((root, name) in coupled for root, name, _ in group)
+        return dict(reviewed=len(group), exactSelectorAndPredicates=exact, coupledAssertionBindings=assertions,
+                    unboundChildren=len(group) - exact - assertions,
                     caseBindings=case_bindings, reviewedRoots=sorted({root for root, _, _ in group}),
                     allDueResolved=False)
 
@@ -865,6 +876,31 @@ def verify_reviewed_roster_outcomes(path, selector):
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
 
 
+REVIEWED_DUE_OUTCOMES = {
+    "DUE_WORK.RecordedFieldOrders": "PASS due field orders: paid approach, shelter, cancellation, refund and exact replay",
+    "DUE_WORK.IdleDueWork": "PASS idle due work: scan and indexed visit bounds and exact replay",
+    "DUE_WORK.PaidDueWork": "PASS due work deadlines, cooling, paid spawn and exact replay",
+    "DUE_WORK.LinkedProducerDeaths": "PASS linked producer deaths",
+    "DUE_WORK.StaleMembership": "PASS stale reentry control",
+    **{f"DUE_WORK.StandingProducers.Seat{seat}": f"PASS simultaneous standing producers on seat {seat}"
+       for seat in (0, 1)},
+}
+
+
+def verify_idle_visits(lines):
+    """One dense and one indexed pass on the same symmetric occupied roster."""
+    rows = [line for line in lines if line.startswith(("DUE fields ", "DUE idle "))]
+    first = rows and re.fullmatch(r"DUE fields scan=True actors=([1-9][0-9]*) terrain=\d+ span=\d+ board=\d+", rows[0])
+    workspace.require(first, "Missing dense idle census")
+    count = int(first[1])
+    workspace.require(count % 2 == 0 and rows == [
+        f"DUE fields scan=True actors={count} terrain={2 * count} span={count} board={count}",
+        f"DUE idle scan=True actors={count} work={count} standing={count} far={count // 2}",
+        f"DUE fields scan=False actors={count} terrain=0 span=0 board=0",
+        f"DUE idle scan=False actors={count} work=0 standing=2 far=0",
+    ], "Missing or changed idle scan or indexed visits")
+
+
 def verify_reviewed_probe_outcomes(path, selector):
     suffix = selector.partition(".")[2]
     scout = re.fullmatch(r"DuelChecks\.ScoutOrders\.(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)\.([01])",
@@ -919,6 +955,14 @@ def verify_reviewed_probe_outcomes(path, selector):
         prefix = ("PASS tactical target seat=",) if selector == TACTICAL_GROUP else ("PASS bank ",)
         expected = tuple(re.escape(outcome) for ticket, _, outcome in TACTICAL_TARGETS.values() if ticket == selector)
         workspace.require(expected, f"Unrecognised tactical target {selector}")
+    elif selector == LAND_ADMISSION:
+        prefix = ("RECORDED DuelChecks.ActorStateChecks.",)
+        expected = (re.escape("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged"),)
+    elif selector in REVIEWED_DUE_OUTCOMES:
+        if selector == "DUE_WORK.IdleDueWork":
+            verify_idle_visits(path.read_text().splitlines())
+        prefix = ("PASS due ", "PASS idle due ", "PASS simultaneous standing ", "PASS linked producer ", "PASS stale reentry ")
+        expected = (re.escape(REVIEWED_DUE_OUTCOMES[selector]),)
     elif selector in ORDER_BATCH_CASES:
         prefix = ("PASS Active march replacement,", "PASS Pursuit ")
         expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
@@ -970,6 +1014,65 @@ def order_batch_timing(outcomes):
                 setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
 
 
+def verify_partition_transitions(selector, owners, by_name):
+    def require_span(span, *, ticks=None, minimum=1, accepted=None, rejected=None, stable_rows=False):
+        moved = span["LiveTicks"]
+        workspace.require(moved >= minimum and (ticks is None or moved == ticks)
+                          and span["HeldSteps"] == 0 and span["LiveUs"] > 0
+                          and (accepted is None or span["AcceptedOrders"] == accepted)
+                          and (rejected is None or span["RejectedOrders"] == rejected)
+                          and (not stable_rows or span["ActorRows"] > 0 and span["ActorRows"] % moved == 0),
+                          f"Unexpected gameplay transition for {selector}/{span['Name']}")
+
+    if selector == LAND_ADMISSION:
+        require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
+        return
+
+    if selector == TACTICAL_GROUP:
+        for (_, predicate), (name,) in owners.items():
+            span = by_name[name]
+            _, action, *_ = predicate.split("/")
+            outside = "/margin-1/" in predicate or predicate.endswith("/margin-1")
+            if action == "NearFace":
+                # One launch step and at least one subsequent flight step.
+                # The actor census is taken before each step, through the
+                # settling impact, so it is constant along the flight.
+                require_span(span, minimum=2, accepted=2, rejected=1, stable_rows=True)
+            elif action == "TurnCarrier":
+                # The initial hold, turned launch, then the actual flight.
+                require_span(span, minimum=3, accepted=1, rejected=0, stable_rows=True)
+            elif action == "StationaryGun":
+                require_span(span, ticks=1, accepted=1 if outside else 2, rejected=int(outside))
+            elif action == "CancelSweep":
+                require_span(span, ticks=1, accepted=2, rejected=2)
+            elif predicate.endswith("/player"):
+                require_span(span, ticks=1, accepted=int(not outside), rejected=int(outside))
+            else:
+                # The out-of-range AI arm steps once. Its controller can
+                # issue other commands beyond the explicit attack.
+                require_span(span, ticks=1)
+                workspace.require(span["AcceptedOrders"] >= 1, f"Missing attack for {selector}/{name}")
+        return
+
+    power = POWER_CUT.fullmatch(selector)
+    clinic = power[1] == "Clinic"
+    durations = set()
+    for primary, control in owners.values():
+        raid, held = by_name[primary], by_name[control]
+        require_span(raid, accepted=4 if clinic else 5, rejected=int(clinic))
+        require_span(held, accepted=1, rejected=0, stable_rows=True)
+        # Both branches use the same effective study, repair and duty
+        # settings. A clinic control advances two repair intervals; the
+        # raid advances seven plus research. The kiln control takes duty
+        # minus one, and the raid adds repair, research and three steps.
+        repair, odd = divmod(held["LiveTicks"], 2)
+        minimum = 7 * repair if clinic else held["LiveTicks"] + 3
+        workspace.require((not clinic or not odd) and raid["LiveTicks"] > minimum,
+                          f"Unexpected power-cut interval for {selector}/{primary}")
+        durations.add((raid["LiveTicks"], held["LiveTicks"]))
+    workspace.require(len(durations) == 1, f"Mismatched doctrine transition lengths for {selector}")
+
+
 def partition_gameplay_timing(selector, owners, row):
     """Split a verified ticket exactly once. Control runs stay with their observed case."""
     spans = row.get("Spans", ())
@@ -978,6 +1081,7 @@ def partition_gameplay_timing(selector, owners, row):
                       and all(sum(s[k] for s in spans) == row[k] for k in scenario.SPAN_TOTALS),
                       f"Missing, reordered or inconsistent gameplay spans for {selector}")
     by_name = {span["Name"]: span for span in spans}
+    verify_partition_transitions(selector, owners, by_name)
     parts = {}
     for i, (key, names) in enumerate(owners.items()):
         # Count commissioning only once across both doctrine branches.
@@ -1004,7 +1108,8 @@ def account_gameplay_timing(reviewed, managed_execution):
     measured = {}
     totals = dict(ticksPerSecond=GAMEPLAY_TICKS_PER_SECOND, eligibleCases=0, covered=0, unresolved=0,
                   fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
-                  shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0)
+                  shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0,
+                  coupledAssertions=0, coupledAssertionsCovered=0)
     for case in cases:
         selector = case["selector"]
         eligible = case["classification"] == "eligible-candidate"
@@ -1015,6 +1120,17 @@ def account_gameplay_timing(reviewed, managed_execution):
         totals["eligibleCases" if eligible else "shortDirectCases"] += 1
         provider = case.get("executionRoot", case["root"]).split("/")[1]
         outcomes = managed_execution.get(provider, {}).get("cases", {})
+        if "assertedWith" in case:
+            workspace.require((case["root"], case["predicate"]) == LAND_PAID_TICKET and short_direct
+                              and case["assertedWith"] == LAND_ADMISSION and selector is None,
+                              "Changed owner of the coupled paid ticket assertion")
+            totals["coupledAssertions"] += 1
+            result = outcomes.get(LAND_ADMISSION) if LAND_ADMISSION in partitions else None
+            execution = result["status"] if result else "not-selected"
+            case["execution"] = execution
+            totals["coupledAssertionsCovered"] += execution == "passed"
+            case["timing"] = dict(disposition="coupled-assertion", selector=LAND_ADMISSION)
+            continue
         if "selectors" in case:
             members = case["selectors"]
             workspace.require((case["root"], case["predicate"]) == ORDER_BATCH_IDENTITY and short_direct

@@ -103,7 +103,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (277, 0, 850, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (277, 0, 849, False))
+        self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
@@ -121,8 +122,10 @@ class Dispatch(unittest.TestCase):
         for name, branch in (("packed-workshop", "Freight"), ("SavedActorCapacityChecks/ferry-ramp-and-loss", "Ferry"),
                              ("SavedActorAdmissionChecks/shelter-evacuate", "LandAdmission")):
             self.assertEqual(leaves[actor, name]["selector"], f"SCENARIOS.DuelChecks.ActorStateChecks.{branch}")
-        for root, predicate in (("SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/paid-ticket-private"),
-                                ("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
+        paid_ticket = leaves[checkout.LAND_PAID_TICKET]
+        self.assertIsNone(paid_ticket["selector"])
+        self.assertEqual((paid_ticket["assertedWith"], paid_ticket["execution"]), (checkout.LAND_ADMISSION, "not-selected"))
+        for root, predicate in (("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
                                 ("DRILL/Managed", "InterruptedDetour"),
                                 ("ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", "held-writer-terminal"),
                                 ("WATCH_PRESSURE/DuelChecks.WatchPressure", "HeldVolleys/installed-reserve")):
@@ -523,7 +526,8 @@ class Dispatch(unittest.TestCase):
         log = self.folder / "shared.log"
 
         def measured(selector, spans, status="passed", omit=False):
-            bound = [case.copy() for case in reviewed["caseBindings"] if case["selector"] == selector]
+            bound = [case.copy() for case in reviewed["caseBindings"]
+                     if (case["selector"] or case.get("assertedWith")) == selector]
             sample = dict(allDueResolved=False, caseBindings=bound[1:] if omit else bound)
             row = dict(CaseId=selector, Complete=True, Passed=True, SpanCount=len(spans),
                        Spans=spans, SetupTicks=30, **{key: sum(span[key] for span in spans)
@@ -532,9 +536,9 @@ class Dispatch(unittest.TestCase):
                 "cases": {selector: dict(status=status, timing=row)}}})
             return sample["timingCoverage"]
 
-        def span(name, live_us):
-            return dict(Name=name, LiveTicks=1, LiveUs=live_us, HeldSteps=0, ActorRows=21,
-                        AcceptedOrders=1, RejectedOrders=0)
+        def span(name, live_us, ticks, accepted, rejected):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=live_us, HeldSteps=0, ActorRows=21 * ticks,
+                        AcceptedOrders=accepted, RejectedOrders=rejected)
 
         group = "RIDGE_ROLES.DuelChecks.TacticalTargets"
         entries = [(name, outcome) for case, name, outcome in checkout.TACTICAL_TARGETS.values() if case == group]
@@ -547,7 +551,21 @@ class Dispatch(unittest.TestCase):
             log.write_text("\n".join(changed))
             with self.assertRaisesRegex(ValueError, "original probe"):
                 checkout.verify_reviewed_probe_outcomes(log, group)
-        parts = [span(name, 1000 if index else 500_000) for index, (name, _) in enumerate(entries)]
+        parts = []
+        for index, (name, _) in enumerate(entries):
+            if name.startswith("near-"):
+                transition = (4, 2, 1)
+            elif name.startswith("turn-"):
+                transition = (5, 1, 0)
+            elif name.startswith("cancel-"):
+                transition = (1, 2, 2)
+            elif name.startswith("tower-"):
+                transition = (1, 1, 1) if name.endswith("-1") else (1, 2, 0)
+            elif name.endswith("-ai"):
+                transition = (1, 4, 0)
+            else:
+                transition = (1, 0, 1) if name.endswith("-1-player") else (1, 1, 0)
+            parts.append(span(name, 1000 if index else 500_000, *transition))
         totals = measured(group, parts)
         self.assertEqual((totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (42, 41))
         self.assertEqual(measured(group, parts, "reused")["shortDirectCovered"], 0)
@@ -556,15 +574,87 @@ class Dispatch(unittest.TestCase):
         for changed in (parts[:-1], parts[:-1] + parts[:1], parts[::-1]):
             with self.assertRaisesRegex(ValueError, "gameplay spans"):
                 measured(group, changed)
+        shifted = deepcopy(parts)
+        shifted[0]["LiveTicks"] -= 1
+        shifted[1]["LiveTicks"] += 1
+        with self.assertRaisesRegex(ValueError, "gameplay transition"):
+            measured(group, shifted)
 
         kiln = "SCENARIOS.DuelChecks.PowerCut.Kiln.1"
-        rounds = [span(f"power-cut-kiln-1/doctrine-{i}{suffix}", 9000 if i == 2 and suffix else 1000)
-                  for i in (1, 2) for suffix in ("", "/no-raid")]
+        rounds = []
+        for branch in (1, 2):
+            primary = f"power-cut-kiln-1/doctrine-{branch}"
+            rounds.extend((span(primary, 1000, 58, 5, 0),
+                           span(primary + "/no-raid", 400_000 if branch == 2 else 1000, 23, 1, 0)))
         totals = measured(kiln, rounds)
         self.assertEqual((totals["covered"], totals["atOrAboveThreshold"], totals["setupTicks"],
-                          totals["liveTicks"], totals["liveUs"]), (2, 1, 30, 4, 12000))
+                          totals["liveTicks"], totals["liveUs"]), (2, 1, 30, 162, 403_000))
         with self.assertRaisesRegex(ValueError, "gameplay spans"):
             measured(kiln, rounds[::2])
+        shifted = deepcopy(rounds)
+        shifted[1]["LiveTicks"] -= 1
+        shifted[1]["ActorRows"] -= 21
+        shifted[3]["LiveTicks"] += 1
+        shifted[3]["ActorRows"] += 21
+        with self.assertRaisesRegex(ValueError, "doctrine transition lengths"):
+            measured(kiln, shifted)
+
+        clinic = "SCENARIOS.DuelChecks.PowerCut.Clinic.0"
+        care = []
+        for branch in (1, 2):
+            primary = f"power-cut-clinic-0/doctrine-{branch}"
+            care.extend((span(primary, 1000, 58, 4, 1), span(primary + "/no-raid", 1000, 8, 1, 0)))
+        self.assertEqual(measured(clinic, care)["covered"], 2)
+        wrong_scope = deepcopy(care)
+        wrong_scope[0]["RejectedOrders"] = 0
+        wrong_scope[1]["RejectedOrders"] = 1
+        with self.assertRaisesRegex(ValueError, "gameplay transition"):
+            measured(clinic, wrong_scope)
+        with self.assertRaisesRegex(ValueError, "gameplay transition"):
+            measured(clinic, [care[0], dict(care[1], LiveUs=0), *care[2:]])
+
+        land = checkout.LAND_ADMISSION
+        coupled = [span("evacuation-and-paid-ticket", 1000, 1, 2, 0)]
+        totals = measured(land, coupled)
+        self.assertEqual((totals["covered"], totals["coupledAssertionsCovered"], totals["liveTicks"],
+                          totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (1, 1, 1, 0, 1))
+        self.assertEqual(measured(land, coupled, "reused")["coupledAssertionsCovered"], 0)
+        self.assertEqual(measured(land, coupled, omit=True)["coupledAssertionsCovered"], 0)
+        with self.assertRaisesRegex(ValueError, "gameplay spans"):
+            measured(land, [dict(coupled[0], Name="unrelated")])
+        log.write_text("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged\n")
+        checkout.verify_reviewed_probe_outcomes(log, land)
+        log.write_text("RECORDED DuelChecks.ActorStateChecks.Freight 1 verified, 1 staged\n")
+        with self.assertRaisesRegex(ValueError, "original probe"):
+            checkout.verify_reviewed_probe_outcomes(log, land)
+
+    @staticmethod
+    def idle_rows():
+        return [
+            "DUE fields scan=True actors=130 terrain=260 span=130 board=130",
+            "DUE idle scan=True actors=130 work=130 standing=130 far=65",
+            "DUE fields scan=False actors=130 terrain=0 span=0 board=0",
+            "DUE idle scan=False actors=130 work=0 standing=2 far=0",
+            "PASS idle due work: scan and indexed visit bounds and exact replay",
+        ]
+
+    def test_due_work_requires_actual_postconditions_and_both_visit_modes(self):
+        log = self.folder / "due.log"
+        selector = "DUE_WORK.IdleDueWork"
+        rows = self.idle_rows()
+        log.write_text("\n".join(rows))
+        checkout.verify_reviewed_probe_outcomes(log, selector)
+        for bad in (rows[:-1], rows[1:], rows[:2] + rows, rows[:2] + [rows[2].replace("span=0", "span=1")] + rows[3:]):
+            log.write_text("\n".join(bad))
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+        log.write_text("CHECK due field orders on 51B2E7A5, span 22, tick 1\n")
+        with self.assertRaisesRegex(ValueError, "original probe"):
+            checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.RecordedFieldOrders")
+        log.write_text("PASS simultaneous standing producers on seat 1\n")
+        checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.StandingProducers.Seat1")
+        with self.assertRaisesRegex(ValueError, "original probe"):
+            checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.StandingProducers.Seat0")
 
     def test_order_batches_requires_all_five_tickets_for_one_reviewed_case(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -962,10 +1052,13 @@ class Dispatch(unittest.TestCase):
         due = ("RecordedFieldOrders", "PreparationGraph", "PreparationCancellation", "StandingProducers.Seat0",
                "StandingProducers.Seat1", "IdleDueWork", "PaidDueWork", "FieldSelection", "PartialCasualtyTail",
                "PackedCasualtyTail", "LinkedProducerDeaths", "StaleMembership")
+        outcomes = {name: checkout.REVIEWED_DUE_OUTCOMES.get(provider + "." + name, name).removeprefix("PASS ")
+                    for name in due}
+        outcomes["IdleDueWork"] += "\n" + "\n".join(self.idle_rows()[:-1])
         self.assertEqual(verify(self.folder / "due-measured", due, measured="PaidDueWork",
-                                owner="DuelChecks.DueWorkChecks"), {})
+                                owner="DuelChecks.DueWorkChecks", outcome_lines=outcomes), {})
         self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork", measured="PaidDueWork",
-                                owner="DuelChecks.DueWorkChecks"), {})
+                                owner="DuelChecks.DueWorkChecks", outcome_lines=outcomes), {})
         with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
             verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"), owner="DuelChecks.DueWorkChecks")
         provider = "ACTIVE_SEAT_READY"
