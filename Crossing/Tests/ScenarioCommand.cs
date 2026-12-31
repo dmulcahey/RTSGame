@@ -122,7 +122,29 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             return (first, applied, last);
         }
 
-        internal static int Run(string[] args)
+        // Only the in-process fixture owner can supply a prepared survey.
+        // Every CLI call still reads and decodes the checked archive bytes.
+        internal sealed class PreparedReplay
+        {
+            private readonly string path, digest;
+            private readonly RidgeMap terrain;
+
+            internal PreparedReplay(string path, byte[] bytes, RidgeMap verifiedTerrain)
+            {
+                this.path = Path.GetFullPath(path);
+                digest = Hash(bytes);
+                terrain = verifiedTerrain.DepositGround();
+            }
+
+            internal RidgeMap For(string file, byte[] bytes)
+            {
+                if (Path.GetFullPath(file) != path || Hash(bytes) != digest)
+                    throw new InvalidDataException("Prepared replay belongs to a different archive.");
+                return terrain;
+            }
+        }
+
+        internal static int Run(string[] args, PreparedReplay? preparedReplay = null)
         {
             try
             {
@@ -351,10 +373,11 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             break;
                         }
                         if (command == "verify") a.End();
-                        var source = OpenArchive(bytes, command == "verify");
+                        var terrain = preparedReplay?.For(file, bytes);
+                        var source = OpenArchive(bytes, command == "verify", openingTerrain:terrain);
                         if (command == "verify")
                         {
-                            Console.Write(Json(Summary(source)));
+                            Console.Write(Json(Summary(source, terrain)));
                             break;
                         }
                         int actor = command == "replay" ? a.Number("why", -1) : -1;
@@ -395,7 +418,8 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             a.End();
                             if (script != null && (scene.Tick != tick || applied != (scene.Applied == -1 ? last : scene.Applied)))
                                 throw new ArgumentException("Replay position conflicts with the case opening.");
-                            var cursor = RestoreArchive(bytes, source, () => source.Open(tick, applied));
+                            var cursor = RestoreArchive(bytes, source, () =>
+                                source.Timeline.Open(source.Timeline.At(tick, applied), terrain));
                             var (pov, ids) = script == null ? (-1, new Dictionary<string, int>()) : scene.Select!(cursor.Game);
                             var actors = new Dictionary<string, object>();
                             if (ids.Count > 0)
@@ -412,7 +436,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 cursor = new { tick, first, applied, last, inputs = applied - first,
                                     rules = cursor.Game.Config.Digest,
                                     sourceSha256 = Hash(bytes).ToLowerInvariant(), pov, actors },
-                                fingerprint = Hash(cursor.Game.SaveState()), original = Summary(source),
+                                fingerprint = Hash(cursor.Game.SaveState()), original = Summary(source, terrain),
                                 observations = Recent(source, cursor.Game, cursor.Applied) }));
                             break;
                         }
@@ -421,7 +445,8 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                         int ticks = a.Number("ticks", 0, 1_000_000);
                         int end = policy == "recorded" ? a.Number("end-applied", -1) : -1;
                         a.End();
-                        Export(destination, RestoreArchive(bytes, source, () => Branch(source, tick, applied, ticks, policy, end)));
+                        Export(destination, RestoreArchive(bytes, source, () =>
+                            Branch(source, tick, applied, ticks, policy, end, terrain)), terrain);
                         break;
                     }
                     default: throw new ArgumentException(Usage);
@@ -635,20 +660,20 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
 
         private static string Output(Arguments args) => args.Flag("output") ?? throw new ArgumentException("Supply a new --output file.");
 
-        private static void Export(string path, RecordedMatch match)
+        private static void Export(string path, RecordedMatch match, RidgeMap? openingTerrain = null)
         {
             byte[] bytes = match.Encode();
-            var check = RecordedMatch.Read(bytes);
-            check.Verify();
+            var check = OpenArchive(bytes, verify:true, openingTerrain:openingTerrain);
             Save(path, bytes);
-            Console.Write(Json(Summary(check)));
+            Console.Write(Json(Summary(check, openingTerrain)));
         }
 
-        internal static RecordedMatch Branch(RecordedMatch source, int tick, int applied, int ticks, string policy, int end = -1)
+        internal static RecordedMatch Branch(RecordedMatch source, int tick, int applied, int ticks, string policy,
+            int end = -1, RidgeMap? openingTerrain = null)
         {
             if (policy == "recorded")
                 return source.Window(tick, checked(tick + ticks), applied, ticks == 0 && end == -1 ? applied : end);
-            var game = source.Fork(tick, applied);
+            var game = source.Timeline.Open(source.Timeline.At(tick, applied), openingTerrain).VerifiedGame;
             int[] seats = Controllers(game, policy);
             using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery);
             for (int i = 0; i < ticks; i++)

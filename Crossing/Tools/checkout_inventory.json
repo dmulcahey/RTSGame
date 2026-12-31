@@ -892,6 +892,9 @@
       "OpeningIncome",
       "RosterOpeningOrders",
       "BotFocus"
+    ],
+    "DuelChecks.RosterReplayTools": [
+      "controller-replay"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

@@ -56,13 +56,19 @@ namespace Crossing
         // A damaged archive has no trustworthy clock. A decoded archive
         // which diverges may still have a prefix verifiable from the start.
         // Declarative cases already saved their original bytes in the bundle.
-        internal static RecordedMatch OpenArchive(byte[] bytes, bool verify, string? bundle = null)
+        internal static RecordedMatch OpenArchive(byte[] bytes, bool verify, string? bundle = null,
+            RidgeMap? openingTerrain = null)
         {
             RecordedMatch? source = null;
             try
             {
-                source = RecordedMatch.Read(bytes);
-                if (verify) source.Verify();
+                source = openingTerrain == null ? RecordedMatch.Read(bytes)
+                    : RecordedMatch.Read(bytes, RidgeScale.Default, out _, openingTerrain:openingTerrain);
+                if (verify)
+                {
+                    if (openingTerrain == null) source.Verify();
+                    else Scenario.VerifyHistory(source, null, openingTerrain);
+                }
                 return source;
             }
             catch (Exception fault)
@@ -129,9 +135,10 @@ namespace Crossing
         private static string SurveyIdentity(Duel game) =>
             game.CheckpointSurvey.SurveyStamp.ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
 
-        internal static object Summary(RecordedMatch match)
+        internal static object Summary(RecordedMatch match, RidgeMap? openingTerrain = null)
         {
-            var game = match.Fork(match.StartTick, 0);
+            var timeline = match.Timeline;
+            var game = timeline.Open(timeline.At(match.StartTick, 0), openingTerrain).VerifiedGame;
             bool paired = game.Participants.Paired;
             var participants = paired ? null : Enumerable.Range(0, game.SeatCount).Select(seat =>
             {

@@ -159,6 +159,14 @@ namespace Crossing
                 recipes.Add("harvest-construction-opening", Define(DuelChecks.AuthorHarvestConstructionOpening,
                     "Ready before testing alternate construction lots and crews", DuelChecks.AtHarvestConstructionOpeningCut,
                     historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestConstructionOpeningHistory));
+                recipes.Add("roster-tools-four-seat", Define(() => DuelChecks.AuthorRosterTools(paired:false),
+                    "Four player commitments and the original applied-cursor tape",
+                    (d, x) => DuelChecks.AtRosterToolsCut(d, x, paired:false),
+                    historyInputs:4, verifyHistory:DuelChecks.VerifyRosterToolsHistory));
+                recipes.Add("roster-tools-paired", Define(() => DuelChecks.AuthorRosterTools(paired:true),
+                    "Uncommitted paired tape before the unsupported controller selection",
+                    (d, x) => DuelChecks.AtRosterToolsCut(d, x, paired:true),
+                    historyInputs:0, verifyHistory:DuelChecks.VerifyRosterToolsHistory));
                 recipes.Add("paired-final", Define(DuelChecks.AuthorPairedFinal,
                     "Ready paired game at tick 1 before either seat concedes", DuelChecks.AtPairedFinalCut));
                 recipes.Add("roster-team-shared-formation", Define(DuelChecks.AuthorSharedFormation,

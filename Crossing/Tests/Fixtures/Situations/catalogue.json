@@ -181,6 +181,10 @@
     "ROSTER_TEAMS.SharedFormation": [
       "roster-team-shared-formation"
     ],
+    "ROSTER_TOOLS.controller-replay": [
+      "roster-tools-four-seat",
+      "roster-tools-paired"
+    ],
     "ROSTER_WIRE.explicit-live-rows": [
       "roster-wire-explicit-live-rows"
     ],
