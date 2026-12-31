@@ -239,6 +239,29 @@ FIELD_ANGLE_SPANS = {(FOCUS_GAMEPLAY_ROOT, predicate): (predicate,)
                      for predicate in (f"FieldAngles/{variant}/seat-{seat}",)}
 REACH_OWNER = "DuelChecks.ReachChecks"
 REACH_ROOT = f"case:public/REACH/{REACH_OWNER}"
+WORKS_RECOVERY = "REACH.DuelChecks.WorksRecoveryEdges"
+WORKS_RECOVERY_SPANS = {(REACH_ROOT, predicate): (predicate,)
+                        for axis in ("normal", "reversed") for seat in (0, 1) for phase in ("before", "after")
+                        for predicate in (f"WorksRecoveryEdges/{axis}/seat-{seat}/{phase}",)}
+DOCTRINE = re.compile(r"RIDGE_SCENARIOS\.DuelChecks\.CheckAllDoctrines\.Seat([01])\.Doctrine([12])")
+DOCTRINE_PAYMENT = "purchase-refund-and-funded-study"
+DOCTRINE_COMPLETION = "completion-and-next-paid-work"
+DOCTRINE_CREDIT = "guard-credit"
+DOCTRINE_LAB_LOSS = "completed-upgrade-survives-loss"
+
+
+def doctrine_spans(seat, branch):
+    phases_by_mode = {}
+    if branch == 1:
+        phases_by_mode["casualty"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION)
+    phases_by_mode["intact"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION, DOCTRINE_CREDIT, DOCTRINE_LAB_LOSS)
+    return {(FOCUS_GAMEPLAY_ROOT, f"CheckAllDoctrines/doctrine-{branch}-{mode}/seat-{seat}"):
+            tuple(f"{mode}-{phase}" for phase in phases)
+            for mode, phases in phases_by_mode.items()}
+
+
+DOCTRINE_SPANS = {f"RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat{seat}.Doctrine{branch}":
+                  doctrine_spans(seat, branch) for seat in (0, 1) for branch in (1, 2)}
 LIVE_OPENING = re.compile(r"REACH\.DuelChecks\.ReachChecks\.LiveOpening\.([01])\.(FarShore|Custodians)")
 # LiveOpening restores the post-cancellation cut at tick 2 and checks the
 # next controller decision at 1 + the edited 15-tick planning interval.
@@ -296,6 +319,10 @@ TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTI
 def shared_span_owners(selector):
     if selector == FIELD_ANGLES:
         return FIELD_ANGLE_SPANS
+    if selector == WORKS_RECOVERY:
+        return WORKS_RECOVERY_SPANS
+    if selector in DOCTRINE_SPANS:
+        return DOCTRINE_SPANS[selector]
     if selector in LIVE_OPENING_SPANS:
         return LIVE_OPENING_SPANS[selector]
     if selector == TACTICAL_GROUP:
@@ -515,25 +542,28 @@ def reviewed_gameplay(catalogue, admissions):
                       and all((ROSTER_AI_ROOT, arm) not in roster_ai for name, arms in ROSTER_AI_ARMS.items()
                               for arm in arms if arm != name),
                       "Missing, split or reclassified original roster AI predicate")
-    angles_and_opening = {**{key: FIELD_ANGLES for key in FIELD_ANGLE_SPANS},
-                          **{key: selector for selector, owners in LIVE_OPENING_SPANS.items() for key in owners}}
-    angle_or_opening = {(root, name): kind for root, name, kind in additional
-                        if (root == FOCUS_GAMEPLAY_ROOT and name.startswith("FieldAngles/")
-                            or root == REACH_ROOT and name.startswith("LiveOpening/"))}
-    workspace.require(angle_or_opening == dict.fromkeys(angles_and_opening, short),
-                      "Missing or reclassified original FieldAngles or LiveOpening case")
+    short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS}
+    eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS}
+    reviewed_partitions = {key: selector for selector, owners in
+                           (short_partitions | eligible_partitions).items() for key in owners}
+    expected_classes = {key: (short if selector in short_partitions else eligible)
+                        for key, selector in reviewed_partitions.items()}
+    observed_classes = {(root, name): kind for root, name, kind in additional
+                        if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/"))
+                            or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/")))}
+    workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
     retake_cases = set()
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
-        if (root, name) in angles_and_opening:
-            selector = angles_and_opening[root, name]
+        if (root, name) in reviewed_partitions:
+            selector = reviewed_partitions[root, name]
             suffix = selector.split(".", 1)[1]
             workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
                               f"Unregistered reviewed gameplay selector for {root}/{name}")
             expected.append((root, name, selector))
             continue
         if root == REACH_ROOT:
-            # This migration supplies exact evidence only for LiveOpening.
+            # Only explicit Reach partitions have original predicate timing.
             continue
         if provider not in scenario.RECORDED_CASE_SUITES:
             continue
@@ -615,7 +645,7 @@ def reviewed_gameplay(catalogue, admissions):
         if selector == TACTICAL_GROUP:
             workspace.require(len(predicates) == len(TACTICAL_SPANS) and set(predicates) == TACTICAL_SPANS.keys(),
                               "Incomplete reviewed tactical target group")
-        elif selector == FIELD_ANGLES or selector in LIVE_OPENING_SPANS:
+        elif selector in short_partitions or selector in eligible_partitions:
             owners = shared_span_owners(selector)
             workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
                               f"Incomplete reviewed gameplay group for {selector}")
@@ -988,6 +1018,7 @@ def verify_reviewed_probe_outcomes(path, selector):
     bay = re.fullmatch(r"DuelChecks\.BayTraffic\.(Procession|Mover)\.([01])", suffix)
     denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
     opening = LIVE_OPENING.fullmatch(selector)
+    doctrine = DOCTRINE.fullmatch(selector)
     if suffix == "DuelChecks.ScoutOrders.PrivateLanding":
         prefix = ("PASS both seats on fresh private ",)
         expected = ("PASS both seats on fresh private empty, hidden and defended scout crossings",)
@@ -1043,6 +1074,18 @@ def verify_reviewed_probe_outcomes(path, selector):
         expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in FIELD_ANGLE_SPANS)
         expected += (re.escape("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
                                "Guard travel, zero hull damage, movement, crest, observed elevation and level fire"),)
+    elif selector == WORKS_RECOVERY:
+        prefix = ("PASS WorksRecoveryEdges/", "PASS both banks and factions:")
+        expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in WORKS_RECOVERY_SPANS)
+        expected += (re.escape("PASS both banks and factions: unseen refusal, legal site hit, sponsor destroyed just "
+                               "before or after recovery, cancellation refund, funded retry and last command loss"),)
+    elif doctrine:
+        seat, branch = doctrine.groups()
+        prefix = ("PASS seat ", "PASS progression ")
+        expected = (re.escape(f"PASS progression {seat} branch={branch}, actual work, cancellation, rank and siege."),)
+        if branch == "1":
+            expected = (rf"PASS seat {seat}: rebuilt lab (?P<old>[1-9][0-9]*) to (?!(?P=old),)[1-9][0-9]*, "
+                        r"rejected stale commands, resumed parallel work at quoted price", *expected)
     elif opening:
         seat, faction = opening.groups()
         prefix = ("PASS Seat ",)
@@ -1150,10 +1193,10 @@ def roster_ai_timing(outcomes, members):
 
 
 def verify_partition_transitions(selector, owners, by_name):
-    def require_span(span, *, ticks=None, minimum=1, accepted=None, rejected=None, stable_rows=False):
+    def require_span(span, *, ticks=None, minimum=1, accepted=None, rejected=None, stable_rows=False, held=0):
         moved = span["LiveTicks"]
         workspace.require(moved >= minimum and (ticks is None or moved == ticks)
-                          and span["HeldSteps"] == 0 and span["LiveUs"] > 0
+                          and span["HeldSteps"] == held and span["LiveUs"] > 0
                           and (accepted is None or span["AcceptedOrders"] == accepted)
                           and (rejected is None or span["RejectedOrders"] == rejected)
                           and (not stable_rows or span["ActorRows"] > 0 and span["ActorRows"] % moved == 0),
@@ -1174,6 +1217,40 @@ def verify_partition_transitions(selector, owners, by_name):
                 # Instant return plus a projectile that must settle later.
                 facing = variant not in ("zero-heading", "coincident-zero-heading")
                 require_span(span, minimum=2, accepted=2 + facing, rejected=0, stable_rows=True)
+        return
+    if selector == WORKS_RECOVERY:
+        for (_, predicate), (name,) in owners.items():
+            span = by_name[name]
+            before = predicate.endswith("/before")
+            # Cancel and fund a second repair only in the before-loss arm.
+            require_span(span, minimum=3, accepted=6 if before else 4, rejected=6 if before else 5)
+            workspace.require(span["ActorRows"] > 0, f"Missing live worksite recovery for {name}")
+            if before:
+                after = by_name[name.removesuffix("before") + "after"]
+                workspace.require(span["LiveTicks"] > after["LiveTicks"],
+                                  f"Cancelled recovery did not redo funded work for {name}")
+        return
+    doctrine = DOCTRINE.fullmatch(selector)
+    if doctrine:
+        seat, branch = map(int, doctrine.groups())
+        editor = seat == 0
+        for names in owners.values():
+            funding, completion, *intact = (by_name[name] for name in names)
+            # Both buy, cancel and fund again, then advance 59 ticks. Seat 0
+            # also deliberately attempts one held step and takes one manual step.
+            require_span(funding, ticks=59 + editor, accepted=12 if editor else 3, rejected=4,
+                         stable_rows=True, held=int(editor))
+            if intact:
+                # Custodian branch 2 also queues a guard and changes grid priority.
+                require_span(completion, minimum=3, accepted=4 if seat == 1 and branch == 2 else 2, rejected=2)
+                credit, lab_loss = intact
+                require_span(credit, minimum=2, accepted=0, rejected=0)
+                require_span(lab_loss, ticks=1, accepted=0, rejected=0)
+                workspace.require(credit["ActorRows"] > 0 and lab_loss["ActorRows"] > 0,
+                                  f"Missing Guard credit or surviving upgrade for {selector}")
+            else:
+                require_span(completion, minimum=3, accepted=4, rejected=4)
+            workspace.require(completion["ActorRows"] > 0, f"Missing live paid work for {selector}")
         return
     if selector in LIVE_OPENING_SPANS:
         for (_, predicate), (exposure_name, decision_name) in owners.items():

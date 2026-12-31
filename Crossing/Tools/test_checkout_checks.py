@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (321, 0, 805, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (335, 0, 791, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -1314,6 +1314,66 @@ class Dispatch(unittest.TestCase):
         log.write_text("\n".join(opening_lines).replace("scouted tick=16 observed=True", "scouted tick=16 observed=False"))
         with self.assertRaisesRegex(ValueError, "original probe outcomes"):
             checkout.verify_reviewed_probe_outcomes(log, reach)
+
+
+    def test_works_recovery_and_doctrine_keep_original_outcomes_and_time_each_arm_once(self):
+        log = self.folder / "recovery.log"
+        works = "REACH.DuelChecks.WorksRecoveryEdges"
+        doctrine = "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1"
+        predicates = [f"WorksRecoveryEdges/{axis}/seat-{seat}/{phase}"
+                      for axis in ("normal", "reversed") for seat in (0, 1) for phase in ("before", "after")]
+
+        def span(name, ticks, accepted, rejected, held=0):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=1_000, HeldSteps=held, ActorRows=23 * ticks,
+                        AcceptedOrders=accepted, RejectedOrders=rejected)
+
+        def measure(selector, spans, status="passed"):
+            timing = dict(CaseId=selector, Passed=True, Complete=True, SpanCount=len(spans), Spans=spans,
+                          SetupTicks=20, **{key: sum(row[key] for row in spans) for key in checkout.scenario.SPAN_TOTALS})
+            sample = dict(allDueResolved=False, caseBindings=[
+                dict(root=root, predicate=predicate, classification="eligible-candidate", selector=selector)
+                for root, predicate in checkout.shared_span_owners(selector)])
+            provider = selector.split(".", 1)[0]
+            checkout.account_gameplay_timing(sample, {provider: dict(cases={selector: dict(status=status, timing=timing)})})
+            return sample["timingCoverage"]
+
+        works_spans = [span(name, 100, 6, 6) if name.endswith("/before") else span(name, 68, 4, 5)
+                       for name in predicates]
+        works_lines = [f"PASS {predicate}" for predicate in predicates]
+        works_lines.append("PASS both banks and factions: unseen refusal, legal site hit, sponsor destroyed just "
+                           "before or after recovery, cancellation refund, funded retry and last command loss")
+        doctrine_spans = [span("casualty-purchase-refund-and-funded-study", 60, 12, 4, 1),
+                          span("casualty-completion-and-next-paid-work", 460, 4, 4),
+                          span("intact-purchase-refund-and-funded-study", 60, 12, 4, 1),
+                          span("intact-completion-and-next-paid-work", 500, 2, 2),
+                          span("intact-guard-credit", 3, 0, 0),
+                          span("intact-completed-upgrade-survives-loss", 1, 0, 0)]
+        doctrine_lines = ["PASS seat 0: rebuilt lab 15 to 18, rejected stale commands, resumed parallel work at quoted price",
+                          "PASS progression 0 branch=1, actual work, cancellation, rank and siege."]
+        for selector, spans, lines, count in (
+                (works, works_spans, works_lines, 8), (doctrine, doctrine_spans, doctrine_lines, 2)):
+            with self.subTest(selector=selector):
+                log.write_text("\n".join(lines))
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                for changed in (lines[1:], lines + lines[:1]):
+                    log.write_text("\n".join(changed))
+                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                coverage = measure(selector, spans)
+                self.assertEqual((coverage["covered"], coverage["setupTicks"], coverage["liveTicks"]),
+                                 (count, 20, sum(row["LiveTicks"] for row in spans)))
+                self.assertEqual(measure(selector, spans, "reused")["covered"], 0)
+                for altered in (spans[1:], [spans[0], *spans[:-1]]):
+                    with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                        measure(selector, altered)
+
+        with self.assertRaisesRegex(ValueError, "did not redo funded work"):
+            measure(works, [span(predicates[0], 67, 6, 6), *works_spans[1:]])
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(doctrine, [dict(doctrine_spans[0], HeldSteps=0), *doctrine_spans[1:]])
+        log.write_text("\n".join(doctrine_lines).replace("15 to 18", "15 to 15"))
+        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+            checkout.verify_reviewed_probe_outcomes(log, doctrine)
 
 
 class EditorOutcome(unittest.TestCase):

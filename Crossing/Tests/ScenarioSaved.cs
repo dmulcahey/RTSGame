@@ -150,6 +150,13 @@ namespace Crossing
                     recipes.Add($"scout-{seat}", Define(() => DuelChecks.AuthorScout(seat),
                         "Dated depot memory before planning", (d, x) => x.Seat == seat && d.Tick == x.Tick));
                 }
+                foreach (bool reverse in new[] { false, true })
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add(DuelChecks.WorksRecoveryRecipe(reverse, seat),
+                        Define(() => DuelChecks.AuthorWorksRecovery(reverse, seat),
+                            "Ready with original depot and concealed heavy before the recovery orders",
+                            (d, x) => DuelChecks.AtWorksRecoveryCut(d, x, reverse, seat),
+                            historyInputs:4, verifyHistory:DuelChecks.VerifyWorksRecoveryHistory));
                 foreach (var (id, seat, mode) in DuelChecks.FieldAngleRecipes())
                     recipes.Add(id, Define(() => DuelChecks.AuthorFieldAngle(seat, mode),
                         "Original occupied FieldAngles geometry before the first public order",

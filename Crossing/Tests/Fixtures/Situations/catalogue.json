@@ -216,6 +216,12 @@
     "REACH.DuelChecks.ReachChecks.LiveOpening.1.FarShore": [
       "live-opening-1-far"
     ],
+    "REACH.DuelChecks.WorksRecoveryEdges": [
+      "works-recovery-normal-seat-0",
+      "works-recovery-normal-seat-1",
+      "works-recovery-reversed-seat-0",
+      "works-recovery-reversed-seat-1"
+    ],
     "RETAKE.RetakeChecks.CONTEST_FIRST": [
       "retake-contest-0"
     ],
@@ -247,7 +253,11 @@
       "live-opening-0-far",
       "live-opening-0-custodians",
       "live-opening-1-far",
-      "live-opening-1-custodians"
+      "live-opening-1-custodians",
+      "works-recovery-normal-seat-0",
+      "works-recovery-normal-seat-1",
+      "works-recovery-reversed-seat-0",
+      "works-recovery-reversed-seat-1"
     ],
     "RIDGE_FOCUS.DuelChecks.RidgeFocus": [
       "field-project-0",
@@ -297,7 +307,11 @@
       "live-opening-0-far",
       "live-opening-0-custodians",
       "live-opening-1-far",
-      "live-opening-1-custodians"
+      "live-opening-1-custodians",
+      "works-recovery-normal-seat-0",
+      "works-recovery-normal-seat-1",
+      "works-recovery-reversed-seat-0",
+      "works-recovery-reversed-seat-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
