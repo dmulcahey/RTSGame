@@ -240,6 +240,9 @@ namespace Crossing
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
+                recipes.Add("sight-shot-approach", Define(DuelChecks.AuthorSightShot,
+                    "Both Guards on the surveyed deck outside mutual sight before the first-contact march",
+                    DuelChecks.AtSightShotCut, historyInputs:6, verifyHistory:DuelChecks.VerifySightShotHistory));
                 recipes.Add("shelter-report-procession", Define(DuelChecks.AuthorShelterProcession,
                     "Staged Procession before opening its workshop and the first boarding attempt", DuelChecks.AtShelterProcessionCut));
                 recipes.Add("shelter-report-hq", Define(DuelChecks.AuthorShelterHq,

@@ -1813,63 +1813,258 @@ namespace Crossing
             throw new InvalidOperationException("Undersized reader accepted the final paid owner claim");
         }
 
-        // The first shot can precede the first published contact. Replay
-        // the same fight with and without the intermediate observation.
-        internal static void SightShot()
+        private const int SightShotSeed=615;
+        private const string SightShotRecipe="sight-shot-approach";
+        internal sealed record SightShotInputs(int Tick,int Draw,int West,int East,(int X,int Y) Left,
+            (int X,int Y) Centre,(int X,int Y) Right,ulong Survey);
+
+        private static RidgeConfig SightShotRules()
         {
             int sight=GridField("sightPercent");
             int speed=GridField("Patrol.speedMm");
             // The surveyed deck can slope. Neutralize the downhill sight bonus
             // for this simultaneous first-contact control, keeping real terrain.
-            var config=Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0),
+            return Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0),
                 (GridField("highSight"),0),(speed,RidgeConfig.Setting(speed).Max),(GridField("speedPercent"),200));
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,
-                survey:RidgeMap.Generate(615,true,config.CoverCount));
-            var map=d.View(0).Layout;
-            int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
-            // The Watch menu accepts only recorded play. Both Guards start in
-            // their own territories and reach the actual deck by marching.
+        }
+
+        internal static (Duel Game,SightShotInputs Inputs) AuthorSightShot()
+        {
+            var config=SightShotRules();
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(SightShotSeed,true,config.CoverCount));
             int half=(config.Sight(Hull.Patrol)+config.Range(Hull.Patrol))/4;
-            var lane=NetworkChecks.FiringLane(map,Hull.Patrol,half,crossing:true);
-            var centre=lane.Middle;
-            var left=lane.West;
-            var right=lane.East;
-            long dx=right.X-left.X,dy=right.Y-left.Y,range=config.Range(Hull.Patrol),sightMm=config.Sight(Hull.Patrol);
-            Require(map.Clear(left.X,left.Y,right.X,right.Y) &&
-                map.FireLine(left.X,left.Y,right.X,right.Y) && map.FireLine(right.X,right.Y,left.X,left.Y) &&
-                dx*dx+dy*dy>sightMm*sightMm && dx*dx+dy*dy<range*range,
-                $"No open firing lane on {map.Code} at {centre}");
-            void Deploy(int seat,int id)
+            Require(config.TrySet(GridField("highSight"),RidgeConfig.Standard.HighSight,out var downhill),
+                "Could not prepare downhill sight rules");
+            var original=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey);
+            var originalLane=NetworkChecks.FiringLane(original.View(0).Layout,Hull.Patrol,half,crossing:true);
+            if(TrySightShotApproach(original,downhill,originalLane.West,originalLane.Middle,originalLane.East) is { } first)
+                return first;
+
+            // A ray-clear crossing does not imply a traversable approach.
+            // Keep the original draw and deck above as the explicit control,
+            // then rank alternatives on the same survey and private deposits.
+            // A flat or east-facing deck can support the reciprocal
+            // control but cannot test a first shot from higher ground.
+            // Keep offset choices within one clearance cell of each
+            // reciprocal lane, using the actual deck line for both actors.
+            var spans=(from i in Enumerable.Range(0,survey.SpanCount)
+                where survey.Open(i)
+                let x=survey.SpanX(i)
+                from offset in new[]{0,-RidgeLayout.Clearance,RidgeLayout.Clearance}
+                let left=x-half+offset
+                let right=x+half+offset
+                let lane=(Left:(X:left,Y:(int)Math.Round(survey.SpanYAt(i,left))),
+                    Centre:(X:x,Y:survey.SpanY(i)),Right:(X:right,Y:(int)Math.Round(survey.SpanYAt(i,right))))
+                where SightShotLane(survey,config,lane.Left,lane.Centre,lane.Right)
+                let lead=DownhillSightLead(survey,downhill,lane.Left,lane.Centre,lane.Right)
+                where lead>0
+                orderby lead descending
+                select lane).ToArray();
+            Require(spans.Length>0,$"No reciprocal firing deck with a west downhill opportunity on {survey.Code}");
+            long Distance(int draw,((int X,int Y) Left,(int X,int Y) Centre,(int X,int Y) Right) lane)
             {
-                var p=NetworkChecks.GuardStart(d.View(seat),id,seat==0?left.X:right.X,seat==0?left.Y:right.Y);
-                Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,id,p.X,p.Y,flags:OrderFlags.Exact));
+                var (west,east)=survey.PairedHomes(draw);
+                var a=survey.Pad(west);
+                var b=survey.Pad(east);
+                return Math.Max(Math.Abs((long)a.X-lane.Left.X)+Math.Abs((long)a.Y-lane.Left.Y),
+                    Math.Abs((long)b.X-lane.Right.X)+Math.Abs((long)b.Y-lane.Right.Y));
             }
-            Deploy(0,west);
-            Deploy(1,east);
+            foreach(int draw in Enumerable.Range(0,survey.PairedDrawCount).OrderBy(i=>spans.Min(lane=>Distance(i,lane))))
+            {
+                Duel d;
+                try
+                {
+                    d=draw==original.StartDraw ? original :
+                        new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey,deployments:draw);
+                }
+                catch(ArgumentException error) when(RidgeMap.IsUnavailable(error))
+                {
+                    Console.WriteLine($"Sight-shot control {survey.Code}/{draw}: {error.Message}");
+                    continue;
+                }
+                if(d.StartDraw!=draw)
+                {
+                    Console.WriteLine($"Sight-shot control {survey.Code}/{draw}: assigned draw {d.StartDraw}");
+                    continue;
+                }
+                foreach(var lane in spans.OrderBy(lane=>Distance(draw,lane)))
+                {
+                    if(ReferenceEquals(d,original) && (lane.Left,lane.Centre,lane.Right)==originalLane) continue;
+                    if(TrySightShotApproach(d,downhill,lane.Left,lane.Centre,lane.Right) is { } candidate) return candidate;
+                }
+            }
+            throw new InvalidOperationException($"No sight-shot deck on {survey.Code} has legal Guard approaches for both seats.");
+        }
+
+        private static bool SightShotLane(RidgeMap map,RidgeConfig config,(int X,int Y) left,
+            (int X,int Y) centre,(int X,int Y) right)
+        {
+            long dx=right.X-left.X,dy=right.Y-left.Y,range=config.Range(Hull.Patrol),sight=config.Sight(Hull.Patrol);
+            return RidgeConvoy.Fits(map,Hull.Patrol,left.X,left.Y) && RidgeConvoy.Fits(map,Hull.Patrol,centre.X,centre.Y) &&
+                RidgeConvoy.Fits(map,Hull.Patrol,right.X,right.Y) && map.Clear(left.X,left.Y,right.X,right.Y) &&
+                map.FireLine(left.X,left.Y,right.X,right.Y) && map.FireLine(right.X,right.Y,left.X,left.Y) &&
+                dx*dx+dy*dy>sight*sight && dx*dx+dy*dy<range*range;
+        }
+
+        private static int DownhillSightLead(RidgeMap map,RidgeConfig config,(int X,int Y) left,
+            (int X,int Y) centre,(int X,int Y) right)
+        {
+            int sight=config.Sight(Hull.Patrol);
+            int dx=centre.X-left.X,dy=centre.Y-left.Y;
+            int samples=1+Math.Max(Math.Abs(dx),Math.Abs(dy))/(RidgeLayout.Clearance/4);
+            int lead=0;
+            for(int i=1;i<=samples;i++)
+            {
+                int x=left.X+dx*i/samples,y=left.Y+dy*i/samples;
+                int ahead=right.X-x-sight;
+                if(ahead<=lead) continue;
+                long rx=right.X-x,ry=right.Y-y;
+                int reach=RidgeTactics.Elevated(config,map,x,y,right.X,right.Y,sight);
+                if(rx*rx+ry*ry<=(long)reach*reach && map.Clear(x,y,right.X,right.Y) &&
+                    map.FireLine(x,y,right.X,right.Y)) lead=ahead;
+            }
+            return lead;
+        }
+
+        private static (Duel Game,SightShotInputs Inputs)? TrySightShotApproach(Duel d,RidgeConfig downhill,(int X,int Y) left,
+            (int X,int Y) centre,(int X,int Y) right)
+        {
+            var map=d.View(0).Layout;
+            if(!SightShotLane(map,d.Config,left,centre,right))
+            {
+                Console.WriteLine($"Sight-shot control {map.Code}/{d.StartDraw} deck {centre}: invalid firing lane");
+                return null;
+            }
+            int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
+            (int X,int Y)? Start(int seat,int id,(int X,int Y) goal)
+            {
+                var view=d.View(seat);
+                var guard=Actor(d,seat,id);
+                var route=RidgeConvoy.PlanLeg(null,view.Layout,Hull.Patrol,guard.X,guard.Y,goal.X,goal.Y);
+                if(route.AsStack() is not { } trail)
+                {
+                    Console.WriteLine($"Sight-shot control {map.Code}/{d.StartDraw} deck {centre} seat {seat}: " +
+                        $"{route.Resolution} from {(guard.X,guard.Y)} to {goal}");
+                    return null;
+                }
+                var points=trail.ToArray();
+                for(int j=points.Length-1;j>=0;j--)
+                {
+                    var prior=j==0 ? (guard.X,guard.Y) : points[j-1];
+                    int dx=points[j].X-prior.X,dy=points[j].Y-prior.Y;
+                    int count=1+Math.Max(Math.Abs(dx),Math.Abs(dy))/RidgeLayout.Clearance;
+                    for(int i=count;i>0;i--)
+                    {
+                        int x=prior.X+(int)((long)i*dx/count),y=prior.Y+(int)((long)i*dy/count);
+                        if(RidgeHomestead.CanPlaceCrew(view,id,x,y) &&
+                            RidgeConvoy.Clear(view.Layout,Hull.Patrol,x,y,points[j].X,points[j].Y)) return (x,y);
+                    }
+                }
+                Console.WriteLine($"Sight-shot control {map.Code}/{d.StartDraw} deck {centre} seat {seat}: no legal founding stand");
+                return null;
+            }
+            if(Start(0,west,left) is not { } a || Start(1,east,right) is not { } b) return null;
+            if(DownhillSightLead(map,downhill,left,centre,right)==0)
+            {
+                Console.WriteLine($"Sight-shot control {map.Code}/{d.StartDraw} deck {centre}: no west downhill sight");
+                return null;
+            }
+
+            // Only the selected pair starts a journal and issues orders.
+            // Both Guards must reach the actual deck by ordinary marching.
+            Scenario.Record(d,seed:SightShotSeed);
+            Scenario.Order(d,0,new Directive(Maneuver.FoundHome,west,a.X,a.Y,flags:OrderFlags.Exact));
+            Scenario.Order(d,1,new Directive(Maneuver.FoundHome,east,b.X,b.Y,flags:OrderFlags.Exact));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Guard deployment failed");
             int budget=Math.Max(NetworkChecks.GuardMarchTicks(d.View(0),west,left.X,left.Y),
                 NetworkChecks.GuardMarchTicks(d.View(1),east,right.X,right.Y));
             March(d,0,west,left);
             March(d,1,east,right);
             Until(d,budget+Rate,()=>At(Actor(d,0,west),left) && At(Actor(d,1,east),right),"guard approach");
+            // Settle any earlier live approach exchanges using the normal event lifetime.
+            // The observation test starts with neither Guard in sight and no old effects.
+            Until(d,BattleEvent.RetentionTicks,()=>d.View(0).Events.Length==0 &&
+                d.View(1).Events.Length==0,"opening battle events expire");
+            Console.WriteLine($"Sight-shot opening {map.Code}/{d.StartDraw} deck {centre} arrived at {d.Tick}");
+            return (d,new SightShotInputs(d.Tick,d.StartDraw,west,east,left,centre,right,d.CheckpointTerrain.SurveyStamp));
+        }
+
+        internal static bool AtSightShotCut(Duel game,SightShotInputs inputs)
+        {
+            if(game.Tick!=inputs.Tick || game.Tick<=0 || game.Solo || game.StagedSource ||
+                !game.AllActiveSeatsReady || game.Winner!=RidgeOutcome.Playing || game.SourceSeed!=SightShotSeed || game.StartDraw!=inputs.Draw ||
+                game.CheckpointTerrain.SurveyStamp!=inputs.Survey || !game.Config.Equals(SightShotRules())) return false;
+            var view=game.View(0);
+            var rival=game.View(1);
+            var map=view.Layout;
+            var left=inputs.Left;
+            var right=inputs.Right;
+            var centre=inputs.Centre;
+            long dx=right.X-left.X,dy=right.Y-left.Y,range=game.Config.Range(Hull.Patrol),sight=game.Config.Sight(Hull.Patrol);
+            return view.Events.Length==0 && rival.Events.Length==0 &&
+                game.Config.TrySet(GridField("highSight"),RidgeConfig.Standard.HighSight,out var downhill) &&
+                DownhillSightLead(map,downhill,left,centre,right)>0 &&
+                view.ReportedContact(inputs.West) is {Seat:0,Kind:Hull.Patrol} west && At(west,left) &&
+                rival.ReportedContact(inputs.East) is {Seat:1,Kind:Hull.Patrol} east && At(east,right) &&
+                view.ReportedContact(inputs.East)==null && rival.ReportedContact(inputs.West)==null &&
+                left.X<centre.X && centre.X<right.X &&
+                Enumerable.Range(0,map.SpanCount).Any(i=>map.Open(i) && (map.SpanX(i),map.SpanY(i))==centre) &&
+                map.Clear(left.X,left.Y,right.X,right.Y) && map.FireLine(left.X,left.Y,right.X,right.Y) &&
+                map.FireLine(right.X,right.Y,left.X,left.Y) && dx*dx+dy*dy>sight*sight && dx*dx+dy*dy<range*range;
+        }
+
+        internal static void VerifySightShotHistory(Duel game,RecordedMatch cut)
+        {
+            Require(!cut.Staged && cut.Seed==SightShotSeed && cut.StartTick==0 && cut.EndTick==game.Tick && cut.InputCount==6,
+                "Sight shot lost its natural deployment and approach prefix");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var placed=cut.Input(seat);
+                var ready=cut.Input(2+seat);
+                var march=cut.Input(4+seat);
+                var guard=Own(game,seat,Hull.Patrol);
+                Require(new[]{placed,ready,march}.All(row=>row.Tick==0 && row.Seat==seat && row.Accepted &&
+                    row.Origin==InputOrigin.Player) && placed.Order.Action==Maneuver.FoundHome &&
+                    placed.Order.Unit==guard.Id && placed.Order.Flags==OrderFlags.Exact && ready.Order.Same(Ready) &&
+                    march.Order.Same(new Directive(Maneuver.March,guard.Id,guard.X,guard.Y)),
+                    $"Sight shot lost exact opening and march commands for seat {seat}");
+            }
+        }
+
+        // The first shot can precede the first published contact. Replay
+        // the same fight with and without the intermediate observation.
+        internal static void SightShot()
+        {
+            var (d,inputs)=Scenario.Situation.Load<SightShotInputs>(SightShotRecipe,startGameplay:false);
+            using var journal=d.Recording!;
+            var (_,_,west,east,left,centre,_,_)=inputs;
+            int sight=GridField("sightPercent");
+            var map=d.View(0).Layout;
             bool Hidden(DuelView v) => v.Units.All(c=>c.Id!=east);
             Contact Rival(DuelView v) => v.Units.Single(c=>c.Id==east);
-            Require(Hidden(d.View(0)),"guards started in sight");
-            March(d,0,west,centre);
-            int approach=d.Tick;
-            Until(d,360,()=>!Hidden(d.View(0)),"first sight");
-            var first=d.View(0);
-            Require(d.View(1).ReportedContact(west)!=null,
-                $"Guard first sight was one-way at tick {first.Tick} on {map.Code}");
-            var shot=first.Events.Single(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==east && e.Target==-1);
-            d.Step();
-            var host=d.View(0);
-            Require(Rival(host).SameSighting(Rival(first)) && Rival(host).InSighting(shot),"ordinary host lost first shot");
-            var history=d.Recording!.Capture();
-            history.Verify();
+            int approach;
+            BattleEvent shot;
+            DuelView host;
+            using(Scenario.TimedGameplay(d,"sight-shot-first-contact"))
+            {
+                Require(Hidden(d.View(0)),"guards started in sight");
+                March(d,0,west,centre);
+                approach=d.Tick;
+                Until(d,360,()=>!Hidden(d.View(0)),"first sight");
+                var first=d.View(0);
+                Require(d.View(1).ReportedContact(west)!=null,
+                    $"Guard first sight was one-way at tick {first.Tick} on {map.Code}");
+                shot=first.Events.Single(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==east && e.Target==-1);
+                d.Step();
+                host=d.View(0);
+                Require(Rival(host).SameSighting(Rival(first)) && Rival(host).InSighting(shot),"ordinary host lost first shot");
+            }
+            var history=journal.Capture();
+            using(Scenario.TimingVerification()) history.Verify();
 
             void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false,bool deferred=false)
             {
+                using var verification=Scenario.TimingVerification();
                 var watch=new RidgeWatch(clip);
                 watch.Seek(hit.Tick-1,clip.Position(hit.Tick-1,true));
                 if (!deferred) Require(Hidden(watch.Display(0)),"early sight during "+path);
@@ -1903,6 +2098,8 @@ namespace Crossing
             var slope=history.Practice(approach);
             using(var hillside=Scenario.Record(slope))
             {
+                Scenario.Situation.CompareBranch(SightShotRecipe,slope,"downhill-visibility");
+                using var gameplay=Scenario.TimedGameplay(slope,"sight-shot-downhill");
                 Order(slope,0,Maneuver.Tune,GridField("highSight"),RidgeConfig.Standard.HighSight,slope.ConfigRevision);
                 Require(Hidden(slope.View(0)) && slope.View(1).ReportedContact(west)==null,"Guards already in sight at approach");
                 Until(slope,shot.Tick-approach,()=>!Hidden(slope.View(0)),"downhill sight");
@@ -1910,8 +2107,11 @@ namespace Crossing
                 var low=slope.View(1);
                 var gun=Actor(slope,0,west);
                 var victim=Actor(slope,1,east);
-                var launch=high.Events.Single(e=>e.Tick==high.Tick && e.Phase==RidgeEventPhase.Launch);
-                Require(high.Tick<shot.Tick && map.SupportGrade(gun.X,gun.Y)>map.SupportGrade(victim.X,victim.Y) &&
+                var launches=high.Events.Where(e=>e.Tick==high.Tick && e.Phase==RidgeEventPhase.Launch).ToArray();
+                Require(high.Tick<shot.Tick && launches.Length==1,
+                    $"Downhill first contact at {high.Tick} (flat {shot.Tick}) has {launches.Length} launches on {map.Code} at {centre}");
+                var launch=launches[0];
+                Require(map.SupportGrade(gun.X,gun.Y)>map.SupportGrade(victim.X,victim.Y) &&
                     victim.X-gun.X>slope.Config.Sight(Hull.Patrol) && launch.Source==west && launch.Target==-1 &&
                     Rival(high).InSighting(launch) && low.ReportedContact(west)==null && low.Events.Length==0,
                     "Downhill first shot lost its asymmetric sight or leaked to the defender");
@@ -1946,6 +2146,9 @@ namespace Crossing
             {
                 var one=history.Fork(shot.Tick-1);
                 using var record=Scenario.Record(one);
+                string mode=hold==0 ? "shooter" : "target";
+                Scenario.Situation.CompareBranch(SightShotRecipe,one,mode);
+                using var gameplay=Scenario.TimedGameplay(one,$"sight-shot-single-{mode}");
                 Order(one,hold,Maneuver.Stance,hold==0?west:east,(int)FirePolicy.Hold);
                 one.Step();
                 var volley=one.View(0);
@@ -1953,29 +2156,35 @@ namespace Crossing
                 Require(lone.Phase==RidgeEventPhase.Launch && lone.Source==(hold==0?east:west) && lone.Target==-1,
                     "one-way launch exposed a target or named the wrong shooter");
                 one.Step();
-                Check(record.Capture(),one.View(0),lone,true,hold==0?"shooter":"target");
+                Check(record.Capture(),one.View(0),lone,true,mode);
             }
 
             // An unrelated same-tick order must not exclude the new hit.
             // Walking out of sight for one whole tick must exclude it.
             var branch=history.Fork(shot.Tick-1);
             using var orders=Scenario.Record(branch);
-            branch.Step();
-            Require(Rival(branch.View(0)).InSighting(shot),"branch did not repeat first shot");
-            Order(branch,0,Maneuver.Reserve,0,20,10);
-            Check(orders.Capture(),branch.View(0),shot,true,"Reserve");
-            March(branch,0,west,left);
-            branch.Step();
-            Require(Hidden(branch.View(0)),"retreat did not lose sight");
-            March(branch,0,west,centre);
-            branch.Step();
-            Check(orders.Capture(),branch.View(0),shot,false,"retreat and return");
-            Check(orders.Capture(),branch.View(0),shot,false,"unread retreat and return",deferred:true);
+            Scenario.Situation.CompareBranch(SightShotRecipe,branch,"retreat-and-return");
+            using(Scenario.TimedGameplay(branch,"sight-shot-retreat"))
+            {
+                branch.Step();
+                Require(Rival(branch.View(0)).InSighting(shot),"branch did not repeat first shot");
+                Order(branch,0,Maneuver.Reserve,0,20,10);
+                Check(orders.Capture(),branch.View(0),shot,true,"Reserve");
+                March(branch,0,west,left);
+                branch.Step();
+                Require(Hidden(branch.View(0)),"retreat did not lose sight");
+                March(branch,0,west,centre);
+                branch.Step();
+                Check(orders.Capture(),branch.View(0),shot,false,"retreat and return");
+                Check(orders.Capture(),branch.View(0),shot,false,"unread retreat and return",deferred:true);
+            }
 
             // Stop one step short and open sight with the live solo rules.
             // Narrow and reopen after the volley on the very same tick.
             var paused=history.Practice(shot.Tick-1);
             using var edits=Scenario.Record(paused);
+            Scenario.Situation.CompareBranch(SightShotRecipe,paused,"paused-visibility");
+            using var pausedGameplay=Scenario.TimedGameplay(paused,"sight-shot-paused");
             Order(paused,0,Maneuver.Stop,west);
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
             paused.Step();

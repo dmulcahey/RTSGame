@@ -404,6 +404,9 @@
     "SIGHTING_GAP.sight.volley-gap": [
       "sight-volley-gap"
     ],
+    "SIGHT_SHOT.SightShot": [
+      "sight-shot-approach"
+    ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"
     ],

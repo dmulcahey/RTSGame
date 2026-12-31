@@ -952,6 +952,9 @@
     ],
     "DuelChecks.ShelterReports": [
       "ShelterReports"
+    ],
+    "DuelChecks.SightShot": [
+      "SightShot"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],
