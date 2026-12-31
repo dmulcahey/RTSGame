@@ -29,8 +29,14 @@ internal static partial class Checks
     private static IEnumerable<Family> ProbeFamilies(IEnumerable<Action> probes, bool originalTitle)
     {
         foreach (var probe in probes)
-            yield return new Family($"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}", probe,
+        {
+            if (probe==DuelChecks.RetakeChecks)
+            {
+                foreach (var item in DuelChecks.RetakeFamilies()) yield return item;
+            }
+            else yield return new Family($"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}", probe,
                 Nested: true, ProbeTitle: originalTitle ? probe.Method.Name : null);
+        }
     }
 
     private static Action[] ScenarioProbes() => new Action[]
@@ -58,6 +64,23 @@ internal static partial class Checks
         DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
         DuelChecks.PowerCut, DuelChecks.ScoutOrders, DuelChecks.RaidRecovery
     };
+
+    private static IEnumerable<Action> RidgeScenarioProbes()
+    {
+        yield return NetworkChecks.DeadPosition;
+        foreach (var probe in DuelChecks.FocusProbes()) yield return probe;
+    }
+
+    private static IEnumerable<Action> RidgeManagedProbes()
+    {
+        foreach (var probe in DuelChecks.FocusProbes()) yield return probe;
+        yield return DuelChecks.SiteTrial;
+        yield return DuelChecks.ReachChecks;
+        yield return DuelChecks.FrontierArea;
+        yield return DuelChecks.FrontierRoutes;
+        yield return DuelChecks.WatchPressure;
+        yield return DuelChecks.WatchParity;
+    }
 
     private static void RunProbes(params Action[] cases)
     {
@@ -288,10 +311,12 @@ internal static partial class Checks
         new("REACH", Policy.Managed, "movement", DuelChecks.ReachChecks),
         new("TACTICS", Policy.Managed, "supply jamming", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
         new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
-        new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunProbes(NetworkChecks.DeadPosition, DuelChecks.RidgeFocus)),
+        new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunFamilies("RIDGE_SCENARIOS"),
+            () => ProbeFamilies(RidgeScenarioProbes(), originalTitle:true)),
         new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
         new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey),
-        new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunProbes(DuelChecks.RidgeFocus, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.FrontierArea, DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity)),
+        new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunFamilies("RIDGE_MANAGED"),
+            () => ProbeFamilies(RidgeManagedProbes(), originalTitle:true)),
         new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run, DuelChecks.MatchFamilies),
         new("LAYOUT", Policy.Managed, "interface", () => RunFamilies("LAYOUT"), LayoutFamilies),
         new("NETWORK", Policy.Host, "network", NetworkChecks.Run, NetworkChecks.Families),

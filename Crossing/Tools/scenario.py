@@ -145,12 +145,27 @@ def requested_suites(commands):
     return keys
 
 
-RECORDED_CASE_SUITES = frozenset(("SCENARIOS", "RETAKE", "RIDGE_ROLES"))
+FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
+RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES"}
 
 
 def verify_recorded_cases(jobs, catalogue, provider):
     """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
     expected = {key for key, suite, *_ in catalogue["managedRoutes"] if suite == provider}
+    if provider in FOCUS_PROBE_SUITES:
+        # The original entrypoint remains in the checkout baseline. Its recorded
+        # children now have separate lifetimes, tickets and failure outcomes.
+        prefix = f"case:public/{provider}/"
+        parent = prefix + "DuelChecks.RidgeFocus"
+        children = catalogue.get("focusProbeChildren")
+        if (parent not in expected or not isinstance(children, list) or not children
+                or any(not isinstance(name, str)
+                       or not re.fullmatch(r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+", name)
+                       or prefix + name in expected for name in children)
+                or len(set(children)) != len(children)):
+            raise ValueError("Recorded scenario cases have an invalid focus expansion")
+        expected.remove(parent)
+        expected.update(prefix + name for name in children)
     observed = [f"case:public/{provider}/" + row["key"].removeprefix(provider + ".") for row in jobs]
     if (not expected or len(observed) != len(expected) or set(observed) != expected
             or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)):
@@ -1544,7 +1559,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
     # A missing declaration and a missing history otherwise agree at zero.
     # These single-duel probes stage one match each in both dispatch modes.
     provider, _, case = key.partition(".")
-    if not status and provider in ("RETAKE", "DUEL_MANAGED") and case.startswith("RetakeChecks."):
+    if not status and provider in ("RETAKE", "DUEL_MANAGED", *FOCUS_PROBE_SUITES) and case.startswith("RetakeChecks."):
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:
             raise ValueError(f"Missing or substituted recovery history for {key}")

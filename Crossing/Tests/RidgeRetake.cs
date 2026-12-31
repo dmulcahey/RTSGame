@@ -133,7 +133,7 @@ namespace Crossing
             foreach (var (key,body) in required)
             {
                 var matches = cases.Where(item => item.Test == body).ToArray();
-                if (matches.Length != 1 || !matches[0].Nested || matches[0].Name != "RetakeChecks." + key)
+                if (matches.Length != 1 || !matches[0].Nested || matches[0].ProbeTitle!=null || matches[0].Name != "RetakeChecks." + key)
                     throw new InvalidDataException($"Expected one recorded Retake case for {body.Method.Name}.");
             }
         }

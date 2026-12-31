@@ -41,7 +41,7 @@ class Batches(unittest.TestCase):
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
     def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
-        for suite in ("RETAKE", "DUEL_MANAGED"):
+        for suite in ("RETAKE", "DUEL_MANAGED", "RIDGE_MANAGED", "RIDGE_SCENARIOS"):
             key = suite + ".RetakeChecks.CONTEST_FIRST"
             folder = self.root / key
             completed = folder / "records/simulator/completed"

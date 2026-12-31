@@ -102,10 +102,17 @@ namespace Crossing
         internal static void RidgeFocus()
         {
             SaveRuleReference();
-            Scenario.Probe(RuleCatalogue);
-            foreach (var probe in RidgeSystems()) Scenario.Probe(probe);
-            Scenario.Probe(RidgeRepairs);
-            Scenario.Probe(CheckAllDoctrines);
+            foreach (var probe in FocusProbes()) Scenario.Probe(probe);
+        }
+
+        // The host keeps its ordered session and privileged reference export.
+        // Local probes each owned a separate recorded duel before partitioning.
+        internal static IEnumerable<Action> FocusProbes()
+        {
+            yield return RuleCatalogue;
+            foreach (var probe in RidgeSystems()) yield return probe;
+            yield return RidgeRepairs;
+            yield return CheckAllDoctrines;
         }
 
         private static IEnumerable<Action> RidgeSystems()

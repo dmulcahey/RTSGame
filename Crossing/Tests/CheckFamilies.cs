@@ -90,14 +90,23 @@ internal static partial class Checks
         if (suite == "SCALE" && (families.Count(f => f.Test == Deliveries) != 1 ||
             families.Count(f => f.Test == DuelChecks.ScaleOpenings) != 1 || Resolve("SCALE_OPENING").Test != ScaleOpening))
             throw new InvalidDataException("Expected one shared opening probe.");
-        if (suite is "DUEL_MANAGED" or "RETAKE") DuelChecks.ValidateRetakeCoverage(families);
+        if (suite is "DUEL_MANAGED" or "RETAKE" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED") DuelChecks.ValidateRetakeCoverage(families);
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
-        if (suite is "SCENARIOS" or "RIDGE_ROLES")
+        IEnumerable<Action>? probes=suite switch
         {
-            var expected=suite=="SCENARIOS" ? ScenarioProbes() : RoleProbes();
-            if (families.Length!=expected.Length || expected.Any(probe=>families.Count(f=>
+            "SCENARIOS" => ScenarioProbes(),
+            "RIDGE_ROLES" => RoleProbes(),
+            "RIDGE_SCENARIOS" => RidgeScenarioProbes(),
+            "RIDGE_MANAGED" => RidgeManagedProbes(),
+            _ => null
+        };
+        if (probes!=null)
+        {
+            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks).ToArray();
+            int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
+            if (families.Length!=regular.Length+recovery || regular.Any(probe=>families.Count(f=>
                 f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}" &&
                 f.ProbeTitle==(suite=="SCENARIOS" ? null : probe.Method.Name))!=1))
                 throw new InvalidDataException("A recorded scenario lost or exchanged its scoped test.");
@@ -130,7 +139,7 @@ internal static partial class Checks
                 Reject(suite, cases.Where(f => f.Test != LayoutChecks.Run).ToArray());
                 Reject(suite, cases.Where(f => f.Test != FilmChecks.Run).ToArray());
             }
-            if (suite is "DUEL_MANAGED" or "RETAKE")
+            if (suite is "DUEL_MANAGED" or "RETAKE" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
             {
                 var first = cases.Single(f => f.Name == "RetakeChecks.CONTEST_FIRST");
                 var second = cases.Single(f => f.Name == "RetakeChecks.CONTEST_SECOND");
@@ -159,7 +168,7 @@ internal static partial class Checks
                     .Append(new Family("Added", () => { })).ToArray());
             }
             if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
-            if (suite is "SCENARIOS" or "RIDGE_ROLES")
+            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
             {
                 Reject(suite,cases.Skip(1).ToArray());
                 Reject(suite,cases.Select((f,i)=>i==0 ? f with { Test=cases[1].Test } : f).ToArray());
