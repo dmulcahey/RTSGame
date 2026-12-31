@@ -167,17 +167,20 @@ python="$PWD/Tools/python.sh"
 grep -Fq 'batch --out NEW_FOLDER' "$cases/help.txt"
 
 # 8. Exercise the staged CLI shapes with bounded ordinary workloads.
+# Use the production crossfire control's two 32-lane groups per seat.
+# Smaller fights can reacquire through the scalar path alone.
 for kind in active combined movement renewal; do
+  seats=2
   case "$kind" in
-    active) args=(--active-roster 100 --ticks 3 --crossfire 1) ;;
-    combined) args=(--combined-roster 102 --shares 51,51 --ticks 3 --crossfire 1) ;;
+    active) seats=8; args=(--active-roster 512 --ticks 3 --crossfire 1) ;;
+    combined) seats=8; args=(--combined-roster 520 --shares 65,65,65,65,65,65,65,65 --ticks 3 --crossfire 1) ;;
     movement) args=(--movement-roster 100) ;;
     renewal) args=(--renewal-roster 256 --ticks 160) ;;
   esac
-  "$scenario" record --participants 2 "${args[@]}" --output "$cases/$kind.rcm" > "$cases/$kind.json"
+  "$scenario" record --participants "$seats" "${args[@]}" --output "$cases/$kind.rcm" > "$cases/$kind.json"
 done
 "$scenario" verify "$cases/active.rcm" --fresh-ai 1 > "$cases/verify-active.json"
-"$scenario" verify "$cases/combined.rcm" --combined-roster 102 --shares 51,51 > "$cases/verify-combined.json"
+"$scenario" verify "$cases/combined.rcm" --combined-roster 520 --shares 65,65,65,65,65,65,65,65 > "$cases/verify-combined.json"
 "$scenario" verify "$cases/movement.rcm" --movement-roster 100 > "$cases/verify-movement.json"
 "$scenario" verify "$cases/renewal.rcm" --renewal-roster 256 --fresh-ai 1 > "$cases/verify-renewal.json"
 "$scenario" record --seed 68231 --starts 0 --ticks 15 --stage-unit CU-Cradle,CU-Ward --output "$cases/staged.rcm" > "$cases/staged.json"
@@ -257,7 +260,7 @@ check(all_retry["prior"] == dict(path=str(original_path), sha256=sha(original_pa
 check(read("produced-solo")["Solo"] is True and read("produced-solo")["EndTick"] == 3 and
       read("produced-watch")["Solo"] is False and read("produced-watch")["EndTick"] == 60,
       "Record and Solo reached the wrong route or cursor")
-for name, mode, population in (("active", "fresh-ai", 102), ("combined", "combined-roster", 102),
+for name, mode, population in (("active", "fresh-ai", 520), ("combined", "combined-roster", 520),
                                ("movement", None, None), ("renewal", "renewal-fresh-ai", None)):
     reference = read(name + ".rcm")
     result = read("verify-" + name)
@@ -271,7 +274,7 @@ for name, mode, population in (("active", "fresh-ai", 102), ("combined", "combin
         check(result == reference and result["kind"] == "movement" and result["active"] == 100,
               "Missing movement reference or matched replay")
     if population is not None:
-        check(result["opening"] == population and result["seats"] == 2, "Wrong roster workload")
+        check(result["opening"] == population and result["seats"] == 8, "Wrong roster workload")
 check(read("staged") == read("verify-staged") and read("staged")["Staged"] is True and
       read("staged")["EndTick"] == 15, "Wrong unit inspection recording")
 stop = read("seat-stop")
