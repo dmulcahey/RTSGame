@@ -1,0 +1,10 @@
+{
+  "Id": "roster-combat-relations-scan",
+  "Actors": 44,
+  "Operator": 41,
+  "Target": 44,
+  "Alternative": 42,
+  "Other": 43,
+  "DoorX": 0,
+  "DoorY": 0
+}

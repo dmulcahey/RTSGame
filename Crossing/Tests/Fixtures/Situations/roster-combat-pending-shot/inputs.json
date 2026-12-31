@@ -1,0 +1,10 @@
+{
+  "Id": "roster-combat-pending-shot",
+  "Actors": 32,
+  "Operator": 31,
+  "Target": 32,
+  "Alternative": 0,
+  "Other": 0,
+  "DoorX": 0,
+  "DoorY": 0
+}

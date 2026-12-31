@@ -791,6 +791,19 @@
       "SoloProjectionSettlement",
       "CargoGuests",
       "SoloStandingSalvage"
+    ],
+    "DuelChecks.RosterCombat": [
+      "FieldRelations.Dislodge",
+      "FieldRelations.Sweep",
+      "EscortRelations",
+      "RosterFocus",
+      "RosterRelations",
+      "RosterCrossfire",
+      "RosterTruce.Withdrawal",
+      "RosterTruce.HqLoss",
+      "RosterTruce.PendingShot",
+      "RosterElimination",
+      "RosterMutualDestruction"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

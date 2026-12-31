@@ -98,6 +98,9 @@ namespace Crossing
                         (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
                         scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
+                foreach (string id in DuelChecks.RosterCombatSituations)
+                    recipes.Add(id, Define(() => DuelChecks.AuthorRosterCombat(id),
+                        "Before the first combat or field outcome", (d,x) => DuelChecks.AtRosterCombatCut(d,x,id)));
                 recipes.Add("capacity-labs", Define(DuelChecks.AuthorCapacityLabs,
                     "Four idle depots before the first competing research orders", DuelChecks.AtCapacityLabsCut,
                     historyInputs:3, verifyHistory:DuelChecks.VerifyCapacityLabsHistory));

@@ -9,13 +9,79 @@ namespace Crossing
         // The deployment and opening tick are real. Stage stationary units on
         // the central span, with only the selected automatic weapon on Free.
         internal int StageRosterGun(int seat,int offset,bool automatic=false,int lateral=0)
+            => StageRosterGun(seat,(RidgeLayout.OriginX+offset,layout.MainY+lateral),automatic);
+
+        internal int StageRosterGun(int seat,(int X,int Y) point,bool automatic=false)
         {
             using var edit=new Scenario.Edit(this);
-            var point=(X:RidgeLayout.OriginX+offset,Y:layout.MainY+lateral);
             var gun=RidgeAdd(seat,Hull.Patrol,point);
             gun.Fire=automatic ? FirePolicy.Free : FirePolicy.Hold;
             InvalidateDerived();
             return gun.Id;
+        }
+
+        internal (int X,int Y) RosterGuardLane(int shooter,int victim,(int X,int Y) goal,
+            params (int X,int Y)[] remainder)
+        {
+            var map=CurrentPassages;
+            var side=sides[victim];
+            var shape=Scale.For(side,Hull.Patrol);
+            var plate=Scale.FlightPlate(side,Hull.Patrol,false,false)!;
+            if(!RidgeMountGeometry.TryPatrol(Scale,sides[shooter],out var mount))
+                throw new InvalidOperationException("Missing roster Guard mount.");
+            int bearing=FlightBearing(1000,0);
+            // Use surveyed deck centres and nearby dry ground. A point visible
+            // in plan view can still send a round past the fitted hull.
+            foreach(int span in Enumerable.Range(0,map.PublicCount).Where(map.Open))
+            {
+                foreach(int shift in new[]{0,-6000,6000,-12000,12000})
+                foreach(int lateral in new[]{0,-1200,1200,-4800,4800})
+                {
+                    int x=map.SpanX(span)+shift,y=map.SpanY(span)+lateral;
+                    var target=(X:x+goal.X,Y:y+goal.Y);
+                    if(!OpenProjectStand(Hull.Patrol,x,y) ||
+                        !OpenProjectStand(Hull.Patrol,target.X,target.Y) ||
+                        remainder.Any(p=>!OpenProjectStand(Hull.Patrol,x+p.X,y+p.Y))) continue;
+                    if(!map.Visible(x,y,target.X,target.Y) ||
+                        remainder.Any(p=>!map.Visible(x,y,x+p.X,y+p.Y) &&
+                            !map.Visible(x+p.X,y+p.Y,target.X,target.Y))) continue;
+                    int floor=map.SupportGrade(target.X,target.Y);
+                    var aim=new RidgeFlightSweep.Segment(x,y,map.SupportGrade(x,y),target.X,target.Y,floor+shape.Height/2);
+                    if(!mount.TryAim(aim,1000,0,out var bore) ||
+                        !RidgeFlightPath.TryGuard(map,x,y,Config.Reach(Hull.Patrol),GuardSpeedMmPerSecond,bore,out var flight))
+                        continue;
+                    var body=new RidgeBody(new RidgeSite(0,victim,Hull.Patrol,target.X,target.Y,
+                        shape.HalfX,shape.HalfY,bearing,Scale));
+                    var pose=plate.Measure(map,target.X,target.Y,bearing);
+                    if(!RidgeFlightSweep.Actor(flight.Ray,body,0,0,floor,floor,shape.Height,out var contact,
+                            plate:plate,grade:pose)) continue;
+                    if(RidgeFlightSweep.Terrain(flight.Ray,map,out var ground)==RidgeFlightSweep.TerrainResult.Unsupported ||
+                        ground.Found && ground.Time<=contact.Time) continue;
+                    return (x,y);
+                }
+            }
+            throw new InvalidOperationException("No surveyed roster Guard lane reaches the intended fitted hull.");
+        }
+
+        internal (int X,int Y) RosterRelationsFriend(int shooter,int ally,(int X,int Y) origin,int step,int side)
+        {
+            const Hull kind=Hull.Patrol;
+            int target=origin.X+2*step,neutral=origin.X-step;
+            long targetDistance=RidgeSpan(origin.X,origin.Y,target,origin.Y);
+            // The closer ally must be independently visible and stay outside
+            // the downrange projectile corridor. A terrain ray alone cannot
+            // establish the actual disclosure of its fitted hull.
+            foreach(int dx in new[]{step,step/2,4*step/3})
+            foreach(int dy in new[]{side,-side,2*side,-2*side})
+            {
+                int x=origin.X+dx,y=origin.Y+dy;
+                if(RidgeSpan(origin.X,origin.Y,x,y)>=targetDistance || !OpenProjectStand(kind,x,y) ||
+                    TargetOverlap(kind,x,y,kind,target,origin.Y,Scale) ||
+                    TargetOverlap(kind,x,y,kind,neutral,origin.Y,Scale)) continue;
+                var probe=new Unit(0,ally,kind,x,y,sides[ally]) { FaceX=1000 };
+                if(Detect(shooter,probe,remember:false)) return (x,y);
+            }
+            throw new InvalidOperationException("No visible protected ally stand beside the roster Guard lane.");
         }
 
         // Adverse control only. Current matches set treaties at deployment.
@@ -72,19 +138,105 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void RosterCombat()
+        private const string DislodgePaired="roster-combat-dislodge-paired";
+        private const string DislodgeRoster="roster-combat-dislodge-roster";
+        private const string Focus="roster-combat-focus";
+        private const string RelationsScan="roster-combat-relations-scan";
+        private const string RelationsIndexed="roster-combat-relations-indexed";
+        private const string Crossfire="roster-combat-crossfire";
+        private const string HqLoss="roster-combat-hq-loss";
+        private const string PendingShot="roster-combat-pending-shot";
+
+        internal static readonly string[] RosterCombatSituations=
+            {DislodgePaired,DislodgeRoster,Focus,RelationsScan,RelationsIndexed,Crossfire,HqLoss,PendingShot};
+
+        internal sealed record RosterCombatInputs(string Id,int Actors,int Operator,int Target,int Alternative=0,int Other=0,
+            int DoorX=0,int DoorY=0);
+
+        internal static void RosterCombat() => Checks.RunFamilies("ROSTER_COMBAT");
+
+        internal static System.Collections.Generic.IEnumerable<Checks.Family> RosterCombatFamilies()
         {
-            FieldRelations(FieldOp.Dislodge);
-            FieldRelations(FieldOp.Sweep);
-            EscortRelations();
-            RosterFocus();
-            RosterRelations(false);
-            RosterRelations(true);
-            RosterCrossfire();
-            RosterTruce();
-            RosterElimination();
-            RosterMutualDestruction();
-            Console.WriteLine("PASS Four-seat combat, private impacts, allied and neutral protection, elimination and simultaneous draw");
+            yield return Checks.Family.Probe(() => FieldRelations(FieldOp.Dislodge),"FieldRelations.Dislodge");
+            yield return Checks.Family.Probe(() => FieldRelations(FieldOp.Sweep),"FieldRelations.Sweep");
+            yield return Checks.Family.Probe(EscortRelations);
+            yield return Checks.Family.Probe(RosterFocus);
+            yield return Checks.Family.Probe(() => { RosterRelations(false); RosterRelations(true); },"RosterRelations");
+            yield return Checks.Family.Probe(RosterCrossfire);
+            yield return Checks.Family.Probe(RosterTruceWithdrawal,"RosterTruce.Withdrawal");
+            yield return Checks.Family.Probe(RosterTruceHqLoss,"RosterTruce.HqLoss");
+            yield return Checks.Family.Probe(RosterTrucePendingShot,"RosterTruce.PendingShot");
+            yield return Checks.Family.Probe(RosterElimination);
+            yield return Checks.Family.Probe(RosterMutualDestruction);
+        }
+
+        internal static (Duel Game,RosterCombatInputs Inputs) AuthorRosterCombat(string id) => id switch
+        {
+            DislodgePaired => PrepareFieldCombat(Side.Custodians,mixed:false,id:DislodgePaired),
+            DislodgeRoster => PrepareFieldCombat(Side.Custodians,mixed:true,id:DislodgeRoster),
+            Focus => PrepareRosterFocus(),
+            RelationsScan => PrepareRosterRelations(indexed:false),
+            RelationsIndexed => PrepareRosterRelations(indexed:true),
+            Crossfire => PrepareRosterCrossfire(),
+            HqLoss => PrepareRosterTruce(HqLoss),
+            PendingShot => PrepareRosterTruce(PendingShot),
+            _ => throw new ArgumentException("Unknown roster combat situation.",nameof(id)),
+        };
+
+        private static Duel OpenRosterCombat(RidgeRoster roster,bool watch=false)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(roster));
+            var game=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count)));
+            Scenario.Record(game,watch:watch);
+            CommitRoster(game);
+            return game;
+        }
+
+        private static (Duel Game,RosterCombatInputs Inputs) CombatCut(Duel game,string id,int actor,int target,
+            int alternative=0,int other=0,(int X,int Y) door=default) =>
+            (game,new RosterCombatInputs(id,game.ActorMembership.Field,actor,target,alternative,other,door.X,door.Y));
+
+        internal static bool AtRosterCombatCut(Duel game,RosterCombatInputs inputs,string id)
+        {
+            if(inputs.Id!=id || game.Tick!=1 || game.Solo || !game.StagedSource || !game.AllActiveSeatsReady ||
+                game.Winner!=RidgeOutcome.Playing || game.ActiveMask!=game.Participants.All ||
+                game.SourceSeed!=0 || game.ActorMembership.Field!=inputs.Actors || game.GuardRoundsForCheck()!=0 ||
+                inputs.Operator==inputs.Target) return false;
+            bool Has(int seat,int actor,Hull kind) =>
+                game.View(seat).ReportedContact(actor) is Contact c && c.Seat==seat && c.Kind==kind;
+            bool Roster(RidgeRoster expected) => game.Participants.SameAs(expected) &&
+                game.Config.Equals(MatchFixtures.Rules(expected.Count));
+            bool RelationsContacts()
+            {
+                var view=game.View(0);
+                return view.ReportedContact(inputs.Operator)?.Fire==FirePolicy.Free &&
+                    view.ReportedContact(inputs.Alternative)?.Seat==1 &&
+                    view.ReportedContact(inputs.Other)?.Seat==2 &&
+                    view.ReportedContact(inputs.Target)?.Seat==3;
+            }
+            bool FieldDoor() => Has(0,inputs.Operator,Hull.Bailiff) &&
+                game.View(0).ReportedContact(inputs.Target) is Contact depot && depot.Seat==0 && depot.Kind==Hull.Depot &&
+                new RidgeSite(depot).Exit(0)==(inputs.DoorX,inputs.DoorY);
+            return id switch
+            {
+                DislodgePaired => Roster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) && FieldDoor(),
+                DislodgeRoster => Roster(FieldRoster(Side.Custodians)) && game.CanWatch && FieldDoor(),
+                Focus => Roster(new RidgeRoster(MatchFixtures.People(4))) && game.CanWatch &&
+                    Has(3,inputs.Operator,Hull.Patrol) && Has(0,inputs.Target,Hull.Patrol) && Has(2,inputs.Alternative,Hull.Patrol),
+                RelationsScan or RelationsIndexed => Roster(CombatRelationsRoster()) &&
+                    (inputs.Actors>=Duel.IndexedRoster)==(id==RelationsIndexed) &&
+                    Has(0,inputs.Operator,Hull.Patrol) && Has(3,inputs.Target,Hull.Patrol) &&
+                    Has(1,inputs.Alternative,Hull.Patrol) && Has(2,inputs.Other,Hull.Patrol) &&
+                    RelationsContacts(),
+                Crossfire => Roster(CrossfireRoster()) && Has(0,inputs.Operator,Hull.Patrol) &&
+                    Has(2,inputs.Target,Hull.Patrol) && Has(1,inputs.Alternative,Hull.Worker),
+                HqLoss => Roster(new RidgeRoster(TrucePeople()[..3])) && Has(1,inputs.Operator,Hull.Heavy) &&
+                    game.View(2).ReportedContact(inputs.Target) is Contact hq && hq.Seat==2 &&
+                    hq.Kind==Hull.Base && hq.Health==1,
+                PendingShot => Roster(new RidgeRoster(TrucePeople()[..3])) &&
+                    Has(2,inputs.Operator,Hull.Patrol) && Has(1,inputs.Target,Hull.Patrol),
+                _ => false,
+            };
         }
 
         private static RidgeRoster FieldRoster(Side faction)
@@ -103,32 +255,45 @@ namespace Crossing
         // Stage a door, a specialist and a blocker after real deployment.
         // Reuse the exact exit for every seat so geometry or a missing contact
         // cannot disguise a relation bug. Keep the ordinary 1v1 as a control.
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareFieldCombat(Side faction,bool mixed,string? id=null)
+        {
+            const int owner=0;
+            var roster=FieldRoster(faction);
+            Duel game;
+            if(mixed)
+                game=id==null ? MatchFixtures.Open(roster) : OpenRosterCombat(roster,watch:true);
+            else
+            {
+                var survey=id==null ? null : Scenario.Situation.Proposals(RidgeMap.Reference);
+                game=new Duel(Arena.Ridge,faction,RidgeSeats.OtherFaction(faction),survey:survey);
+                if(id!=null) Scenario.Record(game);
+            }
+            if(!mixed || id==null) CommitRoster(game);
+            var point=CivicGround(game.View(owner),22000,18000,(Hull.Depot,0,0));
+            int post=game.StageLandmarkActor(owner,Hull.Depot,point.X,point.Y);
+            var exit=new RidgeSite(Actor(game,owner,post)).Exit(0);
+            int actor=game.CivicFixture(owner,faction==Side.Custodians ? Hull.Bailiff : Hull.Eccentric,
+                exit.X+Math.Sign(exit.X-point.X)*1800,exit.Y+4000);
+            return CombatCut(game,id??"",actor,post,door:exit);
+        }
+
         private static void FieldRelations(FieldOp operation)
         {
             const int owner=0,ally=1,neutral=2,rival=3;
             bool civic=operation==FieldOp.Dislodge;
             var faction=civic ? Side.Custodians : Side.FarShore;
-            (int Actor,(int X,int Y) Door) Stage(Duel d)
-            {
-                CommitRoster(d);
-                var point=CivicGround(d.View(owner),22000,18000,(Hull.Depot,0,0));
-                int post=d.StageLandmarkActor(owner,Hull.Depot,point.X,point.Y);
-                var exit=new RidgeSite(Actor(d,owner,post)).Exit(0);
-                int actor=d.CivicFixture(owner,civic ? Hull.Bailiff : Hull.Eccentric,
-                    exit.X+Math.Sign(exit.X-point.X)*1800,exit.Y+4000);
-                return (actor,exit);
-            }
-            var pair=new Duel(Arena.Ridge,faction,RidgeSeats.OtherFaction(faction));
-            var control=Stage(pair);
-            int blocker=pair.CivicFixture(1,Hull.Worker,control.Door.X,control.Door.Y);
-            CivicAction(pair,owner,control.Actor,operation,blocker);
+            var (pair,control)=civic ? Scenario.Situation.Load<RosterCombatInputs>(DislodgePaired) :
+                PrepareFieldCombat(faction,mixed:false);
+            int blocker=pair.CivicFixture(1,Hull.Worker,control.DoorX,control.DoorY);
+            CivicAction(pair,owner,control.Operator,operation,blocker);
             Advance(pair,civic ? pair.Config.CaptureTicks : 1);
             Require(civic ? Actor(pair,1,blocker).State==Work.Move :
-                pair.View(owner).Events.Any(e=>e.Source==control.Actor && e.Target==blocker && e.Damage>0),
+                pair.View(owner).Events.Any(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0),
                 $"Ordinary hostile {operation} failed");
 
-            var game=MatchFixtures.Open(FieldRoster(faction));
-            var (operatorId,door)=Stage(game);
+            var (game,field)=civic ? Scenario.Situation.Load<RosterCombatInputs>(DislodgeRoster) :
+                PrepareFieldCombat(faction,mixed:true);
+            int operatorId=field.Operator;
             // Replay the live issued order and its unauthorized counterpart.
             // Isolated refusal controls share the same pre-target snapshot.
             var opening=game.SaveState();
@@ -136,7 +301,7 @@ namespace Crossing
             {
                 bool legal=seat==rival;
                 var d=legal ? game : Duel.RestoreState(opening);
-                int id=d.CivicFixture(seat,Hull.Worker,door.X,door.Y,1);
+                int id=d.CivicFixture(seat,Hull.Worker,field.DoorX,field.DoorY,1);
                 var view=legal ? ShelterPacket(d,owner) : d.View(owner);
                 var actor=view.ReportedContact(operatorId)!;
                 var order=new Directive(Maneuver.Operate,operatorId,(int)operation,id);
@@ -148,7 +313,7 @@ namespace Crossing
                 Require(view.ReportedContact(id)?.Seat==seat && d.Controls(ally,owner) &&
                     shared.ReportedContact(operatorId) is Contact loan &&
                     RidgeActions.Need(shared,loan,order)!="","A control grant offered a field operation");
-                using var trace=legal ? Scenario.Record(d,watch:true) : null;
+                using var trace=legal ? d.Recording??Scenario.Record(d,watch:true) : null;
                 byte[] before=d.SaveState();
                 if(legal)
                 {
@@ -246,18 +411,24 @@ namespace Crossing
             Console.WriteLine("PASS escort cues distinguish hostile, neutral and allied weapons");
         }
 
-        // Teams and grantees are not interchangeable with opponents. The
-        // full relation graph belongs only to the authority and its save.
-        private static void RosterTruce()
+        private static RidgeParticipant[] TrucePeople()
         {
             var rows=MatchFixtures.People(4);
-            var controls=MatchFixtures.Open(new RidgeRoster(rows));
             for(int i=0;i<3;i++)
             {
                 var p=rows[i];
                 rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,
                     neutral:i==0 ? (1<<1)|(1<<2) : 1<<0);
             }
+            return rows;
+        }
+
+        // Teams and grantees are not interchangeable with opponents. The
+        // full relation graph belongs only to the authority and its save.
+        private static void RosterTruceWithdrawal()
+        {
+            var controls=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(4)));
+            var rows=TrucePeople();
             var neutral=rows[..2];
             var first=neutral[0];
             neutral[0]=new RidgeParticipant(0,first.Team,first.Faction,first.Controller,neutral:1<<1);
@@ -292,12 +463,30 @@ namespace Crossing
             Require(prior.SequenceEqual(replay.Fork(game.Tick,before).SaveState()) &&
                 game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),
                 "Seeking across the last hostile withdrawal changed the result");
+            Console.WriteLine("PASS private truce, last hostile withdrawal, neutral draw and replay seek");
+        }
 
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterTruce(string id)
+        {
+            var game=OpenRosterCombat(new RidgeRoster(TrucePeople()[..3]));
+            if(id==HqLoss)
+            {
+                var shot=game.StageRosterSiege(1,2,Hull.Heavy);
+                return CombatCut(game,id,shot.Gun,shot.Base);
+            }
+            int distance=game.Config.Reach(Hull.Patrol)/2;
+            var lane=game.RosterGuardLane(2,1,(distance,0));
+            int gun=game.StageRosterGun(2,lane);
+            int victim=game.StageRosterGun(1,(lane.X+distance,lane.Y));
+            return CombatCut(game,id,gun,victim);
+        }
+
+        private static void RosterTruceHqLoss()
+        {
             // Destroy the last hostile HQ. Its defenders can launch on
             // the casualty tick. Those rounds must resolve before a draw.
-            var fallen=MatchFixtures.Open(new RidgeRoster(rows[..3]));
-            CommitRoster(fallen);
-            var siege=fallen.StageRosterSiege(1,2,Hull.Heavy);
+            var (fallen,input)=Scenario.Situation.Load<RosterCombatInputs>(HqLoss);
+            var siege=(Gun:input.Operator,Base:input.Target);
             Order(fallen,1,Maneuver.Attack,siege.Gun,siege.Base);
             fallen.Step();
             int returning=fallen.GuardRoundsForCheck();
@@ -311,13 +500,16 @@ namespace Crossing
             Require(fallen.ActiveMask==3 && fallen.Winner==RidgeOutcome.Draw && fallen.View(0).DeadPosition,
                 "Destroying the last hostile HQ left the neutral survivors playing");
             CheckResult(fallen);
+            Console.WriteLine($"PASS last hostile HQ, {returning} defending shots and neutral draw");
+        }
 
+        private static void RosterTrucePendingShot()
+        {
             // Deliberately stage a Guard in range. The last enemy withdraws
             // while its round is still live. The hit must precede settlement.
-            var pending=MatchFixtures.Open(new RidgeRoster(rows[..3]));
-            CommitRoster(pending);
-            int gun=pending.StageRosterGun(2,0);
-            int victim=pending.StageRosterGun(1,pending.Config.Reach(Hull.Patrol)/2);
+            var (pending,input)=Scenario.Situation.Load<RosterCombatInputs>(PendingShot);
+            var concede=new Directive(Maneuver.Concede);
+            int gun=input.Operator,victim=input.Target;
             int hp=Actor(pending,1,victim).Health;
             Order(pending,2,Maneuver.Attack,gun,victim);
             pending.Step();
@@ -329,26 +521,39 @@ namespace Crossing
             var restored=Duel.RestoreState(pending.SaveState());
             FinishGuard(pending,1);
             FinishGuard(restored,1);
-            Require(pending.Winner==RidgeOutcome.Draw && pending.View(1).DeadPosition &&
-                Actor(pending,1,victim).Health<hp && pending.SaveState().SequenceEqual(restored.SaveState()),
+            Require(pending.Winner==RidgeOutcome.Draw && pending.View(1).DeadPosition,
+                "The survivors did not draw after the retired Guard's round finished");
+            Require(Actor(pending,1,victim).Health<hp,"The retired Guard's last round missed its intended hull");
+            Require(pending.SaveState().SequenceEqual(restored.SaveState()),
                 "The final shot or the subsequent draw changed across restore");
             CheckResult(pending);
-            Console.WriteLine($"PASS private truce, last hostile pair, {returning} defending shots, draw, packets and replay seek");
+            Console.WriteLine("PASS final live shot, neutral draw and private packets across restore");
         }
 
-        private static void RosterCrossfire()
+        private static RidgeRoster CrossfireRoster()
         {
-            // Preserve the GuardLane friendly obstruction geometry. This
-            // time the intervening worker belongs to another participant.
             var rows=MatchFixtures.People(3,teamSize:2);
             var p=rows[0];
             rows[0]=new RidgeParticipant(p.Id,p.Team,Side.FarShore,p.Controller);
-            var game=MatchFixtures.Open(new RidgeRoster(rows));
-            CommitRoster(game);
+            return new RidgeRoster(rows);
+        }
+
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterCrossfire()
+        {
+            // Preserve the GuardLane friendly obstruction geometry. This
+            // time the intervening worker belongs to another participant.
+            var game=OpenRosterCombat(CrossfireRoster());
             const int half=3500;
             int gun=game.SpanFixture(0,Hull.Patrol,0,-half);
             int ally=game.SpanFixture(1,Hull.Worker,0,0);
             int target=game.SpanFixture(2,Hull.Patrol,0,half);
+            return CombatCut(game,Crossfire,gun,target,ally);
+        }
+
+        private static void RosterCrossfire()
+        {
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(Crossfire);
+            int gun=input.Operator,ally=input.Alternative,target=input.Target;
             int before=Actor(game,1,ally).Health,behind=Actor(game,2,target).Health;
             Require(game.View(0).ReportedContact(ally)!=null && !game.Apply(0,new Directive(Maneuver.Attack,gun,ally)),
                 "A visible ally became a legal target");
@@ -359,20 +564,30 @@ namespace Crossing
             Require(hit.Damage>0 && Actor(game,1,ally).Health==before-hit.Damage &&
                 Actor(game,2,target).Health==behind && Actor(game,0,gun).Crew.Credits==0,
                 "A friendly interception changed the wrong hull or earned a kill");
+            Console.WriteLine("PASS allied attack refused and live crossfire intercepted by the ally");
+        }
+
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterFocus()
+        {
+            const int shooter=3, victim=0, witness=1, nearer=2;
+            var game=OpenRosterCombat(new RidgeRoster(MatchFixtures.People(4)),watch:true);
+            int step=game.Config.Reach(Hull.Patrol)/3;
+            int behind=game.Config.Sight(Hull.Patrol)+step;
+            var lane=game.RosterGuardLane(shooter,victim,(-2*step,0),(step,0),(-behind,0));
+            int gun=game.StageRosterGun(shooter,lane);
+            int close=game.StageRosterGun(nearer,(lane.X+step,lane.Y));
+            int target=game.StageRosterGun(victim,(lane.X-2*step,lane.Y));
+            // The witness sees the victim, while the firer is one step beyond sight.
+            game.StageRosterGun(witness,(lane.X-behind,lane.Y));
+            return CombatCut(game,Focus,gun,target,close);
         }
 
         private static void RosterFocus()
         {
             const int shooter=3, victim=0, witness=1, nearer=2;
-            var game=MatchFixtures.Create(4);
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(Focus);
             var watch=new RidgeWatch(game);
-            CommitRoster(game);
-            int step=game.Config.Reach(Hull.Patrol)/3;
-            int gun=game.StageRosterGun(shooter,0);
-            int close=game.StageRosterGun(nearer,step);
-            int target=game.StageRosterGun(victim,-2*step);
-            // The witness sees the victim, while the firer is one step beyond sight.
-            game.StageRosterGun(witness,-game.Config.Sight(Hull.Patrol)-step);
+            int gun=input.Operator,target=input.Target,close=input.Alternative;
             var view=game.View(shooter);
             var observer=game.View(witness);
             Require(view.Own==view.FactionOf(victim) && view.Hostile(victim) && view.Hostile(nearer) &&
@@ -399,11 +614,12 @@ namespace Crossing
                     hidden.TX==point.X && hidden.TY==point.Y && hidden.Damage==hit.Damage &&
                     report.Units.All(c=>c.Id!=gun),"A redacted impact exposed its firer");
             }
+            Console.WriteLine("PASS explicit hostile target, actual impact and private source redaction");
         }
 
-        private static void RosterRelations(bool indexed)
+        private static RidgeRoster CombatRelationsRoster()
         {
-            const int shooter=0, ally=1, neutral=2, enemy=3;
+            const int shooter=0, ally=1, neutral=2;
             var people=MatchFixtures.People(4);
             foreach(int seat in new[]{shooter,ally,neutral})
             {
@@ -411,15 +627,29 @@ namespace Crossing
                 int truce=seat==shooter ? 1<<neutral : seat==neutral ? 1<<shooter : 0;
                 people[seat]=new RidgeParticipant(seat,seat==ally ? shooter : p.Team,p.Faction,p.Controller,truce);
             }
-            var game=MatchFixtures.Open(new RidgeRoster(people));
-            CommitRoster(game);
+            return new RidgeRoster(people);
+        }
+
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterRelations(bool indexed)
+        {
+            const int shooter=0, ally=1, neutral=2, enemy=3;
+            var game=OpenRosterCombat(CombatRelationsRoster());
             int step=game.Config.Reach(Hull.Patrol)/3;
-            int gun=game.StageRosterGun(shooter,0,automatic:true);
-            // The ally remains closer, clear of the projectile's physical path.
-            int friend=game.StageRosterGun(ally,step,lateral:game.Scale.Gap(Hull.Patrol,Hull.Patrol));
-            int bystander=game.StageRosterGun(neutral,-step);
-            int target=game.StageRosterGun(enemy,2*step);
+            int side=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            var lane=game.RosterGuardLane(shooter,enemy,(2*step,0),(step,side),(-step,0));
+            int gun=game.StageRosterGun(shooter,lane,automatic:true);
+            int friend=game.StageRosterGun(ally,game.RosterRelationsFriend(shooter,ally,lane,step,side));
+            int bystander=game.StageRosterGun(neutral,(lane.X-step,lane.Y));
+            int target=game.StageRosterGun(enemy,(lane.X+2*step,lane.Y));
             if(indexed) game.IndexRosterCombat();
+            return CombatCut(game,indexed ? RelationsIndexed : RelationsScan,gun,target,friend,bystander);
+        }
+
+        private static void RosterRelations(bool indexed)
+        {
+            const int shooter=0, ally=1, neutral=2, enemy=3;
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(indexed ? RelationsIndexed : RelationsScan);
+            int gun=input.Operator,target=input.Target,friend=input.Alternative,bystander=input.Other;
             var view=game.View(shooter);
             var source=view.Units.Single(c=>c.Id==gun);
             Require(view.Friendly(ally) && !view.Friendly(neutral) && !view.Hostile(neutral) &&
@@ -433,12 +663,34 @@ namespace Crossing
                     $"Combat accepted protected actor {id}");
             }
             game.Step();
-            var hit=CompleteGuardStrike(game,shooter,gun,target);
+            BattleEvent Launch(int seat) => game.View(seat).Events.Single(e=>e.Tick==game.Tick &&
+                e.Source==gun && e.Phase==RidgeEventPhase.Launch);
+            var ownLaunch=Launch(shooter);
+            var witnessLaunch=Launch(enemy);
+            Require(ownLaunch.ValidPayload() && ownLaunch.Damage==0 && ownLaunch.Target==-1 &&
+                (ownLaunch.X,ownLaunch.Y,ownLaunch.Z,ownLaunch.BoreX,ownLaunch.BoreY,ownLaunch.BoreZ)==
+                (witnessLaunch.X,witnessLaunch.Y,witnessLaunch.Z,witnessLaunch.BoreX,witnessLaunch.BoreY,witnessLaunch.BoreZ),
+                "Shooter and victim did not see the same automatic launch");
+
+            // A sight line to the target does not guarantee sight along the
+            // whole flight. Trace it from the victim's authorized view and
+            // also check the shooter's full or redacted impact report.
+            var hit=CompleteGuardStrike(game,enemy,gun,target);
+            var after=game.View(shooter);
+            var seen=after.Events.Single(e=>e.Tick==hit.Tick && e.Phase==RidgeEventPhase.Impact && e.Target==target);
+            var victim=Actor(game,enemy,target);
+            bool consistent=seen.LaunchSerial==0
+                ? seen.Source==-1 && (seen.X,seen.Y)==(victim.X,victim.Y) &&
+                    (seen.X,seen.Y,seen.Z)==(seen.TX,seen.TY,seen.TZ)
+                : seen.LaunchSerial==ownLaunch.Serial && GuardTrace(after,gun,target,ownLaunch.Serial).Damage==hit.Damage;
+            Require(consistent && seen.ValidPayload() && seen.Damage==hit.Damage && seen.Outcome==hit.Outcome,
+                "Shooter's impact report disagreed with the witnessed strike");
             Require(Actor(game,shooter,gun).FiringAt==target && hit.Damage>0 &&
-                Actor(game,enemy,target).Health<view.Units.Single(c=>c.Id==target).Health &&
+                victim.Health==view.Units.Single(c=>c.Id==target).Health-hit.Damage &&
                 Actor(game,ally,friend).Health==view.Units.Single(c=>c.Id==friend).Health &&
                 Actor(game,neutral,bystander).Health==view.Units.Single(c=>c.Id==bystander).Health,
                 $"Automatic fire bypassed a protected actor incorrectly (indexed={indexed})");
+            Console.WriteLine($"PASS allies and neutral protected from target selection, indexed={indexed}");
         }
 
         private static void RosterElimination()
@@ -463,6 +715,7 @@ namespace Crossing
             var hit=CompleteGuardStrike(game,0,gun,target);
             Require(game.Winner==RidgeOutcome.Playing && hit.Damage>0 && Actor(game,1,target).Health==hp-hit.Damage,
                 "The two other survivors could not exchange fire after elimination");
+            Console.WriteLine("PASS elimination revokes commands while surviving opponents exchange fire");
         }
 
         private static void RosterMutualDestruction()
@@ -486,6 +739,7 @@ namespace Crossing
             CheckResult(game);
             RejectRecording(()=>Duel.RestoreState(game.CorruptResult(dead:true)),
                 "simultaneous defeat marked as a dead position");
+            Console.WriteLine("PASS simultaneous lethal impacts settle as a draw");
         }
     }
 }

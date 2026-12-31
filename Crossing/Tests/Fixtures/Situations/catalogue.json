@@ -73,6 +73,26 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "ROSTER_COMBAT.FieldRelations.Dislodge": [
+      "roster-combat-dislodge-paired",
+      "roster-combat-dislodge-roster"
+    ],
+    "ROSTER_COMBAT.RosterCrossfire": [
+      "roster-combat-crossfire"
+    ],
+    "ROSTER_COMBAT.RosterFocus": [
+      "roster-combat-focus"
+    ],
+    "ROSTER_COMBAT.RosterRelations": [
+      "roster-combat-relations-scan",
+      "roster-combat-relations-indexed"
+    ],
+    "ROSTER_COMBAT.RosterTruce.HqLoss": [
+      "roster-combat-hq-loss"
+    ],
+    "ROSTER_COMBAT.RosterTruce.PendingShot": [
+      "roster-combat-pending-shot"
+    ],
     "ROSTER_LIFETIME.service-event-age": [
       "service-event-age"
     ],

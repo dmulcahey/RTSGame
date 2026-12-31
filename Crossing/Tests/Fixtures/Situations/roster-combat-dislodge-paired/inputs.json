@@ -1,0 +1,10 @@
+{
+  "Id": "roster-combat-dislodge-paired",
+  "Actors": 22,
+  "Operator": 23,
+  "Target": 21,
+  "Alternative": 0,
+  "Other": 0,
+  "DoorX": -170200,
+  "DoorY": -469000
+}

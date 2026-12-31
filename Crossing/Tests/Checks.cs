@@ -217,7 +217,8 @@ internal static partial class Checks
 
     internal static readonly Entry[] Suites =
     {
-        new("ROSTER_COMBAT", Policy.Managed, "combat death interface", DuelChecks.RosterCombat),
+        new("ROSTER_COMBAT", Policy.Managed, "combat death interface", DuelChecks.RosterCombat,
+            () => FromProbe(DuelChecks.RosterCombat, DuelChecks.RosterCombatFamilies())),
         new("ROSTER_TOOLS", Policy.ExplicitRecorder, "network interface", DuelChecks.RosterReplayTools),
         new("RETAKE", Policy.Managed, "combat production salvage bridges shelter", DuelChecks.RetakeSuite, DuelChecks.RetakeFamilies),
         new("ROSTER_WIRE", Policy.Managed, "network", DuelChecks.RosterWire,
