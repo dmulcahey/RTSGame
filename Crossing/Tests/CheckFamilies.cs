@@ -150,10 +150,12 @@ internal static partial class Checks
         };
         if (probes!=null)
         {
-            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks).ToArray();
+            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks &&
+                p!=DuelChecks.LandmarkChecks).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
             var branches = ParameterizedCases(suite)
-                .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>()).ToArray();
+                .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>())
+                .Concat(probes.Contains((Action)DuelChecks.LandmarkChecks) ? LandmarkCases : Array.Empty<Family>()).ToArray();
             if (branches.Any(expected => !families.Contains(expected)))
                 throw new InvalidDataException("A case lost or exchanged its seat, source or transition.");
             if (families.Length!=regular.Length+recovery+branches.Length || regular.Any(probe=>families.Count(f=>
@@ -215,6 +217,14 @@ internal static partial class Checks
             }
             if (suite == "RIDGE_ROLES")
             {
+                var trip = cases.Single(c => c.Name == "DuelChecks.LandmarkChecks.HouseTripCheck.0");
+                var otherSeat = cases.Single(c => c.Name == "DuelChecks.LandmarkChecks.HouseTripCheck.1");
+                var advance = cases.Single(c => c.Name == "DuelChecks.LandmarkChecks.FreightProfiles.Workshop.advance");
+                var returning = cases.Single(c => c.Name == "DuelChecks.LandmarkChecks.FreightProfiles.Workshop.return");
+                Reject(suite, cases.Where(c => c != trip).ToArray());
+                Reject(suite, cases.Select(c => c == trip ? c with { Test = otherSeat.Test } : c).ToArray());
+                Reject(suite, cases.Select(c => c == trip ? c with { Owner = null } : c).ToArray());
+                Reject(suite, cases.Select(c => c == advance ? c with { Test = returning.Test } : c).ToArray());
                 var near = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.0");
                 var far = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.1");
                 Reject(suite, cases.Where(c => c != near).ToArray());

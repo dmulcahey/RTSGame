@@ -336,6 +336,154 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "replace or redraw"):
                 scenario.capture_inputs(args)
 
+    def test_saved_capture_group_exact_membership_and_refusals(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "M.Alias": ["alpha"]})
+        self.scenario_sources({})
+        with tempfile.TemporaryDirectory() as external, patch.object(scenario, "PROJECT", self.root):
+            target = Path(external).resolve() / "captured"
+            args = ["fixture", "capture", "M.A", "M.B", "--output", str(target)]
+            selected, output = scenario.capture_group_inputs(args)
+            self.assertEqual(output, target)
+            self.assertEqual(selected[2], {"M.A": "alpha", "M.B": "beta"})
+            self.assertEqual(selected[1], {catalogue: scenario.digest(catalogue)})
+            for key, reason in (("M.A", "distinct"), ("M.Alias", "same provisional"),
+                                ("M.Unknown", "registered provisional"), ("DUEL_MANAGED.X", "Long checks require")):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, reason):
+                    scenario.capture_group_inputs(args[:3] + [key] + args[-2:])
+            target.mkdir()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                scenario.capture_group_inputs(args)
+            target.rmdir()
+            self.situation_bundle(catalogue, "beta")
+            with self.assertRaisesRegex(ValueError, "replace or redraw"):
+                scenario.capture_group_inputs(args)
+
+    def test_saved_capture_group_continues_independent_red_cases(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"]})
+        self.scenario_sources({})
+        dll = self.root / "Tests/bin/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        for suffix in (".dll", ".deps.json", ".runtimeconfig.json"):
+            dll.with_suffix(suffix).write_bytes(suffix.encode())
+        compile_input = self.root / "compile-source.cs"
+        compile_input.write_text("source")
+        with tempfile.TemporaryDirectory() as external, patch.object(scenario, "PROJECT", self.root), patch.object(tempfile, "tempdir", str(self.root)):
+            build = dict(outputs=scenario.siblings(dll), source={"files": {compile_input.name: scenario.digest(compile_input)}})
+            for mode in ("pass", "red", "false-success", "wrong-marker", "corrupt", "missing-history", "changed-input"):
+                with self.subTest(mode=mode):
+                    target = Path(external).resolve() / mode
+                    selected, capture = scenario.capture_group_inputs(["fixture", "capture", "M.A", "M.B", "--output", str(target)])
+                    calls, runtimes, recordings = [], [], []
+                    def invoke(assembly, command, host, *, project, env, stdout, stderr):
+                        self.assertEqual(command[:2], ["fixture", "capture"])
+                        key = command[2]
+                        calls.append(key)
+                        runtimes.append(project)
+                        recordings.append(Path(env["CROSSING_CASE_RECORD_DIR"]))
+                        destination = Path(command[-1])
+                        self.assertEqual(destination, target / key)
+                        self.assertFalse(destination.exists())
+                        if key == "M.A" and mode == "red":
+                            return 1
+                        if key == "M.A" and mode == "changed-input":
+                            compile_input.write_text("different")
+                            return 1
+                        stdout.write(f"RECORDED {key} 1 verified, 0 staged\nFAMILY {key} passed elapsed_us=10\n".encode())
+                        if mode != "missing-history" or key != "M.A":
+                            completed = recordings[-1] / "simulator/completed"
+                            completed.mkdir(parents=True)
+                            (completed / "original.rcm").write_bytes(key.encode())
+                        stdout.write(f"CAPTURED {'M.B' if mode == 'wrong-marker' and key == 'M.A' else key} branches=1 commands=1\n".encode())
+                        if key != "M.A" or mode != "false-success":
+                            destination.mkdir()
+                            fixture = self.situation_bundle(destination / "catalogue.json", selected[2][key])
+                            (fixture / "source.json").write_text(json.dumps(dict(recipe=fixture.name, origin="simulator-generated",
+                                archiveSha256=scenario.digest(fixture / "original.rcm").upper(),
+                                inputsSha256=scenario.digest(fixture / "inputs.json").upper(),
+                                expectedSha256=scenario.digest(fixture / "expected.json").upper())))
+                            if mode == "corrupt" and key == "M.A":
+                                (fixture / "original.rcm").write_bytes(b"corrupted")
+                        return 0
+                    with (patch.object(scenario, "inputs", return_value=build["source"]),
+                          patch.object(scenario.isolation, "slot", return_value=nullcontext({"result": 0})),
+                          patch.object(scenario.isolation, "owned", return_value="native"),
+                          patch.object(scenario, "_check_menu_pressure"), patch.object(scenario, "invoke", invoke),
+                          patch("sys.stdout", new_callable=io.StringIO) as printed, redirect_stderr(io.StringIO())):
+                        if mode == "changed-input":
+                            with self.assertRaisesRegex(ValueError, "inputs or executable changed"):
+                                scenario.compare_situation_group(dll, build, selected, capture=capture)
+                        else:
+                            self.assertEqual(scenario.compare_situation_group(dll, build, selected, capture=capture),
+                                             0 if mode == "pass" else 1)
+                            verdicts = [json.loads(line.removeprefix("CAPTURE_STATUS ")) for line in printed.getvalue().splitlines()
+                                        if line.startswith("CAPTURE_STATUS ")]
+                            self.assertEqual([row["status"] for row in verdicts], [0 if mode == "pass" else 1, 0])
+                    self.assertEqual(calls, ["M.A"] if mode == "changed-input" else ["M.A", "M.B"])
+                    self.assertEqual(len(set(runtimes)), len(runtimes))
+                    self.assertEqual(len(set(recordings)), len(recordings))
+                    if mode != "changed-input":
+                        self.assertTrue((target / "M.B" / "beta").is_dir())
+                        proof = target / "M.B/evidence"
+                        self.assertEqual((proof / "records/simulator/completed/original.rcm").read_bytes(), b"M.B")
+                        self.assertTrue((proof / "output.log").is_file())
+                        self.assertFalse(recordings[-1].exists())
+                    compile_input.write_text("source")
+
+    def test_captured_result_reuses_exact_original_recordings_once(self):
+        first, restored = self.root / "original", self.root / "restored"
+        for folder in (first, restored):
+            completed = folder / "records/simulator/completed"
+            completed.mkdir(parents=True)
+            (completed / "full.rcm").write_bytes(b"authoritative-history")
+            log = "PASS exact oracle\nRECORDED A 1 verified, 1 staged\nFAMILY M.A passed elapsed_us=17\n"
+            if folder == first:
+                log += "CAPTURED M.A branches=1 commands=10\n"
+            (folder / "output.log").write_text(log)
+        scenario.compare_captured_result(first, restored, "M.A")
+        history = restored / "records/simulator/completed/full.rcm"
+        history.write_bytes(b"changed-input")
+        with self.assertRaisesRegex(ValueError, "recordings differ"):
+            scenario.compare_captured_result(first, restored, "M.A")
+        history.write_bytes(b"authoritative-history")
+        output = restored / "output.log"
+        original = output.read_text()
+        output.write_text(original.replace("exact oracle", "different oracle"))
+        with self.assertRaisesRegex(ValueError, "recordings differ"):
+            scenario.compare_captured_result(first, restored, "M.A")
+        output.write_text(original.replace("FAMILY M.A", "FAMILY M.B"))
+        with self.assertRaisesRegex(ValueError, "passing capture case"):
+            scenario.compare_captured_result(first, restored, "M.A")
+        output.write_text(original)
+        history.unlink()
+        with self.assertRaisesRegex(ValueError, "histories"):
+            scenario.compare_captured_result(first, restored, "M.A")
+
+    def test_single_capture_preserves_actual_verified_history(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"]})
+        self.scenario_sources({})
+        with tempfile.TemporaryDirectory() as external, patch.object(scenario, "PROJECT", self.root):
+            destination = Path(external).resolve() / "captured"
+            args = ["fixture", "capture", "M.A", "--output", str(destination)]
+            runtime = scenario.capture_inputs(args)
+            def invoke(dll, command, native, *, project, env, stdout, stderr):
+                self.assertEqual(command,args)
+                self.assertFalse(destination.exists())
+                destination.mkdir()
+                bundle = self.situation_bundle(destination / "catalogue.json", "alpha")
+                (bundle / "source.json").write_text(json.dumps(dict(recipe="alpha", origin="simulator-generated",
+                    archiveSha256=scenario.digest(bundle / "original.rcm").upper(),
+                    inputsSha256=scenario.digest(bundle / "inputs.json").upper(),
+                    expectedSha256=scenario.digest(bundle / "expected.json").upper())))
+                completed = Path(env["CROSSING_CASE_RECORD_DIR"]) / "simulator/completed"
+                completed.mkdir(parents=True)
+                (completed / "full.rcm").write_bytes(b"actual original recording")
+                stdout.write(b"RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\nCAPTURED M.A branches=1 commands=1\n")
+                return 0
+            with patch.object(scenario, "invoke", invoke), patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(scenario.compare_situation(self.root / "Checks.dll",args,runtime),0)
+            self.assertEqual((destination/"evidence/records/simulator/completed/full.rcm").read_bytes(), b"actual original recording")
+            self.assertEqual(scenario.capture_result(destination/"evidence","M.A",original=True)[0]["count"],1)
+
     def test_saved_comparison_group_exact_union_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["alpha", "beta"], "N.C": ["unused"]})
         alpha = self.situation_bundle(catalogue, "alpha")

@@ -592,6 +592,48 @@
       "ending-terminal-volley-1-one-short",
       "ending-terminal-volley-1-complete"
     ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.BlockedLandingCheck.0": [
+      "project-road-blocked-landing-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.BlockedLandingCheck.1": [
+      "project-road-blocked-landing-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.0": [
+      "project-road-procession-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.1": [
+      "project-road-concourse-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightLossCheck.0": [
+      "project-road-freight-loss-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightLossCheck.1": [
+      "project-road-freight-loss-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.LocalRecoveryCheck.0": [
+      "project-road-local-recovery-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.LocalRecoveryCheck.1": [
+      "project-road-local-recovery-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.PartialLiftCheck.0": [
+      "project-road-partial-lift-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.PartialLiftCheck.1": [
+      "project-road-partial-lift-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.RelocatedSurveyCheck.0": [
+      "project-road-relocated-survey-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.RelocatedSurveyCheck.1": [
+      "project-road-relocated-survey-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ReturnTripCheck.0": [
+      "project-road-return-trip-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ReturnTripCheck.1": [
+      "project-road-return-trip-check-1"
+    ],
     "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.0": [
       "power-cut-clinic-0"
     ],

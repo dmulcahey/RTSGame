@@ -4,7 +4,7 @@ import tempfile
 import json
 import hashlib
 
-from convert_preparation import batch, convert
+from convert_preparation import batch, convert, project_road_batch, timeline_retire_plans
 
 
 class ConvertPreparation(unittest.TestCase):
@@ -56,6 +56,178 @@ class ConvertPreparation(unittest.TestCase):
         with self.assertRaises(ValueError):
             convert(source.replace("DeployedMatch", "ChangedBoard"), registry, catalogue,
                     {**plan, "retireOpening": True})
+
+    def test_project_road_manifest_keeps_suffix_and_does_not_merge_random_draws(self):
+        method = "ConcourseCheck"
+        call = "var (d, car, _, far, _) = ProjectRoad(seat, Hull.Procession);"
+        source = f"        private static void {method}(int seat)\n        {{\n            {call}\n            d.Check(car, far);\n        }}\n"
+        def leaf(seat):
+            selector = f"RIDGE_ROLES.DuelChecks.LandmarkChecks.{method}.{seat}"
+            return dict(source="Crossing/Tests/LandmarkChecks.cs", method=method, sourceAnchor=call,
+                        anchorSha256=hashlib.sha256(call.encode()).hexdigest(), selector=selector,
+                        arguments=dict(seat=seat,kind="Procession",fog=False,payload="Radiator",
+                                       firstExit=False,river=False,solo=False,survey=None))
+        rows = [leaf(0), leaf(1)]
+        manifest = {"sharedAuthorLandmark":{"leaves":rows}}
+        keys = [r["selector"] for r in rows]
+        changed, registry, catalogue = project_road_batch(source,self.registry,self.catalogue,manifest,keys[:1])
+        both, registry, catalogue = project_road_batch(changed,registry,catalogue,manifest,keys[1:])
+        self.assertIn('LoadProjectRoad("project-road-concourse-check-0")', both)
+        self.assertIn('LoadProjectRoad("project-road-concourse-check-1")', both)
+        self.assertTrue(both.endswith("            d.Check(car, far);\n        }\n"))
+        self.assertNotEqual(catalogue["cases"][keys[0]], catalogue["cases"][keys[1]])
+        self.assertIn("DefineProjectRoadCapture(0,Hull.Procession)", registry)
+        self.assertIn("DefineProjectRoadCapture(1,Hull.Procession)", registry)
+        for altered in ({**rows[0], "anchorSha256":"wrong"},
+                        {**rows[0], "arguments":{**rows[0]["arguments"],"firstExit":True}},
+                        {**rows[0], "arguments":{**rows[0]["arguments"],"solo":True}}):
+            with self.assertRaises(ValueError):
+                project_road_batch(source,self.registry,self.catalogue,
+                    {"sharedAuthorLandmark":{"leaves":[altered]}},keys[:1])
+
+    def test_project_road_rollback_keeps_green_mate_and_restores_exact_original(self):
+        method = "PartialLiftCheck"
+        call = "var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);"
+        source = f"        private static void {method}(int seat)\n        {{\n            {call}\n            d.Check(id, near, far, lot);\n        }}\n"
+        def leaf(seat):
+            return dict(source="Crossing/Tests/LandmarkChecks.cs", method=method, sourceAnchor=call,
+                        anchorSha256=hashlib.sha256(call.encode()).hexdigest(),
+                        selector=f"RIDGE_ROLES.DuelChecks.LandmarkChecks.{method}.{seat}",
+                        arguments=dict(seat=seat,kind="Mover",fog=False,payload="Radiator",
+                                       firstExit=False,river=False,solo=False,survey=None))
+        rows = [leaf(0), leaf(1)]
+        manifest = {"sharedAuthorLandmark":{"leaves":rows}}
+        keys = [r["selector"] for r in rows]
+        both, registry, catalogue = project_road_batch(source,self.registry,self.catalogue,manifest,keys)
+        mate, first_registry, first_catalogue = project_road_batch(both,registry,catalogue,manifest,keys[1:],rollback=True)
+        self.assertIn('seat == 0 ? Scenario.Situation.LoadProjectRoad("project-road-partial-lift-check-0")', mate)
+        self.assertIn(call[call.index("ProjectRoad("):], mate)
+        self.assertTrue(mate.endswith("            d.Check(id, near, far, lot);\n        }\n"))
+        self.assertEqual(first_catalogue["cases"][keys[0]], catalogue["cases"][keys[0]])
+        self.assertNotIn(keys[1], first_catalogue["cases"])
+        restored, final_registry, final_catalogue = project_road_batch(mate,first_registry,first_catalogue,manifest,keys[:1],rollback=True)
+        self.assertEqual(restored,source)
+        self.assertEqual(final_registry,self.registry)
+        self.assertEqual(final_catalogue,self.catalogue)
+        qualified = registry.replace('DefineProjectRoadCapture(0,Hull.Mover)', 'DefineProjectRoadTimeline("green",0,Hull.Mover)')
+        with self.assertRaises(ValueError):
+            project_road_batch(both,qualified,catalogue,manifest,keys[:1],rollback=True)
+        changed = both.replace('LoadProjectRoad("project-road-partial-lift-check-1")','LoadProjectRoad("changed")')
+        with self.assertRaises(ValueError):
+            project_road_batch(changed,registry,catalogue,manifest,keys[1:],rollback=True)
+
+    def test_batch_retirement_derives_only_actual_approved_exports(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a, b = "SUITE.A.0", "SUITE.B.1"
+            args = dict(seat=0,kind="Mover",fog=False,payload="Radiator",firstExit=False,river=False,solo=False,survey=None)
+            leaves = [dict(selector=a, arguments=args), dict(selector=b, arguments={**args,"seat":1})]
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps(dict(sharedAuthorLandmark=dict(leaves=leaves))))
+            capture = root / "capture.json"; capture.write_text(json.dumps(dict(selectors=[a,b])))
+            exports = root / "exports"; exports.mkdir()
+            plan = dict(manifest=str(manifest),capturePlan=str(capture),exports=str(exports))
+            catalogue = dict(version=1,cases={a:["road-a"],b:["road-b"]})
+            with self.assertRaises(ValueError):
+                timeline_retire_plans(catalogue,plan)
+            (exports / "road-b.json").write_text("{}")
+            result = timeline_retire_plans(catalogue,plan)
+            self.assertEqual([row["recipe"] for row in result], ["road-b"])
+            self.assertEqual(result[0]["cases"], [b])
+            self.assertEqual(result[0]["seat"], 1)
+            (exports / "unapproved.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                timeline_retire_plans(catalogue,plan)
+
+    def test_rollback_batch_requires_approved_plan_and_preserved_fixture(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d); tests = root / "Tests"
+            fixture_root = tests / "Fixtures/Situations"
+            fixture_root.mkdir(parents=True)
+            method = "PartialLiftCheck"
+            call = "var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);"
+            key = f"RIDGE_ROLES.DuelChecks.LandmarkChecks.{method}.0"
+            row = dict(source="Crossing/Tests/LandmarkChecks.cs", method=method, sourceAnchor=call,
+                       anchorSha256=hashlib.sha256(call.encode()).hexdigest(), selector=key,
+                       arguments=dict(seat=0,kind="Mover",fog=False,payload="Radiator",
+                                      firstExit=False,river=False,solo=False,survey=None))
+            data = dict(sharedAuthorLandmark=dict(leaves=[row]))
+            source = f"        private static void {method}(int seat)\n        {{\n            {call}\n            d.Check(id);\n        }}\n"
+            generated, registry, catalogue = project_road_batch(source,self.registry,self.catalogue,data,[key])
+            (tests / "LandmarkChecks.cs").write_text(generated)
+            (tests / "ScenarioSaved.cs").write_text(registry)
+            (fixture_root / "catalogue.json").write_text(json.dumps(catalogue))
+            manifest = root / "manifest.json"; manifest.write_text(json.dumps(data))
+            capture = root / "capture.json"; capture.write_text(json.dumps(dict(projectRoadBatch=True, manifest=str(manifest),selectors=[key])))
+            plan = dict(rollbackProjectRoadBatch=True, manifest=str(manifest),capturePlan=str(capture),selectors=[key])
+            folder = fixture_root / catalogue["cases"][key][0]
+            folder.mkdir()
+            with self.assertRaisesRegex(ValueError, "Preserve"):
+                batch(root,[plan])
+            folder.rmdir()
+            with self.assertRaises(ValueError):
+                batch(root,[{**plan,"selectors":["OTHER"]}])
+            before, after = batch(root,[plan])
+            self.assertEqual(after[tests / "LandmarkChecks.cs"], source)
+            self.assertEqual((tests / "LandmarkChecks.cs").read_text(), before[tests / "LandmarkChecks.cs"])
+
+    def test_typed_retirement_rejects_changed_identity_and_keeps_catalogue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tests = root / "Tests"
+            fixture = tests / "Fixtures/Situations/project-road-procession-0"
+            fixture.mkdir(parents=True)
+            recipe = fixture.name
+            registry = "private static Recipe DefineProjectRoadTimeline(\n" + (
+                f'                recipes.Add("{recipe}", DefineProjectRoadCapture(0,Hull.Procession));\n')
+            path = tests / "ScenarioSaved.cs"
+            path.write_text(registry)
+            catalogue = dict(version=1, cases={"SUITE.A": [recipe]})
+            catalogue_path = fixture.parent / "catalogue.json"
+            catalogue_path.write_text(json.dumps(catalogue))
+            original = b"recorded stage history"
+            sha = lambda data: hashlib.sha256(data).hexdigest().upper()
+            (fixture / "original.rcm").write_bytes(original)
+            capture = dict(Applied=7)
+            inputs = json.dumps(capture,indent=2).encode()
+            (fixture / "inputs.json").write_bytes(inputs)
+            expected = dict(boundary="paid project setup",applied=7,inputType="ProjectRoadCaptureInputs")
+            expected_bytes = (json.dumps(expected,indent=2)+"\n").encode()
+            (fixture / "expected.json").write_bytes(expected_bytes)
+            metadata = dict(format=1,recipe=recipe,origin="simulator-generated",simulation=10,state=10,
+                            Seed=68231,Staged=True,EndTick=90,FinalFingerprint="A"*64,
+                            archiveSha256=sha(original),inputsSha256=sha(inputs),expectedSha256=sha(expected_bytes))
+            (fixture / "source.json").write_text(json.dumps(metadata,indent=2)+"\n")
+            exported = root / "timeline.json"
+            spec = dict(Opening=dict(Format=1, CapturedArchiveSha256=sha(original),Simulation=10,State=10,Seed=68231),
+                        CommissionSeat=0, AdvanceTicks=90, Capture=capture)
+            exported.write_text(json.dumps(spec))
+            plan = dict(retireTimeline=True, recipe=recipe, seat=0, kind="Procession",
+                        cases=["SUITE.A"], timelineInput=str(exported))
+            before, after = batch(root, [plan])
+            self.assertIn(f'DefineProjectRoadTimeline("{recipe}",0,Hull.Procession)', after[path])
+            self.assertEqual(json.loads(after[catalogue_path]), catalogue)
+            self.assertEqual(after[fixture / "inputs.json"], exported.read_text())
+            self.assertNotIn(fixture / "original.rcm", after)
+            expected["inputType"] = "ProjectRoadTimelineInputs"
+            self.assertEqual(after[fixture / "expected.json"], json.dumps(expected,indent=2)+"\n")
+            metadata["inputsSha256"] = sha(exported.read_bytes())
+            metadata["expectedSha256"] = sha(after[fixture / "expected.json"].encode())
+            self.assertEqual(after[fixture / "source.json"], json.dumps(metadata,indent=2)+"\n")
+            self.assertEqual(path.read_text(), before[path])
+            for changed in ({**plan, "seat":1}, {**plan, "cases":["OTHER.A"]}, {**plan, "kind":"Mover"}):
+                with self.assertRaises(ValueError):
+                    batch(root, [changed])
+            exported.write_text(json.dumps({**spec, "Opening": {"Format":1,"CapturedArchiveSha256":"wrong"}}))
+            with self.assertRaises(ValueError):
+                batch(root, [plan])
+            exported.write_text(json.dumps({**spec,"Capture":{"Applied":8}}))
+            with self.assertRaisesRegex(ValueError,"semantic timeline"):
+                batch(root,[plan])
+            exported.write_text(json.dumps(spec))
+            (fixture / "expected.json").write_bytes(expected_bytes+b" ")
+            with self.assertRaisesRegex(ValueError,"companion"):
+                batch(root,[plan])
 
     def test_retirement_batch_rejects_unrelated_capture(self):
         with tempfile.TemporaryDirectory() as directory:

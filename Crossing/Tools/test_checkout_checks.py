@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (448, 0, 678, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (473, 0, 653, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -115,6 +115,20 @@ class Dispatch(unittest.TestCase):
             ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
         ):
             self.assertEqual(leaves["case:public/" + root, name]["selector"], ticket)
+        landmark = "case:public/RIDGE_ROLES/" + checkout.scenario.LANDMARK_OWNER
+        for predicate, suffix in checkout.scenario.LANDMARK_CASES.items():
+            self.assertEqual(leaves[landmark, predicate]["selector"], "RIDGE_ROLES." + suffix)
+        for fault in ("missing", "swapped"):
+            damaged = deepcopy(catalogue)
+            bindings = damaged["reviewedGameplayDue"]["childSelectors"]
+            a, b = [next(i for i, row in enumerate(bindings)
+                         if row[:2] == [landmark, f"HouseTripCheck/seat-{seat}"]) for seat in (0, 1)]
+            if fault == "missing":
+                bindings.pop(a)
+            else:
+                bindings[a][2], bindings[b][2] = bindings[b][2], bindings[a][2]
+            with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector"):
+                checkout.inventory(damaged, items)
         continuation = "case:public/SCENARIOS/DuelChecks.MatchStateChecks"
         for name, branch in (("watch", "Watch"), ("solo", "Solo"), ("compact", "Compact"), ("held-out", "HeldOut")):
             self.assertEqual(leaves[continuation, name]["selector"], f"SCENARIOS.DuelChecks.MatchStateChecks.{branch}")
@@ -136,7 +150,9 @@ class Dispatch(unittest.TestCase):
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
-            "RIDGE_ROLES": ("DuelChecks.Endings.LastGuardRound.Miss", "DuelChecks.Endings.LastDelivery.0",
+            "RIDGE_ROLES": ("DuelChecks.LandmarkChecks.HouseTripCheck.1",
+                            "DuelChecks.LandmarkChecks.FreightProfiles.Workshop.return",
+                            "DuelChecks.Endings.LastGuardRound.Miss", "DuelChecks.Endings.LastDelivery.0",
                             "DuelChecks.Endings.IsolatedVessels.1", "DuelChecks.Endings.TerminalVolley",
                             "DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
                             "DuelChecks.EscortBoundaryConvoy",
@@ -160,11 +176,11 @@ class Dispatch(unittest.TestCase):
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
-            jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
+            jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=owner) for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 95}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 119}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

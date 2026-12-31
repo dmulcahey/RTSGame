@@ -116,6 +116,225 @@ def convert(source, registry, catalogue, plan):
     return updated, registry, {**catalogue, "cases": dict(sorted(cases_updated.items()))}
 
 
+def strict_json(data):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate preparation JSON field")
+            result[key] = value
+        return result
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def canonical_json(value, *, newline=True):
+    # The production companion schema has only ASCII field values.
+    return (json.dumps(value, indent=2, ensure_ascii=True) + ("\n" if newline else "")).encode()
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest().upper()
+
+
+def finalize_timeline_companions(folder, exported, spec, original, changed):
+    """Reuse the exact old archive after the compiled exporter proved equality.
+
+    No game state, recording header, commands or archive bytes are rewritten.
+    Production loading/comparison remains the independent final gate.
+    """
+    leaves = {"original.rcm", "inputs.json", "expected.json", "source.json"}
+    if {p.name for p in folder.iterdir()} != leaves or any(not p.is_file() or p.is_symlink() for p in folder.iterdir()):
+        raise ValueError("Incomplete or linked original timeline capture")
+    files = {name: (folder / name).read_bytes() for name in leaves}
+    expected, source = strict_json(files["expected.json"]), strict_json(files["source.json"])
+    if (list(expected) != ["boundary", "applied", "inputType"] or
+            expected["inputType"] != "ProjectRoadCaptureInputs" or
+            canonical_json(expected) != files["expected.json"] or
+            list(source) != ["format", "recipe", "origin", "simulation", "state", "Seed", "Staged",
+                             "EndTick", "FinalFingerprint", "archiveSha256", "inputsSha256", "expectedSha256"] or
+            canonical_json(source) != files["source.json"] or source["format"] != 1 or
+            source["recipe"] != folder.name or source["origin"] != "simulator-generated" or
+            source["Staged"] is not True or source["archiveSha256"] != sha256(files["original.rcm"]) or
+            source["inputsSha256"] != sha256(files["inputs.json"]) or
+            source["expectedSha256"] != sha256(files["expected.json"])):
+        raise ValueError("Changed original timeline companion or metadata")
+    capture, opening = spec.get("Capture"), spec.get("Opening")
+    if (not isinstance(capture, dict) or not isinstance(opening, dict) or
+            canonical_json(capture,newline=False) != files["inputs.json"] or
+            capture.get("Applied") != expected["applied"] or
+            opening.get("CapturedArchiveSha256") != source["archiveSha256"] or
+            opening.get("Simulation") != source["simulation"] or opening.get("State") != source["state"] or
+            opening.get("Seed") != source["Seed"] or spec.get("AdvanceTicks") != source["EndTick"]):
+        raise ValueError("Export changed the original semantic timeline capture")
+    expected["inputType"] = "ProjectRoadTimelineInputs"
+    expected_bytes = canonical_json(expected)
+    source["inputsSha256"] = sha256(exported.encode("utf-8"))
+    source["expectedSha256"] = sha256(expected_bytes)
+    for name, replacement in (("inputs.json", exported), ("expected.json", expected_bytes.decode("utf-8")),
+                              ("source.json", canonical_json(source).decode("utf-8"))):
+        path = folder / name
+        original[path] = files[name].decode("utf-8")
+        changed[path] = replacement
+
+
+def include_export(folder, path, original, changed, *, timeline=False):
+    """Attach only data exported from the exact old capture, not a receipt."""
+    input_path = folder / "inputs.json"
+    export_path = Path(path)
+    if not export_path.is_absolute() or export_path == input_path or input_path in original:
+        raise ValueError("Use one separate verified preparation export per fixture")
+    exported = export_path.read_bytes().decode("utf-8")
+    spec = strict_json(exported)
+    opening = spec.get("Opening") if timeline else spec
+    digest = hashlib.sha256((folder / "original.rcm").read_bytes()).hexdigest().upper()
+    if not isinstance(opening, dict) or opening.get("Format") != 1 or opening.get("CapturedArchiveSha256") != digest:
+        raise ValueError("Preparation export does not identify the exact original capture")
+    # Only the production exporter proves actual semantic state. New
+    # fixture prepare/compare remain required after this transformation.
+    if timeline:
+        finalize_timeline_companions(folder, exported, spec, original, changed)
+    else:
+        original[input_path] = input_path.read_text()
+        changed[input_path] = exported
+    return spec
+
+
+def retire_project_road(registry, catalogue, plan):
+    """Switch one shared provisional scalar-output recipe to its data author."""
+    recipe, seat, kind, fog = plan["recipe"], plan["seat"], plan["kind"], plan.get("fog", False)
+    if (not RECIPE.fullmatch(recipe) or type(seat) is not int or seat not in (0, 1)
+            or kind not in ("Procession", "Mover") or type(fog) is not bool):
+        raise ValueError("Unsupported ProjectRoad recipe variant")
+    cases = plan["cases"]
+    actual = {key for key, ids in catalogue["cases"].items() if recipe in ids}
+    if not cases or len(set(cases)) != len(cases) or actual != set(cases) or any(catalogue["cases"][key] != [recipe] for key in cases):
+        raise ValueError("Retiring timeline has changed or shared case membership")
+    extra = ",fog:true" if fog else ""
+    before = f'                recipes.Add("{recipe}", DefineProjectRoadCapture({seat},Hull.{kind}{extra}));\n'
+    after = f'                recipes.Add("{recipe}", DefineProjectRoadTimeline("{recipe}",{seat},Hull.{kind}{extra}));\n'
+    return one(registry, before, after)
+
+
+def project_road_batch(source, registry, catalogue, manifest, requested, *, rollback=False):
+    """Transform or undo only reviewed provisional call sites; preserve original tests."""
+    leaves = manifest["sharedAuthorLandmark"]["leaves"]
+    by_selector = {row["selector"]: row for row in leaves}
+    if len(by_selector) != len(leaves) or not requested or len(set(requested)) != len(requested):
+        raise ValueError("Expected distinct reviewed ProjectRoad leaves")
+    grouped = {}
+    cases = dict(catalogue["cases"])
+    for selector in requested:
+        row = by_selector.get(selector)
+        if row is None or (selector in cases) != rollback:
+            raise ValueError("Unknown or unexpectedly bound ProjectRoad leaf")
+        args, method, anchor = row["arguments"], row["method"], row["sourceAnchor"]
+        seat, kind, fog = args["seat"], args["kind"], args["fog"]
+        if (row["source"] != "Crossing/Tests/LandmarkChecks.cs" or not IDENTIFIER.fullmatch(method)
+                or type(seat) is not int or seat not in (0, 1) or kind not in ("Procession", "Mover")
+                or type(fog) is not bool or args["payload"] != "Radiator"
+                or args["firstExit"] or args["river"] or args["solo"] or args["survey"] is not None
+                or selector != f"RIDGE_ROLES.DuelChecks.LandmarkChecks.{method}.{seat}"
+                or row["anchorSha256"] != hashlib.sha256(anchor.encode()).hexdigest()):
+            raise ValueError("Unsupported or changed ProjectRoad manifest leaf")
+        expected = r"ProjectRoad\(seat,\s*Hull\." + kind + (r",\s*fog:\s*true" if fog else "") + r"\);$"
+        if not re.search(expected, anchor) or not anchor.startswith("var ("):
+            raise ValueError("Changed exact ProjectRoad invocation")
+        rows = grouped.setdefault(method, (anchor, kind, fog, {}))
+        if rows[:3] != (anchor, kind, fog) or seat in rows[3]:
+            raise ValueError("Conflicting ProjectRoad call site")
+        slug = re.sub(r"(?<!^)(?=[A-Z])", "-", method).lower()
+        recipe = f"project-road-{slug}-{seat}"
+        if not RECIPE.fullmatch(recipe):
+            raise ValueError("Invalid generated ProjectRoad recipe")
+        rows[3][seat] = recipe
+        extra = ",fog:true" if fog else ""
+        registration = f'                recipes.Add("{recipe}", DefineProjectRoadCapture({seat},Hull.{kind}{extra}));\n'
+        if rollback:
+            # Only a newly generated, uniquely bound provisional recipe may
+            # be undone. A qualified data recipe or shared original binding
+            # cannot match these exact anchors.
+            actual = {key for key, ids in cases.items() if recipe in ids}
+            if cases[selector] != [recipe] or actual != {selector}:
+                raise ValueError("Rollback requires one exact provisional binding")
+            registry = one(registry, registration, "")
+            del cases[selector]
+        else:
+            if json.dumps(recipe) in registry:
+                raise ValueError("Conflicting generated ProjectRoad recipe")
+            cases[selector] = [recipe]
+            registry = one(registry, MARKER, registration + MARKER)
+    for method, (anchor, kind, fog, selected) in grouped.items():
+        header = f"        private static void {method}(int seat)\n        {{\n"
+        if source.count(header) != 1:
+            raise ValueError("Unknown exact ProjectRoad method")
+        start = source.index(header) + len(header)
+        next_method = re.search(r"^        (?:private|internal|public) static ", source[start:], re.M)
+        end = start + next_method.start() if next_method else len(source)
+        body = source[start:end]
+        split = anchor.index("ProjectRoad(")
+        prefix, invocation = anchor[:split], anchor[split:].removesuffix(";")
+        existing = {}
+        for seat in (0, 1):
+            key = f"RIDGE_ROLES.DuelChecks.LandmarkChecks.{method}.{seat}"
+            bound = catalogue["cases"].get(key)
+            if bound is not None:
+                if len(bound) != 1:
+                    raise ValueError("Ambiguous existing ProjectRoad binding")
+                existing[seat] = bound[0]
+        def expression(mapping):
+            if not mapping:
+                return anchor
+            if len(mapping) == 1:
+                seat, recipe = next(iter(mapping.items()))
+                return (prefix + f'seat == {seat} ? Scenario.Situation.LoadProjectRoad("{recipe}") :\n'
+                        + "                " + invocation + ";")
+            return (prefix + 'seat switch\n            {\n'
+                    + f'                0 => Scenario.Situation.LoadProjectRoad("{mapping[0]}"),\n'
+                    + f'                1 => Scenario.Situation.LoadProjectRoad("{mapping[1]}"),\n'
+                    + '                _ => throw new ArgumentOutOfRangeException(nameof(seat))\n            };')
+        old = expression(existing)
+        remaining = {seat:recipe for seat,recipe in existing.items() if seat not in selected} if rollback else {**existing, **selected}
+        new = expression(remaining)
+        source = source[:start] + one(body, old, new) + source[end:]
+    return source, registry, {**catalogue, "cases": dict(sorted(cases.items()))}
+
+
+def timeline_retire_plans(catalogue, plan):
+    """Derive retirement plans from actual exported files in an approved batch."""
+    manifest_path, exported = Path(plan["manifest"]), Path(plan["exports"])
+    capture_plan = Path(plan["capturePlan"])
+    if (not manifest_path.is_absolute() or not capture_plan.is_absolute()
+            or not exported.is_absolute() or not exported.is_dir() or exported.is_symlink()):
+        raise ValueError("Use the reviewed manifest, capture plan and exact exported directory")
+    leaves = json.loads(manifest_path.read_text())["sharedAuthorLandmark"]["leaves"]
+    by_selector = {row["selector"]: row for row in leaves}
+    approved = json.loads(capture_plan.read_text())["selectors"]
+    if len(by_selector) != len(leaves) or not approved or len(set(approved)) != len(approved):
+        raise ValueError("Expected distinct approved ProjectRoad leaves")
+    by_recipe = {}
+    for key in approved:
+        row, bound = by_selector.get(key), catalogue["cases"].get(key)
+        if row is None or bound is None or len(bound) != 1 or bound[0] in by_recipe:
+            raise ValueError("Unknown, ambiguous or shared provisional ProjectRoad capture")
+        by_recipe[bound[0]] = (key, row)
+    results = []
+    for file in sorted(exported.iterdir()):
+        if file.is_symlink() or not file.is_file() or file.suffix != ".json" or file.stem not in by_recipe:
+            raise ValueError("Unexpected data in ProjectRoad export directory")
+        recipe = file.stem
+        key, row = by_recipe[recipe]
+        args = row["arguments"]
+        # The manifest is only a selector map; the compiled exporter and
+        # original-capture digest checks certify each actual data input.
+        if args["firstExit"] or args["river"] or args["solo"] or args["survey"] is not None or args["payload"] != "Radiator":
+            raise ValueError("Unsupported captured ProjectRoad leaf")
+        results.append(dict(retireTimeline=True, recipe=recipe, seat=args["seat"], kind=args["kind"],
+                            fog=args["fog"], cases=[key], timelineInput=str(file)))
+    if not results:
+        raise ValueError("No successful ProjectRoad exports")
+    return results
+
+
 def batch(project, plans):
     """Validate every conversion against one source snapshot before any write."""
     if not isinstance(plans, list) or not plans:
@@ -125,7 +344,47 @@ def batch(project, plans):
     original = {registry_path: registry_path.read_text(), catalogue_path: catalogue_path.read_text()}
     changed = dict(original)
     catalogue = json.loads(original[catalogue_path])
+    expanded = []
     for plan in plans:
+        expanded.extend(timeline_retire_plans(catalogue, plan) if plan.get("retireProjectRoadBatch") else [plan])
+    for plan in expanded:
+        if plan.get("projectRoadBatch") or plan.get("rollbackProjectRoadBatch"):
+            manifest_path = Path(plan["manifest"])
+            if not manifest_path.is_absolute() or (plan.get("projectRoadBatch") and plan.get("rollbackProjectRoadBatch")):
+                raise ValueError("Use one operation and the absolute reviewed ProjectRoad manifest")
+            rollback = bool(plan.get("rollbackProjectRoadBatch"))
+            if rollback:
+                capture = Path(plan["capturePlan"])
+                if not capture.is_absolute():
+                    raise ValueError("Use the exact original reviewed capture plan")
+                approved = json.loads(capture.read_text())
+                if (not approved.get("projectRoadBatch") or Path(approved["manifest"]) != manifest_path or
+                        not set(plan["selectors"]).issubset(approved["selectors"])):
+                    raise ValueError("Rollback cannot change leaves outside this capture batch")
+                for key in plan["selectors"]:
+                    bound = catalogue["cases"].get(key)
+                    if not bound or len(bound) != 1:
+                        raise ValueError("Rollback requires one exact provisional fixture")
+                    folder = catalogue_path.parent / bound[0]
+                    if folder.exists() or folder.is_symlink():
+                        raise ValueError("Preserve and verify the provisional fixture outside the checkout before rollback")
+            path = project / "Tests/LandmarkChecks.cs"
+            if path not in original:
+                original[path] = changed[path] = path.read_text()
+            changed[path], changed[registry_path], catalogue = project_road_batch(
+                changed[path], changed[registry_path], catalogue, json.loads(manifest_path.read_text()),
+                plan["selectors"], rollback=rollback)
+            continue
+        if plan.get("retireTimeline"):
+            if not RECIPE.fullmatch(plan["recipe"]) or "private static Recipe DefineProjectRoadTimeline(" not in changed[registry_path]:
+                raise ValueError("Data-backed ProjectRoad support is not implemented in this checkout")
+            registry = retire_project_road(changed[registry_path], catalogue, plan)
+            spec = include_export(catalogue_path.parent / plan["recipe"], plan["timelineInput"],
+                                  original, changed, timeline=True)
+            if spec.get("CommissionSeat") != plan["seat"] or not isinstance(spec.get("Capture"), dict):
+                raise ValueError("Wrong exported ProjectRoad variant")
+            changed[registry_path] = registry
+            continue
         source_name = plan["source"]
         if (Path(source_name).name != source_name or not source_name.endswith(".cs")
                 or source_name == registry_path.name):
@@ -138,20 +397,7 @@ def batch(project, plans):
                 raise ValueError("Invalid retired recipe identifier")
             if "private static Recipe DefineOpening(" not in changed[registry_path]:
                 raise ValueError("Data-backed opening support is not implemented in this checkout")
-            folder = catalogue_path.parent / plan["recipe"]
-            input_path = folder / "inputs.json"
-            export_path = Path(plan["openingInput"])
-            if not export_path.is_absolute() or export_path == input_path or input_path in original:
-                raise ValueError("Use one separate verified opening export per fixture")
-            exported = export_path.read_text()
-            spec = json.loads(exported)
-            digest = hashlib.sha256((folder / "original.rcm").read_bytes()).hexdigest().upper()
-            if spec.get("Format") != 1 or spec.get("CapturedArchiveSha256") != digest:
-                raise ValueError("Opening export does not identify the exact original capture")
-            # The compiled exporter proves state; regeneration verifies the
-            # new four-file bundle. Python checks input identity only.
-            original[input_path] = input_path.read_text()
-            changed[input_path] = exported
+            include_export(catalogue_path.parent / plan["recipe"], plan["openingInput"], original, changed)
         source, registry, catalogue = convert(changed[path], changed[registry_path], catalogue, plan)
         changed[path], changed[registry_path] = source, registry
     changed[catalogue_path] = json.dumps(catalogue, indent=2, sort_keys=True) + "\n"

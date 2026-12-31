@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -15,31 +16,39 @@ namespace Crossing
         // Movement, occupation, grid allocation and all orders use the game.
         internal int StageLandmarkActor(int seat, Hull kind, int x, int y)
         {
-            using var edit = new Scenario.Edit(this);
-            if (RidgeStats.Mobile(kind))
+            var semantic = Scenario.SemanticSetup.Before(this);
+            int id;
+            using (new Scenario.Edit(this))
             {
-                if (!OpenProjectStand(kind, x, y))
-                    throw new InvalidOperationException($"No clearance for {kind} at {x},{y}");
+                if (RidgeStats.Mobile(kind))
+                {
+                    if (!OpenProjectStand(kind, x, y))
+                        throw new InvalidOperationException($"No clearance for {kind} at {x},{y}");
+                }
+                else
+                {
+                    var site = new RidgeSite(0, seat, kind, x, y, scale: Scale);
+                    if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
+                        sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
+                        throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
+                }
+                var u = RidgeAdd(seat, kind, (x, y));
+                // Match ordinary vehicle release before the first march. The
+                // doorway and the swept hull must agree at rest as well.
+                if (RidgeConvoy.Large(kind)) u.Heading = TravelHeading(u);
+                if (!RidgeStats.Mobile(kind)) RefreshBuildings();
+                id = u.Id;
             }
-            else
-            {
-                var site = new RidgeSite(0, seat, kind, x, y, scale: Scale);
-                if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
-                    sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
-                    throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
-            }
-            var u = RidgeAdd(seat, kind, (x, y));
-            // Match ordinary vehicle release before the first march. The
-            // doorway and the swept hull must agree at rest as well.
-            if (RidgeConvoy.Large(kind)) u.Heading = TravelHeading(u);
-            if (!RidgeStats.Mobile(kind)) RefreshBuildings();
-            return u.Id;
+            Scenario.SemanticSetup.RecordActor(semantic, this, seat, kind, x, y, id);
+            return id;
         }
 
         internal void StageProjectCharter(int seat, int branch)
         {
-            using var edit = new Scenario.Edit(this);
-            study[seat].Branch = branch;
+            var semantic = Scenario.SemanticSetup.Before(this);
+            using (new Scenario.Edit(this))
+                study[seat].Branch = branch;
+            Scenario.SemanticSetup.RecordCharter(semantic, this, seat, branch);
         }
     }
 
@@ -56,8 +65,7 @@ namespace Crossing
             // controls stay on their original unmodified production draw.
             var map=survey ?? (river ? PassageBoard(m=>FieldSlot(m,i=>ClearFreightSpan(m,i))>=0,
                 "freight handoff",seat==1,ProjectSeed) : RidgeMap.Generate(ProjectSeed));
-            var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
-                (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
+            var config = ProjectRoadConfig(fog);
             bool firstCU = (seat == 0) == custodians;
             var d = Scenario.Open(Arena.Ridge, firstCU ? Side.Custodians : Side.FarShore,
                 firstCU ? Side.FarShore : Side.Custodians, config, solo, map, freePlacement: true);
@@ -236,7 +244,12 @@ namespace Crossing
 
         private static void ConcourseCheck(int seat)
         {
-            var (d, car, _, far, _) = ProjectRoad(seat, Hull.Procession);
+            var (d, car, _, far, _) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-procession-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-concourse-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var start = Actor(d, seat, car);
             var substation = Actor(d, seat, far);
             int lane = start.Y - ServiceLane;
@@ -298,7 +311,12 @@ namespace Crossing
 
         private static void PartialLiftCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, near, far, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-partial-lift-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-partial-lift-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             Require(RidgeActions.FarCooling(d.View(seat)) == 2, "Missing secondary cooling before packing");
             Require(RejectProject(d, seat, id, FieldOp.MoveShop, Own(d, seat, Hull.Base).Id),
                 "Packed the founding plant");
@@ -444,7 +462,12 @@ namespace Crossing
 
         private static void ReturnTripCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, near, far, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-return-trip-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-return-trip-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var origin = Actor(d, seat, lot);
             var start = Actor(d, seat, id);
             DispatchShop(d, seat, id, lot);
@@ -476,7 +499,12 @@ namespace Crossing
 
         private static void FreightLossCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover, fog: true);
+            var (d, id, near, far, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-freight-loss-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-freight-loss-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var home = Actor(d, seat, lot);
             DispatchShop(d, seat, id, lot);
             Require(!ShelterPacket(d, 1 - seat).Units.Any(c => c.Id == id || c.Id == lot),
@@ -498,7 +526,12 @@ namespace Crossing
 
         private static void LocalRecoveryCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, near, far, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-local-recovery-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-local-recovery-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var crane = Actor(d, seat, near);
             ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
             Advance(d, 24);
@@ -631,7 +664,12 @@ namespace Crossing
 
         private static void BlockedLandingCheck(int seat)
         {
-            var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, _, _, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-blocked-landing-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-blocked-landing-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var origin = new RidgeSite(Actor(d, seat, lot));
             DispatchShop(d, seat, id, lot);
             Until(d,HaulTicks(d,seat,id),()=>Actor(d,seat,id).Detail.Mode==FieldOp.Unload,"No receiving hook");
@@ -696,7 +734,12 @@ namespace Crossing
 
         private static void RelocatedSurveyCheck(int seat)
         {
-            var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover, fog: true);
+            var (d, id, _, _, lot) = seat switch
+            {
+                0 => Scenario.Situation.LoadProjectRoad("project-road-relocated-survey-check-0"),
+                1 => Scenario.Situation.LoadProjectRoad("project-road-relocated-survey-check-1"),
+                _ => throw new ArgumentOutOfRangeException(nameof(seat))
+            };
             var old = Actor(d, seat, lot);
             int rival = 1 - seat;
             int Observe(Contact shop)
@@ -723,25 +766,50 @@ namespace Crossing
             Require((known.X, known.Y) == (moved.X, moved.Y), "Seeing a new address retained an obsolete wall");
         }
 
+        private static IEnumerable<Checks.Family> FreightProfileCases()
+        {
+            foreach (var payload in new[] { Hull.Workshop, Hull.Radiator })
+            foreach (bool returning in new[] { false, true })
+                yield return Checks.Family.Probe(() => FreightProfile(payload, returning),
+                    $"DuelChecks.LandmarkChecks.FreightProfiles.{payload}.{(returning ? "return" : "advance")}");
+        }
+
+        private static IEnumerable<(IEnumerable<Checks.Family> Cases, string? Summary)> LandmarkBatches()
+        {
+            const string prefix = "DuelChecks.LandmarkChecks.";
+            yield return (FreightProfileCases(),
+                "PASS loaded workshop and radiator edits, private profiles, delivery and return");
+            yield return (new[]
+            {
+                Checks.Family.Probe(UnsafeFreightCheck, prefix + "UnsafeFreightCheck"),
+                Checks.Family.Probe(ConcurrentLiftRestoreCheck, prefix + "ConcurrentLiftRestoreCheck"),
+                Checks.Family.Probe(DestroyedLiftRestoreCheck, prefix + "DestroyedLiftRestoreCheck")
+            }, null);
+            foreach (int seat in new[] { 0, 1 })
+                yield return (new[]
+                {
+                    Checks.Family.Probe(() => ConcourseCheck(seat), prefix + $"ConcourseCheck.{seat}"),
+                    Checks.Family.Probe(() => PartialLiftCheck(seat), prefix + $"PartialLiftCheck.{seat}"),
+                    Checks.Family.Probe(() => HouseTripCheck(seat), prefix + $"HouseTripCheck.{seat}"),
+                    Checks.Family.Probe(() => ReturnTripCheck(seat), prefix + $"ReturnTripCheck.{seat}"),
+                    Checks.Family.Probe(() => FreightLossCheck(seat), prefix + $"FreightLossCheck.{seat}"),
+                    Checks.Family.Probe(() => LocalRecoveryCheck(seat), prefix + $"LocalRecoveryCheck.{seat}"),
+                    Checks.Family.Probe(() => BlockedLandingCheck(seat), prefix + $"BlockedLandingCheck.{seat}"),
+                    Checks.Family.Probe(() => FreightBridgeCheck(seat), prefix + $"FreightBridgeCheck.{seat}"),
+                    Checks.Family.Probe(() => RelocatedSurveyCheck(seat), prefix + $"RelocatedSurveyCheck.{seat}")
+                }, $"PASS landmark road {seat}, service, evacuation, contested packing, private freight, " +
+                    "detour, damaged arrival, return, loss, local recovery, blocked landing and shared bridge access");
+        }
+
+        internal static IEnumerable<Checks.Family> LandmarkFamilies() =>
+            LandmarkBatches().SelectMany(batch => batch.Cases);
+
         public static void LandmarkChecks()
         {
-            FreightProfiles();
-            UnsafeFreightCheck();
-            ConcurrentLiftRestoreCheck();
-            DestroyedLiftRestoreCheck();
-            for (int seat = 0; seat < 2; seat++)
+            foreach (var batch in LandmarkBatches())
             {
-                ConcourseCheck(seat);
-                PartialLiftCheck(seat);
-                HouseTripCheck(seat);
-                ReturnTripCheck(seat);
-                FreightLossCheck(seat);
-                LocalRecoveryCheck(seat);
-                BlockedLandingCheck(seat);
-                FreightBridgeCheck(seat);
-                RelocatedSurveyCheck(seat);
-                Console.WriteLine($"PASS landmark road {seat}, service, evacuation, contested packing, private freight, " +
-                    "detour, damaged arrival, return, loss, local recovery, blocked landing and shared bridge access");
+                foreach (var family in batch.Cases) family.Test();
+                if (batch.Summary != null) Console.WriteLine(batch.Summary);
             }
         }
     }

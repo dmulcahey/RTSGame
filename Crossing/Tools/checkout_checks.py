@@ -440,6 +440,11 @@ def shared_span_owners(selector):
 
 def reviewed_probe_suffix(owner, predicate, children):
     """Resolve only original probes and explicit argument dimensions."""
+    if owner == scenario.LANDMARK_OWNER:
+        suffix = scenario.LANDMARK_CASES.get(predicate)
+        workspace.require(suffix is not None and suffix in children,
+                          f"Unregistered reviewed gameplay selector for {owner}/{predicate}")
+        return suffix
     if owner == "DuelChecks.TacticalIntegration" and predicate.startswith("TacticalTargets/"):
         workspace.require(predicate in TACTICAL_TARGETS, f"Unknown tactical target {predicate}")
         return TACTICAL_TARGETS[predicate][0].split(".", 1)[1]
@@ -696,6 +701,10 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(endings == {key: short if direct else eligible
                                   for key, (_, direct) in ENDINGS_BINDINGS.items()},
                       "Missing or reclassified original Endings case")
+    landmark_root = "case:public/RIDGE_ROLES/" + scenario.LANDMARK_OWNER
+    landmark = {(root, name): kind for root, name, kind in additional if root == landmark_root}
+    workspace.require(landmark == {(landmark_root, predicate): eligible for predicate in scenario.LANDMARK_CASES},
+                      "Missing or reclassified original landmark predicate")
     retake_cases = set()
     flight = {(root, name): kind for root, name, kind in additional if root == FLIGHT_ROOT}
     workspace.require(flight == {(FLIGHT_ROOT, name): short if name in FLIGHT_DIRECT else eligible

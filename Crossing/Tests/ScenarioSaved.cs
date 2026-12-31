@@ -17,22 +17,26 @@ namespace Crossing
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
                 string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
-                Action<Duel, RecordedMatch>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
+                Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
-                Func<T,int>? historyCursor = null) where T : class
+                Func<T,int>? historyCursor = null, Action<Duel, RecordedMatch, T>? verifyTypedHistory = null) where T : class
             {
                 // An initial shot or a held simulation step can be a required
                 // prefix even when no commands were submitted.
                 // Real controller histories have variable-length command streams.
                 // Bind their tracked input cursor, cut and independent history checks together.
                 if (historyInputs < 0 || (historyInputs.HasValue && historyCursor != null) ||
-                    (historyInputs.HasValue || historyCursor != null) != (verifyHistory != null))
+                    (verifyHistory != null && verifyTypedHistory != null) ||
+                    (historyInputs.HasValue || historyCursor != null) != (verifyHistory != null || verifyTypedHistory != null))
                     throw new ArgumentException("A recorded prefix needs both its input count and its independent checks.");
+                Action<Duel, RecordedMatch, object>? verify = verifyTypedHistory != null
+                    ? (game, cut, values) => verifyTypedHistory(game, cut, (T)values)
+                    : verifyHistory == null ? null : (game, cut, _) => verifyHistory(game, cut);
                 return new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
                     boundary, (game, values) => atBoundary(game, (T)values),
-                    values => historyCursor == null ? historyInputs ?? 0 : historyCursor((T)values), verifyHistory, scale);
+                    values => historyCursor == null ? historyInputs ?? 0 : historyCursor((T)values), verify, scale);
             }
 
             private sealed record PreparationInputs();
@@ -57,21 +61,21 @@ namespace Crossing
             private static Recipe DefineOpening(string id, string boundary, Func<Duel, bool> atBoundary) =>
                 Define(() =>
                 {
-                    var inputs = ReadOpening(id);
+                    var inputs = ReadPreparation<OpeningInputs>(id);
                     return (AuthorOpening(inputs), inputs);
                 }, boundary,
                     (game, inputs) => atBoundary(game) && AtOpening(game, inputs),
                     historyInputs:RidgeCapacity.PairedSeats, verifyHistory:DuelChecks.VerifyPairedReadyHistory);
 
-            private static OpeningInputs ReadOpening(string id)
+            private static T ReadPreparation<T>(string id) where T : class
             {
                 var folder = new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests", "Fixtures", "Situations", id)));
                 ScenarioCase.RequireUnlinked(folder);
                 var file = new FileInfo(Path.Combine(folder.FullName, "inputs.json"));
                 if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                     throw new InvalidDataException("Linked opening recipe.");
-                return JsonSerializer.Deserialize<OpeningInputs>(Read(file.FullName, 1 << 20), Shapes) ??
-                    throw new InvalidDataException($"Missing opening recipe {id}.");
+                return JsonSerializer.Deserialize<T>(Read(file.FullName, 1 << 20), Shapes) ??
+                    throw new InvalidDataException($"Missing preparation recipe {id}.");
             }
 
             internal static Duel LoadOpening(string id) => Load<OpeningInputs>(id).Game;
@@ -122,10 +126,13 @@ namespace Crossing
                 return game;
             }
 
-            private static bool AtOpening(Duel game, OpeningInputs inputs)
+            private static bool AtOpening(Duel game, OpeningInputs inputs) =>
+                game.Tick == 0 && !game.StagedSource && AtOpeningAuthority(game, inputs);
+
+            private static bool AtOpeningAuthority(Duel game, OpeningInputs inputs)
             {
                 var terrain = game.CheckpointTerrain;
-                if (!CurrentOpening(inputs) || game.Tick != 0 || game.StagedSource || !game.AllActiveSeatsReady ||
+                if (!CurrentOpening(inputs) || !game.AllActiveSeatsReady ||
                     !RidgeConfig.TryCreate(inputs.Rules, out var rules) || !game.Config.Equals(rules) ||
                     !Enum.IsDefined(inputs.West) || !Enum.IsDefined(inputs.East) || inputs.West == inputs.East ||
                     !game.Participants.SameAs(RidgeRoster.Pair(inputs.West, inputs.East, inputs.Solo)) ||
@@ -147,6 +154,25 @@ namespace Crossing
                         row.YieldCode != terrain.DepositYield(i)) return false;
                 }
                 return true;
+            }
+
+            private static OpeningInputs CaptureOpeningInputs(RecordedMatch cut, byte[] bytes,
+                RidgeMap ground, Duel game, int requestedDraw)
+            {
+                if (!game.Participants.Paired || game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
+                    !game.AllActiveSeatsReady || !ground.HasPrivateDeposits ||
+                    !ground.SameSurvey(game.CheckpointTerrain) || !ground.SameDeposits(game.CheckpointTerrain))
+                    throw new InvalidDataException("Unsupported recorded opening.");
+                string survey = ground.SameSurvey(RidgeMap.Reference) ? "reference" : "generated";
+                var rows = Enumerable.Range(0, ground.SiteTotal).Select(i =>
+                {
+                    var site = ground.Site(i);
+                    return new StoredDeposit(i, site.X, site.Y, ground.DepositYield(i));
+                }).ToArray();
+                return new OpeningInputs(1, Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version,
+                    RidgeMap.Version, Hash(bytes), survey, cut.Seed, ground.Span != 0, ground.CoverCount,
+                    ground.Blueprint(), game.Config.ToArray(), game.Participants[0].Faction, game.Participants[1].Faction,
+                    game.Solo, requestedDraw, game.StartDraw, game.CheckpointTerrain.FreePlacement, rows, new[] { 0, 1 });
             }
 
             // Migrate an already verified original synthetic recording. Its
@@ -179,24 +205,124 @@ namespace Crossing
                 cursor.Advance(0, cut.InputCount);
                 var game = cursor.VerifiedGame;
                 DuelChecks.VerifyPairedReadyHistory(game, cut);
-                if (!game.Participants.Paired || game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
-                    !game.AllActiveSeatsReady || !ground.HasPrivateDeposits ||
-                    !ground.SameSurvey(game.CheckpointTerrain) || !ground.SameDeposits(game.CheckpointTerrain))
-                    throw new InvalidDataException("Unsupported recorded opening.");
-                string survey = ground.SameSurvey(RidgeMap.Reference) ? "reference" : "generated";
-                var rows = Enumerable.Range(0, ground.SiteTotal).Select(i =>
-                {
-                    var site = ground.Site(i);
-                    return new StoredDeposit(i, site.X, site.Y, ground.DepositYield(i));
-                }).ToArray();
-                var inputs = new OpeningInputs(1, Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version,
-                    RidgeMap.Version, Hash(bytes), survey, cut.Seed, ground.Span != 0, ground.CoverCount,
-                    ground.Blueprint(), game.Config.ToArray(), game.Participants[0].Faction, game.Participants[1].Faction,
-                    game.Solo, requestedDraw, game.StartDraw, game.CheckpointTerrain.FreePlacement, rows, new[] { 0, 1 });
+                var inputs = CaptureOpeningInputs(cut, bytes, ground, game, requestedDraw);
                 // Prove this data reconstructs the exact old cut before writing.
                 var authored = AuthorOpening(inputs);
                 VerifyEquivalent(id, game, authored);
                 Save(Path.GetFullPath(output), JsonSerializer.SerializeToUtf8Bytes(inputs, Shapes));
+            }
+
+            // The original staged ProjectRoad has only scalar identity outputs.
+            // Its operation data is an independent semantic regeneration recipe,
+            // not an opaque checkpoint replacement.
+            [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+            private sealed record ProjectRoadTimelineInputs(OpeningInputs Opening, int CommissionSeat,
+                int AdvanceTicks, DuelChecks.ProjectRoadCaptureInputs Capture);
+
+            private const string ProjectRoadBoundary = "Paid project commission and legally placed road before first tested order";
+
+            private static Recipe DefineProjectRoadCapture(int seat, Hull kind, bool fog = false) =>
+                Define(() => DuelChecks.AuthorProjectRoad(seat, kind, fog), ProjectRoadBoundary,
+                    (game, inputs) => DuelChecks.AtProjectRoadCut(game, inputs, seat, kind, fog),
+                    historyCursor:inputs => inputs.Applied,
+                    verifyTypedHistory:(game, cut, inputs) => DuelChecks.VerifyProjectRoadHistory(game, cut, inputs, seat, kind, fog));
+
+            private static bool SameOutputVersion(OpeningInputs opening) =>
+                opening.Simulation == Duel.SimulationVersion && opening.State == Duel.StateFormat;
+
+            private static Recipe DefineProjectRoadTimeline(string id, int seat, Hull kind, bool fog = false) =>
+                Define(() =>
+                {
+                    var inputs = ReadPreparation<ProjectRoadTimelineInputs>(id);
+                    return (AuthorProjectRoadTimeline(inputs), inputs);
+                }, ProjectRoadBoundary,
+                    (game, inputs) => inputs.Opening != null && inputs.Capture != null &&
+                        inputs.CommissionSeat == seat && inputs.AdvanceTicks == game.Tick &&
+                        AtOpeningAuthority(game, inputs.Opening) &&
+                        DuelChecks.AtProjectRoadCut(game, inputs.Capture, seat, kind, fog),
+                    historyCursor:inputs => inputs.Capture.Applied,
+                    verifyTypedHistory:(game, cut, inputs) =>
+                        DuelChecks.VerifyProjectRoadHistory(game, cut, inputs.Capture, seat, kind, fog,
+                            SameOutputVersion(inputs.Opening)));
+
+            internal static (Duel Game, int Unit, int Near, int Far, int Lot) LoadProjectRoad(string id)
+            {
+                Duel game;
+                DuelChecks.ProjectRoadValues values;
+                if (ResolveRecipe(id).Shape == typeof(DuelChecks.ProjectRoadCaptureInputs))
+                {
+                    var captured = Load<DuelChecks.ProjectRoadCaptureInputs>(id);
+                    game = captured.Game;
+                    values = captured.Inputs.Values;
+                }
+                else
+                {
+                    var saved = Load<ProjectRoadTimelineInputs>(id);
+                    game = saved.Game;
+                    values = saved.Inputs.Capture.Values;
+                }
+                return (game, values.Unit, values.Near, values.Far, values.Lot);
+            }
+
+            private static Duel AuthorProjectRoadTimeline(ProjectRoadTimelineInputs inputs)
+            {
+                if (inputs.Opening == null || inputs.Opening.Solo || inputs.Capture == null ||
+                    inputs.Capture.Operations == null || (uint)inputs.CommissionSeat >= RidgeCapacity.PairedSeats)
+                    throw new InvalidDataException("Unsupported ProjectRoad timeline.");
+                var game = AuthorOpening(inputs.Opening);
+                if (inputs.AdvanceTicks != game.Config.WorksSeat)
+                    throw new InvalidDataException("Changed project commissioning duration.");
+                Scenario.Order(game, inputs.CommissionSeat, new Directive(Maneuver.Found, 0, (int)WorksAction.Commission));
+                Scenario.Advance(game, inputs.AdvanceTicks);
+                if (!game.View(inputs.CommissionSeat).HomeWorks.Online)
+                    throw new InvalidDataException("Paid project commissioning did not complete.");
+                foreach (var operation in inputs.Capture.Operations)
+                    SemanticSetup.ReplayFixture(game, operation, SameOutputVersion(inputs.Opening));
+                return game;
+            }
+
+            // Export only from an independently checked provisional capture of
+            // the original assertion-bearing case. The original journal is the
+            // proof source, never a restore shortcut in the new data author.
+            internal static bool CanExportProjectRoadInputs(string id) =>
+                Recipes.TryGetValue(id, out var recipe) && recipe.Shape == typeof(DuelChecks.ProjectRoadCaptureInputs);
+
+            internal static void ExportProjectRoadInputs(string id, int requestedDraw, string output)
+            {
+                if (ResolveRecipe(id).Shape != typeof(DuelChecks.ProjectRoadCaptureInputs))
+                    throw new InvalidDataException("Expected a provisional ProjectRoad capture.");
+                string directory = Path.Combine("Tests", "Fixtures", "Situations", id);
+                var saved = ReadSaved(id, directory);
+                if (saved.Values is not DuelChecks.ProjectRoadCaptureInputs capture)
+                    throw new InvalidDataException("Missing ProjectRoad semantic capture.");
+                var cut = saved.Cut;
+                var cursor = cut.Timeline.Open(cut.Timeline.At(0, 0));
+                var ground = cursor.VerifiedGame.CheckpointTerrain.DepositGround();
+                cursor.Advance(0, RidgeCapacity.PairedSeats);
+                var opening = CaptureOpeningInputs(cut, saved.Bytes, ground, cursor.VerifiedGame, requestedDraw);
+                cursor.Advance(cut.EndTick, cut.InputCount);
+                VerifyEquivalent(id, saved.Game, cursor.VerifiedGame);
+                int seat = cut.Input(RidgeCapacity.PairedSeats).Seat;
+                var inputs = new ProjectRoadTimelineInputs(opening, seat, cut.EndTick, capture);
+                var outer = current.Value;
+                var scope = new Scenario(id, $"Tools/scenario.sh fixture timeline-input {id}", null, true, null);
+                current.Value = scope;
+                try
+                {
+                    var authored = AuthorProjectRoadTimeline(inputs);
+                    VerifyEquivalent(id, saved.Game, authored);
+                    var history = authored.Recording?.Capture() ??
+                        throw new InvalidDataException("Missing data-authored ProjectRoad recording.");
+                    if (!history.Encode().SequenceEqual(saved.Bytes))
+                        throw new InvalidDataException("Changed semantic ProjectRoad source history.");
+                    scope.Finish(publish:false);
+                    Save(Path.GetFullPath(output), JsonSerializer.SerializeToUtf8Bytes(inputs, Shapes));
+                }
+                finally
+                {
+                    current.Value = outer;
+                    foreach (var trace in scope.matches) trace.Capture.Dispose();
+                }
             }
 
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
@@ -750,6 +876,20 @@ namespace Crossing
                         d.Config.StartAlloy==800 && d.Config.TrainPercent==50 && d.Config.CostPercent==150 && d.Config.QueueLimit==2 &&
                         d.CheckpointTerrain.SameSurvey(RidgeMap.Reference) && d.CheckpointTerrain.HasPrivateDeposits &&
                         d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false))));
+                recipes.Add("project-road-procession-0", DefineProjectRoadTimeline("project-road-procession-0",0,Hull.Procession));
+                recipes.Add("project-road-concourse-check-1", DefineProjectRoadTimeline("project-road-concourse-check-1",1,Hull.Procession));
+                recipes.Add("project-road-partial-lift-check-0", DefineProjectRoadTimeline("project-road-partial-lift-check-0",0,Hull.Mover));
+                recipes.Add("project-road-partial-lift-check-1", DefineProjectRoadTimeline("project-road-partial-lift-check-1",1,Hull.Mover));
+                recipes.Add("project-road-return-trip-check-0", DefineProjectRoadTimeline("project-road-return-trip-check-0",0,Hull.Mover));
+                recipes.Add("project-road-return-trip-check-1", DefineProjectRoadTimeline("project-road-return-trip-check-1",1,Hull.Mover));
+                recipes.Add("project-road-freight-loss-check-0", DefineProjectRoadTimeline("project-road-freight-loss-check-0",0,Hull.Mover,fog:true));
+                recipes.Add("project-road-freight-loss-check-1", DefineProjectRoadTimeline("project-road-freight-loss-check-1",1,Hull.Mover,fog:true));
+                recipes.Add("project-road-local-recovery-check-0", DefineProjectRoadTimeline("project-road-local-recovery-check-0",0,Hull.Mover));
+                recipes.Add("project-road-local-recovery-check-1", DefineProjectRoadTimeline("project-road-local-recovery-check-1",1,Hull.Mover));
+                recipes.Add("project-road-blocked-landing-check-0", DefineProjectRoadTimeline("project-road-blocked-landing-check-0",0,Hull.Mover));
+                recipes.Add("project-road-blocked-landing-check-1", DefineProjectRoadTimeline("project-road-blocked-landing-check-1",1,Hull.Mover));
+                recipes.Add("project-road-relocated-survey-check-0", DefineProjectRoadTimeline("project-road-relocated-survey-check-0",0,Hull.Mover,fog:true));
+                recipes.Add("project-road-relocated-survey-check-1", DefineProjectRoadTimeline("project-road-relocated-survey-check-1",1,Hull.Mover,fog:true));
                 return recipes;
             }
 
@@ -898,7 +1038,7 @@ namespace Crossing
                 var game = cursor.VerifiedGame;
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
-                recipe.VerifyHistory?.Invoke(game,cut);
+                recipe.VerifyHistory?.Invoke(game,cut,values);
                 // A late checkpoint can restore the right result without proving the prefix.
                 // Reuse only an opening-to-end replay of every input and verification mark.
                 byte[]? replayed = cursor.LoadedMark == 0 && cursor.VerifiedMarks == cut.FingerprintCount
@@ -942,9 +1082,12 @@ namespace Crossing
                     {
                         // Capture this actual author invocation, never rerun a
                         // random prefix or choose another draw after failure.
-                        if (!Author || Used.Contains(id) || game.Tick != 0 || game.StagedSource ||
-                            recording.InputCount != RidgeCapacity.PairedSeats)
-                            throw new InvalidDataException("Capture requires one ordinary paired opening.");
+                        bool ordinary = values is PreparationInputs && game.Tick == 0 && !game.StagedSource &&
+                            recording.InputCount == RidgeCapacity.PairedSeats;
+                        bool project = values is DuelChecks.ProjectRoadCaptureInputs road && game.StagedSource &&
+                            !game.Solo && road.Applied == recording.InputCount;
+                        if (!Author || Used.Contains(id) || !(ordinary || project))
+                            throw new InvalidDataException("Unsupported original preparation capture.");
                         SavePreparedCut(id, Path.Combine(capture, id), game, values, recording, save:true);
                     }
                     Used.Add(id);
@@ -1117,12 +1260,13 @@ namespace Crossing
             internal static void CaptureCase(string key, string destination)
             {
                 var selection = SelectCase(key);
-                // The first mechanical scope is a single provisional setup
-                // without live-out values. Complex typed or multi-open
-                // scenarios require an explicit separately qualified capture.
-                if (selection.Ids.Count != 1 ||
-                    ResolveRecipe(selection.Ids.Single()).Shape != typeof(PreparationInputs))
+                // Only explicitly supported, single provisional setup shapes
+                // can capture. Unmapped or multi-open cases remain unchanged.
+                if (selection.Ids.Count != 1)
                     throw new InvalidDataException("Expected one provisional preparation recipe.");
+                var shape = ResolveRecipe(selection.Ids.Single()).Shape;
+                if (shape != typeof(PreparationInputs) && shape != typeof(DuelChecks.ProjectRoadCaptureInputs))
+                    throw new InvalidDataException("Unsupported provisional preparation shape.");
                 string final = Path.GetFullPath(destination);
                 if (Directory.Exists(final) || File.Exists(final))
                     throw new IOException("Use a fresh capture output directory.");

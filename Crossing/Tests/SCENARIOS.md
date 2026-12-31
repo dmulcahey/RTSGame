@@ -234,3 +234,35 @@ For Step 6, record one continuous fresh [signed menu](../../.agents/skills/cross
 Follow the [functional clock and equivalence checks](../Tools/Scheduling.md#account-for-the-whole-run) when accelerating gameplay. Retain every event and tick.
 
 For timing, run sequentially via `benchmark/run-comparison.sh`. Compare the same history, range, decisions, views, capture settings, build options and measurement windows. Check matching fingerprints first. A fresh AI branch is a separate experiment. Keep evidence for the actual exercise, including the scenario and seed, source and dependencies, rules and map digests, runner and platform, settings and outcome. Reuse a result only when the inputs and exercised dependencies still agree. A simulation match alone cannot certify rendering or multiplayer behavior.
+
+### Retire an already verified semantic preparation
+
+A local capture runs the actual original assertion-bearing case once. The
+semantic timeline exporter independently reconstructs the captured preparation
+through production and requires the same original recording bytes before it
+writes the timeline inputs. Do not regenerate that same archive again merely
+to produce its metadata companions.
+
+For the reviewed ProjectRoad batch, retire successful exports mechanically:
+
+```sh
+python3 Tools/convert_preparation.py /absolute/retirement-plan.json
+python3 Tools/convert_preparation.py /absolute/retirement-plan.json --apply
+```
+
+A retirement plan identifies the original reviewed capture plan, source
+manifest and actual output directory of successful production timeline exports.
+The converter checks exact original recipe/case membership, canonical existing
+companion metadata and all old hashes. The exported typed capture must equal
+the original captured inputs, and its captured archive hash, versions and
+cursor must identify the same original archive. The converter retains
+`original.rcm` unchanged and updates only the three metadata companions,
+including the input type and the two companion hashes. It retires provisional
+author registration, not original assertions.
+
+After compiling the joined source, run the ordinary restored case and
+independent comparison. A source test that actually fails after its verified
+preparation remains red. Its conversion can be qualified separately only
+when the restored ordinary test reproduces the same actual failure and its
+recorded history is independently equivalent. Do not redraw until a green
+result or mark an actual failure expected to pass.
