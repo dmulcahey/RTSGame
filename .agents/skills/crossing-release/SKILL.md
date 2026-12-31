@@ -39,17 +39,19 @@ Crossing/Tools/build.sh --purpose local > "${evidence:?}/build.log" 2>&1
 
 Local is the default. The launcher checks the source, stack allocation and smoke fixtures, toolchain and compilation before building the helper and ARM64 IL2CPP player. It rechecks the imported inputs and helper, signs `Crossing/Builds/Stage/The Crossing.app` and compares the package, plug-in exports, ordinary bindings and metadata. It then runs lifecycle and fresh Watch checks on the signed bytes. No package flag or opening receipt is needed.
 
-Require exit zero. Set `proof` to the absolute `Stage evidence` directory printed in `build.log`. Inspect the following before accepting the build.
+Require exit zero. Keep the original private build log outside the proof directory. It binds the run to its source and evidence. Set `proof` to the absolute `Stage evidence` directory it reports. From the same sealed root, verify the signed app, reviewed import changes, lifecycle and ordinary menu evidence offline.
 
-* Match the preflight seal to `freshSurvey.sourceSealSHA256` in `menu/receipt.json` and check the reviewed import changes in `after-inputs.json`. Match `sign.log` (`cdhash`, `helper`, `entries`, `payloadSHA256`) to `signed` in both `smoke/receipt.json` and `menu/receipt.json`. Check the associated logs and clean shutdown.
-* Require `save=confirmed refusal=reported reads=revoked closed=combined` in the lifecycle marker. This run covers rejected placement, combat, save and reload, replay, revocation of pending reads, late warnings and retirement of both servers.
-* Review the [menu result](#check-the-live-menu) and verify the changed behavior, including a control that would catch the original failure. A signed bundle alone is insufficient.
+```sh
+Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --verify-build "$proof" --build-log "$evidence/build.log"
+```
+
+Require exit zero from the offline check. Missing or changed evidence, including the isolated lifecycle save, leaves the build unverified. Inspect the [menu result](#check-the-live-menu) for presentation and test changed behavior with a control that would expose the original failure. Approval and installation remain separate decisions.
 
 On failure preserve the first diagnostic, including relevant `Crossing/Logs/{server-build,checks,build}.log` output. Correct the cause before retrying. Prepare a fresh copy for unexplained source changes. Keep required private inputs, receipts and recovery evidence before [workspace retirement](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Apply [project output retention](../../../AGENTS.md#project-output-retention) after the last consumer.
 
 ## Check the live menu
 
-Reuse the build’s fresh **Main Menu → Watch AI vs AI** evidence. Require normal defaults without pinned draws, study inputs, map selection or scenario injection. Check the survey stamp, dimensions, relief on both axes, dry shore approach, commands, independent recording verification and lobby return. Reject incorrect dimensions and fallback terrain even under the current label. Compare a valid roll with those failure controls when changing verification.
+Reuse the build’s fresh **Main Menu → Watch AI vs AI** evidence. Require normal defaults without pinned draws, study inputs, map selection or scenario injection. The offline check verifies the survey, Watch route, recording, required camera stops, frame coverage and lobby return. When changing verification, test a valid roll and refusal of wrong dimensions or fallback terrain under the current label.
 
 Inspect the actual subject, terrain layers and weakest unedited views in `menu/menu/` under `proof`. Check both territories, woodland, shore, approach and patrol at about 35 m and 5.9 m, motion and return to overview. Test wet contact separately in actual rain. With `pixels=unknown`, visible contribution remains unverified. Distinguish missing content, inactive features and visually weak active features.
 

@@ -100,6 +100,11 @@ def command(args, *, check, env=None, stdout=None, stderr=None, pass_fds=()):
         name = "menu" if "--menu" in args else "smoke"
         if Path(args[-1]) != Path(args[4]).parent / name:
             raise RuntimeError("wrong receipt path")
+        # The real children print these after closing their own receipt.
+        if name == "smoke":
+            print("Stage offline lifecycle", "a"*64)
+        else:
+            print("Stage offline watch", "b"*64)
     else:
         name = " ".join(args)
     if record(name):
@@ -195,7 +200,17 @@ class StageBuild(unittest.TestCase):
         if events:
             self.assertEqual(events[-1], "released")
         if success:
+            import stage_smoke
             self.assertIn("build verified", result.stdout)
+            build_log = self.parent / "build.log"
+            build_log.write_text(result.stdout)
+            proof, = (Path(line.removeprefix("Stage evidence ")) for line in result.stdout.splitlines()
+                      if line.startswith("Stage evidence "))
+            self.assertEqual(stage_smoke.build_anchors(build_log, proof),
+                             (workspace.sha(self.seal), "a"*64, "b"*64))
+            build_log.write_text(result.stdout.replace("Stage offline lifecycle", "Missing lifecycle"))
+            with self.assertRaisesRegex(ValueError, "Missing, malformed or duplicate build anchor"):
+                stage_smoke.build_anchors(build_log, proof)
         else:
             self.assertNotIn("build verified", result.stdout)
         return events
