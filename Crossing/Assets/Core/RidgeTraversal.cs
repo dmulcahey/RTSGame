@@ -609,18 +609,25 @@ namespace Crossing
             // full sides of the existing budget. Their straight-line
             // distance is not a bound on the extent of a drainage divide.
             // A completed retry on the same lattice supersedes its short
-            // attempt. Keep limits hit on other alignments distinct.
+            // attempt. When both ordinary strips filled, retain the forward
+            // cells through the reverse retry so their paths can meet.
             bool joined=link!=null && (full || other);
-            if(full && Seek(2*side,false,out full,RidgeMap.AccessPitch,finalAttempt:true,owner:attempts,dynamicTraffic:traffic) ||
-                other && Seek(2*side,true,out other,RidgeMap.AccessPitch,finalAttempt:true,owner:attempts,dynamicTraffic:traffic))
+            var opposing=link==null && !traffic && full && other ? new OpposingTrail() : null;
+            if(full && Seek(2*side,false,out full,RidgeMap.AccessPitch,finalAttempt:true,owner:attempts,
+                dynamicTraffic:traffic,opposing:opposing))
+                return RouteResolution.Found;
+            if(opposing?.Searched==true) other=opposing.Full;
+            else if(other && Seek(2*side,true,out other,RidgeMap.AccessPitch,finalAttempt:true,
+                owner:attempts,dynamicTraffic:traffic))
                 return RouteResolution.Found;
             return front || back || full || other || coarseFront || coarseBack || fineFront || fineBack || runs || joined
                 ? RouteResolution.Incomplete : RouteResolution.Unreachable;
 
             bool Seek(int budget,bool reverse,out bool filled,int spacing=0,ConvoyLink? convoy=null,
-                bool opposite=false,bool finalAttempt=false,bool paired=false,TrailSearch? owner=null,bool dynamicTraffic=false) =>
+                bool opposite=false,bool finalAttempt=false,bool paired=false,TrailSearch? owner=null,bool dynamicTraffic=false,
+                OpposingTrail? opposing=null) =>
                 SeekTrail(map,sx,sy,tx,ty,clear,route,budget,reverse,out filled,spacing,convoy,
-                    opposite:opposite,finalAttempt:finalAttempt,paired:paired,attempts:owner,traffic:dynamicTraffic);
+                    opposite:opposite,finalAttempt:finalAttempt,paired:paired,attempts:owner,traffic:dynamicTraffic,opposing:opposing);
         }
 
         private struct TrailPoint : IFrontierEntry
@@ -629,6 +636,11 @@ namespace Crossing
             internal int X,Y,Via,Next;
             public int Heap { get; set; }
             public int Position { get; set; }
+        }
+
+        private sealed class OpposingTrail
+        {
+            internal bool Searched,Full;
         }
 
         // A chassis can drive straight across ground on which it cannot
@@ -844,7 +856,7 @@ namespace Crossing
         private static bool SeekTrail(RidgeMap map,double sx,double sy,double tx,double ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,int limit,bool reverse,out bool full,
             int spacing=0,ConvoyLink? link=null,Func<int,int,bool>? meet=null,bool opposite=false,
-            bool finalAttempt=false,bool paired=false,TrailSearch? attempts=null,bool traffic=false)
+            bool finalAttempt=false,bool paired=false,TrailSearch? attempts=null,bool traffic=false,OpposingTrail? opposing=null)
         {
             if(reverse) { (sx,tx)=(tx,sx); (sy,ty)=(ty,sy); }
             bool Open(double ax,double ay,double bx,double by)=>
@@ -866,7 +878,7 @@ namespace Crossing
             // set still bounds the last retry, with both endpoint sweeps
             // checked against the live boxes. A shorter frontier can
             // change overflow and later searches, so run paired strips.
-            if(link!=null || meet!=null || opposite || spacing!=RidgeMap.AccessPitch ||
+            if(link!=null || meet!=null || opposing!=null || opposite || spacing!=RidgeMap.AccessPitch ||
                 !paired && !finalAttempt || paired && (traffic || limit<CornerRows.Limit+9)) attempts=null;
             if(attempts?.TraceCut(reverse) is { } prior &&
                 prior.Denies(map,sx,sy,gx,gy,tx,ty,Open,paired))
@@ -1024,8 +1036,32 @@ namespace Crossing
 
                 bool Join(int used)
                 {
-                    if(reverse || link==null || !link.Connect(points,heads,used,limit,sx,sy,tx,ty,
-                        clear,route,spacing,opposite,out int join)) return false;
+                    if(reverse) return false;
+                    int join;
+                    if(link!=null)
+                    {
+                        if(!link.Connect(points,heads,used,limit,sx,sy,tx,ty,
+                            clear,route,spacing,opposite,out join)) return false;
+                    }
+                    else
+                    {
+                        if(opposing==null) return false;
+                        int hit=0;
+                        bool Meet(int x,int y)
+                        {
+                            int row=heads[Bucket(x,y)]-1;
+                            while(row>0 && (points[row].X!=x || points[row].Y!=y)) row=points[row].Next-1;
+                            if(row<=0) return false;
+                            hit=row;
+                            return true;
+                        }
+                        // Both searches use the same survey lattice. An
+                        // exact shared turn needs no extra connecting sweep.
+                        opposing.Searched=true;
+                        if(!SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out opposing.Full,
+                            spacing,meet:Meet,finalAttempt:true)) return false;
+                        join=hit;
+                    }
                     if(join!=0)
                     {
                         var p=points[join];
