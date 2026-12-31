@@ -101,12 +101,19 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (838, 492, 346))
+                         (1138, 645, 493))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (192, 0, 646, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (213, 0, 925, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
+        for root, name, ticket in (
+            ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "DuelChecks.CrewChecks", "RIDGE_SCENARIOS.DuelChecks.CrewChecks"),
+            ("SCENARIOS/DuelChecks.RecordingChecks", "RecordingChecks", "SCENARIOS.DuelChecks.RecordingChecks"),
+            ("RIDGE_OPENINGS/DuelChecks.FactionOpponent", "Guided/FarShore", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Guided.FarShore"),
+            ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
+        ):
+            self.assertEqual(leaves["case:public/" + root, name]["selector"], ticket)
         actor = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
         for name, branch in (("packed-workshop", "Freight"), ("SavedActorCapacityChecks/ferry-ramp-and-loss", "Ferry"),
                              ("SavedActorAdmissionChecks/shelter-evacuate", "LandAdmission")):
