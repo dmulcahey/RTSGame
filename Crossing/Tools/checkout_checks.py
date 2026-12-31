@@ -1226,10 +1226,13 @@ def verify_flight_trail_outcomes(path, selector):
         seat = int(audience[-1])
         proofs = [line for line in lines if line.startswith("PASS field convoy ")]
         pattern = (rf"PASS field convoy compact={width == 'compact'} seat={seat} slot=([0-9]+) "
-                   r"carrier=[1-9][0-9]* guard=[1-9][0-9]* cargo=7 maxGap=[1-9][0-9]* openMask=([0-9A-F]+) paid=[0-9]+")
+                   r"carrier=[1-9][0-9]* guard=([1-9][0-9]*) cargo=7 maxGap=[1-9][0-9]* openMask=([0-9A-F]+) "
+                   r"paid=[0-9]+ partialExit=([1-9][0-9]*) parkedExit=([1-9][0-9]*)")
         match = re.fullmatch(pattern, proofs[0]) if len(proofs) == 1 else None
         workspace.require(match is not None, f"Missing reserved cargo or convoy traversal for {selector}")
-        slot, mask = match.groups()
+        slot, guard, mask, partial, parked = match.groups()
+        workspace.require(int(guard) <= int(partial) < int(parked),
+                          f"Missing full escort clearance after crossing for {selector}")
         slot = int(slot)
         workspace.require(slot < 4 * len(mask) and int(mask[-1 - slot // 4], 16) & 1 << (slot % 4),
                           f"Convoy used a closed field installation for {selector}")

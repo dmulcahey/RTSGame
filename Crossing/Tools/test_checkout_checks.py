@@ -1295,7 +1295,7 @@ class Dispatch(unittest.TestCase):
         log = self.folder / "routes.log"
         witnesses = {
             convoy: ["PASS field convoy compact=True seat=0 slot=64 carrier=205 guard=213 cargo=7 "
-                     "maxGap=5050 openMask=00000000000000010000000000000000 paid=240"],
+                     "maxGap=5050 openMask=00000000000000010000000000000000 paid=240 partialExit=251 parkedExit=297"],
             crew: [
                 "CREW A1B4D4E7 seat=1 side=-1 to receiver carrier=200 guard=210 arrived=221 "
                 "maxGapMm=5010 finalGapMm=4560 paid=7",
@@ -1319,7 +1319,8 @@ class Dispatch(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         checkout.verify_reviewed_probe_outcomes(log, selector)
         for selector, wrong, substitution in (
-                (convoy, "slot=64", "slot=65"), (crew, "arrived=460", "arrived=445"),
+                (convoy, "parkedExit=297", "parkedExit=251"), (convoy, "partialExit=251", "partialExit=211"),
+                (convoy, " partialExit=251 parkedExit=297", ""), (convoy, "slot=64", "slot=65"), (crew, "arrived=460", "arrived=445"),
                 (dock, "1/3527", "1/0"), (paid, "impacts 24/25", "impacts 20/25"),
                 (direct, "/friendly", "/zero")):
             log.write_text("\n".join(witnesses[selector]).replace(wrong, substitution))

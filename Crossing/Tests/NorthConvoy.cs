@@ -236,7 +236,12 @@ namespace Crossing
             int budget=Duel.Rate*((int)Math.Ceiling(run/speed)+12),maxGap=0;
             int clearance=map.Scale.Gap(Hull.Worker,Hull.Patrol);
             int courierTick=-1,escortTick=-1,physicalCourier=-1,physicalEscort=-1;
-            bool arrived=false;
+            int centreExit=-1,partialExit=-1,parkedExit=-1;
+            int wall=map.Scale.Wall(Hull.Patrol);
+            long axisX=deck.TX-deck.X,axisY=deck.TY-deck.Y;
+            long footprint=(Math.Abs(axisX)+Math.Abs(axisY))*wall;
+            double crossLimit=deck.HalfWidth*Math.Sqrt(axisX*axisX+axisY*axisY);
+            var far=sign<0 ? (X:deck.TX,Y:deck.TY) : (X:deck.X,Y:deck.Y);
             var sample=d.CrewStepSample(worker,guard);
             void CheckTread(int x,int y,ref int tick)
             {
@@ -267,7 +272,8 @@ namespace Crossing
                     $"patrol={guard}/{patrol.State}/{patrol.RouteHeld} at=({sample.GX},{sample.GY}) " +
                     $"deck=({deck.Along(sample.GX,sample.GY):F1},{deck.Across(sample.GX,sample.GY):F1}) " +
                     $"mid={escortTick}/{physicalEscort} remaining={TrailRouteReadback(report.Layout,(sample.GX,sample.GY),d.OrderedNorth(guard))} " +
-                    $"arrived={arrived} remainingBudget={budget} maxGap={maxGap} sample={sample}";
+                    $"centreExit={centreExit} partialExit={partialExit} parkedExit={parkedExit} " +
+                    $"remainingBudget={budget} maxGap={maxGap} sample={sample}";
             }
             while(budget-->0)
             {
@@ -285,15 +291,30 @@ namespace Crossing
                 CheckMidline((previous.GX,previous.GY),(sample.GX,sample.GY),ref physicalEscort);
                 CheckTread(sample.X,sample.Y,ref courierTick);
                 CheckTread(sample.GX,sample.GY,ref escortTick);
+                // The last corner of the guard's clearance square must pass the exit plane.
+                long ahead=-sign*((sample.GX-far.X)*axisX+(sample.GY-far.Y)*axisY);
+                if(physicalEscort>0 && partialExit<0 && ahead>0 && ahead<=footprint)
+                {
+                    int cornerX=sample.GX+sign*Math.Sign(axisX)*wall;
+                    int cornerY=sample.GY+sign*Math.Sign(axisY)*wall;
+                    if(Math.Abs((cornerY-far.Y)*axisX-(cornerX-far.X)*axisY)<=crossLimit)
+                        partialExit=d.Tick;
+                }
                 if((sample.X,sample.Y)==there && sign*(deck.Along(sample.GX,sample.GY)-deck.Length*.5)<-deck.Length*.5)
                 {
-                    arrived=true;
-                    break;
+                    if(centreExit<0) centreExit=d.Tick;
+                    if(ahead>footprint && sample.Status==Standby.Ready && Actor(d,seat,guard).State==Work.Idle)
+                    {
+                        parkedExit=d.Tick;
+                        break;
+                    }
                 }
             }
-            if(courierTick<=0 || escortTick<=0 || budget<0 || physicalCourier<=0 || physicalEscort<=0)
+            if(courierTick<=0 || escortTick<=0 || centreExit<=0 || physicalCourier<=0 || physicalEscort<=0)
                 throw new InvalidOperationException($"Both actors must traverse the selected installation: {Diagnose()}");
-            Console.WriteLine($"PASS field convoy compact={compact} seat={seat} slot={link} carrier={courierTick} guard={escortTick} cargo=7 maxGap={maxGap} openMask={expected} paid={paid}");
+            if(partialExit<=0 || parkedExit<centreExit || parkedExit<=partialExit)
+                throw new InvalidOperationException($"Escort must clear the occupied arrival before parking: {Diagnose()}");
+            Console.WriteLine($"PASS field convoy compact={compact} seat={seat} slot={link} carrier={courierTick} guard={escortTick} cargo=7 maxGap={maxGap} openMask={expected} paid={paid} partialExit={partialExit} parkedExit={parkedExit}");
         }
     }
 }
