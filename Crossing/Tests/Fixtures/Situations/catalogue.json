@@ -135,6 +135,11 @@
       "roster-ai-focus-same-negative",
       "roster-ai-focus-other-positive"
     ],
+    "ROSTER_AI_ORDERS.ControllerReadiness": [
+      "roster-ai-ready-solo",
+      "roster-ai-ready-mixed",
+      "roster-ai-ready-conflict"
+    ],
     "ROSTER_COMBAT.EscortRelations": [
       "roster-combat-escort-relations"
     ],

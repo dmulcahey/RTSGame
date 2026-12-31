@@ -354,18 +354,52 @@ namespace Crossing
             }
         }
 
+        internal sealed record RosterAiReadinessInputs(string Mode);
+
+        private static string RosterAiReadinessId(string mode) => $"roster-ai-ready-{mode}";
+
+        internal static (Duel Game,RosterAiReadinessInputs Inputs) AuthorRosterAiReadiness(string mode)
+        {
+            Duel game;
+            if(mode=="mixed")
+            {
+                var roster=new RidgeRoster(MatchFixtures.People(4,mixed:true));
+                var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(roster));
+                game=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count)));
+            }
+            else if(mode is "solo" or "conflict")
+                game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,
+                    survey:Scenario.Situation.Proposals(RidgeMap.Reference));
+            else throw new ArgumentOutOfRangeException(nameof(mode));
+            Scenario.Record(game,watch:mode=="conflict");
+            return (game,new RosterAiReadinessInputs(mode));
+        }
+
+        internal static bool AtRosterAiReadinessCut(Duel game,RosterAiReadinessInputs inputs,string mode)
+        {
+            var mixed=mode=="mixed";
+            var expected=mixed ? new RidgeRoster(MatchFixtures.People(4,mixed:true)) :
+                RidgeRoster.Pair(Side.Custodians,Side.FarShore,true);
+            return inputs.Mode==mode && game.Solo!=mixed && game.Tick==0 && !game.StagedSource &&
+                game.Winner==RidgeOutcome.Playing && game.ActiveMask==game.Participants.All &&
+                game.Participants.SameAs(expected) && game.CanWatch==(mode=="conflict") &&
+                game.Config.Equals(mixed ? MatchFixtures.Rules(4) : RidgeConfig.Standard) &&
+                Enumerable.Range(0,game.SeatCount).All(seat=>game.View(seat).Plan==0 && !game.View(seat).DeploymentConflict);
+        }
+
         // A delayed human can leave the host at tick zero for many polls.
         // Count the journal itself, including refused attempts, before stepping.
         private static void ControllerReadiness()
         {
-            var solo=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
-            var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(4,mixed:true)));
-            foreach(var game in new[]{solo,mixed})
+            foreach(string mode in new[]{"solo","mixed"})
             {
-                using var history=Scenario.Record(game);
+                string id=RosterAiReadinessId(mode);
+                var (game,_)=Scenario.Situation.Load<RosterAiReadinessInputs>(id,startGameplay:false);
+                using var history=game.Recording!;
                 var bots=Enumerable.Range(0,game.SeatCount).Where(seat=>
                     game.Participants[seat].Controller==RidgeController.Computer).ToArray();
-                for(int i=0;i<game.Config.ThinkTicks;i++) game.ThinkControllers();
+                using(Scenario.TimedGameplay(game,mode+"-waiting"))
+                    for(int i=0;i<game.Config.ThinkTicks;i++) game.ThinkControllers();
                 var waiting=history.Capture();
                 Require(!game.AllActiveSeatsReady && bots.Length>0 && waiting.Inputs.Select(i=>i.Seat).SequenceEqual(bots) &&
                     waiting.Inputs.All(i=>i.Tick==0 && i.Origin==InputOrigin.Controller &&
@@ -373,24 +407,31 @@ namespace Crossing
                 var restored=waiting.Fork(0);
                 using(var resumed=Scenario.Record(restored))
                 {
+                    Scenario.Situation.CompareBranch(id,restored,"restored-ready");
+                    using var timed=Scenario.TimedGameplay(restored,mode+"-restored-ready");
                     restored.ThinkControllers();
                     Require(resumed.InputCount==0 && restored.SaveState().SequenceEqual(game.SaveState()),
                         "Restoring a committed AI triggered a new attempt");
                 }
-                Require(!game.Submit(bots[0],Ready,InputOrigin.Controller) && history.InputCount==bots.Length+1 &&
-                    !history.Input(bots.Length).Accepted,"An explicit refused order disappeared from the journal");
-                ReadyHumans(game);
-                game.ThinkControllers();
-                Require(game.AllActiveSeatsReady && history.InputCount==game.SeatCount+1,
-                    "Ready controllers resubmitted before the first live step");
-                game.Step();
-                if(game.Solo)
+                int next;
+                using(Scenario.TimedGameplay(game,mode+"-opening"))
                 {
-                    int field=GridField("thinkTicks");
-                    Order(game,0,Maneuver.Tune,field,RidgeConfig.Setting(field).Min,game.ConfigRevision);
+                    Require(!game.Submit(bots[0],Ready,InputOrigin.Controller) && history.InputCount==bots.Length+1 &&
+                        !history.Input(bots.Length).Accepted,"An explicit refused order disappeared from the journal");
+                    ReadyHumans(game);
+                    game.ThinkControllers();
+                    Require(game.AllActiveSeatsReady && history.InputCount==game.SeatCount+1,
+                        "Ready controllers resubmitted before the first live step");
+                    game.Step();
+                    if(game.Solo)
+                    {
+                        int field=GridField("thinkTicks");
+                        Order(game,0,Maneuver.Tune,field,RidgeConfig.Setting(field).Min,game.ConfigRevision);
+                    }
+                    next=game.Tick+(game.Solo ? game.Config.ThinkTicks : 0);
+                    while(game.Tick<=next) { game.ThinkControllers(); game.Step(); }
                 }
-                int next=game.Tick+(game.Solo ? game.Config.ThinkTicks : 0);
-                while(game.Tick<=next) { game.ThinkControllers(); game.Step(); }
+                using var verification=Scenario.TimingVerification();
                 var match=history.Capture();
                 foreach(int seat in bots)
                     Require(match.Inputs.Any(i=>i.Tick==1 && i.Seat==seat && i.Origin==InputOrigin.Controller &&
@@ -401,11 +442,11 @@ namespace Crossing
             }
 
             // Deliberately stage the same blocked joint deployment as CrewCommitClearance.
-            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
-            conflict.OpenAudience();
+            var (conflict,_)=Scenario.Situation.Load<RosterAiReadinessInputs>(RosterAiReadinessId("conflict"),startGameplay:false);
             var worker=conflict.View(0).Units.First(c=>c.Kind==Hull.Worker);
             var hq=conflict.View(1).Layout.Structures.Single();
             conflict.StageCrowdedFounder(worker.Id,hq.X+hq.HalfX+hq.Scale.Wall(worker.Kind),hq.Y);
+            using var conflictTiming=Scenario.TimedGameplay(conflict,"conflict-recommit");
             conflict.ThinkControllers();
             Scenario.Order(conflict,0,Ready);
             Require(!conflict.AllActiveSeatsReady && conflict.View(0).DeploymentConflict && conflict.View(1).Plan==0,
