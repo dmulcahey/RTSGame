@@ -148,7 +148,7 @@ def inventory(catalogue, providers):
     # Record their exact stable IDs instead of treating a selected parent as proof.
     blocked = {row[0]: "requires a local case route" for row in catalogue["managedRoutes"]
                if row[4] in portable and row[1] not in selected}
-    return selected, held, blocked
+    return selected, held, blocked, reviewed_gameplay(catalogue, admissions)
 
 
 def verify_dispatch(folder, expected, root, seal):
@@ -193,21 +193,69 @@ def verify_dispatch(folder, expected, root, seal):
     return results
 
 
-def verify_migrated_cases(jobs, catalogue, provider):
-    """Reconcile compiled tickets with independent original child bindings."""
+def migrated_case_bindings(catalogue, provider):
     columns = ["originalRoot", "case", "body", "argument", "compiledSelector", "assertions"]
     workspace.require(catalogue["migratedManagedCaseColumns"] == columns,
                       "Unknown migrated managed case format")
     prefix = "case:public/" + provider + "/"
     frozen = {key for key in catalogue["originalManagedAdmissions"]["ordinary"] if key.startswith(prefix)}
     bindings = [row for row in catalogue["migratedManagedCases"] if row[0].startswith(prefix)]
-    cases = {(root, name) for root, name, *_ in bindings}
-    selectors = {row[4] for row in bindings}
+    cases = {(root, name): selector for root, name, _, _, selector, _ in bindings}
     workspace.require(frozen and {root for root, _ in cases} == frozen
-                      and len(cases) == len(selectors) == len(bindings)
-                      and all(name for _, name in cases)
-                      and all(selector.startswith(provider + ".") for selector in selectors),
+                      and len(cases) == len(set(cases.values())) == len(bindings),
                       f"Invalid original managed case bindings for {provider}")
+    for root, name, body, argument, selector, assertions in bindings:
+        owner, _, method = body.rpartition(".")
+        child = method if argument is None else f"{method}/seat-{argument}"
+        suffix = method if argument is None else f"{method}.Seat{argument}"
+        original_owner = root.removeprefix(prefix).rpartition(".")[0]
+        workspace.require(owner == original_owner and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", method)
+                          and (argument is None or type(argument) is int and argument >= 0)
+                          and name == child and selector == f"{provider}.{suffix}"
+                          and isinstance(assertions, list) and assertions
+                          and all(re.fullmatch(r"[a-z0-9][a-z0-9-]*", item) for item in assertions)
+                          and len(set(assertions)) == len(assertions),
+                          f"Invalid assertion ownership for {root}/{name}")
+    return cases
+
+
+def reviewed_gameplay(catalogue, admissions):
+    """Report the independently reviewed subset without treating routes as a complete denominator."""
+    review = catalogue["reviewedGameplayDue"]
+    bindings = migrated_case_bindings(catalogue, "ACTION_QUERY")
+    eligible, short = "eligible-candidate", "short-direct"
+    classes = {eligible: review["migratedEligible"], short: review["migratedShortDirect"]}
+    case_roots = {name: root for root, name in bindings}
+    mapped = [(case_roots.get(name), name, kind) for kind, names in classes.items() for name in names]
+    workspace.require(len(mapped) == len(bindings) and {(root, name) for root, name, _ in mapped} == bindings.keys(),
+                      "Missing, duplicate or misbound reviewed gameplay selector")
+    fixed = [(root, name, kind) for root, name, _, kind, outcome in catalogue["fixedManagedCases"] if outcome]
+    unbound = [(root, name, kind) for root, candidates, direct in review["unbound"]
+               for kind, names in ((eligible, candidates), (short, direct)) for name in names]
+    whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
+    cases = mapped + fixed + unbound + whole
+    frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
+    workspace.require(len({(root, name) for root, name, _ in cases}) == len(cases)
+                      and all(root in frozen and admissions[root] == "ordinary" and name and kind in classes
+                              for root, name, kind in cases)
+                      and not ({root for root, _, _ in whole} & {root for root, _, _ in mapped + fixed + unbound}),
+                      "Duplicate or misbound original gameplay case")
+    counts = {"eligibleCandidates": sum(kind == eligible for _, _, kind in cases),
+              "shortDirect": sum(kind == short for _, _, kind in cases)}
+    workspace.require(all(type(review[key]) is int and review[key] == total for key, total in counts.items()),
+                      "Missing or reclassified reviewed gameplay case")
+    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(mapped),
+                wholeSelectorOnly=len(whole), unboundChildren=len(fixed) + len(unbound),
+                heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
+                dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
+                crossRouteOverlapCandidates=sum(bool(ref and ref != key)
+                                               for key, _, _, _, _, ref in catalogue["managedRoutes"]),
+                allDueResolved=False)
+
+
+def verify_migrated_cases(jobs, catalogue, provider):
+    """Reconcile compiled tickets with independent original child bindings."""
+    selectors = set(migrated_case_bindings(catalogue, provider).values())
     workspace.require(len(jobs) == len(selectors) and {job["key"] for job in jobs} == selectors
                       and all(job["suite"] == provider for job in jobs),
                       f"Compiled cases differ from the original managed case bindings for {provider}")
@@ -354,7 +402,7 @@ def main():
     seal, seal_id = check_sealed(root, opts.revision)
     catalogue = record(root / CATALOGUE)
     discovered = plan(root, ["full"], env)
-    portable, held, blocked = inventory(catalogue, discovered["inventory"])
+    portable, held, blocked, gameplay = inventory(catalogue, discovered["inventory"])
     native = {key for key in portable if discovered["inventory"][key]["provider"] == "native"}
     if not opts.allow_native:
         blocked.update({key: "native-checks runner not selected" for key in native})
@@ -366,7 +414,8 @@ def main():
     for role in editor_roles.keys() - set(opts.editor_role):
         blocked.update({case: role + " runner not selected" for case in editor_roles[role]["cases"]})
     report = dict(revision=opts.revision, portableSelectors=portable, heldSelectors=held,
-                  blocked=blocked, nonSuiteRoutes=routes, editorRoles=editor_roles, catalogue=catalogue)
+                  blocked=blocked, nonSuiteRoutes=routes, editorRoles=editor_roles, catalogue=catalogue,
+                  reviewedGameplay=gameplay)
     report_path = opts.run_dir / "inventory.json"
     scenario.atomic(report_path, report)
 

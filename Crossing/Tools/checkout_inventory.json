@@ -3032,5 +3032,31 @@
   "checkoutRecordingInputs": {
     "scenario-examples/paired": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/watch-clock/source.json": "c886d06d61f0ec961d595ab72471fb2addcf1767c10c8c78acd350bfd8128cc6", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.rcm": "6ccea3f1d76c047a7846b3b427a2499a60605d940e685417ce69737ab88ab4e0", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.json": "bd9ba3bb237951f43e4c1fec6d2c83431062d5e27ba4a2024e115aec2f882b4f", "Crossing/Tests/Fixtures/Scenarios/watch-clock/wrong.json": "59400540646b42e2de55a8545500a2843c4f2776a81d693cc42790b20c39e721"}},
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
+  },
+  "reviewedGameplayDue": {
+    "eligibleCandidates": 34,
+    "shortDirect": 45,
+    "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
+    "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
+    "unbound": [
+      ["case:public/DEPOT_STATE/DuelChecks.FieldProjectChecks", ["FieldProject/seat-0", "FieldProject/seat-1"], []],
+      ["case:public/DEPOT_STATE/DuelChecks.CapacityLabs", ["CapacityLabs"], []],
+      ["case:public/DEPOT_STATE/DuelChecks.StudyWithdrawal", [], ["StudyWithdrawal"]],
+      ["case:public/DUE_WORK/DuelChecks.DueWorkChecks", ["PaidDueWork"], ["RecordedFieldOrders", "StandingProducers/seat-0", "StandingProducers/seat-1", "IdleDueWork", "LinkedProducerDeaths", "StaleMembership"]],
+      ["case:public/CARGO_PROJECTION/DuelChecks.CargoProjection", ["FixedSalvage/0-T-F-F", "FixedSalvage/1-T-F-F", "FixedSalvage/1-F-T-F", "SoloProjectionSettlement", "SoloStandingSalvage", "CargoGuests"], ["FixedSalvage/0-F-F-F", "FixedSalvage/1-T-F-T"]],
+      ["case:public/PACKET_CHANGES/PacketChangeChecks.Run", ["Production", "Combat"], ["QueuedMarch"]],
+      ["case:public/TIMELINE/DuelChecks.TimelineChecks", ["TimelineCursor", "SparseCheckpoint", "RetainedKnowledge", "WindowKnowledge"], []],
+      ["case:public/COMBAT_ARCHIVE/DuelChecks.CombatArchive", ["CombatIssues", "LiveFlightArchive", "ProjectileArchive"], []],
+      ["case:public/RULE_PREREQUISITES/DuelChecks.PrerequisiteChecks", [], ["StudyQuote", "AssemblyBay"]]
+    ],
+    "wholeShortDirect": [
+      "case:public/CONTENTION_1/DuelChecks.Contention_1",
+      "case:public/CONTENTION_2/DuelChecks.Contention_2",
+      "case:public/CONTENTION_3/DuelChecks.Contention_3",
+      "case:public/CONTENTION_4/DuelChecks.Contention_4",
+      "case:public/CONTENTION_5/DuelChecks.Contention_5",
+      "case:public/CONTENTION_6/DuelChecks.Contention_6",
+      "case:public/CONTENTION_7/DuelChecks.Contention_7"
+    ]
   }
 }

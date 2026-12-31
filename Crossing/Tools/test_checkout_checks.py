@@ -54,7 +54,11 @@ class Dispatch(unittest.TestCase):
     def test_managed_case_contract_survives_provider_dispatch(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = catalogue["inventory"]
-        checkout.inventory(catalogue, items)
+        _, _, _, reviewed = checkout.inventory(catalogue, items)
+        self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
+                         (79, 34, 45))
+        self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (6, 7, 66, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -103,6 +107,31 @@ class Dispatch(unittest.TestCase):
                     checkout.inventory(candidate, items)
 
         self.check_action_query_ticket_join(catalogue)
+        self.check_reviewed_gameplay_bindings(catalogue, items)
+
+    def check_reviewed_gameplay_bindings(self, catalogue, items):
+        missing = deepcopy(catalogue)
+        missing["reviewedGameplayDue"]["unbound"][0][1].pop()
+        with self.assertRaisesRegex(ValueError, "Missing or reclassified reviewed gameplay case"):
+            checkout.inventory(missing, items)
+
+        duplicate = deepcopy(catalogue)
+        eligible = duplicate["reviewedGameplayDue"]["unbound"][0][1]
+        eligible[1] = eligible[0]
+        with self.assertRaisesRegex(ValueError, "Duplicate or misbound original gameplay case"):
+            checkout.inventory(duplicate, items)
+
+        misbound = deepcopy(catalogue)
+        seat_zero, seat_one = misbound["migratedManagedCases"][:2]
+        seat_zero[4], seat_one[4] = seat_one[4], seat_zero[4]
+        with self.assertRaisesRegex(ValueError, "Invalid assertion ownership"):
+            checkout.inventory(misbound, items)
+
+        predicates = deepcopy(catalogue)
+        checks = predicates["migratedManagedCases"][0][5]
+        checks.append(checks[0])
+        with self.assertRaisesRegex(ValueError, "Invalid assertion ownership"):
+            checkout.inventory(predicates, items)
 
     def check_action_query_ticket_join(self, catalogue):
         provider = "ACTION_QUERY"
