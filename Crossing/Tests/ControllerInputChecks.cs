@@ -550,7 +550,9 @@ namespace Crossing
             batch.Serial=serial;
             // Poison the retired goal, including its cached-miss flag. A
             // legal change of sight or a different seat must not see it.
-            batch.Sites.Span.Fill(new ScoutBatch.Lookout { Known=true,Blocked=true });
+            var sites=batch.Sites.Span;
+            for(int i=0;i<sites.Length;i++)
+                sites[i]=new ScoutBatch.Lookout { Side=(sbyte)(i%2==0 ? -1 : 1),Blocked=true };
             return (batch.Batches,batch.Hints,batch.Revisions);
         }
 

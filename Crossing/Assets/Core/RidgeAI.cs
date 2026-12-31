@@ -697,7 +697,8 @@ namespace Crossing
             internal struct Lookout
             {
                 internal int X,Y;
-                internal bool Known,Blocked;
+                internal sbyte Side;
+                internal bool Blocked;
             }
 
             internal readonly PhaseColumn<Choice> Choices=new(ColumnUse.Planning);
@@ -2820,15 +2821,15 @@ namespace Crossing
                     var choice=new ScoutBatch.Choice { Goal=next,Slot=-1 };
                     if(next<0) return choice;
 
-                    // Only the lookout is common to all scouts in this report.
-                    // Keep failed legs local to this one ordered search. A cold
-                    // controller can make the same choice from the same report.
+                    // Scouts on the same side of a goal try the same lookout
+                    // samples. Keep route failures local to the current scout.
+                    var side=LookoutSide(scout.X,LookoutPoint(view,next).X);
                     var site=sites.IsEmpty ? default : sites[next];
-                    if(!site.Known)
+                    if(site.Side!=side)
                     {
-                        var point=Lookout(view,scout,next,0,out site.Blocked);
+                        var point=Lookout(view,scout,next,0,out site.Blocked,side:side);
                         if(!site.Blocked) (site.X,site.Y)=point;
-                        site.Known=true;
+                        site.Side=side;
                         if(!sites.IsEmpty) sites[next]=site;
                     }
                     int x=site.X,y=site.Y;
@@ -2911,6 +2912,12 @@ namespace Crossing
             private void Retry(DuelView view,int objective) =>
                 search[objective].RetryAfter=view.Tick+view.Config.ThinkTicks;
 
+            private (int X,int Y) LookoutPoint(DuelView view,int objective) =>
+                view.Layout.FreePlacement ? search[objective].Point : view.Layout.Pad(objective);
+
+            private static sbyte LookoutSide(int actorX,int goalX) =>
+                (sbyte)(actorX<goalX ? -1 : 1);
+
             private (int X, int Y) Lookout(DuelView view, Contact unit, int objective, int index,
                 out bool blocked,RidgeSite? reported=null,PatrolStops? stops=null,int side=0)
             {
@@ -2918,8 +2925,8 @@ namespace Crossing
                 // Public sightlines only. Look from outside a footprint,
                 // spread arrivals and use the opposite approach when obstructed.
                 if (objective<0) return (unit.X,unit.Y);
-                var p = view.Layout.FreePlacement ? search[objective].Point : view.Layout.Pad(objective);
-                int dir = side!=0 ? side : unit.X<p.X ? -1 : 1;
+                var p=LookoutPoint(view,objective);
+                int dir=side!=0 ? side : LookoutSide(unit.X,p.X);
                 int sight = RidgeAdvance.Sight(view,unit.Kind);
                 int distance = unit.Kind == Hull.Scout ? sight * 4 / 5 : Math.Min(sight - 1000, 5200 + 2150 * (index / 7));
                 bool inspect=unit.Kind==Hull.Patrol && reported.HasValue;

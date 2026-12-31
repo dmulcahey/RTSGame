@@ -47,8 +47,9 @@ namespace Crossing
                 var home=v.Layout.Pad(v.HomePad);
                 planner.search.Add(new Observation(home.X,home.Y){Last=2});
                 var sites=new ScoutBatch.Lookout[] {
-                    new() { Known=true,X=yard.X,Y=yard.Y }, new() { Known=true,X=door.X,Y=door.Y },
-                    new() { Known=true,X=home.X,Y=home.Y } };
+                    new() { Side=LookoutSide(scout.X,yard.X),X=yard.X,Y=yard.Y },
+                    new() { Side=LookoutSide(scout.X,door.X),X=door.X,Y=door.Y },
+                    new() { Side=LookoutSide(scout.X,home.X),X=home.X,Y=home.Y } };
                 var claims=new System.Collections.Generic.HashSet<int> { 1,2 };
                 var bid=planner.ScoutChoice(v,scout,claims,sites,out _);
                 if(bid.Goal!=1 || !claims.SetEquals(new[]{1,2}) ||
