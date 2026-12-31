@@ -426,6 +426,7 @@ class Editor:
 
     def run_tests(self, selection, *, inventory=None, denominator=None):
         metal = selection == "unity-editmode-metal"
+        sealed = workspace.input_path(self.project.parent, workspace.SEAL).is_file()
         protection = editor_write_protection(self.project)
         folder = run_folder(self.project, "pipeline-test-")
         self.log = folder / "editor.log"
@@ -464,7 +465,8 @@ class Editor:
                                    inventory=inventory, denominator=denominator)
             text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
                              if path.exists())
-            verify_editor_log(text, self.project, engine=f"{self.version} ({self.revision})")
+            verify_editor_log(text, self.project, log=self.log if sealed else None,
+                              engine=f"{self.version} ({self.revision})")
             if denominator is not None:
                 device = "Metal" if metal else "Null"
                 require(f"Forcing GfxDevice: {device}" in text.splitlines()
@@ -479,6 +481,11 @@ class Editor:
         if status:
             print(f"Editor exited {status}. Inspect {folder}", file=sys.stderr)
             raise SystemExit(status if status > 0 else 128 - status)
+        if sealed:
+            import workspace_lifecycle
+            workspace_lifecycle.record_editor_test_import(
+                self.project.parent, f"{self.version} ({self.revision})",
+                [path for path in (xml, perf, self.log, folder/"editor_old.log") if path.exists()])
         outcome = dict(project=str(self.project), editor=self.version, revision=self.revision,
                        pid=child.pid, selection=selection, tests=summary, testResults=str(xml),
                        performanceResults=str(perf) if perf.exists() else None)

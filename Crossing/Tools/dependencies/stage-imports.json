@@ -18,5 +18,21 @@
         ]
       }
     }
+  },
+  "editorTests": {
+    "unity-6000.7.1f1-editmode": {
+      "engine": "6000.7.1f1 (d6f3d73be958)",
+      "projectVersion": "ae20ba5acb5f301326dbc63334f1ce9a837a1da36c4ed2f2d85079646468a166",
+      "changes": {
+        "Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset": [
+          "b236df5075a0f7fe9caf35aab0df7e4f840c1511c4bc3946bb9b2096303858f9",
+          "ddff43483244e2f8f68d4b97cf2be8f3e0106d7935215ad527f663c70634b35a"
+        ],
+        "Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta": [
+          "9e08a2bad38fdfa1ee3109ee7de3bc99f1112fcd8d22cd725c6d798486029072",
+          "5a311780a4b4095286d280098f20e1d0bc080ee8d15d4ab058dc46c92c21a498"
+        ]
+      }
+    }
   }
 }

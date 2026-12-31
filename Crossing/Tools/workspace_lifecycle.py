@@ -767,6 +767,8 @@ def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
         pin = _pin(root, item, fcntl.LOCK_SH)
         try:
             item['consumers'][key] = consumer
+            if workload == 'editor':
+                item.pop('editorTestImport', None)
             item.update(status='active', last_activity=time.time(), retry=0)
             _save(root, item)
             return Token(dest, root, key, pin)
@@ -813,6 +815,12 @@ def _release(token, result):
             _require_pin(root, item, token.pin)
             consumer = item['consumers'].pop(token.key)
             require(consumer['process']['pid'] == os.getpid(), 'Another process owns the workspace reservation')
+            if consumer['workload'] == 'editor':
+                editor_test = item.get('editorTestImport')
+                if result == 0 and editor_test and editor_test['lease'] == token.key:
+                    editor_test['completed'] = True
+                else:
+                    item.pop('editorTestImport', None)
             item['workloads'] += 1
             item['failures'] += int(result != 0)
             if consumer['bytes'] or item['retention'] == 'warm':
@@ -829,6 +837,47 @@ def _release(token, result):
         if (ws.ROOT/ws.SEAL).exists() or Path.cwd().is_relative_to(dest):
             return dict(retired=[], protected=[dict(path=str(dest), reason='Await owning checkout')])
         return recover(parent=dest.parent)
+
+
+def record_editor_test_import(dest, engine, results):
+    """Bind completed EditMode evidence to the active owned Editor lease."""
+    if 'isolation' not in sys.modules:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'benchmark'))
+    import isolation
+    if isolation.owned('editor', dest/'Crossing') != 'editor':
+        return
+    root = home(create=False)
+    owner_pid = int(os.environ['MERIDIAN_OWNER'])
+    path = _record(root, dest)
+    require(results, 'Missing Editor test import evidence')
+    folder = results[0].parent
+    require(folder.parent == dest/'Crossing/Logs' and folder.name.startswith('pipeline-test-'),
+            'Unowned Editor test directory')
+    _private(folder, directory=True)
+    with _gate(root, create=False):
+        item = _load(path)
+        _bind(dest, item)
+        if item['retention'] != 'disposable':
+            return
+        leases = [key for key, row in item['consumers'].items()
+                  if row['workload'] == 'editor' and row['process']['pid'] == owner_pid]
+        require(len(leases) == 1 and 'editorTestImport' not in item, 'Expected one owned Editor lease')
+        _require_pin(root, item)
+        evidence = {}
+        for result in results:
+            key = result.relative_to(dest).as_posix()
+            require(result.parent == folder and result == ws.input_path(dest, key)
+                    and result.name in ('tests.xml', 'performance.json', 'editor.log', 'editor_old.log'),
+                    'Unowned Editor result')
+            info = result.lstat()
+            _signature(info)
+            require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022, 'Unsafe Editor result')
+            evidence[key] = ws.sha(result)
+        require(any(key.endswith('/tests.xml') for key in evidence)
+                and any(key.endswith(('/editor.log', '/editor_old.log')) for key in evidence),
+                'Missing Editor test import evidence')
+        item['editorTestImport'] = dict(lease=leases[0], engine=engine, evidence=evidence, completed=False)
+        _save(root, item)
 
 
 def _signature(info):
@@ -1032,7 +1081,7 @@ def _registry_package(dest, expected, packages, package, folder):
         return {}
 
 
-def _selection(dest, seal, entries, approved):
+def _selection(dest, seal, entries, approved, *, editor_test=None):
     """Never let an updated seal hide an unknown or uncommitted source."""
     expected = seal['files']
     require(isinstance(approved, dict) and all(
@@ -1068,6 +1117,16 @@ def _selection(dest, seal, entries, approved):
         elif key != ws.SEAL and not ws.excluded(key):
             changed[key] = digest
     changed.update({k: None for k in expected.keys() - keep.keys()})
+    if editor_test is not None and not approved:
+        require(all(keep.get(key) == value for key, value in editor_test['evidence'].items()),
+                'Changed Editor test import evidence')
+        if changed:
+            require(changed.keys() <= ws.EDITOR_IMPORT_WRITES and all(
+                digest is not None and digest != expected.get(key)
+                and bool(entries[key][2] & 0o111) == (key in seal['executables'])
+                for key, digest in changed.items()), 'Unreviewed inputs after Editor tests')
+            ws.require_editor_import(dest, seal, keep, changed, editor_test['engine'])
+            approved = changed
     mismatch = sorted(k for k in changed.keys() | approved.keys()
                       if changed.get(k, False) != approved.get(k, False))
     require(not mismatch, f'Unreviewed inputs: {mismatch[:5]}')
@@ -1170,7 +1229,10 @@ def _retire(root, dest, item, seal, approved):
     entries, size, logs = _inventory(dest)
     # An aborted export has no final seal. Protect every byte via complete
     # recovery, tied to its original private staging inode and dead owner.
-    keep = None if item.get('staging') else _selection(dest, seal, entries, approved)
+    editor_test = item.get('editorTestImport')
+    if item['retention'] != 'disposable' or not editor_test or editor_test.get('completed') is not True:
+        editor_test = None
+    keep = None if item.get('staging') else _selection(dest, seal, entries, approved, editor_test=editor_test)
     # A changed input set gets a new name on retry. Repeating an identical
     # interrupted pack verifies the same content-addressed objects.
     packed = gzip.compress(_bytes(entries), mtime=0)
@@ -1275,6 +1337,8 @@ def _refresh(root, dest, item):
         if item['consumers']:
             updated.update(consumers={}, status='completed', failures=item['failures'] + len(item['consumers']),
                            last_result='interrupted', recovery='abandoned workloads reconciled')
+            if updated.get('editorTestImport', {}).get('lease') in item['consumers']:
+                updated.pop('editorTestImport')
         with _gate(root):
             require(item == _load(_record(root, dest)), 'Reservation changed')
             _save(root, updated)

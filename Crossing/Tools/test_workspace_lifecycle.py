@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
@@ -51,13 +52,19 @@ class Ownership(unittest.TestCase):
         self.policy.write_text(json.dumps(values))
         self.policy.chmod(0o600)
 
-    def create(self, retention=None, *, path=None, cli=False, **options):
+    def create(self, retention=None, *, path=None, cli=False, inputs=None, **options):
         def export(stage, revision):
             file = stage/self.key
             file.parent.mkdir(parents=True)
             file.write_text('sealed')
             file.chmod(0o700)
-            return {self.key: ws.sha(file)}
+            files = {self.key: ws.sha(file)}
+            for key, contents in (inputs or {}).items():
+                original = stage/key
+                original.parent.mkdir(parents=True, exist_ok=True)
+                original.write_bytes(contents)
+                files[key] = ws.sha(original)
+            return files
         # This isolated one-file checkout has no game assets. Exercise the real
         # product boundary separately with a missing inventory before cloning.
         with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export), \
@@ -91,6 +98,95 @@ class Ownership(unittest.TestCase):
                 retired = self.state(dest)
                 self.assertEqual(retired['status'], 'retired')
                 self.assertTrue(retired['archive']['verified'])
+
+    def test_owned_editor_test_import_requires_exact_approved_bytes_and_evidence(self):
+        digest = lambda data: hashlib.sha256(data).hexdigest()
+        before, after = b'sealed Unity input', b'reviewed Unity input'
+        version, engine = b'project version', '6000.7.1f1 (d6f3d73be958)'
+        keys = sorted(ws.EDITOR_IMPORT_WRITES)
+        pairs = {key: [digest(before), digest(after)] for key in keys}
+        inputs = {ws.PROJECT_VERSION: version, **dict.fromkeys(keys, before)}
+        inputs.update({key.removesuffix('.meta') if key.endswith('.meta') else key+'.meta':
+                       b'paired Unity input' for key in keys})
+        imports = dict(schema=1, cases={'other-stage': {}}, editorTests={
+            'ordinary-tests': dict(engine=engine, projectVersion=digest(version), changes=pairs)})
+        reviewed = json.loads((Path(__file__).resolve().parents[2]/ws.STAGE_IMPORTS).read_bytes())
+        for case in reviewed['editorTests'].values():
+            accepted = case['changes']
+            ws._require_import_case(reviewed, case['projectVersion'], accepted, engine=case['engine'])
+            for wrong in ({key: pair[::-1] for key, pair in accepted.items()},
+                          dict(list(accepted.items())[:-1])):
+                with self.assertRaisesRegex(ValueError, 'Unreviewed Editor import writes'):
+                    ws._require_import_case(reviewed, case['projectVersion'], wrong, engine=case['engine'])
+        for fault in (None, 'alternate-writer', 'engine', 'changed', 'partial', 'extra', 'extra-file', 'evidence',
+                      'revoked', 'failed', 'abandoned', 'later-editor'):
+            with self.subTest(fault=fault):
+                dest = self.directory/(fault or 'valid')
+                with mock.patch.object(ws.source_rights, 'checked_inputs', side_effect=lambda entries:
+                        (ws.source_rights.inventory_id(), {key: ws.sha(path) for key, path in entries})):
+                    self.create(path=dest, inputs=inputs)
+                consumer = life.attach(dest, 'editor')
+                last = life.attach(dest, 'light')
+                folder = dest/'Crossing/Logs/pipeline-test-fixture'
+                folder.mkdir(parents=True, mode=0o700)
+                logs = [folder/'editor.log', folder/'tests.xml']
+                for output in logs:
+                    output.write_bytes(b'Editor evidence')
+                    output.chmod(0o644)
+                for key in keys:
+                    (dest/key).write_bytes(after)
+                if fault != 'alternate-writer':
+                    observed = '6000.7.2f1 (aaaaaaaaaaaa)' if fault == 'engine' else engine
+                    scheduler = SimpleNamespace(owned=mock.Mock(return_value='editor'))
+                    with mock.patch.dict(sys.modules, isolation=scheduler), mock.patch.dict(
+                            os.environ, MERIDIAN_OWNER=str(os.getpid())):
+                        life.record_editor_test_import(dest, observed, logs)
+                        scheduler.owned.assert_called_once_with('editor', dest/'Crossing')
+                if fault == 'changed':
+                    (dest/keys[0]).write_bytes(after + b'!')
+                if fault == 'partial':
+                    (dest/keys[0]).write_bytes(before)
+                if fault == 'extra':
+                    (dest/self.key).write_bytes(b'unreviewed project source')
+                if fault == 'extra-file':
+                    (dest/'Crossing/Assets/unreviewed.cs').write_bytes(b'additional project source')
+                if fault == 'evidence':
+                    logs[0].write_bytes(b'replaced evidence')
+                if fault == 'abandoned':
+                    self.assertFalse(self.state(dest)['editorTestImport']['completed'])
+                    consumer.pin.close()
+                else:
+                    life.release(consumer, int(fault == 'failed'))
+                if fault == 'later-editor':
+                    life.release(life.attach(dest, 'editor'), 0)
+                self.assertTrue(dest.is_dir())
+
+                def policy(*_, current=False):
+                    if fault == 'revoked' and current:
+                        return dict(imports, editorTests={})
+                    return imports
+
+                with mock.patch.object(ws, '_committed_stage_imports', side_effect=policy):
+                    life.release(last, 0)
+                    if fault == 'abandoned':
+                        item = life._refresh(self.root, dest, self.state(dest))
+                        self.assertEqual(item['last_result'], 'interrupted')
+                        self.assertNotIn('editorTestImport', item)
+                        self.assertTrue(life.recover()['protected'])
+                if fault is None:
+                    item = self.state(dest)
+                    self.assertEqual(item['status'], 'retired')
+                    archived = archive._load(self.root/'archive', item['archive']['name'])['files']
+                    for key in keys:
+                        self.assertEqual(archived[key]['sha256'], digest(after))
+                    for output in logs:
+                        self.assertEqual(archived[str(output.relative_to(dest))]['sha256'],
+                                         digest(b'Editor evidence'))
+                else:
+                    self.assertTrue(dest.is_dir())
+                    self.assertEqual(self.state(dest)['status'], 'completed')
+                    self.assertIn('Editor' if fault not in ('alternate-writer', 'failed', 'abandoned', 'later-editor')
+                                  else 'Unreviewed inputs', self.state(dest)['recovery'])
 
     def test_explicit_cli_hold_and_warm_survive_release(self):
         for mode in ('held', 'warm'):

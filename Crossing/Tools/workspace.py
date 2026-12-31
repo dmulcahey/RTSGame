@@ -80,6 +80,8 @@ STAGE_IMPORTS = 'Crossing/Tools/dependencies/stage-imports.json'
 IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Settings/PC_RPAsset.asset',
                  'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
+EDITOR_IMPORT_WRITES = {'Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset',
+                        'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
 CLONE_UNAVAILABLE = (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL)
 ARCHIVE_BLOCK = 1024 * 1024
 
@@ -752,7 +754,7 @@ def verify_managed_inputs(root, seal, observed):
                     'Changed managed asset rights or bytes')
 
 
-def _committed_stage_imports(root, seal, actual):
+def _committed_stage_imports(root, seal, actual, *, current=False):
     # An explicit overlay can stage arbitrary reviewed development changes.
     # Only the commit behind this registered copy owns its Stage import rule.
     expected = seal['files'].get(STAGE_IMPORTS)
@@ -773,7 +775,7 @@ def _committed_stage_imports(root, seal, actual):
             '--no-lazy-fetch', '--no-replace-objects', 'cat-file']
     env = {'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1',
            'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': ''}
-    key = revision + ':' + STAGE_IMPORTS
+    key = ('HEAD' if current else revision) + ':' + STAGE_IMPORTS
     try:
         size = int(subprocess.check_output([*args, '-s', key], cwd=origin,
                                            stderr=subprocess.DEVNULL, env=env, timeout=10))
@@ -782,29 +784,53 @@ def _committed_stage_imports(root, seal, actual):
                                        stderr=subprocess.DEVNULL, env=env, timeout=10)
     except subprocess.SubprocessError as error:
         raise ValueError('Missing committed Stage import policy') from error
-    require(len(data) == size and hashlib.sha256(data).hexdigest() == expected,
+    require(len(data) == size and (current or hashlib.sha256(data).hexdigest() == expected),
             'Stage import policy must match the registered source commit')
     return json.loads(data, object_pairs_hook=unique)
 
 
-def _require_stage_import(imports, version, pairs):
-    require(isinstance(imports, dict) and imports.keys() == {'schema', 'cases'}
+def _require_import_case(imports, version, pairs, *, engine=None):
+    require(isinstance(imports, dict) and imports.keys() in
+            ({'schema', 'cases'}, {'schema', 'cases', 'editorTests'})
             and type(imports['schema']) is int and imports['schema'] == 1
             and isinstance(imports['cases'], dict) and imports['cases'], 'Invalid Stage import policy')
+    candidates = imports.get('editorTests', {}) if engine is not None else imports['cases']
+    fields = {'projectVersion', 'changes'} | ({'engine'} if engine is not None else set())
+    writes = EDITOR_IMPORT_WRITES if engine is not None else IMPORT_WRITES
+    require(isinstance(candidates, dict), 'Invalid Editor import policy')
     approved = set()
-    for name, case in imports['cases'].items():
+    for name, case in candidates.items():
         require(re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name) and isinstance(case, dict)
-                and case.keys() == {'projectVersion', 'changes'} and is_digest(case['projectVersion'])
+                and case.keys() == fields and is_digest(case['projectVersion'])
+                and (engine is None or isinstance(case['engine'], str) and
+                     re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+f[0-9]+ \([a-f0-9]+\)', case['engine']))
                 and isinstance(case['changes'], dict) and case['changes']
-                and case['changes'].keys() <= IMPORT_WRITES
+                and case['changes'].keys() <= writes
                 and all(isinstance(pair, list) and len(pair) == 2 and all(map(is_digest, pair))
                         and pair[0] != pair[1] for pair in case['changes'].values()),
                 'Invalid Stage import case')
-        signature = case['projectVersion'], tuple(sorted((key, *pair) for key, pair in case['changes'].items()))
+        signature = case.get('engine'), case['projectVersion'], tuple(
+            sorted((key, *pair) for key, pair in case['changes'].items()))
         require(signature not in approved, 'Duplicate Stage import case')
         approved.add(signature)
-    signature = version, tuple(sorted((key, *pair) for key, pair in pairs.items()))
-    require(signature in approved, 'Unreviewed Stage import writes')
+    signature = engine, version, tuple(sorted((key, *pair) for key, pair in pairs.items()))
+    require(signature in approved, 'Unreviewed Editor import writes' if engine is not None
+            else 'Unreviewed Stage import writes')
+
+
+def _require_stage_import(imports, version, pairs):
+    _require_import_case(imports, version, pairs)
+
+
+def require_editor_import(root, seal, actual, changes, engine):
+    version = seal['files'].get(PROJECT_VERSION)
+    require(isinstance(engine, str) and engine and is_digest(version)
+            and actual.get(PROJECT_VERSION) == version, 'Changed Editor project version or engine')
+    require(source_rights.inventory_id() == seal['privateSources'], 'Changed Editor asset approval')
+    pairs = {key: [seal['files'][key], value] for key, value in changes.items()}
+    for current in (False, True):
+        imports = _committed_stage_imports(root, seal, actual, current=current)
+        _require_import_case(imports, version, pairs, engine=engine)
 
 
 def _verified(dest, seal, *, staged=None, imported=False):
