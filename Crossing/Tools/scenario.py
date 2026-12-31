@@ -147,7 +147,7 @@ def requested_suites(commands):
 
 FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
 OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "ROSTER_WIRE", "TIMELINE",
-                                     "DEPOT_STATE"))
+                                     "COMBAT_ARCHIVE", "DEPOT_STATE"))
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES"}
 
 
@@ -1024,7 +1024,7 @@ def situation_files(bindings):
             yield path
 
 
-def scenario_sources(ids):
+def scenario_sources(ids=(), *, cases=None, fragment=None):
     """Checkout inputs for recorded or survey-authored cases. Never collect neighbours."""
     from workspace import situation_id, unique
 
@@ -1032,6 +1032,10 @@ def scenario_sources(ids):
     require_case_file(index)
     sources = json.loads(index.read_bytes(), object_pairs_hook=unique)["scenarioInputs"]
     root = PROJECT / "Tests/Fixtures/Scenarios"
+    if cases is not None:
+        # The same case selectors bind playback and its required author
+        # material. Other recordings in the checkout remain out of scope.
+        ids = situation_bindings(cases, sources, fragment)
     selected = set()
     for name in sorted(set(ids)):
         groups = sources.get(name, {})
@@ -1094,6 +1098,8 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
         yield HOST
     if suite == "SYNTHETIC_INPUT":
         yield from scenario_sources([suite])
+    if suite == "COMBAT_ARCHIVE" or bundle and "COMBAT_ARCHIVE" in requested_suites([args]):
+        yield from scenario_sources(cases=args, fragment=fragment)
     if suite is not None or bundle:
         if catalogue is None:
             catalogue = situation_catalogue()

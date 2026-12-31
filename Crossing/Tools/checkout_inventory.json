@@ -24,6 +24,26 @@
       "carrying-throughput-wide-offered": [
         "deposits.json"
       ]
+    },
+    "COMBAT_ARCHIVE.CombatIssues": {
+      "combat-archive-issues": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COMBAT_ARCHIVE.LiveFlightArchive": {
+      "combat-archive-live-flight-approach": [
+        "contact.rcm",
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COMBAT_ARCHIVE.VerifyCombatArchiveApproach": {
+      "combat-archive-live-flight-approach": [
+        "contact.rcm",
+        "original.rcm",
+        "source.json"
+      ]
     }
   },
   "inventory": {
@@ -715,6 +735,12 @@
       "SparseCheckpointChecks",
       "RetainedKnowledgeChecks",
       "WindowKnowledgeChecks"
+    ],
+    "DuelChecks.CombatArchive": [
+      "CombatIssues",
+      "LiveFlightArchive",
+      "ProjectileArchive",
+      "VerifyCombatArchiveApproach"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

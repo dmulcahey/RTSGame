@@ -169,7 +169,7 @@ def controlled(key):
                 f'Unexpected saved situation input: {key}')
     elif key.lower().endswith('.rcm'):
         require(key == 'Crossing/Tests/Fixtures/PositionIssue/match.rcm' or
-                re.fullmatch(r'Crossing/Tests/Fixtures/Scenarios/[^/]+/original\.rcm', key),
+                re.fullmatch(r'Crossing/Tests/Fixtures/Scenarios/[^/]+/(?:original|contact)\.rcm', key),
                 f'Unlisted recording input: {key}')
     require(key in CHECKOUT_FILES or (
                 key.startswith(tuple(p + '/' for p in ROOTS)) and not excluded(key)

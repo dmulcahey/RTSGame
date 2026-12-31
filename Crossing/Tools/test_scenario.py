@@ -121,6 +121,40 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "linked"):
                 list(scenario.runtime_files(args, names, False))
 
+    def test_combat_history_follows_actual_case_membership(self):
+        suite = "COMBAT_ARCHIVE"
+        args = ["suite", suite]
+        families = {suite + "." + name: {folder: ["original.rcm", "source.json"]}
+                    for name, folder in (("CombatIssues", "issues"), ("LiveFlightArchive", "approach"))}
+        flight = families[suite + ".LiveFlightArchive"]
+        flight["approach"].append("contact.rcm")
+        families[suite + ".VerifyCombatArchiveApproach"] = flight
+        self.scenario_sources(families)
+        self.situation_catalogue(self.root, {})
+        names = {**self.names, suite: entry(suite)}
+        projects = self.root / "Tests/Fixtures/Scenarios"
+
+        def files(*keys):
+            fragment = {"members": [{"key": suite + "." + key} for key in keys]} if keys else None
+            return list(scenario.runtime_files(args, names, False, fragment))
+
+        with patch.object(scenario, "PROJECT", self.root):
+            for directory in ("issues", "approach"):
+                (projects / directory).mkdir(parents=True)
+                for leaf in ("original.rcm", "source.json"):
+                    (projects / directory / leaf).write_text(directory)
+            (projects / "approach/contact.rcm").write_text("contact")
+            issues = sorted((projects / "issues").iterdir())
+            self.assertEqual(files("CombatIssues"), issues)
+            self.assertEqual(files("ProjectileArchive"), [])
+            self.assertEqual(files(), files("CombatIssues", "LiveFlightArchive"))
+            self.assertEqual(len(files()), 5)
+            self.assertEqual(files("VerifyCombatArchiveApproach"), files("LiveFlightArchive"))
+            (projects / "approach/contact.rcm").unlink()
+            self.assertEqual(files("CombatIssues"), issues)
+            with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
+                files("LiveFlightArchive")
+
     def test_saved_situation_scope_and_frozen_companions(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "N.C": ["unused"]})
         first = self.situation_bundle(catalogue, "alpha")
@@ -1239,6 +1273,7 @@ class Batches(unittest.TestCase):
                               "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
             "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
             "TIMELINE": {"DuelChecks.TimelineChecks": ["TimelineCursorChecks", "RetainedKnowledgeChecks"]},
+            "COMBAT_ARCHIVE": {"DuelChecks.CombatArchive": ["LiveFlightArchive", "CombatIssues", "VerifyCombatArchiveApproach"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
                             "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }

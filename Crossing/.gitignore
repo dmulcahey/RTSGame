@@ -9,6 +9,7 @@
 # Keep disposable output private. Required simulator fixtures belong to their reviewed cases.
 *.[rR][cC][mM]
 !/Tests/Fixtures/Scenarios/*/original.rcm
+!/Tests/Fixtures/Scenarios/*/contact.rcm
 !/Tests/Fixtures/PositionIssue/match.rcm
 /Tests/Fixtures/Situations/**
 !/Tests/Fixtures/Situations/catalogue.json

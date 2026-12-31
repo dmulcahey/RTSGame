@@ -317,42 +317,131 @@ namespace Crossing
             Require(library.List().Length==count,"Rejected owner save published a slot");
         }
 
+        private sealed record CombatArchiveRecipe(string Owner,int Version,int Seed,int? Seat,bool? Tie,
+            int? WestGuard,int? EastGuard);
+
+        private sealed record CombatArchiveOrder(int Tick,int Seat,string Origin,string Action,int Unit,int X,int Y,
+            int Heading,int Flags,int X2,int Y2,bool Accepted)
+        {
+            internal bool Matches(MatchInput input) => Tick==input.Tick && Seat==input.Seat &&
+                Origin==input.Origin.ToString() && Accepted==input.Accepted && Action==input.Order.Action.ToString() &&
+                Unit==input.Order.Unit && X==input.Order.X && Y==input.Order.Y && Heading==input.Order.Heading &&
+                Flags==(int)input.Order.Flags && X2==input.Order.X2 && Y2==input.Order.Y2;
+        }
+
+        private sealed record CombatArchiveEvent(int Tick,long Serial,int Source,int Target,long LaunchSerial,
+            string Phase,string Outcome,int Damage,int Repaired,bool Lethal)
+        {
+            internal static CombatArchiveEvent From(BattleEvent e) => new(e.Tick,e.Serial,e.Source,e.Target,e.LaunchSerial,
+                e.Phase.ToString(),e.Outcome.ToString(),e.Damage,e.Repaired,e.Lethal);
+        }
+
+        private sealed record CombatArchiveMark(int Tick,int Applied,string Fingerprint);
+        private sealed record CombatContactSource(string Sha256,string OriginalArchive,int StartTick,int EndTick,
+            CombatArchiveOrder[] Orders,CombatArchiveMark[] Marks);
+        private sealed record CombatArchiveSource(int Version,string Origin,string Case,string Sha256,
+            int StartTick,int EndTick,int Inputs,string OriginalArchive,string ExpectedFinalFingerprint,
+            CombatArchiveRecipe Recipe,CombatArchiveOrder[] Orders,CombatArchiveEvent[]? Events,CombatContactSource? Contact);
+
+        private static void CheckCombatArchiveOrders(RecordedMatch tape,CombatArchiveOrder[] expected,int count)
+        {
+            Require(tape.InputCount==count && expected.Length==count && tape.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted) &&
+                tape.Inputs.Zip(expected,(actual,order)=>order.Matches(actual)).All(same=>same),
+                "Combat archive changed an exact original order or its admission.");
+        }
+
+        private static (RecordedMatch Tape,CombatArchiveSource Source) CombatArchiveInput(string fixture,string test,int inputs)
+        {
+            string folder=Path.Combine("Tests","Fixtures","Scenarios",fixture);
+            ScenarioCase.RequireUnlinked(new DirectoryInfo(Path.GetFullPath(folder)));
+            var source=JsonSerializer.Deserialize<CombatArchiveSource>(
+                ScenarioFiles.Read(Path.Combine(folder,"source.json"),1<<20)) ??
+                throw new InvalidDataException("Missing original combat archive source.");
+            var bytes=ScenarioFiles.Read(Path.Combine(folder,"original.rcm"));
+            Require(source.Version==2 && source.Origin=="simulator-generated" && source.Case=="COMBAT_ARCHIVE."+test &&
+                source.Recipe.Version==1 && source.Recipe.Seed==ScenarioRules.DefaultSeed && source.OriginalArchive.Length>0 &&
+                source.Inputs==inputs && source.StartTick==0 &&
+                string.Equals(source.Sha256,ScenarioFiles.Hash(bytes),StringComparison.OrdinalIgnoreCase),
+                "Combat archive differs from its simulator source.");
+            var tape=RecordedMatch.Decode(bytes);
+            Require(!tape.Staged && tape.Seed==source.Recipe.Seed && tape.StartTick==source.StartTick &&
+                tape.EndTick==source.EndTick && string.Equals(tape.FinalFingerprint,source.ExpectedFinalFingerprint,
+                    StringComparison.OrdinalIgnoreCase),"Combat archive lost its natural game or original terminal cursor.");
+            CheckCombatArchiveOrders(tape,source.Orders,inputs);
+            return (tape,source);
+        }
+
         // A mismatched simulation word alone invalidates an issue note.
         private static void CombatIssues(string folder)
         {
-            var impact=CaptureImpact(0,false);
+            var (impact,evidence)=CombatArchiveInput("combat-archive-issues",nameof(CombatIssues),15);
+            Require(evidence.Recipe.Owner=="DuelChecks.CaptureImpact" && evidence.Recipe.Seat==0 && evidence.Recipe.Tie==false &&
+                impact.Inputs.Count(i=>i.Seat==0 && i.Order.Action==Maneuver.Train &&
+                i.Order.X==(int)Hull.Heavy)==1 && impact.Inputs.Count(i=>i.Seat==1 &&
+                i.Order.Action==Maneuver.March && i.Order.Unit==16)==1,
+                "Missing paid Heavy or opposing Guard approach in the issue archive.");
+            var expected=evidence.Events ?? throw new InvalidDataException("Missing expected paid impacts.");
+            Require(expected.Length==4 && expected.Where(e=>e.Phase==nameof(RidgeEventPhase.Impact)).Count(e=>
+                e.Target==21 && e.Outcome==nameof(RidgeImpactOutcome.ZeroHull) && e.Damage==0 &&
+                e.Repaired==0 && !e.Lethal)==2 && expected[^1].Tick+1==impact.EndTick,
+                "Paid impact expectations lost the two zero-hull hits and their final tick.");
+            var end=new MatchCursor(impact);
+            end.Advance(impact.EndTick,impact.InputCount);
+            var replay=end.VerifiedGame;
+            for(int seat=0;seat<replay.SeatCount;seat++)
+                Require(end.Observe(seat).Events.Where(e=>e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Impact)
+                    .Select(CombatArchiveEvent.From).SequenceEqual(expected),$"Paid impact order or links changed for seat {seat}.");
             var quiet=impact.Window(0,0,0,0);
             var library=new MatchLibrary(Path.Combine(folder,"issues"));
             static string Serialize(MatchIssue issue) => JsonSerializer.Serialize(issue,
                 new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true });
-            static MatchIssue Note(RecordedMatch source) => new MatchIssue(
-                source.Open(source.EndTick,source.InputCount).Observe(0),0,Array.Empty<int>(),0,IssueTest.None,source.InputCount);
+            static MatchIssue Note(MatchCursor cursor) => new MatchIssue(
+                cursor.Observe(0),0,Array.Empty<int>(),0,IssueTest.None,cursor.Applied);
+            var opening=quiet.Open(quiet.EndTick,quiet.InputCount);
             string id=library.StageIssue(quiet);
-            var wrong=Note(quiet);
+            var wrong=Note(opening);
             wrong.simulation=Duel.SimulationVersion-1;
             Require(wrong.eventSerial==0,"Expected quiet issue control");
             RejectRecording(()=>library.FinishIssue(id,wrong,Serialize),"quiet issue from another simulation");
             Require(wrong.sourceSha256=="" && wrong.finalFingerprint=="","Assigned a mismatched archive");
-            library.FinishIssue(id,Note(quiet),Serialize);
+            library.FinishIssue(id,Note(opening),Serialize);
 
             // Reuse the paid, unstaged pilot to check the actual private export.
-            var note=Note(impact);
+            var note=Note(end);
             string key=library.StageIssue(impact);
             library.FinishIssue(key,note,Serialize);
-            using var json=JsonDocument.Parse(File.ReadAllText(Path.Combine(folder,MatchLibrary.IssueFolder,key,"issue.json")));
+            string exported=Path.Combine(folder,MatchLibrary.IssueFolder,key);
+            using var json=JsonDocument.Parse(File.ReadAllText(Path.Combine(exported,"issue.json")));
             var fields=json.RootElement;
+            static IEnumerable<CombatArchiveEvent> Impacts(JsonElement rows,bool issue)
+            {
+                foreach(var row in rows.EnumerateArray())
+                {
+                    JsonElement Field(string name)=>row.GetProperty(issue ? char.ToLowerInvariant(name[0])+name[1..] : name);
+                    if(Field("Phase").GetString()!=nameof(RidgeEventPhase.Impact)) continue;
+                    yield return new CombatArchiveEvent(Field("Tick").GetInt32(),Field("Serial").GetInt64(),
+                        Field("Source").GetInt32(),Field("Target").GetInt32(),Field("LaunchSerial").GetInt64(),
+                        nameof(RidgeEventPhase.Impact),Field("Outcome").GetString()!,Field("Damage").GetInt32(),
+                        Field("Repaired").GetInt32(),Field("Lethal").GetBoolean());
+                }
+            }
+            var hits=expected.Where(e=>e.Phase==nameof(RidgeEventPhase.Impact)).ToArray();
             Require(fields.GetProperty("simulation").GetInt32()==Duel.SimulationVersion &&
-                fields.GetProperty("events").EnumerateArray().Any(e=>e.GetProperty("outcome").GetString()=="ZeroHull" &&
-                    e.GetProperty("damage").GetInt32()==0 && e.GetProperty("repaired").GetInt32()==0),
-                "Issue lost the zero-hull contact or rules");
-            var replay=impact.Fork(impact.EndTick);
+                fields.GetProperty("tick").GetInt32()==impact.EndTick && fields.GetProperty("applied").GetInt32()==impact.InputCount &&
+                fields.GetProperty("finalFingerprint").GetString()==impact.FinalFingerprint &&
+                string.Equals(fields.GetProperty("sourceSha256").GetString(),ScenarioFiles.Hash(
+                    ScenarioFiles.Read(Path.Combine(exported,"match.rcm"))),StringComparison.OrdinalIgnoreCase) &&
+                Impacts(fields.GetProperty("events"),true).SequenceEqual(hits),"Issue lost the exact zero-hull hits or rules.");
             using var recent=JsonDocument.Parse(ScenarioFiles.Json(ScenarioFiles.Recent(impact,replay)));
             Require(recent.RootElement.GetProperty("simulation").GetInt32()==fields.GetProperty("simulation").GetInt32() &&
-                recent.RootElement.GetProperty("seats")[0].GetProperty("events").EnumerateArray()
-                    .Any(e=>e.GetProperty("Outcome").GetString()=="ZeroHull"),"Failure diagnostics lost combat identity");
+                Impacts(recent.RootElement.GetProperty("seats")[0].GetProperty("events"),false).SequenceEqual(hits),
+                "Failure diagnostics lost the exact zero-hull hits.");
             var full=replay.AudienceView();
             var rows=full.Events.ToArray();
-            int index=Array.FindIndex(rows,e=>e.Outcome==RidgeImpactOutcome.ZeroHull);
+            var shot=expected.Single(e=>e.Phase==nameof(RidgeEventPhase.Launch) && e.Serial==hits[^1].LaunchSerial);
+            var publicLaunch=rows.Single(e=>e.Phase==RidgeEventPhase.Launch && e.Tick==shot.Tick && e.Source==shot.Source);
+            int index=Array.FindIndex(rows,e=>e.Tick==hits[^1].Tick && e.Target==hits[^1].Target &&
+                e.LaunchSerial==publicLaunch.Serial && e.Outcome==RidgeImpactOutcome.ZeroHull);
             Require(index>=0,"Missing zero-hull control");
             rows[index].Outcome=RidgeImpactOutcome.None;
             Require(RidgeWatchWorkload.ObservationHash(full)!=RidgeWatchWorkload.ObservationHash(full.WithEvents(rows)),
@@ -439,29 +528,41 @@ namespace Crossing
 
         // Use legal placement and hold orders on a fresh surveyed opening.
         // The minimum launch speed leaves a multi-tick mid-flight cut.
-        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null)
+        private const int WestTransitGuard=17, EastTransitGuard=16;
+        private const string GuardApproachFixture="combat-archive-live-flight-approach";
+
+        private static RidgeConfig GuardTransitRules()
         {
-            const int seed=ScenarioRules.DefaultSeed,west=17,east=16;
-            var map=RidgeMap.Generate(seed);
             var speedSetting=Enumerable.Range(0,RidgeConfig.Count).Select(i=>RidgeConfig.Setting(i))
                 .Single(setting=>setting.Key=="speedPercent");
-            var config=CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speedSetting.Max));
-            var (game,stands)=GuardEncounter.Opening(map,config,west,east);
+            return CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speedSetting.Max));
+        }
+
+        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null)
+        {
+            var config=GuardTransitRules();
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            var (game,stands)=GuardEncounter.Opening(map,config,WestTransitGuard,EastTransitGuard);
             // Preserve every order of the paid approach. Only the short
             // post-contact window needs a checkpoint on every tick.
-            using(var approach=Scenario.Record(game,watch:true,seed:seed))
+            using(var approach=Scenario.Record(game,watch:true,seed:ScenarioRules.DefaultSeed))
             {
-                GuardEncounter.Approach(game,west,east,chosen:stands);
+                GuardEncounter.Approach(game,WestTransitGuard,EastTransitGuard,chosen:stands);
                 var opening=approach.Capture();
                 Require(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
                     opening.InputCount==6 && opening.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
                     "Guard approach was staged or not fully accepted");
             }
+            return RecordGuardContact(game,config,map.Code,observe);
+        }
+
+        private static RecordedMatch RecordGuardContact(Duel game,RidgeConfig config,string board,Action<Duel>? observe)
+        {
             int contact=game.Tick;
             var openingView=FlightArchiveSample(game);
-            using var history=Scenario.Record(game,1,1,watch:true,seed:seed);
-            Order(game,0,Maneuver.Attack,west,east);
-            Order(game,1,Maneuver.Attack,east,west);
+            using var history=Scenario.Record(game,1,1,watch:true,seed:ScenarioRules.DefaultSeed);
+            Order(game,0,Maneuver.Attack,WestTransitGuard,EastTransitGuard);
+            Order(game,1,Maneuver.Attack,EastTransitGuard,WestTransitGuard);
             // One launch, a level shot's full range and two quiet ticks.
             int speed=game.GuardSpeedMmPerSecond;
             int ticks=1+(game.Config.Range(Hull.Patrol)*Duel.Rate+speed-1)/speed+2;
@@ -473,7 +574,7 @@ namespace Crossing
             var tape=history.Capture();
             Require(!tape.Staged && tape.InputCount==2 && tape.StartTick==contact && tape.EndTick==contact+ticks &&
                 tape.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted) &&
-                game.BoardCode==map.Code && game.Config.Equals(config),
+                game.BoardCode==board && game.Config.Equals(config),
                 $"Unexpected Guard contact {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
             // Starting the second journal must retain what each seat learned
             // on the approach, even before the two new orders are applied.
@@ -482,6 +583,70 @@ namespace Crossing
                 "Missing Guard approach knowledge or attack orders");
             CheckFlightArchiveSample(openingView,reopened.Fork(contact,0),"late archive opening");
             return tape;
+        }
+
+        private static void CheckGuardContactMarks(RecordedMatch tape,CombatContactSource source)
+        {
+            CheckCombatArchiveOrders(tape,source.Orders,2);
+            Require(tape.StartTick==source.StartTick && tape.EndTick==source.EndTick &&
+                tape.Marks.Length==source.Marks.Length && tape.Marks.Zip(source.Marks,(actual,expected)=>
+                    actual.HasState && actual.Tick==expected.Tick && actual.Applied==expected.Applied &&
+                    string.Equals(RecordedMatch.Hex(actual.Hash),expected.Fingerprint,StringComparison.OrdinalIgnoreCase)).All(same=>same),
+                "The exact two-shot contact or a per-tick flight state changed.");
+        }
+
+        private static (RecordedMatch Approach,Duel Contact,CombatContactSource Expected) OpenGuardArchive()
+        {
+            var (approach,source)=CombatArchiveInput(GuardApproachFixture,nameof(LiveFlightArchive),6);
+            var expected=source.Contact ?? throw new InvalidDataException("Missing the original Guard contact window.");
+            Require(source.Recipe.Owner=="DuelChecks.LegalGuardTransit" && source.Recipe.WestGuard==WestTransitGuard &&
+                source.Recipe.EastGuard==EastTransitGuard && expected.OriginalArchive.Length>0,
+                "The Guard approach has the wrong recipe or original contact.");
+            var bytes=ScenarioFiles.Read(Path.Combine("Tests","Fixtures","Scenarios",GuardApproachFixture,"contact.rcm"));
+            Require(string.Equals(ScenarioFiles.Hash(bytes),expected.Sha256,StringComparison.OrdinalIgnoreCase),
+                "The Guard contact archive differs from its simulator source.");
+            var contact=RecordedMatch.Decode(bytes);
+            CheckGuardContactMarks(contact,expected);
+            Require(contact.Timeline.Knowledge.WindowBytes>0 && contact.Seed==approach.Seed &&
+                contact.StartTick==approach.EndTick && RecordedMatch.Hex(contact.Marks[0].Hash)==approach.FinalFingerprint,
+                "The original contact did not preserve terminal approach state and knowledge.");
+            var cursor=contact.Open(contact.StartTick,0);
+            var game=cursor.VerifiedGame;
+            var config=GuardTransitRules();
+            Require(cursor.RestoredTick==approach.EndTick && cursor.Tick==approach.EndTick && cursor.Applied==0 &&
+                !game.Solo && game.Participants.Paired && game.AllActiveSeatsReady && game.AudienceView().EventSerial==0 &&
+                game.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Min && game.Config.Equals(config) &&
+                game.CheckpointSurvey.MatchesDraw(ScenarioRules.DefaultSeed,false,config.CoverCount),
+                "The Guard approach lost its legal first-contact cursor or launch rules.");
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                int actor=seat==0 ? WestTransitGuard : EastTransitGuard;
+                int target=seat==0 ? EastTransitGuard : WestTransitGuard;
+                var march=approach.Inputs.Single(i=>i.Seat==seat && i.Order.Action==Maneuver.March);
+                var view=cursor.Observe(seat);
+                var guard=view.ReportedContact(actor);
+                var rival=view.ReportedContact(target);
+                Require(march.Order.Unit==actor && guard!=null && guard.Seat==seat && guard.Kind==Hull.Patrol &&
+                    guard.Fire==FirePolicy.Hold && At(guard,(march.Order.X,march.Order.Y)) && rival!=null &&
+                    rival.Health>0 && view.Layout.FireLine(guard.X,guard.Y,rival.X,rival.Y),
+                    "The Guard approach changed the assigned stands, fire policy or mutual contact.");
+            }
+            return (approach,game,expected);
+        }
+
+        // The explicit input verifier proves the full producer history once.
+        // Ordinary flight cases restore directly at the independent contact mark.
+        internal static void VerifyCombatArchiveApproach()
+        {
+            var (approach,contact,_)=OpenGuardArchive();
+            var cursor=new MatchCursor(approach);
+            cursor.Advance(approach.EndTick,approach.InputCount);
+            Require(cursor.Applied==approach.InputCount && cursor.Tick==approach.EndTick && cursor.RestoredTick==0,
+                "Guard approach verification skipped the original accepted commands.");
+            var live=cursor.VerifiedGame;
+            CheckFlightArchiveSample(FlightArchiveSample(live),contact,"verified approach contact");
+            static MatchKnowledge Window(Duel game) => MatchKnowledge.Window(game,MatchRecording.Checkpoint(game,0));
+            Require(Window(live).SameWindow(Window(contact)),"Guard contact lost original authorized knowledge.");
         }
 
         private static (byte[] state,string full,byte[] west,byte[] east) FlightArchiveSample(Duel game)
@@ -520,13 +685,16 @@ namespace Crossing
         {
             var live=new List<(byte[] state,string full,byte[] west,byte[] east)>();
             int cut=-1;
-            var tape=LegalGuardTransit(game=>{
+            var (_,contact,original)=OpenGuardArchive();
+            Scenario.StartTimedGameplay(contact);
+            var tape=RecordGuardContact(contact,GuardTransitRules(),contact.BoardCode,game=>{
                 var full=game.AudienceView();
                 if(cut<0 && full.Events.Count(e=>e.Tick==game.Tick && e.Phase==RidgeEventPhase.Segment)==2 &&
                     !full.Events.Any(e=>e.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire))
                     cut=game.Tick;
                 if(cut>=0) live.Add(FlightArchiveSample(game));
             });
+            CheckGuardContactMarks(tape,original);
             Require(cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
             // The last live round ends with Full and each seat's launch link.
             // A newer segment is within the cursor and still strictly ordered,
@@ -940,15 +1108,25 @@ namespace Crossing
             Console.WriteLine("PASS projectile replay, save, Watch, issue, mount and speed controls");
         }
 
-        internal static void CombatArchive()
+        internal static void CombatArchive() => Checks.RunFamilies("COMBAT_ARCHIVE");
+
+        internal static IEnumerable<Checks.Family> CombatArchiveFamilies()
+        {
+            yield return Checks.Family.Probe(CombatIssuesCase,nameof(CombatIssues));
+            yield return Checks.Family.Probe(LiveFlightArchiveCase,nameof(LiveFlightArchive));
+            yield return Checks.Family.Probe(ProjectileArchiveCase,nameof(ProjectileArchive));
+            yield return Checks.Family.Probe(VerifyCombatArchiveApproach);
+        }
+
+        private static void CombatIssuesCase() => InCombatArchiveFolder(CombatIssues);
+        private static void LiveFlightArchiveCase() =>
+            InCombatArchiveFolder(folder=>LiveFlightArchive(Path.Combine(folder,"travelling")));
+        private static void ProjectileArchiveCase() => InCombatArchiveFolder(ProjectileArchive);
+
+        private static void InCombatArchiveFolder(Action<string> test)
         {
             var temporary=Directory.CreateTempSubdirectory("Crossing-CombatSave-");
-            try
-            {
-                CombatIssues(temporary.FullName);
-                LiveFlightArchive(Path.Combine(temporary.FullName,"travelling"));
-                ProjectileArchive(temporary.FullName);
-            }
+            try { test(PhysicalFolder(temporary)); }
             finally { temporary.Delete(true); }
         }
 

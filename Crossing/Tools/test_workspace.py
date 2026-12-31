@@ -103,6 +103,7 @@ class Fixture(unittest.TestCase):
         catalogue = 'Crossing/Tests/Fixtures/Situations/catalogue.json'
         situation = {bundle+'source.json', bundle+'original.rcm', bundle+'inputs.json', bundle+'expected.json'}
         examples = {'Crossing/Tests/Fixtures/Scenarios/watch-clock/original.rcm',
+                    'Crossing/Tests/Fixtures/Scenarios/flight/contact.rcm',
                     'Crossing/Tests/Fixtures/PositionIssue/match.rcm'}
         expected.update(situation | examples | {catalogue})
         withheld = {'.agents/private.md', '.github/workflows/other.yml', 'design/private.md'}
@@ -128,6 +129,7 @@ class Fixture(unittest.TestCase):
             with mock.patch.object(ws, '_checkout_candidates', return_value=set()):
                 self.assertEqual(ws.export(cold, revision), approved)
             for kind, key in (('Unlisted recording', 'Crossing/Tests/capture.rcm'),
+                              ('Unlisted recording', 'Crossing/Tests/Fixtures/Scenarios/flight/capture.rcm'),
                               ('Unexpected saved situation', bundle+'extra.json'),
                               ('Unexpected saved situation', bundle+'nested/original.rcm'),
                               ('Incomplete or unlisted', bundle.replace('queued-intent/', 'wrong-id/')+'source.json')):
