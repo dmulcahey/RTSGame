@@ -156,7 +156,7 @@ PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
-                    "DuelChecks.IndustrialHarvest"),
+                    "DuelChecks.IndustrialHarvest", "DuelChecks.Endings"),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
@@ -186,7 +186,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
-                           "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks")
+                           "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks",
+                           "DuelChecks.Endings")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if owner == "DuelChecks.RidgeFocus":
             pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?)"

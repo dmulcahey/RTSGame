@@ -2590,9 +2590,10 @@ namespace Crossing
     {
         // Stage only the terminal losses and balances. The generated HQs,
         // pickup faces and receiving lanes remain those of a normal opening.
-        internal static Duel NoForces(int capable, bool depleted, Hull? survivor=null, bool crossfire=false)
+        internal static Duel NoForces(int capable, bool depleted, Hull? survivor=null, bool crossfire=false,
+            RidgeMap? survey=null)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:survey);
             foreach(int seat in new[]{0,1}) Scenario.Order(d,seat,new Directive(Maneuver.Commit,1));
             if(!d.AllActiveSeatsReady) throw new InvalidOperationException("Recovery opening conflict");
             using var edit=new Scenario.Edit(d);

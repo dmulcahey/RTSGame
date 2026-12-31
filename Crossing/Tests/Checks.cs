@@ -79,12 +79,13 @@ internal static partial class Checks
     private static readonly Family[] MatchStateCases = DuelChecks.MatchStateFamilies().ToArray();
     private static readonly Family[] ActorCases = DuelChecks.ActorStateFamilies().ToArray();
     private static readonly Family[] DenialCases = DuelChecks.FactionDenialFamilies().ToArray();
+    private static readonly Family[] EndingCases = DuelChecks.EndingFamilies().ToArray();
     private static readonly Family[] OpponentCases = DuelChecks.FactionOpponentFamilies().ToArray();
 
     private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch
     {
         "SCENARIOS" => ProjectCases.Concat(DenialCases).Concat(ActorCases).Concat(MatchStateCases),
-        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases).Concat(TargetCases),
+        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases).Concat(TargetCases).Concat(EndingCases),
         "RIDGE_SCENARIOS" or "RIDGE_MANAGED" => DoctrineCases,
         "RIDGE_OPENINGS" => OpponentCases,
         _ => Array.Empty<Family>()
@@ -104,7 +105,7 @@ internal static partial class Checks
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
         DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
         DuelChecks.FabricationChecks,
-        DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
+        DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
         DuelChecks.RaidRecovery
     };
 

@@ -479,6 +479,53 @@ namespace Crossing
                     "Both ready on the accepted occupied reservation opening before adverse controls",
                     DuelChecks.AtHarvestReservationOpeningCut, historyInputs:RidgeCapacity.PairedSeats,
                     verifyHistory:DuelChecks.VerifyHarvestReservationOpeningHistory));
+                foreach (int seat in new[] { 0, 1 })
+                {
+                    recipes.Add($"ending-facade-{seat}", Define(() => DuelChecks.AuthorEndingFacade(seat),
+                        "Adjacent fitted clinic lots before the live shore shot and no-fire ending",
+                        (d, x) => DuelChecks.AtEndingFacade(d, x, seat),
+                        historyInputs:3, verifyHistory:DuelChecks.VerifyEndingStartHistory));
+                    foreach (string mode in new[] { "coast", "paid-surveyor", "reserve-surveyor", "isolated-cutter",
+                        "guns-tower", "guns-short", "guns-compact", "pier-20000", "pier-24000", "pier-denied", "pier-hidden",
+                        "launch", "study-short", "study-paid", "salvage", "watch-ready" })
+                        recipes.Add($"ending-{mode}-{seat}", Define(() => DuelChecks.AuthorEndingStart(seat, mode),
+                            "Last coast after paired readiness and exhaustion, before the final order",
+                            (d, x) => DuelChecks.AtEndingStart(d, x, seat, mode),
+                            historyInputs:3, verifyHistory:DuelChecks.VerifyEndingStartHistory,
+                            scale:() => DuelChecks.EndingStartScale(seat, mode)));
+                }
+                foreach (bool miss in new[] { false, true })
+                    recipes.Add(miss ? "ending-guard-miss" : "ending-guard-hit",
+                        Define(() => DuelChecks.AuthorEndingGuard(miss),
+                            "Last Guard encounter before the final attack order",
+                            (d,x) => DuelChecks.AtEndingGuard(d,x,miss),
+                            historyInputs:5, verifyHistory:DuelChecks.VerifyEndingGuardHistory));
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"ending-delivery-{seat}", Define(() => DuelChecks.AuthorEndingDelivery(seat),
+                        "A fitted Dock and Skimmer before gathering the last shoal fragment",
+                        (d,x) => DuelChecks.AtEndingDelivery(d,x,seat),
+                        historyInputs:6, verifyHistory:DuelChecks.VerifyEndingDeliveryHistory));
+
+                foreach (bool clear in new[] { false, true })
+                    recipes.Add($"ending-last-watch-{(clear ? "clear" : "dawn")}",
+                        Define(() => DuelChecks.AuthorLastWatch(clear),
+                            "Paired tower observation before the first night or clear tick",
+                            (d,x) => DuelChecks.AtLastWatchCut(d,x,clear)));
+
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"ending-recovery-{seat}", Define(() => DuelChecks.AuthorRecoveryEdges(seat),
+                        "After paired readiness and the last yard and fragment, before grid and paid orders",
+                        (d,x) => DuelChecks.AtRecoveryEdgesCut(d,x,seat),
+                        historyInputs:3, verifyHistory:DuelChecks.VerifyRecoveryEdgesHistory));
+
+                foreach (int seat in new[] { 0, 1 })
+                foreach (string mode in new[] { "simultaneous", "one-short", "complete" })
+                    recipes.Add($"ending-terminal-volley-{seat}-{mode}",
+                        Define(() => DuelChecks.AuthorTerminalVolley(seat,mode),
+                            "After the exact paid construction lead when present, before the first last-site attack",
+                            (d,x) => DuelChecks.AtTerminalVolleyCut(d,x,seat,mode),
+                            historyInputs:mode=="simultaneous" ? 3 : 5,
+                            verifyHistory:(d,cut) => DuelChecks.VerifyTerminalVolleyHistory(d,cut,seat,mode)));
                 return recipes;
             }
 

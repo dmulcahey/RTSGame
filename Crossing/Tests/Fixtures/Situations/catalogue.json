@@ -396,6 +396,115 @@
     "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
     ],
+    "RIDGE_ROLES.DuelChecks.Endings.IsolatedVessels.0": [
+      "ending-coast-0",
+      "ending-isolated-cutter-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.IsolatedVessels.1": [
+      "ending-coast-1",
+      "ending-isolated-cutter-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastDelivery.0": [
+      "ending-delivery-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastDelivery.1": [
+      "ending-delivery-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastFacade.0": [
+      "ending-facade-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastFacade.1": [
+      "ending-facade-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastGuardRound.Concede": [
+      "ending-guard-hit"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastGuardRound.Hit": [
+      "ending-guard-hit"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastGuardRound.Miss": [
+      "ending-guard-miss"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastGuns.0": [
+      "ending-coast-0",
+      "ending-guns-tower-0",
+      "ending-guns-short-0",
+      "ending-guns-compact-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastGuns.1": [
+      "ending-coast-1",
+      "ending-guns-tower-1",
+      "ending-guns-short-1",
+      "ending-guns-compact-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastLaunch.0": [
+      "ending-launch-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastLaunch.1": [
+      "ending-launch-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastObserver.0": [
+      "ending-watch-ready-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastObserver.1": [
+      "ending-watch-ready-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastPassengers.0": [
+      "ending-coast-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastPassengers.1": [
+      "ending-coast-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastPier.0": [
+      "ending-pier-20000-0",
+      "ending-pier-24000-0",
+      "ending-pier-denied-0",
+      "ending-pier-hidden-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastPier.1": [
+      "ending-pier-20000-1",
+      "ending-pier-24000-1",
+      "ending-pier-denied-1",
+      "ending-pier-hidden-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastSalvage.0": [
+      "ending-salvage-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastSalvage.1": [
+      "ending-salvage-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastStudy.0": [
+      "ending-study-short-0",
+      "ending-study-paid-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastStudy.1": [
+      "ending-study-short-1",
+      "ending-study-paid-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.LastWatch": [
+      "ending-last-watch-dawn",
+      "ending-last-watch-clear"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.RecoveryEdges": [
+      "ending-recovery-0",
+      "ending-recovery-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.Surveyors.0": [
+      "ending-paid-surveyor-0",
+      "ending-reserve-surveyor-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.Surveyors.1": [
+      "ending-paid-surveyor-1",
+      "ending-reserve-surveyor-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.Endings.TerminalVolley": [
+      "ending-terminal-volley-0-simultaneous",
+      "ending-terminal-volley-0-one-short",
+      "ending-terminal-volley-0-complete",
+      "ending-terminal-volley-1-simultaneous",
+      "ending-terminal-volley-1-one-short",
+      "ending-terminal-volley-1-complete"
+    ],
     "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.0": [
       "power-cut-clinic-0"
     ],

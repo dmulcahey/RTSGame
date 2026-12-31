@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (352, 0, 774, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (409, 0, 717, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -136,7 +136,9 @@ class Dispatch(unittest.TestCase):
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
-            "RIDGE_ROLES": ("DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
+            "RIDGE_ROLES": ("DuelChecks.Endings.LastGuardRound.Miss", "DuelChecks.Endings.LastDelivery.0",
+                            "DuelChecks.Endings.IsolatedVessels.1", "DuelChecks.Endings.TerminalVolley",
+                            "DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
                             "DuelChecks.EscortBoundaryConvoy",
                             "DuelChecks.EscortBoundaryFirstFog", "DuelChecks.EscortBoundaryFirstOpen",
                             "DuelChecks.EscortBoundaryUnsafe",
@@ -161,7 +163,7 @@ class Dispatch(unittest.TestCase):
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 65}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 93}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
@@ -1464,6 +1466,97 @@ class Dispatch(unittest.TestCase):
         duplicated = dict(next(row for row in cases if row["selector"] == direct), predicate="wrong direct owner")
         coverage = measure(spans, extras=[duplicated])
         self.assertEqual(coverage["standingDirectAssertionsCovered"], 0)
+
+    def test_endings_require_each_terminal_outcome_and_keep_direct_ticks_out_of_speed_credit(self):
+        log = self.folder / "endings.log"
+        prefix = "RIDGE_ROLES.DuelChecks.Endings."
+        vessels = prefix + "IsolatedVessels.0"
+        delivery = prefix + "LastDelivery.1"
+        pier = prefix + "LastPier.0"
+        volley = prefix + "TerminalVolley"
+
+        def span(name, ticks, accepted=0, rejected=0, held=0):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=1_000, HeldSteps=held, ActorRows=3 * ticks,
+                        AcceptedOrders=accepted, RejectedOrders=rejected)
+
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        review = checkout.reviewed_gameplay(catalogue, {row[0]: row[4] for row in catalogue["managedRoutes"]})
+        cases = [row for row in review["caseBindings"] if row["root"] == "case:public/RIDGE_ROLES/DuelChecks.Endings"]
+        self.assertEqual(len(cases), 57)
+        self.assertEqual(sum(row["classification"] == "short-direct" for row in cases), 27)
+        self.assertTrue(all(row["selector"].startswith(prefix) for row in cases))
+        self.assertEqual({row["predicate"] for row in cases if row["predicate"].startswith("LastPier/")},
+                         {f"LastPier/seat-{seat}/{distance}" for seat in (0, 1) for distance in (20000, 24000)})
+
+        def measure(selector, spans, status="passed"):
+            timing = dict(CaseId=selector, Passed=True, Complete=True, SpanCount=len(spans), Spans=spans,
+                          SetupTicks=7, **{key: sum(row[key] for row in spans) for key in checkout.scenario.SPAN_TOTALS})
+            sample = dict(allDueResolved=False, caseBindings=deepcopy(cases))
+            checkout.account_gameplay_timing(sample, {"RIDGE_ROLES": dict(cases={selector: dict(status=status, timing=timing)})})
+            actual = {row["predicate"]: row["timing"] for row in sample["caseBindings"] if row["selector"] == selector}
+            return sample["timingCoverage"], actual
+
+        direct_spans = [
+            span("IsolatedVessel/seat-0/Ferry", 1, rejected=2, held=1),
+            span("IsolatedVessel/seat-0/Skimmer", 1, rejected=2, held=1),
+            span("SpentSea/seat-0", 1, rejected=2, held=1),
+            span("CutterWithReachableHQ/seat-0", 1),
+            span("IsolatedVessel/seat-0/Cutter", 1, rejected=2, held=1),
+        ]
+        live_spans = [
+            span("LastDelivery/seat-1/loading", 14, accepted=3),
+            span("LastDelivery/seat-1/lost-dock", 1, rejected=2, held=1),
+            span("LastDelivery/seat-1/retained-dock", 32),
+        ]
+        pier_spans = [
+            span("LastPier/seat-0/20000", 1, rejected=2, held=1),
+            span("LastPier/seat-0/20000-stock", 1),
+            span("LastPier/seat-0/24000-hidden", 3, accepted=3),
+            span("LastPier/seat-0/24000", 8, accepted=2),
+        ]
+        volley_spans = [
+            span(f"TerminalVolley/seat-{seat}/{mode}", 3, accepted=accepted, rejected=rejected)
+            for seat in (0, 1) for mode, accepted, rejected in (
+                ("simultaneous", 2, 1), ("one-short", 1, 1), ("complete", 2, 0))
+        ]
+        for selector, spans in ((vessels, direct_spans), (delivery, live_spans), (pier, pier_spans),
+                                (volley, volley_spans)):
+            with self.subTest(selector=selector):
+                witnesses = [f"PASS Ending {row['Name']}" for row in spans]
+                log.write_text("\n".join(witnesses))
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                for altered in (witnesses[1:], [*witnesses, witnesses[0]], witnesses[::-1]):
+                    log.write_text("\n".join(altered))
+                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                for altered in (spans[1:], [*spans[:-1], spans[0]], spans[::-1]):
+                    with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                        measure(selector, altered)
+
+        coverage, cases_by_name = measure(vessels, direct_spans)
+        self.assertEqual((coverage["shortDirectCovered"], coverage["shortDirectAtOrAboveThreshold"],
+                          coverage["atOrAboveThreshold"], coverage["liveTicks"]), (4, 0, 0, 0))
+        self.assertEqual(cases_by_name["IsolatedVessel/seat-0/Cutter"], dict(disposition="direct-assertion"))
+        coverage, cases_by_name = measure(delivery, live_spans)
+        self.assertEqual((coverage["covered"], coverage["setupTicks"], coverage["liveTicks"]), (2, 7, 47))
+        self.assertEqual(cases_by_name["LastDelivery/seat-1/retained-dock"]["liveTicks"], 46)
+        self.assertEqual(cases_by_name["LastDelivery/seat-1/lost-dock"]["liveTicks"], 1)
+        self.assertEqual(measure(delivery, live_spans, "reused")[0]["covered"], 0)
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(vessels, [dict(direct_spans[0], HeldSteps=0), *direct_spans[1:]])
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(delivery, [live_spans[0], dict(live_spans[1], RejectedOrders=1), live_spans[2]])
+        coverage, cases_by_name = measure(pier, pier_spans)
+        self.assertEqual((coverage["covered"], coverage["liveTicks"]), (2, 13))
+        self.assertEqual(cases_by_name["LastPier/seat-0/20000"]["liveTicks"], 2)
+        self.assertEqual(cases_by_name["LastPier/seat-0/24000"]["liveTicks"], 11)
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(pier, [pier_spans[0], dict(pier_spans[1], HeldSteps=1), *pier_spans[2:]])
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(pier, [*pier_spans[:2], dict(pier_spans[2], AcceptedOrders=1), pier_spans[3]])
+        self.assertEqual(measure(volley, volley_spans)[0]["shortDirectCovered"], 6)
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(volley, [*volley_spans[:2], dict(volley_spans[2], RejectedOrders=1), *volley_spans[3:]])
 
 
 class EditorOutcome(unittest.TestCase):

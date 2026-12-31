@@ -246,6 +246,13 @@ internal static partial class Checks
                 ValidateFamilies(suite, cases.Reverse().Select((f, i) => f with { Name = $"Equivalent.{i}" })
                     .Append(new Family("Added", () => { })).ToArray());
             }
+            if (suite == "RIDGE_ROLES")
+            {
+                var delivery = cases.Single(c => c.Name == "DuelChecks.Endings.LastDelivery.0");
+                var pier = cases.Single(c => c.Name == "DuelChecks.Endings.LastPier.1");
+                Reject(suite, cases.Where(c => c != delivery).ToArray());
+                Reject(suite, cases.Select(c => c == delivery ? c with { Test = pier.Test } : c).ToArray());
+            }
             if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
             if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_OPENINGS")
             {

@@ -351,7 +351,68 @@ STANDING_SELECTORS = {key: selector for selector, (key, _, _) in STANDING_CONTRA
 STANDING_DIRECT = {key: selector for selector, (key, spans, _) in STANDING_CONTRACTS.items() if not spans}
 
 
+ENDINGS_ROOT = "case:public/RIDGE_ROLES/DuelChecks.Endings"
+ENDINGS_PREFIX = "RIDGE_ROLES.DuelChecks.Endings."
+
+
+def ending_contracts():
+    for phase in ("hit", "miss", "concede"):
+        name = f"LastGuardRound/{phase}"
+        yield "LastGuardRound." + phase.capitalize(), name, name, True
+    for seat in (0, 1):
+        def spans(family, cases, *, ticket=None):
+            branch = f"{family}/seat-{seat}"
+            for suffix, owner, short in cases:
+                name = branch + suffix
+                yield ticket or f"{family}.{seat}", name, branch + owner, short
+
+        for family in ("PaidLastSurveyor", "ReserveLastSurveyor"):
+            yield from spans(family, (("", "", False),), ticket=f"Surveyors.{seat}")
+        vessel = f"IsolatedVessels.{seat}"
+        yield from spans("IsolatedVessel", (("/Ferry", "/Ferry", True), ("/Skimmer", "/Skimmer", True)), ticket=vessel)
+        yield from spans("SpentSea", (("", "", True),), ticket=vessel)
+        if seat == 0:
+            yield vessel, "CutterWithReachableHQ/seat-0", "IsolatedVessel/seat-0/Cutter", True
+        yield from spans("IsolatedVessel", (("/Cutter", "/Cutter", True),), ticket=vessel)
+        yield from spans("LastPassengers", (("", "", True),))
+        yield from spans("LastDelivery", (("/loading", "/retained-dock", False),
+                                          ("/lost-dock", "/lost-dock", False),
+                                          ("/retained-dock", "/retained-dock", False)))
+        yield from spans("LastGuns", (("/ship-v-land", "/ship-v-land", False),
+                                      ("/shore-v-boat", "/shore-v-boat", False),
+                                      ("/broadside-immediate", "/broadside", False),
+                                      ("/broadside", "/broadside", False),
+                                      ("/short-gun", "/broadside", False),
+                                      ("/short-gun-separated", "/broadside", False)))
+        yield from spans("LastFacade", (("/1-mm", "/1-mm", False), ("/0-mm", "/0-mm", False)))
+        yield from spans("LastPier", (("/20000", "/20000", False),
+                                      ("/20000-stock", "/20000", False),
+                                      ("/24000-hidden", "/24000", False),
+                                      ("/24000", "/24000", False)))
+        yield from spans("LastLaunch", (("", "", False),))
+        yield from spans("LastStudy", (("/unpaid", "/unpaid", True), ("/paid", "/paid", False)))
+        yield from spans("LastSalvage", (("/no-crew", "/no-crew", True), ("/crew", "/crew", False)))
+        yield from spans("LastObserver", tuple((f"/rate-{rate}", "", True) for rate in (10, 37, 80)) +
+                         (("/fresh", "", True),))
+        yield from spans("RecoveryEdges", (("", "", False),), ticket="RecoveryEdges")
+        yield from spans("TerminalVolley", tuple((f"/{mode}", f"/{mode}", True)
+                                               for mode in ("simultaneous", "one-short", "complete")),
+                         ticket="TerminalVolley")
+    for phase in ("dawn", "clear"):
+        yield "LastWatch", f"LastWatch/{phase}", f"LastWatch/{phase}", True
+
+
+ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS = {}, {}, {}
+for ticket, span, predicate, short in ending_contracts():
+    selector, leaf = ENDINGS_PREFIX + ticket, (ENDINGS_ROOT, predicate)
+    ENDINGS_SPANS.setdefault(selector, []).append(span)
+    ENDINGS_OWNERS.setdefault(selector, {}).setdefault(leaf, []).append(span)
+    ENDINGS_BINDINGS[leaf] = selector, short
+
+
 def shared_span_owners(selector):
+    if selector in ENDINGS_OWNERS:
+        return ENDINGS_OWNERS[selector]
     if selector in STANDING_CONTRACTS:
         key, spans, _ = STANDING_CONTRACTS[selector]
         return {key: spans} if spans else {}
@@ -594,6 +655,10 @@ def reviewed_gameplay(catalogue, admissions):
                 if root == FOCUS_GAMEPLAY_ROOT and name.startswith("StandingChecks/")}
     workspace.require(standing == dict.fromkeys(STANDING_SELECTORS, eligible),
                       "Missing or reclassified original StandingChecks case")
+    endings = {(root, name): kind for root, name, kind in additional if root == ENDINGS_ROOT}
+    workspace.require(endings == {key: short if direct else eligible
+                                  for key, (_, direct) in ENDINGS_BINDINGS.items()},
+                      "Missing or reclassified original Endings case")
     retake_cases = set()
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
@@ -601,6 +666,12 @@ def reviewed_gameplay(catalogue, admissions):
             selector = STANDING_SELECTORS[root, name]
             workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
                               f"Unregistered reviewed StandingChecks selector for {name}")
+            expected.append((root, name, selector))
+            continue
+        if (root, name) in endings:
+            selector, _ = ENDINGS_BINDINGS[root, name]
+            workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
+                              f"Unregistered reviewed Endings selector for {name}")
             expected.append((root, name, selector))
             continue
         if (root, name) in reviewed_partitions:
@@ -697,6 +768,10 @@ def reviewed_gameplay(catalogue, admissions):
             owners = shared_span_owners(selector)
             workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
                               f"Incomplete reviewed gameplay group for {selector}")
+        elif selector in ENDINGS_OWNERS:
+            owners = ENDINGS_OWNERS[selector]
+            workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
+                              f"Incomplete reviewed Endings group for {selector}")
         elif arm:
             names = {name for _, name in predicates}
             workspace.require(len(predicates) == 2 and len({root for root, _ in predicates}) == 1
@@ -1125,6 +1200,9 @@ def verify_reviewed_probe_outcomes(path, selector):
     elif selector in STANDING_CONTRACTS:
         prefix = ("PASS Standing ",)
         expected = (re.escape(STANDING_CONTRACTS[selector][2]),)
+    elif selector in ENDINGS_SPANS:
+        prefix = ("PASS Ending ",)
+        expected = tuple(re.escape(f"PASS Ending {name}") for name in ENDINGS_SPANS[selector])
     elif selector == WORKS_RECOVERY:
         prefix = ("PASS WorksRecoveryEdges/", "PASS both banks and factions:")
         expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in WORKS_RECOVERY_SPANS)
@@ -1243,6 +1321,74 @@ def roster_ai_timing(outcomes, members):
                 setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
 
 
+def verify_ending_transitions(selector, by_name, require_span):
+    for name in ENDINGS_SPANS[selector]:
+        family, *axes = name.split("/")
+        branch = axes[-1]
+        span = by_name[name]
+        workspace.require(span["ActorRows"] > 0, f"Missing occupied endings world for {name}")
+        # These controls advance once to a draw, then reject both late
+        # concessions and keep the exact terminal tick on a second Step.
+        if (family in ("IsolatedVessel", "SpentSea") or family == "LastDelivery" and branch == "lost-dock"
+                or family == "LastGuns" and branch == "short-gun-separated" or family == "LastPier" and branch == "20000"
+                or family == "LastFacade" and branch == "1-mm" or family == "LastStudy" and branch == "unpaid"):
+            require_span(span, ticks=1, accepted=0, rejected=2, held=1)
+            continue
+        match family:
+            case "LastGuardRound":
+                if branch == "concede":
+                    require_span(span, ticks=1, accepted=2, rejected=0, held=1)
+                else:
+                    require_span(span, minimum=2, accepted=2 if branch == "miss" else 1, rejected=0, held=1)
+            case "PaidLastSurveyor":
+                require_span(span, minimum=2, accepted=1, rejected=0)
+            case "ReserveLastSurveyor":
+                require_span(span, minimum=4, accepted=1, rejected=4, held=1)
+            case "CutterWithReachableHQ":
+                require_span(span, ticks=1, accepted=0, rejected=0)
+            case "LastPassengers":
+                require_span(span, minimum=3, accepted=2, rejected=0)
+            case "LastDelivery":
+                require_span(span, minimum=2 if branch == "loading" else 1,
+                             accepted=3 if branch == "loading" else 0, rejected=0)
+            case "LastGuns":
+                if branch == "broadside-immediate":
+                    require_span(span, ticks=1, accepted=0, rejected=0)
+                else:
+                    require_span(span, accepted=1, rejected=0)
+            case "LastFacade":
+                require_span(span, accepted=1, rejected=0)
+            case "LastPier":
+                if branch == "20000-stock":
+                    require_span(span, ticks=1, accepted=0, rejected=0)
+                elif branch == "24000-hidden":
+                    require_span(span, minimum=3, accepted=3, rejected=0)
+                else:
+                    require_span(span, minimum=2, accepted=2, rejected=0)
+            case "LastLaunch":
+                require_span(span, minimum=5, accepted=4, rejected=1)
+                workspace.require(span["LiveTicks"] % 2 == 1, f"Launch retry changed its funded duration for {name}")
+            case "LastStudy":
+                require_span(span, minimum=4, accepted=3, rejected=0)
+            case "LastSalvage":
+                if branch == "crew":
+                    require_span(span, minimum=2, accepted=2, rejected=0)
+                else:
+                    require_span(span, ticks=1, accepted=1, rejected=0)
+            case "LastObserver":
+                require_span(span, ticks=3 if branch == "fresh" else 1)
+            case "RecoveryEdges":
+                # The Far Shore seat also commissions the kiln before the haul.
+                require_span(span, minimum=5, accepted=12 if branch == "seat-0" else 11, rejected=3)
+            case "LastWatch":
+                require_span(span, ticks=6 if branch == "dawn" else 3, accepted=0, rejected=0)
+            case "TerminalVolley":
+                require_span(span, minimum=2, accepted=1 if branch == "one-short" else 2,
+                             rejected=0 if branch == "complete" else 1)
+            case _:
+                raise ValueError(f"Unknown ending transition for {name}")
+
+
 def verify_partition_transitions(selector, owners, by_name):
     def require_span(span, *, ticks=None, minimum=1, accepted=None, rejected=None, stable_rows=False, held=0):
         moved = span["LiveTicks"]
@@ -1255,6 +1401,9 @@ def verify_partition_transitions(selector, owners, by_name):
 
     if selector == LAND_ADMISSION:
         require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
+        return
+    if selector in ENDINGS_SPANS:
+        verify_ending_transitions(selector, by_name, require_span)
         return
     if selector == FIELD_ANGLES:
         for (_, predicate), (name,) in owners.items():
@@ -1385,7 +1534,9 @@ def verify_partition_transitions(selector, owners, by_name):
 def partition_gameplay_timing(selector, owners, row):
     """Split a verified ticket exactly once. Control runs stay with their observed case."""
     spans = row.get("Spans", ())
-    expected = [name for names in owners.values() for name in names]
+    # The delivery loading span belongs to the retained-dock leaf, with
+    # the lost-dock control executed between those two stages.
+    expected = ENDINGS_SPANS.get(selector, [name for names in owners.values() for name in names])
     workspace.require(row.get("SpanCount") == len(expected) and [s["Name"] for s in spans] == expected
                       and all(sum(s[k] for s in spans) == row[k] for k in scenario.SPAN_TOTALS),
                       f"Missing, reordered or inconsistent gameplay spans for {selector}")
@@ -1519,6 +1670,10 @@ def account_gameplay_timing(reviewed, managed_execution):
                     if row["LiveTicks"] <= 0 or row["LiveUs"] <= 0:
                         case["timing"] = dict(disposition="no-measured-transition")
                         continue
+                if short_direct and selector in ENDINGS_OWNERS:
+                    totals["shortDirectCovered"] += 1
+                    case["timing"] = dict(disposition="direct-assertion")
+                    continue
                 meets = row["LiveTicks"] * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * row["LiveUs"]
                 disposition = "at-or-above-threshold" if meets else "below-threshold"
                 evidence = dict(setupTicks=row["SetupTicks"], liveTicks=row["LiveTicks"], liveUs=row["LiveUs"])

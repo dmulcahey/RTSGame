@@ -1,0 +1,17 @@
+{
+  "Seat": 0,
+  "Mode": "complete",
+  "Home": 3,
+  "OtherHome": 4,
+  "Shooter": 16,
+  "Rival": 0,
+  "StandX": -1125000,
+  "StandY": -66800,
+  "ReplyX": 0,
+  "ReplyY": 0,
+  "Builder": 5,
+  "Depot": 21,
+  "LotX": -1135000,
+  "LotY": -55000,
+  "Travel": 2
+}

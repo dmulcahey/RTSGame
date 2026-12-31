@@ -39,19 +39,64 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private const int RecoveryEdgesProject=1;
+        internal sealed record RecoveryEdgesInputs(int Seat,int Lab,int Node);
+
+        private static RidgeConfig RecoveryEdgesRules() =>
+            Preset((GridField("doctrine.alloy"),RidgeConfig.Standard.Price(Hull.Worker)));
+
+        internal static (Duel Game,RecoveryEdgesInputs Inputs) AuthorRecoveryEdges(int seat)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RecoveryEdgesRules(),survey:survey);
+            if(d.Recording==null) Scenario.Record(d);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Last-yard readiness");
+            var tower=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Tower,seat==0?1:-1);
+            int lab=d.StageLastYard(seat,RecoveryEdgesProject,tower);
+            return (d,new RecoveryEdgesInputs(seat,lab,RidgeLayout.HomeNode(d.View(seat).HomePad)));
+        }
+
+        internal static bool AtRecoveryEdgesCut(Duel d,RecoveryEdgesInputs inputs,int seat)
+        {
+            if(inputs.Seat!=seat || d.SourceSeed!=0 || d.Tick!=0 || !d.AllActiveSeatsReady || !d.StagedSource || d.Solo || d.Paused ||
+                d.Winner!=RidgeOutcome.Playing || !d.Config.Equals(RecoveryEdgesRules())) return false;
+            var v=d.View(seat);
+            return inputs.Node==RidgeLayout.HomeNode(v.HomePad) && v.Remaining[inputs.Node]==1 &&
+                v.Stock==d.Config.Price(Hull.Worker) && v.Rare==d.Config.ProjectRare(RecoveryEdgesProject) &&
+                v.Research==0 && v.ReportedContact(inputs.Lab) is { Kind:Hull.Depot,BuildTicks:0 } lab && lab.Seat==seat &&
+                v.Units.Count(c=>c.Seat==seat)==2 && v.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Tower) &&
+                d.View(1-seat).Units.Count(c=>c.Seat==1-seat)==1;
+        }
+
+        internal static void VerifyRecoveryEdgesHistory(Duel d,RecordedMatch cut)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==d.Tick && cut.InputCount==3 && cut.Staged,
+                "Changed last-yard readiness and staging prefix");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Tick==0 && ready.Seat==seat && ready.Origin==InputOrigin.Player &&
+                    ready.Accepted && ready.Order.Same(Ready),"Missing last-yard readiness");
+            }
+            var yard=cut.Input(2);
+            Require(yard.Tick==0 && yard.Origin==InputOrigin.Fixture && yard.Accepted,"Missing last-yard staging");
+        }
+
         // Invoke RecoveryEdges() after GridChecks() in RidgeFocus.
         internal static void RecoveryEdges()
         {
-            const int project = 1;
+            const int project = RecoveryEdgesProject;
             int price = RidgeConfig.Standard.Price(Hull.Worker);
-            var rules = Preset((GridField("doctrine.alloy"), price));
+            RidgeMap? ground=null;
             for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
-                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Last-yard readiness");
-                var tower=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Tower,seat==0?1:-1);
-                int lab=d.StageLastYard(seat,project,tower);
-                int node=RidgeLayout.HomeNode(d.View(seat).HomePad);
+                string leaf=$"RecoveryEdges/seat-{seat}";
+                var (d,inputs)=Scenario.Situation.Load<RecoveryEdgesInputs>($"ending-recovery-{seat}",
+                    startGameplay:false,openingTerrain:ground);
+                Require(AtRecoveryEdgesCut(d,inputs,seat),"Changed last-yard recovery start");
+                ground??=d.CheckpointTerrain.DepositGround();
+                var rules=d.Config;
+                int lab=inputs.Lab,node=inputs.Node;
                 DuelView View() => d.View(seat);
                 Contact Yard() => Actor(d, seat, lab);
                 var opening = View();
@@ -59,6 +104,7 @@ namespace Crossing
                     $"Seat {seat} needs one visible raw fragment and worker fee, got {opening.Remaining[node]}, {opening.Stock}");
 
                 // One depot cannot supply this study. Its refund is the only way out.
+                using var gameplay=Scenario.TimedGameplay(d,leaf);
                 Order(d, seat, Maneuver.Grid, 0, RidgeGrid.Research);
                 Order(d, seat, Maneuver.Research, lab, project);
                 d.Step();
@@ -113,6 +159,7 @@ namespace Crossing
                     "Final delivery must pay once at default processing and leave the seam empty");
                 Order(d, seat, Maneuver.Concede, 0);
                 Require(d.Winner == 1 - seat && !View().DeadPosition, "Player resolution lost to a draw");
+                Console.WriteLine($"PASS Ending {leaf}");
             }
             Console.WriteLine("PASS both banks: last study refund, grid recovery, housed final load, empty return and concession");
         }
