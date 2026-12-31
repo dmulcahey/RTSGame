@@ -14,102 +14,6 @@ namespace Crossing
         internal static bool ReferenceCreated => reference.IsValueCreated;
     }
 
-    public static partial class Battlefield
-    {
-        private sealed class ScoutTrailTrace
-        {
-            internal readonly RidgeMap Land;
-            internal readonly (int X,int Y) Start,Goal;
-            internal int CachedCuts,CachedStops;
-            internal ScoutTrailTrace(RidgeMap land,(int X,int Y) start,(int X,int Y) goal)
-            { Land=land; Start=start; Goal=goal; }
-        }
-
-        [ThreadStatic] private static ScoutTrailTrace? scoutTrail;
-
-        internal static void DescribeScoutTrail(RidgeMap land,(int X,int Y) start,(int X,int Y) goal,Action test)
-        {
-            var previous=scoutTrail;
-            var trace=new ScoutTrailTrace(land,start,goal);
-            scoutTrail=trace;
-            try { test(); }
-            finally
-            {
-                scoutTrail=previous;
-                Console.WriteLine($"SCOUT search reused lattice cuts={trace.CachedCuts}, terminal stops={trace.CachedStops}");
-            }
-        }
-
-        private static bool TracedTrail(double sx,double sy,double tx,double ty,bool reverse=false) =>
-            scoutTrail is { } trace && (sx,sy)==(reverse ? trace.Goal : trace.Start) &&
-            (tx,ty)==(reverse ? trace.Start : trace.Goal);
-
-        static partial void RepeatedStop() { if(scoutTrail is { } trace) trace.CachedStops++; }
-
-        static partial void LatticeCut(bool reverse,bool paired,bool reused)
-        {
-            if(reused && scoutTrail is { } trace) trace.CachedCuts++;
-        }
-
-        static partial void TrailFrontier(double sx,double sy,double tx,double ty,bool reverse,int pitch,int limit,
-            TrailPoint[] points,int count,bool full,bool closed)
-        {
-            if(!TracedTrail(sx,sy,tx,ty,reverse)) return;
-            int left=points[0].X,right=left,top=points[0].Y,bottom=top,closest=0;
-            double nearest=double.PositiveInfinity;
-            for(int i=0;i<count;i++)
-            {
-                ref var p=ref points[i];
-                left=Math.Min(left,p.X); right=Math.Max(right,p.X);
-                top=Math.Min(top,p.Y); bottom=Math.Max(bottom,p.Y);
-                double distance=Length(tx-p.X,ty-p.Y);
-                if(distance<nearest) { nearest=distance; closest=i; }
-            }
-            Console.WriteLine($"SCOUT frontier reverse={reverse} pitch={pitch} cells={count}/{limit} full={full} closedEnd={closed} " +
-                $"bounds={left},{top}..{right},{bottom} closest={points[closest].X},{points[closest].Y} remainingMm={nearest:F0}");
-            if(pitch==RidgeMap.AccessPitch && limit==2*TrailSide)
-            {
-                var land=scoutTrail!.Land;
-                var portals=land.ConvoyWalls(Hull.Scout).Portals;
-                if(portals!=null)
-                    foreach(ref readonly var leg in portals.Forward)
-                        if(leg.Turns) Console.WriteLine($"SCOUT landing reverse={reverse} span={leg.Span} " +
-                            $"{leg.From.Turn} tie={Tie(leg.From.Turn)} {leg.To.Turn} tie={Tie(leg.To.Turn)}");
-
-                (int X,int Y)? Tie((int X,int Y) turn)
-                {
-                    const int reach=1<<RidgeTileRanges.Shift;
-                    (int X,int Y)? tie=null;
-                    double best=double.PositiveInfinity;
-                    for(int i=1;i<count;i++)
-                    {
-                        ref var p=ref points[i];
-                        int dx=turn.X-p.X,dy=turn.Y-p.Y;
-                        if(Math.Abs(dx)>reach || Math.Abs(dy)>reach) continue;
-                        double distance=Length(dx,dy);
-                        if(distance>=best) continue;
-                        bool clear=reverse ? RidgeConvoy.Clear(land,Hull.Scout,turn.X,turn.Y,p.X,p.Y) :
-                            RidgeConvoy.Clear(land,Hull.Scout,p.X,p.Y,turn.X,turn.Y);
-                        if(clear) { tie=(p.X,p.Y); best=distance; }
-                    }
-                    return tie;
-                }
-            }
-        }
-
-        static partial void TrailJoined(double sx,double sy,double tx,double ty,bool found,bool full,int matched)
-        {
-            if(TracedTrail(sx,sy,tx,ty)) Console.WriteLine($"SCOUT opposing join found={found} reverseFull={full} match={matched}");
-        }
-
-        static partial void TrailPortal(double sx,double sy,int tx,int ty,int span,(int X,int Y) from,
-            (int X,int Y) to,bool deck,RouteResolution? entry,RouteResolution? exit)
-        {
-            if(TracedTrail(sx,sy,tx,ty))
-                Console.WriteLine($"SCOUT portal {span} {from}->{to} deckClear={deck} entry={entry} exit={exit}");
-        }
-    }
-
     public static partial class DuelChecks
     {
         // Cover a disjoint travel band, a remote harbour district and a
@@ -155,12 +59,9 @@ namespace Crossing
             Require(blocked.Resolution==Battlefield.RouteResolution.Unreachable && blocked.AsStack()==null,
                 "A known occupied Scout pickup was accepted or left incomplete");
 
+            int paths=0;
             var checkpoint=new Duel(deployment).CaptureCheckpoint();
-            Battlefield.DescribeScoutTrail(land,from,target,()=>
-            {
-                int paths=0;
-                ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
-            });
+            ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
             Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
         }
 
