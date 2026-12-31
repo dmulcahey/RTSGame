@@ -150,6 +150,13 @@ namespace Crossing
                         Define(() => DuelChecks.AuthorHarvestSightGather(fog),
                             "Ready harvest crew before the first Gather",
                             (d, x) => x.Fog == fog && DuelChecks.AtHarvestSightGatherCut(d, x)));
+                recipes.Add("frontier-receiving-traffic", Define(DuelChecks.AuthorFrontierReceivingTraffic,
+                    "Loaded worker with disclosed gun before Gather and matched parked-worker alternatives",
+                    DuelChecks.AtFrontierReceivingTrafficCut));
+                recipes.Add("harvest-pickup-recovery", Define(DuelChecks.AuthorPortablePickupRecovery,
+                    "Ordinary Gather has claimed the first face before the matched blockage retry",
+                    DuelChecks.AtPortablePickupRecoveryCut, historyInputs:6,
+                    verifyHistory:DuelChecks.VerifyPortablePickupRecoveryHistory));
                 recipes.Add("harvest-recorded-supply", Define(DuelChecks.AuthorHarvestRecordedSupply,
                     "Commissioned receivers and paid Thimble before loading", DuelChecks.AtHarvestRecordedSupplyCut,
                     historyInputs:5, verifyHistory:DuelChecks.VerifyHarvestRecordedSupplyHistory));

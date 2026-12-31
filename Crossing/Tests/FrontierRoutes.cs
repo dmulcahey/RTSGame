@@ -245,16 +245,20 @@ namespace Crossing
             }
         }
 
-        // The loaded order should steer around both the disclosed gun and the
-        // parked worker on the usual detour. The same foreign body is staged
-        // outside all authorized sight in the comparison.
-        private static void FrontierReceivingTraffic()
-        {
-            const int seat=0;
-            var config=Preset((GridField("fog"),1),(GridField("sightPercent"),50),
+        private const string FrontierReceivingRecipe="frontier-receiving-traffic";
+        internal sealed record FrontierReceivingInputs(int Tick,ulong Survey,int Home,int Node,int Crew,
+            int Yard,int Carrier,int Gun,int Scout,int X,int Y,int ParkX,int ParkY);
+
+        private static RidgeConfig FrontierReceivingRules() =>
+            Preset((GridField("fog"),1),(GridField("sightPercent"),50),
                 (GridField("highSight"),0),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("startAlloy"),0));
-            var game=CrossingMatch(RidgeMap.Generate(ProjectSeed),config);
+
+        internal static (Duel Game,FrontierReceivingInputs Inputs) AuthorFrontierReceivingTraffic()
+        {
+            const int seat=0;
+            var config=FrontierReceivingRules();
+            var game=CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Generate(ProjectSeed)),config);
             var opening=game.View(seat);
             var map=opening.Layout;
             var crew=Own(game,seat,Hull.Worker);
@@ -285,83 +289,142 @@ namespace Crossing
             int yard=game.StageReceivingDepot(Depot(x,y));
             int carrier=game.StageCrossingActor(seat,Hull.Worker,from.X,from.Y,ore:true);
             int gun=game.StageCrossingActor(1-seat,Hull.Patrol,x-inset,y);
-            game.StageCrossingActor(seat,Hull.Scout,x-inset,y-sight*3/4);
-            var prepared=game.CaptureCheckpoint();
-            Require(game.View(seat).ReportedContact(gun)!=null,"Receiving control lacks the disclosed gun");
-
-            (int X,int Y)[] Dispatch(Duel branch)
-            {
-                Order(branch,seat,Maneuver.Gather,carrier,node);
-                var load=branch.HarvestSample(carrier);
-                var path=branch.OrderedNorth(carrier);
-                Require(load.Cargo==7 && load.Receiver==yard && path.Length>1,
-                    "Loaded return did not choose the test depot and a detour");
-                return path;
-            }
-
-            var unblocked=Dispatch(Scenario.Staged(prepared.Restore()));
-            var target=unblocked[unblocked.Length-1];
-            var physical=RidgeConvoy.Plan(game.View(seat).Layout,Hull.Worker,
-                from.X,from.Y,target.X,target.Y);
-            Require(physical!=null && !FrontierCampus.Safe(game.View(seat),crew.Speed,from.X,from.Y,physical),
-                "The disclosed gun did not require a detour to the same receiving stand");
+            int scout=game.StageCrossingActor(seat,Hull.Scout,x-inset,y-sight*3/4);
+            var report=game.View(seat);
+            Require(report.ReportedContact(gun)!=null,"Receiving control lacks the disclosed gun");
+            var probe=game.CaptureCheckpoint().Restore();
+            probe.RestoreKnowledge(game.CaptureKnowledge());
+            (int X,int Y)[] unblocked;
+            using(Scenario.TimingFixture(probe))
+                unblocked=DispatchReceivingTraffic(probe,carrier,node,yard);
+            var physical=ReceivingTerrainRoute(report,crew.Speed,from,unblocked[^1]);
             int clearance=Duel.Gap(Hull.Worker,Hull.Worker,map.Scale);
-            bool Hits(IEnumerable<(int X,int Y)> path,(int X,int Y) body)
-            {
-                var a=from;
-                foreach(var b in path)
-                {
-                    double dx=b.X-a.X,dy=b.Y-a.Y;
-                    double share=Math.Clamp(((body.X-a.X)*dx+(body.Y-a.Y)*dy)/
-                        Math.Max(1,dx*dx+dy*dy),0,1);
-                    if(Battlefield.Length(body.X-a.X-share*dx,body.Y-a.Y-share*dy)<clearance)
-                        return true;
-                    a=b;
-                }
-                return false;
-            }
-
-            int padding=clearance+2;
-            (int L,int T,int R,int B) Box((int X,int Y) p) =>
-                (p.X-padding,p.Y-padding,p.X+padding,p.Y+padding);
-            bool CrossesBox(IEnumerable<(int X,int Y)> path,(int X,int Y) p)
-            {
-                var a=from;
-                var walls=new[]{Box(p)};
-                foreach(var b in path)
-                {
-                    if(!Battlefield.Clear(walls,a.X,a.Y,b.X,b.Y)) return true;
-                    a=b;
-                }
-                return false;
-            }
             // Pick a legal, unobserved position on a real detour. Keep the
             // original approach clear so only the threat reroute must change.
-            (int X,int Y)? parked=null;
             var end=from;
             foreach(var corner in unblocked)
             {
                 for(int fraction=1;fraction<=8;fraction++)
                 {
                     var p=(X:end.X+(corner.X-end.X)*fraction/8,Y:end.Y+(corner.Y-end.Y)*fraction/8);
-                    if(!Duel.InReceiverTrafficRange(p.X-from.X,p.Y-from.Y) ||
-                        Battlefield.Length(p.X-from.X,p.Y-from.Y)<=clearance ||
-                        RidgeVision.Current(game.View(seat),p.X,p.Y) ||
-                        !game.OpenForStage(carrier,p.X,p.Y) || CrossesBox(physical!,p)) continue;
-                    parked=p;
-                    break;
+                    if(!ReceivingParkingFits(game,report,carrier,from,p,clearance,physical)) continue;
+                    return (game,new FrontierReceivingInputs(game.Tick,game.CheckpointTerrain.SurveyStamp,
+                        opening.HomePad,node,crew.Id,yard,carrier,gun,scout,from.X,from.Y,p.X,p.Y));
                 }
-                if(parked.HasValue) break;
                 end=corner;
             }
-            Require(parked.HasValue,"Receiving control did not find a hidden parking position on the detour");
-            var body=parked.GetValueOrDefault();
+            throw new InvalidOperationException("Receiving control did not find a hidden parking position on the detour");
+        }
+
+        internal static bool AtFrontierReceivingTrafficCut(Duel game,FrontierReceivingInputs inputs)
+        {
+            const int seat=0;
+            if(game.Tick!=inputs.Tick || game.SourceSeed!=ProjectSeed ||
+                game.CheckpointTerrain.SurveyStamp!=inputs.Survey || !game.StagedSource ||
+                !game.AllActiveSeatsReady || game.Solo || !game.Config.Equals(FrontierReceivingRules())) return false;
+            var report=game.View(seat);
+            return report.HomePad==inputs.Home && HomeNode(report.HomePad)==inputs.Node &&
+                report.HomeWorks.Phase==SitePhase.Cold && report.Stock==0 && report.Delivered==0 &&
+                report.ReportedContact(inputs.Crew) is {Seat:seat,Kind:Hull.Worker,Cargo:0} &&
+                report.ReportedContact(inputs.Carrier) is {Seat:seat,Kind:Hull.Worker,Cargo:7,State:Work.Idle} carrier &&
+                (carrier.X,carrier.Y)==(inputs.X,inputs.Y) && game.OrderedNorth(inputs.Carrier).Length==0 &&
+                report.ReportedContact(inputs.Yard) is {Seat:seat,Kind:Hull.Depot,BuildTicks:0} &&
+                report.ReportedContact(inputs.Gun) is {Seat:1,Kind:Hull.Patrol} &&
+                report.ReportedContact(inputs.Scout) is {Seat:seat,Kind:Hull.Scout} &&
+                !RidgeVision.Current(report,inputs.ParkX,inputs.ParkY);
+        }
+
+        private static (int X,int Y)[] DispatchReceivingTraffic(Duel game,int carrier,int node,int yard)
+        {
+            Order(game,0,Maneuver.Gather,carrier,node);
+            var load=game.HarvestSample(carrier);
+            var path=game.OrderedNorth(carrier);
+            Require(load.Cargo==7 && load.Receiver==yard && path.Length>1,
+                "Loaded return did not choose the test depot and a detour");
+            return path;
+        }
+
+        private static Stack<(int X,int Y)> ReceivingTerrainRoute(DuelView report,int speed,
+            (int X,int Y) from,(int X,int Y) target)
+        {
+            var route=RidgeConvoy.Plan(report.Layout,Hull.Worker,from.X,from.Y,target.X,target.Y);
+            Require(route!=null && !FrontierCampus.Safe(report,speed,from.X,from.Y,route),
+                "The disclosed gun did not require a detour to the same receiving stand");
+            return route!;
+        }
+
+        private static (int L,int T,int R,int B) ReceivingTrafficBox((int X,int Y) body,int clearance)
+        {
+            int padding=clearance+2;
+            return (body.X-padding,body.Y-padding,body.X+padding,body.Y+padding);
+        }
+
+        private static bool ReceivingParkingFits(Duel game,DuelView report,int carrier,(int X,int Y) from,
+            (int X,int Y) body,int clearance,IEnumerable<(int X,int Y)> physical)
+        {
+            if(!Duel.InReceiverTrafficRange(body.X-from.X,body.Y-from.Y) ||
+                Battlefield.Length(body.X-from.X,body.Y-from.Y)<=clearance ||
+                RidgeVision.Current(report,body.X,body.Y) || !game.OpenForStage(carrier,body.X,body.Y)) return false;
+            var walls=new[]{ReceivingTrafficBox(body,clearance)};
+            var a=from;
+            foreach(var b in physical)
+            {
+                if(!Battlefield.Clear(walls,a.X,a.Y,b.X,b.Y)) return false;
+                a=b;
+            }
+            return true;
+        }
+
+        // The loaded order should steer around both the disclosed gun and the
+        // parked worker on the usual detour. The same foreign body is staged
+        // outside all authorized sight in the comparison.
+        private static void FrontierReceivingTraffic()
+        {
+            const int seat=0;
+            var (game,inputs)=Scenario.Situation.Load<FrontierReceivingInputs>(FrontierReceivingRecipe,startGameplay:false);
+            Require(AtFrontierReceivingTrafficCut(game,inputs),"Wrong loaded return before Gather");
+            var config=game.Config;
+            var view=game.View(seat);
+            var crew=Actor(game,seat,inputs.Crew);
+            var prepared=game.CaptureCheckpoint();
+            var knowledge=game.CaptureKnowledge();
+            var from=(X:inputs.X,Y:inputs.Y);
+            var body=(X:inputs.ParkX,Y:inputs.ParkY);
+            int carrier=inputs.Carrier,gun=inputs.Gun;
+            int clearance=Duel.Gap(Hull.Worker,Hull.Worker,view.Layout.Scale);
+            (int X,int Y)[] unblocked;
+            using(Scenario.TimedGameplay(game,"receiving-unblocked"))
+                unblocked=DispatchReceivingTraffic(game,carrier,inputs.Node,inputs.Yard);
+            var target=unblocked[^1];
+            var physical=ReceivingTerrainRoute(view,crew.Speed,from,target);
+            bool Hits(IEnumerable<(int X,int Y)> path,(int X,int Y) point)
+            {
+                var a=from;
+                foreach(var b in path)
+                {
+                    double dx=b.X-a.X,dy=b.Y-a.Y;
+                    double share=Math.Clamp(((point.X-a.X)*dx+(point.Y-a.Y)*dy)/
+                        Math.Max(1,dx*dx+dy*dy),0,1);
+                    if(Battlefield.Length(point.X-a.X-share*dx,point.Y-a.Y-share*dy)<clearance)
+                        return true;
+                    a=b;
+                }
+                return false;
+            }
             Require(Hits(unblocked,body),"The parking position does not obstruct the unblocked detour");
 
             foreach(bool known in new[]{false,true})
             {
-                var branch=Scenario.Staged(prepared.Restore());
+                var branch=prepared.Restore();
+                branch.RestoreKnowledge(knowledge);
+                if(!known)
+                    Require(ReceivingParkingFits(branch,view,carrier,from,body,clearance,physical),
+                        "Saved parking position is exposed or blocks the original approach");
                 int blocker=branch.StageCrossingActor(known ? seat : 1-seat,Hull.Worker,body.X,body.Y);
+                using var recording=Scenario.Record(branch);
+                string mode=known ? "reported-worker" : "undisclosed-worker";
+                Scenario.Situation.CompareBranch(FrontierReceivingRecipe,branch,mode);
+                using var timing=Scenario.TimedGameplay(branch,mode);
                 var report=branch.View(seat);
                 Require((report.ReportedContact(blocker)!=null)==known &&
                     branch.ReportsParkedWorker(carrier,blocker)==known && report.ReportedContact(gun)!=null,
@@ -371,11 +434,11 @@ namespace Crossing
                     // Prove the chosen depot still offers a swept, covered leg
                     // even when the reported obstruction participates.
                     var alternate=FrontierCampus.Plan(new FrontierCampus.Survey(report),crew.Speed,
-                        from.X,from.Y,target.X,target.Y,new(){Box(body)});
+                        from.X,from.Y,target.X,target.Y,new(){ReceivingTrafficBox(body,clearance)});
                     Require(alternate!=null && !Hits(alternate,body),
                         "Fixture blocks all protected paths into the chosen receiving stand");
                 }
-                var path=Dispatch(branch);
+                var path=DispatchReceivingTraffic(branch,carrier,inputs.Node,inputs.Yard);
                 if(!known)
                 {
                     Require(path.SequenceEqual(unblocked),"Undisclosed worker changed the loaded route");

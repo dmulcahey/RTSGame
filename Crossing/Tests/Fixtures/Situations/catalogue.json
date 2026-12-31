@@ -103,8 +103,14 @@
     "HARVEST_LANES.ConstructionSupply.ThirdCrew": [
       "harvest-construction-opening"
     ],
+    "HARVEST_LANES.FrontierReceivingTraffic": [
+      "frontier-receiving-traffic"
+    ],
     "HARVEST_LANES.PaidSite": [
       "harvest-paid-depot"
+    ],
+    "HARVEST_LANES.PickupRecovery": [
+      "harvest-pickup-recovery"
     ],
     "HARVEST_LANES.RecordedSupply": [
       "harvest-recorded-supply"

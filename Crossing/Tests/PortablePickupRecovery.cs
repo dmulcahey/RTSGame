@@ -47,38 +47,24 @@ namespace Crossing
     public static partial class DuelChecks
     {
         private const int PortableFreeLane=2;
+        private const string PortablePickupRecipe="harvest-pickup-recovery";
 
-        private sealed class PickupSetup
-        {
-            internal readonly Duel Game;
-            internal readonly int Seat, Node, Away, Gap, Carrier, Blocker;
-            internal readonly (int X,int Y)[] Faces;
-            internal readonly (int X,int Y) Contact;
+        internal sealed record PortablePickupInputs(int Draw,int Seat,int Node,int Carrier,int Blocker);
+        private sealed record PickupSetup(int Seat,int Node,(int X,int Y)[] Faces,int Away,int Gap,
+            (int X,int Y) Contact,int Carrier,int Blocker);
 
-            internal PickupSetup(Duel game,int seat,int node,(int X,int Y)[] faces,
-                int away,int gap,(int X,int Y) contact,int carrier,int blocker)
-            {
-                Game=game;
-                Seat=seat;
-                Node=node;
-                Faces=faces;
-                Away=away;
-                Gap=gap;
-                Contact=contact;
-                Carrier=carrier;
-                Blocker=blocker;
-            }
-        }
+        private static RidgeConfig PortablePickupRules() =>
+            Preset((GridField("startingWorkers"),1),(GridField("startingGuards"),0),
+                (GridField("fog"),0),(GridField("weatherTicks"),0));
 
         // Materialize the nominal source through the same validated
         // authority path as SupplyBid, then hold the actual occupied
-        // pre-branch situation. No file or previous run is a test input.
-        private static PickupSetup OpenPortablePickup()
+        // pre-branch situation for both outcomes.
+        internal static (Duel Game,PortablePickupInputs Inputs) AuthorPortablePickupRecovery()
         {
-            var rules=Preset((GridField("startingWorkers"),1),(GridField("startingGuards"),0),
-                (GridField("fog"),0),(GridField("weatherTicks"),0));
             var authority=FreezeSupplyGeometry(RidgeMap.Reference);
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:authority,deployments:0);
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,PortablePickupRules(),survey:authority,deployments:0);
+            Scenario.Record(d);
             CommitRoster(d);
             Require(d.Deployment?.RequestedDraw==0 && d.CheckpointTerrain.SameDeposits(authority),
                 "The authored pickup must use the declared synthetic authority and requested opening");
@@ -155,22 +141,78 @@ namespace Crossing
                     "Synthetic origin or common blocked/free geometry was lost");
                 Console.WriteLine($"PICKUP_COMMON draw={d.StartDraw} seat={seat} node={node} start={start} " +
                     $"fingerprint={RecordedMatch.Hex(MatchRecording.Fingerprint(d))}");
-                return new PickupSetup(d,seat,node,faces,away,gap,contact,carrier,blocker);
+                return (d,new PortablePickupInputs(d.StartDraw,seat,node,carrier,blocker));
             }
             throw new InvalidOperationException("The frozen two-seat reference opening offers no legal common pickup control.");
+        }
+
+        internal static bool AtPortablePickupRecoveryCut(Duel game,PortablePickupInputs input)
+        {
+            if(game.Tick!=1 || !game.StagedSource || !game.AllActiveSeatsReady || game.Solo ||
+                !game.Participants.Paired || game.StartDraw!=input.Draw || !game.Config.Equals(PortablePickupRules()) ||
+                (uint)input.Seat>=RidgeCapacity.PairedSeats) return false;
+            var terrain=game.CheckpointTerrain;
+            var reference=RidgeMap.Reference;
+            if(!terrain.HasPrivateDeposits || !terrain.SameSurvey(reference) ||
+                !Enumerable.Range(0,terrain.SiteTotal).All(i=>terrain.Site(i)==reference.Site(i) && terrain.DepositYield(i)==0))
+                return false;
+            var view=game.View(input.Seat);
+            if(input.Node!=HomeNode(view.HomePad) ||
+                view.ReportedContact(input.Carrier) is not {Kind:Hull.Worker,Cargo:0} carrier || carrier.Seat!=input.Seat ||
+                view.ReportedContact(input.Blocker) is not {Kind:Hull.Patrol} blocker || blocker.Seat!=input.Seat) return false;
+            var setup=ReadPortablePickup(game,input);
+            var first=game.PortablePickupProbe(input.Carrier,0);
+            return setup.Away!=0 && setup.Faces.All(p=>p.Y==setup.Faces[0].Y) && At(blocker,setup.Contact) &&
+                carrier.NodeId==input.Node && (carrier.TargetX,carrier.TargetY)==setup.Faces[0] &&
+                first.Slot==0 && first.Stalled==0 && first.Body==input.Blocker &&
+                game.PortablePickupProbe(input.Carrier,1).Body==input.Blocker &&
+                game.PortablePickupProbe(input.Carrier,PortableFreeLane).Body==0 &&
+                game.PortablePickupProbe(input.Carrier,3).Body!=0 && game.PortablePickupProbe(input.Carrier,4).Body!=0;
+        }
+
+        private static PickupSetup ReadPortablePickup(Duel game,PortablePickupInputs input)
+        {
+            var map=game.View(input.Seat).Layout;
+            var faces=Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(input.Node,i)).ToArray();
+            var contact=((faces[0].X+faces[1].X)/2,(faces[0].Y+faces[1].Y)/2);
+            int away=Math.Sign(faces[0].Y-map.Site(input.Node).Y);
+            return new PickupSetup(input.Seat,input.Node,faces,away,Duel.Gap(Hull.Worker,Hull.Patrol,map.Scale),
+                contact,input.Carrier,input.Blocker);
+        }
+
+        internal static void VerifyPortablePickupRecoveryHistory(Duel game,RecordedMatch prefix)
+        {
+            VerifyHarvestReadiness(game,prefix,inputs:6);
+            Require(prefix.Staged,"Pickup recovery lost its synthetic stage origin");
+            foreach(int index in new[]{2,3,5})
+            {
+                var fixture=prefix.Input(index);
+                Require(fixture.Tick==1 && fixture.Seat==-1 && fixture.Origin==InputOrigin.Fixture && fixture.Accepted,
+                    $"Pickup recovery lost its valid setup edit {index}");
+            }
+            var gather=prefix.Input(4);
+            Require(gather.Tick==1 && gather.Origin==InputOrigin.Player && gather.Accepted && (uint)gather.Seat<RidgeCapacity.PairedSeats &&
+                game.View(gather.Seat).ReportedContact(gather.Order.Unit) is {Kind:Hull.Worker} carrier && carrier.Seat==gather.Seat &&
+                carrier.NodeId==HomeNode(game.View(gather.Seat).HomePad) && game.PortablePickupProbe(carrier.Id,0).Slot==0 &&
+                gather.Order.Same(new Directive(Maneuver.Gather,carrier.Id,HomeNode(game.View(gather.Seat).HomePad),flags:OrderFlags.Direct)),
+                "Pickup recovery lost the original accepted Gather claim");
         }
 
         // The matched control starts both outcomes from one checked
         // authored situation, with independent mutable state per branch.
         private static void PortablePickupRecoveryMatched()
         {
-            var setup=OpenPortablePickup();
-            var situation=new Scenario.Situation("r55/traffic/pickup-recovery",3,Scenario.Origin.Authored);
-            var input=situation.Capture(setup.Game);
-            var free=situation.Restore(input);
-            var occupied=situation.Restore(input);
-            Require(!ReferenceEquals(free,occupied) && setup.Game.SaveState().SequenceEqual(free.SaveState()) &&
-                free.SaveState().SequenceEqual(occupied.SaveState()),"The two pickup controls did not begin from one identical occupied cut");
+            var (free,input)=Scenario.Situation.Load<PortablePickupInputs>(PortablePickupRecipe,startGameplay:false);
+            using var freeJournal=free.Recording!;
+            var setup=ReadPortablePickup(free,input);
+            var checkpoint=free.CaptureCheckpoint();
+            var occupied=checkpoint.Restore();
+            occupied.RestoreKnowledge(free.CaptureKnowledge());
+            Require(!ReferenceEquals(free,occupied) && checkpoint.State.SequenceEqual(occupied.SaveState()),
+                "The two pickup controls did not begin from one identical occupied cut");
+            RequireHarvestCut(free,occupied);
+            using var occupiedJournal=Scenario.Record(occupied);
+            Scenario.Situation.CompareBranch(PortablePickupRecipe,occupied,"occupied");
             PortablePickupRecovery(setup,free,allOccupied:false);
             PortablePickupRecovery(setup,occupied,allOccupied:true);
         }
@@ -200,6 +242,7 @@ namespace Crossing
             {
                 var d=situation.Restore(input);
                 int foreign=d.StageLandmarkActor(1-seat,Hull.Worker,lane.p.X,lane.p.Y);
+                using var gameplay=Scenario.TimedGameplay(d,order ? "pickup-disclosed-departing" : "pickup-disclosed-stopped");
                 if(order) Scenario.Order(d,1-seat,new Directive(Maneuver.March,foreign,lane.q.X,lane.q.Y,
                     flags:OrderFlags.Direct|OrderFlags.Exact));
                 var contact=d.View(seat).ReportedContact(foreign);
@@ -221,27 +264,32 @@ namespace Crossing
                 (setup.Seat,setup.Node,setup.Faces,setup.Away,setup.Gap,setup.Contact,setup.Carrier,setup.Blocker);
             const int freeLane=PortableFreeLane;
             if(allOccupied) d.StageLandmarkActor(seat,Hull.Worker,faces[freeLane].X,faces[freeLane].Y);
+            string arm=allOccupied ? "occupied" : "free";
 
-            int travel=OrderedTravelTicks(d,seat,carrier,faces[0]);
-            Until(d,checked(travel+3*Rate),()=>d.PortablePickupProbe(carrier,0).Stalled>=2*Rate-1,
-                "The paid-work route did not reach the normal obstructed retry");
-            var waiting=Actor(d,seat,carrier);
-            var apron=Enumerable.Range(2,4).SelectMany(n=>new[]{-1,1}.Select(side=>
-                (X:contact.X+side*n*gap,Y:contact.Y+away*n*gap)))
-                .Where(p=>(long)(p.X-contact.X)*(waiting.X-contact.X)+(long)(p.Y-contact.Y)*(waiting.Y-contact.Y)>0 &&
-                    d.OpenProjectStand(Hull.Patrol,p.X,p.Y) && RidgeConvoy.Clear(map,Hull.Patrol,contact.X,contact.Y,p.X,p.Y) &&
-                    faces.All(q=>!Duel.TargetOverlap(Hull.Worker,q.X,q.Y,Hull.Patrol,p.X,p.Y,map.Scale))).ToArray();
-            Require(apron.Length>0,"No legal ordinary release direction for the blocker");
-            var exit=apron[0];
-            Scenario.Order(d,seat,new Directive(Maneuver.March,blocker,exit.X,exit.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
-            var disputed=d.PortablePickupProbe(carrier,1);
-            Require(disputed.Slot==0 && disputed.Nominal==1 && disputed.Body==blocker,
-                "The original nominal-but-physically-occupied substitute was not reproduced");
-            for(int lane=1;lane<SlotCount;lane++)
-                Require((d.PortablePickupProbe(carrier,lane).Body!=0)==(allOccupied || lane!=freeLane),
-                    $"Unexpected actual body on authored alternate face {lane}");
+            using(Scenario.TimedGameplay(d,$"pickup-{arm}-wait"))
+            {
+                int travel=OrderedTravelTicks(d,seat,carrier,faces[0]);
+                Until(d,checked(travel+3*Rate),()=>d.PortablePickupProbe(carrier,0).Stalled>=2*Rate-1,
+                    "The paid-work route did not reach the normal obstructed retry");
+                var waiting=Actor(d,seat,carrier);
+                var apron=Enumerable.Range(2,4).SelectMany(n=>new[]{-1,1}.Select(side=>
+                    (X:contact.X+side*n*gap,Y:contact.Y+away*n*gap)))
+                    .Where(p=>(long)(p.X-contact.X)*(waiting.X-contact.X)+(long)(p.Y-contact.Y)*(waiting.Y-contact.Y)>0 &&
+                        d.OpenProjectStand(Hull.Patrol,p.X,p.Y) && RidgeConvoy.Clear(map,Hull.Patrol,contact.X,contact.Y,p.X,p.Y) &&
+                        faces.All(q=>!Duel.TargetOverlap(Hull.Worker,q.X,q.Y,Hull.Patrol,p.X,p.Y,map.Scale))).ToArray();
+                Require(apron.Length>0,"No legal ordinary release direction for the blocker");
+                var exit=apron[0];
+                Scenario.Order(d,seat,new Directive(Maneuver.March,blocker,exit.X,exit.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+                var disputed=d.PortablePickupProbe(carrier,1);
+                Require(disputed.Slot==0 && disputed.Nominal==1 && disputed.Body==blocker,
+                    "The original nominal-but-physically-occupied substitute was not reproduced");
+                for(int lane=1;lane<SlotCount;lane++)
+                    Require((d.PortablePickupProbe(carrier,lane).Body!=0)==(allOccupied || lane!=freeLane),
+                        $"Unexpected actual body on authored alternate face {lane}");
+            }
 
             if(!allOccupied) PickupOrderPrivacy(setup,d);
+            using var gameplay=Scenario.TimedGameplay(d,$"pickup-{arm}-retry");
             Advance(d,1);
             Require(d.PortablePickupProbe(carrier,1).Body==blocker,"The nominal alternate unexpectedly cleared before the ordinary retry");
             var chosen=d.PortablePickupProbe(carrier,freeLane);
