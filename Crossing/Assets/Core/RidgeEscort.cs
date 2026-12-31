@@ -365,7 +365,8 @@ namespace Crossing
         // A route around a physical corner can still reach a blind lip. A
         // guard-only search cannot open every such approach. Try moving the
         // pair along a screened local bypass toward the carrier's next turn.
-        private bool TryEscortDetour(Unit guard,Unit worker,RidgeMap map,int sight,int interval)
+        private bool TryEscortDetour(Unit guard,Unit worker,RidgeMap map,int sight,int interval,
+            (int X,int Y)? guardSetup)
         {
             if(guard.Speed<=0 || worker.Speed<=0) return false;
             var route=worker.Path!;
@@ -400,15 +401,27 @@ namespace Crossing
                 anchor=turns.Current;
                 trim++;
             }
-            return trim>0 && TryApproach(anchor,start,trim,advance:true) ||
-                TryApproach(first,(wx,wy),0,advance:true) || mayRegroup &&
-                (trim>0 && TryApproach(anchor,start,trim,advance:false) || TryApproach(first,(wx,wy),0,advance:false));
+            if(trim>0 && TryApproach(anchor,start,trim,advance:true) || TryApproach(first,(wx,wy),0,advance:true))
+                return true;
+            if(!mayRegroup) return false;
+
+            // The same gap can be closed by the guard approaching or by
+            // the carrier undoing its last steps. Use an already proved
+            // guard approach before backing the carrier out of its turn.
+            if(guardSetup is {} approach && RidgeSpan(approach.X,approach.Y,wx,wy)<=regroupReach2)
+            {
+                EscortStepTo(guard,approach);
+                TraceEscort(guard,worker,"escort closes the gap without reversing the carrier");
+                return true;
+            }
+            return trim>0 && TryApproach(anchor,start,trim,advance:false) || TryApproach(first,(wx,wy),0,advance:false);
 
             bool TryApproach((int X,int Y) corner,(int X,int Y) legStart,int replace,bool advance)
             {
                 double heading=Math.Atan2(corner.Y-worker.Y,corner.X-worker.X);
                 long remaining=RidgeSpan(wx,wy,corner.X,corner.Y);
                 Span<(int X,int Y)> shoulders=stackalloc (int,int)[directions+1];
+                ((int X,int Y) Bypass,(int X,int Y)? Join,(int X,int Y) Shoulder,int Replace)? fallback=null;
                 for(int duration=interval;duration>0;duration/=2)
                 {
                     ((int X,int Y) Bypass,(int X,int Y)? Join,(int X,int Y) Shoulder,int Replace)? best=null;
@@ -467,6 +480,14 @@ namespace Crossing
                             long candidateSpacing=RidgeSpan(shoulder.X,shoulder.Y,bypass.X,bypass.Y);
                             if(!advance && candidateSpacing>=bestSpacing) continue;
                             if(!Ray(shoulder.X,shoulder.Y,bypass.X,bypass.Y)) continue;
+                            // Physically rejoining a route does not prove
+                            // the carrier can start back onto it under the
+                            // new screen. Prefer a bypass with that useful
+                            // next stride while retaining our first safe
+                            // approach if the guard needs another move.
+                            bool opens=advance && (replace==0 && rejoin==null ||
+                                OpensReconnect(bypass,rejoin??corner,shoulder));
+                            if(advance && !opens && fallback!=null) continue;
                             if(!ScreenedApproach(bypass,shoulder,duration))
                             {
                                 TraceEscort(guard,worker,"bypass fails ordered movement proof");
@@ -487,9 +508,15 @@ namespace Crossing
 
                             if(advance)
                             {
-                                TakeApproach(bypass,rejoin,shoulder,replaceThrough);
-                                TraceEscort(guard,worker,"screened bypass approaches the carrier turn");
-                                return true;
+                                if(opens)
+                                {
+                                    TakeApproach(bypass,rejoin,shoulder,replaceThrough);
+                                    TraceEscort(guard,worker,"screened bypass approaches the carrier turn");
+                                    if(replace>0 || rejoin!=null) TraceEscort(guard,worker,"screened reconnect remains open");
+                                    return true;
+                                }
+                                fallback=(bypass,rejoin,shoulder,replaceThrough);
+                                continue;
                             }
                             best=(bypass,rejoin,shoulder,replaceThrough);
                             bestSpacing=candidateSpacing;
@@ -502,7 +529,20 @@ namespace Crossing
                         return true;
                     }
                 }
+                if(fallback is {} partialApproach)
+                {
+                    TakeApproach(partialApproach.Bypass,partialApproach.Join,partialApproach.Shoulder,partialApproach.Replace);
+                    TraceEscort(guard,worker,"screened bypass approaches the carrier turn");
+                    return true;
+                }
                 return false;
+            }
+
+            bool OpensReconnect((int X,int Y) bypass,(int X,int Y) reconnect,(int X,int Y) shoulder)
+            {
+                var step=new Stride(bypass.X,bypass.Y,reconnect,worker.Speed);
+                return step.Distance>=.001 && Ray(shoulder.X,shoulder.Y,Round(step.X),Round(step.Y)) &&
+                    !RidgeFleet.Obstructs(shoulder.X,shoulder.Y,bypass.X,bypass.Y,step.X,step.Y,gap);
             }
 
             (int X,int Y)? JoinLeg((int X,int Y) bypass,(int X,int Y) from,(int X,int Y) end)
@@ -693,7 +733,7 @@ namespace Crossing
             if(!direct && close && (blind || !currentScreen))
             {
                 if(TryNearEscort(guard,target,plan,sight,interval,out setup)) return;
-                if(!currentScreen && TryEscortDetour(guard,target,plan,sight,interval)) return;
+                if(!currentScreen && TryEscortDetour(guard,target,plan,sight,interval,setup)) return;
             }
             if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
                 (convoy ? plan.FireLine(guard.MapX, guard.MapY, x, y) : plan.Clear(guard.X, guard.Y, x, y)))
