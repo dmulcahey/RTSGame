@@ -16,7 +16,10 @@ namespace Crossing
         private readonly HostLibrary? owner;
         private readonly Duel game;
         private readonly MatchRecording recording;
+        private readonly MatchLibrary? chainLibrary;
+        private readonly MatchChainWriter? chain;
         private readonly Func<string,long?> freeSpace;
+        private readonly Action<string> reportCapture;
         private bool closed;
         private Task<bool>? pending;
 
@@ -29,14 +32,32 @@ namespace Crossing
         internal static int FingerprintEvery => Read("FINGERPRINT", MatchRecording.DefaultFingerprintEvery);
         internal static int Keep => Read("KEEP", 16, 1000);
 
-        internal HostRecordings(string? target, Duel source, HostLibrary? owner,Func<string,long?>? freeSpace=null)
+        internal HostRecordings(string? target, Duel source, HostLibrary? owner, Func<string,long?>? freeSpace=null,
+            Action<string>? reportCapture=null, int? segmentEntries=null)
         {
             directory = target;
             this.freeSpace=freeSpace??MatchLibrary.Available;
+            this.reportCapture = reportCapture ?? CaptureStatus;
             game = source;
             this.owner = owner;
             recording = owner?.ContinueFrom != null ? game.Continue(owner.ContinueFrom) :
                 game.Record(SnapshotEvery, FingerprintEvery, watch:true);
+            if (owner == null && directory != null)
+            {
+                chainLibrary = new MatchLibrary(Path.Combine(directory, "chains"), game.Scale, this.freeSpace);
+                chain = chainLibrary.NewRecordingChain();
+                try
+                {
+                    if (segmentEntries is int entries) recording.ContinueIn(chain, targetEntries: entries);
+                    else recording.ContinueIn(chain);
+                }
+                catch
+                {
+                    chain.Dispose();
+                    recording.Dispose();
+                    throw;
+                }
+            }
             owner?.Observe(recording);
         }
 
@@ -108,25 +129,39 @@ namespace Crossing
         {
             var root = PrivateDirectory(directory);
             var folder = PrivateDirectory(Path.Combine(root.FullName, failed ? "failed" : "completed"));
-            const string prefix = "host-";
-            string path = Path.Combine(folder.FullName, prefix + Guid.NewGuid().ToString("N") + ".rcm");
+            string path = Path.Combine(folder.FullName, "host-" + Guid.NewGuid().ToString("N") + ".rcm");
             using(var data=match.Compress())
                 MatchLibrary.WriteNew(path,data.Length,(freeSpace??MatchLibrary.Available)(folder.FullName),data.Drain);
-            // Only completed host captures take part in rotation. Never
-            // replace an older file, follow a link or prune failures.
-            if (rotate)
+            if (rotate) RotateCompleted(folder);
+            return path;
+        }
+
+        internal static void RotateCompleted(DirectoryInfo folder)
+        {
+            const string prefix = "host-";
+            try
             {
-                foreach (var old in folder.GetFiles(prefix + "*.rcm")
+                foreach (var old in folder.GetFiles(prefix + "*")
                     .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                        Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name).Substring(prefix.Length), "N", out _))
+                        (f.Extension is ".rcm" or ".rcmc") &&
+                        Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[prefix.Length..], "N", out _))
                     .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal).Skip(Keep))
                     old.Delete();
             }
-            return path;
+            catch (Exception error) when (OptionalCaptureError(error))
+            {
+                Console.Error.WriteLine("Could not rotate older private development captures.");
+            }
         }
 
         private void Finish()
         {
+            if (chain != null)
+            {
+                FinishDeveloperChain(chain);
+                return;
+            }
+
             if (game.Winner != -1 && recording.Error == null)
             {
                 MatchTimeline? match;
@@ -158,6 +193,60 @@ namespace Crossing
                 $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}",freeSpace);
         }
 
+        private void FinishDeveloperChain(MatchChainWriter writer)
+        {
+            Exception? freezeFailure = null;
+            if (game.Winner != -1 && recording.Error == null)
+            {
+                FrozenMatchChain? frozen = null;
+                try { frozen = recording.FreezeChain(); }
+                catch (Exception error) when (OptionalCaptureError(error)) { freezeFailure = error; }
+                if (frozen != null)
+                {
+                    bool rolled = recording.HasRolled;
+                    pending = Task.Run(() => PublishDeveloperChain(writer, frozen, rolled));
+                    return;
+                }
+            }
+
+            var prefix = recording.RecoverChain();
+            string failure = $"Interrupted at tick {game.Tick}, input {recording.AbsoluteInputCount}. " +
+                $"Replay through tick {prefix.EndTick}, input {prefix.EndApplied}. " +
+                $"Last checkpoint {recording.LastCheckpoint}. {recording.Error ?? freezeFailure?.Message}";
+            pending = recording.HasRolled
+                ? Task.Run(() => StoreChain(prefix, failure))
+                : Write(directory!, new Lazy<RecordedMatch>(prefix.ExportTail), failure, freeSpace);
+        }
+
+        private bool PublishDeveloperChain(MatchChainWriter writer, FrozenMatchChain frozen, bool rolled)
+        {
+            FrozenMatchChain sealedMatch;
+            try { sealedMatch = frozen.SealForDelivery(writer); }
+            catch (Exception error) when (OptionalCaptureError(error))
+            {
+                return StoreChain(frozen, $"Could not seal the match. Replay through tick {frozen.EndTick}, " +
+                    $"input {frozen.EndApplied}. {error.Message}");
+            }
+
+            // Keep the durable spool until publication succeeds, including
+            // short matches that still use the single-segment capture reader.
+            if (rolled) return StoreChain(sealedMatch, null);
+            Store(directory!, sealedMatch.ExportTail(), failed: false, freeSpace: freeSpace);
+            return true;
+        }
+
+        private bool StoreChain(FrozenMatchChain frozen, string? failure)
+        {
+            var root = PrivateDirectory(directory!);
+            var folder = PrivateDirectory(Path.Combine(root.FullName, failure == null ? "completed" : "failed"));
+            string path = Path.Combine(folder.FullName, "host-" + Guid.NewGuid().ToString("N") + ".rcmc");
+            using var data = frozen.Prepare(complete: failure == null);
+            MatchLibrary.WriteNew(path, data.Length, freeSpace(folder.FullName), data.Write);
+            if (failure != null) WriteNew(Path.ChangeExtension(path, ".txt"), Encoding.UTF8.GetBytes(failure));
+            else RotateCompleted(folder);
+            return failure == null;
+        }
+
         private static Task<bool> Write(string folder,Lazy<RecordedMatch> frozen,string? failure,Func<string,long?> space) => Task.Run(()=>
         {
             string path=Store(folder,frozen.Value,failure!=null,space);
@@ -177,13 +266,13 @@ namespace Crossing
         {
             if (closed) return;
             closed = true;
-            if (directory != null) CaptureStatus(DuelSession.CapturePending);
+            if (directory != null) reportCapture(DuelSession.CapturePending);
             using (recording)
             {
                 try { Finish(); }
                 catch (Exception e) when (OptionalCaptureError(e))
                 {
-                    if (directory != null) CaptureStatus(DuelSession.CaptureUnavailable);
+                    if (directory != null) reportCapture(DuelSession.CaptureUnavailable);
                     Console.Error.WriteLine("Could not store the private match capture.");
                 }
             }
@@ -194,15 +283,28 @@ namespace Crossing
             Seal();
             var job=pending;
             pending=null;
-            if (job == null) return;
             try
             {
-                CaptureStatus(job.GetAwaiter().GetResult() ? DuelSession.CaptureSaved : DuelSession.CaptureUnavailable);
+                if (job == null) return;
+                bool saved = job.GetAwaiter().GetResult();
+                reportCapture(saved ? DuelSession.CaptureSaved : DuelSession.CaptureUnavailable);
+                if (saved && chain != null)
+                {
+                    try { chainLibrary!.RetireChain(chain); }
+                    catch (Exception error) when (OptionalCaptureError(error))
+                    { Console.Error.WriteLine("Could not retire the published development capture spool."); }
+                }
             }
             catch(Exception e) when(OptionalCaptureError(e))
             {
-                CaptureStatus(DuelSession.CaptureUnavailable);
+                reportCapture(DuelSession.CaptureUnavailable);
                 Console.Error.WriteLine("Could not store the private match capture.");
+            }
+            finally
+            {
+                try { chain?.Dispose(); }
+                catch (Exception error) when (OptionalCaptureError(error))
+                { Console.Error.WriteLine("Could not close the private development capture spool."); }
             }
         }
     }

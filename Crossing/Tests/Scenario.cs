@@ -290,24 +290,27 @@ namespace Crossing
             internal void PublishEvidence()
             {
                 if (!ownedCase) return;
+                var declarations = new List<string>();
                 foreach (var child in Children())
                 {
                     string[] histories = Histories(child.Folder);
                     if (histories.Length > 1 || Volatile.Read(ref child.ExpectCompletion) &&
                         (histories.Length != 1 || Part(histories[0]) != "completed"))
                         throw new InvalidDataException("Missing or duplicate required native recording.");
-                    foreach (string history in histories) DeclareHistory(history);
+                    foreach (string history in histories) DeclareHistory(history, declarations);
                 }
                 if (Histories(folder).Length != 0)
                     throw new InvalidDataException("Native case recording has no child owner.");
+                foreach (string declaration in declarations) Console.WriteLine(declaration);
             }
 
-            private void DeclareHistory(string history)
+            private void DeclareHistory(string history, List<string> declarations)
             {
-                Declare(history);
-                if (Part(history) == "failed") Declare(Path.ChangeExtension(history, ".txt"));
+                bool interrupted = Part(history) == "failed";
+                Declare(history, IsChain(history), interrupted);
+                if (interrupted) Declare(Path.ChangeExtension(history, ".txt"), false, false);
 
-                void Declare(string path)
+                void Declare(string path, bool chain, bool incomplete)
                 {
                     var file = new FileInfo(path);
                     if (file.LinkTarget != null || !file.Exists)
@@ -315,29 +318,73 @@ namespace Crossing
                     using var input = file.OpenRead();
                     long bytes = input.Length;
                     if (bytes <= 0) throw new InvalidDataException("Empty native recording evidence.");
-                    string hash = Convert.ToHexString(SHA256.HashData(input));
-                    if (input.Position != bytes || input.Length != bytes)
+                    byte[] digest = MatchChain.Digest(input, bytes);
+                    if (chain)
+                    {
+                        input.Position = 0;
+                        VerifyPublishedChain(input, incomplete);
+                        input.Position = 0;
+                        if (!MatchChain.Digest(input, bytes).AsSpan().SequenceEqual(digest))
+                            throw new InvalidDataException("Changed native match chain.");
+                    }
+                    if (input.Length != bytes)
                         throw new InvalidDataException("Changed native recording evidence.");
                     string relative = Path.GetRelativePath(Original, path).Replace(Path.DirectorySeparatorChar, '/');
-                    Console.WriteLine($"HOST_EVIDENCE {relative} {hash} {bytes.ToString(CultureInfo.InvariantCulture)}");
+                    declarations.Add($"HOST_EVIDENCE {relative} {Convert.ToHexString(digest)} {bytes.ToString(CultureInfo.InvariantCulture)}");
                 }
             }
 
-            private static string Part(string path) => Path.GetFileName(Path.GetDirectoryName(path))!;
+            internal static string Part(string path) => Path.GetFileName(Path.GetDirectoryName(path))!;
+
+            internal static bool IsChain(string path) => Path.GetExtension(path) == ".rcmc";
+
+            internal static MatchChain.Result VerifyPublishedChain(Stream input, bool interrupted)
+            {
+                long bytes = input.Length;
+                var proof = MatchChain.Open(input, RidgeScale.Default, recover: interrupted);
+                // A published interruption identifies its exact committed cut.
+                // A raw producer spool can also contain a torn frame.
+                if (proof.Complete == interrupted || input.Length != bytes ||
+                    interrupted && proof.PrefixBytes != bytes)
+                    throw new InvalidDataException("Native match chain does not match its published status or exact cut.");
+                return proof;
+            }
+
+            internal static MatchChain.Result CopyPublishedChain(string source, string destination, bool interrupted)
+            {
+                using var input = MatchChain.OpenPrefix(source);
+                long bytes = input.Length;
+                byte[] digest = MatchChain.Digest(input, bytes);
+                input.Position = 0;
+                var proof = VerifyPublishedChain(input, interrupted);
+                input.Position = 0;
+                MatchLibrary.WriteNew(destination, bytes, MatchLibrary.Available(Path.GetDirectoryName(destination)!), writer =>
+                {
+                    MatchChain.CopyChecked(input, writer, bytes, digest);
+                    if (input.Length != bytes) throw new InvalidDataException("Changed native match chain.");
+                });
+                return proof;
+            }
+
+            internal static string[] PublishedHistories(string root, string part)
+            {
+                var directory = new DirectoryInfo(Path.Combine(root, part));
+                if (new DirectoryInfo(root).LinkTarget != null || directory.LinkTarget != null || !directory.Exists)
+                    return Array.Empty<string>();
+                return directory.GetFiles("host-*")
+                    .Where(f => f.LinkTarget == null && (f.Extension is ".rcm" or ".rcmc") &&
+                        Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[5..], "N", out _))
+                    .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal)
+                    .Select(f => f.FullName).ToArray();
+            }
 
             internal string[] Histories() => new[] { folder }.Concat(Children().Select(child => child.Folder))
                 .SelectMany(Histories).OrderByDescending(File.GetLastWriteTimeUtc)
                 .ThenBy(path => path, StringComparer.Ordinal).ToArray();
 
-            internal static string[] Histories(string folder) => new DirectoryInfo(folder).LinkTarget != null
-                ? Array.Empty<string>()
-                : new[] { "completed", "failed" }
-                    .Select(part => new DirectoryInfo(Path.Combine(folder, part)))
-                    .Where(d => d.Exists && d.LinkTarget == null)
-                    .SelectMany(d => d.GetFiles("host-*.rcm"))
-                    .Where(f => f.LinkTarget == null && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[5..], "N", out _))
-                    .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal)
-                    .Select(f => f.FullName).ToArray();
+            internal static string[] Histories(string folder) => new[] { "completed", "failed" }
+                .SelectMany(part => PublishedHistories(folder, part))
+                .OrderByDescending(File.GetLastWriteTimeUtc).ThenBy(path => path, StringComparer.Ordinal).ToArray();
 
             public void Dispose()
             {
@@ -349,29 +396,37 @@ namespace Crossing
                 {
                     // Publish optional diagnostics into the caller's original
                     // directory only after the test has consumed its captures.
-                    string? newest = null;
+                    DirectoryInfo? completed = null;
                     foreach (string source in Histories())
                     {
                         string part = Part(source);
-                        if (part == "completed" && newest == null) { newest = source; continue; }
-                        string target = Path.Combine(DirectoryFor(Path.Combine(Original, part)), Path.GetFileName(source));
-                        File.Move(source, target);
+                        bool interrupted = part == "failed";
                         string note = Path.ChangeExtension(source, ".txt");
-                        if (File.Exists(note)) File.Move(note, Path.ChangeExtension(target, ".txt"));
+                        if (interrupted && (!File.Exists(note) || new FileInfo(note).LinkTarget != null))
+                            throw new InvalidDataException("Missing failed native recording companion.");
+                        var targetFolder = new DirectoryInfo(DirectoryFor(Path.Combine(Original, part)));
+                        string target = Path.Combine(targetFolder.FullName, Path.GetFileName(source));
+                        if (IsChain(source)) CopyPublishedChain(source, target, interrupted);
+                        else
+                        {
+                            if (!interrupted && completed == null) RecordedMatch.Read(Read(source));
+                            File.Move(source, target);
+                        }
+                        if (interrupted) File.Move(note, Path.ChangeExtension(target, ".txt"));
+                        if (IsChain(source)) File.Delete(source);
+                        if (!interrupted) completed = targetFolder;
                     }
-                    if (newest != null)
-                    {
-                        HostRecordings.Store(Original, RecordedMatch.Read(Read(newest)), false);
-                        File.Delete(newest);
-                    }
+                    if (completed != null) HostRecordings.RotateCompleted(completed);
                     foreach (string capture in Children().Select(child => child.Folder).Append(folder))
                     {
-                        foreach (string part in new[] { "completed", "failed" })
+                        foreach (string part in new[] { "completed", "failed", "chains" })
                         {
                             string directory = Path.Combine(capture, part);
-                            if (Directory.Exists(directory)) Directory.Delete(directory);
+                            if (Directory.Exists(directory) && new DirectoryInfo(directory).LinkTarget == null &&
+                                !Directory.EnumerateFileSystemEntries(directory).Any())
+                                Directory.Delete(directory);
                         }
-                        Directory.Delete(capture);
+                        if (!Directory.EnumerateFileSystemEntries(capture).Any()) Directory.Delete(capture);
                     }
                 }
                 catch (Exception e) { Console.Error.WriteLine($"Unfiled host evidence in {folder}. {e.Message}"); }
@@ -655,13 +710,29 @@ namespace Crossing
                 for (int i = 0; i < hosts.Length; i++)
                 {
                     string dir = At(focused == null ? i : ordered.Length + i);
-                    byte[] bytes = Read(hosts[i]);
+                    string source = hosts[i];
+                    bool chained = NativeCapture.IsChain(source);
+                    string note = Path.ChangeExtension(source, ".txt");
+                    bool interrupted = NativeCapture.Part(source) == "failed";
+                    if (interrupted && (!File.Exists(note) || new FileInfo(note).LinkTarget != null))
+                        throw new InvalidDataException("Missing failed native recording companion.");
+                    RecordedMatch history;
+                    byte[] bytes;
+                    if (chained)
+                    {
+                        var proof = NativeCapture.CopyPublishedChain(source, Path.Combine(dir, "history.rcmc"), interrupted);
+                        history = proof.LastSegment;
+                        bytes = history.Encode();
+                    }
+                    else
+                    {
+                        bytes = Read(source);
+                        history = RecordedMatch.Read(bytes);
+                        history.Verify();
+                    }
                     Save(Path.Combine(dir, "history.rcm"), bytes);
-                    string note = Path.ChangeExtension(hosts[i], ".txt");
-                    if (File.Exists(note)) Save(Path.Combine(dir, "history.txt"), Read(note, 1 << 20));
-                    var history = RecordedMatch.Read(bytes);
-                    history.Verify();
-                    Diagnose(dir, history, null, name + " · host history", error, replay,
+                    if (interrupted) Save(Path.Combine(dir, "history.txt"), Read(note, 1 << 20));
+                    Diagnose(dir, history, null, name + (chained ? " · host chain terminal segment" : " · host history"), error, replay,
                         error.Data["Expected"] as string, announce:false, related:true);
                 }
                 for (int i=0; i<ordered.Length; ++i)

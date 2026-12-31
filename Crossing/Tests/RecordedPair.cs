@@ -305,8 +305,14 @@ internal static partial class NetworkChecks
 {
     internal static void RecordedRounds(string executable, string root)
     {
-        string completed = Path.Combine(root, "completed");
-        string[] Files() => Directory.Exists(completed) ? Directory.GetFiles(completed, "*.rcm") : Array.Empty<string>();
+        string[] Files() => Scenario.NativeCapture.PublishedHistories(root, "completed");
+        RecordedMatch Bounded(string path)
+        {
+            // These short controls verify exact input history and cadence in
+            // the bounded capture format, including the interrupted prefix.
+            Require(!Scenario.NativeCapture.IsChain(path), "Short recorded pair unexpectedly rolled its recording");
+            return RecordedMatch.Decode(ScenarioFiles.Read(path));
+        }
         string Round(bool rematch)
         {
             var before = Files();
@@ -368,7 +374,7 @@ internal static partial class NetworkChecks
             string path = Files().Except(before).Single();
             if (!OperatingSystem.IsWindows())
                 Require(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "public recording");
-            return VerifyRound(path, rematch, rules, opening, final, loser);
+            return VerifyRound(path, Bounded(path), rematch, rules, opening, final, loser);
         }
 
         Require(Round(false) != Round(true) && Files().Length == 2, "missing independent rematch");
@@ -386,13 +392,13 @@ internal static partial class NetworkChecks
             Require(interrupted.Apply(0, new Directive(Maneuver.Concede)), "interrupted finish");
             interrupted.Recording!.Dispose(); // Simulate recording failure after the last valid tick.
         }
-        string failed = Directory.GetFiles(Path.Combine(controls, "failed"), "*.rcm").Single();
-        var first = File.ReadAllBytes(failed);
-        var prefix = RecordedMatch.Decode(first);
+        string failed = Scenario.NativeCapture.PublishedHistories(controls, "failed").Single();
+        var first = ScenarioFiles.Read(failed);
+        var prefix = Bounded(failed);
         prefix.Verify();
         Require(prefix.EndTick == 4 && prefix.InputCount == 2 && prefix.Fork(4).Winner == -1 &&
             File.Exists(Path.ChangeExtension(failed, ".txt")), "retained an incomplete tail");
-        string oldest = HostRecordings.Store(controls, RecordedMatch.Decode(File.ReadAllBytes(Files()[0])), false);
+        string oldest = HostRecordings.Store(controls, Bounded(Files()[0]), false);
         string rotated = Path.Combine(controls, "completed");
         string unrelated = Path.Combine(rotated, "host-original.rcm");
         File.WriteAllText(unrelated, "original");
@@ -404,21 +410,20 @@ internal static partial class NetworkChecks
             solo.Link.Dispose();
             Wait(() => !File.Exists(oldest), "recorded disconnect and rotation");
         }
-        string fresh = Directory.GetFiles(rotated, "*.rcm").Single(f => f != unrelated);
-        var last = RecordedMatch.Decode(File.ReadAllBytes(fresh));
+        string fresh = Scenario.NativeCapture.PublishedHistories(controls, "completed").Single();
+        var last = Bounded(fresh);
         last.Verify();
         var end = last.Input(last.InputCount - 1);
-        Require(Files().Length == 2 && File.ReadAllText(unrelated) == "original" && first.SequenceEqual(File.ReadAllBytes(failed)) &&
+        Require(Files().Length == 2 && File.ReadAllText(unrelated) == "original" && first.SequenceEqual(ScenarioFiles.Read(failed)) &&
             end.Origin == InputOrigin.Host && end.Order.Action == Maneuver.Concede && end.Accepted &&
             last.Inputs.Any(i => i.Origin == InputOrigin.Controller && i.Accepted) && last.Fork(last.EndTick).Winner == 1,
             "recorded disconnect, AI, rotation or failure retention");
         Console.WriteLine("PASS recorded solo AI, host disconnect, bounded successes and retained interrupted evidence");
     }
 
-    private static string VerifyRound(string path, bool rematch, RidgeConfig rules,
+    private static string VerifyRound(string path, RecordedMatch match, bool rematch, RidgeConfig rules,
         DuelView[] opening, DuelView[] final, int loser)
     {
-        var match = RecordedMatch.Decode(File.ReadAllBytes(path));
         match.Verify(); // Starts at the first checkpoint, in this process, separate from the native authority.
         Require(!match.Staged && match.StartTick == 0 && match.EndTick == final[0].Tick &&
             match.SnapshotEvery == 4 && match.FingerprintEvery == 3 && match.CheckpointCount >= 4 &&

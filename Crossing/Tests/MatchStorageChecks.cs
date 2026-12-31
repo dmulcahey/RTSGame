@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -173,27 +174,86 @@ namespace Crossing
                 entered.Reset();
                 resume.Reset();
                 string root=Path.Combine(folder,"developer");
-                using(var capture=new HostRecordings(root,completed,null,Hold))
+                var statuses = new List<string>();
+                byte[] completedState;
+                int completedTick;
+                using(var capture=new HostRecordings(root,completed,null,Hold,statuses.Add))
                 {
                     try
                     {
                         OpenStorageGame(completed);
                         Order(completed,0,Maneuver.Concede,0);
+                        completedState = completed.SaveState();
+                        completedTick = completed.Tick;
                         capture.Seal();
                         capture.Seal();
                         Require(entered.Wait(timeout) && completed.Recording==null &&
-                            completed.View(0).Winner==1 && calls==4,
+                            completed.View(0).Winner==1 && calls==4 &&
+                            statuses.SequenceEqual(new[] { DuelSession.CapturePending }),
                             "Terminal result waited on disk or committed two jobs");
                     }
                     finally { resume.Set(); }
                 }
                 var final=RecordedMatch.Decode(File.ReadAllBytes(
                     Directory.GetFiles(Path.Combine(root,"completed"),"*.rcm").Single()));
-                final.Verify();
-                Require(final.Fork(final.EndTick).Winner==completed.Winner,"Final capture changed after handoff");
+                var cursor = new MatchCursor(final);
+                cursor.Advance(final.EndTick, final.InputCount);
+                CheckTerminal(final, cursor.VerifiedGame, completedTick, completedState);
+                Require(statuses.SequenceEqual(new[] { DuelSession.CapturePending, DuelSession.CaptureSaved }) &&
+                    Directory.GetFiles(Path.Combine(root,"chains")).Length == 0,
+                    "Successful publication changed its status or retained its spool");
+
+                var refused = StorageGame();
+                string refusedRoot = Path.Combine(folder, "refused");
+                string destination = Path.Combine(refusedRoot, "completed");
+                int refusedWrites = 0;
+                long? RefusePublish(string path)
+                {
+                    if (path != destination) return long.MaxValue;
+                    Interlocked.Increment(ref refusedWrites);
+                    return 0;
+                }
+                statuses.Clear();
+                byte[] refusedState;
+                int refusedTick;
+                using (var capture = new HostRecordings(refusedRoot, refused, null, RefusePublish, statuses.Add))
+                {
+                    OpenStorageGame(refused);
+                    Order(refused, 0, Maneuver.Concede, 0);
+                    refusedState = refused.SaveState();
+                    refusedTick = refused.Tick;
+                    capture.Seal();
+                }
+                Require(refusedWrites == 1 && Directory.GetFiles(destination).Length == 0 &&
+                    statuses.SequenceEqual(new[] { DuelSession.CapturePending, DuelSession.CaptureUnavailable }),
+                    "Refused publication exposed a file or reported a successful capture");
+                string spool = Directory.GetFiles(Path.Combine(refusedRoot, "chains"), ".live-*.rcmc").Single();
+                using var preserved = MatchChain.OpenPrefix(spool);
+                var proof = MatchChain.Open(preserved, refused.Scale);
+                Require(proof.Complete && proof.Segments == 1 && proof.EndTick == refusedTick &&
+                    proof.EndApplied == 3 && proof.Applied == 3,
+                    $"Refused publication preserved the wrong spool cut: complete={proof.Complete}, " +
+                    $"segments={proof.Segments}, tick={proof.EndTick}/{refusedTick}, inputs={proof.EndApplied}/{proof.Applied}");
+                CheckTerminal(proof.LastSegment, proof.Cursor.VerifiedGame, refusedTick, refusedState);
+
+                static void CheckTerminal(RecordedMatch match, Duel replay, int expectedTick, byte[] expectedState)
+                {
+                    Require(match.EndTick == expectedTick && match.InputCount == 3,
+                        $"Wrong terminal recording position: tick={match.EndTick}/{expectedTick}, inputs={match.InputCount}/3");
+                    for (int index = 0; index < 3; index++)
+                    {
+                        var input = match.Input(index);
+                        var order = index < 2 ? Ready : new Directive(Maneuver.Concede);
+                        Require(input.Origin == InputOrigin.Player && input.Seat == (index == 1 ? 1 : 0) &&
+                            input.Order.Equals(order) && input.Accepted, $"Wrong terminal recording input {index}");
+                    }
+                    Require(replay.Winner == 1, $"Terminal replay changed the winner to {replay.Winner}");
+                    Require(replay.SaveState().AsSpan().SequenceEqual(expectedState),
+                        "Terminal replay differs from its retiring host state");
+                }
             }
             finally { temp.Delete(true); }
-            Console.WriteLine("PASS held writes, bounded save pressure, pooled bytes, independent review and lease recovery");
+            Console.WriteLine("PASS held writes, bounded save pressure, pooled bytes, independent review, lease and publication recovery");
         });
 
         // Exercise the owner pipe and the exact same private files that the

@@ -45,12 +45,68 @@ class Batches(unittest.TestCase):
         root.mkdir(parents=True, exist_ok=True)
         catalogue = root / "catalogue.json"
         catalogue.write_text(json.dumps(dict(version=1, cases=cases)))
+        index = project / "Tools/checkout_inventory.json"
+        index.parent.mkdir(exist_ok=True)
+        if not index.exists():
+            index.write_text("{}")
         return catalogue
 
     def scenario_sources(self, sources):
         index = self.root / "Tools/checkout_inventory.json"
         index.parent.mkdir(exist_ok=True)
         index.write_text(json.dumps({"scenarioInputs": sources}))
+
+    def test_nested_regression_fixtures_are_available_in_the_cold_worker(self):
+        # Assert the reviewed controls from the actual catalogue and inventory,
+        # then exercise the ordinary isolated worker setup with their digests.
+        key = "SCENARIOS.ScenarioHarnessChecks.Run"
+        args = ["suite", "SCENARIOS"]
+        job = {"key": key, "suite": args[1]}
+        recipes = {"prerequisite-study-quote", "prerequisite-assembly-bay"}
+        catalogue = scenario.situation_catalogue(runtime=True)
+        self.assertEqual(set(catalogue[key]), recipes)
+        self.assertNotIn(key, scenario.situation_catalogue())
+        names, _ = coverage_registry.selectors([entry("SCENARIOS")])
+        runtime = {p: scenario.digest(p) for p in scenario.runtime_files(args, names, False, job, catalogue=catalogue)}
+        root = "Tests/Fixtures/Situations"
+        from workspace import SITUATION_FILES
+
+        expected = {Path(root) / recipe / leaf for recipe in recipes for leaf in SITUATION_FILES}
+        self.assertEqual({p.relative_to(scenario.PROJECT) for p in runtime}, expected)
+        self.assertEqual(len(runtime), 8)
+        self.assertLessEqual(set(runtime), set(scenario.runtime_files(args, names, False, catalogue=catalogue)))
+        sibling = {"key": "SCENARIOS.ScenarioRecentChecks.Progress", "suite": args[1]}
+        self.assertFalse(set(runtime) & set(scenario.runtime_files(args, names, False, sibling, catalogue=catalogue)))
+        with scenario.case_process(self.root / "records", runtime) as (checkout, _):
+            self.assertEqual({p.relative_to(checkout) for p in (checkout / root).glob("*/*")}, expected)
+            self.assertEqual({scenario.digest(checkout / p) for p in expected}, set(runtime.values()))
+
+    def test_nested_fixture_preflight_rejects_missing_and_substituted_companions(self):
+        cases = {"N.A": ["alpha"], "N.B": ["beta"], "P.C": ["unrelated"]}
+        catalogue = self.situation_catalogue(self.root, cases)
+        alpha = self.situation_bundle(catalogue, "alpha")
+        beta = self.situation_bundle(catalogue, "beta")
+        self.situation_bundle(catalogue, "unrelated")
+        consumer = {"M.Harness": {"suites": ["N"], "cases": []}}
+        (self.root / "Tools/checkout_inventory.json").write_text(json.dumps({"scenarioNestedRuns": consumer}))
+        args, job = ["suite", "M"], {"key": "M.Harness"}
+        with patch.object(scenario, "PROJECT", self.root):
+            files = set(scenario.runtime_files(args, self.names, False, job))
+            self.assertEqual(files, set(alpha.iterdir()) | set(beta.iterdir()))
+            self.assertNotIn(job["key"], scenario.situation_catalogue())
+            frozen = {p: scenario.digest(p) for p in files}
+            original = (alpha / "original.rcm").read_bytes()
+            (alpha / "original.rcm").write_bytes((beta / "original.rcm").read_bytes())
+            with self.assertRaisesRegex(ValueError, "Runtime changed during preparation"):
+                with scenario.case_process(self.root / "records", frozen):
+                    self.fail("Substituted recorded child reached execution")
+            (alpha / "original.rcm").write_bytes(original)
+            (beta / "expected.json").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing case evidence file: expected.json"):
+                list(scenario.runtime_files(args, self.names, False, job))
+
+        with self.assertRaisesRegex(ValueError, "Circular nested"):
+            scenario.nested_situation_bindings(cases, {"M.Harness": {"suites": ["M"], "cases": []}})
 
     def situation_bundle(self, catalogue, name):
         from workspace import SITUATION_FILES
@@ -958,6 +1014,10 @@ class Batches(unittest.TestCase):
         def publish(dll, args, native, *rest, env, stdout, fragment, **kwargs):
             self.assertTrue(native)
             records = Path(env["CROSSING_CASE_RECORD_DIR"])
+            if failed.suffix == ".rcmc":
+                scratch = records / failed.parent.parent / "chains" / (".live-" + "7"*32 + ".rcmc")
+                scratch.parent.mkdir(parents=True)
+                scratch.write_bytes(b"interrupted producer")
             stdout.write(b"PASS native assertion\n")
             for name in (complete, failed, companion):
                 file = records / name
@@ -1014,6 +1074,36 @@ class Batches(unittest.TestCase):
                     scenario.verify_settled_case(folder, None, result.row)
                 extra.unlink()
                 scenario.verify_settled_case(folder, None, result.row)
+
+        # Keep both the short capture and failed-chain paths under the same worker.
+        complete = complete.with_suffix(".rcmc")
+        failed = failed.with_suffix(".rcmc")
+        mode = "valid"
+        out = self.root / "chained"
+        out.mkdir()
+        result = submit((None, row, out, opts, names, {}, row["args"]))
+        self.assertEqual(result.status, 0, result.row)
+        folder = out / row["key"]
+        scenario.verify_settled_case(folder, None, result.row)
+        scratch = folder / "records" / failed.parent.parent / "chains"
+        other = scratch / "unclaimed.rcmc"
+        other.write_bytes(b"unexpected file")
+        with self.assertRaisesRegex(ValueError, "Undeclared native recording evidence"):
+            scenario.verify_settled_case(folder, None, result.row)
+        other.unlink()
+        os.link(folder / "records" / complete, scratch / (".live-" + "8"*32 + ".rcmc"))
+        with self.assertRaisesRegex(ValueError, "linked or substituted case evidence file: " + r"\.live-8{32}\.rcmc"):
+            scenario.verify_settled_case(folder, None, result.row)
+        (scratch / (".live-" + "8"*32 + ".rcmc")).unlink()
+        (folder / "records" / companion).unlink()
+        with self.assertRaisesRegex(ValueError, "Missing native recording evidence"):
+            scenario.verify_settled_case(folder, None, result.row)
+        for mode in ("no companion", "wrong checksum", "wrong length"):
+            out = self.root / ("chain-" + mode)
+            out.mkdir()
+            refusal = submit((None, row, out, opts, names, {}, row["args"]))
+            self.assertNotEqual(refusal.status, 0)
+            self.assertRegex(refusal.row["error"], "native recording")
 
         mode = "valid"
         out = self.root / "stage"

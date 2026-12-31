@@ -20,7 +20,7 @@ PRIVATE_BINDINGS = GPU_PROBES + WATCH_PROBES
 # Dropping both sides of one of these contracts must still fail discovery.
 REQUIRED = frozenset((
     "CrossingOnMainThread",
-    "CrossingPrivateOpen", "CrossingPrivateWrite", "CrossingPrivateClose", "CrossingPrivatePublish",
+    "CrossingPrivateOpen", "CrossingPrivateWrite", "CrossingPrivateSync", "CrossingPrivateClose", "CrossingPrivatePublish",
     "CrossingDigestCreate", "CrossingDigestUpdate", "CrossingDigestFinal", "CrossingDigestClose",
     "CrossingServerSpawn", "CrossingServerWait", "CrossingServerRead", "CrossingServerWrite", "CrossingServerClose",
 ))

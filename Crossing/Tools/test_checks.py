@@ -39,7 +39,11 @@ def track_fixture(project, *paths):
 
 
 def managed_fixture(project, binary="bin/Checks.dll"):
-    # Even dispatchers with no saved starts consume the checkout catalogue.
+    # Empty test projects still declare the same two fixture dependencies.
+    inventory = project / "Tools/checkout_inventory.json"
+    inventory.parent.mkdir(parents=True, exist_ok=True)
+    if not inventory.exists():
+        inventory.write_text(json.dumps({"scenarioNestedRuns": {}, "scenarioInputs": {}}))
     catalogue = project / Path(checks.workspace.SITUATION_CATALOGUE).relative_to("Crossing")
     catalogue.parent.mkdir(parents=True)
     catalogue.write_text(json.dumps({"version": 1, "cases": {}}))
@@ -407,7 +411,7 @@ class Dispatch(unittest.TestCase):
 
     def test_changed_selection_uses_live_capabilities_and_explicit_owners(self):
         keys = ("SCENARIOS SCALE DRILL_MANAGED SIGHT_SHOT RIDGE_ROLES WATCH_PRESSURE RIDGE_MANAGED "
-                "SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR SITING ESTUARY TRAIL REACH LAYOUT "
+                "SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR CHAIN_HOST SITING ESTUARY TRAIL REACH LAYOUT "
                 "FUTURE_MOVE FUTURE_NET UNKNOWN").split()
         caps = dict(movement=["FUTURE_MOVE"], network=["FUTURE_NET"], combat=["WATCH_PRESSURE"],
                     interface=["LAYOUT"], memory=["SCENARIO_LIMITS"])
@@ -418,7 +422,7 @@ class Dispatch(unittest.TestCase):
                 ("Assets/Walkers/Resources/WalkerPose.hlsl", "walker", "Tools/test_lod.py Tools/test_watch_stops.py "
                  "Tools/KitTransfer/Blender/test_lod_stage.py Tools/Atlas/inspection/test_lod_views.py"),
                 ("Assets/Valley/Resources/Valley/ValleyRiver.shader", "water", "Tools/test_watch.py SCALE"),
-                ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR"),
+                ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR CHAIN_HOST"),
                 ("Assets/Client/RidgeAdmin.cs", "admin", "RIDGE_MANAGED REACH SCENARIOS FUTURE_NET"),
                 (".agents/skills/crossing-simulation/SKILL.md", "guides", "skill-shell Tools/test_workflow.py"),
                 ("Tests/SCENARIOS.md", "guides", "skill-shell Tools/test_workflow.py"),

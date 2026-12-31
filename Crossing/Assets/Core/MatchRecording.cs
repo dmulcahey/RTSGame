@@ -268,7 +268,8 @@ namespace Crossing
         private readonly int interval, frequency;
         private readonly int? seed;
         internal int? SourceSeed => seed;
-        private readonly bool stagedAtStart;
+        private bool stagedAtStart;
+        private int startTick;
         // One owner appends. A reader captures the backing array and its
         // published length together, never the mutable journal or the Duel.
         // Growth leaves earlier arrays intact until their last reader retires.
@@ -292,13 +293,17 @@ namespace Crossing
                 rows[Count++]=value;
             }
         }
-        private readonly MatchInputJournal inputs = new();
-        private readonly Journal<MatchMark> marks = new();
-        private readonly Journal<int> checkpoints = new();
-        private readonly MatchKnowledge knowledge;
-        private readonly object identity=new();
+        private MatchInputJournal inputs = new();
+        private Journal<MatchMark> marks = new();
+        private Journal<int> checkpoints = new();
+        private MatchKnowledge knowledge;
+        private object identity=new();
+        private MatchChainWriter? chain;
+        private RidgeMap? chainTerrain;
+        private long segmentBytes,segmentFirstInput;
+        private int segmentEntries;
         private long size,expanded;
-        private bool closed;
+        private bool closed,segmentRolled;
         public string? Error { get; private set; }
         internal bool Records(Duel? match) => game == match;
         public int InputCount => inputs.Count;
@@ -307,7 +312,10 @@ namespace Crossing
             var item = inputs[index];
             return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Current,index)) : item;
         }
-        public int StartTick => marks[0].Tick;
+        public int StartTick => startTick;
+        internal int SegmentStartTick => marks[0].Tick;
+        internal long AbsoluteInputCount => checked(segmentFirstInput+inputs.Count);
+        internal bool HasRolled => segmentRolled;
         public int LastCheckpoint => marks[checkpoints[CheckpointCount-1]].Tick;
         public int CheckpointCount => checkpoints.Count;
         // Logical bytes include every full checkpoint. Admission separately
@@ -330,7 +338,7 @@ namespace Crossing
             get
             {
                 if (Error != null || RemainingBytes == 0 || RemainingExpanded == 0 || RemainingEntries == 0) return 0;
-                long ticks = game.Tick - StartTick;
+                long ticks = game.Tick - marks[0].Tick;
                 long growth = size - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].StoredBytes;
                 long work = expanded - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].StateBytes;
                 int entries = inputs.Count + marks.Count - 1;
@@ -355,6 +363,7 @@ namespace Crossing
             seed = sourceSeed;
             stagedAtStart = game.StagedSource;
             var opening=Checkpoint(game,0);
+            startTick=opening.Tick;
             // Only a pristine opening can synthesize its initial visibility.
             // An authored world can already have seat knowledge at tick zero,
             // even when restoring it reset the presentation revision.
@@ -371,6 +380,7 @@ namespace Crossing
             frequency = prior.FingerprintEvery;
             seed = prior.Seed;
             stagedAtStart = prior.StagedAtStart;
+            startTick=prior.StartTick;
             knowledge=prior.Timeline.Knowledge.Fork();
             expanded=size=knowledge.WindowBytes;
             foreach (var item in prior.Inputs) Append(item, true);
@@ -548,6 +558,7 @@ namespace Crossing
                 if (marks.Count==0)
                     throw new InvalidDataException($"Opening exceeds the archive {label} limit.");
                 Error = $"Recording reached the archive {label} limit. Last sealed tick {LastSealedTick}, input {LastSealedInput}.";
+                if(chain!=null) interrupted=this.prior.Marks!=0;
                 Dispose();
                 return false;
             }
@@ -775,8 +786,87 @@ namespace Crossing
         // partway through a controller decision with several nested orders.
         private (int Tick,int Inputs,int Marks,int Checkpoints) prior;
         private bool interrupted;
-        internal void BeforeWrite() =>
+        private MatchTimeline? rolloverRecovery;
+        private FrozenMatchChain? deliveryRecovery;
+        private FrozenMatchChain? sealedDelivery;
+        internal void BeforeWrite()
+        {
+            if(chain!=null && Error==null && !closed &&
+                (inputs.Count!=0 || game.Tick!=marks[0].Tick) &&
+                (size>=segmentBytes || expanded>=segmentBytes || inputs.Count+marks.Count>=segmentEntries))
+            {
+                try { SealSegment(); }
+                catch(Exception e) when(CannotRecord(e)) { }
+            }
             prior=(game.Tick,inputs.Count,marks.Count,checkpoints.Count);
+        }
+
+        // Rotate only before a top-level authoritative operation. Commands
+        // nested in one controller turn and its decision payload cannot land
+        // in different files. The format's hard budgets still apply.
+        internal void ContinueIn(MatchChainWriter sink,
+            long targetBytes=64L*1024*1024,int targetEntries=65_536)
+        {
+            game.RequireAuthority();
+            if(closed || chain!=null || targetBytes<=0 || targetBytes>RecordedMatch.MaximumBytes/2 ||
+                targetEntries<2 || targetEntries>RecordedMatch.MaximumEntries/2)
+                throw new ArgumentOutOfRangeException(nameof(targetBytes),"Invalid match segment budget or owner.");
+            if(sink==null) throw new ArgumentNullException(nameof(sink));
+            sink.Attach(marks[0].Tick,inputs.Count==0 && marks.Count==1);
+            chain=sink;
+            chainTerrain=game.CheckpointTerrain.DepositGround();
+            segmentFirstInput=chain.Applied;
+            if(chain.HasSegments)
+            {
+                startTick=chain.StartTick;
+                segmentRolled=true;
+            }
+            segmentBytes=targetBytes;
+            segmentEntries=targetEntries;
+        }
+
+        internal void FinishChain(bool completed)
+        {
+            if(chain==null) throw new InvalidOperationException("No active match chain.");
+            var history=completed ? FreezeSegment() : LastValidPrefix();
+            if(!chain.HasSegments || history.End.Applied!=0 || history.End.Tick!=history.StartTick)
+                chain.Append(history.Export(chainTerrain));
+            if(completed) chain.Complete();
+        }
+
+        private void SealSegment()
+        {
+            var old=FreezeSegment();
+            // The cut predates the next operation. Its exact final digest
+            // remains usable even if the storage write damages the spool tail.
+            rolloverRecovery=old;
+            var opening=Checkpoint(game,0);
+            var next=MatchKnowledge.Window(game,opening);
+            long bytes=checked(next.WindowBytes+RecordedMatch.MarkBytes+(long)opening.StoredBytes);
+            RecordedMatch.CheckBodySize(checked(bytes+RecordedMatch.BodyBytes(seed)+RecordedMatch.MarkBytes));
+            RecordedMatch.CheckExpandedSize(checked(bytes+opening.Savings+RecordedMatch.BodyBytes(seed)+RecordedMatch.MarkBytes));
+            var nextInputs=new MatchInputJournal();
+            var nextMarks=new Journal<MatchMark>();
+            var nextCheckpoints=new Journal<int>();
+            var nextIdentity=new object();
+            nextMarks.Add(opening);
+            nextCheckpoints.Add(0);
+            next.Remember(0,game);
+
+            chain!.Append(old.Export(chainTerrain));
+            segmentFirstInput=chain.Applied;
+            segmentRolled=true;
+            inputs=nextInputs;
+            marks=nextMarks;
+            checkpoints=nextCheckpoints;
+            controllers=null;
+            identity=nextIdentity;
+            knowledge=next;
+            stagedAtStart=game.StagedSource;
+            size=bytes;
+            expanded=checked(bytes+opening.Savings);
+            rolloverRecovery=null;
+        }
 
         internal void Interrupt()
         {
@@ -788,9 +878,11 @@ namespace Crossing
 
         private bool CannotRecord(Exception error)
         {
-            if (!(error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException))
+            if (!(error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException
+                or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException))
                 return false;
             Error = $"Recording stopped at tick {game.Tick}. {error.Message}";
+            if(chain!=null) interrupted=prior.Marks!=0;
             Dispose();
             return true;
         }
@@ -907,6 +999,7 @@ namespace Crossing
         // replays the exact prior cursor, including unmarked completed work.
         internal MatchTimeline LastValidPrefix()
         {
+            if(rolloverRecovery!=null) return rolloverRecovery;
             if (interrupted)
                 return new MatchTimeline(identity,inputs.Prefix.Slice(0,prior.Inputs),
                     marks.Prefix.Slice(0,prior.Marks),checkpoints.Prefix.Slice(0,prior.Checkpoints),
@@ -940,14 +1033,62 @@ namespace Crossing
         {
             CheckFixtureComplete();
             if (closed || Error!=null) return null;
+            if (chain?.HasSegments==true) return null;
             game.RequireAuthority();
             return Prefix(game.Tick,inputs.Count);
+        }
+
+        internal FrozenMatchChain? PublishChain()
+        {
+            CheckFixtureComplete();
+            if(closed || Error!=null || !HasRolled) return null;
+            game.RequireAuthority();
+            return new FrozenMatchChain(chain!.Prefix,Prefix(game.Tick,inputs.Count),chain,chainTerrain);
+        }
+
+        internal FrozenMatchChain FreezeChain() =>
+            new FrozenMatchChain(chain?.Prefix??default,FreezeSegment(),chain,chainTerrain);
+
+        internal FrozenMatchChain SealForDelivery()
+        {
+            if(sealedDelivery!=null) return sealedDelivery;
+            var capture=FreezeChain();
+            if(chain?.Path==null) return capture;
+            deliveryRecovery=capture;
+            try
+            {
+                sealedDelivery=capture.SealForDelivery(chain);
+                deliveryRecovery=null;
+                return sealedDelivery;
+            }
+            catch(Exception e) when(CannotRecord(e)) { throw; }
+        }
+
+        internal FrozenMatchChain RecoverChain()
+        {
+            if(deliveryRecovery!=null || sealedDelivery!=null) return (deliveryRecovery??sealedDelivery)!;
+            if(chain!=null && !closed && Error==null)
+            {
+                // A clean exit can occur between periodic checkpoints.
+                // Preserve the exact current operation without certifying a
+                // terminal result. A failed authority falls back below.
+                try { return FreezeChain(); }
+                catch(Exception error) when(CannotRecord(error)) { }
+            }
+            return new FrozenMatchChain(chain?.RecoveryPrefix()??default,LastValidPrefix(),chain,chainTerrain);
         }
 
         // The producer alone can certify the current cut. Expansion of packed
         // controller history and all archive work can run after handoff, even
         // after this recorder has grown, stopped, or been disposed.
         internal MatchTimeline Freeze()
+        {
+            if(chain?.HasSegments==true)
+                throw new InvalidOperationException("This recording is a match chain. Save the complete chain.");
+            return FreezeSegment();
+        }
+
+        private MatchTimeline FreezeSegment()
         {
             CheckFixtureComplete();
             if (Error != null) throw new InvalidOperationException(Error);

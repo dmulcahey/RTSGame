@@ -131,7 +131,7 @@ def owner_checks(area, paths):
         required.add("Tools/test_valley_variants.py")
     elif area == "codec":
         tags.append("memory")
-        required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "scenario-examples"))
+        required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"))
     elif area == "admin":
         required.update(("SITING", "ESTUARY", "TRAIL", "REACH", "RIDGE_MANAGED", "LAYOUT"))
     elif area in ("walker", "water"):

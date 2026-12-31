@@ -27,6 +27,25 @@ namespace Crossing
                 catch (Exception error) when (IsPipeError(error)) { return 3; }
             }
 
+            if (args.Length is 2 or 3 && args[0] == "--verify-chain")
+            {
+                bool recover = args.Length == 3 && args[2] == "--recover";
+                if (!Console.IsOutputRedirected || !Path.IsPathFullyQualified(args[1]) ||
+                    args.Length == 3 && !recover)
+                    return 2;
+                try
+                {
+                    using var source = MatchChain.OpenPrefix(args[1]);
+                    var proof = MatchChain.Open(source, RidgeScale.Default, recover: recover);
+                    string status = proof.Complete ? "COMPLETE" : "INCOMPLETE";
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"{status} {proof.EndTick} {proof.EndApplied} {proof.Segments} {RecordedMatch.Hex(proof.Seal)}"));
+                    return proof.Complete ? 0 : 4;
+                }
+                catch (Exception error) when (HostRecordings.OptionalCaptureError(error) || error is FormatException)
+                { return 3; }
+            }
+
             if (args.Length != 1 || args[0] != "--stdio" ||
                 !Console.IsInputRedirected || !Console.IsOutputRedirected)
                 return 2;

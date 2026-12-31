@@ -126,6 +126,13 @@ namespace Crossing
             catch (DirectoryNotFoundException) { return false; }
         }
 
+        internal static void CheckRecordingPath(string path)
+        {
+            if(!Path.IsPathFullyQualified(path) || !Exists(new DirectoryInfo(Path.GetDirectoryName(path)!)))
+                throw new IOException("Choose an existing local recording path.");
+            CheckPath(path,false);
+        }
+
         private static MatchEntry Describe(string id, string title, DateTime created, RecordedMatch match, IReadOnlyList<PlanRow>? draft,
             out MatchCursor verified, RidgeMap? checkpointTerrain = null)
         {
@@ -220,6 +227,8 @@ namespace Crossing
             private static extern int CrossingPrivateWrite(int fd,byte[] data,int offset,int count);
             [System.Runtime.InteropServices.DllImport("CrossingWindow")]
             private static extern int CrossingPrivateClose(int fd,long expected);
+            [System.Runtime.InteropServices.DllImport("CrossingWindow")]
+            private static extern int CrossingPrivateSync(int fd,long expected);
             private int fd;
             private long written;
 
@@ -254,21 +263,26 @@ namespace Crossing
             public override long Length=>written;
             public override long Position { get=>written; set=>throw new NotSupportedException(); }
             public override void Flush() { } // Unbuffered. The native close verifies length and syncs before publication.
+            internal void SyncRecording()
+            {
+                if(fd<0 || CrossingPrivateSync(fd,written)!=0)
+                    throw new IOException("Cannot seal the private recording.");
+            }
             public override int Read(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
             public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
             public override void SetLength(long value)=>throw new NotSupportedException();
         }
 
-        private static PrivateFile CreateFile(string path)=>new PrivateFile(path);
+        private static PrivateFile CreateFile(string path,FileShare share=FileShare.None)=>new PrivateFile(path);
 #else
-        private static FileStream CreateFile(string path)
+        private static FileStream CreateFile(string path,FileShare share=FileShare.None)
         {
 #if NET7_0_OR_GREATER
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = share };
             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
             return new FileStream(path, options);
 #else
-            var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, share);
 #if UNITY_EDITOR_OSX
             if (RestrictFile(stream.SafeFileHandle.DangerousGetHandle().ToInt32(), 0x180) != 0)
             {
@@ -281,6 +295,38 @@ namespace Crossing
 #endif
         }
 #endif
+
+        internal static void SyncRecording(Stream stream)
+        {
+#if CROSSING_MAC_FILE
+            if(stream is PrivateFile native) native.SyncRecording();
+#endif
+            if(stream is FileStream file) file.Flush(flushToDisk:true);
+        }
+
+        internal MatchChainWriter NewRecordingChain()
+        {
+            string path=Path.Combine(Folder,".live-"+Guid.NewGuid().ToString("N")+".rcmc");
+            return new MatchChainWriter(path,() =>
+            {
+                var directory=new DirectoryInfo(Folder);
+                if(!Exists(directory))
+                {
+                    CreateFolder();
+                    if(!Exists(directory)) throw new DirectoryNotFoundException();
+                }
+                return CreateFile(path,FileShare.Read);
+            },()=>freeSpace(Folder),this);
+        }
+
+        internal void RetireChain(MatchChainWriter chain)
+        {
+            if(!chain.OwnedBy(this)) throw new InvalidOperationException("Foreign recording spool.");
+            chain.Dispose();
+            if(chain.CreatedPath is not string path) return;
+            CheckRecordingPath(path);
+            File.Delete(path);
+        }
 
         internal sealed class InsufficientSpace : IOException
         {

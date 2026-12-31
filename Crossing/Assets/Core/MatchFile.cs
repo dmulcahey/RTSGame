@@ -23,6 +23,9 @@ namespace Crossing
             if(window!=null) writer.Write(window);
         }
 
+        internal bool MatchesWindow(Duel game,MatchMark opening) =>
+            window.AsSpan().SequenceEqual(Window(game,opening).window);
+
         internal static MatchKnowledge Window(Duel game,MatchMark opening)
         {
             using var bytes=new MemoryStream();
@@ -197,7 +200,7 @@ namespace Crossing
         public const int FileVersion = 7;
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
-        private const int HashLength = 32;
+        internal const int HashLength = 32;
         private const byte StagedFlag=1,WindowFlag=2;
         // Packed-body sizes under WriteBody. Marks also declare the length of
         // the canonical checkpoint. Both lengths are zero for a digest alone.
@@ -342,6 +345,19 @@ namespace Crossing
                 hash.TransformFinalBlock(Array.Empty<byte>(),0,0);
                 return hash.Hash!;
             }
+            internal byte[] TrailerDigest()
+            {
+                if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
+                long first=Length-HashLength;
+                MatchStream.Check(first>=0,"Missing match archive digest.");
+                var digest=new byte[HashLength];
+                for(int i=0;i<digest.Length;i++)
+                {
+                    int position=checked((int)(first+i));
+                    digest[i]=pages[position/PageSize][position%PageSize];
+                }
+                return digest;
+            }
             protected override void Dispose(bool disposing)
             {
                 if(disposing && !closed)
@@ -432,13 +448,15 @@ namespace Crossing
         {
             private readonly Stream source;
             private readonly long start;
+            private readonly byte[]? expectedDigest;
             public override long Length { get; }
-            internal ArchiveSection(Stream source)
+            internal ArchiveSection(Stream source,long length,byte[]? expectedDigest)
             {
                 this.source=source;
                 start=source.Position;
-                long length=checked(source.Length-start);
+                this.expectedDigest=expectedDigest;
                 CheckFileSize(length);
+                MatchStream.Check(length<=source.Length-start,"Truncated match file.");
                 Length=length-HashLength;
             }
             public override long Position
@@ -462,7 +480,8 @@ namespace Crossing
                 byte[] digest=MatchRecording.Fingerprint(this);
                 using var trailer=new BinaryReader(source,System.Text.Encoding.UTF8,true);
                 MatchStream.Check(Position==Length && digest.AsSpan().SequenceEqual(trailer.ReadBytes(HashLength)) &&
-                    source.Position==source.Length,"Damaged match file.");
+                    source.Position==checked(start+Length+HashLength) &&
+                    (expectedDigest==null || digest.AsSpan().SequenceEqual(expectedDigest)),"Damaged match file.");
                 Position=resume;
             }
             public override bool CanRead=>true;
@@ -475,10 +494,14 @@ namespace Crossing
         }
 
         private static RecordedMatch Read(Stream source,RidgeScaleSnapshot scale,out RidgeMap? checkpointTerrain,
-            RidgeConfig? expectedRules,RidgeMap? openingTerrain=null)
+            RidgeConfig? expectedRules,RidgeMap? openingTerrain=null) =>
+            ReadSegment(source,source.Length-source.Position,scale,expectedRules,null,out checkpointTerrain,openingTerrain);
+
+        internal static RecordedMatch ReadSegment(Stream source,long length,RidgeScaleSnapshot scale,
+            RidgeConfig? expectedRules,byte[]? digest,out RidgeMap? checkpointTerrain,RidgeMap? openingTerrain=null)
         {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
-            using var section=new ArchiveSection(source);
+            using var section=new ArchiveSection(source,length,digest);
             using var reader=new BinaryReader(section);
             MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
             using var input = OpenBody(section,reader,out long expanded);

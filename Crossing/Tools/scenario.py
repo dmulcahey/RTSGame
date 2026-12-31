@@ -532,7 +532,7 @@ def paths(args, prepare_file=None):
                          "original.json", "original.rcm", "baseline.json", "prior.json") if (file / name).exists())
             if (file / "managed.json").is_file():
                 for directory in (file, *file.glob("related-*")):
-                    files.extend(directory / name for name in ("history.rcm", "checkpoint.rcm", "failure.json",
+                    files.extend(directory / name for name in ("history.rcm", "history.rcmc", "checkpoint.rcm", "failure.json",
                                  "divergence.json", "attempt.rcm", "history.txt", "recent.json", "observation-error.json")
                                  if (directory / name).exists())
         else:
@@ -1008,13 +1008,53 @@ def automatic(args):
     return args[0] == "regress" and len(args) > 1 and (Path(args[1]) / "managed.json").is_file()
 
 
-def situation_catalogue():
-    from workspace import SITUATION_CATALOGUE, situation_catalogue as parse_catalogue
+def situation_catalogue(*, runtime=False):
+    from workspace import SITUATION_CATALOGUE, situation_catalogue as parse_catalogue, unique
 
     file = PROJECT / Path(SITUATION_CATALOGUE).relative_to("Crossing")
     require_case_directory(file.parent)
     require_case_file(file)
-    return parse_catalogue(file.read_bytes())
+    catalogue = parse_catalogue(file.read_bytes())
+    if not runtime:
+        return catalogue
+    index = PROJECT / "Tools/checkout_inventory.json"
+    require_case_file(index)
+    nested = json.loads(index.read_bytes(), object_pairs_hook=unique).get("scenarioNestedRuns", {})
+    return nested_situation_bindings(catalogue, nested)
+
+
+def nested_situation_bindings(catalogue, nested):
+    """Project nested runtime dependencies under the real enclosing job ID."""
+    def selector(value):
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", value)
+
+    def group(values):
+        return isinstance(values, list) and all(selector(v) for v in values) and len(values) == len(set(values))
+
+    if not isinstance(nested, dict) or any(
+            not selector(key) or "." not in key or not isinstance(row, dict) or row.keys() != {"suites", "cases"}
+            or not group(row["suites"]) or any("." in suite for suite in row["suites"])
+            or not group(row["cases"]) or any("." not in case for case in row["cases"])
+            or not (row["suites"] or row["cases"]) for key, row in nested.items()):
+        raise ValueError("Invalid nested scenario runs")
+
+    def recipes(key, active):
+        if key in active:
+            raise ValueError("Circular nested scenario runs")
+        ids = list(catalogue.get(key, ()))
+        if key in nested:
+            run = nested[key]
+            selected = set(run["cases"])
+            selected.update(case for case in catalogue.keys() | nested.keys() if case.partition(".")[0] in run["suites"])
+            for child in sorted(selected):
+                ids.extend(recipes(child, active | {key}))
+        return tuple(dict.fromkeys(ids))
+
+    result = dict(catalogue)
+    for key in nested:
+        if ids := recipes(key, set()):
+            result[key] = ids
+    return result
 
 
 def situation_bindings(args, catalogue, fragment=None):
@@ -1124,7 +1164,7 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
         yield from scenario_sources(cases=args, fragment=fragment)
     if suite is not None or bundle:
         if catalogue is None:
-            catalogue = situation_catalogue()
+            catalogue = situation_catalogue(runtime=True)
         yield from situation_files(situation_bindings(args, catalogue, fragment))
     # Leave the private bundle's suite resolution to the original verifier.
     if (suite in names and names[suite]["recording"] in ("ManagedDrill", "NativeDrill")
@@ -1148,7 +1188,8 @@ HOST_ID = r"host-[0-9a-f]{32}"
 HOST_SCOPE = r"hosts-[0-9a-f]{32}"
 HOST_PHASE = r"(?:completed|failed)"
 HOST_DIRECTORY = re.compile(rf"{HOST_SCOPE}(?:/{HOST_ID}(?:/{HOST_PHASE})?)?")
-HOST_FILE = re.compile(rf"{HOST_SCOPE}/{HOST_ID}/{HOST_PHASE}/{HOST_ID}\.(?:rcm|txt)")
+HOST_FILE = re.compile(rf"{HOST_SCOPE}/{HOST_ID}/{HOST_PHASE}/{HOST_ID}\.(?:rcmc?|txt)")
+HOST_CHAIN_SCRATCH = re.compile(rf"{HOST_SCOPE}/{HOST_ID}/chains(?:/\.live-[0-9a-f]{{32}}\.rcmc)?")
 HOST_DECLARATION = re.compile(rf"{HOST_EVIDENCE} ({HOST_FILE.pattern}) ([A-F0-9]{{64}}) ([1-9][0-9]{{0,18}})\n?")
 
 
@@ -1164,13 +1205,14 @@ def verify_host_evidence(folder, declarations):
     histories = set()
     for name in declared:
         path = Path(name)
-        if path.suffix == ".rcm":
+        if path.suffix in (".rcm", ".rcmc"):
             if path.parent.parent in histories:
                 raise ValueError("Duplicate native recording for one host")
             histories.add(path.parent.parent)
             if path.parent.name == "failed" and path.with_suffix(".txt").as_posix() not in declared:
                 raise ValueError("Missing failed native recording companion")
-        elif path.parent.name != "failed" or path.with_suffix(".rcm").as_posix() not in declared:
+        elif (path.parent.name != "failed" or not any(
+                path.with_suffix(ext).as_posix() in declared for ext in (".rcm", ".rcmc"))):
             raise ValueError("Unexpected native recording companion")
 
     root = Path(os.path.abspath(folder / "records"))
@@ -1182,9 +1224,19 @@ def verify_host_evidence(folder, declarations):
             raise ValueError("Invalid native recording scope")
         for entry in scope.rglob("*"):
             name = entry.relative_to(root).as_posix()
-            if entry.is_symlink() or entry.is_dir() and not HOST_DIRECTORY.fullmatch(name):
+            if entry.is_symlink():
                 raise ValueError("Unexpected or linked native recording evidence")
+            if HOST_CHAIN_SCRATCH.fullmatch(name):
+                # A failed rollover can retain a raw, possibly torn producer
+                # file. Only the separately replay-verified publication counts.
+                if entry.name == "chains":
+                    require_case_directory(entry)
+                else:
+                    require_case_file(entry, nonempty=False)
+                continue
             if entry.is_dir():
+                if not HOST_DIRECTORY.fullmatch(name):
+                    raise ValueError("Unexpected native recording directory")
                 continue
             if name not in declared:
                 raise ValueError("Undeclared native recording evidence")
@@ -2274,7 +2326,7 @@ def stage(opening_receipt=None):
                 opening = stage_opening_jobs(assembly, env)
                 compiled.extend(opening)
                 jobs.extend(opening_packets(opening, opts))
-            catalogue = situation_catalogue()
+            catalogue = situation_catalogue(runtime=True)
             bindings = [situation_bindings(["suite", job["suite"]], catalogue, job) for job in jobs]
             required = {path for job in jobs for path in runtime_files(
                 ["suite", job["suite"]], names, True, job, catalogue=catalogue)}
@@ -2290,7 +2342,7 @@ def stage(opening_receipt=None):
             managed.require_host(PROJECT)
             if fresh_controls is not None:
                 verify_stage_opening_controls(assembly, env, fresh_controls)
-            current = situation_catalogue()
+            current = situation_catalogue(runtime=True)
             if (source != inputs() or outputs != siblings(dll) or runtime != hashes(required)
                     or bindings != [situation_bindings(["suite", job["suite"]], current, job) for job in jobs]
                     or any((root / name).resolve() != root / name or digest(root / name) != expected
@@ -2496,7 +2548,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     opts.opening_pair = opening_pair(rows)
     families = suite_jobs(rows, frozen, names, opts) if any(r["args"][0] == "suite" for r in rows) else {}
     use_catalogue = any(requested_suites([row["args"]]) for row in rows)
-    catalogue = situation_catalogue() if use_catalogue else {}
+    catalogue = situation_catalogue(runtime=True) if use_catalogue else {}
     bindings = {r["key"]: situation_bindings(r["args"], catalogue) for r in rows}
     required, family_runtime = {}, {}
     for row in rows:
@@ -2571,7 +2623,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     def verify_scope():
         if HOST in runtime:
             managed.require_host(PROJECT)
-        current = situation_catalogue() if use_catalogue else {}
+        current = situation_catalogue(runtime=True) if use_catalogue else {}
         current_bindings = {row["key"]: situation_bindings(row["args"], current) for row in rows}
         if current_bindings == bindings:
             for _ in situation_files(situation_rows):

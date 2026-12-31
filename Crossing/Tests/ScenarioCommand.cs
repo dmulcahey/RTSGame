@@ -498,7 +498,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
         {
             var files = new List<string>();
             DuelChecks.OpeningDeliveryReplay? replay = null;
-            void Check(string directory, string name, bool required)
+            void Check(string directory, string name, bool required, RecordedMatch? terminal = null)
             {
                 string path = Path.Combine(directory, name);
                 if (!required && !File.Exists(path)) return;
@@ -507,6 +507,12 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 string digest = Hash(data);
                 files.Add(name + " " + digest);
                 if (!verify || name is not ("history.rcm" or "checkpoint.rcm")) return;
+                if (terminal != null)
+                {
+                    if (!data.AsSpan().SequenceEqual(terminal.Encode()))
+                        throw new InvalidDataException("The native chain does not match its retained terminal diagnosis.");
+                    return;
+                }
                 var history = RecordedMatch.Read(data);
                 if (opening != null && name == "history.rcm" && directory == folder)
                 {
@@ -524,7 +530,32 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             {
                 string dir = i == 0 ? folder : Path.Combine(folder, "related-" + i);
                 Private(dir);
-                foreach (string file in new[] { "history.rcm", "checkpoint.rcm", "failure.json" }) Check(dir, file, true);
+                RecordedMatch? terminal = null;
+                string chain = Path.Combine(dir, "history.rcmc");
+                if (new FileInfo(chain).LinkTarget != null)
+                    throw new InvalidDataException("Use a private scenario bundle without linked entries.");
+                if (File.Exists(chain))
+                {
+                    Private(chain);
+                    using var input = MatchChain.OpenPrefix(chain);
+                    long bytes = input.Length;
+                    byte[] digest = MatchChain.Digest(input, bytes);
+                    if (verify)
+                    {
+                        if (opening != null && dir == folder)
+                            throw new InvalidDataException("An opening control requires its bounded original recording.");
+                        bool interrupted = File.Exists(Path.Combine(dir, "history.txt"));
+                        input.Position = 0;
+                        terminal = Scenario.NativeCapture.VerifyPublishedChain(input, interrupted).LastSegment;
+                        input.Position = 0;
+                        if (!MatchChain.Digest(input, bytes).AsSpan().SequenceEqual(digest))
+                            throw new InvalidDataException("The native chain changed during verification.");
+                    }
+                    if (input.Length != bytes) throw new InvalidDataException("The native chain changed during verification.");
+                    files.Add("history.rcmc " + Convert.ToHexString(digest));
+                }
+                Check(dir, "history.rcm", true, terminal);
+                foreach (string file in new[] { "checkpoint.rcm", "failure.json" }) Check(dir, file, true);
                 foreach (string file in new[] { "divergence.json", "attempt.rcm", "history.txt", "recent.json", "observation-error.json" })
                     Check(dir, file, false);
             }

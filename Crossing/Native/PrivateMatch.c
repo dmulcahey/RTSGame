@@ -33,10 +33,18 @@ int CrossingPrivateWrite(int fd, const uint8_t *data, int offset, int count) {
     return 0;
 }
 
-int CrossingPrivateClose(int fd, int64_t expected) {
+int CrossingPrivateSync(int fd, int64_t expected) {
     struct stat info;
     int valid = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == expected &&
-        !(info.st_mode & (S_IRWXG | S_IRWXO)) && fsync(fd) == 0;
+        !(info.st_mode & (S_IRWXG | S_IRWXO));
+    if (!valid) return -1;
+    int result;
+    do { result = fsync(fd); } while (result < 0 && errno == EINTR);
+    return result;
+}
+
+int CrossingPrivateClose(int fd, int64_t expected) {
+    int valid = CrossingPrivateSync(fd, expected) == 0;
     return close(fd) == 0 && valid ? 0 : -1;
 }
 

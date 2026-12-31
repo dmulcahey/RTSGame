@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,89 @@ using static Crossing.ScenarioFiles;
 
 namespace Crossing
 {
+    public static partial class DuelChecks
+    {
+        internal static void PublishedHostChain(string executable)
+        {
+            var temporary = Directory.CreateTempSubdirectory("crossing-published-chain-");
+            string root = PhysicalFolder(temporary);
+            try
+            {
+                var game = StorageGame();
+                var statuses = new List<string>();
+                byte[] expectedState;
+                using (var capture = new HostRecordings(root, game, null, reportCapture: statuses.Add, segmentEntries: 2))
+                {
+                    OpenStorageGame(game);
+                    Order(game, 0, Maneuver.Concede, 0);
+                    expectedState = game.SaveState();
+                    capture.Seal();
+                }
+
+                string file = Scenario.NativeCapture.PublishedHistories(root, "completed").Single();
+                Require(Scenario.NativeCapture.IsChain(file) &&
+                    statuses.SequenceEqual(new[] { DuelSession.CapturePending, DuelSession.CaptureSaved }) &&
+                    !Directory.EnumerateFileSystemEntries(Path.Combine(root, "chains")).Any(),
+                    "The rolled host capture did not publish and retire its spool");
+                MatchChain.Result proof;
+                using (var stream = MatchChain.OpenPrefix(file))
+                    proof = Scenario.NativeCapture.VerifyPublishedChain(stream, interrupted: false);
+                Require(proof.Complete && proof.Segments > 1 && proof.EndApplied == 3 && proof.EndTick == game.Tick &&
+                    proof.Cursor.VerifiedGame.Winner == 1 &&
+                    proof.Cursor.VerifiedGame.SaveState().AsSpan().SequenceEqual(expectedState),
+                    "The published host chain changed the live command cut or authority");
+
+                string Receipt(string status, byte[] seal) => FormattableString.Invariant(
+                    $"{status} {game.Tick} 3 {proof.Segments} {RecordedMatch.Hex(seal)}");
+                CheckVerifier(file, recover: false, 0, Receipt("COMPLETE", proof.Seal));
+
+                var bytes = File.ReadAllBytes(file);
+                string truncated = Path.Combine(root, "truncated.rcmc");
+                HostRecordings.WriteNew(truncated, bytes[..^1]);
+                CheckVerifier(truncated, recover: false, 3, "");
+                CheckVerifier(truncated, recover: true, 4, Receipt("INCOMPLETE", proof.LastSegmentSeal));
+
+                string corrupt = Path.Combine(root, "corrupt.rcmc");
+                bytes[^1] ^= 1; // Keep the terminal frame present and break its seal.
+                HostRecordings.WriteNew(corrupt, bytes);
+                CheckVerifier(corrupt, recover: true, 3, "");
+                Console.WriteLine($"PASS rolled host publication, {proof.Segments} verified segments, and native chain refusal and recovery");
+            }
+            catch
+            {
+                Scenario.AttachHostEvidence(root);
+                Console.Error.WriteLine("Preserved failed host chain control in " + root);
+                throw;
+            }
+            temporary.Delete(true);
+
+            void CheckVerifier(string path, bool recover, int expectedExit, string expected)
+            {
+                var start = new ProcessStartInfo(executable)
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true,
+                    ArgumentList = { "--verify-chain", path }
+                };
+                if (recover) start.ArgumentList.Add("--recover");
+                using var process = Process.Start(start) ?? throw new IOException("Missing native chain verifier.");
+                try
+                {
+                    var output = process.StandardOutput.ReadToEndAsync();
+                    var error = process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(30_000)) throw new TimeoutException("Native chain verifier did not exit.");
+                    string result = output.GetAwaiter().GetResult();
+                    string details = error.GetAwaiter().GetResult();
+                    Require(process.ExitCode == expectedExit &&
+                        result == (expected.Length == 0 ? "" : expected + Environment.NewLine),
+                        $"Native chain verdict {Path.GetFileName(path)}, recover={recover}: " +
+                        $"{process.ExitCode}/{expectedExit}, output {result}. {details}");
+                }
+                finally { if (!process.HasExited) process.Kill(true); }
+            }
+        }
+    }
+
     internal static class ScenarioHarnessChecks
     {
         private static void Require(bool passed, string message,
@@ -286,6 +370,8 @@ namespace Crossing
                 finally { Console.SetOut(originalOutput); }
                 Require(File.Exists(native) && ReadHistory(native).FinalFingerprint == source.FinalFingerprint,
                     "Native disposal rotated a required recording.");
+                ChainedNativeRecording(interrupted:false);
+                ChainedNativeRecording(interrupted:true);
             }
             finally
             {
@@ -299,9 +385,12 @@ namespace Crossing
         private static void Regress(string root)
         {
             // Block only successful retention, leaving failure evidence writable.
-            // This registered test has two distinct histories and a short replay.
-            // Keep the independent map and traffic sweeps in BOARD_LIBRARY.
-            const string suite = "RULE_PREREQUISITES";
+            // Use an actual unsplit suite to verify a multi-history retry.
+            // The research controls are separate jobs and are checked below.
+            const string suite = "RULE_SITING";
+            const int histories = 3;
+            Require(!Checks.Resolve(suite).LocalFamilies, "Whole retry lost its grouped owner.");
+            Environment.SetEnvironmentVariable("CROSSING_RECORD_KEEP", histories.ToString(System.Globalization.CultureInfo.InvariantCulture));
             string blocked = DirectoryFor(Path.Combine(root, "blocked"));
             Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
@@ -325,7 +414,7 @@ namespace Crossing
                     .Any(f => f.GetString() == "CROSSING_RIDGE_FOCUS"), "Inherited a stale suite selector or lost the caller's flag.");
             Require(doc.RootElement.GetProperty("suite").GetString() == suite &&
                 doc.RootElement.GetProperty("name").GetString() == suite &&
-                doc.RootElement.GetProperty("matches").GetInt32() == 2 &&
+                doc.RootElement.GetProperty("matches").GetInt32() == histories &&
                 doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray().Select(flag => flag.GetString())
                     .Take(2).SequenceEqual(new[] { "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP" }), "Lost suite or launch flags.");
             Environment.SetEnvironmentVariable("CROSSING_RECORD_SNAPSHOT", "7");
@@ -338,7 +427,7 @@ namespace Crossing
             string result = Directory.GetDirectories(results).Single();
             Require(File.Exists(Path.Combine(result, "rerun.json")) && !File.Exists(Path.Combine(result, "baseline.json")) &&
                 Directory.GetFiles(Path.Combine(result, "simulator", "completed")).Select(p => ReadHistory(p).SnapshotEvery)
-                    .SequenceEqual(new[] { 2, 2 }) &&
+                    .SequenceEqual(Enumerable.Repeat(2, histories)) &&
                 Hash(Read(original)) == hash && Home == blocked && HostRecordings.SnapshotEvery == 7 &&
                 Environment.GetEnvironmentVariable("CROSSING_FULL_RIDGE") == null, "Changed controls, original or baseline.");
 
@@ -362,7 +451,8 @@ namespace Crossing
                 Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace(suite, suite + ";false")));
                 Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace(suite, "TACTICS")));
                 Reject("failure.json", new byte[] { 123, 125 });
-                Reject(Path.Combine("related-1", "history.rcm"), Read(Path.Combine(copy, "history.rcm")));
+                for (int i = 1; i < histories; i++)
+                    Reject(Path.Combine("related-" + i, "history.rcm"), Read(Path.Combine(copy, "history.rcm")));
                 Require(Run(bundle, bundle) == 2 && !Directory.Exists(Path.Combine(bundle, "regressions")), "Wrote into original bundle.");
                 if (!OperatingSystem.IsWindows())
                 {
@@ -432,7 +522,7 @@ namespace Crossing
                 cadence.FingerprintEvery == HostRecordings.FingerprintEvery, "Ignored configured recorder intervals.");
             Require(source.OnClose != null && !ScenarioCommand.Native("SCENARIOS") &&
                 !ScenarioCommand.Native("SCENARIO_LIMITS") && ScenarioCommand.Native("RECORDED_PAIR") &&
-                ScenarioCommand.Native("SAVE_HOST"), "Focused recording or native gate bypassed.");
+                ScenarioCommand.Native("SAVE_HOST") && ScenarioCommand.Native("CHAIN_HOST"), "Focused recording or native gate bypassed.");
             Scenario.Isolated(Exercise);
         }
 
@@ -478,16 +568,76 @@ namespace Crossing
             RejectRaw();
         }
 
+        // Running a split suite directly still reports both failures. Each
+        // retry must replay just its own history and original assertions.
+        private static void RegressPrerequisites(string root)
+        {
+            const string suite = "RULE_PREREQUISITES";
+            string blocked = DirectoryFor(Path.Combine(root, "blocked"));
+            Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
+            Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
+            var expected = new HashSet<string>(StringComparer.Ordinal) { "StudyQuote", "AssemblyBay" };
+            try { Checks.Suite(suite); throw new Exception("Expected both retentions to fail."); }
+            catch (AggregateException group)
+            {
+                Require(group.InnerExceptions.Count == expected.Count, "A failed prerequisite did not report once.");
+                foreach (var error in group.InnerExceptions)
+                {
+                    if (error is not IOException || error.Data["ScenarioFolder"] is not string folder) throw;
+                    var input = Path.Combine(folder, "case.json");
+                    var before = Read(input);
+                    using var details = JsonDocument.Parse(before);
+                    var info = details.RootElement;
+                    string name = info.GetProperty("family").GetString()!;
+                    Require(expected.Remove(name) && info.GetProperty("suite").GetString() == suite &&
+                        info.GetProperty("matches").GetInt32() == 1, "Invalid prerequisite history or duplicate owner.");
+                    string destination = DirectoryFor(Path.Combine(root, name));
+                    Require(ScenarioCommand.Run(new[] { "regress", folder, "--output", destination }) == 0,
+                        "The original prerequisite did not rerun.");
+                    var rerun = Directory.GetDirectories(Path.Combine(destination, "regressions")).Single();
+                    using var result = JsonDocument.Parse(Read(Path.Combine(rerun, "rerun.json")));
+                    Require(result.RootElement.GetProperty("family").GetString() == name &&
+                        result.RootElement.GetProperty("assertions").GetString() == "passed" &&
+                        Directory.GetFiles(Path.Combine(rerun, "simulator", "completed")).Length == 1 &&
+                        Read(input).AsSpan().SequenceEqual(before), "A sibling ran or the original prerequisite changed.");
+                }
+            }
+            Require(expected.Count == 0, "Incomplete prerequisite retries.");
+        }
+
+        internal static void ArchiveControls()
+        {
+            Scenario.Isolated(() =>
+            {
+                CheckpointOrigin();
+                ExerciseEnvironment(Histories);
+            });
+            Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix and private retention");
+        }
+
         private static void Exercise()
         {
-            CheckpointOrigin();
-            ExerciseEnvironment(root =>
+            // Expected nested failures and timing belong to their own run.
+            // Keep them out of the outer worker's verdict and retain on error.
+            var stdout = Console.Out;
+            var stderr = Console.Error;
+            using var output = new StringWriter();
+            try
             {
-                Histories(root);
-                Regress(root);
-                RegressOneCase(DirectoryFor(Path.Combine(root, "one")));
-            });
-            Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix, private retention and suite rerun");
+                Console.SetOut(output);
+                Console.SetError(output);
+                ExerciseEnvironment(RegressPrerequisites);
+                ExerciseEnvironment(Regress);
+                ExerciseEnvironment(RegressOneCase);
+            }
+            catch
+            {
+                string nested = output.ToString();
+                stderr.WriteLine("Nested harness output: " + nested.Substring(Math.Max(0, nested.Length - 4096)));
+                throw;
+            }
+            finally { Console.SetOut(stdout); Console.SetError(stderr); }
+            Console.WriteLine("PASS grouped and independently scoped suite reruns");
         }
 
         internal static void WithPrivateEnvironment(Action<string> check) =>
@@ -508,6 +658,83 @@ namespace Crossing
             catch { Console.Error.WriteLine("Preserved harness checks in " + temp.FullName); throw; }
             finally { for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], prior[i]); }
             temp.Delete(true);
+        }
+
+        private static void ChainedNativeRecording(bool interrupted)
+        {
+            var original = Console.Out;
+            using var declarations = new StringWriter();
+            try
+            {
+                Console.SetOut(declarations);
+                using var capture = new Scenario.NativeCapture();
+                var launch = new ProcessStartInfo();
+                Action<string> status = capture.Route(launch, _ => { }, requireCompletion:!interrupted);
+                string root = launch.Environment[DuelSession.DeveloperRecordingDirectory]!;
+                string directory = DirectoryFor(Path.Combine(root, interrupted ? "failed" : "completed"));
+                string file = Path.Combine(directory, "host-" + Guid.NewGuid().ToString("N") + ".rcmc");
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(68231));
+                long operations;
+                using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+                using (var writer = new MatchChainWriter(stream))
+                using (var recorder = game.Record(3, 2))
+                {
+                    recorder.ContinueIn(writer, targetBytes:1_024, targetEntries:2);
+                    Require(game.Apply(0, new Directive(Maneuver.Commit, 1)) &&
+                        game.Apply(1, new Directive(Maneuver.Commit, 1)), "Chained capture admission");
+                    for (int step = 0; step < 6; step++) game.Step();
+                    if (!interrupted)
+                        Require(game.Apply(0, new Directive(Maneuver.Concede)), "Chained capture result");
+                    operations = recorder.AbsoluteInputCount;
+                    recorder.FinishChain(completed:!interrupted);
+                }
+
+                using (var input = MatchChain.OpenPrefix(file))
+                {
+                    var proof = Scenario.NativeCapture.VerifyPublishedChain(input, interrupted);
+                    Require(proof.Segments > 1 && proof.Complete != interrupted && proof.EndTick == game.Tick &&
+                        proof.EndApplied == operations && proof.Cursor.VerifiedGame.Winner == game.Winner,
+                        "Published chain changed its exact cut or final authority");
+                }
+
+                void Rejected(Action verify, string message)
+                {
+                    try { verify(); }
+                    catch (InvalidDataException) { return; }
+                    throw new InvalidOperationException(message);
+                }
+
+                string note = Path.ChangeExtension(file, ".txt");
+                if (interrupted)
+                {
+                    Rejected(capture.PublishEvidence, "Published an interrupted chain without its companion");
+                    Require(declarations.GetStringBuilder().Length == 0, "Failed chain left a partial evidence declaration");
+                    HostRecordings.WriteNew(note, System.Text.Encoding.UTF8.GetBytes("Exact interrupted capture control."));
+                }
+                else status(DuelSession.CaptureSaved);
+                capture.PublishEvidence();
+                string[] evidence = declarations.ToString().Split('\n');
+                Require(evidence.Any(line => line.StartsWith("HOST_EVIDENCE hosts-", StringComparison.Ordinal) &&
+                    line.Contains(".rcmc ", StringComparison.Ordinal)), "Native chain omitted from declared evidence");
+                if (interrupted)
+                    Require(evidence.Any(line => line.Contains(".txt ", StringComparison.Ordinal)),
+                        "Interrupted chain companion omitted from declared evidence");
+
+                string preserved = Path.Combine(root, "history.rcmc");
+                var copied = Scenario.NativeCapture.CopyPublishedChain(file, preserved, interrupted);
+                Require(copied.EndApplied == operations && File.ReadAllBytes(file).AsSpan().SequenceEqual(File.ReadAllBytes(preserved)),
+                    "Failure bundle changed the exact native chain");
+                using (var input = MatchChain.OpenPrefix(file))
+                    Rejected(() => Scenario.NativeCapture.VerifyPublishedChain(input, !interrupted),
+                        "The opposite publication status accepted the chain");
+                using (var append = new FileStream(file, FileMode.Append, FileAccess.Write)) append.WriteByte(0);
+                Rejected(capture.PublishEvidence, "Accepted unsealed bytes in a published chain");
+                string invalid = Path.Combine(root, "invalid.rcmc");
+                Rejected(() => Scenario.NativeCapture.CopyPublishedChain(file, invalid, interrupted),
+                    "Copied a chain with unsealed bytes into a failure bundle");
+                Require(!File.Exists(invalid), "An unverified chain had a published bundle path");
+            }
+            finally { Console.SetOut(original); }
         }
     }
 }
