@@ -49,6 +49,106 @@ namespace Crossing
             finally { grid.Probes=-1; }
         }
 
+        // A detached actor supplies the production hull and current rule
+        // limits while the real match stays intact during fixture selection.
+        private Unit TacticalProbeActor(int seat,Hull kind,(int X,int Y) p)
+        {
+            var actor=new Unit(0,seat,kind,p.X,p.Y,sides[seat]) { FaceX=1000 };
+            RidgeApplyStats(actor);
+            return actor;
+        }
+
+        internal bool TacticalProbeSight(int owner,Hull kind,(int X,int Y) from,
+            int opponent,Hull subject,(int X,int Y) to,bool deployed=false)
+        {
+            var target=TacticalProbeActor(opponent,subject,to);
+            var sensor=RidgeAdvance.Observe(Config,Tick,sides[owner],kind,study[owner].Fit,false,deployed);
+            return GroundSight(new SensorOrigin(from.X,from.Y,sensor),to.X,to.Y) &&
+                CrownAllows(CoverAt(target),target,from.X,from.Y,to.X,to.Y,sensor.Radius,true);
+        }
+
+        internal bool TacticalProbeShot(int seat,(int X,int Y) from,Hull target,(int X,int Y) to)
+        {
+            var map=CurrentPassages;
+            var gun=TacticalProbeActor(seat,Hull.Patrol,from);
+            var victim=TacticalProbeActor(1-seat,target,to);
+            if(!InFireRange(gun,victim) || !map.FireLine(from.X,from.Y,to.X,to.Y) ||
+                !RidgeMountGeometry.TryPatrol(Scale,sides[seat],out var mount)) return false;
+            var aim=new RidgeFlightSweep.Segment(from.X,from.Y,map.SupportGrade(from.X,from.Y),to.X,to.Y,
+                map.SupportGrade(to.X,to.Y)+Scale.For(sides[1-seat],target).Height/2);
+            return mount.TryAim(aim,gun.FaceX,gun.FaceY,out var bore) &&
+                RidgeFlightSweep.Terrain(bore,map,out _)==RidgeFlightSweep.TerrainResult.Clear;
+        }
+
+        // First seat visibility can come from another observer or from a
+        // different ray. This query selects a supported Guard firing stand.
+        internal bool TacticalCrestCanFire(int seat,(int X,int Y) from,(int X,int Y) to)
+        {
+            var map=CurrentPassages;
+            var gun=TacticalProbeActor(seat,Hull.Patrol,from);
+            var target=TacticalProbeActor(1-seat,Hull.Patrol,to);
+            var line=FiringLine(gun,target);
+            var range=LiveFireRange(gun);
+            if(!range.Within(Config,map,from.X,from.Y,line)) return false;
+            var aim=new GuardRound
+            {
+                Seat=seat,StationX=from.X,StationY=from.Y,FaceX=gun.FaceX,FaceY=gun.FaceY,
+                Reach=range.Radius(Config,map,from.X,from.Y,line),AimX=line.TX,AimY=line.TY,
+                AimZ=map.SupportGrade(to.X,to.Y)+Scale.For(sides[1-seat],Hull.Patrol).Height/2
+            };
+            return FitGuard(map,aim,out var bore) && bore.AimInTravel(aim.Reach,aim.AimX,aim.AimY,aim.AimZ);
+        }
+
+        // An ordinary opening still owns all its crews and structures. Keep
+        // their lawful shots and sight outside this two-actor terrain control.
+        internal (int X,int Y,int Reach)[] TacticalCrestOpeningRanges()
+        {
+            var bounds=new System.Collections.Generic.List<(int X,int Y,int Reach)>();
+            foreach(var actor in units)
+            {
+                if(!ObserverEligible(actor) || !InPlay(actor.Seat)) continue;
+                int sight=FieldSensor(actor,true).Range.Limit;
+                int fire=actor.Damage>0 ? LiveFireRange(actor,FieldSight(actor,true)).Limit : 0;
+                int extent=RidgeBody.Bound(actor.Kind,Scale)+Scale.Wall(Hull.Patrol);
+                bounds.Add((actor.MapX,actor.MapY,Math.Max(sight,fire)+extent));
+            }
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                if(ServiceSensor(seat,true) is {} relay) bounds.Add(relay);
+                if(ShopSensor(seat,true) is {} works) bounds.Add(works);
+            }
+            return bounds.ToArray();
+        }
+
+        // Sample the exact axial retreat before staging. Once the fixed gun
+        // loses local sight it must stay lost. Any preceding valid observation
+        // must remain in the same gun's firing envelope, so it need not pursue.
+        internal bool TacticalCrestStationary(int seat,(int X,int Y) from,
+            (int X,int Y) visible,(int X,int Y) hidden)
+        {
+            var map=CurrentPassages;
+            var gun=TacticalProbeActor(seat,Hull.Patrol,from);
+            var range=LiveFireRange(gun);
+            int dx=Math.Sign(hidden.X-visible.X),dy=Math.Sign(hidden.Y-visible.Y);
+            int length=Math.Abs(hidden.X-visible.X)+Math.Abs(hidden.Y-visible.Y);
+            int stride=Math.Max(1,Config.Speed(Hull.Patrol,sides[1-seat])/(2*Rate));
+            bool lost=false;
+            for(int offset=0;;offset=Math.Min(length,offset+stride))
+            {
+                int x=visible.X+dx*offset,y=visible.Y+dy*offset;
+                if(map.Overhead(x,y)!=RidgeMap.Canopy.Open) return false;
+                if(!GroundSight(gun,x,y)) lost=true;
+                else if(lost || !range.Contains(Config,map,from.X,from.Y,new RidgeShotLine(from.X,from.Y,x,y)))
+                    return false;
+                if(offset==length) return lost;
+            }
+        }
+
+        // Probe a detached cast against the occupied survey before assigning
+        // actors. The actual commands, reports and impacts are checked below.
+        internal bool TacticalProbeUnseen(int observer,int owner,Hull kind,(int X,int Y) point) =>
+            !RidgeVisible(observer,TacticalProbeActor(owner,kind,point));
+
         // Only the starting tick, health and cooldown are staged. Damage,
         // repair and withdrawal still go through normal simulation turns.
         internal void StageRain(int gun,int health)
@@ -93,15 +193,35 @@ namespace Crossing
 
         private static void TacticalSignal(int bank)
         {
+            var survey=RidgeMap.Reference.WithPrivateDeposits();
             foreach(bool disrupt in new[]{false,true})
             {
-                var d=Match();
+                var d=CrossingMatch(survey,RidgeConfig.Standard);
                 int other=1-bank;
-                int scout=d.AtScreen(bank,bank,Hull.Scout,13500,0);
-                int patrol=d.AtScreen(bank,bank,Hull.Patrol,8200,0);
-                int hidden=d.AtScreen(bank,other,Hull.Scout,1000,0);
-                int emitter=d.AtScreen(bank,other,Hull.Scout,1000,3000);
-                int decoy=d.AtScreen(bank,other,Hull.Scout,5300,0);
+                var ground=d.OccupiedFixtureGround;
+                var lane=d.ScreenFace(bank,face=>
+                {
+                    var observer=face.At(13500);
+                    var guard=face.At(8200);
+                    var tip=face.At(Math.Max(1000,d.Scale.Wall(Hull.Scout)+1));
+                    var radio=face.At(Math.Max(1000,d.Scale.Wall(Hull.Scout)+1),3000);
+                    var exposed=face.At(5300);
+                    bool Fits(Hull kind,(int X,int Y) p)=>d.OpenProjectStand(kind,p.X,p.Y);
+                    bool Edge((int X,int Y) p)=>ground.WoodedEdge(d.Config.EdgeDepth,p.X,p.Y,_=>true)==face.Id;
+                    bool Clear((int X,int Y) a,(int X,int Y) b)=>ground.FireLine(a.X,a.Y,b.X,b.Y);
+                    return Fits(Hull.Scout,observer) && Fits(Hull.Patrol,guard) && Fits(Hull.Scout,tip) &&
+                        Fits(Hull.Scout,radio) && Fits(Hull.Scout,exposed) && Edge(tip) && Edge(radio) &&
+                        !Edge(exposed) && d.TacticalProbeUnseen(bank,other,Hull.Scout,tip) &&
+                        Clear(observer,radio) && d.TacticalProbeSight(other,Hull.Scout,radio,bank,Hull.Scout,observer) &&
+                        d.TacticalProbeSight(bank,Hull.Scout,observer,other,Hull.Scout,tip) &&
+                        d.TacticalProbeSight(bank,Hull.Scout,observer,other,Hull.Scout,radio) &&
+                        d.TacticalProbeShot(bank,guard,Hull.Scout,radio) && d.TacticalProbeShot(bank,guard,Hull.Scout,exposed);
+                });
+                int scout=d.AtScreen(bank,bank,Hull.Scout,13500,0,lane:lane);
+                int patrol=d.AtScreen(bank,bank,Hull.Patrol,8200,0,lane:lane);
+                int hidden=d.AtScreen(bank,other,Hull.Scout,1000,0,lane:lane);
+                int emitter=d.AtScreen(bank,other,Hull.Scout,1000,3000,lane:lane);
+                int decoy=d.AtScreen(bank,other,Hull.Scout,5300,0,lane:lane);
                 Require(ShelterPacket(d,bank).Units.Any(c=>c.Id==hidden),"Scanner did not see the hidden scout");
                 if(disrupt) Order(d,other,Maneuver.Signal,emitter,1);
                 var report=ShelterPacket(d,bank);
@@ -140,11 +260,22 @@ namespace Crossing
             // the complete private packet, including all contact history.
             foreach(bool heard in new[]{false,true})
             {
-                var blind=Match(Preset((GridField("jamRadius"),heard ? 30000 : 20000),
+                var blind=CrossingMatch(survey,Preset((GridField("jamRadius"),heard ? 30000 : 20000),
                     (GridField("Scout.sightMm"),10000)));
-                int sense=bank==0 ? 1 : -1;
-                int listen=blind.SpanFixture(bank,Hull.Scout,0,-sense*12000);
-                int signal=blind.SpanFixture(1-bank,Hull.Scout,0,sense*12000);
+                int sense=bank==0 ? 1 : -1, other=1-bank;
+                var field=blind.OccupiedFixtureGround;
+                var listeners=blind.View(bank).Units.Where(u=>u.Seat==bank && u.Kind==Hull.Scout).ToArray();
+                int hearing=Math.Max(blind.Config.JamRadius,blind.Config.ScanRadius);
+                var stand=(from here in TacticalStands(blind,bank)
+                           let there=(X:here.X+sense*24000,Y:here.Y)
+                           where OpenGround(blind,Hull.Scout,here) && OpenGround(blind,Hull.Scout,there) &&
+                               field.FireLine(here.X,here.Y,there.X,there.Y) &&
+                               listeners.All(u=>Battlefield.Length(there.X-u.X,there.Y-u.Y)>hearing) &&
+                               blind.TacticalProbeUnseen(bank,other,Hull.Scout,there) &&
+                               blind.TacticalProbeUnseen(bank,other,Hull.Worker,there)
+                           select (Here:here,There:there)).First();
+                int listen=blind.StageLandmarkActor(bank,Hull.Scout,stand.Here.X,stand.Here.Y);
+                int signal=blind.StageLandmarkActor(other,Hull.Scout,stand.There.X,stand.There.Y);
                 var before=blind.View(bank);
                 var twin=Duel.RestoreState(blind.SaveState(),blind.Scale);
                 var quiet=SeatPacket(twin.View(bank),out _,before);
@@ -180,12 +311,26 @@ namespace Crossing
         {
             var cfg=Preset((GridField("Scout.sightMm"),10000),(GridField("opticsPercent"),30),
                 (GridField("weatherTicks"),300),(GridField("rainSight"),50));
-            var d=Match(cfg);
-            int dir=bank==0?1:-1, other=1-bank;
-            int scout=d.SpanFixture(bank,Hull.Scout,0,-dir*6000);
-            int rival=d.SpanFixture(other,Hull.Worker,0,dir*7001);
-            var map=d.View(bank).Layout;
-            int row=map.SpanY(0),centre=map.SpanX(0);
+            var d=DeployedMatch(cfg);
+            int other=1-bank;
+            var map=d.OccupiedFixtureGround;
+            var lane=(from here in TacticalStands(d,bank)
+                      from dir in TacticalDirections
+                      let outside=(X:here.X+dir.X*13001,Y:here.Y+dir.Y*13001)
+                      let limit=(X:here.X+dir.X*13000,Y:here.Y+dir.Y*13000)
+                      let away=(X:here.X-dir.X*2000,Y:here.Y-dir.Y*2000)
+                      where OpenGround(d,Hull.Scout,here) && OpenGround(d,Hull.Worker,outside) &&
+                          OpenGround(d,Hull.Worker,limit) && OpenGround(d,Hull.Scout,away) &&
+                          RidgeConvoy.Clear(map,Hull.Scout,here.X,here.Y,away.X,away.Y) &&
+                          map.SupportGrade(here.X,here.Y)<=map.SupportGrade(limit.X,limit.Y) &&
+                          map.SupportGrade(here.X,here.Y)<=map.SupportGrade(outside.X,outside.Y) &&
+                          d.TacticalProbeUnseen(bank,other,Hull.Worker,limit) &&
+                          d.TacticalProbeUnseen(bank,other,Hull.Worker,outside) &&
+                          d.TacticalProbeSight(bank,Hull.Scout,here,other,Hull.Worker,limit,deployed:true) &&
+                          d.TacticalProbeSight(other,Hull.Worker,limit,bank,Hull.Scout,here)
+                      select (Here:here,Outside:outside,Limit:limit,Away:away)).First();
+            int scout=d.StageLandmarkActor(bank,Hull.Scout,lane.Here.X,lane.Here.Y);
+            int rival=d.StageLandmarkActor(other,Hull.Worker,lane.Outside.X,lane.Outside.Y);
             void Check(bool active,int expected,bool seen)
             {
                 var report=ShelterPacket(d,bank);
@@ -202,7 +347,7 @@ namespace Crossing
                 "Foreign scout report accepted");
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
             Check(true,13000,false);
-            d.SetObserverFixture(rival,(centre+dir*7000,row));
+            d.SetObserverFixture(rival,lane.Limit);
             Check(true,13000,true);
             var peer=ShelterPacket(d,other);
             Require(RidgeAdvance.Sight(peer,peer.Units.Single(c=>c.Id==scout))==0 &&
@@ -211,7 +356,7 @@ namespace Crossing
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.StandDown);
             Check(false,10000,false);
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
-            March(d,bank,scout,(centre-dir*8000,row));
+            March(d,bank,scout,lane.Away);
             Check(false,10000,false);
             Order(d,bank,Maneuver.Stop,scout);
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
@@ -227,20 +372,40 @@ namespace Crossing
             var ordinary=Preset((GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500));
             var stacked=Preset((GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500),
                 (GridField("frontalGuard"),60),(GridField("coverGuard"),60));
+            var survey=RidgeMap.Reference.WithPrivateDeposits();
             foreach(var cfg in new[]{ordinary,stacked})
             foreach(bool edge in new[]{true,false})
             foreach(int sector in new[]{1,0,-1})
             {
-                var d=Match(cfg);
-                int heavy=d.AtScreen(bank,bank,Hull.Heavy,1900,0);
-                int guard=d.AtScreen(bank,1-bank,Hull.Patrol,edge?300:3500,9000);
+                var d=CrossingMatch(survey,cfg);
+                var map=d.OccupiedFixtureGround;
+                const int stride=RidgeMap.ReliefPitch/2;
+                var lane=d.ScreenFace(bank,face=>
+                {
+                    var stand=face.At(1900);
+                    var (fx,fy)=face.Bearing(sector==0 ? 1 : 0,sector);
+                    if(!d.OpenProjectStand(Hull.Heavy,stand.X,stand.Y) ||
+                        !Enumerable.Range(1,cfg.Reach(Hull.Patrol)/stride).Any(i=>RidgeTactics.CanFace(map,
+                            stand.X,stand.Y,stand.X+fx*i*stride,stand.Y+fy*i*stride))) return false;
+                    foreach(bool covered in new[]{true,false})
+                    {
+                        var gun=face.At(covered?300:3500,9000);
+                        if(!d.OpenProjectStand(Hull.Patrol,gun.X,gun.Y) ||
+                            map.WoodedEdge(cfg.EdgeDepth,gun.X,gun.Y,_=>true)==face.Id ||
+                            RidgeTactics.CrossesEdge(map,face.Id,stand.X,stand.Y,gun.X-stand.X,gun.Y-stand.Y)!=covered ||
+                            !d.TacticalProbeSight(1-bank,Hull.Patrol,gun,bank,Hull.Heavy,stand) ||
+                            !d.TacticalProbeSight(bank,Hull.Heavy,stand,1-bank,Hull.Patrol,gun) ||
+                            !d.TacticalProbeShot(1-bank,gun,Hull.Heavy,stand)) return false;
+                    }
+                    return true;
+                });
+                int heavy=d.AtScreen(bank,bank,Hull.Heavy,1900,0,lane:lane);
+                int guard=d.AtScreen(bank,1-bank,Hull.Patrol,edge?300:3500,9000,lane:lane);
                 var victim=Actor(d,bank,heavy);
                 // The facing command rejects a point in an obstruction.
                 // Keep the exact forward, side and rear bearings, choosing
                 // only the distance along that ray from the real survey.
-                var map=d.View(bank).Layout;
-                var (dx,dy)=d.ScreenFace(bank).Bearing(sector==0 ? 1 : 0,sector);
-                const int stride=RidgeMap.ReliefPitch/2;
+                var (dx,dy)=lane.Bearing(sector==0 ? 1 : 0,sector);
                 int range=Enumerable.Range(1,cfg.Reach(Hull.Patrol)/stride)
                     .Select(i=>i*stride).First(r=>RidgeTactics.CanFace(map,victim.X,victim.Y,
                         victim.X+dx*r,victim.Y+dy*r));
@@ -266,26 +431,58 @@ namespace Crossing
 
         private static void HiddenBearing(int bank)
         {
-            var d=Match(Preset((GridField("Scout.sightMm"),10000),(GridField("Patrol.rangeMm"),12500)));
-            var map=d.View(bank).Layout;
-            int X(int metres)=>OriginX+(2*bank-1)*metres*1000;
-            int row=Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
-                .First(y=>map.Clear(X(129),y,X(149),y) && map.Visible(X(129),y,X(149),y));
-            int gun=Own(d,bank,Hull.Patrol).Id, other=1-bank;
-            int target=d.SpanFixture(other,Hull.Scout,0,0);
-            d.SetObserverFixture(gun,(X(149),row));
-            d.SetObserverFixture(target,(X(137),row));
+            var d=DeployedMatch(Preset((GridField("Scout.sightMm"),10000),(GridField("Patrol.rangeMm"),12500)));
+            var map=d.OccupiedFixtureGround;
+            int other=1-bank;
+            // Keep a detectable downhill target outside the return sight
+            // band. A legitimate hit must leave only an anonymous impact.
+            var lane=(from here in TacticalStands(d,bank)
+                      from dir in TacticalDirections
+                      let there=(X:here.X+dir.X*12000,Y:here.Y+dir.Y*12000)
+                      where OpenGround(d,Hull.Patrol,here) && OpenGround(d,Hull.Scout,there) &&
+                          map.SupportGrade(here.X,here.Y)>map.SupportGrade(there.X,there.Y) &&
+                          d.TacticalProbeUnseen(other,bank,Hull.Patrol,here) &&
+                          d.TacticalProbeSight(bank,Hull.Patrol,here,other,Hull.Scout,there) &&
+                          !d.TacticalProbeSight(other,Hull.Scout,there,bank,Hull.Patrol,here) &&
+                          d.TacticalProbeShot(bank,here,Hull.Scout,there)
+                      select (Here:here,There:there)).First();
+            int gun=d.StageCrossingActor(bank,Hull.Patrol,lane.Here.X,lane.Here.Y);
+            int target=d.StageLandmarkActor(other,Hull.Scout,lane.There.X,lane.There.Y);
             Order(d,bank,Maneuver.Attack,gun,target);
             d.Step();
             var shot=CompleteGuardStrike(d,bank,gun,target);
-            var low=ShelterPacket(d,other);
-            var impact=low.Events.Single(e=>e.Target==target);
-            var victim=low.Units.Single(c=>c.Id==target);
-            Require(low.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.LaunchSerial==0 &&
-                impact.Phase==RidgeEventPhase.Impact && impact.Damage==shot.Damage && impact.Damage>0 &&
-                impact.X==impact.TX && impact.Y==impact.TY && RidgeTactics.Incoming(low,victim)==default,
-                "Bearing or direction disclosed for a hidden uphill weapon");
+            CheckHiddenBearing(ShelterPacket(d,other),gun,target,shot);
             Console.WriteLine($"PASS bank {bank} hidden uphill fire has no disclosed origin or bearing.");
+        }
+
+        private static void CheckHiddenBearing(DuelView low,int gun,int target,BattleEvent shot)
+        {
+            // An occupied HQ can legitimately hit this same target. Its
+            // instant fire has no bearing on the privacy of this projectile.
+            var impacts=low.Events.Where(e=>e.Target==target && e.Tick==shot.Tick &&
+                e.Phase==RidgeEventPhase.Impact).ToArray();
+            Require(impacts.Length==1,
+                $"Expected one Guard impact on #{target} at tick {shot.Tick}, found {impacts.Length}");
+            var impact=impacts[0];
+            var victim=low.Units.Single(c=>c.Id==target);
+            Require(low.ReportedContact(gun)==null,
+                $"Hidden Guard #{gun} appeared in seat {low.Seat}'s report at tick {shot.Tick}");
+            Require(impact.Source==-1 && impact.LaunchSerial==0 &&
+                impact.Phase==RidgeEventPhase.Impact && impact.Damage==shot.Damage && impact.Damage>0 &&
+                (impact.X,impact.Y)==(victim.X,victim.Y) &&
+                (impact.X,impact.Y,impact.Z)==(impact.TX,impact.TY,impact.TZ),
+                $"Hidden Guard impact disclosed an origin or link at tick {shot.Tick}: " +
+                $"source {impact.Source}, launch {impact.LaunchSerial}, " +
+                $"from {impact.X},{impact.Y},{impact.Z} to {impact.TX},{impact.TY},{impact.TZ}");
+            // The HUD can still show an independent visible shooter. Its
+            // current bearing comes from the disclosed contact's firing cue.
+            var visibleSources=low.Units.Where(c=>low.Hostile(c.Seat) && c.FiringAt==target)
+                .Select(c=>c.Id).ToArray();
+            var incoming=RidgeTactics.Incoming(low,victim);
+            Require(visibleSources.Length==0 ? incoming==default :
+                incoming.Source!=gun && visibleSources.Contains(incoming.Source) && incoming.Sector==0,
+                $"Incoming cue {incoming} does not match the visible firing sources " +
+                $"[{string.Join(",",visibleSources)}] for Scout #{target}");
         }
 
         // Keep both units inside their nominal sight and firing range. Only
@@ -294,39 +491,134 @@ namespace Crossing
         {
             var cfg=Preset((GridField("sightPercent"),150),(GridField("rangePercent"),200),
                 (GridField("Patrol.rangeMm"),12500));
-            var d=Match(cfg);
-            var map=d.View(bank).Layout;
-            int X(int metres)=>OriginX+(bank==0?-1:1)*metres*1000;
-            int row=Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
-                .First(y=>map.Clear(X(162),y,X(194),y) && map.Visible(X(162),y,X(194),y));
-            int guard=Own(d,bank,Hull.Patrol).Id, other=1-bank, rival=Own(d,other,Hull.Patrol).Id;
-            d.SetObserverFixture(guard,(X(162),row));
-            d.SetObserverFixture(rival,(X(186),row));
+            var d=DeployedMatch(cfg);
+            var lane=TacticalCrest(d,bank,Hull.Patrol,24000,4000);
+            int other=1-bank;
+            int guard=d.StageCrossingActor(bank,Hull.Patrol,lane.Watch.X,lane.Watch.Y);
+            int rival=d.StageCrossingActor(other,Hull.Patrol,lane.Hidden.X,lane.Hidden.Y);
             foreach(int s in new[]{bank,other})
                 Order(d,s,Maneuver.Stance,s==bank?guard:rival,(int)FirePolicy.Hold);
             d.Step();
             bool Visible()=>ShelterPacket(d,bank).Units.Any(c=>c.Id==rival);
             Require(!Visible() && cfg.Range(Hull.Patrol)>24000 && cfg.Sight(Hull.Patrol)>24000 &&
                 !d.Apply(bank,new Directive(Maneuver.Attack,guard,rival)),"Crest exposed a hidden order");
-            March(d,other,rival,(X(182),row));
+            March(d,other,rival,lane.Visible);
             Until(d,15*Duel.Rate,Visible,"Sight never opened over the lip");
+            // A legal first report does not place a marching target at the
+            // surveyed firing endpoint. Finish the ordinary march before
+            // testing the Guard's independent firing opportunity there.
+            Until(d,15*Duel.Rate,()=>At(Actor(d,other,rival),lane.Visible),
+                "Observed rival did not reach the surveyed firing station");
+            var ready=ShelterPacket(d,bank);
+            Require(ready.ReportedContact(rival) is {} contact && At(contact,lane.Visible) &&
+                d.TacticalCrestCanFire(bank,lane.Watch,lane.Visible),
+                $"Visible crest station has no fitted firing solution for seat {bank} on {ready.Layout.Code}");
             Order(d,bank,Maneuver.Attack,guard,rival);
             d.Step();
             var firing=ShelterPacket(d,bank);
             Require(firing.Units.Single(c=>c.Id==guard).FiringAt==rival &&
                 firing.Events.Any(e=>e.Phase==RidgeEventPhase.Launch && e.Source==guard && e.Tick==firing.Tick),
-                "Acquisition did not allow a shot");
-            March(d,other,rival,(X(186),row));
+                $"Acquisition did not allow a shot at station {lane.Visible} on {firing.Layout.Code} tick {d.Tick}");
+            March(d,other,rival,lane.Hidden);
             Until(d,15*Duel.Rate,()=>!Visible(),"Retreat did not break line of sight");
             d.Step();
             var after=ShelterPacket(d,bank);
             var gun=after.Units.Single(c=>c.Id==guard);
+            Require(after.ReportedContact(rival)==null,"Rival reappeared after the crest closed");
+            Require(!d.Apply(bank,new Directive(Maneuver.Attack,guard,rival)),
+                "Accepted a new order against the hidden rival");
+            Require(gun.AttackId<0 && gun.FiringAt<=0 && (gun.X,gun.Y)==lane.Watch,
+                $"Guard #{guard} left station or retained focus after loss: " +
+                $"station {lane.Watch}, reported {(gun.X,gun.Y)}, attack {gun.AttackId}, firing {gun.FiringAt}");
+            int loss=d.Tick;
+            // A round already in flight may finish. Inspect new launches
+            // separately, then keep the original health check on settled fire.
+            int speed=d.GuardSpeedMmPerSecond;
+            int flightTicks=(int)((2L*cfg.Range(Hull.Patrol)*Duel.Rate+speed-1)/speed);
+            void HiddenTick()
+            {
+                d.Step();
+                var view=d.View(bank);
+                Require(view.ReportedContact(rival)==null &&
+                    !view.Events.Any(e=>e.Tick==view.Tick && e.Source==guard && e.Phase==RidgeEventPhase.Launch),
+                    $"Closed crest disclosed the rival or launched again at tick {view.Tick} after loss {loss}");
+            }
+            for(int i=0;i<flightTicks;i++) HiddenTick();
             int hp=Actor(d,other,rival).Health;
-            Require(gun.AttackId<0 && gun.FiringAt<=0 && gun.X==X(162) &&
-                !d.Apply(bank,new Directive(Maneuver.Attack,guard,rival)),"Followed a contact behind the lip");
-            Advance(d,2*gun.Period);
+            for(int i=0;i<2*gun.Period;i++) HiddenTick();
             Require(Actor(d,other,rival).Health==hp,"Shot through the closed crest");
             Console.WriteLine($"PASS moving crest bank {bank}, legal shot, retreat, focus cancellation.");
+        }
+
+        private static readonly (int X,int Y)[] TacticalDirections={ (1,0),(0,1),(-1,0),(0,-1) };
+
+        private static System.Collections.Generic.IEnumerable<(int X,int Y)> TacticalStands(Duel d,int seat)
+        {
+            var ground=d.OccupiedFixtureGround;
+            var home=Own(d,seat,Hull.Base);
+            return SurveyStands(ground,(home.X,home.Y));
+        }
+
+        private static bool OpenGround(Duel d,Hull kind,(int X,int Y) p) =>
+            !d.ResourceFixtureMap.Blocked(p.X,p.Y) && d.OpenProjectStand(kind,p.X,p.Y) &&
+            d.OccupiedFixtureGround.Overhead(p.X,p.Y)==RidgeMap.Canopy.Open;
+
+        private static ((int X,int Y) Watch,(int X,int Y) Hidden,(int X,int Y) Visible) TacticalCrest(
+            Duel d,int seat,Hull observer,int distance,int march)
+        {
+            var map=d.OccupiedFixtureGround;
+            var opening=d.TacticalCrestOpeningRanges();
+            foreach(var eye in SurveyStands(map))
+            {
+                if(!OpenGround(d,observer,eye)) continue;
+                foreach(var dir in TacticalDirections)
+                {
+                    var hidden=(X:eye.X+dir.X*distance,Y:eye.Y+dir.Y*distance);
+                    var visible=(X:hidden.X-dir.X*march,Y:hidden.Y-dir.Y*march);
+                    bool NearOpening((int X,int Y,int Reach) row)
+                    {
+                        int x=Math.Clamp(row.X,Math.Min(eye.X,hidden.X),Math.Max(eye.X,hidden.X));
+                        int y=Math.Clamp(row.Y,Math.Min(eye.Y,hidden.Y),Math.Max(eye.Y,hidden.Y));
+                        long dx=(long)x-row.X,dy=(long)y-row.Y;
+                        return dx*dx+dy*dy<=(long)row.Reach*row.Reach;
+                    }
+                    if(opening.Any(NearOpening) || !OpenGround(d,Hull.Patrol,hidden) ||
+                        !OpenGround(d,Hull.Patrol,visible) || !map.Visible(eye.X,eye.Y,hidden.X,hidden.Y) ||
+                        !map.WoodlandSight(eye.X,eye.Y,hidden.X,hidden.Y) ||
+                        map.FireLine(eye.X,eye.Y,hidden.X,hidden.Y) ||
+                        !d.TacticalProbeUnseen(seat,1-seat,Hull.Patrol,hidden) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,hidden.X,hidden.Y,visible.X,visible.Y) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,visible.X,visible.Y,hidden.X,hidden.Y) ||
+                        !d.TacticalProbeSight(seat,observer,eye,1-seat,Hull.Patrol,visible) ||
+                        observer==Hull.Patrol && (!d.TacticalCrestCanFire(seat,eye,visible) ||
+                            !d.TacticalCrestStationary(seat,eye,visible,hidden))) continue;
+                    return (eye,hidden,visible);
+                }
+            }
+            throw new InvalidOperationException($"No moving {observer} crest control on {map.Code} for seat {seat}.");
+        }
+
+        private const int VeteranDeckCenterMm=1000;
+
+        private static bool VeteranAtDeckCenter(RidgeMap ground,int span,int x,int y)
+        {
+            if(!ground.Open(span)) return false;
+            var deck=ground.Deck(span);
+            return deck.Contains(x,y) && Math.Abs(deck.Along(x,y)-deck.Length*.5)<VeteranDeckCenterMm;
+        }
+
+        // Hold X fixed in the valid and rejected controls. Move the second
+        // point beyond both ends' longitudinal extent and deck half-width.
+        private static void CheckVeteranDeckCenter(RidgeMap ground,int span)
+        {
+            var deck=ground.Deck(span);
+            int x=deck.X+(deck.TX-deck.X)/2,y=deck.Y+(deck.TY-deck.Y)/2;
+            int outside=checked(Math.Min(deck.Y,deck.TY)-deck.HalfWidth-VeteranDeckCenterMm);
+            var closed=ground.WithPassages(ground.OpenMask.Without(span));
+            Require(Math.Abs(x-ground.SpanX(span))<VeteranDeckCenterMm &&
+                VeteranAtDeckCenter(ground,span,x,y) && !deck.Contains(x,outside) &&
+                !VeteranAtDeckCenter(ground,span,x,outside) && !VeteranAtDeckCenter(closed,span,x,y),
+                $"Deck witness on {ground.Code} span {span} accepted off-deck or closed ground at the same X");
         }
 
         private static void VeteranDetour(int bank,bool fog)
@@ -383,8 +675,6 @@ namespace Crossing
             Advance(d,warning.Passages[entry].Warning-1);
             Order(d,bank,Maneuver.Gather,load,HomeNode(warning.HomePad));
             int guardCross=0,loadCross=0,arrival=0,stalls=0;
-            bool OnDeck(int x,int y,int span) => map.Deck(span).Contains(x,y) &&
-                Math.Abs(map.Deck(span).Along(x,y)-map.Deck(span).Length*.5)<1000;
             int Approach(int side)
             {
                 var far=map.BridgeAnchor(remote,side);
@@ -404,9 +694,9 @@ namespace Crossing
                 Require((p.Cargo==7 ? p.Stock==cfg.StartAlloy : p.Cargo==0 && p.Stock==cfg.StartAlloy+7)
                     && p.Escort==load && p.Free && p.InSight,$"Load or screen lost {d.Tick} {p}");
                 if(p.Status==Standby.Stalled) stalls++;
-                if(loadCross==0 && OnDeck(p.X,p.Y,remote))
+                if(loadCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,remote,p.X,p.Y))
                     loadCross=d.Tick;
-                if(guardCross==0 && OnDeck(p.GX,p.GY,remote))
+                if(guardCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,remote,p.GX,p.GY))
                     guardCross=d.Tick;
                 long dx=p.GX-p.X,dy=p.GY-p.Y;
                 if(p.Cargo==0 && dx*dx+dy*dy<=(long)cfg.EscortGap*cfg.EscortGap)
@@ -441,26 +731,27 @@ namespace Crossing
                 back.Evacuated==1 && back.Delivered==7,"Evacuation lost the original veteran");
             // Send the original carrier back out. This time the gun is on
             // the far bank and the shortest legal route is the repaired span.
+            CheckVeteranDeckCenter(d.OccupiedFixtureGround,entry);
             Order(d,bank,Maneuver.Resupply,load,gun);
-            bool supplied=false,main=false;
+            int packCross=0,supplied=0;
             for(int i=0;i<budget;i++)
             {
                 d.Step();
                 var carrier=d.PassageLocation(load);
-                if(!main && Math.Abs(carrier.X-map.SpanX(entry))<1000)
+                if(packCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,entry,carrier.X,carrier.Y))
                 {
-                    Require(OnDeck(carrier.X,carrier.Y,entry) &&
-                        Actor(d,bank,load).AmmoPack==cfg.Magazine,"No pack over the repaired bridge");
-                    main=true;
+                    Require(Actor(d,bank,load).AmmoPack==cfg.Magazine,
+                        $"Carrier reached the repaired deck center without its paid pack at tick {d.Tick}, {carrier}");
+                    packCross=d.Tick;
                 }
                 if(i%Duel.Rate==0 && Actor(d,bank,gun).Rounds==cfg.Magazine)
                 {
-                    supplied=true;
+                    supplied=d.Tick;
                     break;
                 }
             }
             var ready=ShelterPacket(d,bank);
-            Require(main && supplied && ready.Stock==back.Stock-cfg.PackCost &&
+            Require(packCross>0 && supplied>packCross && ready.Stock==back.Stock-cfg.PackCost &&
                 ready.Units.Single(c=>c.Id==load).AmmoPack==0,"Missing or duplicated dispatch");
             Until(d,4*cfg.WeatherTicks,()=>d.View(bank).Units.Any(c=>c.Id==enemy),"No daylight contact");
             Order(d,bank,Maneuver.Attack,gun,enemy);
@@ -470,7 +761,7 @@ namespace Crossing
                 reply.Units.Single(c=>c.Id==gun).Rounds==cfg.Magazine-1 && reply.Stock==ready.Stock,
                 "No return fire after the single paid dispatch");
             Console.WriteLine($"PASS {name} bank {bank} fog={fog}, detour cargo/guard ticks {loadCross}/{guardCross}, " +
-                $"regroup {arrival}, stalls {stalls}, delivery, evacuation, paid resupply, return fire {d.Tick}.");
+                $"regroup {arrival}, stalls {stalls}, delivery, evacuation, paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
         }
 
         private static byte[] RainVolley(int speed,bool survive)
