@@ -102,6 +102,51 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "managed case"):
                     checkout.inventory(candidate, items)
 
+        self.check_action_query_ticket_join(catalogue)
+
+    def check_action_query_ticket_join(self, catalogue):
+        provider = "ACTION_QUERY"
+        accepted = ("GatherWhileCarrying.Seat0", "GatherWhileCarrying.Seat1", "FreightFieldActions",
+                    "ServiceFieldAction", "FellingQuery", "FormationQuery")
+        args = ["suite", provider]
+        names = {provider: {"host": False}}
+
+        def verify(folder, selectors, *, duplicate=False):
+            run = folder / "suites"
+            row = dict(key=provider, args=args, inputs={})
+            jobs, completed = [], {}
+            for index, selector in enumerate(selectors):
+                key = f"{provider}.{selector}"
+                ticket = checkout.scenario.fingerprint([key, index])
+                jobs.append(dict(key=key, suite=provider, ticket=ticket, command=["--suite-jobs", provider]))
+                log = run / provider / "parts" / key / "output.log"
+                log.parent.mkdir(parents=True)
+                log.write_text(f"PASS {selector}\nFAMILY {key} passed elapsed_us=12\n"
+                               f"STAGE verified {key} {ticket}\n")
+                evidence, _, _ = checkout.scenario.case_log(log)
+                completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
+                                         started=0, ended=1, timing={},
+                                         simulation=checkout.scenario.simulation(log.parent, False, []))
+            item = (None, row, run, None, names, {}, args)
+            outcome = checkout.scenario.joined_family(item, jobs, completed).row
+            issued = jobs[:-1] + [jobs[0]] if duplicate else jobs
+            receipt = run / "receipt.json"
+            receipt.write_text(json.dumps(dict(complete=True, purpose="local", families={provider: issued},
+                                               results=[outcome])))
+            (folder / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(receipt))))
+            results = {provider: dict(log=outcome["log"])}
+            return checkout.verify_non_suite(folder, results, {}, {}, catalogue)
+
+        self.assertEqual(verify(self.folder / "action-complete", accepted), {})
+        self.assertEqual(verify(self.folder / "action-reordered", accepted[::-1]), {})
+        for label, selectors, duplicate in (
+            ("omitted", accepted[:-1], False),
+            ("substituted", accepted[:-1] + ("Unrelated",), False),
+            ("duplicate", accepted, True),
+        ):
+            with self.assertRaisesRegex(ValueError, "Compiled cases differ from the original managed case bindings"):
+                verify(self.folder / ("action-" + label), selectors, duplicate=duplicate)
+
     def test_missing_seal_or_different_invocation(self):
         for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):
             expected = self.expected.copy()

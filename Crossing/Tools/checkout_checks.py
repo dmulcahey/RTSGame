@@ -193,11 +193,33 @@ def verify_dispatch(folder, expected, root, seal):
     return results
 
 
+def verify_migrated_cases(jobs, catalogue, provider):
+    """Reconcile compiled tickets with independent original child bindings."""
+    columns = ["originalRoot", "case", "body", "argument", "compiledSelector", "assertions"]
+    workspace.require(catalogue["migratedManagedCaseColumns"] == columns,
+                      "Unknown migrated managed case format")
+    prefix = "case:public/" + provider + "/"
+    frozen = {key for key in catalogue["originalManagedAdmissions"]["ordinary"] if key.startswith(prefix)}
+    bindings = [row for row in catalogue["migratedManagedCases"] if row[0].startswith(prefix)]
+    cases = {(root, name) for root, name, *_ in bindings}
+    selectors = {row[4] for row in bindings}
+    workspace.require(frozen and {root for root, _ in cases} == frozen
+                      and len(cases) == len(selectors) == len(bindings)
+                      and all(name for _, name in cases)
+                      and all(selector.startswith(provider + ".") for selector in selectors),
+                      f"Invalid original managed case bindings for {provider}")
+    workspace.require(len(jobs) == len(selectors) and {job["key"] for job in jobs} == selectors
+                      and all(job["suite"] == provider for job in jobs),
+                      f"Compiled cases differ from the original managed case bindings for {provider}")
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue):
     """Only join routes to providers that completed in this invocation."""
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
+    if "ACTION_QUERY" in results:
+        ticket_providers.add("ACTION_QUERY")
     if ticket_providers:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
@@ -209,6 +231,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue):
             jobs = batch["families"][provider]
             if provider in scenario.RECORDED_CASE_SUITES:
                 scenario.verify_recorded_cases(jobs, catalogue, provider)
+            elif provider == "ACTION_QUERY":
+                verify_migrated_cases(jobs, catalogue, provider)
             outcome, = (row for row in batch["results"] if row["key"] == provider)
             workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
                               and set(outcome["assertions"]) == {job["key"] for job in jobs}
