@@ -167,14 +167,23 @@ namespace Crossing
         private static void SparseCombat()
         {
             var starts=new Dictionary<string,SparseCombatStart>();
+            // Every recipe uses the same generated survey and realized
+            // deposits. The reader still checks each archive's terrain,
+            // effective rules and independent occupied state.
+            RidgeMap? ground=null;
             void Compare(int seats,int count,bool enabled,bool hold=false,bool crossfire=false)
             {
                 string recipe=SparseCombatRecipe(seats,count,crossfire);
                 Duel? first=null;
                 if(!starts.TryGetValue(recipe,out var start))
                 {
-                    var (game,inputs)=Scenario.Situation.Load<SparseCombatInputs>(recipe,startGameplay:false);
+                    var (game,inputs)=Scenario.Situation.Load<SparseCombatInputs>(recipe,startGameplay:false,
+                        openingTerrain:ground);
                     Require(AtSparseCombatCut(game,inputs,seats,count,crossfire),"Wrong sparse combat starting ranks");
+                    var terrain=game.CheckpointTerrain;
+                    if(ground==null) ground=terrain.DepositGround();
+                    else Require(ReferenceEquals(ground.Scale,terrain.Scale) && ground.SameSurvey(terrain) &&
+                        ground.SameDeposits(terrain),"Sparse combat changed the shared survey or deposits");
                     starts.Add(recipe,start=new SparseCombatStart(game.CaptureCheckpoint(),game.CaptureKnowledge()));
                     first=game;
                 }
@@ -182,7 +191,7 @@ namespace Crossing
                 {
                     var game=original ?? start.World.Restore();
                     if(original==null) game.RestoreKnowledge(start.Knowledge);
-                    using var recording=original==null ? Scenario.Record(game) : null;
+                    using var recording=original==null ? Scenario.Record(game,openingTerrain:ground) : null;
                     string mode=crossfire ? "crossfire" : hold ? "held" : "free";
                     if(recording!=null)
                         Scenario.Situation.CompareBranch(recipe,game,$"{mode}-{(reference ? "scan" : "indexed")}");
