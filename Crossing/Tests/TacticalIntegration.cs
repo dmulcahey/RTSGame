@@ -168,24 +168,60 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        public static void TacticalIntegration()
+        // This is one staged field. Each successive order observes the
+        // previous one, including both sides of the operation.
+        internal static void TacticalCrew()
         {
-            TacticalTargets();
             var field=CapacityGame(CapacityRules(("fog",1)),false);
             CapacityStart(field);
             field.StageScaleDuel();
-            for(int bank=0;bank<2;bank++)
+            for(int seat=0;seat<2;seat++)
+                foreach(var kind in new[]{Hull.Patrol,Hull.Heavy,Hull.Scout})
+                    field.CheckCrewOperations(seat,kind);
+            Console.WriteLine("PASS crew actions and command sight cost for both seats and three hulls.");
+        }
+
+        internal static void TacticalSignals()
+        {
+            for(int seat=0;seat<2;seat++) TacticalSignal(seat);
+        }
+
+        internal static void TacticalScoutReports()
+        {
+            for(int seat=0;seat<2;seat++) ScoutReport(seat);
+        }
+
+        internal static void TacticalFiringAngles()
+        {
+            for(int seat=0;seat<2;seat++) TacticalAngles(seat);
+        }
+
+        internal static void TacticalBearings()
+        {
+            for(int seat=0;seat<2;seat++) HiddenBearing(seat);
+        }
+
+        internal static void TacticalCrests()
+        {
+            for(int seat=0;seat<2;seat++) WalkingCrest(seat);
+        }
+
+        internal static void TacticalDetours()
+        {
+            for(int seat=0;seat<2;seat++)
             {
-                foreach(var kind in new[]{Hull.Patrol,Hull.Heavy,Hull.Scout}) field.CheckCrewOperations(bank,kind);
-                TacticalSignal(bank);
-                ScoutReport(bank);
-                TacticalAngles(bank);
-                HiddenBearing(bank);
-                WalkingCrest(bank);
-                VeteranDetour(bank,true);
-                VeteranDetour(bank,false);
-                TacticalCrossing(bank);
+                VeteranDetour(seat,true);
+                VeteranDetour(seat,false);
             }
+        }
+
+        internal static void TacticalCrossings()
+        {
+            for(int seat=0;seat<2;seat++) TacticalCrossing(seat);
+        }
+
+        internal static void TacticalVolley()
+        {
             foreach(bool survive in new[]{false,true})
             {
                 var normal=RainVolley(10,survive);

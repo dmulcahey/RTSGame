@@ -59,21 +59,26 @@ class Dispatch(unittest.TestCase):
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
-            "RIDGE_ROLES": ("DuelChecks.TacticalIntegration", "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery"),
+            "RIDGE_ROLES": ("DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
+                            "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery"),
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks", "DuelChecks.RecordingChecks"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
-                    (catalogue["focusProbeChildren"] if owner == "DuelChecks.RidgeFocus" else [owner])]
-            if provider in ("RIDGE_SCENARIOS", "RIDGE_MANAGED"):
-                self.assertEqual(len(jobs), 65 if provider == "RIDGE_SCENARIOS" else 70)
-                children = catalogue["focusProbeChildren"]
-                for bad in ([], children[:-1], children + [children[0]], children + ["DuelChecks.RidgeFocus"],
+                    catalogue["managedProbeChildren"].get(owner, [owner])]
+            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 26}
+            if provider in counts:
+                self.assertEqual(len(jobs), counts[provider])
+                parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
+                children = catalogue["managedProbeChildren"][parent]
+                for bad in ([], children[:-1], children + [children[0]], children + [parent],
                             children + ["DuelChecks.WatchParity"], children + [None]):
+                    damaged = deepcopy(catalogue)
+                    damaged["managedProbeChildren"][parent] = bad
                     with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
-                        checkout.scenario.verify_recorded_cases(jobs, dict(catalogue, focusProbeChildren=bad), provider)
+                        checkout.scenario.verify_recorded_cases(jobs, damaged, provider)
             checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
             for missing in samples:
                 others = [job for job in jobs if job["key"] != provider + "." + missing]

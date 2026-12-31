@@ -57,7 +57,11 @@ internal static partial class Checks
 
     private static Action[] RoleProbes() => new Action[]
     {
-        DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
+        DuelChecks.FieldReports, DuelChecks.SpecialistSettings,
+        DuelChecks.TacticalTargets, DuelChecks.TacticalCrew, DuelChecks.TacticalSignals,
+        DuelChecks.TacticalScoutReports, DuelChecks.TacticalFiringAngles, DuelChecks.TacticalBearings,
+        DuelChecks.TacticalCrests, DuelChecks.TacticalDetours, DuelChecks.TacticalCrossings,
+        DuelChecks.TacticalVolley,
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
         DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
         DuelChecks.FabricationChecks, DuelChecks.BayTraffic,

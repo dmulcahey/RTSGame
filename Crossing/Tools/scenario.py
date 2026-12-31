@@ -152,18 +152,19 @@ RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES
 def verify_recorded_cases(jobs, catalogue, provider):
     """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
     expected = {key for key, suite, *_ in catalogue["managedRoutes"] if suite == provider}
-    if provider in FOCUS_PROBE_SUITES:
-        # The original entrypoint remains in the checkout baseline. Its recorded
-        # children now have separate lifetimes, tickets and failure outcomes.
+    if provider in FOCUS_PROBE_SUITES or provider == "RIDGE_ROLES":
+        # Retain original IDs while checking every independently schedulable case.
         prefix = f"case:public/{provider}/"
-        parent = prefix + "DuelChecks.RidgeFocus"
-        children = catalogue.get("focusProbeChildren")
+        owner = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
+        parent = prefix + owner
+        expansions = catalogue.get("managedProbeChildren")
+        children = expansions.get(owner) if isinstance(expansions, dict) else None
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
                        or not re.fullmatch(r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+", name)
                        or prefix + name in expected for name in children)
                 or len(set(children)) != len(children)):
-            raise ValueError("Recorded scenario cases have an invalid focus expansion")
+            raise ValueError("Recorded scenario cases have an invalid probe expansion")
         expected.remove(parent)
         expected.update(prefix + name for name in children)
     observed = [f"case:public/{provider}/" + row["key"].removeprefix(provider + ".") for row in jobs]
