@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (229, 0, 898, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (277, 0, 850, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
@@ -516,6 +516,55 @@ class Dispatch(unittest.TestCase):
             log.write_text("PASS " + witnesses[(provider, right)][0] + "\n")
             with self.assertRaisesRegex(ValueError, "original roster outcomes"):
                 checkout.verify_reviewed_roster_outcomes(log, f"{provider}.{left}")
+
+    def test_reviewed_shared_cases_use_each_original_span_once(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        _, _, _, reviewed = checkout.inventory(catalogue, catalogue["inventory"])
+        log = self.folder / "shared.log"
+
+        def measured(selector, spans, status="passed", omit=False):
+            bound = [case.copy() for case in reviewed["caseBindings"] if case["selector"] == selector]
+            sample = dict(allDueResolved=False, caseBindings=bound[1:] if omit else bound)
+            row = dict(CaseId=selector, Complete=True, Passed=True, SpanCount=len(spans),
+                       Spans=spans, SetupTicks=30, **{key: sum(span[key] for span in spans)
+                                                     for key in checkout.scenario.SPAN_TOTALS})
+            checkout.account_gameplay_timing(sample, {selector.split(".")[0]: {
+                "cases": {selector: dict(status=status, timing=row)}}})
+            return sample["timingCoverage"]
+
+        def span(name, live_us):
+            return dict(Name=name, LiveTicks=1, LiveUs=live_us, HeldSteps=0, ActorRows=21,
+                        AcceptedOrders=1, RejectedOrders=0)
+
+        group = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+        entries = [(name, outcome) for case, name, outcome in checkout.TACTICAL_TARGETS.values() if case == group]
+        self.assertEqual(len(entries), 42)
+        self.assertEqual(entries[-1], ("cancel-1", "PASS tactical target seat=1 cancel Worker"))
+        lines = [outcome for _, outcome in entries]
+        log.write_text("\n".join(lines))
+        checkout.verify_reviewed_probe_outcomes(log, group)
+        for changed in (lines[:-1], lines + lines[:1], [*lines[1:], lines[0]], lines[:-1] + ["PASS tactical target seat=0 cancel Worker"]):
+            log.write_text("\n".join(changed))
+            with self.assertRaisesRegex(ValueError, "original probe"):
+                checkout.verify_reviewed_probe_outcomes(log, group)
+        parts = [span(name, 1000 if index else 500_000) for index, (name, _) in enumerate(entries)]
+        totals = measured(group, parts)
+        self.assertEqual((totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (42, 41))
+        self.assertEqual(measured(group, parts, "reused")["shortDirectCovered"], 0)
+        self.assertEqual(measured(group, parts, omit=True)["shortDirectCovered"], 0)
+        self.assertEqual(measured(group, [])["shortDirectCovered"], 0)
+        for changed in (parts[:-1], parts[:-1] + parts[:1], parts[::-1]):
+            with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                measured(group, changed)
+
+        kiln = "SCENARIOS.DuelChecks.PowerCut.Kiln.1"
+        rounds = [span(f"power-cut-kiln-1/doctrine-{i}{suffix}", 9000 if i == 2 and suffix else 1000)
+                  for i in (1, 2) for suffix in ("", "/no-raid")]
+        totals = measured(kiln, rounds)
+        self.assertEqual((totals["covered"], totals["atOrAboveThreshold"], totals["setupTicks"],
+                          totals["liveTicks"], totals["liveUs"]), (2, 1, 30, 4, 12000))
+        with self.assertRaisesRegex(ValueError, "gameplay spans"):
+            measured(kiln, rounds[::2])
 
     def test_order_batches_requires_all_five_tickets_for_one_reviewed_case(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))

@@ -227,8 +227,59 @@ def migrated_case_bindings(catalogue, provider):
     return cases
 
 
+TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
+TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+
+
+def tactical_targets():
+    """Frozen calls in execution order: predicate, ticket, measured span and independent outcome."""
+    for seat in range(2):
+        prefix = f"PASS tactical target seat={seat} "
+        yield (f"Broadside/seat-{seat}", f".Broadside.{seat}", None,
+               f"PASS bank {seat}: settled broadside, clear pursuit and actual Patrol hit")
+        for hull in ("Procession", "Mover", "Cradle", "Hall", "Clinic", "Substation", "Crane", "Radiator", "Workshop"):
+            yield f"NearFace/seat-{seat}/{hull}", "", f"near-{seat}-{hull}", prefix + f"near {hull}"
+        for hull in ("Procession", "Hall"):
+            for margin in (0, 1):
+                part = f"seat-{seat}/{hull}/margin-{margin}"
+                yield (f"StationaryGun/{part}", "", f"tower-{seat}-{hull}-{margin}",
+                       prefix + f"tower {hull} margin={margin}")
+                for actor in ("player", "AI"):
+                    predicate = f"SweepFace/{part}/{actor}"
+                    if actor == "AI" and not margin:
+                        yield (predicate, f".Sweep.{seat}.{hull}", None,
+                               f"PASS bank {seat}: AI approach and legal sweep at {hull} firing boundary")
+                    else:
+                        edge = "-1" if margin else ""
+                        yield (predicate, "", f"tactical-target-sweep-{seat}-{hull.lower()}{edge}-{actor.lower()}",
+                               prefix + f"sweep {hull} margin={margin} {actor}")
+        yield f"TurnCarrier/seat-{seat}", "", f"turn-{seat}", prefix + "turn Cradle"
+        yield f"CancelSweep/seat-{seat}", "", f"cancel-{seat}", prefix + "cancel Worker"
+
+
+TACTICAL_TARGETS = {"TacticalTargets/" + pred: (TACTICAL_GROUP + suffix, span, outcome)
+                    for pred, suffix, span, outcome in tactical_targets()}
+TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTICAL_TARGETS.items() if span}
+
+
+def shared_span_owners(selector):
+    if selector == TACTICAL_GROUP:
+        return TACTICAL_SPANS
+    power = re.fullmatch(r"SCENARIOS\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
+    if power:
+        site, seat = power[1].lower(), power[2]
+        root = "case:public/SCENARIOS/DuelChecks.PowerCut"
+        return {(root, f"{site}/seat-{seat}/doctrine-{branch}"):
+                tuple(f"power-cut-{site}-{seat}/doctrine-{branch}{arm}" for arm in ("", "/no-raid"))
+                for branch in (1, 2)}
+    return {}
+
+
 def reviewed_probe_suffix(owner, predicate, children):
     """Resolve only original probes and explicit argument dimensions."""
+    if owner == "DuelChecks.TacticalIntegration" and predicate.startswith("TacticalTargets/"):
+        workspace.require(predicate in TACTICAL_TARGETS, f"Unknown tactical target {predicate}")
+        return TACTICAL_TARGETS[predicate][0].split(".", 1)[1]
     if owner == "DuelChecks.MatchStateChecks":
         mode = {"watch": "Watch", "solo": "Solo", "compact": "Compact", "held-out": "HeldOut"}.get(predicate)
         workspace.require(mode is not None, f"Unknown continuation mode {predicate}")
@@ -473,9 +524,17 @@ def reviewed_gameplay(catalogue, admissions):
     for root, predicate, selector in expected:
         predicates_by_selector.setdefault(selector, []).append((root, predicate))
         selectors_by_predicate.setdefault((root, predicate), []).append(selector)
+    tactical = {name: kind for root, name, kind in additional
+                if root == TACTICAL_ROOT and name.startswith("TacticalTargets/")}
+    workspace.require(tactical == {name: short if span else eligible
+                                   for name, (_, span, _) in TACTICAL_TARGETS.items()},
+                      "Missing or reclassified original tactical target")
     for selector, predicates in predicates_by_selector.items():
         arm = re.fullmatch(r"[A-Z_]+\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
-        if arm:
+        if selector == TACTICAL_GROUP:
+            workspace.require(len(predicates) == len(TACTICAL_SPANS) and set(predicates) == TACTICAL_SPANS.keys(),
+                              "Incomplete reviewed tactical target group")
+        elif arm:
             names = {name for _, name in predicates}
             workspace.require(len(predicates) == 2 and len({root for root, _ in predicates}) == 1
                               and names == {f"{arm[1].lower()}/seat-{arm[2]}/doctrine-{branch}" for branch in (1, 2)},
@@ -856,6 +915,10 @@ def verify_reviewed_probe_outcomes(path, selector):
                             rf"warning={'0' if friend else '[1-9][0-9]*'} open={friend} at [1-9][0-9]*")
             expected.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
         expected.append(re.escape(f"PASS {suffix} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"))
+    elif selector == TACTICAL_GROUP or selector.startswith(TACTICAL_GROUP + "."):
+        prefix = ("PASS tactical target seat=",) if selector == TACTICAL_GROUP else ("PASS bank ",)
+        expected = tuple(re.escape(outcome) for ticket, _, outcome in TACTICAL_TARGETS.values() if ticket == selector)
+        workspace.require(expected, f"Unrecognised tactical target {selector}")
     elif selector in ORDER_BATCH_CASES:
         prefix = ("PASS Active march replacement,", "PASS Pursuit ")
         expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
@@ -907,6 +970,23 @@ def order_batch_timing(outcomes):
                 setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
 
 
+def partition_gameplay_timing(selector, owners, row):
+    """Split a verified ticket exactly once. Control runs stay with their observed case."""
+    spans = row.get("Spans", ())
+    expected = [name for names in owners.values() for name in names]
+    workspace.require(row.get("SpanCount") == len(expected) and [s["Name"] for s in spans] == expected
+                      and all(sum(s[k] for s in spans) == row[k] for k in scenario.SPAN_TOTALS),
+                      f"Missing, reordered or inconsistent gameplay spans for {selector}")
+    by_name = {span["Name"]: span for span in spans}
+    parts = {}
+    for i, (key, names) in enumerate(owners.items()):
+        # Count commissioning only once across both doctrine branches.
+        parts[key] = dict(SetupTicks=0 if i else row["SetupTicks"],
+                          LiveUs=sum(by_name[name]["LiveUs"] for name in names),
+                          LiveTicks=sum(by_name[name]["LiveTicks"] for name in names))
+    return parts
+
+
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
     cases = reviewed["caseBindings"]
@@ -914,6 +994,14 @@ def account_gameplay_timing(reviewed, managed_execution):
                       "Duplicate original gameplay case in timing report")
     selectors = Counter(selector.casefold() for case in cases
                         for selector in case.get("selectors", (case["selector"],)) if selector)
+    partitions = {}
+    for selector in {c["selector"] for c in cases if c["selector"]}:
+        owners = shared_span_owners(selector)
+        if owners:
+            actual = {(c["root"], c["predicate"]) for c in cases if c["selector"] == selector}
+            if actual == owners.keys() and selectors[selector.casefold()] == len(owners):
+                partitions[selector] = owners
+    measured = {}
     totals = dict(ticksPerSecond=GAMEPLAY_TICKS_PER_SECOND, eligibleCases=0, covered=0, unresolved=0,
                   fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
                   shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0)
@@ -943,7 +1031,7 @@ def account_gameplay_timing(reviewed, managed_execution):
         result = outcomes.get(selector)
         if not selector or not (selector.startswith(provider + ".") or short_direct and selector == provider):
             disposition = "unbound"
-        elif selectors[selector.casefold()] != 1:
+        elif selector not in partitions and (selectors[selector.casefold()] != 1 or shared_span_owners(selector)):
             disposition = "shared-selector"
         elif result is None:
             disposition = "no-current-evidence"
@@ -966,6 +1054,13 @@ def account_gameplay_timing(reviewed, managed_execution):
                   or row["SetupTicks"] < 0 or row["LiveTicks"] <= 0 or row["LiveUs"] <= 0):
                 disposition = "invalid-timing"
             else:
+                if selector in partitions:
+                    if selector not in measured:
+                        measured[selector] = partition_gameplay_timing(selector, partitions[selector], row)
+                    row = measured[selector][case["root"], case["predicate"]]
+                    if row["LiveTicks"] <= 0 or row["LiveUs"] <= 0:
+                        case["timing"] = dict(disposition="no-measured-transition")
+                        continue
                 meets = row["LiveTicks"] * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * row["LiveUs"]
                 disposition = "at-or-above-threshold" if meets else "below-threshold"
                 evidence = dict(setupTicks=row["SetupTicks"], liveTicks=row["LiveTicks"], liveUs=row["LiveUs"])
