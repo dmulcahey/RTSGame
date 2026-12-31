@@ -1456,14 +1456,11 @@ namespace Crossing
         {
             var current=HostRoute(seat);
             var sites=current.Structures.ToList();
-            // These are staged buildings. Negative IDs denote equipment in
-            // the real terrain codec. Keep the live actor allocator untouched.
-            int nextSite=int.MaxValue;
-            void Add(int px,int py,int width,int height)
-            {
-                while(sites.Any(s=>s.Id==nextSite) || Find(nextSite)!=null) nextSite--;
-                sites.Add(new RidgeSite(nextSite--,seat,Hull.Base,px,py,width,height,scale:current.Scale));
-            }
+            // A remembered building may outlive its body, but its ID must
+            // have been issued by this match. Reserve it just as for an
+            // unoccupied opening slot, without adding a live actor.
+            void Add(int px,int py,int width,int height)=>
+                sites.Add(new RidgeSite(AllocateId(seat),seat,Hull.Base,px,py,width,height,scale:current.Scale));
             for(int i=-2;i<=2;i++)
                 foreach(int side in new[]{-1,1}) Add(x+i*4000,y+side*6500,500,500);
             Add(x,y,800,halfDepth);
@@ -4002,6 +3999,11 @@ internal sealed class SharedRouteChecks
             int around=cutDepth+wall+1;
             int distance=survey.Scale.Gap(Hull.Sifter,Hull.Thimble);
             int arrival=(int)Math.Ceiling(Math.Sqrt(2)*distance)+2;
+            // Only the approach to the door is traversed. The carrier must
+            // never be required to drive through the middle of the rig.
+            var rig=new RidgeSite(0,1,Hull.Sifter,0,-arrival,scale:survey.Scale);
+            int doorY=RidgeConvoy.Door(rig,Hull.Thimble,3).Y;
+            int straight=0,chutes=0;
             for(int shift=0;shift<=home.HalfY;shift+=stride)
             foreach(int y in shift==0 ? new[]{home.Y} : new[]{home.Y-shift,home.Y+shift})
             for(int offset=0;offset<=2*home.HalfX;offset+=stride)
@@ -4009,15 +4011,17 @@ internal sealed class SharedRouteChecks
             {
                 int centre=home.X+side*(home.HalfX+leg+stride+offset);
                 int start=centre+side*leg,goal=centre-side*leg;
-                if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y) ||
-                    !RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y-arrival)) continue;
+                if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y)) continue;
+                straight++;
+                if(!RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y+doorY)) continue;
+                chutes++;
                 foreach(int laneY in new[]{y-around,y+around})
                     if(RidgeConvoy.Clear(survey,Hull.Worker,start,y,start,laneY) &&
                         RidgeConvoy.Clear(survey,Hull.Worker,start,laneY,goal,laneY) &&
                         RidgeConvoy.Clear(survey,Hull.Worker,goal,laneY,goal,y))
                         return (centre,start,goal,y);
             }
-            throw new InvalidOperationException($"Missing clear 12 m delivery lane at {home.X},{home.Y} on {survey.Code}");
+            throw new InvalidOperationException($"Missing clear 12 m delivery lane at {home.X},{home.Y} on {survey.Code}: {straight} straight, {chutes} chute approaches, no bypass");
         }
         var lane=DeliveryLane();
         int cy=lane.Y;
