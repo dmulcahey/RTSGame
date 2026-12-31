@@ -601,8 +601,8 @@ namespace Crossing
             // denser half-cell search the full survey budget too. Keep a
             // shorter probe when either frontier emptied near its endpoint.
             int fine=widenFine ? width : Math.Min(width,limit*cells);
-            if(Seek(fine,false,out bool fineFront,RidgeMap.ReliefPitch/2,finalAttempt:true) ||
-                Seek(fine,true,out bool fineBack,RidgeMap.ReliefPitch/2,finalAttempt:true))
+            if(SeekFineTrail(map,sx,sy,tx,ty,clear,route,fine,link==null && !traffic && widenFine,
+                out bool fineFront,out bool fineBack))
                 return RouteResolution.Found;
             // Nearby points across an inlet can be several valleys apart
             // on foot. If the survey search filled its strip, use both
@@ -641,6 +641,27 @@ namespace Crossing
         private sealed class OpposingTrail
         {
             internal bool Searched,Full;
+        }
+
+        private static bool SeekFineTrail(RidgeMap map,double sx,double sy,int tx,int ty,
+            Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,int limit,bool connect,
+            out bool forwardFull,out bool reverseFull)
+        {
+            const int pitch=RidgeMap.ReliefPitch/2;
+            var opposing=connect ? new OpposingTrail() : null;
+            reverseFull=false;
+            // The two existing fine searches can each hit their bound and
+            // still share a turn in a gap the coarser lattice cannot cross.
+            // Keep their pooled strips together only for this quote.
+            bool found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,false,out forwardFull,pitch,
+                finalAttempt:true,opposing:opposing);
+            if(opposing is { Searched:true })
+            {
+                reverseFull=opposing.Full;
+                return found;
+            }
+            return found || SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out reverseFull,pitch,
+                finalAttempt:true);
         }
 
         // A chassis can drive straight across ground on which it cannot
@@ -864,11 +885,12 @@ namespace Crossing
             const int interval=1<<RidgeTileRanges.Shift;
             int pitch=spacing>0 ? spacing : RidgeMap.ReliefPitch;
             int originX=(int)Math.Round(sx),originY=(int)Math.Round(sy);
-            (int X,int Y) Origin(int step)
+            (int X,int Y) Origin(int step,int phase=0)
             {
                 // Align to the same survey nodes used by the access flood.
-                int offset=opposite ? step/2 : 0;
-                int west=OriginX-map.Margin+offset,north=map.Top+offset;
+                int half=step/2;
+                int west=OriginX-map.Margin+(opposite || (phase&1)!=0 ? half : 0);
+                int north=map.Top+(opposite || (phase&2)!=0 ? half : 0);
                 return (west+step*(int)Math.Round((sx-west)/step),
                     north+step*(int)Math.Round((sy-north)/step));
             }
@@ -929,7 +951,9 @@ namespace Crossing
                 int count=1;
                 points[0]=new TrailPoint { X=originX,Y=originY,Via=-1,Position=-1 };
                 heads[Bucket(originX,originY)]=1;
-                int from=0;
+                int from=0,phase=0;
+                bool coarseRoot=finalAttempt && spacing==2*RidgeMap.AccessPitch &&
+                    link==null && meet==null && !traffic && !opposite;
                 // Convoys and joins can leave the lattice or terminate on
                 // another point. The first strips also set later budgets.
                 while(from>=0)
@@ -990,6 +1014,15 @@ namespace Crossing
                         // This is a feasible route, never an optimality proof.
                         price[id]=cost+2*Length(tx-x,ty-y);
                         open.Decrease(id);
+                    }
+                    // A coarse retry can have no legal first edge, even
+                    // when the door has a clear exit on the survey grid.
+                    // Try its other survey phases only while still at the
+                    // root. Search at most one nonempty coarse frontier.
+                    if(coarseRoot && from==0 && count==1 && phase<3)
+                    {
+                        (gx,gy)=Origin(pitch,++phase);
+                        continue;
                     }
                     from=open.Take();
                 }

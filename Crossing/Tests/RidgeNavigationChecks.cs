@@ -233,6 +233,56 @@ namespace Crossing
                 throw new InvalidOperationException("An incomplete query survived replacement of its owning inputs.");
         }
 
+        internal static void CheckJoinedFineTrail(RidgeMap map)
+        {
+            const int step=RidgeMap.ReliefPitch/2,limit=3;
+            int left=OriginX-map.Margin+8*step,y=map.Top+8*step;
+            int goal=left+4*step;
+            var path=new Stack<(int X,int Y)>();
+            var expected=Enumerable.Range(1,4).Select(i=>(left+i*step,y)).ToArray();
+            bool blocked=false;
+            bool Sweep(double x,double sy,double tx,double ty) => sy==y && ty==y &&
+                x>=left && tx<=goal && tx==x+step && (!blocked || x!=left+2*step);
+            (bool Found,bool Front,bool Back) Search(int start,int end,bool join)
+            {
+                path.Clear();
+                path.Push((end,y));
+                bool found=SeekFineTrail(map,start,y,end,y,Sweep,path,limit,join,out bool front,out bool back);
+                return (found,front,back);
+            }
+            if(Search(left,goal,join:false)!=(false,true,true) || !Search(left,goal,join:true).Found ||
+                !path.SequenceEqual(expected))
+                throw new InvalidOperationException("The same bounded fine strips lost their shared directed turn.");
+            if(Search(goal,left,join:true).Found)
+                throw new InvalidOperationException("Joining a fine strip reversed a directed sweep.");
+            blocked=true;
+            if(Search(left,goal,join:true).Found || path.Count!=1)
+                throw new InvalidOperationException("Joining a fine strip crossed a changed clearance.");
+        }
+
+        internal static void CheckCoarseTrailRoot(RidgeMap map)
+        {
+            const int step=2*RidgeMap.AccessPitch,limit=5;
+            int start=OriginX-map.Margin+8*step,goal=start+4*step;
+            int y=map.Top+8*step+step/2;
+            var path=new Stack<(int X,int Y)>();
+            bool blocked=false;
+            bool Sweep(double x,double sy,double tx,double ty) => sy==y && ty==y &&
+                x>=start && tx<=goal && tx==x+step && (!blocked || x!=start);
+            bool Search(bool retry)
+            {
+                path.Clear();
+                path.Push((goal,y));
+                return SeekTrail(map,start,y,goal,y,Sweep,path,limit,false,out _,step,finalAttempt:retry);
+            }
+            var expected=Enumerable.Range(1,4).Select(i=>(start+i*step,y));
+            if(Search(retry:false) || !Search(retry:true) || !path.SequenceEqual(expected))
+                throw new InvalidOperationException("A coarse retry lost its clear first edge on another survey phase.");
+            blocked=true;
+            if(Search(retry:true) || path.Count!=1)
+                throw new InvalidOperationException("A coarse retry bypassed a blocked first edge.");
+        }
+
         internal static void CheckLatticeCut(RidgeMap map)
         {
             const int step=RidgeMap.AccessPitch, limit=CornerRows.Limit;
@@ -720,6 +770,8 @@ namespace Crossing
             EnclosedDestination();
             Battlefield.CheckForwardCut();
             Battlefield.CheckApproachDenial();
+            Battlefield.CheckJoinedFineTrail(RidgeMap.Reference);
+            Battlefield.CheckCoarseTrailRoot(RidgeMap.Reference);
             Battlefield.CheckLatticeCut(RidgeMap.Reference);
             Battlefield.CheckCrossSections(RidgeMap.Reference);
             Battlefield.CheckTrailWitness(RidgeMap.Reference);

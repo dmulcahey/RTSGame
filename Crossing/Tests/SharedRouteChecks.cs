@@ -4739,6 +4739,8 @@ internal sealed class SharedRouteChecks
         game.Recording?.Dispose();
         Scenario.Situation.CompareDirect(OwnedRouteSituation,lane,game,"owned-route-and-retired-storage",() =>
         {
+            Battlefield.CheckJoinedFineTrail(game.CheckpointTerrain);
+            Battlefield.CheckCoarseTrailRoot(game.CheckpointTerrain);
             int prepared=CheckOwnedRoutes(DuelChecks.ForkSharedRouteProbe(game),lane);
             return (BitConverter.GetBytes(prepared),1);
         },validEndReport:true);
