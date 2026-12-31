@@ -1599,6 +1599,36 @@ class Batches(unittest.TestCase):
         self.assertIn("no passing assertions", result.row["error"])
         self.assertNotEqual(result.status, 0)
 
+    def test_first_real_assertion_survives_a_timeout_while_saving_failure_evidence(self):
+        row = self.plan("M")[0]
+        key = "M.DuelChecks.TacticalCrew"
+        ticket = "A" * 64
+        job = dict(key=key, ticket=ticket)
+        issue = dict(schema=1, suite="M", family="DuelChecks.TacticalCrew",
+                     reason="InvalidOperationException", message="Patrol Deploy surveyed the field in 2 probes")
+        path = self.root / "output.log"
+        for change in ({}, {"suite": "N"}, {"family": "Other"}, {"schema": True}, {"message": "/private/data"},
+                       {"message": "a" * 241}, {"message": "bad\npayload"}, {"extra": "unknown"}):
+            with self.subTest(change=change):
+                path.write_text(scenario.PRIMARY_FAILURE + json.dumps(dict(issue, **change)) + "\n"
+                                + "FAILED later trace\n")
+                with patch("builtins.print") as printed:
+                    result = scenario.finish_case(row, self.root, row["args"], False, job, 124, 0, {})
+                event = json.loads(printed.call_args.args[0].removeprefix("SCENARIO_STATUS "))
+                self.assertEqual((result.status, event["status"], event["case"]), (124, 124, key))
+                if change:
+                    self.assertNotIn("primaryFailure", event)
+                    self.assertEqual(result.row["error"], "Invalid primary failure diagnostic")
+                else:
+                    self.assertEqual(event["primaryFailure"]["message"], issue["message"])
+                    self.assertEqual(result.row["error"], issue["message"])
+        path.write_text(scenario.PRIMARY_FAILURE + json.dumps(issue) + "\n"
+                        + f"FAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {ticket}\n")
+        rejected = scenario.finish_case(row, self.root, row["args"], False, job, 0, 0, {})
+        self.assertNotEqual(rejected.status, 0)
+        with self.assertRaisesRegex(ValueError, "Failure marker"):
+            scenario.family_log(path, job, 0, scenario.digest(path))
+
     def test_wall_timeout_reports_only_the_owned_last_known_state(self):
         fixture = dict(schema=1, Tick=31, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=2,
                        seats=[dict(seat=0, events=[dict(Serial=5, Tick=30, Phase="Launch", Outcome="Direct",

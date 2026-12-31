@@ -1063,6 +1063,31 @@ def verify_host_evidence(folder, declarations):
     return {path: declared[name][0] for name, (path, _) in actual.items()}
 
 
+PRIMARY_FAILURE = "SCENARIO_PRIMARY_FAILURE "
+FATAL_MARKERS = ("FAILED", "FAIL ", "Unhandled", "Scenario failed.", PRIMARY_FAILURE)
+
+
+def primary_failure(line, owner, key):
+    """Only surface the failing invocation's bounded diagnostic. The exit remains authoritative."""
+    from workspace import unique
+    if len(line) > 2048:
+        return None
+    try:
+        row = json.loads(line[len(PRIMARY_FAILURE):], object_pairs_hook=unique)
+        if (not isinstance(row, dict) or set(row) != {"schema", "suite", "family", "reason", "message"}
+                or type(row["schema"]) is not int or row["schema"] != 1 or row["suite"] != owner
+                or row["family"] != (key.removeprefix(owner + ".") if key != owner else None)
+                or not isinstance(row["reason"], str) or not re.fullmatch(r"[A-Za-z0-9_]{1,96}", row["reason"])):
+            return None
+        message = row["message"]
+        if message is not None and (not isinstance(message, str) or len(message) > 240
+                                    or not message.isprintable() or "/" in message or "\\" in message):
+            return None
+        return dict(reason=row["reason"], message=message)
+    except (ValueError, RecursionError):
+        return None
+
+
 def case_log(path, *, copy_to=None, assertions=None, hosts=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
@@ -1082,7 +1107,9 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
                     recorded.append(line.strip())
                 if hosts is not None and line.startswith(HOST_EVIDENCE):
                     hosts.append(line)
-                if line.startswith(("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed.")):
+                if line.startswith(PRIMARY_FAILURE):
+                    errors.append(line[:2049].rstrip())
+                elif line.startswith(FATAL_MARKERS + ("ERROR", "Expected")):
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
@@ -1091,8 +1118,7 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
 
 def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
     evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts)
-    if not result.get("status") and any(line.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed."))
-                                        for line in errors):
+    if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
     if any(result.get(key) != value for key, value in evidence.items()):
         raise ValueError(f"Changed case log or assertion evidence for {path.parent.name}")
@@ -1194,7 +1220,7 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
         data["coverage"] = coverage
     if first_failure is not None:
         data["firstFailure"] = first_failure
-    for key in ("changedDependency", "lastKnown"):
+    for key in ("changedDependency", "lastKnown", "primaryFailure"):
         if key in row:
             data[key] = row[key]
     print("SCENARIO_STATUS " + json.dumps(data, separators=(",", ":")), flush=True)
@@ -1269,6 +1295,13 @@ def finish_case(row, folder, args, native, fragment, code, started, timing):
     log = folder / "output.log"
     hosts = []
     evidence, errors, tail = case_log(log, hosts=hosts)
+    key = fragment["key"] if fragment else row["key"]
+    marker = next((line for line in errors if line.startswith(PRIMARY_FAILURE)), None)
+    issue = None
+    if marker is not None:
+        issue = primary_failure(marker, row["key"], key)
+        errors.insert(0, ((issue["message"] or issue["reason"]) if issue else "Invalid primary failure diagnostic"))
+        code = code or 1
     if not code:
         try:
             verify_host_evidence(folder, hosts)
@@ -1291,12 +1324,13 @@ def finish_case(row, folder, args, native, fragment, code, started, timing):
         if code == 1 and tail and tail[-1] == f"FAILED local case {fragment['key']} {fragment['ticket']}":
             result["failedCase"] = fragment["key"]
     if code:
+        if issue is not None:
+            result["primaryFailure"] = issue
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
         result["bundles"] = sorted({str(p.parent) for p in folder.rglob("*.json")
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
         if code == 124:
             result["lastKnown"] = last_case_state(folder / "records")
-            key = fragment["key"] if fragment else row["key"]
             evidence = Path(row["key"]) / "parts" / key if key != row["key"] else Path(row["key"])
             case_update(result, "timed-out", evidence / "output.log", case=key)
     elif args[0] in ("replay", "verify", "record", "fork"):
@@ -1537,7 +1571,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
             if combined is not None:
                 combined.update(line)
             for text in line.decode(errors="replace").replace("\r\n", "\n").split("\r"):
-                if not status and text.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed.")):
+                if not status and text.startswith(FATAL_MARKERS):
                     raise ValueError("Failure marker in passing family output")
                 if text.startswith("RECORDED "):
                     recorded.append(text.strip())

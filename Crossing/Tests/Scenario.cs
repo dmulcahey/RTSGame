@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using static Crossing.ScenarioFiles;
 
@@ -161,7 +162,11 @@ namespace Crossing
                 if (error is AggregateException group && group.InnerExceptions.Count > 0 &&
                     group.InnerExceptions.All(e => e.Data.Contains("ScenarioFolder")))
                     error.Data["ScenarioFolder"] = group.InnerExceptions[0].Data["ScenarioFolder"];
-                if (!error.Data.Contains("ScenarioFolder")) scope.Failed(error);
+                if (!error.Data.Contains("ScenarioFolder"))
+                {
+                    if (!scope.quiet && (ownedCase != null || key != null)) scope.ReportPrimaryFailure(error);
+                    scope.Failed(error);
+                }
                 throw;
             }
             finally
@@ -171,6 +176,30 @@ namespace Crossing
                 current.Value = outer;
                 if (key != null) scope.native?.Dispose();
             }
+        }
+
+        private void ReportPrimaryFailure(Exception error)
+        {
+            const string marker = "SCENARIO_PRIMARY_FAILURE";
+            const int messageLimit = 240;
+            if (error.Data.Contains(marker)) return;
+            error.Data[marker] = true;
+            string message = error.Message;
+            var line = message.AsSpan(0, Math.Min(message.Length, messageLimit));
+            int newline = line.IndexOfAny('\r', '\n');
+            if (newline >= 0) line = line[..newline];
+            // Preserve the full exception in private evidence. The progress
+            // marker can omit a line containing a filesystem path.
+            string? detail = line.IndexOfAny('/', '\\') >= 0 ? null : line.ToString();
+            try
+            {
+                Console.Error.WriteLine(marker + " " + JsonSerializer.Serialize(new
+                {
+                    schema = 1, suite, family, reason = error.GetType().Name, message = detail
+                }));
+                Console.Error.Flush();
+            }
+            catch (IOException) { /* Preserve the original failure if diagnostics are unavailable. */ }
         }
 
         internal static void Rerun(string key, string title, string? family,
