@@ -64,9 +64,9 @@ class RosterStorage(unittest.TestCase):
                 self.assertIsNone(rescans.search((assets/path).read_text()), "Use the report's authorized contact index")
 
     def test_roster_size_never_sets_thread_stack_size(self):
-        # Packed query words have one bit per actor. Other variable sizes
-        # here are bounded bridge arrays. Review new shapes before raising
-        # the profile, including indirect counts and tuple element types.
+        # Packed query words have one bit per actor. Review new stack
+        # shapes before raising the profile. Survey-sized crossing buffers
+        # use pooled storage, including restore and report readers.
         # Accept compact wire records made entirely of primitive widths.
         # A name alone cannot establish the size of a stack allocation.
         def primitive_record(source, name):
@@ -90,8 +90,6 @@ class RosterStorage(unittest.TestCase):
         layout = (core/'RidgeLayout.cs').read_text()
         board = (core/'RidgeBoard.cs').read_text()
         capacity = (core/'RidgeCapacity.cs').read_text()
-        crossings = (core/'RidgeCrossings.cs').read_text()
-        duel = (core/'Duel.cs').read_text()
         # Preserve token boundaries and ignore commented-out guards and
         # quoted examples when identifying a provider in the same block.
         def code(text):
@@ -172,41 +170,6 @@ class RosterStorage(unittest.TestCase):
                     scopes[-1] += part
             return scopes
 
-        def passage_owner(owner, *, deck=False):
-            # The actual surveyed count drives stack rows. The encoded
-            # ceiling includes public and player-engineered sites alike.
-            try:
-                maximum = limits.passage_limit(owner)
-                members = open_scopes(declared(owner, 'RidgeMap'))
-                if len(members) != 1:
-                    return False
-                fields = members[0]
-                if not (re.search(r'\bTidalSpan\s*\[\s*\]\s+spans\b', fields)
-                        and re.findall(r'\bint\s+SpanCount\s*=>\s*([^;]+);', fields) == ['Survey.spans.Length']):
-                    return False
-                if deck:
-                    expr = limits.one(fields, r'\bint\s+DeckSiteCount\s*=>\s*([^;]+);', 'deck sites')
-                    for count in (0, 1, maximum):
-                        limits.quantity(expr, {'SpanCount': count}, 2 * count, 'deck sites')
-                return True
-            except ValueError:
-                return False
-
-        def saved_words(prefix, name):
-            # Count must come from the checked word width of this very
-            # survey. Arbitrary sender lengths and local reassignment fail.
-            local = open_scopes(prefix)
-            if len(local) < 2 or not re.fullmatch(r'\w+', name):
-                return False
-            method = re.search(r'\bPassageSet\s+\w+\(\s*int\s+(\w+)\s*,[^(){}]*\)\s*$', local[-2])
-            if not method:
-                return False
-            slots = method[1]
-            decl = re.search(r'\b(?:var|int)\s+' + name + r'\s*=\s*PassageSet\.WordCount\(\s*'
-                             + slots + r'\s*\)\s*;', local[-1])
-            return bool(decl and not shadowed(local[-1][:decl.start()], slots)
-                        and not shadowed(local[-1][decl.end():], name))
-
         def claim_bytes(raw):
             body = limits.block(declared(raw, 'RidgeCapacity'), r'\bstruct\s+SeatClaims\b', 'SeatClaims')
             # Six Int32 counters per participant. A wider field or a new
@@ -235,48 +198,6 @@ class RosterStorage(unittest.TestCase):
             return binding and not re.search(r'\b(?:ref|out|in)\s+' + name + r'\b|(?:\+\+|--)\s*\b'
                                              + name + r'\b|\b' + name + r'\s*(?:[-+*/%|&^]?=(?!=)|\+\+|--)',
                                              scope[binding.end():])
-
-        def shadowed(local, name):
-            return re.search(r'\b(?!return\b)\w+\s+@?' + name + r'\b|(?<![.\w])@?' + name + r'\s*=(?![=>])', local)
-
-        def map_member(prefix, caller, receiver, wire):
-            scopes = open_scopes(prefix)
-            for i in range(len(scopes) - 2, -1, -1):
-                header = scopes[i].rpartition(';')[2]
-                cls = re.search(r'\b(?:class|struct|record)\s+(\w+)', header)
-                if cls:
-                    fields, _, signature = scopes[i + 1].rpartition(';')
-                    local = '{'.join([signature, *scopes[i + 2:]])
-                    break
-            else:
-                return False
-            if not receiver:
-                return (caller == 'RidgeCrossings.cs' and cls[1] == 'RidgeMap'
-                        and not shadowed(local, 'SpanCount'))
-            if wire:
-                # A report's row count is trustworthy only after allocation
-                # from the receiver's map in this very call.
-                rows = receiver + r'\s*\.\s*Passages'
-                writes = re.findall(rows + r'\s*=(?!=)\s*([^;]+);', local)
-                return (re.search(r'\bDuelView\s+' + receiver + r'\b', signature)
-                        and [''.join(expr.split()) for expr in writes]
-                        == ['newRidgePassage[' + receiver + '.Layout.SpanCount]'])
-            # Direct readonly survey, local copy, or saved layer from the
-            # typed map list. Never trust the spelling of the receiver.
-            alias = re.search(r'\b(?:var|RidgeMap)\s+' + receiver + r'\s*=\s*(\w+)\s*(\[\s*0\s*\])?\s*;', local)
-            member, kind = receiver, r'RidgeMap'
-            if alias:
-                member = alias[1]
-                if alias[2]:
-                    kind = r'List\s*<\s*RidgeMap\s*>'
-                local = local[:alias.start()] + local[alias.end():]
-            if caller == 'MatchTerrain.cs' and cls[1] == 'Layers' and alias:
-                return (re.search(r'\bRidgeMap\s+' + member + r'\s*\{\s*get\s*;\s*\}', prefix)
-                        and not shadowed(local, receiver) and not shadowed(local, member))
-            if cls[1] == 'Duel':
-                fields += ';' + open_scopes(declared(duel, 'Duel'))[0]
-            return (not shadowed(local, receiver) and not shadowed(local, member)
-                    and re.search(r'\breadonly\s+' + kind + r'\s+' + member + r'\b', fields))
 
         def bounded_local(prefix, name, provider):
             block = re.split('[{}]', code(prefix))[-1]
@@ -321,8 +242,7 @@ class RosterStorage(unittest.TestCase):
 
         graph_cells = 32  # 512 bytes / four Int32 entries per graph cell.
 
-        def unsafe(source, owner=battlefield, *, caller='RidgeFiring.cs', layout_source=layout,
-                   crossing_source=crossings):
+        def unsafe(source, owner=battlefield, *, caller='RidgeFiring.cs', layout_source=layout):
             if 'stackalloc' not in source:
                 return
             source = code(source)
@@ -342,16 +262,6 @@ class RosterStorage(unittest.TestCase):
                         yield match.group()
                     continue
                 if kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count)):
-                    continue
-                passage = re.fullmatch(r'(?:(?:\w+\.)?FreePlacement\?)?(?:(\w+)\.)?SpanCount(?::0)?', count)
-                wire = re.fullmatch(r'(\w+)\.Passages\.Length', count)
-                deck = re.fullmatch(r'(\w+)\.DeckSiteCount', count)
-                if kind == 'ulong' and caller == 'MatchStream.cs' and saved_words(source[:match.start()], count):
-                    continue
-                if kind == 'int' and (passage or wire or deck):
-                    if (not passage_owner(source if caller == 'RidgeCrossings.cs' else crossing_source, deck=bool(deck))
-                            or not map_member(source[:match.start()], caller, (passage or wire or deck)[1], wire)):
-                        yield match.group()
                     continue
                 # The native bounds probe intentionally skips one full
                 # word. Both slices have a fixed bit width.
@@ -436,21 +346,6 @@ class RosterStorage(unittest.TestCase):
         enlarged, changes = re.subn(r'\bMaxHomelands\s*=\s*[^,;]+', 'MaxHomelands=50000', board)
         self.assertEqual(changes, 1)
         self.assertFalse(bounded_pads(layout, regions=enlarged))
-        # A same-named local is not the survey's crossing count. Exercise
-        # the owner and call sites with the live generic preflight.
-        pocket = 'Span<int> tmp=stackalloc int[SpanCount];'
-        shadow = 'var SpanCount=units.Count; '
-        self.assertTrue(list(unsafe(shadow + pocket, caller='RidgeRules.cs')))
-        def with_ground(body, args=''):
-            return ('namespace Crossing { partial class RidgeMap { public const int MaxPassages=byte.MaxValue; '
-                    'private TidalSpan[] spans; public int SpanCount=>Survey.spans.Length; '
-                    'void Fit(' + args + ') { ' + body + ' } } }')
-        correct = with_ground('{ ' + shadow + ' } ' + pocket)
-        self.assertFalse(list(unsafe(correct, caller='RidgeCrossings.cs')))
-        for bad in (with_ground(shadow + pocket), with_ground(shadow + '{ ' + pocket + ' }'),
-                    with_ground(pocket, 'int @SpanCount'), correct.replace('byte.MaxValue;', 'byte.MaxValue+1;'),
-                    correct.replace('=>Survey.spans.Length;', '=>units.Count;')):
-            self.assertTrue(list(unsafe(bad, caller='RidgeCrossings.cs')), bad)
         eyes = 'int seats=game.SeatCount; stackalloc (int,int,int)[2*seats]'
         self.assertFalse(list(unsafe(eyes, caller='RidgeAuthority.cs')))
         for bad in (eyes.replace('game.SeatCount', 'units.Count'), eyes.replace('2*', '3*'),
@@ -461,25 +356,28 @@ class RosterStorage(unittest.TestCase):
         self.assertTrue(list(unsafe(claims.replace('Participants', 'Mobile'), caller='DuelLink.cs')))
         self.assertNotEqual(6 * limits.SIZE['int'], claim_bytes(capacity.replace('struct SeatClaims',
                             'struct SeatClaims { internal int extra; } struct Other')))
-        saved = ('class MatchStream { PassageSet Read(int slots, PassageSet layer) { '
-                 'int width = PassageSet.WordCount(slots); stackalloc ulong[width]; } }')
-        self.assertFalse(list(unsafe(saved, caller='MatchStream.cs')))
-        for bad in (saved.replace('WordCount(slots)', 'WordCount(slots)+1'),
-                    saved.replace('stackalloc', 'width=actors.Length; stackalloc'),
-                    saved.replace('PassageSet.WordCount(slots)', 'reader.ReadInt32()')):
-            self.assertTrue(list(unsafe(bad, caller='MatchStream.cs')), bad)
-        ends = ('class Layers { RidgeMap Survey { get; } void Read() { '
-                'var map=Survey; stackalloc int[map.DeckSiteCount]; } }')
-        self.assertFalse(list(unsafe(ends, caller='MatchTerrain.cs')))
-        self.assertTrue(list(unsafe(ends.replace('map=Survey', 'map=other'), caller='MatchTerrain.cs')))
-        self.assertTrue(list(unsafe(ends, caller='MatchTerrain.cs',
-                                    crossing_source=crossings.replace('SpanCount*2', 'SpanCount*3'))))
-        report = 'void Read(DuelView view) { view.Passages=new RidgePassage[view.Layout.SpanCount]; '
-        rows = 'Span<int> row=stackalloc int[view.Passages.Length];'
-        wire = 'class Reader { ' + report + rows + ' } }'
-        self.assertFalse(list(unsafe(wire)))
-        self.assertTrue(list(unsafe(wire.replace('view.Layout.SpanCount', 'units.Count'))))
-        self.assertTrue(list(unsafe('var layout=other; stackalloc int[layout.SpanCount]')))
+        # Exercise real-looking bindings, including previously allowed
+        # allocations whose size was correctly derived from the survey.
+        surveyed_words = ('class MatchStream { PassageSet Read(int slots, PassageSet layer) { '
+                          'int width = PassageSet.WordCount(slots); stackalloc ulong[width]; } }')
+        surveyed_crossings = ('namespace Crossing { partial class RidgeMap { '
+                              'public const int MaxPassages=byte.MaxValue; private TidalSpan[] spans; '
+                              'public int SpanCount=>Survey.spans.Length; '
+                              'void Fit() { stackalloc int[SpanCount]; } } }')
+        surveyed_ends = ('class Layers { RidgeMap Survey { get; } void Read() { '
+                         'var map=Survey; stackalloc int[map.DeckSiteCount]; } }')
+        surveyed_report = ('class Reader { void Read(DuelView view) { '
+                           'view.Passages=new RidgePassage[view.Layout.SpanCount]; '
+                           'stackalloc int[view.Passages.Length]; } }')
+        for caller, sample in (
+                ('RidgeCrossings.cs', surveyed_crossings),
+                ('RidgeEngineering.cs', 'stackalloc int[layout.SpanCount];'),
+                ('MatchTerrain.cs', surveyed_ends), ('DuelLink.cs', surveyed_report),
+                ('MatchStream.cs', surveyed_words)):
+            self.assertTrue(list(unsafe(sample, caller=caller)), caller)
+        # An unrelated fixed, small local buffer still passes the same scan.
+        bounded_words = surveyed_words.replace('stackalloc ulong[width]', 'stackalloc ulong[8]')
+        self.assertFalse(list(unsafe(bounded_words, caller='MatchStream.cs')))
         flags = 'Span<bool> visited = stackalloc bool[RidgeLayout.SlotCount]; visited.Clear();'
         fields = 'namespace Crossing { class RidgeLayout { public const int SlotCount = 5; } }'
         self.assertEqual([], list(unsafe(flags, layout_source=fields)))
