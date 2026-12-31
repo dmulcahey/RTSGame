@@ -69,6 +69,36 @@
         "deposits.json"
       ]
     },
+    "HARVEST_LANES.PickupChoice": {
+      "harvest-pickup-choice": [
+        "deposits.json"
+      ]
+    },
+    "harvest-pickup-choice": {
+      "harvest-pickup-choice": [
+        "deposits.json"
+      ]
+    },
+    "ROSTER_WIRE.stalled-draw": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
+    "ROSTER_WIRE.paired-settlement": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
+    "roster-wire-stalled-draw": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
+    "roster-wire-paired-settlement": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
     "COMBAT_ARCHIVE.CombatIssues": {
       "combat-archive-issues": [
         "original.rcm",

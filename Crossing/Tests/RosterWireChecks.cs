@@ -1061,15 +1061,75 @@ namespace Crossing
                 "dead position with a sole surviving team");
         }
 
+        internal sealed record RosterWireEndingInputs(bool Paired,int FirstHome,int SecondHome);
+
+        private static readonly Lazy<RidgeMap> RosterWireEndingGround=new(()=>
+            Scenario.Situation.DepositSurvey(RidgeMap.Reference,"scout-approach-0",
+                "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.0"));
+
+        internal static (Duel Game,RosterWireEndingInputs Inputs) AuthorRosterWireEnding(bool paired)
+        {
+            var ground=RosterWireEndingGround.Value;
+            var game=paired ? new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:ground) :
+                new Duel(new RidgeDeployment(new RidgeRoster(MatchFixtures.People(RidgeCapacity.PairedSeats)),
+                    ground,MatchFixtures.Rules(RidgeCapacity.PairedSeats)));
+            Scenario.Record(game,seed:ground.SourceSeed,openingTerrain:game.CheckpointTerrain.DepositGround());
+            CommitRoster(game);
+            return (game,new RosterWireEndingInputs(paired,game.View(0).HomePad,game.View(1).HomePad));
+        }
+
+        internal static bool AtRosterWireEndingCut(Duel game,RosterWireEndingInputs inputs,bool paired)
+        {
+            const int seats=RidgeCapacity.PairedSeats;
+            var roster=paired ? RidgeRoster.Pair(Side.FarShore,Side.Custodians,false) :
+                new RidgeRoster(MatchFixtures.People(seats));
+            var rules=paired ? RidgeConfig.Standard : MatchFixtures.Rules(seats);
+            var ground=RosterWireEndingGround.Value;
+            if(inputs.Paired!=paired || game.Solo || game.StagedSource || game.Tick!=1 || game.Paused ||
+                game.SourceSeed!=ground.SourceSeed || game.ActiveMask!=roster.All || game.Winner!=RidgeOutcome.Playing ||
+                !game.AllActiveSeatsReady || !game.Participants.SameAs(roster) || !game.Config.Equals(rules) ||
+                !ground.SameSurvey(game.CheckpointTerrain) || !ground.SameDeposits(game.ResourceFixtureMap)) return false;
+            for(int seat=0;seat<seats;seat++)
+            {
+                var view=game.View(seat);
+                if(view.HomePad!=(seat==0 ? inputs.FirstHome : inputs.SecondHome) || view.DeadPosition ||
+                    view.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Base)!=1 ||
+                    !view.Units.Any(u=>u.Seat==seat && u.Kind==Hull.Worker)) return false;
+            }
+            return true;
+        }
+
+        internal static void VerifyRosterWireEndingHistory(Duel game,RecordedMatch cut)
+        {
+            Require(!cut.Staged && cut.StartTick==0 && cut.EndTick==game.Tick &&
+                cut.InputCount==RidgeCapacity.PairedSeats,"Missing original roster settlement readiness.");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Seat==seat && ready.Tick==0 && ready.Accepted && ready.Origin==InputOrigin.Player &&
+                    ready.Order.Same(Ready),"Missing original seat commitment before roster settlement.");
+            }
+        }
+
         private static void StalledDraw()
         {
             // Two explicitly deployed seats still retire normally. With only
             // their bases left and no spending power they can draw by impasse.
-            var stalled=MatchFixtures.Create(RidgeCapacity.PairedSeats);
-            CommitRoster(stalled);
+            var (stalled,_)=Scenario.Situation.Load<RosterWireEndingInputs>("roster-wire-stalled-draw",startGameplay:false);
+            using var history=stalled.Recording!;
+            int before=stalled.Tick;
             stalled.StageScaleDuel();
+            Require(stalled.Winner==RidgeOutcome.Playing && stalled.ActiveMask==stalled.Participants.All,
+                "Preparing the contested impasse settled it before the next step.");
+            for(int seat=0;seat<stalled.SeatCount;seat++)
+            {
+                var view=stalled.View(seat);
+                Require(view.Stock==0 && view.Rare==0 &&
+                    view.Units.Where(u=>u.Seat==seat).Single().Kind==Hull.Base,
+                    "A contested impasse still had a funded or mobile alternative.");
+            }
             stalled.Step();
-            Require(stalled.Winner==RidgeOutcome.Draw && stalled.View(0).DeadPosition &&
+            Require(stalled.Tick==before+1 && stalled.Winner==RidgeOutcome.Draw && stalled.View(0).DeadPosition &&
                 stalled.ActiveMask==stalled.Participants.All,"Missing contested dead position");
             CheckResult(stalled);
             RejectRecording(()=>Duel.RestoreState(stalled.CorruptResult(dead:false),stalled.Scale,stalled.CheckpointTerrain),"unexplained contested draw");
@@ -1265,12 +1325,15 @@ namespace Crossing
 
         private static void PairedSettlement()
         {
-            var paired=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
-            CommitRoster(paired);
+            var (paired,_)=Scenario.Situation.Load<RosterWireEndingInputs>("roster-wire-paired-settlement",startGameplay:false);
+            using var history=paired.Recording!;
+            int before=paired.Tick;
+            int active=paired.ActiveMask;
             SeatPacket(paired.View(1),out var guest);
             Require(RidgeRoster.PairedLobby(guest,guest.Own,false) && guest.Hostile(0),"paired lobby control");
             NetworkChecks.RejectParticipation(guest,"retired paired participant",retired:0);
-            Require(paired.Apply(0,new Directive(Maneuver.Concede)) && paired.Winner==1,"Paired settlement");
+            Require(paired.Apply(0,new Directive(Maneuver.Concede)) && paired.Winner==1 && paired.Tick==before &&
+                paired.ActiveMask==active && !paired.View(1).DeadPosition,"Paired settlement froze the wrong result or participants");
             CheckResult(paired);
             Console.WriteLine("PASS paired human report admission, retirement refusal and settled restore");
         }

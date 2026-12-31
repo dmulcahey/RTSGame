@@ -205,6 +205,12 @@ namespace Crossing
                         (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
                         scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
+                foreach (bool paired in new[] { false, true })
+                    recipes.Add(paired ? "roster-wire-paired-settlement" : "roster-wire-stalled-draw",
+                        Define(() => DuelChecks.AuthorRosterWireEnding(paired),
+                            "After both player commitments, before testing settlement",
+                            (d, x) => DuelChecks.AtRosterWireEndingCut(d, x, paired),
+                            historyInputs:RidgeCapacity.PairedSeats, verifyHistory:DuelChecks.VerifyRosterWireEndingHistory));
                 foreach (string id in DuelChecks.RosterCombatSituations)
                     recipes.Add(id, Define(() => DuelChecks.AuthorRosterCombat(id),
                         "Before the first combat or field outcome", (d,x) => DuelChecks.AtRosterCombatCut(d,x,id)));
@@ -264,6 +270,17 @@ namespace Crossing
                     "Ordinary Gather has claimed the first face before the matched blockage retry",
                     DuelChecks.AtPortablePickupRecoveryCut, historyInputs:6,
                     verifyHistory:DuelChecks.VerifyPortablePickupRecoveryHistory));
+                recipes.Add("harvest-pickup-choice", Define(DuelChecks.AuthorHarvestPickupChoice,
+                    "Occupied pickup with one obstructed approach before direct or standing Gather",
+                    DuelChecks.AtHarvestPickupChoiceCut, scale:DuelChecks.HarvestPickupChoiceScale));
+                recipes.Add("harvest-distant-supply", Define(DuelChecks.AuthorHarvestDistantSupply,
+                    "Before the observer reaches the fitted distant alloy source",
+                    DuelChecks.AtHarvestDistantSupplyCut));
+                foreach (bool concentrated in new[] { false, true })
+                    recipes.Add(concentrated ? "harvest-rare-single" : "harvest-rare-split",
+                        Define(() => DuelChecks.AuthorHarvestRareCrew(concentrated),
+                            "Fitted rare crew and depot before the observer reports the source",
+                            (d, x) => DuelChecks.AtHarvestRareCrewCut(d, x, concentrated)));
                 recipes.Add("harvest-recorded-supply", Define(DuelChecks.AuthorHarvestRecordedSupply,
                     "Commissioned receivers and paid Thimble before loading", DuelChecks.AtHarvestRecordedSupplyCut,
                     historyInputs:5, verifyHistory:DuelChecks.VerifyHarvestRecordedSupplyHistory));

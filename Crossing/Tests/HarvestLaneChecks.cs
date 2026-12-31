@@ -1607,11 +1607,11 @@ namespace Crossing
         internal static IEnumerable<Checks.Family> HarvestLaneFamilies()
         {
             yield return new("FrontierReceivingTraffic",FrontierReceivingTraffic);
-            yield return new("PickupChoice",new HarvestSupplyBid(PickupChoice).Run);
+            yield return new("PickupChoice",PickupChoice);
             yield return new("PickupRecovery",PortablePickupRecoveryMatched);
             yield return new("RareCrewSupply.SplitSeams",new HarvestRareCrew(false).Run);
             yield return new("RareCrewSupply.SingleSeam",new HarvestRareCrew(true).Run);
-            yield return new("DistantSupply",new HarvestSupplyBid(DistantSupply).Run);
+            yield return new("DistantSupply",DistantSupply);
             yield return new("ConstructionSupply.ServiceFrontage",HarvestServiceFrontage);
             yield return new("ConstructionSupply.FourthLot",new HarvestConstructionBid(true).Run);
             yield return new("ConstructionSupply.ThirdCrew",new HarvestConstructionBid(false).Run);
@@ -1633,23 +1633,9 @@ namespace Crossing
             yield return new("ReservationOrders",ReservationOrders);
         }
 
-        // Keep the deliberately adverse authoring out of automatic capture.
-        // The bid owner already records the branches it can validly replay.
-        private sealed record HarvestSupplyBid(Action Test)
-        {
-            internal void Run() => Scenario.Isolated(Test);
-        }
-
         private sealed record HarvestRareCrew(bool Concentrated)
         {
-            internal void Run() => Scenario.Isolated(()=>
-            {
-                Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var survey),
-                    "Rare crew regression needs the admitted wide 615 survey");
-                var map=FreezeSupplyGeometry(survey);
-                if(Concentrated) ConcentratedRareCrew(map);
-                else Require(TryRareCrew(map),"The verified inland alloy and rare pair could not be prepared.");
-            });
+            internal void Run() => RunHarvestRareCrew(Concentrated);
         }
 
         private static Duel HarvestConstructionField() =>
@@ -1739,16 +1725,12 @@ namespace Crossing
 
         internal static void ValidateHarvestLaneCoverage(Checks.Family[] cases)
         {
-            Action[] originals={FrontierReceivingTraffic,PortablePickupRecoveryMatched,HarvestServiceFrontage,HarvestPaidTower,ResourceGeometry,
+            Action[] originals={FrontierReceivingTraffic,PickupChoice,PortablePickupRecoveryMatched,DistantSupply,
+                HarvestServiceFrontage,HarvestPaidTower,ResourceGeometry,
                 PaidBridgeRetry,PaidSite,EconomicBodies,WorkingBridge,
                 SupplyCompetition,RecordedSupply,SupplyVolume,PickupChanges,ReservationStorage,ReservationOrders};
             foreach(Action original in originals)
                 if(cases.Count(item=>item.Test==original)!=1)
-                    throw new InvalidDataException("HARVEST_LANES coverage: expected one "+original.Method.Name+".");
-
-            Action[] bids={PickupChoice,DistantSupply};
-            foreach(Action original in bids)
-                if(cases.Count(item=>item.Test.Target is HarvestSupplyBid bid && item.Test==bid.Run && bid.Test==original)!=1)
                     throw new InvalidDataException("HARVEST_LANES coverage: expected one "+original.Method.Name+".");
 
             var seats=cases.Select(item=>item.Test.Target is HarvestDeliveryMiss check && item.Test==check.Run

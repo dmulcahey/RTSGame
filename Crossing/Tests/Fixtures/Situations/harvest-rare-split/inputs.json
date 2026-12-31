@@ -1,0 +1,16 @@
+{
+  "Home": 3,
+  "Rare": 43,
+  "Observer": 10,
+  "Service": 14,
+  "Receiver": 22,
+  "Candidate": -1,
+  "Alloy": {
+    "Node": 24,
+    "Partner": 12,
+    "X": -197281,
+    "Y": -453000,
+    "ReturnX": -1556900,
+    "ReturnY": -363650
+  }
+}

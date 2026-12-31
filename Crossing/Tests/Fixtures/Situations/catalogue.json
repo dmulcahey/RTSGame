@@ -180,6 +180,9 @@
     "HARVEST_LANES.ConstructionSupply.ThirdCrew": [
       "harvest-construction-opening"
     ],
+    "HARVEST_LANES.DistantSupply": [
+      "harvest-distant-supply"
+    ],
     "HARVEST_LANES.FrontierReceivingTraffic": [
       "frontier-receiving-traffic"
     ],
@@ -200,8 +203,17 @@
     "HARVEST_LANES.PickupChanges": [
       "harvest-reservation-opening"
     ],
+    "HARVEST_LANES.PickupChoice": [
+      "harvest-pickup-choice"
+    ],
     "HARVEST_LANES.PickupRecovery": [
       "harvest-pickup-recovery"
+    ],
+    "HARVEST_LANES.RareCrewSupply.SingleSeam": [
+      "harvest-rare-single"
+    ],
+    "HARVEST_LANES.RareCrewSupply.SplitSeams": [
+      "harvest-rare-split"
     ],
     "HARVEST_LANES.RecordedSupply": [
       "harvest-recorded-supply"
@@ -818,6 +830,9 @@
     "ROSTER_WIRE.paired-live-128": [
       "roster-wire-paired-live-128"
     ],
+    "ROSTER_WIRE.paired-settlement": [
+      "roster-wire-paired-settlement"
+    ],
     "ROSTER_WIRE.retired-site-and-clinic": [
       "roster-wire-retired-site-and-clinic"
     ],
@@ -826,6 +841,9 @@
     ],
     "ROSTER_WIRE.site-origin-and-witness": [
       "roster-wire-site-origin-and-witness"
+    ],
+    "ROSTER_WIRE.stalled-draw": [
+      "roster-wire-stalled-draw"
     ],
     "ROSTER_WIRE.team-settlement": [
       "roster-wire-team-settlement"
