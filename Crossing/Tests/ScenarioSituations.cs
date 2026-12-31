@@ -543,14 +543,39 @@ namespace Crossing
                 // see and direct one another, never the hostile third seat.
                 var trio = MatchFixtures.Create(3, teamSize:2, sight:true, control:true);
                 var deployment = trio.Deployment!;
+                static void CheckOpeningKnowledge(Duel source, MatchRecording recorder, bool staged)
+                {
+                    Require(source.Tick == 0 && source.Revision == 0 && source.StagedSource == staged,
+                        "Opening knowledge control missed tick zero, revision zero or its source origin.");
+                    var cut = RecordedMatch.Read(recorder.Capture().Encode(), source.Scale, source.Config);
+                    var window = cut.Timeline.Knowledge;
+                    Require(cut.StartTick == 0 && cut.EndTick == 0 && cut.InputCount == 0 && cut.Staged == staged,
+                        "Opening knowledge round trip changed the archive origin or cursor.");
+                    if (staged)
+                        Require(window.WindowBytes > 0 && window.At(0) != null &&
+                            window.SameWindow(MatchKnowledge.Window(source, cut.Marks[0])),
+                            "A staged tick-zero opening discarded its legal knowledge window.");
+                    else
+                        Require(window.WindowBytes == 0 && window.At(0) == null,
+                            "A virgin opening no longer re-derives its initial knowledge.");
+                    VerifyEquivalent("tick-zero opening", source, cut.Open(0, 0).VerifiedGame);
+                }
                 static Duel Begin(Duel game)
                 {
                     for (int i = 0; i < game.SeatCount; ++i)
                         Order(game, i, new Directive(Maneuver.Commit, 1));
+                    if (game.StagedSource)
+                    {
+                        var rebased = game.CaptureCheckpoint().Restore();
+                        rebased.RestoreKnowledge(game.CaptureKnowledge());
+                        using var recorder = rebased.Record();
+                        CheckOpeningKnowledge(rebased, recorder, staged:true);
+                    }
                     game.Step();
                     return game;
                 }
                 Record(trio);
+                CheckOpeningKnowledge(trio, trio.Recording!, staged:false);
                 Begin(trio);
                 var trioInputs = Inputs(trio, null, 3);
                 Reject<ArgumentException>(() => Inputs(trio, 0, 3), "Roster accepted a paired draw.");

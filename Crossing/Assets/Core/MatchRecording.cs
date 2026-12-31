@@ -354,9 +354,10 @@ namespace Crossing
             seed = sourceSeed;
             stagedAtStart = game.StagedSource;
             var opening=Checkpoint(game,0);
-            // A new journal on a played world owns the seat knowledge at
-            // its opening. Its checkpoint alone cannot reconstruct it.
-            knowledge=opening.Tick==0 && game.Revision==0 ? new MatchKnowledge() :
+            // Only a pristine opening can synthesize its initial visibility.
+            // An authored world can already have seat knowledge at tick zero,
+            // even when restoring it reset the presentation revision.
+            knowledge=!stagedAtStart && opening.Tick==0 && game.Revision==0 ? new MatchKnowledge() :
                 MatchKnowledge.Window(game,opening);
             expanded=size=knowledge.WindowBytes;
             RetainMark(opening);
