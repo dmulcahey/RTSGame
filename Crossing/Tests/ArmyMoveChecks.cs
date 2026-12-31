@@ -265,7 +265,7 @@ namespace Crossing
                 Console.WriteLine($"PASS seat {seat} stationary scout, under-canopy first shot and loss at tick {d.Tick}");
                 March(d,seat,scout,finish);
                 Until(d,20*Duel.Rate,()=>At(Actor(d,seat,scout),finish),"Scout did not fit the gap.");
-                Require(At(Actor(d,seat,heavy),reserve) && d.View(seat).Layout.CutPatches.IsEmpty,
+                Require(At(Actor(d,seat,heavy),reserve) && d.View(seat).Layout.CutBounds.IsEmpty,
                     "Sending the scout moved the heavy or opened the forest.");
                 March(d,seat,scout,clearing);
                 Until(d,10*Duel.Rate,()=>At(Actor(d,seat,scout),clearing),"Scout did not release the exit.");
@@ -282,7 +282,7 @@ namespace Crossing
                     Require(alternative.KnowledgePath(heavy).Contains(turn),"Player's detour lost its turn.");
                     alt.Mark();
                     Until(alternative,30*Duel.Rate,()=>At(Actor(alternative,seat,heavy),finish),"Heavy missed the intact detour.");
-                    Require(alternative.View(seat).Layout.StandingTree(x,y) && alternative.View(seat).Layout.CutPatches.IsEmpty,
+                    Require(alternative.View(seat).Layout.StandingTree(x,y) && alternative.View(seat).Layout.CutBounds.IsEmpty,
                         "Detour silently cleared a stem.");
                     alt.Verify();
                     Console.WriteLine($"PASS seat {seat} held heavy took the uncut detour, tick {alternative.Tick}");
@@ -303,7 +303,7 @@ namespace Crossing
                 Order(d,seat,Maneuver.Stop,crew);
                 d.Step();
                 var resume=Quote(d.View(seat));
-                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && d.View(seat).Layout.CutPatches.IsEmpty,
+                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && d.View(seat).Layout.CutBounds.IsEmpty,
                     "The interrupted cut lost progress or opened early.");
                 proof.Mark();
                 // One stem can occupy several adjacent stations. Count actual

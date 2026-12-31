@@ -1840,7 +1840,7 @@ namespace Crossing
 
         internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage,RidgeShroud.Ground masked)
         {
-            if(chart!=null && (chart.ClearedMask!=0 || !chart.CutPatches.IsEmpty))
+            if(chart!=null && (chart.ClearedMask!=0 || !chart.CutBounds.IsEmpty))
                 (slash??=new ReportedSlash()).Bind(this,chart,plants.Eye,masked);
             else slash?.Forget();
             foreach (var home in homes) RidgeSettlements.DrawHome(home,plants,seconds);

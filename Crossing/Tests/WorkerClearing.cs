@@ -459,7 +459,7 @@ namespace Crossing
             view.Layout=v.Layout;
             var restored=Trial(width);
             Require(restored.Allowed && restored.Order.Same(lane.Order) && restored.Ticks==lane.Ticks &&
-                v.Layout.CutPatches.IsEmpty,"Unobserved obstruction changed the seat's preview.");
+                v.Layout.CutBounds.IsEmpty,"Unobserved obstruction changed the seat's preview.");
         }
 
         // A valid custom scale used to exceed the installed lane ceiling.
@@ -633,6 +633,56 @@ namespace Crossing
             var broader=a.ExtendCuts(new[]{new RidgeMap.Cut(x,y,width+1)});
             foreach(var p in a.CutPatches)
                 Require(broader.CutAt(p.L,p.T) && broader.CutAt(p.R,p.B),"Widening put a stem back.");
+
+            // Known radii for the 1,300 mm service reach, including a cap
+            // radius exactly on a strip boundary. Canopy opens at 7,200 mm.
+            var narrow=new RidgeMap.Cut(x-5000,y-1357,2700);
+            var below=new RidgeMap.Cut(x,y-753,7199);
+            var equal=new RidgeMap.Cut(x,y-753,7200);
+            var wide=new RidgeMap.Cut(x,y+5200,7890);
+            var before=map.ExtendCuts(new[]{wide,below,narrow,new RidgeMap.Cut(below.X,below.Y,narrow.Width)});
+            var after=before.ExtendCuts(new[]{equal});
+            var narrowStrips=ExpectedStrips(narrow.X,narrow.Y,1500);
+            var belowStrips=ExpectedStrips(below.X,below.Y,3659);
+            var equalStrips=ExpectedStrips(equal.X,equal.Y,3660);
+            var wideStrips=ExpectedStrips(wide.X,wide.Y,4000);
+            CheckStrips(before,narrowStrips.Concat(belowStrips).Concat(wideStrips).ToArray(),wideStrips);
+            CheckStrips(after,narrowStrips.Concat(equalStrips).Concat(wideStrips).ToArray(),
+                equalStrips.Concat(wideStrips).ToArray());
+            Require(before.CutAt(below.X,below.Y) && !before.CanopyCutAt(below.X,below.Y) &&
+                after.CanopyCutAt(equal.X,equal.Y),"The canopy changed at the wrong lane width.");
+
+            static (int L,int T,int R,int B)[] ExpectedStrips(int cx,int cy,int radius) =>
+                Enumerable.Range(-radius,2*radius+1)
+                    .GroupBy(offset=>Math.Floor(offset/500.0))
+                    .Select(strip=>
+                    {
+                        int nearest=strip.Min(offset=>Math.Abs(offset));
+                        int reach=(int)Math.Ceiling(Math.Sqrt(radius*radius-nearest*nearest));
+                        return (cx-reach,cy+strip.Min(),cx+reach,cy+strip.Max());
+                    }).ToArray();
+
+            static void CheckStrips(RidgeMap field,(int L,int T,int R,int B)[] ground,
+                (int L,int T,int R,int B)[] canopy)
+            {
+                int index=0;
+                foreach(var patch in field.CutPatches)
+                {
+                    Require(index<ground.Length && patch==ground[index],"Cut strips changed shape or order.");
+                    index++;
+                }
+                Require(index==ground.Length,"Missing canonical cut strips.");
+                foreach(var strip in ground)
+                    foreach(int px in new[]{strip.L-1,strip.L,(strip.L+strip.R)/2,strip.R,strip.R+1})
+                        foreach(int py in new[]{strip.T-1,strip.T,strip.B,strip.B+1})
+                        {
+                            bool Inside((int L,int T,int R,int B) p) =>
+                                p.L<=px && px<=p.R && p.T<=py && py<=p.B;
+                            Require(field.CutAt(px,py)==ground.Any(Inside) &&
+                                field.CanopyCutAt(px,py)==canopy.Any(Inside),
+                                $"Ground or canopy cut differs at ({px},{py}).");
+                        }
+            }
         }
 
         // Staged service approach only. Record ordinary commands and read
@@ -665,7 +715,7 @@ namespace Crossing
                 var largest=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,v.Layout.Scale.MaximumLaneWidth);
                 Require(wide.Allowed && wide.Exposed && wide.Ticks>lane.Ticks && largest.Allowed &&
                     largest.Exposed && largest.Ticks>=wide.Ticks,"Wide cut must quote more work and exposure.");
-                Require(!v.Layout.WoodlandClear(x,y,x2,y2,0,0) && v.Layout.CutPatches.IsEmpty &&
+                Require(!v.Layout.WoodlandClear(x,y,x2,y2,0,0) && v.Layout.CutBounds.IsEmpty &&
                     !RidgeFelling.PreviewLane(v,hand,x,y,x,y,width).Allowed &&
                     !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MinWidth-1).Allowed &&
                     !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,v.Layout.Scale.MaximumLaneWidth+1).Allowed &&
@@ -694,8 +744,8 @@ namespace Crossing
                 Require(left==LaneStationTicks(firstStation.Width,d.Config.FellTicks)-1,
                     "Elapsed time changed the independently calculated work after the first cutting tick.");
                 var before=ShelterPacket(d,seat);
-                Require(before.Layout.CutPatches.IsEmpty && before.LaneWork.Length==1 && before.LaneWork[0].Left==left &&
-                    ShelterPacket(d,1-seat).LaneWork.Length==0,$"Partial lane mismatch: ours {before.LaneWork.Length}, left {left}, rival {ShelterPacket(d,1-seat).LaneWork.Length}, patches {before.Layout.CutPatches.Length}.");
+                Require(before.Layout.CutBounds.IsEmpty && before.LaneWork.Length==1 && before.LaneWork[0].Left==left &&
+                    ShelterPacket(d,1-seat).LaneWork.Length==0,$"Partial lane mismatch: ours {before.LaneWork.Length}, left {left}, rival {ShelterPacket(d,1-seat).LaneWork.Length}, stations {before.Layout.CutBounds.Length}.");
                 CheckLaneClockPacket(before,firstStation,left,stationLimit);
                 Scenario.Order(d,seat,lane.Order);
                 Require(Actor(d,seat,hand).WorkTicks==left,"Repeat restarted lane work.");
@@ -707,7 +757,7 @@ namespace Crossing
                     interrupted.Layout.Blocked(x2,y2),"The stopped crew retained work or elapsed time opened the lane.");
                 CheckLaneClockPacket(interrupted,firstStation,left,stationLimit);
                 var resume=RidgeFelling.PreviewLane(interrupted,hand,x,y,x2,y2,width);
-                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && interrupted.Layout.CutPatches.IsEmpty,
+                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && interrupted.Layout.CutBounds.IsEmpty,
                     $"Interrupted lane changed the quote: {lane.Ticks} to {resume.Ticks} ({resume.Reason}).");
                 Scenario.Order(d,seat,resume.Order);
                 var saved=d.SaveState();
@@ -716,7 +766,7 @@ namespace Crossing
                 Advance(d,left); Advance(restored,left);
                 var part=ShelterPacket(d,seat);
                 Require(part.Layout.CutAt(x,y) && !part.Layout.CutAt(x2,y2) && !part.Layout.CanopyCutAt(x,y) &&
-                    !v.Layout.CutAt(x,y) && part.Layout.Blocked(x2,y2) && ShelterPacket(d,1-seat).Layout.CutPatches.IsEmpty &&
+                    !v.Layout.CutAt(x,y) && part.Layout.Blocked(x2,y2) && ShelterPacket(d,1-seat).Layout.CutBounds.IsEmpty &&
                     d.SaveState().SequenceEqual(restored.SaveState()),"Opening leaked, skipped work or diverged after restore.");
                 var midway=d.SaveState();
                 var again=Duel.RestoreState(midway);
@@ -728,7 +778,7 @@ namespace Crossing
                 var mover=Actor(d,seat,hand);
                 Require(done.Layout.CutAt(x2,y2) && RidgeConvoy.Clear(done.Layout,Hull.Worker,x,y,x2,y2) &&
                     done.Layout.WoodlandSight(x,y,x2,y2) && !done.Layout.Cleared(id) && done.Stock==v.Stock && d.SaveState().SequenceEqual(again.SaveState()) &&
-                    ShelterPacket(d,1-seat).Layout.CutPatches.IsEmpty,
+                    ShelterPacket(d,1-seat).Layout.CutBounds.IsEmpty,
                     $"Incomplete lane or changed economy: {mover.Standby}, ({mover.X},{mover.Y}), tick={d.Tick}.");
                 // Move the cutter clear first. A hostile worker can discover
                 // and traverse a real opening without any ownership grant.

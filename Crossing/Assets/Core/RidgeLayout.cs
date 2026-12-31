@@ -183,7 +183,7 @@ namespace Crossing
         private RidgeMap DepositBase(bool free)
         {
             if(free==FreePlacement && deckSites==null && BuiltMask==PublicMask &&
-                OpenMask==PublicMask && ClearedMask==0 && !HasWrecks && CutPatches.IsEmpty &&
+                OpenMask==PublicMask && ClearedMask==0 && !HasWrecks && CutBounds.IsEmpty &&
                 Structures.Length==0 && Supports.Length==0) return this;
             if(ReferenceEquals(resources,Survey.resources))
                 return free ? Survey.WithSites(Array.Empty<RidgeSite>()) : Survey;
@@ -742,7 +742,7 @@ namespace Crossing
 
             internal (int L,int T,int R,int B)[] Resolve(RidgeMap map)
             {
-                if(map.ClearedMask==0 && map.CutPatches.IsEmpty) return Boxes;
+                if(map.ClearedMask==0 && map.CutBounds.IsEmpty) return Boxes;
                 // Keep every fixed row and emit each affected feature
                 // once, in survey order. The public tiles stay shared.
                 int count=0;
@@ -799,7 +799,7 @@ namespace Crossing
 
         private (int L,int T,int R,int B)[] Terrain(bool includeCleared,List<int>? ids)
         {
-            bool cut=!includeCleared && !CutPatches.IsEmpty;
+            bool cut=!includeCleared && !CutBounds.IsEmpty;
             var obstacles=FixedTerrain(cut,ids);
             for(int seat=0;seat<Banks;seat++) for(int i=0;i<GroveCount;i++)
             {

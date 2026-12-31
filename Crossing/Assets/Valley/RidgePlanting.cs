@@ -466,7 +466,7 @@ namespace Crossing
         // the per-socket test against the completed cut.
         internal void FormerStems(RidgeMap report,bool whole,Rect area,System.Action<Vector3,float> take)
         {
-            if(!whole && report.CutPatches.IsEmpty) return;
+            if(!whole && report.CutBounds.IsEmpty) return;
             foreach(var stand in stands.Values) stand.FormerStems(report,whole,area,take,this);
         }
 
@@ -766,7 +766,7 @@ namespace Crossing
 
         internal void ObserveCuts(RidgeMap? report)
         {
-            if(report!=null && report.CutPatches.IsEmpty) report=null;
+            if(report!=null && report.CutBounds.IsEmpty) report=null;
             var old=observedCuts;
             observedCuts=report;
             if(old==null ? report==null : report!=null && old.MainY==report.MainY && old.SameCuts(report)) return;
@@ -789,10 +789,10 @@ namespace Crossing
             private void Add(RidgeMap? map,int first,int skip)
             {
                 if(map==null) return;
-                var strips=map.CutPatches;
-                for(int i=first;i<strips.Length-skip;i++)
+                var bounds=map.CutBounds;
+                for(int i=first;i<bounds.Length-skip;i++)
                 {
-                    var p=strips[i];
+                    var p=bounds[i];
                     int x0=p.L-RidgeLayout.OriginX,x1=p.R-RidgeLayout.OriginX;
                     int z0=map.MainY-p.B,z1=map.MainY-p.T;
                     left=Valid ? Mathf.Min(left,x0) : x0;
@@ -808,8 +808,8 @@ namespace Crossing
                 int first=0,skip=0;
                 if(before!=null && after!=null && before.MainY==after.MainY)
                 {
-                    var a=before.CutPatches;
-                    var b=after.CutPatches;
+                    var a=before.CutBounds;
+                    var b=after.CutBounds;
                     int n=Mathf.Min(a.Length,b.Length);
                     while(first<n && a[first]==b[first]) first++;
                     while(first+skip<n && a[a.Length-1-skip]==b[b.Length-1-skip]) skip++;

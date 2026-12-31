@@ -271,12 +271,13 @@ namespace Crossing
             internal const int Pitch=StationStep/4;
             internal static readonly CutLayer Empty=new(Array.Empty<Cut>());
             internal readonly Cut[] Cuts;
-            internal readonly (int L,int T,int R,int B)[] Patches;
-            private readonly RidgeTileRanges? groundIndex,skyIndex;
+            internal readonly (int L,int T,int R,int B)[] Bounds;
+            private readonly RidgeTileRanges? indexByCentre;
+            private readonly int reach;
             private readonly Dictionary<(int,int),int>? widths;
             internal CutLayer(Cut[] cuts)
             {
-                if(cuts.Length==0) { Cuts=Array.Empty<Cut>(); Patches=Array.Empty<(int,int,int,int)>(); return; }
+                if(cuts.Length==0) { Cuts=Array.Empty<Cut>(); Bounds=Array.Empty<(int,int,int,int)>(); return; }
                 // Knowledge can be earned in either direction. Canonical
                 // order prevents a later observer learning the cutting order.
                 widths=new();
@@ -290,40 +291,65 @@ namespace Crossing
                 int index=0;
                 foreach(var pair in widths) Cuts[index++]=new Cut(pair.Key.Item1,pair.Key.Item2,pair.Value);
                 Array.Sort(Cuts,(a,b)=>a.X==b.X ? a.Y.CompareTo(b.Y) : a.X.CompareTo(b.X));
-                // Count once. In particular, full-width roads have no
-                // second copy of their strips for the canopy index.
-                int strips=0,sky=0;
-                foreach(var cut in Cuts)
-                {
-                    int radius=cut.Radius;
-                    int count=1+radius/Pitch+(radius+Pitch-1)/Pitch;
-                    strips=checked(strips+count);
-                    if(cut.Exposed) sky=checked(sky+count);
-                }
-                Patches=new (int,int,int,int)[strips];
-                var exposed=sky>0 && sky<strips ? new (int,int,int,int)[sky] : null;
-                int next=0,visible=0;
+                // Index one centre per station. The transmitted rows can span
+                // very wide lanes. Materializing every half-metre strip and
+                // duplicating tile references would amplify their size before
+                // the first query. Expand just the strip under a queried point.
+                Bounds=new (int,int,int,int)[Cuts.Length];
+                var centres=new (int,int,int,int)[Cuts.Length];
                 int l=int.MaxValue,t=l,r=int.MinValue,b=r;
-                foreach(var cut in Cuts)
+                for(int i=0;i<Cuts.Length;i++)
                 {
+                    var cut=Cuts[i];
                     int radius=cut.Radius;
-                    l=Math.Min(l,cut.X-radius); t=Math.Min(t,cut.Y-radius);
-                    r=Math.Max(r,cut.X+radius); b=Math.Max(b,cut.Y+radius);
-                    // Anchor strips at the centre: widening cannot put a
-                    // formerly cleared pixel back under the tree line.
-                    for(int at=-((radius+Pitch-1)/Pitch)*Pitch;at<=radius;at+=Pitch)
+                    reach=Math.Max(reach,radius);
+                    Bounds[i]=(cut.X-radius,cut.Y-radius,cut.X+radius,cut.Y+radius);
+                    centres[i]=(cut.X,cut.Y,cut.X,cut.Y);
+                    l=Math.Min(l,cut.X); t=Math.Min(t,cut.Y);
+                    r=Math.Max(r,cut.X); b=Math.Max(b,cut.Y);
+                }
+                indexByCentre=new RidgeTileRanges(l,t,r,b,centres);
+            }
+
+            // Half-metre strips stay anchored at the centre, including
+            // the short caps. Ground, canopy and clipped wood share this
+            // one rounding rule even on the negative side of a station.
+            private (int L,int T,int R,int B) Strip(int i,int at)
+            {
+                var cut=Cuts[i];
+                int radius=Bounds[i].R-cut.X;
+                int top=Math.Max(-radius,at),bottom=Math.Min(radius,at+Pitch-1);
+                int rise=Math.Max(0,Math.Max(top,-bottom));
+                int run=(int)Math.Ceiling(Math.Sqrt((long)radius*radius-(long)rise*rise));
+                return (cut.X-run,cut.Y+top,cut.X+run,cut.Y+bottom);
+            }
+
+            internal IEnumerable<(int L,int T,int R,int B)> Patches
+            {
+                get
+                {
+                    for(int i=0;i<Cuts.Length;i++)
                     {
-                        int top=Math.Max(-radius,at),bottom=Math.Min(radius,at+Pitch-1);
-                        int rise=Math.Max(0,Math.Max(top,-bottom));
-                        int run=(int)Math.Ceiling(Math.Sqrt((long)radius*radius-(long)rise*rise));
-                        var p=(cut.X-run,cut.Y+top,cut.X+run,cut.Y+bottom);
-                        Patches[next++]=p;
-                        if(exposed!=null && cut.Exposed) exposed[visible++]=p;
+                        int radius=Bounds[i].R-Cuts[i].X;
+                        for(int at=-((radius+Pitch-1)/Pitch)*Pitch;at<=radius;at+=Pitch)
+                            yield return Strip(i,at);
                     }
                 }
-                groundIndex=new RidgeTileRanges(l,t,r,b,Patches);
-                if(sky==strips) skyIndex=groundIndex;
-                else if(exposed!=null) skyIndex=new RidgeTileRanges(l,t,r,b,exposed);
+            }
+
+            internal bool Contains(int x,int y,bool canopy)
+            {
+                if(indexByCentre==null) return false;
+                foreach(int i in new RidgeTileRanges.Candidates(indexByCentre,x-reach,y-reach,x+reach,y+reach))
+                {
+                    var bound=Bounds[i];
+                    if(x<bound.L || x>bound.R || y<bound.T || y>bound.B || canopy && !Cuts[i].Exposed) continue;
+                    int dy=y-Cuts[i].Y;
+                    int at=(dy<0 ? dy-Pitch+1 : dy)/Pitch*Pitch;
+                    var strip=Strip(i,at);
+                    if(x>=strip.L && x<=strip.R) return true;
+                }
+                return false;
             }
             internal bool HasCentre(Cut cut)=>widths!=null && widths.ContainsKey((cut.X,cut.Y));
             internal bool Done(Cut cut)=>widths!=null && widths.TryGetValue((cut.X,cut.Y),out int width) && width>=cut.Width;
@@ -333,12 +359,13 @@ namespace Crossing
                 for(int i=0;i<Cuts.Length;i++) if(!Cuts[i].Same(other.Cuts[i])) return false;
                 return true;
             }
-            internal bool Contains(int x,int y,bool canopy)=>(canopy ? skyIndex : groundIndex)?.Contains(x,y)??false;
         }
 
         private readonly CutLayer cutLayer=CutLayer.Empty;
         internal CutLayer Cuts=>cutLayer;
-        public ReadOnlySpan<(int L,int T,int R,int B)> CutPatches=>cutLayer.Patches;
+        // Bounds invalidate nearby presentation. Only the strips describe the cut surface.
+        public ReadOnlySpan<(int L,int T,int R,int B)> CutBounds=>cutLayer.Bounds;
+        public IEnumerable<(int L,int T,int R,int B)> CutPatches=>cutLayer.Patches;
         public bool CutAt(int x,int y)=>cutLayer.Contains(x,y,false);
         public bool CanopyCutAt(int x,int y)=>cutLayer.Contains(x,y,true);
         public object CutIdentity=>cutLayer;

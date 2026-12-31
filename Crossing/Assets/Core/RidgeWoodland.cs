@@ -91,12 +91,12 @@ namespace Crossing
         {
             if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(this,id))
                 throw new ArgumentOutOfRangeException(nameof(id));
-            return CutPatches.IsEmpty ? woodShapes[id].Lips : CutWood.Faces(id);
+            return CutBounds.IsEmpty ? woodShapes[id].Lips : CutWood.Faces(id);
         }
 
         internal (int X,int Y) GrovePoint(int id,int x,int y)
         {
-            var lips=CutPatches.IsEmpty ? woodShapes[id].Lips : CutWood.Faces(id);
+            var lips=CutBounds.IsEmpty ? woodShapes[id].Lips : CutWood.Faces(id);
             // A completed felling can still have a queued receipt. Keep its
             // public reference on the surveyed edge, never at world zero.
             return WoodShape.Point(x,y,lips.Length==0 ? woodShapes[id].Lips : lips);
@@ -584,7 +584,7 @@ namespace Crossing
             internal WoodCut(RidgeMap map,CutLayer? planned=null)
             {
                 Layer=planned??map.Cuts;
-                var prior=planned!=null && !map.CutPatches.IsEmpty ? map.CutWood.Rows : null;
+                var prior=planned!=null && !map.CutBounds.IsEmpty ? map.CutWood.Rows : null;
                 Rows=new (int,int,int,int)[map.woodShapes.Length][];
                 lips=new (int,int,int,int)[map.woodShapes.Length][];
                 // Work in the physical cut layer's canonical order. Seats
@@ -637,13 +637,13 @@ namespace Crossing
         private WoodCut? woodCut;
         private WoodCut CutWood=>System.Threading.Volatile.Read(ref woodCut) ??
             PublishGeometry(ref woodCut,new WoodCut(this));
-        internal bool HasWoodCut(int id)=>!CutPatches.IsEmpty &&
+        internal bool HasWoodCut(int id)=>!CutBounds.IsEmpty &&
             !ReferenceEquals(CutWood.Rows[id],woodShapes[id].Boxes);
         internal ReadOnlySpan<(int L,int T,int R,int B)> WoodAfterCuts(int id)
         {
             if((uint)id>=woodShapes.Length || woodShapes[id]==null)
                 throw new ArgumentOutOfRangeException(nameof(id));
-            if(CutPatches.IsEmpty) return woodShapes[id].Boxes;
+            if(CutBounds.IsEmpty) return woodShapes[id].Boxes;
             return CutWood.Rows[id];
         }
 
@@ -739,7 +739,7 @@ namespace Crossing
                     if(mask==full) break;
                 }
             }
-            if(!CutPatches.IsEmpty || planned!=null)
+            if(!CutBounds.IsEmpty || planned!=null)
                 for(int k=1;k<samples;k++)
                 {
                     var (a,b)=Sample(k);
