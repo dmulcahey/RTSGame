@@ -697,7 +697,10 @@ namespace Crossing
             // PassageSet.tail extends the immutable in-memory words. State 10
             // still writes exactly ceil(survey slots / 64) little-endian words.
             // CheckPassageWords independently constructs those bytes.
-            const string expected = "9D50260567B0BC7A160846C20AAF5E818C4B42E7DB0ECCE6F1EE239A5EC8A0AB";
+            // The review includes CutLayer's derived station bounds, search
+            // reach and centre index. Only X, Y and width persist for a
+            // completed station. LaneOrderGeometry checks the exact bytes.
+            const string expected = "4FAEEED6771E7F344CBF0BD7277FC08B4BFBFCC0A8F0230827A90691354E38E1";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             return schema.Count;

@@ -509,7 +509,18 @@ namespace Crossing
             Require(game.View(0).Layout.Cuts.Done(new RidgeMap.Cut(x,y,maximum)) &&
                 !held.Layout.CutAt(x,y) && game.SaveState().SequenceEqual(again.SaveState()),
                 "Scaled lane changed on restore or mutated held seat geometry.");
-            journal.Capture().Verify();
+            var captured=journal.Capture();
+            captured.Verify();
+            // ScaledLane has a staged approach, so use the simulator reader.
+            var replay=RecordedMatch.Read(captured.Encode(),larger);
+            Require(replay.Staged,"The archive lost its development-only origin.");
+            var player=replay.Open(game.Tick);
+            player.Seek(replay.StartTick,0);
+            player.Seek(game.Tick);
+            Require(player.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                player.Game.View(0).Layout.CutAt(x,y) && !held.Layout.CutAt(x,y) &&
+                !player.Game.View(1).Layout.CutAt(x,y),
+                "Cold replay of the completed cut changed geometry, old knowledge or rival disclosure.");
             Console.WriteLine($"PASS land profile widths {smaller.MaximumLaneWidth}/{stock}/{maximum} mm, frame {frame}, shared order, restore and replay");
         }
 
@@ -651,6 +662,36 @@ namespace Crossing
                 equalStrips.Concat(wideStrips).ToArray());
             Require(before.CutAt(below.X,below.Y) && !before.CanopyCutAt(below.X,below.Y) &&
                 after.CanopyCutAt(equal.X,equal.Y),"The canopy changed at the wrong lane width.");
+
+            // Independent little-endian row oracle. No strip, lookup, work
+            // timer or visibility state belongs to a completed cut row.
+            var raw=new byte[10*sizeof(int)];
+            int offset=0;
+            foreach(int value in new[]{3,narrow.X,narrow.Y,2700,equal.X,equal.Y,7200,wide.X,wide.Y,7890})
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(offset),value);
+                offset+=sizeof(int);
+            }
+            using var encoded=new MemoryStream();
+            using var writer=new BinaryWriter(encoded);
+            RidgeMap.TransferCuts(new MatchStream(writer),map,after.Cuts.Cuts,false);
+            Require(encoded.ToArray().SequenceEqual(raw),"Completed cut rows changed shape or order.");
+            RidgeMap DecodeRows()
+            {
+                using var reader=new BinaryReader(new MemoryStream(raw,false));
+                var input=new MatchStream(reader);
+                var rows=RidgeMap.TransferCuts(input,map,null,false);
+                Require(input.Exhausted,"Unconsumed completed station bytes.");
+                return map.WithCuts(RidgeMap.ReadCuts(rows));
+            }
+            var restored=DecodeRows();
+            Require(restored.CutBounds.Length==3 && !ReferenceEquals(restored.Cuts,after.Cuts) &&
+                restored.CutPatches.SequenceEqual(after.CutPatches) &&
+                restored.CanopyCutAt(equal.X,equal.Y) && !restored.CanopyCutAt(narrow.X,narrow.Y),
+                "Fresh cut index disagreed with completed physical rows.");
+            raw.AsSpan(sizeof(int),3*sizeof(int)).CopyTo(raw.AsSpan(4*sizeof(int)));
+            try { DecodeRows(); throw new InvalidOperationException("Accepted duplicate completed cut centre."); }
+            catch(InvalidDataException) { }
 
             static (int L,int T,int R,int B)[] ExpectedStrips(int cx,int cy,int radius) =>
                 Enumerable.Range(-radius,2*radius+1)
