@@ -3282,8 +3282,8 @@
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 43,
-    "shortDirect": 70,
+    "eligibleCandidates": 54,
+    "shortDirect": 76,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
     "unbound": [
@@ -3299,7 +3299,12 @@
       ["case:public/ROSTER_WIRE/DuelChecks.RosterWire", ["paid-shelter-production"], ["paid-field-production", "site-origin-and-witness", "team-settlement", "stalled-draw", "retired-site-and-clinic", "seat-seven-recovery", "paired-settlement"]],
       ["case:public/HARVEST_LANES/DuelChecks.HarvestLaneChecks", ["FrontierReceivingTraffic", "PickupChoice", "PickupRecovery", "RareCrewSupply.SplitSeams", "RareCrewSupply.SingleSeam", "PaidSite", "RecordedSupply"], ["DistantSupply", "ConstructionSupply.FourthLot", "ConstructionSupply.ThirdCrew", "ConstructionSupply.PaidTower", "HarvestSiting.Wide", "HarvestSiting.Compact", "PaidBridgeRetry", "ReservationOrders", "SupplyCompetition"]],
       ["case:public/HARVEST_SIGHT/DuelChecks.HarvestSightChecks", [], ["GatherOpen", "GatherFog"]],
-      ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", ["sight.survey-clearing"], ["sight.facing", "sight.independent-knowledge", "sight.survey-saturation", "sight.survey-contributors", "sight.matched-density", "sight.volley-gap", "sight.jammed-scan"]]
+      ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", ["sight.survey-clearing"], ["sight.facing", "sight.independent-knowledge", "sight.survey-saturation", "sight.survey-contributors", "sight.matched-density", "sight.volley-gap", "sight.jammed-scan"]],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", ["OpeningIncome", "RosterOpeningOrders"], ["ControllerReadiness", "BotFocus"]],
+      ["case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks", [], ["fresh-coast.seed--2147483648W", "fresh-coast.seed--2147483648C"]],
+      ["case:public/BOARD_LIBRARY/DuelChecks.ShoreAgreement", [], ["shore.dispatch"]],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", ["carrying.loaded-thimble", "carrying.W.throughput", "carrying.C.throughput", "carrying.W.leads", "carrying.C.leads", "carrying.W.evacuation", "carrying.C.evacuation", "carrying.W.exits", "carrying.C.exits"], []],
+      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", [], ["controller-replay"]]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
@@ -3401,7 +3406,24 @@
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.survey-contributors", "SIGHTING_GAP.sight.survey-contributors"],
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.matched-density", "SIGHTING_GAP.sight.matched-density"],
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.volley-gap", "SIGHTING_GAP.sight.volley-gap"],
-      ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.jammed-scan", "SIGHTING_GAP.sight.jammed-scan"]
+      ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.jammed-scan", "SIGHTING_GAP.sight.jammed-scan"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "RosterOpeningOrders", "ROSTER_AI_ORDERS.RosterOpeningOrders"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "ControllerReadiness", "ROSTER_AI_ORDERS.ControllerReadiness"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "BotFocus", "ROSTER_AI_ORDERS.BotFocus"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks", "fresh-coast.seed--2147483648W", "BOARD_LIBRARY.fresh-coast.seed--2147483648W"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks", "fresh-coast.seed--2147483648C", "BOARD_LIBRARY.fresh-coast.seed--2147483648C"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.ShoreAgreement", "shore.dispatch", "BOARD_LIBRARY.shore.dispatch"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.loaded-thimble", "BOARD_LIBRARY.carrying.loaded-thimble"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.W.throughput", "BOARD_LIBRARY.carrying.W.throughput"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.throughput", "BOARD_LIBRARY.carrying.C.throughput"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.W.leads", "BOARD_LIBRARY.carrying.W.leads"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.leads", "BOARD_LIBRARY.carrying.C.leads"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.W.evacuation", "BOARD_LIBRARY.carrying.W.evacuation"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.evacuation", "BOARD_LIBRARY.carrying.C.evacuation"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.W.exits", "BOARD_LIBRARY.carrying.W.exits"],
+      ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.exits", "BOARD_LIBRARY.carrying.C.exits"],
+      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", "controller-replay", "ROSTER_TOOLS.controller-replay"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

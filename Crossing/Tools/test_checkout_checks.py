@@ -101,9 +101,9 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (113, 43, 70))
+                         (130, 54, 76))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (113, 0, 0, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (130, 0, 0, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -184,6 +184,15 @@ class Dispatch(unittest.TestCase):
         shared["reviewedGameplayDue"]["childSelectors"][0][2] = "SHARED_ROUTE.BerthOrders"
         with self.assertRaisesRegex(ValueError, "misbound reviewed Shared Route case"):
             checkout.inventory(shared, items)
+
+        # The two occupied coasts use the same seed. Substitution across widths
+        # must fail even when both selectors are valid and the counts match.
+        widths = deepcopy(catalogue)
+        wide, compact = (row for row in widths["reviewedGameplayDue"]["childSelectors"]
+                         if row[1].startswith("fresh-coast.seed--2147483648"))
+        wide[2], compact[2] = compact[2], wide[2]
+        with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector"):
+            checkout.inventory(widths, items)
 
         def cargo(rows):
             return [i for i, (root, predicate, _) in enumerate(rows)
@@ -281,7 +290,12 @@ class Dispatch(unittest.TestCase):
         carrier = routes["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
         self.assertIn("BOARD_LIBRARY.carrying.loaded-thimble", carrier["cataloguedSelectors"])
         self.assertTrue(carrier["dynamicInput"])
-        self.assertFalse(carrier["reviewedPredicates"])
+        self.assertTrue(carrier["reviewedPredicates"])
+        # Selector availability alone cannot imply predicate review.
+        without_review = checkout.managed_dispatch_coverage(catalogue, items, [])
+        unreviewed = without_review["routes"]["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
+        self.assertEqual(carrier["cataloguedSelectors"], unreviewed["cataloguedSelectors"])
+        self.assertFalse(unreviewed["reviewedPredicates"])
         opening = routes["case:public/SCALE_OPENING/DuelChecks.OpeningDeliveries"]
         self.assertEqual(opening["admission"], "official-aggregate-held")
         self.assertTrue(opening["dynamicInput"])
