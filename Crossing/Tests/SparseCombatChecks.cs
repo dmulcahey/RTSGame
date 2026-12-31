@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -40,7 +41,7 @@ namespace Crossing
         // Deliberate admission controls on the ordinary movement fixture.
         // Keep the deployed headquarters and force the reference through
         // ordered target, blocker and sight scans.
-        internal void CheckSparseCombat(bool reference,bool hold,bool crossfire,bool expected)
+        internal void CheckSparseCombat(string recipe,bool reference,bool hold,bool crossfire,bool expected)
         {
             var bases=units.Where(u=>u.Damage>0 && u.BuildTicks==0).ToArray();
             if(bases.Length!=SeatCount || bases.Any(u=>u.Kind!=Hull.Base))
@@ -66,6 +67,8 @@ namespace Crossing
             }
             UseCandidateScans(reference,reference);
             candidates!.Sensors=!reference;
+            string mode=crossfire ? "crossfire" : hold ? "held" : "free";
+            using var timing=Scenario.TimedGameplay(this,$"{recipe}-{mode}-{(reference ? "scan" : "indexed")}");
             var roster=Enumerable.Range(0,units.Count).ToArray();
             var shooters=expected ? roster.Where(i=>units[i].Damage>0).ToArray() : roster;
             var hurt=expected ? roster.Where(i=>units[i].Id==a || units[i].Id==b).ToArray() : roster;
@@ -102,24 +105,91 @@ namespace Crossing
             }
             throw new Exception("Sparse reciprocal fire never reached either guard.");
         }
+
+        internal (int[] Founders,int[] Workers) SparseRoster() =>
+            (units.Where(u=>u.Kind==Hull.Base && u.Health>0 && u.BuildTicks==0 && u.Damage>0)
+                .Select(u=>u.Id).ToArray(),
+             units.Where(u=>u.Kind==Hull.Worker && u.Health>0 && u.BuildTicks==0 && u.Damage==0 &&
+                u.State==Work.Idle && u.Path==null).Select(u=>u.Id).ToArray());
     }
 
     public static partial class DuelChecks
     {
+        internal sealed record SparseCombatInputs(int Seats,int Count,bool Crossfire,int Tick,
+            ulong Survey,string Rules,int[] Founders,int[] Workers);
+
+        private sealed record SparseCombatStart(Duel.RecordingCheckpoint World,Duel.KnowledgeSnapshot Knowledge);
+
+        internal static string SparseCombatRecipe(int seats,int count,bool crossfire) =>
+            $"sparse-combat-{seats}-{count}"+(crossfire ? "-crossfire" : "");
+
+        private static RidgeConfig SparseCombatRules(int active,int seats)
+        {
+            int capacity=RidgeWatchWorkload.RequiredCapacity(active,seats,shares:null);
+            if(!RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
+                throw new ArgumentException("Invalid sparse combat mobile capacity.");
+            return rules;
+        }
+
+        internal static (Duel Game,SparseCombatInputs Inputs) AuthorSparseCombat(int seats,int count,bool crossfire)
+        {
+            int active=count-seats;
+            var rules=SparseCombatRules(active,seats);
+            const int seed=ScenarioRules.DefaultSeed;
+            if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
+                throw new InvalidOperationException("No integrated sparse combat survey.");
+            Require(map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,false,rules.CoverCount)),
+                $"Sparse combat opening lost its generated survey {map.Code}.");
+            var roster=new RidgeRoster(MatchFixtures.People(seats,computers:false));
+            var survey=Scenario.Situation.Proposals(map.ForRoster(roster));
+            var game=new Duel(new RidgeDeployment(roster,survey,rules));
+            game.OpenAudience();
+            CommitRoster(game);
+            game.StageMovementRoster(crossfire ? active-4 : active);
+            var (founders,workers)=game.SparseRoster();
+            return (game,new SparseCombatInputs(seats,count,crossfire,game.Tick,
+                game.CheckpointTerrain.SurveyStamp,game.Config.Digest,founders,workers));
+        }
+
+        internal static bool AtSparseCombatCut(Duel game,SparseCombatInputs inputs,int seats,int count,bool crossfire)
+        {
+            if(inputs.Seats!=seats || inputs.Count!=count || inputs.Crossfire!=crossfire ||
+                inputs.Tick!=1 || game.Tick!=inputs.Tick || game.Solo || !game.StagedSource ||
+                game.SeatCount!=seats || !game.AllActiveSeatsReady || game.Winner!=RidgeOutcome.Playing ||
+                game.CheckpointTerrain.SurveyStamp!=inputs.Survey || game.Config.Digest!=inputs.Rules ||
+                !game.Config.Equals(SparseCombatRules(count-seats,seats))) return false;
+            int staged=crossfire ? count-4 : count;
+            var (founders,workers)=game.SparseRoster();
+            return game.ActorMembership.Field==staged && founders.Length==seats && workers.Length==staged-seats &&
+                founders.SequenceEqual(inputs.Founders) && workers.SequenceEqual(inputs.Workers);
+        }
+
         private static void SparseCombat()
         {
+            var starts=new Dictionary<string,SparseCombatStart>();
             void Compare(int seats,int count,bool enabled,bool hold=false,bool crossfire=false)
             {
-                Duel Run(bool reference)
+                string recipe=SparseCombatRecipe(seats,count,crossfire);
+                Duel? first=null;
+                if(!starts.TryGetValue(recipe,out var start))
                 {
-                    int active=count-seats;
-                    var game=RosterOpening(active,seats,computers:false);
-                    CommitRoster(game);
-                    game.StageMovementRoster(crossfire ? active-4 : active);
-                    game.CheckSparseCombat(reference,hold,crossfire,enabled && !reference);
+                    var (game,inputs)=Scenario.Situation.Load<SparseCombatInputs>(recipe,startGameplay:false);
+                    Require(AtSparseCombatCut(game,inputs,seats,count,crossfire),"Wrong sparse combat starting ranks");
+                    starts.Add(recipe,start=new SparseCombatStart(game.CaptureCheckpoint(),game.CaptureKnowledge()));
+                    first=game;
+                }
+                Duel Run(bool reference,Duel? original=null)
+                {
+                    var game=original ?? start.World.Restore();
+                    if(original==null) game.RestoreKnowledge(start.Knowledge);
+                    using var recording=original==null ? Scenario.Record(game) : null;
+                    string mode=crossfire ? "crossfire" : hold ? "held" : "free";
+                    if(recording!=null)
+                        Scenario.Situation.CompareBranch(recipe,game,$"{mode}-{(reference ? "scan" : "indexed")}");
+                    game.CheckSparseCombat(recipe,reference,hold,crossfire,enabled && !reference);
                     return game;
                 }
-                var direct=Run(true);
+                var direct=Run(true,first);
                 var indexed=Run(false);
                 Require(direct.SaveState().SequenceEqual(indexed.SaveState()),"Sparse combat changed authority.");
                 for(int seat=0;seat<seats;seat++)

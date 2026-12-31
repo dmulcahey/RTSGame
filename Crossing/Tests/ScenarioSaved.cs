@@ -211,6 +211,13 @@ namespace Crossing
                     "Fitted workers before prepared orders and scoped speed changes", DuelChecks.AtPreparedMarchCut));
                 recipes.Add("shared-route-paid-scout-approaches", Define(DuelChecks.AuthorPaidScoutApproaches,
                     "Both paid Scouts released through their production doors before March", DuelChecks.AtPaidScoutApproachesCut));
+                foreach (var (seats, count, crossfire) in new[] {
+                    (2, 383, false), (2, 384, false), (8, 95, false), (8, 96, false),
+                    (2, 768, false), (2, 384, true) })
+                    recipes.Add(DuelChecks.SparseCombatRecipe(seats, count, crossfire),
+                        Define(() => DuelChecks.AuthorSparseCombat(seats, count, crossfire),
+                            "Committed movement roster before sparse combat changes and volley",
+                            (d, x) => DuelChecks.AtSparseCombatCut(d, x, seats, count, crossfire)));
                 foreach (var kind in new[] { "point", "elevated-standard", "elevated-short", "elevated-flat",
                         "pending", "roster", "allied", "scout" })
                     recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),

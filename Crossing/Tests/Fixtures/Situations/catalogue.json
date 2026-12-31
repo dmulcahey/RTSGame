@@ -119,6 +119,14 @@
     "ENGAGEMENT.PreparedEngagement": [
       "engagement-ready-roster"
     ],
+    "ENGAGEMENT.SparseCombat": [
+      "sparse-combat-2-383",
+      "sparse-combat-2-384",
+      "sparse-combat-8-95",
+      "sparse-combat-8-96",
+      "sparse-combat-2-768",
+      "sparse-combat-2-384-crossfire"
+    ],
     "ENGAGEMENT.VolleyRanks": [
       "engagement-ready-roster"
     ],
