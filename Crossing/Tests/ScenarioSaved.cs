@@ -252,7 +252,7 @@ namespace Crossing
                     "Two issued Patrol marches before personal and rule speed edits", DuelChecks.AtMovementProfilesCut,
                     historyInputs:DuelChecks.MovementProfilesPrefixInputs, verifyHistory:DuelChecks.VerifyMovementProfilesPrefix));
                 recipes.Add("shared-route-watch-fields", Define(DuelChecks.AuthorWatchFields,
-                    "First Watch step with a mixed roster before route requests", DuelChecks.AtWatchFieldsCut));
+                    "Fitted occupied Watch worker rank before the temporary private route obstruction", DuelChecks.AtWatchFieldsCut));
                 recipes.Add("shared-route-disconnected-demand", Define(Duel.AuthorDisconnectedDemand,
                     "Admitted opening before closing the route for one group", Duel.AtDisconnectedDemandCut));
                 recipes.Add("shared-route-owned-skimmer", Define(DuelChecks.AuthorOwnedSkimmerRoute,

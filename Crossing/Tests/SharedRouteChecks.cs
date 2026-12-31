@@ -31,7 +31,7 @@ namespace Crossing
     public static partial class DuelChecks
     {
         private const string WatchFieldsSituation="shared-route-watch-fields";
-        internal sealed record WatchFieldsInputs(int Tick,int Active,ulong Survey);
+        internal sealed record WatchFieldsInputs(int Tick,int Active,ulong Survey,int CourseX,int CourseY,int[] Workers);
 
         internal static (Duel Game,WatchFieldsInputs Inputs) AuthorWatchFields()
         {
@@ -49,25 +49,23 @@ namespace Crossing
             game.OpenAudience();
             game.WatchTick();
             game.StageWatchRoster(active,crossfire:false);
-            return (game,new WatchFieldsInputs(game.Tick,active,game.CheckpointTerrain.SurveyStamp));
+            var (x,y,workers)=game.StageWatchFieldRank();
+            return (game,new WatchFieldsInputs(game.Tick,active,game.CheckpointTerrain.SurveyStamp,x,y,workers));
         }
 
         internal static bool AtWatchFieldsCut(Duel game,WatchFieldsInputs inputs) =>
             game.Tick==inputs.Tick && game.CanWatch && game.StagedSource && game.SeatCount==RidgeCapacity.PairedSeats &&
             game.CheckpointTerrain.SurveyStamp==inputs.Survey && inputs.Active==game.View(0).Units.Count(u=>
                 u.HasOwnerFacts && RidgeStats.Mobile(u.Kind))+game.View(1).Units.Count(u=>
-                u.HasOwnerFacts && RidgeStats.Mobile(u.Kind));
+                u.HasOwnerFacts && RidgeStats.Mobile(u.Kind)) && game.AtWatchFieldRank(inputs.CourseX,inputs.CourseY,inputs.Workers);
 
         internal static void WatchFields()
         {
             var (game,inputs)=Scenario.Situation.Load<WatchFieldsInputs>(WatchFieldsSituation,
                 startGameplay:false,compareRecording:false);
             game.Recording?.Dispose();
-            Scenario.Situation.CompareDirect(WatchFieldsSituation,inputs,game,"watch-requests-on-shared-cut",() =>
-            {
-                game.CheckWatchFields();
-                return (BitConverter.GetBytes(game.PreparedMarchWork.Used),0);
-            },validEndReport:false);
+            Scenario.Situation.CompareDirect(WatchFieldsSituation,inputs,game,"watch-requests-on-shared-cut",
+                ()=>game.CheckWatchFields(inputs.CourseX,inputs.CourseY,inputs.Workers),validEndReport:true);
         }
 
         private const string MarchingFieldSituation="shared-route-marching-field";
@@ -1790,7 +1788,16 @@ namespace Crossing
                 new RouteBatch.Lane())?.Prepared ?? 0;
         }
 
-        internal void CheckWatchFields()
+        private const int WatchFieldCutDepth=3000;
+
+        private static (int X,int Y) WatchFieldStart(int cx,int cy,int i,int pitch)
+        {
+            int rows=(int)Math.Ceiling(Math.Sqrt(RidgeFormation.RegionalMinimum));
+            const int reach=13000;
+            return (cx-reach-i/rows*pitch,cy+(2*(i%rows)+1-rows)*pitch/2);
+        }
+
+        internal (int X,int Y,int[] Workers) StageWatchFieldRank()
         {
             const int seat=0, size=RidgeFormation.RegionalMinimum;
             var ground=TravelFor(seat);
@@ -1804,22 +1811,18 @@ namespace Crossing
             var group=walkers.TakeLast(size).ToArray();
             Require(group.Length==size,"Watch opening lacks the required worker rank");
             var remaining=units.Where(u=>RidgeStats.Mobile(u.Kind) && !group.Contains(u)).ToArray();
-            int rows=(int)Math.Ceiling(Math.Sqrt(size));
-            const int reach=13000,cutDepth=3000;
-            (int X,int Y) Start(int cx,int cy,int i) =>
-                (cx-reach-i/rows*pitch,cy+(2*(i%rows)+1-rows)*pitch/2);
             int GoalX(int cx)=>cx+RouteCutHalfWidth+wall+1;
             bool Supports(int cx,int cy)
             {
                 int target=GoalX(cx);
                 int[] goals={cy-pitch,cy,cy+pitch};
                 if(raster.Cell(target,goals[0])!=raster.Cell(target,goals[^1]) ||
-                    !CurrentPassages.Fits(new RidgeSite(0,seat,Hull.Base,cx,cy,RouteCutHalfWidth,cutDepth,scale:Scale))) return false;
-                int side=RouteCutHalfWidth+wall,end=cutDepth+wall;
+                    !CurrentPassages.Fits(new RidgeSite(0,seat,Hull.Base,cx,cy,RouteCutHalfWidth,WatchFieldCutDepth,scale:Scale))) return false;
+                int side=RouteCutHalfWidth+wall,end=WatchFieldCutDepth+wall;
                 var central=new[]{(cx-side,cy-end,cx+side,cy+end)};
                 for(int i=0;i<size;i++)
                 {
-                    var p=Start(cx,cy,i);
+                    var p=WatchFieldStart(cx,cy,i,pitch);
                     if(remaining.Any(u=>Distance2(u,p.X,p.Y)<(long)Scale.Gap(Hull.Worker,u.Kind)*Scale.Gap(Hull.Worker,u.Kind)) ||
                         goals.Any(ty=>!RidgeConvoy.Clear(ground,Hull.Worker,p.X,p.Y,target,ty) ||
                             Battlefield.Clear(central,p.X,p.Y,target,ty))) return false;
@@ -1827,13 +1830,11 @@ namespace Crossing
                 return true;
             }
             var (courseX,courseY)=SharedRouteChecks.CourseCenter(ground,Supports);
-            int x=GoalX(courseX),y=courseY-pitch;
-            var points=new[]{y,y+pitch,y+2*pitch};
             using(var edit=new Scenario.Edit(this))
             {
                 for(int i=0;i<size;i++)
                 {
-                    (group[i].X,group[i].Y)=Start(courseX,courseY,i);
+                    (group[i].X,group[i].Y)=WatchFieldStart(courseX,courseY,i,pitch);
                     RidgeStop(group[i]);
                     group[i].State=Work.Idle;
                 }
@@ -1841,7 +1842,42 @@ namespace Crossing
                 RefreshBuildings();
                 GridAllocate();
             }
-            var (_,map)=StageRouteCut(seat,courseX,courseY,halfDepth:cutDepth);
+            return (courseX,courseY,group.Select(u=>u.Id).ToArray());
+        }
+
+        internal bool AtWatchFieldRank(int x,int y,int[] workers)
+        {
+            const int size=RidgeFormation.RegionalMinimum;
+            if(workers is not {Length:size}) return false;
+            var rank=units.Where(u=>u.Seat==0 && u.Kind==Hull.Worker).TakeLast(size).ToArray();
+            int pitch=Scale.Gap(Hull.Worker,Hull.Worker);
+            return rank.Select(u=>u.Id).SequenceEqual(workers) && rank.Select((u,i)=>
+                u.State==Work.Idle && (u.MapX,u.MapY)==WatchFieldStart(x,y,i,pitch)).All(valid=>valid);
+        }
+
+        internal (byte[] Evidence,int Commands) CheckWatchFields(int courseX,int courseY,int[] workers)
+        {
+            const int seat=0;
+            var saved=reports[seat];
+            using var decisions=Record();
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            try
+            {
+                WatchFieldRequests(courseX,courseY,workers,decisions,writer);
+                return (bytes.ToArray(),decisions.InputCount);
+            }
+            finally { reports[seat]=saved; RefreshTravelDeposits(seat); }
+        }
+
+        private void WatchFieldRequests(int courseX,int courseY,int[] workers,MatchRecording decisions,BinaryWriter writer)
+        {
+            const int seat=0,size=RidgeFormation.RegionalMinimum;
+            var group=workers.Select(id=>Find(id)!).ToArray();
+            int pitch=Scale.Gap(Hull.Worker,Hull.Worker);
+            int x=courseX+RouteCutHalfWidth+Scale.Wall(Hull.Worker)+1,y=courseY-pitch;
+            var points=new[]{y,y+pitch,y+2*pitch};
+            var (_,map)=StageRouteCut(seat,courseX,courseY,halfDepth:WatchFieldCutDepth);
             // Re-price the installed course without a batch or retained graph.
             var paths=new Dictionary<(int Id,int Y),Path>();
             foreach(var u in group)
@@ -1878,8 +1914,25 @@ namespace Crossing
             Require(PreparedMarchWork.SharedBuilds==0,"One objective built a multi-goal Watch field");
             var orders=Orders(points[1]);
             Console.WriteLine($"Watch single goal {attempts} cuts, {PreparedMarchWork.Guides} fields");
+            void Decide(Directive order,string failure)
+            {
+                int index=decisions.InputCount;
+                Require(Apply(seat,order),failure);
+                Require(decisions.InputCount==index+1,"Watch field omitted an actual decision");
+                var row=decisions.Input(index);
+                Require(row.Tick==Tick && row.Seat==seat && row.Origin==InputOrigin.Player && row.Accepted &&
+                    row.Order.Same(order),"Watch field changed an actual receipt");
+                writer.Write(row.Tick);
+                writer.Write(row.Seat);
+                writer.Write((byte)row.Origin);
+                writer.Write(row.Accepted);
+                DirectiveCodec.Write(writer,row.Order);
+            }
             void Check(string mode,Directive[] hints,bool cold=false,bool reuse=false)
             {
+                using var gameplay=Scenario.TimedGameplay(this,$"watch-field-{mode}");
+                int count=decisions.InputCount;
+                writer.Write(mode);
                 var before=PreparedMarchWork;
                 BeginPreparedMarch(seat,hints);
                 try
@@ -1887,8 +1940,12 @@ namespace Crossing
                     for(int i=0;i<size;i++)
                     {
                         var hint=hints[i];
-                        Require(Apply(seat,hint) && DeliveredTurns(hint.Unit).SequenceEqual(paths[(hint.Unit,hint.Y)]),
+                        Decide(hint,$"Watch {mode} rejected original march {i}");
+                        var turns=DeliveredTurns(hint.Unit);
+                        Require(turns.SequenceEqual(paths[(hint.Unit,hint.Y)]),
                             $"Watch {mode} changed ordered turns at {i}");
+                        writer.Write(turns.Length);
+                        foreach(var (tx,ty) in turns) { writer.Write(tx); writer.Write(ty); }
                     }
                 }
                 finally { EndPreparedMarch(); }
@@ -1923,12 +1980,14 @@ namespace Crossing
                 if(!cold && !reuse)
                     Require(w.SharedEdges-before.SharedEdges<=w.PortalArcs+w.Invalidated-before.Invalidated,
                         "Watch repair rescanned dependencies or both sides of the boundary");
-                foreach(var u in group) Require(Apply(seat,new Directive(Maneuver.Stop,u.Id)),"Watch reset");
+                foreach(var u in group) Decide(new Directive(Maneuver.Stop,u.Id),"Watch reset");
+                Require(decisions.InputCount-count==2*size,$"Watch {mode} lost march or stop decisions");
             }
             Check("cold",orders,cold:true);
             Check("warm",orders,reuse:true);
             Check("repair",Orders(points[2]));
             Check("restore",orders);
+            writer.Write(PreparedMarchWork.Used);
         }
 
         // Staged observation cut for the real movement, guide and cache
