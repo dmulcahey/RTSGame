@@ -407,6 +407,10 @@ def _check_menu_pressure():
             raise SystemExit("Menu replay refused: memory pressure")
 
 
+class CaseWallTimeout(subprocess.TimeoutExpired):
+    """The owned Checks command exhausted its own wall-clock limit."""
+
+
 def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
            menu_digest=None, purpose="local", fragment=None, **options):
     args = list(args)
@@ -502,7 +506,15 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                 entry = ["--purpose", "official", *entry]
             # Stage retains its existing full-run wall-clock policy.
             command = isolation.command if timeout is None else runner.command
-            lease["result"] = command(["dotnet", dll, *entry], cwd=cwd, timeout=timeout, **options).returncode
+            argv = ["dotnet", dll, *entry]
+            try:
+                lease["result"] = command(argv, cwd=cwd, timeout=timeout, **options).returncode
+            except subprocess.TimeoutExpired as error:
+                # A reception or host-sensor timeout is not an ordinary failed
+                # assertion. Only the command's confirmed wall timeout can settle.
+                if timeout is None or error.cmd != argv or error.timeout != timeout:
+                    raise
+                raise CaseWallTimeout(error.cmd, error.timeout, error.output, error.stderr) from error
             return lease["result"]
     finally:
         if timing is not None:
@@ -1558,6 +1570,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     log = folder / "output.log"
     started = time.monotonic()
     timing = {}
+    wall_timeout = False
     with log.open("xb") as stream:
         try:
             # The case operates only on frozen inputs. Holding an execution
@@ -1566,24 +1579,28 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
             with case_process(folder / "records", runtime, frozen_root=getattr(opts, "frozen_root", None)) as (project, env):
                 if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
                     raise ValueError("Inputs changed before the case")
-                code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
-                              purpose=getattr(opts, "purpose", "local"), fragment=fragment,
-                              env=env, stdout=stream, stderr=subprocess.STDOUT)
+                try:
+                    code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
+                                  purpose=getattr(opts, "purpose", "local"), fragment=fragment,
+                                  env=env, stdout=stream, stderr=subprocess.STDOUT)
+                except CaseWallTimeout:
+                    # The child is retired. Verify the same input boundary as
+                    # a normal return before allowing independent work to continue.
+                    code = 124
+                    wall_timeout = True
+                    stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound.\n".encode())
                 if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
                     raise ValueError("Inputs changed during the case")
-        except subprocess.TimeoutExpired:
-            code = 124
-            stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound.\n".encode())
         except (OSError, ValueError, SystemExit) as exc:
-            if fragment or getattr(opts, "purpose", "local") == "official" or (
+            if wall_timeout or fragment or getattr(opts, "purpose", "local") == "official" or (
                     isinstance(exc, SystemExit) and not isinstance(exc.code, str)):
                 raise
             code = 1
             stream.write(f"\nERROR {exc}\n".encode())
-    return finish_case(row, folder, args, native, fragment, code, started, timing)
+    return finish_case(row, folder, args, native, fragment, code, started, timing, wall_timeout=wall_timeout)
 
 
-def finish_case(row, folder, args, native, fragment, code, started, timing):
+def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False):
     log = folder / "output.log"
     hosts = []
     evidence, errors, tail = case_log(log, hosts=hosts)
@@ -1621,7 +1638,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing):
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
         result["bundles"] = sorted({str(p.parent) for p in folder.rglob("*.json")
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
-        if code == 124:
+        if wall_timeout:
+            result["wallTimeout"] = True
             result["lastKnown"] = last_case_state(folder / "records")
             evidence = Path(row["key"]) / "parts" / key if key != row["key"] else Path(row["key"])
             case_update(result, "timed-out", evidence / "output.log", case=key)
@@ -2153,7 +2171,7 @@ def stop_submissions(result, *, official=False):
     else:
         row = checked_completion(result)
         code = row["status"] if official or "ticket" in row else 0
-        if not official and code == 1 and row.get("failedCase"):
+        if not official and (code == 1 and row.get("failedCase") or code == 124 and row.get("wallTimeout") is True):
             return False
     if not code:
         return False

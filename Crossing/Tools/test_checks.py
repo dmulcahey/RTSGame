@@ -412,7 +412,7 @@ class Dispatch(unittest.TestCase):
     def test_changed_selection_uses_live_capabilities_and_explicit_owners(self):
         keys = ("SCENARIOS SCALE DRILL_MANAGED SIGHT_SHOT RIDGE_ROLES WATCH_PRESSURE RIDGE_MANAGED "
                 "SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR CHAIN_HOST SITING ESTUARY TRAIL REACH LAYOUT "
-                "FUTURE_MOVE FUTURE_NET UNKNOWN").split()
+                "NETWORK FUTURE_MOVE FUTURE_NET UNKNOWN").split()
         caps = dict(movement=["FUTURE_MOVE"], network=["FUTURE_NET"], combat=["WATCH_PRESSURE"],
                     interface=["LAYOUT"], memory=["SCENARIO_LIMITS"])
         items = checks.inventory({k: dict(execution="managed") for k in keys})
@@ -422,7 +422,7 @@ class Dispatch(unittest.TestCase):
                 ("Assets/Walkers/Resources/WalkerPose.hlsl", "walker", "Tools/test_lod.py Tools/test_watch_stops.py "
                  "Tools/KitTransfer/Blender/test_lod_stage.py Tools/Atlas/inspection/test_lod_views.py"),
                 ("Assets/Valley/Resources/Valley/ValleyRiver.shader", "water", "Tools/test_watch.py SCALE"),
-                ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR CHAIN_HOST"),
+                ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR CHAIN_HOST NETWORK SCALE"),
                 ("Assets/Client/RidgeAdmin.cs", "admin", "RIDGE_MANAGED REACH SCENARIOS FUTURE_NET"),
                 (".agents/skills/crossing-simulation/SKILL.md", "guides", "skill-shell Tools/test_workflow.py"),
                 ("Tests/SCENARIOS.md", "guides", "skill-shell Tools/test_workflow.py"),

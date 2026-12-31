@@ -1203,6 +1203,111 @@ class Batches(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "worker stopped"):
                         list(running)
 
+    def test_local_owned_timeout_preserves_independent_family_results(self):
+        row = dict(key="M", args=["suite", "M"], inputs={})
+        opts = Namespace(purpose="local", timeout=1, wait=0, jobs=2)
+        jobs = [dict(key=f"M.{name}", suite="M", ticket=f"{i:064X}", command=["--suite-jobs", "M"],
+                     resource="native", openings=False)
+                for i, name in enumerate(("slow", "running", "pending"), 1)]
+        item = (None, row, self.root, opts, self.names, {}, row["args"], jobs)
+        completed = []
+
+        def command(argv, *, env, stdout, timeout, **_):
+            ticket = argv[-1]
+            job = next(job for job in jobs if job["ticket"] == ticket)
+            key = job["key"]
+            if job == jobs[0]:
+                records = Path(env["CROSSING_RECORD_DIR"])
+                records.mkdir()
+                (records / "recent.json").write_text(json.dumps(dict(
+                    schema=1, Tick=1773, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=0, seats=[])))
+                raise subprocess.TimeoutExpired(argv, timeout)
+            stdout.write(f"PASS {key}\nFAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {ticket}\n".encode())
+            return Namespace(returncode=0)
+
+        def scheduler(fn, take, width):
+            self.assertEqual(width, 2)
+            first, running = take(), take()
+            failed = fn(first)
+            self.assertTrue(failed.row["wallTimeout"])
+            self.assertEqual(failed.row["lastKnown"]["state"]["Tick"], 1773)
+            with self.assertRaisesRegex(RuntimeError, "status 124"):
+                scenario.stop_submissions(failed, official=True)
+            yield 0, failed
+            pending = take()
+            self.assertIsNotNone(pending)
+            yield 1, fn(running)
+            yield 2, fn(pending)
+            self.assertIsNone(take())
+
+        with patch.object(scenario.submissions, "completed", scheduler), \
+                patch.object(scenario.isolation, "slot", side_effect=lambda *a, **k: nullcontext({"pressure": {"degraded": False}})), \
+                patch.object(scenario.runner, "command", command), patch("builtins.print"):
+            (_, result), = scenario.run_families([(0, item)], lambda cases: scenario.direct_cases(cases, 2),
+                                                 checkpoint=lambda _, job, result: completed.append(job["key"]))
+        scenario.verify_settled_case(self.root / "M", jobs, result.row)
+        self.assertEqual(result.status, 124)
+        self.assertEqual([ticket["status"] for ticket in result.row["tickets"]], [124, 0, 0])
+        self.assertEqual(completed, ["M.running", "M.pending"])
+        self.assertIn("exceeded 1s wall bound", (self.root / "M/parts/M.slow/output.log").read_text())
+
+    def test_local_sensor_timeout_cannot_settle_an_owned_case(self):
+        row = dict(key="M", args=["suite", "M"])
+        job = dict(key="M.move", suite="M", ticket="A" * 64, command=["--suite-jobs", "M"],
+                   resource="native", openings=False)
+        opts = Namespace(purpose="local", timeout=5, wait=0)
+        error = subprocess.TimeoutExpired(["/bin/ps"], 5)
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext({})), \
+                patch.object(scenario.runner, "command", side_effect=error):
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                scenario.run_case(None, row, self.root, opts, self.names, fragment=job)
+        self.assertIs(raised.exception, error)
+
+        checkout = self.root / "checkout"
+        catalogue = self.situation_catalogue(checkout, {"M.move": ["opening"]})
+        original = self.situation_bundle(catalogue, "opening") / "original.rcm"
+        runtime = {original: scenario.digest(original)}
+        relative = original.relative_to(checkout)
+        bundle = self.root / "original-bundle"
+        bundle.mkdir()
+        evidence = bundle / "original.rcm"
+        evidence.write_bytes(b"original replay")
+        regress = dict(key="regress", args=["regress", str(bundle)])
+        with patch.object(scenario, "PROJECT", checkout):
+            regress["inputs"] = scenario.case_inputs(regress["args"])
+
+        def timed_out(argv, *, cwd, timeout, **_):
+            frozen = cwd / relative
+            if mode == "changed":
+                frozen.chmod(0o600)
+                frozen.write_bytes(b"changed opening")
+            elif mode == "missing":
+                frozen.unlink()
+            else:
+                evidence.write_bytes(b"changed replay")
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        cases = [
+            ("changed", row, job, ValueError, "Changed frozen inputs"),
+            ("missing", row, None, FileNotFoundError, "original.rcm"),
+            ("regress", regress, None, ValueError, "Inputs changed during the case"),
+        ]
+        for mode, selected, fragment, failure, message in cases:
+            with self.subTest(mode=mode), patch.object(scenario, "PROJECT", checkout), \
+                    patch.object(scenario.isolation, "slot", return_value=nullcontext({})), \
+                    patch.object(scenario.runner, "command", side_effect=timed_out) as launch, patch("builtins.print"):
+                out = self.root / mode
+                out.mkdir()
+                if fragment:
+                    (out / selected["key"] / "parts").mkdir(parents=True)
+                item = (None, selected, out, opts, self.names, runtime, selected["args"])
+                first = (*item, fragment) if fragment else item
+                later = (None, dict(row, key="must-stay-queued"), out, opts, self.names, {}, row["args"])
+                with self.assertRaisesRegex(failure, message):
+                    list(scenario.direct_cases([(0, first), (1, later)], 1))
+                launch.assert_called_once()
+                self.assertFalse((out / later[1]["key"]).exists())
+
     def test_local_family_retry_restores_verified_siblings_and_reconciles_loss(self):
         project = self.root / "Crossing"
         dll = project / "Tests/bin/Checks.dll"
@@ -2073,7 +2178,7 @@ class Batches(unittest.TestCase):
                 path.write_text(scenario.PRIMARY_FAILURE + json.dumps(dict(issue, **change)) + "\n"
                                 + "FAILED later trace\n")
                 with patch("builtins.print") as printed:
-                    result = scenario.finish_case(row, self.root, row["args"], False, job, 124, 0, {})
+                    result = scenario.finish_case(row, self.root, row["args"], False, job, 124, 0, {}, wall_timeout=True)
                 event = json.loads(printed.call_args.args[0].removeprefix("SCENARIO_STATUS "))
                 self.assertEqual((result.status, event["status"], event["case"]), (124, 124, key))
                 if change:
@@ -2123,7 +2228,7 @@ class Batches(unittest.TestCase):
                         old.write_text(json.dumps(fixture))
                     elif mode == "wrong-version":
                         recent.write_text(json.dumps(dict(fixture, schema=2)))
-                    raise subprocess.TimeoutExpired("test", 1)
+                    raise scenario.CaseWallTimeout("test", 1)
 
                 with patch.object(scenario, "invoke", launch), patch("builtins.print") as printed:
                     result = scenario.run_case(None, row, folder, Namespace(purpose="local", timeout=1, wait=0),
