@@ -52,6 +52,9 @@
     "CARGO_PROJECTION.SoloStandingSalvage": [
       "cargo-projection-solo"
     ],
+    "COMBAT_ARCHIVE.ProjectileArchive": [
+      "combat-archive-projectile-flight"
+    ],
     "COMBAT_WIRE.repair-wire": [
       "combat-wire-thimble-service"
     ],

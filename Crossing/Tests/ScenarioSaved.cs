@@ -257,6 +257,11 @@ namespace Crossing
                         "pending", "roster", "allied", "scout" })
                     recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
+                recipes.Add("combat-archive-projectile-flight",
+                    Define(DuelChecks.AuthorProjectileFlightArchive,
+                        "Quiet minimum-speed Watch before staging archive flight grammar",
+                        DuelChecks.AtProjectileFlightArchiveCut, historyInputs:2,
+                        verifyHistory:DuelChecks.VerifyProjectileFlightArchiveHistory));
                 foreach (bool mixed in new[] { false, true })
                     recipes.Add($"roster-controllers-{(mixed ? "mixed-eight" : "eight-ai")}",
                         Define(() => DuelChecks.AuthorRosterControllers(mixed),

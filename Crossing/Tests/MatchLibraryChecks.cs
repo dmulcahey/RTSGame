@@ -938,6 +938,51 @@ namespace Crossing
         // A shot aimed beyond its 3D lifetime must never pass as a current launch.
         private const int PreviousAimRevision=FittedAimRevision-1;
 
+        internal sealed record ProjectileFlightArchiveInputs(int Tick);
+
+        internal static (Duel Game,ProjectileFlightArchiveInputs Inputs) AuthorProjectileFlightArchive()
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            var geometry=Scenario.Situation.Proposals(RidgeMap.Generate(seed));
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,
+                survey:geometry,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+            Scenario.Record(game,MatchRecording.DefaultSnapshotEvery,MatchRecording.DefaultFingerprintEvery,
+                watch:true,seed:seed);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Flight archive deployment");
+            Advance(game,Duel.Rate);
+            return (game,new ProjectileFlightArchiveInputs(game.Tick));
+        }
+
+        internal static bool AtProjectileFlightArchiveCut(Duel game,ProjectileFlightArchiveInputs inputs)
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            return inputs.Tick==Duel.Rate && game.Tick==inputs.Tick && game.Map==Arena.Ridge &&
+                game.Solo && !game.Paused && game.CanWatch && !game.StagedSource && game.AllActiveSeatsReady &&
+                game.Winner==RidgeOutcome.Playing && game.ActiveMask==game.Participants.All &&
+                game.Participants.SameAs(RidgeRoster.Pair(Side.Custodians,Side.FarShore,true)) &&
+                game.Config.Equals(RidgeConfig.Standard) && game.SourceSeed==seed &&
+                game.CheckpointTerrain.MatchesDraw(seed,false,game.Config.CoverCount) &&
+                game.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Min && game.GuardRoundsForCheck()==0 &&
+                game.View(0).EventSerial==0 && game.AudienceView().EventSerial==0;
+        }
+
+        internal static void VerifyProjectileFlightArchiveHistory(Duel game,RecordedMatch cut)
+        {
+            if(cut.StartTick!=0 || cut.EndTick!=game.Tick || cut.Staged || cut.Seed!=ScenarioRules.DefaultSeed ||
+                cut.GuardSpeedMmPerSecond!=Duel.GuardProjectileSpeed.Min ||
+                cut.SnapshotEvery!=MatchRecording.DefaultSnapshotEvery ||
+                cut.FingerprintEvery!=MatchRecording.DefaultFingerprintEvery ||
+                cut.InputCount!=RidgeCapacity.PairedSeats)
+                throw new InvalidDataException("Changed projectile archive setup history.");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                if(ready.Tick!=0 || ready.Seat!=seat || ready.Origin!=InputOrigin.Player ||
+                    !ready.Accepted || !ready.Order.Same(Ready))
+                    throw new InvalidDataException("Missing original flight archive deployment.");
+            }
+        }
+
         // Quiet legal orders expose metadata drift even before any Patrol
         // shoots. Keep this with the archive reader when launch fields change.
         private static void ProjectileArchive(string folder)
@@ -976,17 +1021,19 @@ namespace Crossing
                 game.Step();
                 return record.Capture();
             }
-            // One realized private mineral draw for the speed-only comparison.
-            var authority=relief.WithPrivateDeposits();
+            // Reuse the same exact private geology as the minimum-speed
+            // witness so the speed-only comparison has one authority.
+            var authority=Scenario.Situation.Proposals(relief);
             var usual=Played(authority);
             var fast=Played(authority,speed.Max);
             ArchiveEventGrammar(fast.Fork(fast.EndTick));
             WideArchiveFence(Start(authority));
-            var flying=Start(authority,speed.Min);
-            using(var ledger=flying.Record(watch:true))
+            var (flying,_)=Scenario.Situation.Load<ProjectileFlightArchiveInputs>("combat-archive-projectile-flight",
+                startGameplay:false);
+            Require(flying.CheckpointTerrain.SameSurvey(authority) &&
+                flying.CheckpointTerrain.SameDeposits(authority),"Flight archive changed the speed comparison survey.");
+            using(var ledger=flying.Recording!)
             {
-                Require(flying.Apply(0,Ready) && flying.Apply(1,Ready),"Flight archive deployment");
-                Advance(flying,Duel.Rate);
                 flying.CheckArchiveFlights();
                 var flightClip=RecordedMatch.Read(ledger.Capture().Encode());
                 flightClip.Verify();
