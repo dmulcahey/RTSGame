@@ -110,13 +110,28 @@ namespace Crossing
             throw new InvalidOperationException($"Missing two lawful patrol lanes on {land.Code}");
         }
 
-        // Public works can be far outside either homeland. March from the
-        // real deployments and start recording the crossing after arrival.
+        // These drills start at the surveyed works. Author only the lead-in,
+        // then order the real crew onto its station and observe each arrival.
+        // Full homeland travel is a separate outcome of the carrying controls.
         private static void ApproachWorks(Duel game,params (int Seat,int Id,(int X,int Y) Goal)[] crew)
         {
             int budget=0;
             foreach(var (seat,id,goal) in crew)
             {
+                var actor=Actor(game,seat,id);
+                var map=game.View(seat).Layout;
+                int step=map.Scale.Wall(actor.Kind);
+                bool placed=false;
+                foreach(var (dx,dy) in new[]{(-step,0),(step,0),(0,-step),(0,step)})
+                {
+                    var at=(X:goal.X+dx,Y:goal.Y+dy);
+                    if(!game.PressureStand(id,at.X,at.Y) ||
+                        !RidgeConvoy.Clear(map,actor.Kind,at.X,at.Y,goal.X,goal.Y)) continue;
+                    game.StageReach(id,at);
+                    placed=true;
+                    break;
+                }
+                Require(placed,$"No legal final approach for {id} at {goal}");
                 March(game,seat,id,goal);
                 int leg=OrderedTravelTicks(game,seat,id,goal);
                 budget=Math.Max(budget,leg+game.OrderedNorth(id).Length*Rate);
@@ -366,9 +381,7 @@ namespace Crossing
             (ShoreSite,(int X,int Y),(int X,int Y),(int X,int Y)) Launch()
             {
                 var home=map.Pad(owning.HomePad);
-                var ownStart=Actor(game,0,worker);
-                var rivalStart=Actor(game,1,witness);
-                foreach(var p in shore.Beaches(0,home.X,home.Y,dock:true))
+                foreach(var p in shore.Beaches(home.X,home.Y,dock:true))
                 foreach(int side in new[]{-1,1})
                 {
                     var watch=p.At(-gap,side*(p.Pier.DockHalf+2*gap));
@@ -380,16 +393,14 @@ namespace Crossing
                         map.Fits(RidgeSiting.Site(map,0,0,Hull.Dock,p.X,p.Y,p.Heading)) &&
                         RidgeFleet.CanLaunch(map,p,0) && shore.Clear(a.X,a.Y,b.X,b.Y) &&
                         shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y) &&
-                        RidgeConvoy.Plan(map,Hull.Worker,ownStart.X,ownStart.Y,p.Service.X,p.Service.Y)!=null &&
-                        RidgeConvoy.Plan(map,Hull.Worker,rivalStart.X,rivalStart.Y,watch.X,watch.Y)!=null)
+                        game.PressureStand(worker,p.Service.X,p.Service.Y) && game.PressureStand(witness,watch.X,watch.Y))
                         return (p,watch,a,b);
                 }
                 throw new InvalidOperationException("No legal shore with a dock, witness and rain patrol lane");
             }
             var (pier,bank,near,far)=Launch();
             CapacityStart(game);
-            // Their marches can intersect before reaching the dock. The
-            // cutter must fire the first shot and leave a living witness.
+            // The cutter must fire the first shot and leave a living witness.
             Order(game,0,Maneuver.Stance,guard,(int)FirePolicy.Hold);
             ApproachWorks(game,(0,worker,pier.Service),(1,witness,bank),(0,guard,west));
             int cycle=config.WeatherTicks*RidgeTactics.Phases;
