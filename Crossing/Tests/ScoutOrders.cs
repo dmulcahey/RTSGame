@@ -31,7 +31,27 @@ namespace Crossing
         private static void SplitScoutOrders(int seat)
         {
             var cfg=Preset((GridField("fog"),1),(GridField("thinkTicks"),15),(GridField("startAlloy"),0));
-            var d=Match(cfg);
+            // This control exercises the exact-pad ranking used by fixed starts.
+            // A generated survey must support industrial service at both pads.
+            int draw=-1;
+            var survey=PassageBoard(map=>
+            {
+                for(int i=0;i<map.PairedDrawCount;i++)
+                {
+                    var (first,second)=map.PairedHomes(i);
+                    if(!CampusReport.TryOpening(map,first,Side.FarShore,cfg,out _) ||
+                        !CampusReport.TryOpening(map,second,Side.Custodians,cfg,out _)) continue;
+                    var (west,east)=(map.Pad(first),map.Pad(second));
+                    if(RidgeBridgePermit.EndOf(map,0,west.X,west.Y)==
+                        RidgeBridgePermit.EndOf(map,0,east.X,east.Y)) continue;
+                    draw=i;
+                    return true;
+                }
+                return false;
+            },"fixed scout starts with viable industrial approaches");
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,
+                deployments:draw,freePlacement:false);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Scout ranking readiness");
             var opening=d.View(seat);
             var map=opening.Layout;
             var basePoint=map.Pad(opening.HomePad);
@@ -98,6 +118,54 @@ namespace Crossing
                 $"{a.State} {a.TargetX},{a.TargetY} and {b.State} {b.TargetX},{b.TargetY}");
         }
 
+        private static void SurveyPendingScoutDeposits(Duel game,int seat)
+        {
+            var worker=Own(game,seat,Hull.Worker);
+            var home=(worker.X,worker.Y);
+            var ground=game.OccupiedFixtureGround;
+            var surveyed=new System.Collections.Generic.HashSet<int>();
+            var report=ShelterPacket(game,seat);
+            void Walk((int X,int Y) target)
+            {
+                if(At(Actor(game,seat,worker.Id),target)) return;
+                March(game,seat,worker.Id,target);
+                int travel=OrderedTravelTicks(game,seat,worker.Id,target);
+                Until(game,checked(travel+game.OrderedNorth(worker.Id).Length+2*Duel.Rate),
+                    ()=>At(Actor(game,seat,worker.Id),target),$"Scout survey worker did not reach {target}");
+            }
+            while(true)
+            {
+                int node=Enumerable.Range(0,ground.DrySites).FirstOrDefault(id=>
+                    report.KnownSeam(id) && report.Remaining[id]<0,-1);
+                if(node<0) break;
+                Require(surveyed.Add(node) && report.Layout.TrySite(node,out _) && !report.Observed(node) &&
+                    !game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node)),
+                    $"Seat {seat} could extract from unsurveyed deposit {node}");
+                var deposit=report.Layout.Site(node);
+                var from=Actor(game,seat,worker.Id);
+                int reach=report.SeamSurveyRange(node);
+                var stand=Enumerable.Range(0,SlotCount).Select(i=>ground.PickupAt(node,i))
+                    .Where(p=>game.OpenForStage(worker.Id,p.X,p.Y) &&
+                        Battlefield.Length(p.X-deposit.X,p.Y-deposit.Y)<=reach &&
+                        report.Layout.FireLine(p.X,p.Y,deposit.X,deposit.Y) &&
+                        Duel.FieldRoute(from.X,from.Y,p.X,p.Y,report.Layout,Hull.Worker)!=null)
+                    .OrderBy(p=>Battlefield.Length(p.X-from.X,p.Y-from.Y))
+                    .Select(p=>((int X,int Y)?)p).FirstOrDefault() ??
+                    throw new InvalidOperationException($"Seat {seat} has no reachable survey stand for deposit {node}");
+                Walk(stand);
+                game.Step();
+                report=ShelterPacket(game,seat);
+                Require(report.KnownSeam(node) && report.Observed(node) && report.SurveyTick(node)==report.Tick &&
+                    report.Remaining[node]>0 && RidgeStanding.SupplyReason(report,node).Length==0,
+                    $"Seat {seat} did not earn a stocked observation at deposit {node}");
+            }
+            if(surveyed.Count==0) return;
+            Walk(home);
+            report=ShelterPacket(game,seat);
+            Require(surveyed.All(id=>report.KnownSeam(id) && report.Remaining[id]>0),
+                $"Seat {seat} lost a lawful survey after returning to the opening");
+        }
+
         // Use one surveyed reach, with the actual coordinates of both
         // shoes. A visible threat can change either landing or the reach.
         private static byte[] ScoutLanding(RidgeMap map,int seat,int opposition)
@@ -107,7 +175,8 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.Custodians : Side.FarShore,
                 seat==0 ? Side.FarShore : Side.Custodians,cfg,false,map,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Scout crossing readiness");
-            var origin=map.Pad(d.View(seat).HomePad);
+            SurveyPendingScoutDeposits(d,seat);
+            var origin=Own(d,seat,Hull.Base);
             int end=RidgeBridgePermit.EndOf(map,chosen,origin.X,origin.Y);
             int sign=end==0 ? -1 : 1;
             var near=map.BridgeAnchor(chosen,end);
@@ -117,6 +186,7 @@ namespace Crossing
             int hall=d.StageServiceSite(seat,Hull.Hall,Inland(33500));
             d.StageServiceSite(seat,Hull.Depot,Inland(52500));
             d.Step();
+            Until(d,cfg.ThinkTicks,()=>cfg.PlanDue(d.Tick),"First plan after the opening survey");
             d.Think(seat);
             var kit=Actor(d,seat,rig).Detail;
             Require(kit.Mode==FieldOp.BridgeKit && kit.Target==hall,$"Seat {seat} skipped the Hall refit");
@@ -171,7 +241,7 @@ namespace Crossing
                     v.Passages[span].Left==job.Total && v.Units.All(u=>u.Id!=enemy),
                     $"Seat {seat} tick {d.Tick} invalid disputed landing");
                 pausedAt=d.Tick;
-                d.StageReach(enemy,RemoteStand(d,map,rival));
+                d.StageReach(enemy,RemoteStand(d,rival));
             }
             var open=ShelterPacket(d,seat);
             Require((pausedAt==0)==defended && open.Layout.Open(span) && open.Layout.SpanNearY(span)==y && open.Layout.SpanFarY(span)==farY,
@@ -182,14 +252,11 @@ namespace Crossing
             return SeatPacket(ordered);
         }
 
-        private static (int X,int Y) RemoteStand(Duel game,RidgeMap map,int seat)
+        private static (int X,int Y) RemoteStand(Duel game,int seat)
         {
-            var home=map.Pad(game.View(seat).HomePad);
-            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            for(int i=1;i<=RidgeSite.ExitCount;i++)
-                foreach(var p in new[]{(X:home.X+i*gap,Y:home.Y),(X:home.X-i*gap,Y:home.Y)})
-                    if(game.OpenProjectStand(Hull.Patrol,p.X,p.Y)) return p;
-            throw new Exception("No legal patrol withdrawal near the occupied homeland.");
+            var home=new RidgeSite(Own(game,seat,Hull.Base));
+            return Enumerable.Range(0,BerthCount).Select(home.Muster)
+                .First(p=>game.OpenProjectStand(Hull.Patrol,p.X,p.Y));
         }
 
         private static void UseScoutShortcut(Duel d,int seat,int rig,int enemy,int span,int end)
@@ -257,7 +324,7 @@ namespace Crossing
             Require(live.Passages[span].Seen && live.Units.Any(u=>u.Id==enemy),"Missing deck traffic");
             d.Think(seat);
             Require(Actor(d,seat,eye).Detail.Deployed,"No spotter over the occupied crossing");
-            d.StageReach(enemy,RemoteStand(d,map,rival));
+            d.StageReach(enemy,RemoteStand(d,rival));
             Advance(d,cfg.ThinkTicks);
             var lost=ShelterPacket(d,seat);
             Require(lost.Passages[span].Seen && lost.Layout.Open(span) && lost.Units.All(u=>u.Id!=enemy) &&
