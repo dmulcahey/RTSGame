@@ -69,7 +69,7 @@ namespace Crossing
             {
                 // An independently swept continuation can explain a direct
                 // search failure. It cannot pass the production assertion.
-                try { CheckScoutTies(land,from,target); }
+                try { CheckScoutTies(land,from,target,deployment[seat].Pad,deployment[1-seat].Pad); }
                 catch(Exception evidence) when(HostRecordings.OptionalCaptureError(evidence))
                 { Console.WriteLine($"SCOUT candidate witness rejected: {evidence.Message}"); }
                 throw;
@@ -77,7 +77,7 @@ namespace Crossing
             Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
         }
 
-        private static void CheckScoutTies(RidgeMap land,(int X,int Y) from,(int X,int Y) goal)
+        private static void CheckScoutTies(RidgeMap land,(int X,int Y) from,(int X,int Y) goal,int home,int far)
         {
             const Hull hull=Hull.Scout;
             var portals=land.ConvoyWalls(hull).Portals;
@@ -85,6 +85,7 @@ namespace Crossing
                 !land.TryRegion(goal.X,goal.Y,out var destination)) return;
             var spans=new HashSet<int>();
             var turns=new HashSet<(int X,int Y)>();
+            var serviceOrder=new List<(int X,int Y)>();
             AddTurns(origin);
             if(!origin.Equals(destination)) AddTurns(destination);
             foreach(ref readonly var road in land.TravelApproaches)
@@ -116,27 +117,60 @@ namespace Crossing
                 var routes=new Stack<(int X,int Y)>?[waypoints.Count-1];
                 // Bound the diagnostic to three short interior queries per
                 // transect, then ask for its two terminal legs only if viable.
-                for(int i=1;i<routes.Length-1;i++) Quote(i);
+                for(int i=1;i<routes.Length-1;i++) routes[i]=Quote(waypoints[i],waypoints[i+1]);
                 if(routes.Skip(1).Take(routes.Length-2).Any(path=>path==null)) continue;
-                Quote(0);
-                Quote(routes.Length-1);
+                routes[0]=Terminal(waypoints[0],waypoints[1],home);
+                routes[^1]=Terminal(waypoints[^2],waypoints[^1],far);
                 if(routes.Any(path=>path==null)) continue;
                 var joined=new Stack<(int X,int Y)>(routes.SelectMany(path=>path!).Reverse());
                 double metres=CheckSurveySegments(land,joined,from,goal,hull,"joined scout witness ")/1000;
                 Console.WriteLine($"SCOUT verified joined witness lengthM={metres:F0} turns={joined.Count}");
                 return;
 
-                void Quote(int index)
+                Stack<(int X,int Y)>? Terminal((int X,int Y) a,(int X,int Y) b,int pad)
                 {
-                    var a=waypoints[index];var b=waypoints[index+1];
+                    // Prefer an existing service turn near the midpoint.
+                    // Its mainland label only ranks the query; both legs
+                    // still need the actual Scout's directed sweep.
+                    var split=ProgressTurn(a,b,pad);
+                    if(split is not { } turn) return null;
+                    var begin=Quote(a,turn);
+                    var end=Quote(turn,b);
+                    // If only one leg failed, split that leg once more.
+                    if(begin==null && end!=null) begin=TrySplit(a,turn);
+                    else if(begin!=null && end==null) end=TrySplit(turn,b);
+                    return Join(begin,end);
+
+                    Stack<(int X,int Y)>? TrySplit((int X,int Y) x,(int X,int Y) y) =>
+                        ProgressTurn(x,y,pad) is { } pivot ? Join(Quote(x,pivot),Quote(pivot,y)) : null;
+                }
+
+                (int X,int Y)? ProgressTurn((int X,int Y) a,(int X,int Y) b,int pad)
+                {
+                    double vx=b.X-a.X,vy=b.Y-a.Y,range=vx*vx+vy*vy;
+                    if(range==0) return null;
+                    double xmid=a.X+vx/2,ymid=a.Y+vy/2;
+                    return serviceOrder.Where(p=>!waypoints.Contains(p))
+                        .Select(p=>(Point:p,Along:((p.X-a.X)*vx+(p.Y-a.Y)*vy)/range))
+                        .Where(p=>p.Along>.15 && p.Along<.85)
+                        .OrderByDescending(p=>land.MainlandAccess(pad,p.Point.X,p.Point.Y))
+                        .ThenBy(p=>Battlefield.Length(p.Point.X-xmid,p.Point.Y-ymid))
+                        .Select(p=>((int X,int Y)?)p.Point).FirstOrDefault();
+                }
+
+                Stack<(int X,int Y)>? Quote((int X,int Y) a,(int X,int Y) b)
+                {
                     if(!quoted.TryGetValue((a,b),out var leg))
                     {
                         leg=RidgeConvoy.PlanLeg(null,land,hull,a.X,a.Y,b.X,b.Y);
                         quoted.Add((a,b),leg);
                     }
-                    routes[index]=leg.AsStack();
                     Console.WriteLine($"SCOUT tie {a} -> {b} {leg.Resolution}");
+                    return leg.AsStack();
                 }
+
+                static Stack<(int X,int Y)>? Join(Stack<(int X,int Y)>? a,Stack<(int X,int Y)>? b) =>
+                    a==null || b==null ? null : new Stack<(int X,int Y)>(a.Concat(b).Reverse());
             }
             Console.WriteLine("SCOUT no joined witness from the tested ties");
 
@@ -154,7 +188,8 @@ namespace Crossing
 
             void Add((int X,int Y) point)
             {
-                if(point!=from && point!=goal && RidgeConvoy.Fits(land,hull,point.X,point.Y)) turns.Add(point);
+                if(point!=from && point!=goal && RidgeConvoy.Fits(land,hull,point.X,point.Y) && turns.Add(point))
+                    serviceOrder.Add(point);
             }
         }
 
