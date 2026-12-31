@@ -140,20 +140,24 @@ class GraphicsReceipt(unittest.TestCase):
             with self.subTest(**change), self.assertRaises(ValueError):
                 route(**change)
 
-    # Lens inputs are bound to their surveyed player table. Revisit these
+    # Historical witnesses bind exact lens bytes to their survey. Revisit these
     # controls when the actual coast or the reveal route changes. The mask
     # pass separately establishes whether a sheltered surface contributed.
     def test_reveal_and_cliff_lenses(self):
         import watch
 
+        def lens(data):
+            return (json.dumps(data, separators=(",", ":")) + "\n").encode()
+
         def digest(data):
-            return watch.stops.sha((json.dumps(data, separators=(",", ":")) + "\n").encode())
+            return watch.stops.sha(lens(data))
 
         start = [-12, 9.301083, 300, 35, 48, -22]
         reveal = dict(name="overview", seed=905595137, pose=start, lift=0, arc="reveal-east-37")
         self.assertEqual(digest(reveal), watch.REVEAL)
-        self.assertTrue(watch.surveyed_camera(watch.ROOT, reveal["seed"], digest(reveal)))
-        self.assertFalse(watch.surveyed_camera(watch.ROOT, 615, digest(reveal)))
+        self.assertEqual(watch.landscape_camera(lens(reveal), 905595137, False), (reveal, watch.REVEAL))
+        with self.assertRaisesRegex(ValueError, "camera or draw"):
+            watch.landscape_camera(lens(reveal), 615, False)
         self.assertEqual(list(watch.arc_camera(0, watch.REVEAL)[0]), start)
         for i, expected in ((18, (23.5, 7.30081225, 322.25, 84, 47.5, -16)),
                             (36, (130, 1.3, 389, 133, 47, -10))):
@@ -165,13 +169,18 @@ class GraphicsReceipt(unittest.TestCase):
         for z in (405.0, 413.0):
             shot = dict(name="command", seed=615, pose=[381.0, 0.0, z, 34.992081, 37.112202, -10.144422],
                         lift=1.092083)
-            self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
-            self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest(shot)))
+            self.assertEqual(watch.LANDSCAPE_STILLS[digest(shot)], 615)
+            self.assertEqual(watch.landscape_camera(lens(shot), 615, True), (shot, digest(shot)))
+            with self.assertRaisesRegex(ValueError, "camera or draw"):
+                watch.landscape_camera(lens(shot), 905595137, True)
             if z == 413.0:
                 with self.assertRaisesRegex(ValueError, "expected water reflection"):
                     watch.landscape_receipt("", False, digest(shot))
             shot["pose"][2] += 1
-            self.assertFalse(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
+            # A new legal pose cannot claim the original reflection witness.
+            self.assertEqual(watch.landscape_camera(lens(shot), 615, True), (shot, digest(shot)))
+            self.assertNotIn(digest(shot), watch.LANDSCAPE_STILLS)
+            self.assertNotIn(digest(shot), watch.WATER_REFLECTION)
 
     def test_compact_cliff_return(self):
         import watch
@@ -180,8 +189,12 @@ class GraphicsReceipt(unittest.TestCase):
         entry = dict(name="command", seed=615, pose=start, lift=1.092083, arc="cliff-return-37")
         digest = watch.stops.sha((json.dumps(entry, separators=(",", ":")) + "\n").encode())
         self.assertEqual(digest, watch.CLIFF)
-        self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest))
-        self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest))
+        raw = (json.dumps(entry, separators=(",", ":")) + "\n").encode()
+        self.assertEqual(watch.landscape_camera(raw, 615, True), (entry, watch.CLIFF))
+        with self.assertRaisesRegex(ValueError, "camera or draw"):
+            watch.landscape_camera(raw, 905595137, True)
+        with self.assertRaisesRegex(ValueError, "historical landscape motion"):
+            watch.landscape_camera(raw, 615, False)
         self.assertTrue(watch.motion_source(entry, digest, 615, True))
         self.assertFalse(watch.motion_source(entry, digest, 615, False))
         self.assertFalse(watch.motion_source(dict(entry, lift=0), digest, 615, True))
@@ -315,22 +328,33 @@ class GraphicsReceipt(unittest.TestCase):
 
     def test_surveyed_cameras_require_exact_player_entry(self):
         import watch
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            path = root / "Crossing/Assets/Client/WatchLandscape.cs"
-            path.parent.mkdir(parents=True)
-            digest = "d" * 64
-            table = 'private const string StillSurvey = @"\n68231 ' + digest + '\n";'
-            path.write_text(table)
-            self.assertTrue(watch.surveyed_camera(root, 68231, digest))
-            self.assertFalse(watch.surveyed_camera(root, 68231, digest[:-1]))
-            self.assertFalse(watch.surveyed_camera(root, 615, digest))
-            self.assertFalse(watch.surveyed_camera(root, 68231, "a" * 64))
-            self.assertFalse(watch.surveyed_camera(root, 68231, watch.REVEAL))
-            for damaged in ("", table + table, table[:-2], table.replace("68231", "?")):
-                path.write_text(damaged)
-                with self.subTest(damaged=damaged), self.assertRaises(ValueError):
-                    watch.surveyed_camera(root, 68231, digest)
+        manifest = json.loads(watch.LANDSCAPE_CASES.read_bytes())
+        data = dict(name="command", seed=68231, pose=[0, 0, 0, 35, 20, 0], lift=2)
+        raw = json.dumps(data).encode()
+        digest = watch.stops.sha(raw)
+        self.assertNotIn(digest, watch.LANDSCAPE_STILLS)
+        row = dict(seed=68231, digest=digest)
+
+        def read(*extra):
+            return watch.landscape_cases(json.dumps(dict(manifest, stills=manifest["stills"] + list(extra))).encode())[-1]
+
+        registered = read(row)
+        self.assertEqual(registered[digest], 68231)
+        self.assertNotIn(digest[:-1], registered)
+        self.assertNotIn("a" * 64, registered)
+        self.assertNotIn(watch.REVEAL, registered)
+        from unittest.mock import patch
+        with patch.object(watch, "LANDSCAPE_STILLS", registered):
+            self.assertEqual(watch.landscape_camera(raw, 68231, False), (data, digest))
+            with self.assertRaisesRegex(ValueError, "camera or draw"):
+                watch.landscape_camera(raw, 615, False)
+        with patch.object(watch, "LANDSCAPE_STILLS", read(dict(row, seed=615))):
+            with self.assertRaisesRegex(ValueError, "historical landscape draw"):
+                watch.landscape_camera(raw, 68231, False)
+        for damaged in (({},), (row, row), (dict(row, digest=digest[:-1]),),
+                        (dict(row, digest=watch.REVEAL),), (dict(row, seed="?"),)):
+            with self.subTest(damaged=damaged), self.assertRaises(ValueError):
+                read(*damaged)
 
     def test_pass_selection_requires_one_untimed_sequence_and_family(self):
         import contextlib

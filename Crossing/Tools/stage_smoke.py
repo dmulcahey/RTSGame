@@ -2,6 +2,7 @@
 import argparse
 from contextlib import nullcontext
 import csv
+import hashlib
 import json
 import math
 import os
@@ -43,6 +44,12 @@ DEFAULTS = {"ReportPolicy": "Crossing/Assets/Link/ReportChanges.cs",
 STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
 MENU_TICKS = 541
+# Independent expectation for StageMatch's fixed lifecycle exercise.
+LIFECYCLE_SEED = 905595137
+LIFECYCLE_SAVE = "lifecycle.crossing-match"
+STAGE_CAPTURE_SIZE = (1920, 1080)
+WATCH_SETTINGS = "compiled-settings.json"
+WATCH_REPLAY = "recording-check.json"
 SUPPLY_TICKS = 12600  # Functional journey only. Seven minutes plus setup and safe retirement.
 SUPPLY_RATE = 30
 SUPPLY_ACTIVE_SECONDS = SUPPLY_TICKS // SUPPLY_RATE + 90
@@ -151,6 +158,8 @@ def results(text):
     mode = graphics(text)
     markers = [s for s in text.splitlines() if s.startswith("Stage smoke ")]
     require(len(markers) == 1, "Missing or duplicate Stage completion")
+    require(not any(line.startswith(("Stage menu draws=", "Stage solo draw=", "Stage host draw="))
+                    for line in text.splitlines()), "Mixed Stage routes")
     match = re.fullmatch(rf"Stage smoke IL2CPP Metal {mode} seed=(\d+) board=([A-F0-9]{{8}}) stamp=([A-F0-9]{{16}}) invalid=refused "
                          r"tick=([1-9]\d*) guard=([1-9]\d*) woodland=(\d+) health=([1-9]\d*)->(\d+) "
                          r"inputs=([1-9]\d*) replay=([A-F0-9]{64}) retired=2 "
@@ -158,6 +167,7 @@ def results(text):
     require(match and "Input System module state changed to: Shutdown." in text.split(markers[0], 1)[1],
             "Incomplete Stage run or shutdown")
     seed, board, stamp, tick, guard, woodland, before, after, inputs, digest = match.groups()
+    require(seed == str(LIFECYCLE_SEED), "Wrong Stage lifecycle seed")
     require(int(before) > int(after), "Guard did not damage woodland")
     require(survey_code(stamp) == board, "Stage survey stamp disagrees with label")
     return dict(seed=int(seed), board=board, surveyStamp=stamp, tick=int(tick), inputs=int(inputs),
@@ -311,6 +321,9 @@ def menu_result(text, draws=None, *, project=None, contract=None, solo=False, ho
         require(match, "Missing, malformed or duplicate menu evidence: " + prefix)
         return match.groups()
     lines = [line for line in text.splitlines() if line.startswith("Stage ")]
+    route_prefix = "Stage host draw=" if host else "Stage solo draw=" if solo else "Stage menu draws="
+    require(not any(line.startswith(("Stage smoke ", "Stage menu draws=", "Stage solo draw=", "Stage host draw="))
+                    and not line.startswith(route_prefix) for line in lines), "Mixed Stage routes")
     extra = {}
     require(sum(line.startswith("Stage compact ") for line in lines) == int(compact) and
             sum(line.startswith("Stage Watch key ") for line in lines) == int(bool(realtime and not solo)),
@@ -715,12 +728,13 @@ def menu_settings(path, result):
 
 def menu_files(folder, result):
     from PIL import Image
-    settings = menu_settings(folder / "settings.txt", result)
-    expected_size = (1920, 1080)
+    require(folder.is_dir() and folder.resolve() == folder, "Missing or linked menu evidence directory")
+    settings = menu_settings(workspace.input_path(folder, "settings.txt"), result)
+    expected_size = STAGE_CAPTURE_SIZE
     if "realtime" in result:
         live = result["realtime"]
         expected_size = route_size(live["size"])
-        live["observed"] = realtime_poses(folder / "realtime.csv", result)
+        live["observed"] = realtime_poses(workspace.input_path(folder, "realtime.csv"), result)
         names = [f"{key}.png" for key in live["observed"]["stills"]]
         require(set(names) == {p.name for p in folder.glob("*.png")}, "Wrong set of real-time captures")
         files = ("realtime.csv", "solo.rcm" if result.get("solo") else "menu.rcm")
@@ -729,31 +743,38 @@ def menu_files(folder, result):
     elif result.get("solo"):
         names, files = ("solo-start.png", "solo-moved.png"), ("solo.rcm",)
     else:
-        with (folder / "frames.csv").open() as rows:
+        with workspace.input_path(folder, "frames.csv").open() as rows:
             poses = list(csv.DictReader(rows))
         menu_poses(poses, result)
         names = [f"menu-{i:03}.png" for i in range(0, len(poses), 2)]
+        require(set(names) == {p.name for p in folder.glob("*.png")}, "Wrong set of menu captures")
         files = ("frames.csv", "menu.rcm")
+    # Only distinct required stops are compared. Holding a view and returning
+    # to the overview may legitimately reproduce a frame.
+    key_stills = ({f"menu-{i:03}.png" for i in (84, 144, 204, 264, 330, 390, 462)}
+                  if "realtime" not in result and not result.get("host") and not result.get("solo") else set())
     images, pixels = {}, {}
     for name in names:
-        path = folder / name
-        require(path.is_file() and path.resolve() == path, f"Missing or linked frame {name}")
+        path = workspace.input_path(folder, name)
+        require(path.is_file(), f"Missing frame {name}")
         with Image.open(path) as image:
             require(image.format == "PNG" and image.size == expected_size and image.mode == "RGB" and
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
-            # Retain file identity for custody. A different encoding of the same RGB
-            # frame cannot demonstrate a changing view. Stop once the long pan varies.
-            if "realtime" in result or (not result.get("host") and len(set(pixels.values())) < 2):
+            # Different PNG encodings of the same RGB pixels still count as one view.
+            if "realtime" in result or name in key_stills or result.get("solo"):
                 pixels[name] = pixel_digest(image.tobytes())
         images[path.name] = sha(path)
     require(result.get("host") or len(set(pixels.values())) > 1, "Static menu sequence")
+    require(len({pixels[name] for name in key_stills}) == len(key_stills), "Repeated required menu view")
     if "realtime" in result and not result.get("solo"):
         require(len({pixels[name+".png"] for name in ("woodland", "shore", "zoom")}) == 3,
                 "Repeated woodland, shore or zoom capture")
+    inputs = {}
     for name in files:
-        path = folder / name
-        require(path.is_file() and path.resolve() == path, f"Missing or linked evidence {name}")
-    return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in files}}
+        path = workspace.input_path(folder, name)
+        require(path.is_file() and path.stat().st_size > 0, f"Missing or empty evidence {name}")
+        inputs[name] = sha(path)
+    return {**images, "settings.txt": settings, **inputs}
 
 
 def check_supply_replay(result, digest, replay, positions):
@@ -847,7 +868,8 @@ def supply_replay(project, path, result, digest, env):
     return outputs["verify"]
 
 
-def verify_menu_recording(project, path, report, *, compact=False, diagnostic_repeat=False, contract=None):
+def verify_menu_recording(project, path, report, *, compact=False, diagnostic_repeat=False, contract=None,
+                          observation=None):
     # Independent decoder and replay in the selected build workspace. A
     # relabelled menu log or inherited terrain flag cannot establish identity.
     require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
@@ -874,8 +896,19 @@ def verify_menu_recording(project, path, report, *, compact=False, diagnostic_re
             env["CROSSING_MENU_REPLAY_SHA256"] = digest
         raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project, env=env)
         replay = json.loads(raw, object_pairs_hook=unique)
-    require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
+    require(sha(path) == digest, "Changed menu recording")
     expected = fresh_survey(project, compact=compact, contract=contract)
+    checked = recording_result(result, replay, expected, digest)
+    if observation is not None:
+        require("supply" not in result, "Supply has separate replay evidence")
+        with observation.open("xb") as output:
+            output.write(raw)
+    return checked
+
+
+def recording_result(result, replay, expected, digest):
+    require(isinstance(replay, dict), "Invalid menu recording observation")
+    solo, host = result.get("solo", False), result.get("host", False)
     require(result["survey"] == expected["version"] and result["rules"] == expected["standardRules"] and
             all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
             "Changed fresh survey contract")
@@ -950,12 +983,55 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         name = "host" if host else "solo" if solo else "menu"
         # A controlled repeat can prove parity, never a fresh roll.
         key = "diagnosticSurvey" if diagnostic_repeat else "repeatedSurvey" if draws is not None else "freshSurvey"
+        build_watch = menu and draws is None and not installed and realtime is None
+        observation = out / WATCH_REPLAY if build_watch else None
         report[key] = verify_menu_recording(project, out/name/(name+".rcm"), report, compact=compact, contract=contract,
-                                            diagnostic_repeat=diagnostic_repeat)
+                                            diagnostic_repeat=diagnostic_repeat, observation=observation)
         verify_inputs()
         report[key]["sourceSealSHA256"] = source
+        if build_watch:
+            settings = out / WATCH_SETTINGS
+            with settings.open("xb") as output:
+                output.write(contract[1])
+            report[key].update(settingsSHA256=sha(settings), recordingCheckSHA256=sha(observation))
         owner["result"] = 0
         return report
+
+
+def stage_logs(out):
+    unity = workspace.input_path(out, "unity.log").read_bytes()
+    process = workspace.input_path(out, "process.log").read_bytes()
+    check_errors(process.decode(errors="replace"))
+    return unity.decode(errors="replace"), dict(logSHA256=hashlib.sha256(unity).hexdigest(),
+                                               processLogSHA256=hashlib.sha256(process).hexdigest())
+
+
+def lifecycle_report(out, expected):
+    text, logs = stage_logs(out)
+    result = results(text)
+    save = workspace.input_path(out, LIFECYCLE_SAVE)
+    require(save.is_file() and save.stat().st_size > 0, "Missing or empty isolated save")
+    return dict(version=1, signed=expected, result=result, saveSHA256=sha(save), **logs,
+                harnessSHA256=sha(Path(__file__)))
+
+
+def menu_report(out, expected, draws, project, installed, *, contract, solo=False, host=False, realtime=None,
+                supply=False, compact=False, diagnostic_repeat=False):
+    text, logs = stage_logs(out)
+    result = menu_result(text, draws, project=project, contract=contract, solo=solo, host=host,
+                         realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
+    if realtime or supply:
+        from watch import live_memory
+        memory = workspace.input_path(out, "player-memory.jsonl").read_bytes()
+        result["realtime"].update(memory=live_memory(memory), memorySHA256=hashlib.sha256(memory).hexdigest())
+    folder = out / ("host" if host else "solo" if solo else "menu")
+    return dict(version=1, signed=expected, result=result, installed=installed,
+                evidence=menu_files(folder, result), **logs, harnessSHA256=sha(Path(__file__)))
+
+
+def verify_stage_package(app, expected, tools, bindings):
+    actual = release.package_receipt(*release.inspect(app, tools, bindings=bindings))
+    release.match(actual, expected, "Signed Stage")
 
 
 def run_player(out, expected, wait, menu, draws, project, installed, *, contract=None, solo=False, host=False, realtime=None,
@@ -973,8 +1049,7 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, contract
     def verify():
         if stage is not None:
             stage.check()
-        actual = release.package_receipt(*release.inspect(app, tools, bindings=bindings))
-        release.match(actual, expected, "Signed Stage")
+        verify_stage_package(app, expected, tools, bindings)
     custody = nullcontext() if installed else stage_guard.hold(
         project / "Crossing", inherited=stage_guard.inherited_descriptor(), shared=True)
     with custody as stage, isolation.slot("player", wait=wait, project=project), \
@@ -1035,31 +1110,111 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, contract
             folder = out / ("host" if host else "solo" if solo else "menu")
             if (menu or solo or host) and (home / "Stage").is_dir():
                 shutil.copytree(home / "Stage", folder, symlinks=True, ignore=shutil.ignore_patterns("RidgeMatches"))
-        check_errors(process_log.read_text(errors="replace"))
         if menu or solo or host:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws, project=project, contract=contract, solo=solo, host=host,
-                                 realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
-            if realtime or supply:
-                from watch import live_memory
-                require(memory.is_file() and memory.resolve() == memory, "Missing live player memory trace")
-                result["realtime"].update(memory=live_memory(memory.read_bytes()), memorySHA256=sha(memory))
-            return dict(version=1, signed=expected, result=result, installed=installed,
-                        evidence=menu_files(folder, result), logSHA256=sha(log), processLogSHA256=sha(process_log),
-                        harnessSHA256=sha(Path(__file__)))
-        result = results(log.read_text(errors="replace"))
+            return menu_report(out, expected, draws, project, installed, contract=contract, solo=solo, host=host,
+                               realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
         saves = list((home / "Stage/RidgeMatches").glob("*.crossing-match"))
-        require(len(saves) == 1 and saves[0].is_file() and not saves[0].is_symlink(), "Missing isolated save")
+        require(len(saves) == 1, "Missing isolated save")
+        save = workspace.input_path(saves[0].parent, saves[0].name)
+        require(save.stat().st_size > 0, "Empty isolated save")
+        with save.open("rb") as source, (out / LIFECYCLE_SAVE).open("xb") as target:
+            shutil.copyfileobj(source, target)
+        report = lifecycle_report(out, expected)
+        require(report["saveSHA256"] == sha(save), "Isolated save changed during capture")
         verify()
-        return dict(version=1, signed=expected, result=result, saveSHA256=sha(saves[0]),
-                    logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
+        return report
+
+
+def build_anchors(log, proof):
+    # The caller retains the original build output separately from the evidence it identifies.
+    parent = release.private(log.parent)
+    require(not log.is_relative_to(proof), "Keep the invocation log outside the Stage evidence directory")
+    lines = workspace.input_path(parent, log.name).read_text(errors="replace").splitlines()
+
+    def one(prefix, pattern):
+        matches = [(i, re.fullmatch(pattern, line)) for i, line in enumerate(lines) if re.match(prefix, line)]
+        require(len(matches) == 1 and matches[0][1], f"Missing, malformed or duplicate build anchor: {prefix}")
+        index, match = matches[0]
+        return index, match.groups()
+
+    preflight, (purpose, source) = one(r"Stage (?:local|official) preflight",
+        r"Stage (local|official) preflight passed in [0-9]+\.[0-9]s, seal ([a-f0-9]{64})")
+    evidence, (directory,) = one(r"Stage evidence ", r"Stage evidence (.+)")
+    smoke, (smoke_digest,) = one(r"Stage offline lifecycle", r"Stage offline lifecycle ([a-f0-9]{64})")
+    menu, (menu_digest,) = one(r"Stage offline watch", r"Stage offline watch ([a-f0-9]{64})")
+    completed, (completed_purpose,) = one(r"Stage (?:local|official) build verified",
+        r"Stage (local|official) build verified in [0-9]+\.[0-9]s")
+    require(directory == str(proof) and completed_purpose == purpose and preflight < evidence < smoke < menu < completed,
+            "Wrong or incomplete Stage invocation")
+    return source, smoke_digest, menu_digest
+
+
+def stage_claim(out, digest, label):
+    raw = workspace.input_path(out, "receipt.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest, f"{label} receipt differs from its invocation")
+    claimed = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(claimed, dict), f"Invalid {label} receipt")
+    return claimed
+
+
+def check_stage_report(claimed, observed, label):
+    # Distinguish differently typed fields, including bool and int.
+    require(json.dumps(claimed, sort_keys=True) == json.dumps(observed, sort_keys=True),
+            f"{label} receipt does not match its raw evidence")
+
+
+def verify_build(proof, project, log):
+    """Check the current signed Stage and the two ordinary runs. No player or replay execution."""
+    proof = release.private(proof)
+    project = release.private(project)
+    source, smoke_digest, menu_digest = build_anchors(log, proof)
+    crossing = project / "Crossing"
+    require(not proof.is_relative_to(project) and not project.is_relative_to(proof),
+            "Use a Stage evidence directory outside the sealed build")
+    require(workspace.input_path(crossing, "Builds/Tools/stage.lock").is_file(), "Missing Stage custody")
+    with stage_guard.hold(crossing, inherited=stage_guard.inherited_descriptor(), shared=True) as stage, \
+            workspace.lease(project, None, read_only=True) as seal:
+        require(sha(workspace.input_path(project, workspace.SEAL)) == source, "Wrong or stale Stage source seal")
+        require(sha(Path(__file__)) == seal["files"]["Crossing/Tools/stage_smoke.py"],
+                "Use the Stage verifier from the sealed build")
+        imports = workspace.verify_stage_import(project, seal, source)
+        writes = release.load(proof, "after-inputs.json")
+        require(isinstance(writes, dict) and writes == imports, "Stage import writes differ from reviewed inputs")
+        expected = release.read_stage_receipt(proof / "sign.log")
+        smoke = proof / "smoke"
+        lifecycle = stage_claim(smoke, smoke_digest, "Lifecycle")
+        check_stage_report(lifecycle, lifecycle_report(smoke, expected), "Lifecycle")
+
+        menu = proof / "menu"
+        watch = stage_claim(menu, menu_digest, "Fresh Watch")
+        settings = workspace.input_path(menu, WATCH_SETTINGS).read_bytes()
+        replay = workspace.input_path(menu, WATCH_REPLAY).read_bytes()
+        contract = survey_owner(project), settings
+        report = menu_report(menu, expected, None, project, False, contract=contract)
+        survey = fresh_survey(project, contract=contract)
+        report["freshSurvey"] = recording_result(report["result"], json.loads(replay, object_pairs_hook=unique),
+                                                 survey, report["evidence"]["menu.rcm"])
+        report["freshSurvey"].update(sourceSealSHA256=source, settingsSHA256=hashlib.sha256(settings).hexdigest(),
+                                     recordingCheckSHA256=hashlib.sha256(replay).hexdigest())
+        check_stage_report(watch, report, "Fresh Watch")
+
+        tools = toolchain.resolve("sign", crossing)["paths"]
+        verify_stage_package(crossing / "Builds/Stage" / release.APP, expected, tools,
+                             player_native.Bindings(crossing))
+        stage.check()
+    return dict(sourceSealSHA256=source, signed=expected, lifecycle="verified", route="fresh Watch AI vs AI",
+                viewer="public", frames=report["result"]["frames"], board=report["result"]["board"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--build-log", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--wait", type=int, default=600)
+    parser.add_argument("--build-log", type=Path, required=True,
+                        help="Signing log for a new run, or original build output with --verify-build")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", type=Path, help="Fresh private output for a new run")
+    output.add_argument("--verify-build", type=Path, help="Check the Stage build evidence directory offline")
+    parser.add_argument("--wait", type=int)
     route = parser.add_mutually_exclusive_group()
     route.add_argument("--host", action="store_true", help="Host a fresh 1v1 on This Mac only with a private loopback guest")
     route.add_argument("--solo", action="store_true", help="Deploy in a fresh Skirmish and verify a worker command")
@@ -1076,6 +1231,15 @@ def main():
     parser.add_argument("--installed", action="store_true", help="Check the receipt-matched installed player offscreen")
     parser.add_argument("--project", type=Path, help="Verified private workspace containing the signed build")
     args = parser.parse_args()
+    if args.verify_build is not None:
+        require(args.wait is None and args.realtime is None and args.draws is None
+                and not (args.menu or args.solo or args.host or args.supply or args.compact or args.diagnostic_repeat
+                         or args.installed), "--verify-build checks the ordinary build routes only")
+        require(args.verify_build.is_absolute() and args.build_log.is_absolute(),
+                "Use absolute Stage evidence and invocation log paths")
+        print(json.dumps(verify_build(args.verify_build, args.project or ROOT, args.build_log), sort_keys=True))
+        return
+    args.wait = 600 if args.wait is None else args.wait
     check_routes(args.realtime, args.menu, args.solo, args.host, args.draws, args.installed, args.supply, args.compact,
                  args.diagnostic_repeat)
     require(not args.installed or args.menu, "Installed checks require --menu")
@@ -1114,6 +1278,10 @@ def main():
         print("PASS signed Stage controlled repeat", evidence)
     else:
         print("PASS signed Compact companion" if args.compact else "PASS ordinary signed Stage", evidence)
+        if not (args.menu or args.solo or args.host):
+            print("Stage offline lifecycle", sha(evidence))
+        elif args.menu and not (args.installed or args.realtime):
+            print("Stage offline watch", sha(evidence))
 
 
 if __name__ == "__main__":

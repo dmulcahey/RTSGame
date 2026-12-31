@@ -1,5 +1,7 @@
 """Negative controls for the package gate and offscreen completion. Never start a player."""
+from contextlib import redirect_stdout
 import csv
+import io
 import json
 import os
 import re
@@ -37,7 +39,7 @@ class StageSmoke(unittest.TestCase):
                               effective="".join(f"{k}={v}\n" for k,v in defaults.items()))
         self.export = smoke.compiled_settings
         self.inspect = self.enterContext(patch.object(smoke, "compiled_settings",
-                                                      side_effect=lambda project: json.dumps(self.authority)))
+                                                      side_effect=lambda project: json.dumps(self.authority).encode()))
 
     def test_stage_route_requires_explicit_options(self):
         import contextlib
@@ -57,6 +59,200 @@ class StageSmoke(unittest.TestCase):
                         self.assertRaisesRegex(RuntimeError, "receipt boundary"):
                     smoke.main()
                 built.assert_called_once_with(Path("unused"))
+
+    def test_offline_build_verifies_raw_evidence_and_current_stage(self):
+        from PIL import Image
+
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        project, proof = parent / "source", parent / "proof"
+        project.mkdir(mode=0o700)
+        proof.mkdir(mode=0o700)
+        self.copy_menu_inputs(project)
+        harness = "Crossing/Tools/stage_smoke.py"
+        (project / harness).write_bytes(Path(smoke.__file__).read_bytes())
+        actual_files = {key: smoke.sha(project / key) for key in smoke.MENU_INPUTS}
+        executables = sorted(key for key in actual_files if os.access(project / key, os.X_OK))
+        lock = project / "Crossing/Builds/Tools/stage.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        seal = project / smoke.workspace.SEAL
+        seal.write_text(json.dumps(dict(version=1, path=str(project), device=project.stat().st_dev,
+                                        inode=project.stat().st_ino, files=actual_files, executables=executables,
+                                        privateSources="c"*64)))
+        source = smoke.sha(seal)
+        files = {"Contents/" + smoke.release.HOST: ["file", 1, "a"*64, 0o700]}
+        package = (files, "b"*40, "c"*64)
+        self.enterContext(patch.object(smoke.release.source_rights, "inventory_id", return_value="c"*64))
+        signed = smoke.release.package_receipt(*package)
+        (proof / "sign.log").write_text("Ordinary sign output\n" + json.dumps(signed) + "\n")
+        (proof / "after-inputs.json").write_text("{}")
+        lifecycle, menu = proof / "smoke", proof / "menu"
+        captures = menu / "menu"
+        lifecycle.mkdir()
+        captures.mkdir(parents=True)
+        for route in (lifecycle, menu):
+            (route / "process.log").write_text("Normal process output\n")
+        lifecycle_log = lifecycle / "unity.log"
+        lifecycle_log.write_text(LOBBY +
+            "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=905595137 board=A0001111 stamp=10000000B0001111 invalid=refused "
+            "tick=32 guard=12 woodland=0 health=9->4 inputs=8 replay=" + "A"*64 +
+            " retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
+            "Input System module state changed to: Shutdown.\n")
+        life_receipt = lifecycle / "receipt.json"
+        save = lifecycle / smoke.LIFECYCLE_SAVE
+        save.write_bytes(b"isolated lifecycle bytes")
+        life_receipt.write_text(json.dumps(smoke.lifecycle_report(lifecycle, signed)))
+
+        contract = smoke.survey_contract(project)
+        survey = smoke.fresh_survey(project, contract=contract)
+        menu_log = menu / "unity.log"
+        menu_log.write_text(self.menu_log(survey))
+        (captures / "settings.txt").write_text(self.authority["effective"])
+        (captures / "menu.rcm").write_bytes(b"synthetic decoder input")
+        poses = [dict(frame=i, tick=i+1, applied=2, x=i-200 if i>89 else -200,
+                      y=49, z=40, fov=39, range=65, scale=1, width=24, height=16,
+                      qx=.35, qy=0, qz=0, qw=.94) for i in range(smoke.MENU_TICKS)]
+        for i in (330, 540):
+            poses[i].update(range=survey["width"]+100, x=0)
+        poses[390]["range"] = 35
+        poses[462]["range"] = 5.9
+        frames = captures / "frames.csv"
+        with frames.open("w") as output:
+            writer = csv.DictWriter(output, fieldnames=list(poses[0]))
+            writer.writeheader()
+            writer.writerows(poses)
+        self.enterContext(patch.object(smoke, "STAGE_CAPTURE_SIZE", (24, 16)))
+        for i in range(0, smoke.MENU_TICKS, 2):
+            with Image.new("RGB", (24, 16)) as image:
+                image.putpixel((i % 24, 0), (127, i % 255, 0))
+                image.save(captures / f"menu-{i:03}.png")
+
+        checked_settings, checked_replay = menu / smoke.WATCH_SETTINGS, menu / smoke.WATCH_REPLAY
+        checked_settings.write_bytes(contract[1])
+        checked_replay.write_text(json.dumps(self.recorded_menu(survey)))
+        report = smoke.menu_report(menu, signed, None, project, False, contract=contract)
+        report["freshSurvey"] = dict(survey, verifiedRecordingSHA256=smoke.sha(captures / "menu.rcm"),
+                                     sourceSealSHA256=source, settingsSHA256=smoke.sha(checked_settings),
+                                     recordingCheckSHA256=smoke.sha(checked_replay))
+        receipt = menu / "receipt.json"
+        receipt.write_text(json.dumps(report))
+        build_log = parent / "build.log"
+        build_log.write_text(
+            f"Stage local preflight passed in 1.0s, seal {source}\n"
+            f"Stage evidence {proof}\n"
+            "Ordinary build output and unrelated notes\n"
+            f"Stage offline lifecycle {smoke.sha(life_receipt)}\n"
+            f"Stage offline watch {smoke.sha(receipt)}\n"
+            "Stage local build verified in 3.0s\n")
+        invocation = build_log.read_bytes()
+
+        def inputs(root, *, staged, private_sources):
+            self.assertEqual(root, project)
+            self.assertIsNone(staged)
+            self.assertEqual(private_sources, "c"*64)
+            return {key: smoke.sha(root / key) for key in actual_files}, executables
+
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(smoke.stage_guard.INHERITED, None)
+        self.enterContext(patch.object(smoke.workspace, "_checked_files", side_effect=inputs))
+        self.enterContext(patch.object(smoke.toolchain, "resolve", return_value={"paths": {}}))
+        self.enterContext(patch.object(smoke.player_native, "Bindings", return_value=self.bindings))
+        inspect = self.enterContext(patch.object(smoke.release, "inspect", return_value=package))
+        no_player = self.enterContext(patch.object(smoke.isolation, "command", side_effect=AssertionError("launch")))
+        self.inspect.reset_mock()
+
+        def offline(*options):
+            args = ["stage_smoke.py", "--verify-build", str(proof), "--build-log", str(build_log),
+                    "--project", str(project), *options]
+            with patch.object(smoke.sys, "argv", args), redirect_stdout(io.StringIO()) as output:
+                smoke.main()
+            return json.loads(output.getvalue())
+
+        self.assertEqual(offline(), dict(sourceSealSHA256=source, signed=signed, lifecycle="verified",
+                                         route="fresh Watch AI vs AI", viewer="public", frames=541, board="A0001111"))
+        inspect.assert_called_once_with(project / "Crossing/Builds/Stage" / smoke.release.APP, {}, bindings=self.bindings)
+        inspect.reset_mock()
+        with self.assertRaisesRegex(ValueError, "ordinary build routes only"):
+            offline("--solo")
+        for change, diagnostic in (
+                (lambda raw: raw.replace(source.encode(), b"0"*64), "Wrong or stale Stage source seal"),
+                (lambda raw: raw + b"Stage offline watch " + b"0"*64 + b"\n", "duplicate build anchor"),
+                (lambda raw: raw.replace(str(proof).encode(), str(menu).encode()), "Wrong or incomplete Stage invocation"),
+                (lambda raw: raw.replace(b"Stage local build verified", b"Stage local build started"), "Missing, malformed or duplicate")):
+            try:
+                build_log.write_bytes(change(invocation))
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    offline()
+            finally:
+                build_log.write_bytes(invocation)
+
+        for file, change, diagnostic in (
+                (receipt, lambda raw: raw.replace(b'"installed": false', b'"installed": 0'), "Fresh Watch receipt"),
+                (receipt, lambda raw: raw.replace(b'"sourceSealSHA256": "' + source.encode(), b'"sourceSealSHA256": "' + b"0"*64),
+                 "Fresh Watch receipt"),
+                (proof / "after-inputs.json", lambda raw: b'{"invented":1}', "Stage import writes differ"),
+                (proof / "sign.log", lambda raw: raw.replace(b"b"*40, b"d"*40), "Lifecycle receipt"),
+                (project / smoke.BOARD, lambda raw: raw + b"\n", "Staged input changed"),
+                (save, lambda raw: raw + b"changed", "Lifecycle receipt does not match"),
+                (save, lambda raw: b"", "empty isolated save"),
+                (lifecycle_log, lambda raw: raw.replace(b"seed=905595137", b"seed=1"), "Wrong Stage lifecycle seed"),
+                (captures / "menu-462.png", lambda raw: (captures / "menu-084.png").read_bytes(),
+                 "Repeated required menu view"),
+                (lifecycle_log, lambda raw: raw.replace(b"reads=revoked", b"reads=held"), "Incomplete Stage run"),
+                (menu_log, lambda raw: raw.replace(b"pov=-1", b"pov=0"), "Missing, malformed or duplicate menu evidence"),
+                (menu_log, lambda raw: raw.replace(b"repeated=False", b"repeated=True"), "Wrong entropy source"),
+                (menu_log, lambda raw: raw + b"Stage solo draw=-7\n", "Mixed Stage routes"),
+                (checked_replay, lambda raw: raw.replace(b"10000000B0001111", b"11000000B1001111"), "Menu recording SurveyStamp"),
+                (frames, lambda raw: b"\n".join(raw.splitlines()[:-1]), "Missing menu frames")):
+            with self.subTest(file=file.name, diagnostic=diagnostic):
+                before = file.read_bytes()
+                after = change(before)
+                self.assertNotEqual(before, after)
+                try:
+                    file.write_bytes(after)
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        offline()
+                finally:
+                    file.write_bytes(before)
+
+        frame = captures / "menu-054.png"
+        before = frame.read_bytes()
+        frame.unlink()
+        try:
+            with self.assertRaisesRegex(ValueError, "Wrong set of menu captures"):
+                offline()
+            frame.symlink_to(captures / "menu-056.png")
+            with self.assertRaisesRegex(ValueError, "Link in"):
+                offline()
+        finally:
+            if frame.is_symlink():
+                frame.unlink()
+            frame.write_bytes(before)
+        inspect.assert_not_called()
+
+        # Rehashing a real raw change into its receipt leaves the independent invocation digest unchanged.
+        old_receipt = receipt.read_bytes()
+        with Image.new("RGB", (24, 16), (1, 2, 3)) as image:
+            image.putpixel((8, 4), (5, 6, 7))
+            image.save(frame)
+        try:
+            altered = json.loads(old_receipt)
+            altered["evidence"][frame.name] = smoke.sha(frame)
+            receipt.write_text(json.dumps(altered))
+            with self.assertRaisesRegex(ValueError, "Fresh Watch receipt differs from its invocation"):
+                offline()
+        finally:
+            frame.write_bytes(before)
+            receipt.write_bytes(old_receipt)
+
+        # Agreeing reports and sign logs cannot substitute for inspecting the actual package.
+        inspect.return_value = files, "d"*40, "c"*64
+        with self.assertRaisesRegex(ValueError, "Signed Stage mismatch.*cdhash"):
+            offline()
+        inspect.return_value = package
+        self.assertEqual(offline()["frames"], 541)
+        no_player.assert_not_called()
+        self.inspect.assert_not_called()
 
     def test_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,7 +274,7 @@ class StageSmoke(unittest.TestCase):
 
     def test_completion(self):
         text = (LOBBY+
-                "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=1 board=A0001111 stamp=10000000B0001111 invalid=refused "
+                "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=905595137 board=A0001111 stamp=10000000B0001111 invalid=refused "
                 "tick=32 guard=12 woodland=0 health=9->4 inputs=8 replay="+"A"*64+" retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
                 "Input System module state changed to: Shutdown.\n")
         result = smoke.results(text)
@@ -86,7 +282,7 @@ class StageSmoke(unittest.TestCase):
         self.assertEqual(result["closed"], "combined")
         self.assertEqual((result["save"], result["refusal"], result["reads"]), ("confirmed", "reported", "revoked"))
         for original, changed in (("IL2CPP","other"), ("Metal","Null"), ("ClientWorkerNativeJobs","NonThreaded"),
-                                  (" stamp=10000000B0001111",""), ("B0001111","B0001110"),
+                                  (" stamp=10000000B0001111",""), ("B0001111","B0001110"), ("seed=905595137","seed=1"),
                                   ("refused","accepted"), ("health=9->4","health=9->9"), ("health=9->4","health=9->10"),
                                   ("guard=12","guard=0"), ("woodland=0","actor=0"), ("retired=2","retired=1"),
                                   ("save=confirmed", "save=unknown"), ("refusal=reported", "refusal=lost"),
@@ -696,7 +892,7 @@ class StageSmoke(unittest.TestCase):
                     log = folder / row["key"] / "output.log"
                     log.parent.mkdir(parents=True)
                     log.write_text(json.dumps(cases[row["key"]]))
-                    row.update(inputs={os.path.relpath(path, cwd / "Crossing"):digest}, pass_lines=0, status=0,
+                    row.update(inputs={os.path.relpath(path, cwd / "Crossing"):digest}, pass_lines=0, recorded=[], status=0,
                                log=smoke.sha(log), outcome=smoke.sha(log))
                 profile = dict(profile=dict(TargetPath=str(folder / "Checks.dll")))
                 build = folder / "build.json"
@@ -1017,10 +1213,9 @@ class StageSmoke(unittest.TestCase):
             self.copy_menu_inputs(project)
             self.enterContext(patch.object(watch, "ROOT", project))
             self.enterContext(patch.object(watch.isolation, "_player_budget_valid", return_value=True))
-            with patch.object(watch, "surveyed_camera", return_value=False), self.assertRaisesRegex(ValueError,"camera"):
-                watch.parse_case(args)
-            with patch.object(watch, "surveyed_camera", return_value=True):
-                job = watch.parse_case(args)
+            with self.assertRaisesRegex(ValueError, "camera or draw"):
+                watch.parse_case([*args[:-1], "615"])
+            job = watch.parse_case(args)
             self.inspect.assert_not_called()
             self.enterContext(patch.object(watch, "PLAYER", camera))
             self.enterContext(patch.object(watch.os, "access", return_value=True))
@@ -1029,7 +1224,7 @@ class StageSmoke(unittest.TestCase):
             self.enterContext(patch.object(watch, "player_stamp", return_value="sealed"))
             self.enterContext(patch.object(watch, "prepare_case", return_value=({}, None)))
             capture = self.enterContext(patch.object(watch, "capture", return_value={}))
-            with patch.dict(self.limits, LowestY=-1398000), self.assertRaisesRegex(ValueError, "survey dimensions"):
+            with patch.dict(self.limits, LowestY=-1397999), self.assertRaisesRegex(ValueError, "standard survey bounds"):
                 watch._single(job)
             capture.assert_not_called()
             self.inspect.reset_mock()
@@ -1167,20 +1362,25 @@ class StageSmoke(unittest.TestCase):
                           evidence={"menu.rcm": smoke.sha(path)})
             with patch.object(smoke, "ROOT", project), patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke.isolation, "producer"), patch.object(smoke, "run_player", return_value=report) as run, \
-                    patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(survey))) as verify:
+                    patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(survey)).encode()) as verify:
                 self.inspect.reset_mock()
                 receipt = smoke.exercise(project, {}, 0, menu=True)
                 self.inspect.assert_called_once_with(project)
                 self.assertEqual(smoke.fresh_survey(project, contract=run.call_args.kwargs["contract"]), survey)
                 self.assertEqual(receipt["freshSurvey"]["sourceSealSHA256"], smoke.sha(seal))
                 self.assertNotIn("repeatedSurvey", receipt)
+                bound = receipt["freshSurvey"].copy()
+                for field, file in (("settingsSHA256", smoke.WATCH_SETTINGS), ("recordingCheckSHA256", smoke.WATCH_REPLAY)):
+                    self.assertEqual(bound.pop(field), smoke.sha(project / file))
+                self.assertEqual(json.loads((project / smoke.WATCH_SETTINGS).read_bytes()), self.authority)
+                self.assertEqual(json.loads((project / smoke.WATCH_REPLAY).read_bytes()), self.recorded_menu(survey))
                 repeat = self.menu_log(survey).replace("repeated=False", "repeated=True")
                 run.return_value = dict(result=smoke.menu_result(repeat, [-7, 1], project=project),
                                         evidence={"menu.rcm": smoke.sha(path)})
                 for installed in (False, True):
                     replayed = smoke.exercise(project, {}, 0, menu=True, draws=[-7, 1], installed=installed)
                     self.assertNotIn("freshSurvey", replayed)
-                    self.assertEqual(replayed["repeatedSurvey"], receipt["freshSurvey"])
+                    self.assertEqual(replayed["repeatedSurvey"], bound)
                 with self.assertRaisesRegex(ValueError, "Wrong Stage route"):
                     smoke.exercise(project, {}, 0, menu=True)
                 run.return_value = report
