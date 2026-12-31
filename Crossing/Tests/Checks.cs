@@ -35,7 +35,11 @@ internal static partial class Checks
     private static Action[] ScenarioProbes() => new Action[]
     {
         MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
-        DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
+        DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks,
+        Duel.CheckAbsentOrders, DuelChecks.CheckEnumEncoding, DuelChecks.ReplayRecovery,
+        DuelChecks.RecordingProvenance, DuelChecks.ControllerHistory, DuelChecks.PausedRecording,
+        DuelChecks.BranchChecks, DuelChecks.SyntheticInputs, DuelChecks.BlockedTurnWithoutWorks,
+        DuelChecks.BlockedTurnStandard, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
         DuelChecks.MatchStorageChecks, DuelChecks.StorageInputs, DuelChecks.MatchCapacityChecks,
         DuelChecks.CapacityDecisions, DuelChecks.CapacityTransportEnvelope,
         DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,

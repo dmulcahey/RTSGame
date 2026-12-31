@@ -134,7 +134,7 @@ namespace Crossing
         }
 
         private enum SignedCode : short { Negative=-1 }
-        private static void CheckEnumEncoding()
+        internal static void CheckEnumEncoding()
         {
             const int count=byte.MaxValue+1;
             using var stream=new MemoryStream((count+1)*sizeof(int));
@@ -221,16 +221,6 @@ namespace Crossing
 
         internal static void RecordingChecks()
         {
-            Duel.CheckAbsentOrders();
-            CheckEnumEncoding();
-            ReplayRecovery();
-            RecordingProvenance();
-            ControllerHistory();
-            PausedRecording();
-            BranchChecks();
-            SyntheticInputs();
-            BlockedTurn(Preset((GridField("worksEnabled"), 0)));
-            BlockedTurn(RidgeConfig.Standard);
             int seed = 68231;
             var map = RidgeMap.Generate(seed);
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, survey:map, deployments:7);
@@ -358,6 +348,9 @@ namespace Crossing
         // An empty support array used to republish unchanged terrain on the
         // first restored tick, resetting the stalled worker's avoidance path.
         // Exercise the empty layer explicitly and repeat with ordinary works.
+        internal static void BlockedTurnWithoutWorks() => BlockedTurn(Preset((GridField("worksEnabled"), 0)));
+        internal static void BlockedTurnStandard() => BlockedTurn(RidgeConfig.Standard);
+
         private static void BlockedTurn(RidgeConfig rules)
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, deployments:7);
@@ -394,7 +387,7 @@ namespace Crossing
             Console.WriteLine($"PASS verified blocked worker continuation, works={rules.WorksEnabled}, ticks {turn}–{game.Tick}");
         }
 
-        private static void SyntheticInputs()
+        internal static void SyntheticInputs()
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
             using var recorder = game.Record(watch:true);
@@ -418,7 +411,7 @@ namespace Crossing
             Console.WriteLine("PASS rejected changed held step, decision and fixture results");
         }
 
-        private static void ControllerHistory()
+        internal static void ControllerHistory()
         {
             const int seed = 68231;
             var rules = CapacityRules(("thinkTicks", 60), ("reactionTicks", 15));
@@ -532,7 +525,7 @@ namespace Crossing
             }
         }
 
-        private static void ReplayRecovery()
+        internal static void ReplayRecovery()
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
             using var recording = game.Record(2, 1, watch:true);
@@ -564,7 +557,7 @@ namespace Crossing
             Console.WriteLine("PASS failed cursor retries, Watch recovery and identical repeated seeks");
         }
 
-        private static void RecordingProvenance()
+        internal static void RecordingProvenance()
         {
             const int seed = 5139;
             var map = RidgeMap.Generate(seed);
@@ -592,6 +585,9 @@ namespace Crossing
             Require(RidgeMap.TryBlueprint(map.Blueprint(),out var chart) && !chart.SourceSeed.HasValue &&
                 chart.SameSurvey(map),"Saved public survey changed geometry or inferred a roll seed");
             var imported = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:chart);
+            // The public chart has no private deposit draw. Fork the actual
+            // occupied position before the recorder adds any seed annotation.
+            var occupied=imported.CaptureCheckpoint();
             using var annotated = imported.Record(seed:seed);
             Require(imported.SourceSeed == null && annotated.Capture().Seed == seed,
                 "Lost supplied provenance for an unseeded blueprint");
@@ -600,14 +596,21 @@ namespace Crossing
             Require(imported.SourceSeed==null && local.SourceSeed==seed &&
                 continuation.Capture().Encode().SequenceEqual(annotated.Capture().Encode()),
                 "Checkpoint lost the annotation or relabeled the original blueprint");
-            var replacement=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:chart);
-            using var attached=replacement.Continue(annotated.Capture());
+            var journal=annotated.Capture();
+            var changed=occupied.Restore();
+            Require(changed.Apply(0,Ready) && changed.Tick==journal.EndTick, "Same-tick provenance control");
+            var denied=changed.SaveState();
+            RejectRecording(()=>changed.Continue(journal),"an unrelated same-tick position on the same survey");
+            Require(changed.Recording==null && changed.SourceSeed==null && changed.SaveState().SequenceEqual(denied),
+                "Refused continuation changed the position or its provenance");
+            var replacement=occupied.Restore();
+            using var attached=replacement.Continue(journal);
             Require(replacement.SourceSeed==null && replacement.CaptureCheckpoint().Restore().SourceSeed==seed,
                 "Checkpoint lost a resumed journal annotation");
             Console.WriteLine("PASS generated and restored survey identity, continuation and archive bytes");
         }
 
-        private static void BranchChecks()
+        internal static void BranchChecks()
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, survey:RidgeMap.Generate(5139));
             using var capture = game.Record(60, 20, true);
@@ -703,7 +706,7 @@ namespace Crossing
             Console.WriteLine("PASS exact restored field history and same-tick player suffix");
         }
 
-        private static void PausedRecording()
+        internal static void PausedRecording()
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true, deployments:7);
             using var recorder = game.Record(10, 2);
