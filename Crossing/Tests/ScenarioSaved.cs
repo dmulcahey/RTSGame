@@ -336,6 +336,13 @@ namespace Crossing
                     Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
                 }
 
+                internal void Branch(string id, Duel game, string mode)
+                {
+                    if (!Used.Contains(id) || string.IsNullOrWhiteSpace(mode) || game.Recording is not MatchRecording trace)
+                        throw new InvalidDataException($"Missing recorded branch for {id}/{mode}.");
+                    Active.Add(trace, (id + "/" + mode, trace.InputCount, State(game, Encoding.UTF8.GetBytes(mode))));
+                }
+
                 internal void Direct(string id, object inputs, Duel game, string mode,
                     Func<(byte[] Evidence, int Commands)> run, bool validEndReport)
                 {
@@ -432,6 +439,9 @@ namespace Crossing
 
             // Forked recordings belong to the originating recipe. Direct controls
             // exercise the owner without publishing an invalid state to a replay.
+            internal static void CompareBranch(string id, Duel game, string mode) =>
+                comparison.Value?.Branch(id, game, mode);
+
             internal static void CompareDirect<T>(string id, T inputs, Duel game, string mode,
                 Func<(byte[] Evidence, int Commands)> run, bool validEndReport) where T : class
             {

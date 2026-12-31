@@ -373,7 +373,7 @@ namespace Crossing
         private static void StandingSalvage()
         {
             const int seat=0, scrap=7;
-            var (game,inputs)=Scenario.Situation.Load<CargoProjectionInputs>("cargo-projection-solo");
+            var (game,inputs)=Scenario.Situation.Load<CargoProjectionInputs>("cargo-projection-solo",startGameplay:false);
             using var recording=game.Recording!;
             Require(inputs.Solo,"The standing salvage control must start in the same Solo yard");
             int victim=inputs.Victim;
@@ -386,39 +386,50 @@ namespace Crossing
             int wreckBefore=yard.Wrecks.Single(w=>w.Id==victim).Amount;
             Require(yard.Layout.FreePlacement && game.CheckpointTerrain.HasPrivateDeposits &&
                 initialOre>scrap && wreckBefore>scrap,"Missing occupied salvage yard with usable home mineral");
-            Order(game,seat,Maneuver.Recover,worker,victim);
-            CargoWait(game,yard,victim,worker,worker,config.SalvageTicks+2*Duel.Rate,
-                ()=>Actor(game,seat,worker).Scrap>0,"Recover loose salvage at the occupied yard");
-            var lifted=game.StandingSalvageClaim(worker);
-            Require(lifted.LoadNode==homeNode && lifted.DropOnly && lifted.Slot<0 &&
-                Actor(game,seat,worker) is {Cargo:scrap,Scrap:scrap,CargoKind:0},
-                $"Recovery did not carry loose scrap from the wreck. {game.CargoRoute(worker)}");
-            Order(game,seat,Maneuver.Stop,worker);
-            var stopped=game.View(seat);
-            var stoppedClaim=game.StandingSalvageClaim(worker);
-            Require(stopped.ReportedContact(worker) is {State:Work.Idle,Duty:Duty.Off,NodeId:-1,Cargo:scrap,Scrap:scrap} &&
-                stoppedClaim.LoadNode==homeNode && stoppedClaim.Slot<0 && stoppedClaim.Receiver<0 &&
-                stopped.Wrecks.Single(w=>w.Id==victim).Amount==wreckBefore-scrap &&
-                game.SeamStock(homeNode)==initialOre && stopped.Stock==yard.Stock &&
-                stopped.Salvaged==0 && stopped.Delivered==0,
-                $"Stop did not leave an unpaid physical recovery load. {game.CargoRoute(worker)}");
+            using(Scenario.TimedGameplay(game,"recover-and-stop"))
+            {
+                Order(game,seat,Maneuver.Recover,worker,victim);
+                CargoWait(game,yard,victim,worker,worker,config.SalvageTicks+2*Duel.Rate,
+                    ()=>Actor(game,seat,worker).Scrap>0,"Recover loose salvage at the occupied yard");
+                var lifted=game.StandingSalvageClaim(worker);
+                Require(lifted.LoadNode==homeNode && lifted.DropOnly && lifted.Slot<0 &&
+                    Actor(game,seat,worker) is {Cargo:scrap,Scrap:scrap,CargoKind:0},
+                    $"Recovery did not carry loose scrap from the wreck. {game.CargoRoute(worker)}");
+                Order(game,seat,Maneuver.Stop,worker);
+                var stopped=game.View(seat);
+                var stoppedClaim=game.StandingSalvageClaim(worker);
+                Require(stopped.ReportedContact(worker) is {State:Work.Idle,Duty:Duty.Off,NodeId:-1,Cargo:scrap,Scrap:scrap} &&
+                    stoppedClaim.LoadNode==homeNode && stoppedClaim.Slot<0 && stoppedClaim.Receiver<0 &&
+                    stopped.Wrecks.Single(w=>w.Id==victim).Amount==wreckBefore-scrap &&
+                    game.SeamStock(homeNode)==initialOre && stopped.Stock==yard.Stock &&
+                    stopped.Salvaged==0 && stopped.Delivered==0,
+                    $"Stop did not leave an unpaid physical recovery load. {game.CargoRoute(worker)}");
+            }
 
             var manual=game.CaptureCheckpoint().Restore();
             using var manualRecording=Scenario.Record(manual);
-            Order(manual,seat,Maneuver.Gather,worker,homeNode);
+            Scenario.Situation.CompareBranch("cargo-projection-solo",manual,"manual-gather");
+            using(Scenario.TimedGameplay(manual,"manual-gather-order"))
+                Order(manual,seat,Maneuver.Gather,worker,homeNode);
 
-            Order(game,seat,Maneuver.Duty,worker,(int)Duty.Alloy);
-            game.Step();
-            var resumed=Actor(game,seat,worker);
-            var booked=game.StandingSalvageClaim(worker);
-            Require(resumed is {State:Work.Return,Duty:Duty.Alloy,Cargo:scrap,Scrap:scrap} &&
-                booked.Receiver==home.Id,
-                $"Alloy duty did not return the stopped salvage. {game.CargoRoute(worker)}");
-            Console.WriteLine($"Standing salvage tick {game.Tick}, home mineral {homeNode}, published node {resumed.NodeId}, " +
-                $"reserved slot {booked.Slot}, drop-only {booked.DropOnly}, {game.CargoRoute(worker)}");
+            Contact resumed;
+            (int LoadNode,int Slot,bool DropOnly,int Receiver) booked;
+            using(Scenario.TimedGameplay(game,"standing-duty-order"))
+            {
+                Order(game,seat,Maneuver.Duty,worker,(int)Duty.Alloy);
+                game.Step();
+                resumed=Actor(game,seat,worker);
+                booked=game.StandingSalvageClaim(worker);
+                Require(resumed is {State:Work.Return,Duty:Duty.Alloy,Cargo:scrap,Scrap:scrap} &&
+                    booked.Receiver==home.Id,
+                    $"Alloy duty did not return the stopped salvage. {game.CargoRoute(worker)}");
+                Console.WriteLine($"Standing salvage tick {game.Tick}, home mineral {homeNode}, published node {resumed.NodeId}, " +
+                    $"reserved slot {booked.Slot}, drop-only {booked.DropOnly}, {game.CargoRoute(worker)}");
+            }
             var checkpoint=game.CaptureCheckpoint();
             var restored=checkpoint.Restore();
             using var restoredRecording=Scenario.Record(restored);
+            Scenario.Situation.CompareBranch("cargo-projection-solo",restored,"standing-restore");
             Require(checkpoint.State.SequenceEqual(restored.SaveState()) &&
                 restored.StandingSalvageClaim(worker)==booked,
                 "Restoring an in-flight salvage load changed its reservation");
@@ -438,24 +449,30 @@ namespace Crossing
                     delivered.Cargo==0 && branch.SeamStock(homeNode)==initialOre,
                     $"Salvage changed ore or was credited away from the receiver. {branch.CargoRoute(worker)}");
             }
-            Settle(game,"Standing salvage did not settle");
-            Settle(restored,"Restored standing salvage did not settle");
-            Settle(manual,"An explicit Gather did not unload its existing salvage");
-            Require(game.Tick==restored.Tick && game.SaveState().SequenceEqual(restored.SaveState()),
-                "Restored standing salvage diverged through settlement");
+            using(Scenario.TimedGameplay(game,"standing-return"))
+                Settle(game,"Standing salvage did not settle");
+            using(Scenario.TimedGameplay(restored,"restored-return"))
+                Settle(restored,"Restored standing salvage did not settle");
+            Contact ore;
+            using(Scenario.TimedGameplay(manual,"manual-return-and-extraction"))
+            {
+                Settle(manual,"An explicit Gather did not unload its existing salvage");
+                Require(game.Tick==restored.Tick && game.SaveState().SequenceEqual(restored.SaveState()),
+                    "Restored standing salvage diverged through settlement");
 
-            Order(manual,seat,Maneuver.Gather,worker,homeNode);
-            var gather=Actor(manual,seat,worker);
-            var pickup=Enumerable.Range(0,RidgeLayout.SlotCount)
-                .Select(i=>yard.Layout.PickupAt(homeNode,i)).ToArray();
-            Require(gather.State==Work.Gather && gather.NodeId==homeNode && gather.Cargo==0 &&
-                pickup.Contains((gather.TargetX,gather.TargetY)),"Explicit ore order did not claim a surveyed pickup");
-            CargoWait(manual,yard,victim,worker,worker,OpeningLimit+WorkLegTicks(manual,seat,gather),
-                ()=>Actor(manual,seat,worker).Cargo>0,"Explicit Gather did not extract the new ore load");
-            var ore=Actor(manual,seat,worker);
-            Require(ore.Cargo>0 && ore.Scrap==0 && pickup.Any(p=>At(ore,p)) &&
-                manual.SeamStock(homeNode)==initialOre-ore.Cargo && manual.View(seat).Salvaged==scrap,
-                "Explicit Gather lost the distinction between new ore and recovered scrap");
+                Order(manual,seat,Maneuver.Gather,worker,homeNode);
+                var gather=Actor(manual,seat,worker);
+                var pickup=Enumerable.Range(0,RidgeLayout.SlotCount)
+                    .Select(i=>yard.Layout.PickupAt(homeNode,i)).ToArray();
+                Require(gather.State==Work.Gather && gather.NodeId==homeNode && gather.Cargo==0 &&
+                    pickup.Contains((gather.TargetX,gather.TargetY)),"Explicit ore order did not claim a surveyed pickup");
+                CargoWait(manual,yard,victim,worker,worker,OpeningLimit+WorkLegTicks(manual,seat,gather),
+                    ()=>Actor(manual,seat,worker).Cargo>0,"Explicit Gather did not extract the new ore load");
+                ore=Actor(manual,seat,worker);
+                Require(ore.Cargo>0 && ore.Scrap==0 && pickup.Any(p=>At(ore,p)) &&
+                    manual.SeamStock(homeNode)==initialOre-ore.Cargo && manual.View(seat).Salvaged==scrap,
+                    "Explicit Gather lost the distinction between new ore and recovered scrap");
+            }
 
             Require(booked.Slot<0 && booked.DropOnly && resumed.NodeId<0,
                 $"Standing salvage reserved ore before settlement: mineral {homeNode}, slot {booked.Slot}. " +
@@ -531,7 +548,8 @@ namespace Crossing
         private static void FixedSalvage(int index)
         {
             const int scrap=7;
-            var (game,sample)=Scenario.Situation.Load<FixedSalvageInputs>($"cargo-projection-fixed-{index}");
+            string id=$"cargo-projection-fixed-{index}";
+            var (game,sample)=Scenario.Situation.Load<FixedSalvageInputs>(id,startGameplay:false);
             Require(sample.Sample==index,"Saved fixed salvage case changed");
             var estate=game.CheckpointTerrain;
             var rules=game.Config;
@@ -543,41 +561,52 @@ namespace Crossing
             Require(wreckBefore>scrap,"Fixed salvage needs a partial wreck lift");
             var minerals=Enumerable.Range(0,estate.SiteTotal).Select(game.SeamStock).ToArray();
             using var recording=game.Recording!;
-            Order(game,seat,Maneuver.Recover,worker,wreck);
-            Until(game,rules.SalvageTicks+2,()=>Actor(game,seat,worker).Scrap>0 ||
-                Actor(game,seat,worker).Standby==Standby.NoLane,"Fixed salvage did not evaluate its service lane");
-
-            if(!sample.HomeOpen && (!sample.Known || sample.Blocked))
+            int node,returnTicks;
+            Duel restored;
+            (int LoadNode,int Slot,bool DropOnly,int Receiver) claim;
+            using(Scenario.TimedGameplay(game,"fixed-salvage"))
             {
-                Advance(game,2);
-                var held=game.View(seat);
-                Require(Actor(game,seat,worker) is {State:Work.Salvage,Standby:Standby.NoLane,Cargo:0,Scrap:0,NodeId:-1} &&
-                    held.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore && held.Stock==before.Stock &&
-                    held.Salvaged==before.Salvaged && held.Delivered==before.Delivered,
-                    $"A hidden or blocked fixed lane lifted scrap. {sample} {game.CargoRoute(worker)}");
-                CapacityReplay(recording,game);
-                Console.WriteLine($"PASS fixed salvage {index} held without lifting or crediting scrap");
-                return;
-            }
+                Order(game,seat,Maneuver.Recover,worker,wreck);
+                Until(game,rules.SalvageTicks+2,()=>Actor(game,seat,worker).Scrap>0 ||
+                    Actor(game,seat,worker).Standby==Standby.NoLane,"Fixed salvage did not evaluate its service lane");
 
-            int node=sample.HomeOpen ? home : alternate;
-            var claim=game.StandingSalvageClaim(worker);
-            var carried=game.View(seat);
-            Require(claim.LoadNode==node && claim.Receiver==receiver && !claim.DropOnly &&
-                (uint)claim.Slot<RidgeLayout.SlotCount &&
-                (!sample.HomeOpen || claim.Slot==RidgeLayout.SlotCount/2) &&
-                Actor(game,seat,worker) is {Cargo:scrap,Scrap:scrap} &&
-                carried.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore-scrap && carried.Stock==before.Stock,
-                $"Fixed salvage selected a different lane or paid before arrival. {sample} {game.CargoRoute(worker)}");
-            var midstream=game.CaptureCheckpoint();
-            var restored=midstream.Restore();
-            Require(midstream.State.SequenceEqual(restored.SaveState()) &&
-                restored.StandingSalvageClaim(worker)==claim,"Fixed salvage lost its claim on restore");
-            while(game.Tick-carried.Tick<30*Duel.Rate && Actor(game,seat,worker).Scrap!=0)
-            {
-                game.Step();
-                restored.Step();
+                if(!sample.HomeOpen && (!sample.Known || sample.Blocked))
+                {
+                    Advance(game,2);
+                    var held=game.View(seat);
+                    Require(Actor(game,seat,worker) is {State:Work.Salvage,Standby:Standby.NoLane,Cargo:0,Scrap:0,NodeId:-1} &&
+                        held.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore && held.Stock==before.Stock &&
+                        held.Salvaged==before.Salvaged && held.Delivered==before.Delivered,
+                        $"A hidden or blocked fixed lane lifted scrap. {sample} {game.CargoRoute(worker)}");
+                    CapacityReplay(recording,game);
+                    Console.WriteLine($"PASS fixed salvage {index} held without lifting or crediting scrap");
+                    return;
+                }
+
+                node=sample.HomeOpen ? home : alternate;
+                claim=game.StandingSalvageClaim(worker);
+                var carried=game.View(seat);
+                Require(claim.LoadNode==node && claim.Receiver==receiver && !claim.DropOnly &&
+                    (uint)claim.Slot<RidgeLayout.SlotCount &&
+                    (!sample.HomeOpen || claim.Slot==RidgeLayout.SlotCount/2) &&
+                    Actor(game,seat,worker) is {Cargo:scrap,Scrap:scrap} &&
+                    carried.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore-scrap && carried.Stock==before.Stock,
+                    $"Fixed salvage selected a different lane or paid before arrival. {sample} {game.CargoRoute(worker)}");
+                var midstream=game.CaptureCheckpoint();
+                restored=midstream.Restore();
+                Require(midstream.State.SequenceEqual(restored.SaveState()) &&
+                    restored.StandingSalvageClaim(worker)==claim,"Fixed salvage lost its claim on restore");
+                while(game.Tick-carried.Tick<30*Duel.Rate && Actor(game,seat,worker).Scrap!=0)
+                    game.Step();
+                returnTicks=game.Tick-carried.Tick;
             }
+            Scenario.Situation.CompareDirect(id,sample,restored,"fixed-restored-return",()=>
+            {
+                int tick=restored.Tick;
+                using(Scenario.TimedGameplay(restored,"fixed-restored-return"))
+                    Advance(restored,returnTicks);
+                return (BitConverter.GetBytes(restored.Tick-tick),0);
+            },validEndReport:true);
             var paid=game.View(seat);
             var arrival=estate.DeliveryAt(pad,claim.Slot,estate.NorthFace(pad,node));
             var workerAfter=Actor(game,seat,worker);
@@ -608,102 +637,112 @@ namespace Crossing
 
         private static void SoloProjectionSettlement()
         {
-            var (game,inputs)=Scenario.Situation.Load<CargoProjectionInputs>("cargo-projection-solo");
+            var (game,inputs)=Scenario.Situation.Load<CargoProjectionInputs>("cargo-projection-solo",startGameplay:false);
             using var recording=game.Recording!;
             Require(inputs.Solo,"Mixed cargo projection needs the Solo authority");
-            int victim=inputs.Victim;
-            var estate=game.CheckpointSurvey;
-            var config=game.Config;
-            var yard=game.View(0);
-            int node=RidgeLayout.HomeNode(yard.HomePad), initial=game.SeamStock(node);
-            var crew=yard.Units.Where(u=>u.Seat==0 && u.Kind==Hull.Worker).ToArray();
-            int salvager=crew[0].Id, miner=crew[1].Id, empty=crew[2].Id;
-            int recoverable=yard.Wrecks.Single(w=>w.Id==victim).Amount;
-            Order(game,0,Maneuver.Recover,salvager,victim);
-            CargoWait(game,yard,victim,salvager,miner,config.SalvageTicks+2*Duel.Rate,()=>Actor(game,0,salvager).Scrap>0,
-                "Wreck did not yield physical scrap");
-            Order(game,0,Maneuver.Stop,salvager);
-            var held=game.View(0);
-            Require(held.Wrecks.Single(w=>w.Id==victim).Amount==recoverable-7 &&
-                game.SeamStock(node)==initial && held.Stock==yard.Stock && held.Salvaged==0 &&
-                held.Delivered==0 && Actor(game,0,empty).Cargo==0 &&
-                game.View(1).ReportedContact(salvager)==null,"Recovery disclosed, extracted or paid early");
-            CargoSelection(held,1,7,0,salvager);
-            CargoSelection(held,1,0,0,empty);
-            CargoSelection(held,2,7,0,salvager,empty);
-            CargoSelection(held,2,7,0,empty,salvager,salvager);
-            CargoSelection(held,2,7,0,Own(game,0,Hull.Patrol).Id,salvager);
-            CargoPacket(held,salvager);
-            CargoCheckpoint(game,salvager);
-
-            // A new load quote must not reclassify the first carrier's scrap.
-            Adjust(game,GridField("alloyLoad"),3);
-            Order(game,0,Maneuver.Gather,miner,node);
-            var trip=Actor(game,0,miner);
-            var points=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>yard.Layout.PickupAt(node,i)).ToArray();
-            Require(trip.NodeId==node && trip.State==Work.Gather && trip.Cargo==0 &&
-                points.Contains((trip.TargetX,trip.TargetY)) && held.Remaining[node]==initial,
-                $"Worker #{miner} was not sent to a surveyed pickup. {game.CargoRoute(miner)}");
-            // The second hand starts across the HQ. The opening bound alone
-            // is shorter than its ordered walk. Charge one measured outbound
-            // leg only, never renew the budget for traffic, and retain the
-            // original deadline as a progress and unpaid-cargo check.
-            int travel=WorkLegTicks(game,0,trip);
-            int progress=game.Tick+OpeningLimit;
-            int limit=travel+game.Config.GatherTicks>OpeningLimit ? checked(OpeningLimit+travel) : OpeningLimit;
-            CargoWait(game,yard,victim,salvager,miner,limit,()=>
+            Duel replay;
+            DuelView paid;
+            int miner,node,initial;
+            string outcome;
+            using(Scenario.TimedGameplay(game,"cargo-projection"))
             {
-                var hand=Actor(game,0,miner);
-                if(game.Tick==progress && hand.Cargo==0)
-                    Require(hand.State==Work.Gather && hand.NodeId==node && !hand.RouteHeld &&
-                        !At(hand,(trip.X,trip.Y)) && game.SeamStock(node)==initial &&
-                        game.View(0).Stock==yard.Stock && Actor(game,0,salvager).Scrap==7,
-                        $"No unpaid approach by {progress}. {game.CargoRoute(miner)}");
-                return hand.Cargo>0;
-            },"Second worker did not extract ore");
-            var reached=game.View(0);
-            var loaded=reached.ReportedContact(miner)!;
-            Require(loaded.State==Work.Return && loaded.NodeId==node && points.Any(p=>At(loaded,p)) &&
-                reached.Observed(node) && reached.Remaining[node]==initial-3 && game.SeamStock(node)==initial-3,
-                $"Worker #{miner} did not extract at the assigned mineral. {game.CargoRoute(miner)}");
-            Order(game,0,Maneuver.Stop,miner);
-            var mixed=game.View(0);
-            var raw=mixed.ReportedContact(miner)!;
-            Require(game.SeamStock(node)==initial-3 && (raw.Cargo,raw.CargoKind,raw.Scrap)==(3,0,0) &&
-                mixed.Stock==yard.Stock && mixed.Delivered==0 && mixed.Salvaged==0 &&
-                mixed.ReportedContact(salvager)!.Scrap==7,"Distinct material changed while carried");
-            CargoSelection(mixed,2,7,3,miner,salvager);
-            SeatPacket(mixed,out var received,preparedSurvey:mixed.Layout.Survey);
-            CargoSelection(received,2,7,3,salvager,miner);
-            CargoSelection(held,2,7,0,salvager,miner);
-            Adjust(game,GridField("fog"),0);
-            var bot=game.View(1);
-            Require(RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
-                "Solo bot confused with a human viewer");
-            CargoRedacted(bot,salvager,miner);
-            RejectRecording(()=>SeatPacket(bot,out _,preparedSurvey:estate.Survey),"Solo bot as a human peer");
-            Order(game,0,Maneuver.Gather,salvager,node);
-            CargoWait(game,yard,victim,salvager,miner,OpeningLimit,()=>game.View(0).Salvaged>0,"Recovery failed to reach receiver");
-            var paid=game.View(0);
-            var works=new RidgeSite(RidgeHomestead.FoundingHQ(paid,0)!);
-            var recycler=paid.ReportedContact(salvager)!;
-            Require(ReceivingPoints(works).Any(p=>At(recycler,p)) &&
-                paid.Layout.Visible(recycler.X,recycler.Y,works.X,works.Y),
-                $"Scrap bypassed HQ #{works.Id} receiver. {game.CargoRoute(salvager)}");
-            Require(paid.Stock==yard.Stock+7 && paid.Salvaged==7 && paid.Delivered==0 &&
-                paid.DeliveredRare==0 && paid.AlloyFraction==yard.AlloyFraction &&
-                paid.ReportedContact(salvager) is {Cargo:0,Scrap:0} &&
-                paid.ReportedContact(miner)!.Cargo==3 && game.SeamStock(node)==initial-3,
-                "Recycling changed ore, refined value or research eligibility");
-            CargoSelection(paid,2,0,3,miner,salvager);
-            var replay=CapacityReplay(recording,game);
-            CargoSelection(replay.View(0),2,0,3,miner,salvager);
-            Require(game.Config.Equals(CargoRules(solo:false)),
-                "The real Solo Admin edits changed rules for the paired control");
+                int victim=inputs.Victim;
+                var estate=game.CheckpointSurvey;
+                var config=game.Config;
+                var yard=game.View(0);
+                node=RidgeLayout.HomeNode(yard.HomePad);
+                initial=game.SeamStock(node);
+                var crew=yard.Units.Where(u=>u.Seat==0 && u.Kind==Hull.Worker).ToArray();
+                int salvager=crew[0].Id, empty=crew[2].Id;
+                miner=crew[1].Id;
+                int recoverable=yard.Wrecks.Single(w=>w.Id==victim).Amount;
+                Order(game,0,Maneuver.Recover,salvager,victim);
+                CargoWait(game,yard,victim,salvager,miner,config.SalvageTicks+2*Duel.Rate,()=>Actor(game,0,salvager).Scrap>0,
+                    "Wreck did not yield physical scrap");
+                Order(game,0,Maneuver.Stop,salvager);
+                var held=game.View(0);
+                Require(held.Wrecks.Single(w=>w.Id==victim).Amount==recoverable-7 &&
+                    game.SeamStock(node)==initial && held.Stock==yard.Stock && held.Salvaged==0 &&
+                    held.Delivered==0 && Actor(game,0,empty).Cargo==0 &&
+                    game.View(1).ReportedContact(salvager)==null,"Recovery disclosed, extracted or paid early");
+                CargoSelection(held,1,7,0,salvager);
+                CargoSelection(held,1,0,0,empty);
+                CargoSelection(held,2,7,0,salvager,empty);
+                CargoSelection(held,2,7,0,empty,salvager,salvager);
+                CargoSelection(held,2,7,0,Own(game,0,Hull.Patrol).Id,salvager);
+                CargoPacket(held,salvager);
+                CargoCheckpoint(game,salvager);
+
+                // A new load quote must not reclassify the first carrier's scrap.
+                Adjust(game,GridField("alloyLoad"),3);
+                Order(game,0,Maneuver.Gather,miner,node);
+                var trip=Actor(game,0,miner);
+                var points=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>yard.Layout.PickupAt(node,i)).ToArray();
+                Require(trip.NodeId==node && trip.State==Work.Gather && trip.Cargo==0 &&
+                    points.Contains((trip.TargetX,trip.TargetY)) && held.Remaining[node]==initial,
+                    $"Worker #{miner} was not sent to a surveyed pickup. {game.CargoRoute(miner)}");
+                // The second hand starts across the HQ. The opening bound alone
+                // is shorter than its ordered walk. Charge one measured outbound
+                // leg only, never renew the budget for traffic, and retain the
+                // original deadline as a progress and unpaid-cargo check.
+                int travel=WorkLegTicks(game,0,trip);
+                int progress=game.Tick+OpeningLimit;
+                int limit=travel+game.Config.GatherTicks>OpeningLimit ? checked(OpeningLimit+travel) : OpeningLimit;
+                CargoWait(game,yard,victim,salvager,miner,limit,()=>
+                {
+                    var hand=Actor(game,0,miner);
+                    if(game.Tick==progress && hand.Cargo==0)
+                        Require(hand.State==Work.Gather && hand.NodeId==node && !hand.RouteHeld &&
+                            !At(hand,(trip.X,trip.Y)) && game.SeamStock(node)==initial &&
+                            game.View(0).Stock==yard.Stock && Actor(game,0,salvager).Scrap==7,
+                            $"No unpaid approach by {progress}. {game.CargoRoute(miner)}");
+                    return hand.Cargo>0;
+                },"Second worker did not extract ore");
+                var reached=game.View(0);
+                var loaded=reached.ReportedContact(miner)!;
+                Require(loaded.State==Work.Return && loaded.NodeId==node && points.Any(p=>At(loaded,p)) &&
+                    reached.Observed(node) && reached.Remaining[node]==initial-3 && game.SeamStock(node)==initial-3,
+                    $"Worker #{miner} did not extract at the assigned mineral. {game.CargoRoute(miner)}");
+                Order(game,0,Maneuver.Stop,miner);
+                var mixed=game.View(0);
+                var raw=mixed.ReportedContact(miner)!;
+                Require(game.SeamStock(node)==initial-3 && (raw.Cargo,raw.CargoKind,raw.Scrap)==(3,0,0) &&
+                    mixed.Stock==yard.Stock && mixed.Delivered==0 && mixed.Salvaged==0 &&
+                    mixed.ReportedContact(salvager)!.Scrap==7,"Distinct material changed while carried");
+                CargoSelection(mixed,2,7,3,miner,salvager);
+                SeatPacket(mixed,out var received,preparedSurvey:mixed.Layout.Survey);
+                CargoSelection(received,2,7,3,salvager,miner);
+                CargoSelection(held,2,7,0,salvager,miner);
+                Adjust(game,GridField("fog"),0);
+                var bot=game.View(1);
+                Require(RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
+                    "Solo bot confused with a human viewer");
+                CargoRedacted(bot,salvager,miner);
+                RejectRecording(()=>SeatPacket(bot,out _,preparedSurvey:estate.Survey),"Solo bot as a human peer");
+                Order(game,0,Maneuver.Gather,salvager,node);
+                CargoWait(game,yard,victim,salvager,miner,OpeningLimit,()=>game.View(0).Salvaged>0,"Recovery failed to reach receiver");
+                paid=game.View(0);
+                var works=new RidgeSite(RidgeHomestead.FoundingHQ(paid,0)!);
+                var recycler=paid.ReportedContact(salvager)!;
+                Require(ReceivingPoints(works).Any(p=>At(recycler,p)) &&
+                    paid.Layout.Visible(recycler.X,recycler.Y,works.X,works.Y),
+                    $"Scrap bypassed HQ #{works.Id} receiver. {game.CargoRoute(salvager)}");
+                Require(paid.Stock==yard.Stock+7 && paid.Salvaged==7 && paid.Delivered==0 &&
+                    paid.DeliveredRare==0 && paid.AlloyFraction==yard.AlloyFraction &&
+                    paid.ReportedContact(salvager) is {Cargo:0,Scrap:0} &&
+                    paid.ReportedContact(miner)!.Cargo==3 && game.SeamStock(node)==initial-3,
+                    "Recycling changed ore, refined value or research eligibility");
+                CargoSelection(paid,2,0,3,miner,salvager);
+                replay=CapacityReplay(recording,game);
+                CargoSelection(replay.View(0),2,0,3,miner,salvager);
+                Require(game.Config.Equals(CargoRules(solo:false)),
+                    "The real Solo Admin edits changed rules for the paired control");
+                outcome=$"PASS cargo recovery 7 on #{salvager}, 3 ore on #{miner} " +
+                    $"via node {node} slot {loaded.X},{loaded.Y} at {reached.Tick} (ordered {travel} ticks), " +
+                    $"HQ #{works.Id} receipt at {paid.Tick}, owner selection, disclosure, wire refusals and replay";
+            }
             CargoSettlement(replay,miner,node,initial,paid);
-            Console.WriteLine($"PASS cargo recovery 7 on #{salvager}, 3 ore on #{miner} " +
-                $"via node {node} slot {loaded.X},{loaded.Y} at {reached.Tick} (ordered {travel} ticks), " +
-                $"HQ #{works.Id} receipt at {paid.Tick}, owner selection, disclosure, wire refusals and replay");
+            Console.WriteLine(outcome);
         }
 
         // Resume the verified fork without rerunning the approach. The Far
@@ -712,6 +751,8 @@ namespace Crossing
         private static void CargoSettlement(Duel game,int miner,int node,int initial,DuelView paid)
         {
             using var recording=Scenario.Record(game);
+            Scenario.Situation.CompareBranch("cargo-projection-solo",game,"replay-settlement");
+            using var timing=Scenario.TimedGameplay(game,"replay-fork-settlement");
             Adjust(game,GridField("alloyRecovery"),125);
             Order(game,0,Maneuver.Gather,miner,node);
             int travel=WorkLegTicks(game,0,Actor(game,0,miner));
