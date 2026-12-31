@@ -145,23 +145,48 @@ namespace Crossing.Editor
                 // whether a field is steep enough to carry cultivated soil.
                 var fields=Read(parcels!);
                 var roots=Read(soil!);
-                // Use current parcel channels and make an independently
-                // uniform control without changing the bound texture.
-                var flat=(byte[])fields[0].Clone();
-                bool BrokenSwath(byte[] candidate)
+                Check(parcels!.format==TextureFormat.RGBA32 && !parcels.isDataSRGB &&
+                    fields[0].Length==4*width*height,"Unexpected parcel readback format.");
+                // G encodes up to five metres. Cultivation in ValleySurface
+                // begins above 1.1 m (56.1 byte levels). A surveyed patch can
+                // have worked soil without reaching the five-metre ceiling.
+                const int firstWorked=57;
+                (int Worked,int Thinner,int Full,int Peak) CultivationDepths(byte[] candidate)
                 {
-                    bool worked=false, thinner=false;
+                    int worked=0, thinner=0, full=0, peak=0;
                     for (int i=0;i<candidate.Length;i+=4)
                     {
                         if (candidate[i+2]!=128 || candidate[i+3]!=255) continue;
-                        worked |= candidate[i+1]==255;
-                        thinner |= candidate[i+1]>0 && candidate[i+1]<255;
+                        byte depth=candidate[i+1];
+                        if (depth>=firstWorked) worked++;
+                        else if (depth>0) thinner++;
+                        if (depth==255) full++;
+                        peak=Math.Max(peak,depth);
                     }
-                    return worked && thinner;
+                    return (worked,thinner,full,peak);
                 }
+                // Keep the exact full-depth case and reject full-depth
+                // distractors under wear or at a blended parcel edge.
+                var knownDepths=new byte[]
+                {
+                    86,255,128,255, 86,57,128,255, 86,56,128,255,
+                    86,255,129,255, 86,255,128,254, 86,0,128,255
+                };
+                Check(CultivationDepths(knownDepths)==(2,1,1,255),
+                    "Parcel depth readback misclassified exact field, verge or excluded texels.");
+                // Flatten only G, keeping the actual crop and eligibility
+                // channels intact. Uniform full-depth ground must fail.
+                var flat=(byte[])fields[0].Clone();
                 for(int i=1;i<flat.Length;i+=4) flat[i]=255;
-                Check(BrokenSwath(fields[0]) && !BrokenSwath(flat),
-                    "Field interiors lost their soil response or the uniform control passed.");
+                var uniform=CultivationDepths(flat);
+                Check(uniform.Worked>0 && uniform.Full==uniform.Worked && uniform.Thinner==0,
+                    "Uniform full-depth ground did not isolate the missing shallow response.");
+                var survey=CultivationDepths(fields[0]);
+                Check(survey.Worked>0 && survey.Thinner>0,
+                    $"Field interiors lost their soil response on {mapped.Code}. " +
+                    $"Worked={survey.Worked} thinner={survey.Thinner} full={survey.Full} peak={survey.Peak}.");
+                Debug.Log($"Ground cultivation {mapped.Code} worked={survey.Worked} thinner={survey.Thinner} " +
+                    $"full={survey.Full} peak={survey.Peak}");
                 Check(Array.Exists(fields[0],v=>v!=0) && Array.Exists(roots[0],v=>v!=0),
                     "Empty survey cannot prove recovery.");
                 parcels!.Apply(false,true);

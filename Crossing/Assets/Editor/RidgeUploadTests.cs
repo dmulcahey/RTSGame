@@ -867,19 +867,20 @@ namespace Crossing.Editor
         public void LethalGroundWearOnlyMarksTheVisiblePartsOfASite()
         {
             Check(SystemInfo.supportsAsyncGPUReadback,"Requires GPU readback.");
-            const int x=RidgeLayout.OriginX-50000, y=RidgeLayout.SouthY;
-            var site=new Contact { Id=2, Kind=Hull.Base, Seat=1, Health=1, X=x+4000, Y=y, Sighting=1 };
-            var near=new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
-            var far=new Contact { Id=3, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
-            var prior=new DuelView { Map=Arena.Ridge, Tick=9, Seat=0, Units=new[] { near,far,site } }.PairedView();
-            // Sight along the clear approach road puts the near face just inside range.
-            far.X-=RidgeTactics.Sight(prior,far,x,y)-1000;
+            const int tick=10;
+            var ground=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
+            DuelView Report(int time,params Contact[] units) => new DuelView
+                { Map=Arena.Ridge, Layout=ground, Config=RidgeConfig.Standard, Tick=time, Seat=0, Units=units }.PairedView();
+            var (near,far,site)=SiteWearWitness(Report(tick));
+            int x=near.X,y=near.Y;
+            var prior=Report(tick-1,near,far,site);
+            Check(RidgeVision.Current(prior,site.X,site.Y),"The preceding report must legally locate the site.");
             foreach (bool centreVisible in new[] { false,true })
             {
-                var view=new DuelView { Map=Arena.Ridge, Tick=10, Seat=0, EventSerial=1,
-                    Units=centreVisible ? new[] { near,far } : new[] { far },
-                    Events=new[] { new BattleEvent { Tick=10, Serial=1, Target=site.Id,
-                        Source=-1, X=x, Y=y, Outcome=RidgeImpactOutcome.Hull, Damage=1, Lethal=true, TX=x, TY=y } } }.PairedView();
+                var view=centreVisible ? Report(tick,near,far) : Report(tick,far);
+                view.EventSerial=1;
+                view.Events=new[] { new BattleEvent { Tick=tick, Serial=1, Target=site.Id,
+                    Source=-1, X=x, Y=y, Outcome=RidgeImpactOutcome.Hull, Damage=1, Lethal=true, TX=x, TY=y } };
                 Check(RidgeVision.Current(view,x,y) && RidgeVision.Current(view,site.X,site.Y)==centreVisible,
                     $"Visibility of face {RidgeVision.Current(view,x,y)} and centre {RidgeVision.Current(view,site.X,site.Y)} expected true and {centreVisible}.");
                 bool checkedMarks=false;
@@ -908,6 +909,36 @@ namespace Crossing.Editor
                 wear.Present(view);
                 Check(checkedMarks,"No ground marks were published.");
             }
+        }
+
+        private static (Contact Near,Contact Far,Contact Site) SiteWearWitness(DuelView view)
+        {
+            const int faceOffset=4000, inside=1000;
+            var ground=view.Layout;
+            int radius=RidgeAdvance.Sight(view,Hull.Worker);
+            Check(radius>faceOffset,"The near worker cannot cover both site samples.");
+            // Derive the aperture from actual rays near surveyed homelands. Both rays
+            // from the outer worker are clear, but only the face is within its range.
+            foreach(int pad in ground.Homelands)
+            {
+                var home=ground.Pad(pad);
+                for(int dy=-8;dy<=8;dy++)
+                for(int dx=-8;dx<=8;dx++)
+                foreach(int direction in new[]{-1,1})
+                {
+                    int x=home.X+dx*RidgeShroud.Cell,y=home.Y+dy*RidgeShroud.Cell;
+                    int centreX=x+direction*faceOffset, farX=x-direction*(radius-inside);
+                    if(ground.Blocked(x,y) || ground.Blocked(centreX,y) || ground.Blocked(farX,y) ||
+                        !ground.FireLine(x,y,centreX,y) || !ground.FireLine(farX,y,x,y) ||
+                        !ground.FireLine(farX,y,centreX,y)) continue;
+                    var far=new Contact { Id=3, Kind=Hull.Worker, Seat=0, Health=1, X=farX, Y=y };
+                    if(RidgeTactics.Sight(view,far,x,y)<Math.Abs(x-farX) ||
+                        RidgeTactics.Sight(view,far,centreX,y)>=Math.Abs(centreX-farX)) continue;
+                    return (new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y },far,
+                        new Contact { Id=2, Kind=Hull.Base, Seat=1, Health=1, X=centreX, Y=y, Sighting=1 });
+                }
+            }
+            throw new InvalidOperationException($"No site wear visibility boundary on survey {ground.Code}.");
         }
 
 #if UNITY_INCLUDE_TESTS

@@ -4316,7 +4316,8 @@ namespace Crossing.Editor
         public static void TidalProbeBatchIsAtomic()
         {
             var first=TidalFixture(0,73).report.Layout;
-            var second=TidalFixture(1,3527).report.Layout;
+            var (secondReport,secondDock,secondBerth)=TidalFixture(1,3527);
+            var second=secondReport.Layout;
             Check(!ValleyScene.SameSurvey(first,second),"Retry needs a different survey.");
             const int start=RidgeField.FirstWorkyard;
             var probes=new ReflectionProbe[start+3];
@@ -4402,12 +4403,24 @@ namespace Crossing.Editor
                     history.Outcome(start+2)==RidgeField.ProbeOutcome.SkyFallback &&
                     probes[start+1].customBakedTexture==sky && probes[start+2].customBakedTexture==sky,
                     "Acquisition and fallback were conflated.");
-                Check(second.PublicCount>0,"Mutable reflection control needs an actual surveyed bridge.");
-                var open=second.WithPassages(second.OpenMask.Without(second.PublicCount-1));
-                var free=second.WithSites(Array.Empty<RidgeSite>());
-                Check(!Needs(open,false,probes.Length) && Needs(free,false,probes.Length) &&
-                    Needs(first,false,probes.Length),"A mutable observation changed the public key.");
-                Present(open,false,probes,sky,null);
+                int span=second.PublicCount-1;
+                Check(second.Open(span),"Mutable reflection control needs an open surveyed bridge.");
+                var closed=second.WithPassages(second.OpenMask.Without(span));
+                var occupied=second.WithSites(new[]{RidgeSiting.Site(second,secondDock.Id,secondReport.Seat,
+                    Hull.Dock,secondBerth.X,secondBerth.Y,secondBerth.Heading)});
+                Check(!closed.Open(span) && second.Structures.Length==0 && occupied.Structures.Length==1,
+                    "Bridge and dock controls must change the observed layout.");
+                Check(!Needs(closed,false,probes.Length),"A closed bridge changed the public key.");
+                Check(!Needs(occupied,false,probes.Length),"An observed dock changed the public key.");
+                var fixedPlacement=second.Survey;
+                Check(second.FreePlacement && !fixedPlacement.FreePlacement,
+                    "Placement control must change the placement mode.");
+                Check(Needs(fixedPlacement,false,probes.Length),"A different placement mode reused public probes.");
+                Check(Needs(first,false,probes.Length),"A different survey reused public probes.");
+                Present(closed,false,probes,sky,null);
+                Present(occupied,false,probes,sky,null);
+                Check(probes[0].customBakedTexture==bridge && probes[start].customBakedTexture==yard,
+                    "An observation replaced the committed public probes.");
                 Present(RidgeMap.Reference,true,probes,null,null);
                 Check(probes[0].customBakedTexture==lobby && probes[start].customBakedTexture==null &&
                     probes[start+1].customBakedTexture==null,"Lobby inherited a match.");
