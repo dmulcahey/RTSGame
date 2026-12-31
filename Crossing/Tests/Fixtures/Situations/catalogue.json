@@ -469,6 +469,9 @@
     "SCALE_HARVEST.mine-worker": [
       "industrial-mine-worker"
     ],
+    "SCENARIOS.DuelChecks.ActorStateChecks": [
+      "actor-state-freight"
+    ],
     "SCENARIOS.DuelChecks.BayTraffic.Mover.0": [
       "bay-traffic-0-mover"
     ],

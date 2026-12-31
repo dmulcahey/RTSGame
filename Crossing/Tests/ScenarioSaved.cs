@@ -327,6 +327,8 @@ namespace Crossing
                     "Damaged Worker at the open HQ door before requesting shelter", DuelChecks.AtShelterHqCut));
                 recipes.Add("shelter-report-roster", Define(DuelChecks.AuthorShelterReportRoster,
                     "All eight Watch seats committed before detached shelter reports", DuelChecks.AtShelterReportRosterCut));
+                recipes.Add("actor-state-freight", Define(DuelChecks.AuthorActorStateFreight,
+                    "Commissioned Mover and both cranes before packing the deployed Radiator", DuelChecks.AtActorStateFreightCut));
                 recipes.Add("engagement-order-batches", Define(DuelChecks.AuthorOrderBatches,
                     "Staged AI crossfire through launch, casualty and reacquisition with both opening cursors",
                     DuelChecks.AtOrderBatchesCut, historyInputs:413, verifyHistory:DuelChecks.VerifyOrderBatchesHistory));

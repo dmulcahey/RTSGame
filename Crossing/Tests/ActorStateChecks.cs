@@ -551,15 +551,37 @@ namespace Crossing
                 sunk.View(0).Units.All(u=>u.Id!=ferry),"Settled ferry restored a destroyed host or its rider.");
         }
 
-        internal static void ActorStateChecks()
-        {
-            // Artificial codec-only graphs and rejected payloads never enter
-            // a live simulation or become a recorded gameplay condition.
-            Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
-                "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
-            SavedActorAdmissionChecks();
+        internal sealed record ActorStateFreightInputs(int Mover,int Near,int Far,int Lot);
 
-            var (road, mover, near, far, lot) = ProjectRoad(0, Hull.Mover);
+        internal static (Duel Game,ActorStateFreightInputs Inputs) AuthorActorStateFreight()
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(ProjectSeed));
+            var (road,mover,near,far,lot)=ProjectRoad(0,Hull.Mover,survey:survey);
+            return (road,new ActorStateFreightInputs(mover,near,far,lot));
+        }
+
+        internal static bool AtActorStateFreightCut(Duel road,ActorStateFreightInputs inputs)
+        {
+            if(road.Map!=Arena.Ridge || road.SourceSeed!=ProjectSeed || road.Solo || road.Paused ||
+                !road.AllActiveSeatsReady || road.Tick!=road.Config.WorksSeat || road.Config.Fog ||
+                road.Config.WeatherTicks!=0 || !road.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)))
+                return false;
+            var view=road.View(0);
+            return view.HomeWorks.Online && inputs.Near!=inputs.Far &&
+                view.ReportedContact(inputs.Mover) is { Seat:0,Kind:Hull.Mover,Detail:{ Mode:FieldOp.None,Load:0 } } &&
+                view.ReportedContact(inputs.Near) is { Seat:0,Kind:Hull.Crane } near &&
+                view.ReportedContact(inputs.Far) is { Seat:0,Kind:Hull.Crane } far &&
+                view.ReportedContact(inputs.Lot) is { Seat:0,Kind:Hull.Radiator,Detail:{ Offline:false } } lot &&
+                RidgeActions.LiftReach(near.X,near.Y,lot.X,lot.Y) && !RidgeActions.LiftReach(far.X,far.Y,lot.X,lot.Y) &&
+                view.Layout.Structures.Count(s=>s.Id==inputs.Lot)==1;
+        }
+
+        private static void CheckFreightActorState()
+        {
+            var (road,inputs)=Scenario.Situation.Load<ActorStateFreightInputs>("actor-state-freight",startGameplay:false);
+            Require(AtActorStateFreightCut(road,inputs),"Changed freight actor state before packing");
+            var (mover,near,far,lot)=inputs;
+            using var gameplay=Scenario.TimedGameplay(road,"freight-actor-state");
             var before = Actor(road, 0, lot).Detail;
             ProjectOp(road, 0, mover, FieldOp.MoveShop, lot);
             Advance(road, 22);
@@ -591,6 +613,16 @@ namespace Crossing
                 RidgeActions.LiftReach(crane.X, crane.Y, shop.X, shop.Y) &&
                 road.View(0).Layout.Structures.Count(s => s.Id == lot) == 1,
                 "Restored freight lost the original shop detail, destination or single release");
+        }
+
+        internal static void ActorStateChecks()
+        {
+            // Artificial codec-only graphs and rejected payloads never enter
+            // a live simulation or become a recorded gameplay condition.
+            Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
+                "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
+            SavedActorAdmissionChecks();
+            CheckFreightActorState();
 
             Scenario.Probe(SnapshotFields);
             Scenario.Isolated(()=>DeployedMatch().CheckRoomLifetime());
