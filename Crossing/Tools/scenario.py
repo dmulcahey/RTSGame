@@ -1135,6 +1135,27 @@ def comparison_inputs(args):
             **{file: digest(file) for file in scenario_sources(catalogue[key])}}
 
 
+def capture_inputs(args):
+    """Capture a provisional single recipe without requiring its missing fixture."""
+    from workspace import SITUATION_CATALOGUE
+
+    if len(args) != 5 or args[:2] != ["fixture", "capture"] or args[3] != "--output":
+        raise ValueError("Expected one registered case and a fresh absolute capture output")
+    key, output = args[2], Path(args[4])
+    if not output.is_absolute() or output.exists() or PROJECT in output.resolve().parents or output.resolve() == PROJECT:
+        raise ValueError("Use a fresh capture directory outside the source checkout")
+    require_scope("local", {key.partition(".")[0]})
+    source = PROJECT / Path(SITUATION_CATALOGUE).relative_to("Crossing")
+    seal = digest(source)
+    catalogue = situation_catalogue()
+    if key not in catalogue or len(catalogue[key]) != 1:
+        raise ValueError("Expected one registered provisional situation")
+    fixture = source.parent / catalogue[key][0]
+    if fixture.exists() or fixture.is_symlink():
+        raise ValueError("A capture must not replace or redraw an existing fixture")
+    return {source: seal, **{file: digest(file) for file in scenario_sources(catalogue[key])}}
+
+
 def comparison_group_inputs(args):
     if args[:2] != ["fixture", "compare"] or len(args) < 4 or len(set(args[2:])) != len(args[2:]):
         raise ValueError("Expected distinct registered saved situation cases")
@@ -1230,7 +1251,8 @@ def compare_situation_group(dll, build, selected):
 
 def compare_situation(dll, args, runtime):
     # Never inherit a rotating recorder or let caller cwd select the test.
-    records = Path(tempfile.mkdtemp(prefix="crossing-comparison-")).resolve()
+    kind = "capture" if args[:2] == ["fixture", "capture"] else "comparison"
+    records = Path(tempfile.mkdtemp(prefix=f"crossing-{kind}-")).resolve()
     complete = False
     try:
         with case_process(records, runtime) as (project, env):
@@ -1241,7 +1263,7 @@ def compare_situation(dll, args, runtime):
         if complete:
             shutil.rmtree(records)
         else:
-            print(f"Preserved comparison failure in {records}", file=sys.stderr)
+            print(f"Preserved {kind} failure in {records}", file=sys.stderr)
 
 
 def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
@@ -2848,12 +2870,14 @@ def main(argv):
         return 0
     require_scope(opts.purpose, requested_suites([argv]))
     compare = argv[:2] == ["fixture", "compare"]
+    capture = argv[:2] == ["fixture", "capture"]
     group = comparison_group_inputs(argv) if compare and len(argv) > 3 else None
-    comparison = comparison_inputs(argv) if compare and group is None else None
-    if compare and (opts.purpose != "local" or menu_digest is not None):
-        raise ValueError("Saved case comparisons are local checks only")
+    comparison = (capture_inputs(argv) if capture else
+                  comparison_inputs(argv) if compare and group is None else None)
+    if (compare or capture) and (opts.purpose != "local" or menu_digest is not None):
+        raise ValueError("Saved case comparisons and captures are local checks only")
     with isolation.producer("scenario", PROJECT) as owner, release_source(opts.purpose):
-        if argv[0] == "suite" or compare:
+        if argv[0] == "suite" or compare or capture:
             isolation.require_counter_access("native")
         if menu_digest is not None and not isolation._inherited():
             code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)

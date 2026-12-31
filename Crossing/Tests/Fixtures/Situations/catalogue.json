@@ -405,6 +405,9 @@
       "works-recovery-reversed-seat-0",
       "works-recovery-reversed-seat-1"
     ],
+    "RIDGE_MANAGED.DuelChecks.RidgeProduction": [
+      "ridge-production-opening"
+    ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
@@ -757,6 +760,9 @@
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
+      "ridge-production-opening"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"

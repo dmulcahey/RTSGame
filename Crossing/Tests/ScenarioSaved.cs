@@ -744,6 +744,12 @@ namespace Crossing
                     d => d.Tick==0 && !d.StagedSource && !d.Solo && d.AllActiveSeatsReady &&
                         d.Config.Equals(RidgeConfig.Standard) && d.SourceSeed==RidgeMap.Reference.SourceSeed &&
                         d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false))));
+                recipes.Add("ridge-production-opening", DefineOpening("ridge-production-opening",
+                    "Original paired production opening after both Ready commands",
+                    d => d.Tick==0 && !d.StagedSource && !d.Solo && d.AllActiveSeatsReady &&
+                        d.Config.StartAlloy==800 && d.Config.TrainPercent==50 && d.Config.CostPercent==150 && d.Config.QueueLimit==2 &&
+                        d.CheckpointTerrain.SameSurvey(RidgeMap.Reference) && d.CheckpointTerrain.HasPrivateDeposits &&
+                        d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false))));
                 return recipes;
             }
 
@@ -921,8 +927,9 @@ namespace Crossing
             {
                 private readonly HashSet<string> required;
                 internal readonly bool Author;
-                internal Comparison(bool author, HashSet<string> required)
-                { Author = author; this.required = required; }
+                private readonly string? capture;
+                internal Comparison(bool author, HashSet<string> required, string? capture = null)
+                { Author = author; this.required = required; this.capture = capture; }
                 internal readonly HashSet<string> Used = new(StringComparer.Ordinal);
                 internal readonly Dictionary<MatchRecording, (string Id, int Index, Endpoint Start)> Active = new();
                 internal readonly List<(string Id, Endpoint Start, Endpoint End, int Commands)> Results = new();
@@ -931,6 +938,15 @@ namespace Crossing
                 {
                     if (!required.Contains(id) || !ResolveRecipe(id).AtBoundary(game, values))
                         throw new InvalidDataException($"Unexpected start for {id}.");
+                    if (capture != null)
+                    {
+                        // Capture this actual author invocation, never rerun a
+                        // random prefix or choose another draw after failure.
+                        if (!Author || Used.Contains(id) || game.Tick != 0 || game.StagedSource ||
+                            recording.InputCount != RidgeCapacity.PairedSeats)
+                            throw new InvalidDataException("Capture requires one ordinary paired opening.");
+                        SavePreparedCut(id, Path.Combine(capture, id), game, values, recording, save:true);
+                    }
                     Used.Add(id);
                     Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
                 }
@@ -945,7 +961,7 @@ namespace Crossing
                 internal void Direct(string id, object inputs, Duel game, string mode,
                     Func<(byte[] Evidence, int Commands)> run, bool validEndReport)
                 {
-                    if (!required.Contains(id) || string.IsNullOrWhiteSpace(mode))
+                    if (capture != null || !required.Contains(id) || string.IsNullOrWhiteSpace(mode))
                         throw new InvalidDataException($"Unexpected direct branch for {id}/{mode}.");
                     var start = State(game, Details(ResolveRecipe(id), inputs));
                     var (payload, count) = run();
@@ -1056,10 +1072,10 @@ namespace Crossing
                 else run();
             }
 
-            internal static void CompareCase(string key)
+            private static (string Suite, string Name, HashSet<string> Ids) SelectCase(string key)
             {
                 if (!OwnsRecordingRoot(Home))
-                    throw new InvalidOperationException("Compare a saved case only in a case-owned recording directory.");
+                    throw new InvalidOperationException("Use a case-owned recording directory.");
                 var pieces = key.Split('.', 2);
                 using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), 1 << 20));
                 if (comparison.Value != null || pieces.Length != 2 || !Checks.CanRecordCase(pieces[0], pieces[1]) ||
@@ -1071,23 +1087,59 @@ namespace Crossing
                     if (element.GetString() is not string id || !Known(id) || !ids.Add(id))
                         throw new InvalidDataException("Invalid saved case membership.");
                 if (ids.Count == 0) throw new InvalidDataException("Empty saved case.");
-                Comparison Run(bool author)
+                return (pieces[0], pieces[1], ids);
+            }
+
+            private static Comparison RunCase(string key, (string Suite, string Name, HashSet<string> Ids) selection,
+                bool author, string? capture = null)
+            {
+                var run = new Comparison(author, selection.Ids, capture);
+                comparison.Value = run;
+                try
                 {
-                    var run = new Comparison(author, ids);
-                    comparison.Value = run;
-                    try
-                    {
-                        Checks.RepeatCase(pieces[0], pieces[1]);
-                        if (!run.Used.SetEquals(ids) || run.Active.Count != 0 || run.Results.Count < ids.Count)
-                            throw new InvalidDataException($"Missing required transition in {key}.");
-                        return run;
-                    }
-                    finally { comparison.Value = null; }
+                    Checks.RepeatCase(selection.Suite, selection.Name);
+                    if (!run.Used.SetEquals(selection.Ids) || run.Active.Count != 0 || run.Results.Count < selection.Ids.Count)
+                        throw new InvalidDataException($"Missing required transition in {key}.");
+                    return run;
                 }
-                var original = Run(true);
-                var restored = Run(false);
+                finally { comparison.Value = null; }
+            }
+
+            internal static void CompareCase(string key)
+            {
+                var selection = SelectCase(key);
+                var original = RunCase(key, selection, true);
+                var restored = RunCase(key, selection, false);
                 original.RequireMatch(key, restored);
                 Console.WriteLine($"EQUIVALENT {key} branches={restored.Results.Count} commands={restored.Results.Sum(r => r.Commands)}");
+            }
+
+            internal static void CaptureCase(string key, string destination)
+            {
+                var selection = SelectCase(key);
+                // The first mechanical scope is a single provisional setup
+                // without live-out values. Complex typed or multi-open
+                // scenarios require an explicit separately qualified capture.
+                if (selection.Ids.Count != 1 ||
+                    ResolveRecipe(selection.Ids.Single()).Shape != typeof(PreparationInputs))
+                    throw new InvalidDataException("Expected one provisional preparation recipe.");
+                string final = Path.GetFullPath(destination);
+                if (Directory.Exists(final) || File.Exists(final))
+                    throw new IOException("Use a fresh capture output directory.");
+                string pending = NewFolder("fixture-captures", Path.GetDirectoryName(final));
+                try
+                {
+                    var result = RunCase(key, selection, true, pending);
+                    // A green original assertion-bearing execution is required
+                    // before these prepared cuts become a candidate output.
+                    Directory.Move(pending, final);
+                    Console.WriteLine($"CAPTURED {key} branches={result.Results.Count} commands={result.Results.Sum(r => r.Commands)}");
+                }
+                catch
+                {
+                    Console.Error.WriteLine($"Preserved unqualified capture in {pending}");
+                    throw;
+                }
             }
 
             internal static (Duel Game, T Inputs) Load<T>(string id, bool startGameplay = true,
@@ -1130,6 +1182,44 @@ namespace Crossing
                 return (game, (T)values);
             }
 
+            private static (RecordedMatch Prefix, RecordedMatch Cut, Duel Game, object Values, RecordedMatch RestoredCut)
+                SavePreparedCut(string id, string directory, Duel game, object values, MatchRecording history, bool save)
+            {
+                var recipe = ResolveRecipe(id);
+                var prefix = history.Capture();
+                RecordedMatch cut = prefix;
+                if (recipe.VerifyHistory == null)
+                {
+                    var isolated = game.CaptureCheckpoint().Restore();
+                    isolated.RestoreKnowledge(game.CaptureKnowledge());
+                    using var recording = isolated.Record(prefix.SnapshotEvery, prefix.FingerprintEvery,
+                        seed:prefix.Seed);
+                    cut = recording.Capture();
+                }
+                if (cut.EndTick != prefix.EndTick || cut.FinalFingerprint != prefix.FinalFingerprint ||
+                    cut.Staged != prefix.Staged || !recipe.AtBoundary(game, values))
+                    throw new InvalidDataException($"Author missed {id}: {recipe.Boundary}.");
+                var bytes = cut.Encode();
+                var inputs = Details(recipe, values);
+                var expected = Expected(recipe, values);
+                if (save)
+                {
+                    if (Directory.Exists(directory)) throw new IOException("Use a new fixture directory.");
+                    DirectoryFor(directory);
+                    void Write(string name, byte[] data) => Save(Path.Combine(directory, name), data);
+                    Write("original.rcm", bytes);
+                    Write("inputs.json", inputs);
+                    Write("expected.json", expected);
+                    Write("source.json", Source(id, cut, bytes, inputs, expected));
+                }
+                // During preparation this exact recorder supplies immutable ground.
+                // Verifying an existing fixture still reconstructs its terrain cold.
+                var restored = ReadSaved(id, directory, bytes, inputs,
+                    openingTerrain: save ? game.CheckpointTerrain.DepositGround() : null);
+                VerifyEquivalent(id, game, restored.Game);
+                return (prefix, cut, restored.Game, restored.Values, restored.Cut);
+            }
+
             private static void Author(string id, string directory, bool save)
             {
                 var recipe = ResolveRecipe(id);
@@ -1142,44 +1232,15 @@ namespace Crossing
                     var (game, values) = recipe.Author();
                     var history = game.Recording ?? Record(game,
                         MatchRecording.DefaultSnapshotEvery, MatchRecording.DefaultFingerprintEvery);
-                    var prefix = history.Capture();
-                    RecordedMatch cut = prefix;
-                    if (recipe.VerifyHistory == null)
-                    {
-                        var isolated = game.CaptureCheckpoint().Restore();
-                        isolated.RestoreKnowledge(game.CaptureKnowledge());
-                        using var recording = isolated.Record(prefix.SnapshotEvery, prefix.FingerprintEvery,
-                            seed:prefix.Seed);
-                        cut = recording.Capture();
-                    }
-                    if (cut.EndTick != prefix.EndTick || cut.FinalFingerprint != prefix.FinalFingerprint ||
-                        cut.Staged != prefix.Staged || !recipe.AtBoundary(game, values))
-                        throw new InvalidDataException($"Author missed {id}: {recipe.Boundary}.");
-                    var bytes = cut.Encode();
-                    var inputs = Details(recipe, values);
-                    var expected = Expected(recipe, values);
-                    if (save)
-                    {
-                        if (Directory.Exists(directory)) throw new IOException("Use a new fixture directory.");
-                        DirectoryFor(directory);
-                        void Write(string name, byte[] data) => Save(Path.Combine(directory, name), data);
-                        Write("original.rcm", bytes);
-                        Write("inputs.json", inputs);
-                        Write("expected.json", expected);
-                        Write("source.json", Source(id, cut, bytes, inputs, expected));
-                    }
-                    // During preparation this exact recorder supplies immutable ground.
-                    // Verifying an existing fixture still reconstructs its terrain cold.
-                    var restored = ReadSaved(id, directory, bytes, inputs,
-                        openingTerrain: save ? game.CheckpointTerrain.DepositGround() : null);
-                    VerifyEquivalent(id, game, restored.Game);
+                    var (prefix, cut, restoredGame, restoredValues, restoredCut) =
+                        SavePreparedCut(id, directory, game, values, history, save);
                     if (!save && values is DuelChecks.QueuedIntentInputs queue)
                     {
                         // Exercise the complete original stream and the rebased stream.
-                        Register(restored.Game, restored.Game.Continue(restored.Cut), id);
+                        Register(restoredGame, restoredGame.Continue(restoredCut), id);
                         DuelChecks.CheckQueuedIntent(game, queue);
-                        DuelChecks.CheckQueuedIntent(restored.Game, (DuelChecks.QueuedIntentInputs)restored.Values);
-                        VerifyEquivalent(id, game, restored.Game);
+                        DuelChecks.CheckQueuedIntent(restoredGame, (DuelChecks.QueuedIntentInputs)restoredValues);
+                        VerifyEquivalent(id, game, restoredGame);
                     }
                     else if (ReferenceEquals(cut, prefix) && game.Tick == prefix.EndTick &&
                         history.InputCount == prefix.InputCount &&

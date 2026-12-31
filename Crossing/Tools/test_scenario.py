@@ -317,6 +317,25 @@ class Batches(unittest.TestCase):
                     private.chmod(0o600)
                     private.write_bytes(b"changed inside worker")
 
+    def test_saved_capture_requires_missing_provisional_and_fresh_external_output(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta", "gamma"]})
+        self.scenario_sources({})
+        with tempfile.TemporaryDirectory() as external, patch.object(scenario, "PROJECT", self.root):
+            target = Path(external) / "captured"
+            args = ["fixture", "capture", "M.A", "--output", str(target)]
+            self.assertEqual(scenario.capture_inputs(args), {catalogue: scenario.digest(catalogue)})
+            for bad in (args[:-1] + ["relative"], args[:-1] + [str(self.root / "output")],
+                        ["fixture", "capture", "M.B", "--output", str(target)]):
+                with self.assertRaises(ValueError):
+                    scenario.capture_inputs(bad)
+            target.mkdir()
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                scenario.capture_inputs(args)
+            target.rmdir()
+            self.situation_bundle(catalogue, "alpha")
+            with self.assertRaisesRegex(ValueError, "replace or redraw"):
+                scenario.capture_inputs(args)
+
     def test_saved_comparison_group_exact_union_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["alpha", "beta"], "N.C": ["unused"]})
         alpha = self.situation_bundle(catalogue, "alpha")

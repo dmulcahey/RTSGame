@@ -229,8 +229,7 @@ namespace Crossing
         {
             // Rally successive recruits to each real exit. Only after every
             // exit is occupied should the next paid worker be held back.
-            var d = DeployedMatch(CapacityRules(("startAlloy", 800), ("trainPercent", 50),
-                ("costPercent", 150), ("queueLimit", 2)));
+            var d = Scenario.Situation.LoadOpening("ridge-production-opening");
             var hq = Own(d, 0, Hull.Base);
             var site = new RidgeSite(hq);
             int opening = d.View(0).Units.Length;

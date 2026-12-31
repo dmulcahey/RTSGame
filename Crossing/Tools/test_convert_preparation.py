@@ -40,6 +40,7 @@ class ConvertPreparation(unittest.TestCase):
 
     def test_retirement_removes_only_generated_author_and_keeps_suffix(self):
         prefix = ("        private static void Test()\n        {\n"
+                  "            // Preserve the purpose of this test.\n"
                   "            var game = DeployedMatch(Rules);\n")
         suffix = "            game.Check();\n        }\n"
         plan = {**self.plan, "method": "Test", "mode": "prefix", "game": "game", "original": prefix}
@@ -48,6 +49,7 @@ class ConvertPreparation(unittest.TestCase):
             source, registry, catalogue, {**plan, "retireOpening": True})
         self.assertNotIn("DeployedMatch", retired)
         self.assertNotIn("AuthorTest", retired)
+        self.assertIn("// Preserve the purpose of this test.", retired)
         self.assertTrue(retired.endswith('            var game = Scenario.Situation.LoadOpening("test-board");\n' + suffix))
         self.assertIn('DefineOpening("test-board"', changed_registry)
         self.assertEqual(catalogue, unchanged_catalogue)

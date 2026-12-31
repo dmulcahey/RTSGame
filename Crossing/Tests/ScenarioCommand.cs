@@ -14,6 +14,7 @@ namespace Crossing
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
                   fixture prepare RECIPE [RECIPE ...] --output DIRECTORY
                   fixture opening-input RECIPE --draw N --output FILE
+                  fixture capture SUITE.CASE --output DIRECTORY
                   fixture compare SUITE.CASE [SUITE.CASE ...]
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
@@ -197,6 +198,15 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 Scenario.Situation.VerifySaved(Path.GetFullPath(subject));
                             else ScenarioCase.VerifySynthetic(subject);
                             Console.WriteLine("Verified synthetic recipe, recording, companions and assertions.");
+                        }
+                        else if (action == "capture")
+                        {
+                            string subject = a.Word();
+                            string output = a.Flag("output") ?? throw new ArgumentException("Specify a fresh capture output directory.");
+                            a.End();
+                            if (!Path.IsPathFullyQualified(output))
+                                throw new ArgumentException("Use an absolute capture output directory.");
+                            Scenario.Situation.CaptureCase(subject, output);
                         }
                         else if (action == "opening-input")
                         {

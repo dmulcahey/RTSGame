@@ -70,7 +70,8 @@ def convert(source, registry, catalogue, plan):
         new = (f"        internal static Duel {author}()\n        {{\n" + prefix
                + f"            return {game};\n        }}\n\n" + header
                + f'            var {game} = Scenario.Situation.LoadPreparation("{recipe}");\n')
-        retired = header + f'            var {game} = Scenario.Situation.LoadOpening("{recipe}");\n'
+        comments = "".join(line for line in lines if line.lstrip().startswith("//"))
+        retired = header + comments + f'            var {game} = Scenario.Situation.LoadOpening("{recipe}");\n'
     else:
         raise ValueError("Unknown conversion mode")
     if not retire and (author in source or json.dumps(recipe) in registry):
