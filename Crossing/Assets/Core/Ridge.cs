@@ -1518,6 +1518,13 @@ namespace Crossing
         // can hold each other indefinitely. Back the empty worker to a
         // clear point beyond the oncoming leg. Keep the original route
         // and task. Normal movement checks every stride in both directions.
+        private static bool SharedDelivery(Unit worker,Unit carrier) =>
+            worker.Seat==carrier.Seat && worker.Kind==Hull.Worker && worker.State==Work.Gather &&
+            worker.Cargo==0 && worker.NodeId>=0 && worker.NodeId==carrier.NodeId &&
+            carrier.Kind==Hull.Worker && carrier.State==Work.Return && carrier.Cargo>0 &&
+            !worker.RouteHeld && !carrier.RouteHeld &&
+            worker.Path is { Count:>0 } && carrier.Path is { Count:>0 };
+
         private bool YieldToDelivery(Unit u,Unit v,bool immediate=false)
         {
             if (u.Kind!=Hull.Worker || v.Kind!=Hull.Worker || u.Seat!=v.Seat ||
@@ -1533,11 +1540,12 @@ namespace Crossing
             dx/=length; dy/=length;
             double forward=(stop.X-u.X)*dx+(stop.Y-u.Y)*dy;
             int gap=Gap(u,v);
-            if (forward>LocalReach || immediate && forward>0) return false;
+            bool finalLeg=incoming.Count==1 && SharedDelivery(u,v);
+            if (forward>LocalReach || immediate && forward>0 && !finalLeg) return false;
             bool north=NorthernJob(u);
-            if(forward>0 && north) return false;
+            if(forward>0 && north && !finalLeg) return false;
             var target=(X:Round(u.X+dx*(forward+gap+2)),Y:Round(u.Y+dy*(forward+gap+2)));
-            if(forward<=0)
+            if(forward<=0 || finalLeg)
             {
                 if(u.NodeId<0 || u.NodeId!=v.NodeId) return false;
                 var turns=incoming.GetEnumerator();
@@ -1547,7 +1555,8 @@ namespace Crossing
                 // Reversing on the approach can leave the empty worker
                 // beside the busy leg. First offer the nearest shoulder of
                 // the actual turn, then the reverse of its own approach.
-                double sx=after.Y-stop.Y,sy=stop.X-after.X;
+                double sx=after==stop ? stop.Y-v.Y : after.Y-stop.Y;
+                double sy=after==stop ? v.X-stop.X : stop.X-after.X;
                 double side=Math.Sqrt(sx*sx+sy*sy);
                 bool Shoulder(out (int X,int Y) point)
                 {
@@ -1556,8 +1565,8 @@ namespace Crossing
                     double sign=(u.X-stop.X)*sx+(u.Y-stop.Y)*sy<0 ? -1 : 1;
                     return Retreat(sign*sx/side,sign*sy/side,out point);
                 }
-                return (Shoulder(out target) && TakeYield(target) ||
-                    Retreat(dx,dy,out target) && TakeYield(target));
+                return Shoulder(out target) && TakeYield(target) ||
+                    Retreat(dx,dy,out target) && TakeYield(target);
 
                 bool ClearIncoming(double px,double py) =>
                     !RidgeFleet.Obstructs(px,py,v.X,v.Y,stop.X,stop.Y,gap+2) &&
@@ -1589,7 +1598,7 @@ namespace Crossing
                 using var lease=new DetourScratch(this);
                 var boxes=lease.Boxes;
                 Parked(u,u.X,u.Y,candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null,boxes,
-                    except:forward<=0 ? v : null);
+                    except:forward<=0 || finalLeg ? v : null);
                 foreach (var box in boxes)
                     if (TrafficHit(u.X,u.Y,point.X,point.Y,box)) return false;
                 if (!Committed(u))
@@ -1707,7 +1716,13 @@ namespace Crossing
         {
             // An out-of-box preview takes the ordinary grid query.
             var v=Conflict(u,x,y,marchIndex:march==null ? -1 : index,blockers:in blockers);
-            if (v == null || !HoldsPosition(u,v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
+            if(v==null) return false;
+            // The existing corner sweep can see the crossing before the
+            // two hulls meet. Yield while there is still room to leave the
+            // lane. GiveWay checks both live jobs and the return corridor,
+            // and spends the same budget as an ordinary local detour.
+            if(v.Path is { Count:1 } && SharedDelivery(u,v) && GiveWayToDelivery(u,v)) return true;
+            if (!HoldsPosition(u,v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
                 Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= edge) return false;
@@ -2295,6 +2310,15 @@ namespace Crossing
                 {
                     if(u.Cargo==0 && blocker.Cargo>0 && GiveWayToDelivery(u,blocker) ||
                         u.Cargo>0 && blocker.Cargo==0 && GiveWayToDelivery(blocker,u)) return false;
+                }
+                if(u.Stalled<Rate/2 && blocker.Path is { Count:1 } && SharedDelivery(u,blocker))
+                {
+                    var returning=new Stride(blocker.X,blocker.Y,blocker.Path!.Peek(),blocker.Speed);
+                    // Do not sidestep into an oncoming paid load when it
+                    // has room to pass the empty worker's current position.
+                    // Mutual obstruction still takes the yielding path.
+                    if(!RidgeFleet.Obstructs(u.X,u.Y,blocker.X,blocker.Y,returning.X,returning.Y,gap))
+                        return false;
                 }
                 // A shared endpoint stays pending and recovers as soon as the
                 // owner leaves or dies. Never push an idle neighbour aside.

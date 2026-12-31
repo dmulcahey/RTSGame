@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "shared-return-bend",
+  "seed": 68231,
+  "tick": 748,
+  "parent": "ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned",
+  "applied": 205,
+  "archiveSha256": "a8526a5196dd51d19df532170888f51c5311f1b80494d656bdb2c8062e58334c"
+}

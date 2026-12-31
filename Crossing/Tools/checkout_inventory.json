@@ -2,6 +2,12 @@
   "schema": 1,
   "baseline": "14d9240fc9718720e31ccf9b76755d1893fe1f8c",
   "scenarioInputs": {
+    "ROSTER_AI_ORDERS.SharedReturnBend": {
+      "shared-return-bend": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "ROSTER_AI_ORDERS.SharedHaulBoundary": {
       "shared-opening-haul": [
         "original.rcm",
@@ -974,6 +980,7 @@
     "DuelChecks.RosterAIOrders": [
       "ControllerReadiness",
       "SharedHaulBoundary",
+      "SharedReturnBend",
       "OpeningIncome",
       "RosterOpeningOrders",
       "BotFocus"
