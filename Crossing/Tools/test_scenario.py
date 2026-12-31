@@ -47,6 +47,11 @@ class Batches(unittest.TestCase):
         catalogue.write_text(json.dumps(dict(version=1, cases=cases)))
         return catalogue
 
+    def scenario_sources(self, sources):
+        index = self.root / "Tools/checkout_inventory.json"
+        index.parent.mkdir(exist_ok=True)
+        index.write_text(json.dumps({"scenarioInputs": sources}))
+
     def situation_bundle(self, catalogue, name):
         from workspace import SITUATION_FILES
 
@@ -94,6 +99,8 @@ class Batches(unittest.TestCase):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
         args = ["suite", "SYNTHETIC_INPUT"]
         fixtures = self.root / "Tests/Fixtures/Scenarios"
+        base = ["original.json", "original.rcm", "source.json"]
+        self.scenario_sources({"SYNTHETIC_INPUT": {"watch-clock": [*base, "wrong.json"], "solo-admin": base}})
         self.situation_catalogue(self.root, {})
         with patch.object(scenario, "PROJECT", self.root):
             with self.assertRaisesRegex(ValueError, "case directory"):
@@ -125,9 +132,32 @@ class Batches(unittest.TestCase):
             self.assertEqual(set(selected), set(first.iterdir()))
             self.assertEqual(set(scenario.runtime_files(args, self.names, False)),
                              set(first.iterdir()) | set(other.iterdir()))
+            self.scenario_sources({})
             comparison = ["fixture", "compare", "M.A"]
             runtime = scenario.comparison_inputs(comparison)
             self.assertEqual(set(runtime), {*selected, catalogue})
+            self.scenario_sources(dict.fromkeys(["alpha", "alias"], {
+                "alpha": ["original.rcm", "original.json", "source.json"]}))
+            source = self.root / "Tests/Fixtures/Scenarios/alpha"
+            source.mkdir(parents=True)
+            (source.parent / "unrelated").mkdir()
+            (source / "original.rcm").write_bytes(b"journal")
+            with self.assertRaisesRegex(ValueError, "author source"):
+                scenario.comparison_inputs(comparison)
+            (source / "original.json").write_bytes(b"opening")
+            (source / "source.json").write_bytes(b"binding")
+            runtime = scenario.comparison_inputs(comparison)
+            self.assertEqual(set(runtime), {*selected, catalogue, *source.iterdir()})
+            self.assertEqual(list(scenario.scenario_sources(["alpha", "alias"])), sorted(source.iterdir()))
+            self.scenario_sources({"alpha": {"../escape": ["file.json"]}})
+            with self.assertRaisesRegex(ValueError, "Invalid scenario inputs"):
+                scenario.comparison_inputs(comparison)
+            self.scenario_sources({"alpha": {"alpha": ["original.rcm", "original.json", "source.json"]}})
+            self.assertEqual(set(scenario.runtime_files(args, self.names, False, job)), set(selected))
+            (source / "extra").write_bytes(b"discard")
+            with self.assertRaisesRegex(ValueError, "author source"):
+                scenario.comparison_inputs(comparison)
+            (source / "extra").unlink()
             with self.assertRaisesRegex(ValueError, "Unknown saved situation case"):
                 scenario.comparison_inputs(["fixture", "compare", "M.C"])
             with self.assertRaisesRegex(ValueError, "one registered"):
@@ -143,6 +173,7 @@ class Batches(unittest.TestCase):
                 self.assertNotEqual(Path(env["CROSSING_RECORD_DIR"]), ambient)
                 self.assertEqual((project / catalogue.relative_to(self.root)).read_bytes(), catalogue.read_bytes())
                 self.assertTrue((project / first.relative_to(self.root)).is_dir())
+                self.assertEqual((project / source.relative_to(self.root) / "original.rcm").read_bytes(), b"journal")
                 self.assertFalse((project / other.relative_to(self.root)).exists())
                 return 0
             with patch.dict(os.environ, {"CROSSING_RECORD_DIR": str(ambient)}), patch.object(scenario, "invoke", compare):

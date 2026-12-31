@@ -1027,6 +1027,35 @@ def situation_files(bindings):
             yield path
 
 
+def scenario_sources(ids):
+    """Checkout inputs for recorded or survey-authored cases. Never collect neighbours."""
+    from workspace import situation_id, unique
+
+    index = PROJECT / "Tools/checkout_inventory.json"
+    require_case_file(index)
+    sources = json.loads(index.read_bytes(), object_pairs_hook=unique)["scenarioInputs"]
+    root = PROJECT / "Tests/Fixtures/Scenarios"
+    selected = set()
+    for name in sorted(set(ids)):
+        groups = sources.get(name, {})
+        if not isinstance(groups, dict):
+            raise ValueError(f"Invalid scenario inputs for {name}")
+        for group, leaves in groups.items():
+            if (not situation_id(group) or not isinstance(leaves, list) or not leaves or
+                    any(not isinstance(leaf, str) or not re.fullmatch(r"[a-z][a-z0-9-]*\.(?:json|rcm)", leaf)
+                        for leaf in leaves) or len(set(leaves)) != len(leaves)):
+                raise ValueError(f"Invalid scenario inputs for {name}")
+            directory = root / group
+            require_case_directory(directory)
+            if {path.name for path in directory.iterdir()} != set(leaves):
+                raise ValueError(f"Incomplete or unlisted author source for {name}")
+            for leaf in leaves:
+                path = directory / leaf
+                require_case_file(path)
+                selected.add(path)
+    yield from sorted(selected)
+
+
 def comparison_inputs(args):
     from workspace import SITUATION_CATALOGUE
 
@@ -1040,7 +1069,8 @@ def comparison_inputs(args):
     if key not in catalogue:
         raise ValueError("Unknown saved situation case")
     selected = {key: catalogue[key]}
-    return {source: seal, **{file: digest(file) for file in situation_files(selected)}}
+    return {source: seal, **{file: digest(file) for file in situation_files(selected)},
+            **{file: digest(file) for file in scenario_sources(catalogue[key])}}
 
 
 def compare_situation(dll, args, runtime):
@@ -1066,15 +1096,7 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
     if case_uses_host(args, names, fragment) or bundle and allow_native:
         yield HOST
     if suite == "SYNTHETIC_INPUT":
-        # The case runs outside the checkout. Bind all companions, including
-        # refusal inputs, to the existing runtime hash and retry checks.
-        root = PROJECT / "Tests/Fixtures/Scenarios"
-        require_case_directory(root)
-        for directory in sorted(root.iterdir()):
-            require_case_directory(directory)
-            for path in sorted(directory.iterdir()):
-                require_case_file(path)
-                yield path
+        yield from scenario_sources([suite])
     if suite is not None or bundle:
         if catalogue is None:
             catalogue = situation_catalogue()
@@ -1406,7 +1428,7 @@ def case_process(records, runtime, *, frozen_root=None):
             relative = path.relative_to(PROJECT)
             target = project / relative
             source = path if frozen_root is None else frozen_root / relative
-            saved = path.is_relative_to(situations)
+            saved = path.is_relative_to(situations) or path.is_relative_to(PROJECT / "Tests/Fixtures/Scenarios")
             if saved:
                 require_case_directory(source.parent)
                 require_case_file(source)

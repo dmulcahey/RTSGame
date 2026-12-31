@@ -1,6 +1,21 @@
 {
   "schema": 1,
   "baseline": "14d9240fc9718720e31ccf9b76755d1893fe1f8c",
+  "scenarioInputs": {
+    "SYNTHETIC_INPUT": {
+      "solo-admin": [
+        "original.json",
+        "original.rcm",
+        "source.json"
+      ],
+      "watch-clock": [
+        "original.json",
+        "original.rcm",
+        "source.json",
+        "wrong.json"
+      ]
+    }
+  },
   "inventory": {
     ".agents/skills/crossing-atlas-edition/scripts/test_edition.py": {"provider": "python"},
     ".agents/skills/crossing-release/scripts/test_release.py": {"provider": "python"},
