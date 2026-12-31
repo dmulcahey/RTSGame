@@ -81,6 +81,15 @@ namespace Crossing
 
         internal void StageScaleDuel()
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageScaleDuelSemanticCore();
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageScaleDuelPreparation(tick, cursor, sha));
+        }
+
+        private void StageScaleDuelSemanticCore()
+        {
             using var edit=new Scenario.Edit(this);
             units.RemoveAll(u=>u.Kind!=Hull.Base);
             stock[0]=stock[1]=rare[0]=rare[1]=0;

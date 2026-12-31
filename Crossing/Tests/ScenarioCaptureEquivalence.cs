@@ -136,7 +136,7 @@ namespace Crossing
             // mode and retained its actual result. This verifies selected
             // members' recordings, not the unrelated sibling's random data.
             internal static void CompareCapturedMembers(string key, string originalDirectory,
-                string restoredDirectory, string originalCuts, string[] ids)
+                string restoredDirectory, string originalCuts, string[] ids, string? relocation = null)
             {
                 static RecordedMatch[] ReadMembers(string directory)
                 {
@@ -151,6 +151,9 @@ namespace Crossing
                 }
                 var original = ReadMembers(originalDirectory);
                 var restored = ReadMembers(restoredDirectory);
+                if (relocation!=null && (ids.Length!=1 || !UsesInheritedCapture(ids[0]) ||
+                    ResolveRecipe(ids[0]).CaptureTimeline || original.Length<=1 || restored.Length!=1))
+                    throw new InvalidDataException("Expected one direct retired member with no auxiliary reference game.");
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))
@@ -172,10 +175,11 @@ namespace Crossing
                         throw new InvalidDataException($"Missing, ambiguous or reused captured member {id}.");
                     int extra = CompareCapturedHistory(id,cut,saved,oldRows[0],newRows[0]);
                     string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
-                    VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory));
-                    // Extant typed recipe must regenerate the original prefix
-                    // independently; there is no repeat of its whole test.
-                    VerifySaved(path);
+                    VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory),relocation:relocation);
+                    // A normal initial qualification proves prefix regeneration.
+                    // A retired direct route retains that exact already-proven
+                    // recipe, and only the actual changed suffix is rechecked.
+                    if (relocation==null) VerifySaved(path);
                     Console.WriteLine($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRows[0].EndTick} operation={oldRows[0].InputCount} extraCutFingerprints={extra}");
                 }
             }

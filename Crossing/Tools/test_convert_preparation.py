@@ -1,6 +1,9 @@
 import unittest
 import hashlib
-from convert_preparation import compiler_timeline
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from convert_preparation import batch, compiler_timeline
 
 
 class CompilerTimelinePreparation(unittest.TestCase):
@@ -61,6 +64,30 @@ class CompilerTimelinePreparation(unittest.TestCase):
                     compiler_timeline(self.source,self.registry,self.catalogue,plan)
         with self.assertRaises(ValueError):
             compiler_timeline(self.source.replace("OpenBoard()","Another()"), self.registry,self.catalogue,self.plan)
+
+    def test_batch_refuses_existing_catalogue_or_archive_recipe(self):
+        for existing in ("catalogue", "archive", "symlink"):
+            with self.subTest(existing=existing), TemporaryDirectory() as temp:
+                project = Path(temp)
+                tests = project / "Tests"
+                fixtures = tests / "Fixtures" / "Situations"
+                fixtures.mkdir(parents=True)
+                source = tests / "Cases.cs"
+                source.write_text(self.source)
+                (tests / "ScenarioSaved.cs").write_text(self.registry)
+                catalogue = {"version":1,"cases":dict(self.catalogue["cases"])}
+                if existing == "catalogue":
+                    catalogue["cases"]["OLD.A"] = ["test-check-0"]
+                elif existing == "archive":
+                    (fixtures / "test-check-0").mkdir()
+                else:
+                    (fixtures / "test-check-0").symlink_to(fixtures / "missing")
+                (fixtures / "catalogue.json").write_text(json.dumps(catalogue))
+                plan = {**self.plan,"source":"Cases.cs",
+                        "sourceSha256":hashlib.sha256(self.source.encode()).hexdigest()}
+                with self.assertRaisesRegex(ValueError,"Existing preparation recipe: test-check-0"):
+                    batch(project,[plan])
+                self.assertEqual(source.read_text(),self.source)
 
     def test_full_retirement_requires_exact_complete_domain_anchor(self):
         source, registry, catalogue = compiler_timeline(self.source,self.registry,self.catalogue,self.plan)

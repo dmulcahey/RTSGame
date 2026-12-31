@@ -38,6 +38,15 @@ namespace Crossing
 
         internal void CutPublicSpans()
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            CutPublicSpansSemanticCore();
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CutPublicSpansPreparation(tick, cursor, sha));
+        }
+
+        private void CutPublicSpansSemanticCore()
+        {
             using var edit = new Scenario.Edit(this);
             for(int i=0;i<layout.PublicCount;i++) ChangeSpan(i,false);
             ObservePassages();

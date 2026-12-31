@@ -391,9 +391,27 @@
       "field-angle-crest-1",
       "field-angle-hit-1-west"
     ],
+    "RIDGE_MANAGED.DuelChecks.FieldDecisions.ScoutApproach.0": [
+      "field-scout-approach-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.FieldDecisions.ScoutApproach.1": [
+      "field-scout-approach-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.GuardScreen.RunScreen.0.ArmedOnly": [
+      "run-screen-0-armedonly"
+    ],
+    "RIDGE_MANAGED.DuelChecks.GuardScreen.RunScreen.0.Hold": [
+      "run-screen-0-hold"
+    ],
+    "RIDGE_MANAGED.DuelChecks.GuardScreen.RunScreen.1.ArmedOnly": [
+      "run-screen-1-armedonly"
+    ],
+    "RIDGE_MANAGED.DuelChecks.GuardScreen.RunScreen.1.Hold": [
+      "run-screen-1-hold"
     ],
     "RIDGE_MANAGED.DuelChecks.ReachChecks": [
       "live-opening-0-far",
@@ -426,11 +444,23 @@
     "RIDGE_MANAGED.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
     ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.BlockReplacement.0": [
+      "block-replacement-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.BlockReplacement.1": [
+      "block-replacement-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.StandingInteractions.GuardSight.0": [
       "standing-interactions-guard-sight-0"
     ],
     "RIDGE_MANAGED.DuelChecks.StandingInteractions.GuardSight.1": [
       "standing-interactions-guard-sight-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.ServiceAgain.0": [
+      "service-again-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.ServiceAgain.1": [
+      "service-again-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -582,6 +612,60 @@
       "ending-terminal-volley-1-simultaneous",
       "ending-terminal-volley-1-one-short",
       "ending-terminal-volley-1-complete"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.BlockedLandingCheck.0": [
+      "landmark-blocked-landing-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.BlockedLandingCheck.1": [
+      "landmark-blocked-landing-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.0": [
+      "landmark-concourse-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.1": [
+      "landmark-concourse-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.DestroyedLiftRestoreCheck": [
+      "landmark-destroyed-lift-restore-check"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightBridgeCheck.1": [
+      "landmark-freight-bridge-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightLossCheck.0": [
+      "landmark-freight-loss-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightLossCheck.1": [
+      "landmark-freight-loss-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.HouseTripCheck.0": [
+      "landmark-house-trip-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.HouseTripCheck.1": [
+      "landmark-house-trip-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.LocalRecoveryCheck.0": [
+      "landmark-local-recovery-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.LocalRecoveryCheck.1": [
+      "landmark-local-recovery-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.PartialLiftCheck.0": [
+      "landmark-partial-lift-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.PartialLiftCheck.1": [
+      "landmark-partial-lift-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.RelocatedSurveyCheck.0": [
+      "landmark-relocated-survey-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.RelocatedSurveyCheck.1": [
+      "landmark-relocated-survey-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ReturnTripCheck.0": [
+      "landmark-return-trip-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.ReturnTripCheck.1": [
+      "landmark-return-trip-check-1"
     ],
     "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.0": [
       "power-cut-clinic-0"
@@ -760,9 +844,27 @@
       "field-angle-crest-1",
       "field-angle-hit-1-west"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.ScoutApproach.0": [
+      "field-scout-approach-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.ScoutApproach.1": [
+      "field-scout-approach-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.GuardScreen.RunScreen.0.ArmedOnly": [
+      "run-screen-0-armedonly"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.GuardScreen.RunScreen.0.Hold": [
+      "run-screen-0-hold"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.GuardScreen.RunScreen.1.ArmedOnly": [
+      "run-screen-1-armedonly"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.GuardScreen.RunScreen.1.Hold": [
+      "run-screen-1-hold"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
@@ -785,11 +887,23 @@
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.BlockReplacement.0": [
+      "block-replacement-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.BlockReplacement.1": [
+      "block-replacement-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.0": [
       "standing-interactions-guard-sight-0"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.1": [
       "standing-interactions-guard-sight-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.ServiceAgain.0": [
+      "service-again-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.ServiceAgain.1": [
+      "service-again-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

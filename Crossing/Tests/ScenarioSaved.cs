@@ -18,7 +18,8 @@ namespace Crossing
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
                 string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
                 Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale, bool CaptureTimeline = false,
-                Func<(Duel Game, object Values)>? CaptureOriginal = null, bool AssertionTrace = false, bool MarkerCapture = false, bool InheritedCapture = false);
+                Func<(Duel Game, object Values)>? CaptureOriginal = null, bool AssertionTrace = false, bool MarkerCapture = false, bool InheritedCapture = false,
+                Func<object,object>? MarkerLocals = null);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
@@ -603,6 +604,64 @@ namespace Crossing
                     "Before first original tested order/assertion", assertionTrace:true));
                 recipes.Add("tactical-walking-crest-1", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-1",
                     "Before first original tested order/assertion", assertionTrace:true));
+                recipes.Add("ridge-production-released", DefineTimeline<DuelChecks.RidgeProductionReleasedOutputs>("ridge-production-released",
+                    "After original blocked-spawn release assertion; before duplicate-spawn and queue-overflow checks", markerCapture:true));
+                recipes.Add("run-screen-0-hold", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-0-hold",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-0-armedonly", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-0-armedonly",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-1-hold", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-1-hold",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-1-armedonly", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-1-armedonly",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("field-scout-approach-0", DefineTimeline<global::Crossing.DuelChecks.ScoutApproachOutputs>("field-scout-approach-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("field-scout-approach-1", DefineTimeline<global::Crossing.DuelChecks.ScoutApproachOutputs>("field-scout-approach-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("block-replacement-0", DefineTimeline<global::Crossing.DuelChecks.BlockReplacementOutputs>("block-replacement-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("block-replacement-1", DefineTimeline<global::Crossing.DuelChecks.BlockReplacementOutputs>("block-replacement-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("service-again-0", DefineTimeline<global::Crossing.DuelChecks.ServiceAgainOutputs>("service-again-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("service-again-1", DefineTimeline<global::Crossing.DuelChecks.ServiceAgainOutputs>("service-again-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("landmark-blocked-landing-check-0", DefineTimeline<global::Crossing.DuelChecks.BlockedLandingCheckOutputs>("landmark-blocked-landing-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-blocked-landing-check-1", DefineTimeline<global::Crossing.DuelChecks.BlockedLandingCheckOutputs>("landmark-blocked-landing-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-concourse-check-0", DefineTimeline<global::Crossing.DuelChecks.ConcourseCheckOutputs>("landmark-concourse-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-concourse-check-1", DefineTimeline<global::Crossing.DuelChecks.ConcourseCheckOutputs>("landmark-concourse-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-destroyed-lift-restore-check", DefineTimeline<global::Crossing.DuelChecks.DestroyedLiftRestoreCheckOutputs>("landmark-destroyed-lift-restore-check",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-freight-bridge-check-1", DefineTimeline<global::Crossing.DuelChecks.FreightBridgeCheckOutputs>("landmark-freight-bridge-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-freight-loss-check-0", DefineTimeline<global::Crossing.DuelChecks.FreightLossCheckOutputs>("landmark-freight-loss-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-freight-loss-check-1", DefineTimeline<global::Crossing.DuelChecks.FreightLossCheckOutputs>("landmark-freight-loss-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-house-trip-check-0", DefineTimeline<global::Crossing.DuelChecks.HouseTripCheckOutputs>("landmark-house-trip-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-house-trip-check-1", DefineTimeline<global::Crossing.DuelChecks.HouseTripCheckOutputs>("landmark-house-trip-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-local-recovery-check-0", DefineTimeline<global::Crossing.DuelChecks.LocalRecoveryCheckOutputs>("landmark-local-recovery-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-local-recovery-check-1", DefineTimeline<global::Crossing.DuelChecks.LocalRecoveryCheckOutputs>("landmark-local-recovery-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-partial-lift-check-0", DefineTimeline<global::Crossing.DuelChecks.PartialLiftCheckOutputs>("landmark-partial-lift-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-partial-lift-check-1", DefineTimeline<global::Crossing.DuelChecks.PartialLiftCheckOutputs>("landmark-partial-lift-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-relocated-survey-check-0", DefineTimeline<global::Crossing.DuelChecks.RelocatedSurveyCheckOutputs>("landmark-relocated-survey-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-relocated-survey-check-1", DefineTimeline<global::Crossing.DuelChecks.RelocatedSurveyCheckOutputs>("landmark-relocated-survey-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-return-trip-check-0", DefineTimeline<global::Crossing.DuelChecks.ReturnTripCheckOutputs>("landmark-return-trip-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-return-trip-check-1", DefineTimeline<global::Crossing.DuelChecks.ReturnTripCheckOutputs>("landmark-return-trip-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 return recipes;
             }
 

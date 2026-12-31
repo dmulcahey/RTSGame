@@ -27,6 +27,15 @@ namespace Crossing
 
         internal void FieldDelivery(int seat,int depot,bool mineral,int amount)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            FieldDeliverySemanticCore(seat, depot, mineral, amount);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FieldDeliveryPreparation(tick, cursor, sha, seat, depot, mineral, amount));
+        }
+
+        private void FieldDeliverySemanticCore(int seat,int depot,bool mineral,int amount)
+        {
             using var edit = new Scenario.Edit(this);
             var carrier=units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Cargo==0);
             int node=mineral ? Mine(seat)+1 : HomeNode(homePads[seat]);
@@ -61,6 +70,15 @@ namespace Crossing
         }
 
         internal void FieldPickup(int worker,int node)
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            FieldPickupSemanticCore(worker, node);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FieldPickupPreparation(tick, cursor, sha, worker, node));
+        }
+
+        private void FieldPickupSemanticCore(int worker,int node)
         {
             using var edit = new Scenario.Edit(this);
             var u=Find(worker)!;

@@ -242,9 +242,20 @@ namespace Crossing
         private static bool RejectProject(Duel d, int seat, int id, FieldOp op, int target = 0) =>
             !d.Apply(seat, new Directive(Maneuver.Operate, id, (int)op, target));
 
+        internal sealed record ConcourseCheckOutputs(int Car, int Far);
+
         private static void ConcourseCheck(int seat)
         {
-            var (d, car, _, far, _) = ProjectRoad(seat, Hull.Procession);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-concourse-check-0",
+                1 => "landmark-concourse-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<ConcourseCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var car=values.Car;
+            var far=values.Far;
             var start = Actor(d, seat, car);
             var substation = Actor(d, seat, far);
             int lane = start.Y - ServiceLane;
@@ -304,9 +315,22 @@ namespace Crossing
             Require(d.View(seat).ComputeDemand == before.ComputeDemand, "Paid for a parked workshop");
         }
 
+        internal sealed record PartialLiftCheckOutputs(int Id, int Near, int Far, int Lot);
+
         private static void PartialLiftCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-partial-lift-check-0",
+                1 => "landmark-partial-lift-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<PartialLiftCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var near=values.Near;
+            var far=values.Far;
+            var lot=values.Lot;
             Require(RidgeActions.FarCooling(d.View(seat)) == 2, "Missing secondary cooling before packing");
             Require(RejectProject(d, seat, id, FieldOp.MoveShop, Own(d, seat, Hull.Base).Id),
                 "Packed the founding plant");
@@ -387,9 +411,21 @@ namespace Crossing
             return (int)Math.Ceiling(distance*Rate/mover.Speed)+Rate;
         }
 
+        internal sealed record HouseTripCheckOutputs(int Id, int Far, int Lot);
+
         private static void HouseTripCheck(int seat)
         {
-            var (d, id, _, far, lot) = ProjectRoad(seat, Hull.Mover, Hull.Workshop);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-house-trip-check-0",
+                1 => "landmark-house-trip-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<HouseTripCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var far=values.Far;
+            var lot=values.Lot;
             var home = Actor(d, seat, lot);
             Order(d, seat, Maneuver.Train, lot, (int)Hull.Thimble);
             Require(RejectProject(d, seat, id, FieldOp.MoveShop, lot), "Packed paid workshop jobs");
@@ -450,9 +486,22 @@ namespace Crossing
                 "Unsafe departure stranded or duplicated the returned shop");
         }
 
+        internal sealed record ReturnTripCheckOutputs(int Id, int Near, int Far, int Lot);
+
         private static void ReturnTripCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-return-trip-check-0",
+                1 => "landmark-return-trip-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<ReturnTripCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var near=values.Near;
+            var far=values.Far;
+            var lot=values.Lot;
             var origin = Actor(d, seat, lot);
             var start = Actor(d, seat, id);
             DispatchShop(d, seat, id, lot);
@@ -482,9 +531,22 @@ namespace Crossing
                 "Returning or repacking required an unrelated far crane");
         }
 
+        internal sealed record FreightLossCheckOutputs(int Id, int Near, int Far, int Lot);
+
         private static void FreightLossCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover, fog: true);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-freight-loss-check-0",
+                1 => "landmark-freight-loss-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<FreightLossCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var near=values.Near;
+            var far=values.Far;
+            var lot=values.Lot;
             var home = Actor(d, seat, lot);
             DispatchShop(d, seat, id, lot);
             Require(!ShelterPacket(d, 1 - seat).Units.Any(c => c.Id == id || c.Id == lot),
@@ -504,9 +566,22 @@ namespace Crossing
                 RidgeSiting.Count(v, home.Kind) == 0, "Lost cargo duplicated a site or kept a permit");
         }
 
+        internal sealed record LocalRecoveryCheckOutputs(int Id, int Near, int Far, int Lot);
+
         private static void LocalRecoveryCheck(int seat)
         {
-            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-local-recovery-check-0",
+                1 => "landmark-local-recovery-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<LocalRecoveryCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var near=values.Near;
+            var far=values.Far;
+            var lot=values.Lot;
             var crane = Actor(d, seat, near);
             ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
             Advance(d, 24);
@@ -605,9 +680,14 @@ namespace Crossing
             Console.WriteLine("PASS both Far Shore seats restore, advance and reverse distinct lifts");
         }
 
+        internal sealed record DestroyedLiftRestoreCheckOutputs(int Id, int Lot);
+
         internal static void DestroyedLiftRestoreCheck()
         {
-            var (d, id, _, _, lot) = ProjectRoad(0, Hull.Mover, firstExit: true);
+            var (d,values)=Scenario.Situation.LoadTimeline<DestroyedLiftRestoreCheckOutputs>("landmark-destroyed-lift-restore-check");
+            using var __assertions=Scenario.Situation.PreparationAssertions("landmark-destroyed-lift-restore-check");
+            var id=values.Id;
+            var lot=values.Lot;
             ProjectOp(d, 0, id, FieldOp.MoveShop, lot);
             Advance(d, 6);
             var lifting = Actor(d, 0, id).Detail;
@@ -637,9 +717,20 @@ namespace Crossing
             Console.WriteLine("PASS destroyed yard clears during ordinary play and restores at the terminal cut");
         }
 
+        internal sealed record BlockedLandingCheckOutputs(int Id, int Lot);
+
         private static void BlockedLandingCheck(int seat)
         {
-            var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-blocked-landing-check-0",
+                1 => "landmark-blocked-landing-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<BlockedLandingCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var lot=values.Lot;
             var origin = new RidgeSite(Actor(d, seat, lot));
             DispatchShop(d, seat, id, lot);
             Until(d,HaulTicks(d,seat,id),()=>Actor(d,seat,id).Detail.Mode==FieldOp.Unload,"No receiving hook");
@@ -665,9 +756,27 @@ namespace Crossing
                 "Clearing the landing failed to recover waiting cargo");
         }
 
-        private static void FreightBridgeCheck(int seat)
+        internal sealed record FreightBridgeCheckOutputs(int Id, int Lot);
+
+        internal static (Duel Game,FreightBridgeCheckOutputs Outputs) AuthorFreightBridgeCheck(int seat)
         {
             var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover, fog: true, river: true);
+            return (d,new FreightBridgeCheckOutputs(id,lot));
+        }
+
+        private static void FreightBridgeCheck(int seat)
+        {
+            string? __preparedRecipe=seat switch
+            {
+                1 => "landmark-freight-bridge-check-1",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<FreightBridgeCheckOutputs>(prepared)
+                : AuthorFreightBridgeCheck(seat);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var lot=values.Lot;
             var origin=new RidgeSite(Actor(d,seat,lot));
             var occupied=d.View(seat).Layout;
             var proposal=occupied.WithSites(occupied.Structures.Where(s=>s.Id!=lot).ToArray(),occupied.Supports);
@@ -702,9 +811,20 @@ namespace Crossing
                 "Freight reserved the empty origin or prevented the competing crew's refund");
         }
 
+        internal sealed record RelocatedSurveyCheckOutputs(int Id, int Lot);
+
         private static void RelocatedSurveyCheck(int seat)
         {
-            var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover, fog: true);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-relocated-survey-check-0",
+                1 => "landmark-relocated-survey-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<RelocatedSurveyCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var lot=values.Lot;
             var old = Actor(d, seat, lot);
             int rival = 1 - seat;
             int Observe(Contact shop)

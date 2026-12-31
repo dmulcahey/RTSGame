@@ -78,8 +78,36 @@ namespace Crossing
 
         public static void CustodianServices() => CustodianServices(null, null);
 
+        private static bool TryPreparedCivicMember(int seat,CivicMember member)
+        {
+            switch ((seat,member))
+            {
+                case (0,CivicMember.CivicPower2):
+                    RunPreparedCivicPower("civic-power-0-2",0,2);
+                    return true;
+                case (0,CivicMember.CivicReserveClinic):
+                    RunPreparedCivicReserve("civic-reserve-0-clinic",0,Hull.Clinic);
+                    return true;
+                case (0,CivicMember.CivicReserveWard):
+                    RunPreparedCivicReserve("civic-reserve-0-ward",0,Hull.Ward);
+                    return true;
+                case (0,CivicMember.CivicWard):
+                    RunPreparedCivicWard("civic-ward-0",0);
+                    return true;
+                case (0,CivicMember.CivicCradle):
+                    RunPreparedCivicCradle("civic-cradle-0",0);
+                    return true;
+                case (0,CivicMember.CivicBailiff):
+                    RunPreparedCivicBailiff("civic-bailiff-0",0);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static void CustodianServices(int? onlySeat, CivicMember? onlyMember)
         {
+            if(onlySeat is int preparedSeat && onlyMember is CivicMember preparedMember && TryPreparedCivicMember(preparedSeat,preparedMember)) return;
             bool Run(CivicMember member, Action test)
             {
                 if(onlyMember.HasValue && onlyMember.Value != member) return false;
@@ -314,9 +342,27 @@ namespace Crossing
                 (0,2) => "civic-power-0-2",
                 _ => null
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<CivicPowerOutputs>(prepared)
-                : AuthorCivicPower(originalGame(),seat,x,y,branch);
+            if (__preparedRecipe is string prepared)
+            {
+                RunPreparedCivicPower(prepared,seat,branch);
+                return;
+            }
+            var (d,values)=AuthorCivicPower(originalGame(),seat,x,y,branch);
+            if (values.Seat != seat || values.Branch != branch)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicPower(d,values,null);
+        }
+
+        private static void RunPreparedCivicPower(string recipe, int seat, int branch)
+        {
+            var (d,values)=Scenario.Situation.LoadTimeline<CivicPowerOutputs>(recipe);
+            if (values.Seat != seat || values.Branch != branch)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicPower(d,values,recipe);
+        }
+
+        private static void CivicPower(Duel d,CivicPowerOutputs values,string? __preparedRecipe)
+        {
             var cfg=d.Config;
             var first=values.First;
             var site=values.Site;
@@ -325,10 +371,10 @@ namespace Crossing
             var worker=values.Worker;
             var stand=(X:values.StandX,Y:values.StandY);
             var patient=values.Patient;
-            seat=values.Seat;
-            x=values.X;
-            y=values.Y;
-            branch=values.Branch;
+            var seat=values.Seat;
+            var x=values.X;
+            var y=values.Y;
+            var branch=values.Branch;
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int rare = d.View(seat).Rare;
             Order(d, seat, Maneuver.Research, depot, branch);
@@ -477,15 +523,33 @@ namespace Crossing
                 (0,Hull.Ward) => "civic-reserve-0-ward",
                 _ => null
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<CivicReserveOutputs>(prepared)
-                : AuthorCivicReserve(originalGame(),seat,x,y,kind);
+            if (__preparedRecipe is string prepared)
+            {
+                RunPreparedCivicReserve(prepared,seat,kind);
+                return;
+            }
+            var (d,values)=AuthorCivicReserve(originalGame(),seat,x,y,kind);
+            if (values.Seat != seat || values.Kind != kind)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicReserve(d,values,null);
+        }
+
+        private static void RunPreparedCivicReserve(string recipe, int seat, Hull kind)
+        {
+            var (d,values)=Scenario.Situation.LoadTimeline<CivicReserveOutputs>(recipe);
+            if (values.Seat != seat || values.Kind != kind)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicReserve(d,values,recipe);
+        }
+
+        private static void CivicReserve(Duel d,CivicReserveOutputs values,string? __preparedRecipe)
+        {
             var site=values.Site;
             var first=values.First;
-            seat=values.Seat;
-            x=values.X;
-            y=values.Y;
-            kind=values.Kind;
+            var seat=values.Seat;
+            var x=values.X;
+            var y=values.Y;
+            var kind=values.Kind;
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             bool clinic = kind == Hull.Clinic;
             int ticks = d.Config.RepairTicks, cost = d.Config.RepairCost, money = d.View(seat).Stock;
@@ -555,9 +619,27 @@ namespace Crossing
                 0 => "civic-ward-0",
                 _ => null
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<CivicWardOutputs>(prepared)
-                : AuthorCivicWard(originalGame(),seat,x,y);
+            if (__preparedRecipe is string prepared)
+            {
+                RunPreparedCivicWard(prepared,seat);
+                return;
+            }
+            var (d,values)=AuthorCivicWard(originalGame(),seat,x,y);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicWard(d,values,null);
+        }
+
+        private static void RunPreparedCivicWard(string recipe, int seat)
+        {
+            var (d,values)=Scenario.Situation.LoadTimeline<CivicWardOutputs>(recipe);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicWard(d,values,recipe);
+        }
+
+        private static void CivicWard(Duel d,CivicWardOutputs values,string? __preparedRecipe)
+        {
             var enemy=values.Enemy;
             var ticks=values.Ticks;
             var ward=values.Ward;
@@ -566,9 +648,9 @@ namespace Crossing
             var next=values.Next;
             var third=values.Third;
             var far=values.Far;
-            seat=values.Seat;
-            x=values.X;
-            y=values.Y;
+            var seat=values.Seat;
+            var x=values.X;
+            var y=values.Y;
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int stock = d.View(seat).Stock;
             CivicAction(d, seat, ward, FieldOp.Deploy);
@@ -664,9 +746,27 @@ namespace Crossing
                 0 => "civic-cradle-0",
                 _ => null
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<CivicCradleOutputs>(prepared)
-                : AuthorCivicCradle(originalGame(),seat,x,y);
+            if (__preparedRecipe is string prepared)
+            {
+                RunPreparedCivicCradle(prepared,seat);
+                return;
+            }
+            var (d,values)=AuthorCivicCradle(originalGame(),seat,x,y);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicCradle(d,values,null);
+        }
+
+        private static void RunPreparedCivicCradle(string recipe, int seat)
+        {
+            var (d,values)=Scenario.Situation.LoadTimeline<CivicCradleOutputs>(recipe);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicCradle(d,values,recipe);
+        }
+
+        private static void CivicCradle(Duel d,CivicCradleOutputs values,string? __preparedRecipe)
+        {
             var rival=values.Rival;
             var ticks=values.Ticks;
             var hall=values.Hall;
@@ -675,9 +775,9 @@ namespace Crossing
             var rivalGun=values.RivalGun;
             var cradle=values.Cradle;
             var far=values.Far;
-            seat=values.Seat;
-            x=values.X;
-            y=values.Y;
+            var seat=values.Seat;
+            var x=values.X;
+            var y=values.Y;
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             CivicAction(d, seat, cradle, FieldOp.Recover, far, false);
             CivicAction(d, seat, cradle, FieldOp.Recover, vehicle, false);
@@ -773,17 +873,35 @@ namespace Crossing
                 0 => "civic-bailiff-0",
                 _ => null
             };
-            var (d,values)=__preparedRecipe is string prepared
-                ? Scenario.Situation.LoadTimeline<CivicBailiffOutputs>(prepared)
-                : AuthorCivicBailiff(originalGame(),seat,x,y);
+            if (__preparedRecipe is string prepared)
+            {
+                RunPreparedCivicBailiff(prepared,seat);
+                return;
+            }
+            var (d,values)=AuthorCivicBailiff(originalGame(),seat,x,y);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicBailiff(d,values,null);
+        }
+
+        private static void RunPreparedCivicBailiff(string recipe, int seat)
+        {
+            var (d,values)=Scenario.Situation.LoadTimeline<CivicBailiffOutputs>(recipe);
+            if (values.Seat != seat)
+                throw new System.IO.InvalidDataException("Changed prepared variant identity.");
+            CivicBailiff(d,values,recipe);
+        }
+
+        private static void CivicBailiff(Duel d,CivicBailiffOutputs values,string? __preparedRecipe)
+        {
             var rival=values.Rival;
             var door=(X:values.DoorX,Y:values.DoorY);
             var officer=values.Officer;
             var gun=values.Gun;
             var worker=values.Worker;
-            seat=values.Seat;
-            x=values.X;
-            y=values.Y;
+            var seat=values.Seat;
+            var x=values.X;
+            var y=values.Y;
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int money = d.View(seat).Stock;
             CivicAction(d, seat, officer, FieldOp.Dislodge, gun, false);

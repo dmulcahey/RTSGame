@@ -613,6 +613,11 @@ class Batches(unittest.TestCase):
             rows,output=scenario.qualification_inputs(args)
             self.assertEqual(output,parent/"new")
             self.assertEqual(rows[0][2:],(("alpha","beta"),case,evidence,False))
+            relocation=parent/"relocation.json";relocation.write_text("{}")
+            retired=[args[0],"qualify-retired",args[2],"--relocation",str(relocation),*args[3:]]
+            self.assertEqual(scenario.qualification_inputs(retired),(rows,output,relocation))
+            with self.assertRaisesRegex(ValueError,"relocation map"):
+                scenario.qualification_inputs([args[0],"qualify-retired",*args[2:]])
             (case/"alpha/inputs.json").write_text("changed")
             with self.assertRaisesRegex(ValueError,"preparation bytes differ"):
                 scenario.qualification_inputs(args)
@@ -631,6 +636,10 @@ class Batches(unittest.TestCase):
             args=["fixture","qualify-captured",str(original),"M.A","--output",str(parent/"new")]
             rows,_=scenario.qualification_inputs(args)
             self.assertEqual(rows[0][2:],(("alpha",),cut,evidence,True))
+            relocation=parent/"relocation.json";relocation.write_text("{}")
+            retired=[args[0],"qualify-retired",args[2],"--relocation",str(relocation),*args[3:]]
+            with self.assertRaisesRegex(ValueError,"completed original green"):
+                scenario.qualification_inputs(retired)
             (failed/"history.rcm").unlink()
             with self.assertRaisesRegex(ValueError,"history.rcm"):
                 scenario.qualification_inputs(args)

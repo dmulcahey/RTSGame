@@ -25,6 +25,18 @@ namespace Crossing
         [JsonDerivedType(typeof(StageScaleActorPreparation), "stage-scale-actor")]
         [JsonDerivedType(typeof(CivicFixturePreparation), "civic-fixture")]
         [JsonDerivedType(typeof(FleetActorPreparation), "fleet-actor")]
+        [JsonDerivedType(typeof(StageBeyondBridgePreparation), "stage-beyond-bridge")]
+        [JsonDerivedType(typeof(StageServiceSitePreparation), "stage-service-site")]
+        [JsonDerivedType(typeof(StageFarDeparturePreparation), "stage-far-departure")]
+        [JsonDerivedType(typeof(HarvestRemainderPreparation), "harvest-remainder")]
+        [JsonDerivedType(typeof(FundSiteBidPreparation), "fund-site-bid")]
+        [JsonDerivedType(typeof(CutPublicSpansPreparation), "cut-public-spans")]
+        [JsonDerivedType(typeof(FieldDeliveryPreparation), "field-delivery")]
+        [JsonDerivedType(typeof(FieldPickupPreparation), "field-pickup")]
+        [JsonDerivedType(typeof(StageScaleDuelPreparation), "stage-scale-duel")]
+        [JsonDerivedType(typeof(StageDoorPreparation), "stage-door")]
+        [JsonDerivedType(typeof(StageFatalHitPreparation), "stage-fatal-hit")]
+        [JsonDerivedType(typeof(PatchSitePreparation), "patch-site")]
         internal abstract record PreparationOperation(int Tick, int InputIndex, string FixtureSha256);
 
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -66,6 +78,51 @@ namespace Crossing
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
         internal sealed record FleetActorPreparation(int Tick, int InputIndex, string FixtureSha256,
             int Seat, Hull Kind, int X, int Y, int Hp, bool Loaded, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageBeyondBridgePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id, int Span, int End) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageServiceSitePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, global::Crossing.Hull Kind, int PointX, int PointY, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageFarDeparturePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record HarvestRemainderPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Node, int Raw) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record FundSiteBidPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record CutPublicSpansPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record FieldDeliveryPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, int Depot, bool Mineral, int Amount) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record FieldPickupPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Worker, int Node) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageScaleDuelPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageDoorPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int SiteId, int ActorId, int Slot, bool Loaded) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageFatalHitPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record PatchSitePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Worker, int Target) : PreparationOperation(Tick, InputIndex, FixtureSha256);
 
         // Test-only semantic fixture operations. Unknown fixture edits
         // fail closed until explicitly represented through their real helper.
@@ -128,6 +185,16 @@ namespace Crossing
                         // The affected marker fails admission if ever requested.
                         unsupported[game]=error.Message;
                     }
+                }
+
+                internal void Seed(Duel game,PreparationOperation[] prefix)
+                {
+                    if (!Multiple || observed!.ContainsKey(game))
+                        throw new InvalidDataException("Duplicate semantic observation source.");
+                    Bind(game);
+                    var existing=Recording(game).Capture();
+                    VerifyFixtureHistory(existing,prefix);
+                    observed[game].AddRange(prefix);
                 }
 
                 internal PreparationOperation[] Finish(Duel game, RecordedMatch cut)
@@ -292,6 +359,30 @@ namespace Crossing
                     case FleetActorPreparation op when (uint)op.Seat < (uint)seats &&
                         Enum.IsDefined(op.Kind) && op.ActorId > 0:
                         return;
+                    case StageBeyondBridgePreparation:
+                        return;
+                    case StageServiceSitePreparation op when Enum.IsDefined(op.Kind) && op.ActorId > 0 && (uint)op.Seat < (uint)seats:
+                        return;
+                    case StageFarDeparturePreparation:
+                        return;
+                    case HarvestRemainderPreparation:
+                        return;
+                    case FundSiteBidPreparation:
+                        return;
+                    case CutPublicSpansPreparation:
+                        return;
+                    case FieldDeliveryPreparation op when (uint)op.Seat < (uint)seats:
+                        return;
+                    case FieldPickupPreparation:
+                        return;
+                    case StageScaleDuelPreparation:
+                        return;
+                    case StageDoorPreparation:
+                        return;
+                    case StageFatalHitPreparation:
+                        return;
+                    case PatchSitePreparation:
+                        return;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");
                 }
@@ -347,6 +438,43 @@ namespace Crossing
                     case FleetActorPreparation op:
                         if (game.FleetActor(op.Seat, op.Kind, (op.X, op.Y), op.Hp, op.Loaded) != op.ActorId)
                             throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case StageBeyondBridgePreparation op:
+                        game.StageBeyondBridge(op.Id, op.Span, op.End);
+                        break;
+                    case StageServiceSitePreparation op:
+                        if (game.StageServiceSite(op.Seat, op.Kind, (op.PointX, op.PointY)) != op.ActorId)
+                            throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case StageFarDeparturePreparation op:
+                        game.StageFarDeparture(op.Id);
+                        break;
+                    case HarvestRemainderPreparation op:
+                        game.HarvestRemainder(op.Node, op.Raw);
+                        break;
+                    case FundSiteBidPreparation op:
+                        game.FundSiteBid();
+                        break;
+                    case CutPublicSpansPreparation op:
+                        game.CutPublicSpans();
+                        break;
+                    case FieldDeliveryPreparation op:
+                        game.FieldDelivery(op.Seat, op.Depot, op.Mineral, op.Amount);
+                        break;
+                    case FieldPickupPreparation op:
+                        game.FieldPickup(op.Worker, op.Node);
+                        break;
+                    case StageScaleDuelPreparation op:
+                        game.StageScaleDuel();
+                        break;
+                    case StageDoorPreparation op:
+                        game.StageDoor(op.SiteId, op.ActorId, op.Slot, op.Loaded);
+                        break;
+                    case StageFatalHitPreparation op:
+                        game.StageFatalHit(op.Id);
+                        break;
+                    case PatchSitePreparation op:
+                        game.PatchSite(op.Worker, op.Target);
                         break;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");

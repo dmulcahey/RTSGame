@@ -183,7 +183,7 @@ CIVIC_CASES = {
 GROUPED_PROBES = {
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
-                    "DuelChecks.IndustrialHarvest", "DuelChecks.Endings", CIVIC_OWNER),
+                    "DuelChecks.IndustrialHarvest", "DuelChecks.Endings", "DuelChecks.LandmarkChecks", CIVIC_OWNER),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
@@ -1449,16 +1449,29 @@ def original_capture_case(original, key, catalogue):
 
 
 def qualification_inputs(args):
-    if len(args)<6 or args[:2]!=["fixture","qualify-captured"] or args[-2]!="--output":
+    if len(args)<6 or args[:2] not in (["fixture","qualify-captured"],["fixture","qualify-retired"]) or args[-2]!="--output":
         raise ValueError("Expected original capture root, registered cases and fresh output")
     original,output=Path(args[2]),Path(args[-1])
     require_case_directory(original)
     if not original.is_absolute(): raise ValueError("Use an absolute original capture root")
     capture_destination(output)
-    keys=args[3:-2]
+    relocation=None
+    if args[1]=="qualify-retired":
+        if len(args)<8 or args[3]!="--relocation":
+            raise ValueError("Retired direct-restore qualification requires an exact relocation map")
+        relocation=Path(args[4])
+        if not relocation.is_absolute():
+            raise ValueError("Use an absolute relocation map")
+        require_case_file(relocation)
+    keys=args[5:-2] if relocation else args[3:-2]
     if len({key.casefold() for key in keys})!=len(keys):
         raise ValueError("Expected distinct exact qualification cases")
-    return qualification_rows(original,keys,situation_catalogue()),output
+    rows=qualification_rows(original,keys,situation_catalogue())
+    if relocation:
+        if any(row[-1] for row in rows):
+            raise ValueError("Retired direct-restore qualification requires completed original green members")
+        return rows,output,relocation
+    return rows,output
 
 
 def qualification_rows(original,keys,catalogue):
@@ -1547,7 +1560,7 @@ def convert_batch(dll,build,selected,output):
 
 
 def qualification_worker(item):
-    assembly,frozen,key,job,names,runtime,recipes,cuts,original,red,folder = item
+    assembly,frozen,key,job,names,runtime,recipes,cuts,original,red,folder,relocation = item
     folder.mkdir(mode=0o700)
     records=folder/"records"; records.mkdir(mode=0o700)
     log=folder/"output.log"; proof=folder/"canonical.log"
@@ -1574,8 +1587,10 @@ def qualification_worker(item):
                     # already independently matched their recorded declarations.
                     if before["count"]!=after["count"]:
                         print(f"QUALIFICATION_HISTORY_COUNTS {key} original={before['count']} restored={after['count']}",flush=True)
-                    command=["fixture","compare-captured",key,str(original/"records/simulator/completed"),
-                             str(records/"simulator/completed"),str(cuts),*recipes]
+                    command=["fixture","compare-retired" if relocation else "compare-captured",key,str(original/"records/simulator/completed"),
+                             str(records/"simulator/completed"),str(cuts)]
+                    if relocation:command.append(str(relocation))
+                    command.extend(recipes)
                 elif len(recipes)==1:
                     old_failure,=(original/"records/failed").iterdir()
                     new_failure,=(records/"failed").iterdir()
@@ -1597,7 +1612,7 @@ def qualification_worker(item):
     return dict(case=key,originalRed=red,ordinary=status,proof=result,recipes=recipes,evidence=str(folder))
 
 
-def qualify_captured_group(dll,build,selected,output):
+def qualify_captured_group(dll,build,selected,output,relocation=None):
     capture_destination(output)
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="crossing-qualification-") as temp:
@@ -1610,7 +1625,32 @@ def qualify_captured_group(dll,build,selected,output):
             jobs.update({j["key"]:dict(j,command=["--suite-jobs",suite])
                          for j in discover_jobs(dll,["--suite-jobs",suite],env=case_environment())})
         union={}; items=[]; witnesses={}
+        frozen_relocation=None
+        if relocation:
+            from workspace import unique
+            require_case_file(relocation)
+            mapping=json.loads(relocation.read_bytes(),object_pairs_hook=unique)
+            current=Path(mapping["CurrentSource"])
+            previous=Path(mapping["OriginalSource"])
+            if (not previous.is_absolute() or current!=PROJECT/"Tests"/mapping["File"]
+                    or Path(mapping["File"]).name!=mapping["File"] or previous.name!=mapping["File"]):
+                raise ValueError("Relocation must bind the exact compiled test source")
+            for field,source in (("OriginalSha256",previous),("CurrentSha256",current)):
+                require_case_file(source)
+                sha=digest(source)
+                if mapping[field]!=sha.upper():
+                    raise ValueError("Relocated assertion source changed")
+                if source==current and projections.digest(source)!=build["source"]["files"].get(str(source.relative_to(PROJECT))):
+                    raise ValueError("Relocation current source differs from compiled source")
+                target=frozen/field/source.name
+                freeze(source,target,sha);witnesses[source]=(target,sha)
+            sha=digest(relocation)
+            frozen_relocation=frozen/"relocation-map.json"
+            freeze(relocation,frozen_relocation,sha)
+            witnesses[relocation]=(frozen_relocation,sha)
         for key,runtime,recipes,cuts,evidence,red in selected:
+            if relocation and red:
+                raise ValueError("Retired direct-restore qualification requires completed original green members")
             job=jobs[key]
             bindings=situation_catalogue(runtime=True)
             if red:
@@ -1631,7 +1671,7 @@ def qualify_captured_group(dll,build,selected,output):
                     require_case_file(path)
                     target=private/category/path.relative_to(source); sha=digest(path)
                     freeze(path,target,sha);witnesses[path]=(target,sha)
-            items.append((assembly,frozen,key,job,names,required,recipes,private/"cuts",private/"evidence",red,output/key))
+            items.append((assembly,frozen,key,job,names,required,recipes,private/"cuts",private/"evidence",red,output/key,frozen_relocation))
         for p,sha in union.items(): freeze(p,frozen/p.relative_to(PROJECT),sha)
         width=min(len(items),submissions.width(None,"native"))
         outcomes={}
@@ -3396,6 +3436,7 @@ def main(argv):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh fixture capture SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER (one fresh candidate subdirectory per case when grouped)\n"
               "Tools/scenario.sh fixture qualify-captured ORIGINAL_ROOT SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
+              "Tools/scenario.sh fixture qualify-retired ORIGINAL_ROOT --relocation MAP SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
               "Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
               "Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)\n"
               "Long suites and their automatic reruns require --purpose official on sealed release inputs.")
@@ -3403,7 +3444,7 @@ def main(argv):
     require_scope(opts.purpose, requested_suites([argv]))
     compare = argv[:2] == ["fixture", "compare"]
     capture = argv[:2] == ["fixture", "capture"]
-    qualify = argv[:2] == ["fixture", "qualify-captured"]
+    qualify = argv[:2] in (["fixture", "qualify-captured"],["fixture", "qualify-retired"])
     convert = argv[:2] == ["fixture", "convert-batch"]
     qualification = qualification_inputs(argv) if qualify else None
     conversion = convert_batch_inputs(argv) if convert else None

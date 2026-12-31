@@ -11,6 +11,15 @@ namespace Crossing
         // Withdraw from sight of the exposed lip and clear the full work deck.
         internal void StageBeyondBridge(int id,int span,int end)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageBeyondBridgeSemanticCore(id, span, end);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageBeyondBridgePreparation(tick, cursor, sha, id, span, end));
+        }
+
+        private void StageBeyondBridgeSemanticCore(int id,int span,int end)
+        {
             var eye=Find(id)!;
             var map=CurrentPassages;
             int step=(eye.Speed+Duel.Rate-1)/Duel.Rate;

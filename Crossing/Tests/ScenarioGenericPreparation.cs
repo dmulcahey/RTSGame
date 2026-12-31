@@ -191,6 +191,7 @@ namespace Crossing
                     {
                         CaptureTimeline = original != null || captureFromCaller || markerCapture,
                         MarkerCapture = markerCapture,
+                        MarkerLocals = markerCapture ? values => ((TimelineInputs<T>)values).Outputs : null,
                         InheritedCapture = captureFromCaller || inheritedCapture,
                         AssertionTrace = assertionTrace,
                         CaptureOriginal = original == null ? null : () =>
@@ -219,11 +220,88 @@ namespace Crossing
                 run.Mark(id,game,captured.Inputs,recording);
             }
 
+            private static (Duel Game,object Values,RecordedMatch Cut,byte[] Bytes,byte[]? ReplayedDigest)
+                ReadPreparationMarker(string id,string directory)
+            {
+                if (!ResolveRecipe(id).MarkerCapture || Path.GetFileName(Path.TrimEndingDirectorySeparator(
+                    Path.GetFullPath(directory))) != id)
+                    throw new InvalidDataException("Expected the named original preparation marker.");
+                var folder=new DirectoryInfo(Path.GetFullPath(directory));
+                ScenarioCase.RequireUnlinked(folder);
+                string archive=Path.Combine(folder.FullName,"original.rcm");
+                if ((File.GetAttributes(archive)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+                    throw new InvalidDataException("Linked marker archive.");
+                // The original argument requires full forward verification
+                // from opening, never only a late checkpoint.
+                return ReadSaved(id,folder.FullName,Read(archive,RecordedMatch.FileLimit));
+            }
+
+            internal static (Duel Game,T Outputs) ForkPreparationMarker<T>(string id,string directory) where T : class
+            {
+                var saved=ReadPreparationMarker(id,directory);
+                if (saved.Values is not TimelineInputs<T> inputs)
+                    throw new InvalidDataException("Wrong typed locals for named marker.");
+                var fork=saved.Cut.Timeline.Open(saved.Cut.Timeline.At(saved.Cut.EndTick,saved.Cut.InputCount)).VerifiedGame;
+                if (ReferenceEquals(saved.Game,fork))
+                    throw new InvalidDataException("Named marker fork reused a mutable world.");
+                VerifyEquivalent(id,saved.Game,fork);
+                return (fork,inputs.Outputs);
+            }
+
+            internal static void VerifyPreparationMarker(string id,string directory,int tick,int applied,string? output)
+            {
+                var saved=ReadPreparationMarker(id,directory);
+                var cut=saved.Cut;
+                if (tick == -1 && applied == -1) { tick=cut.EndTick; applied=cut.InputCount; }
+                else if (tick < 0 || applied < 0)
+                    throw new InvalidDataException("Specify both exact marker fork tick and input cursor.");
+                var point=cut.Timeline.At(tick,applied);
+                var fork=cut.Timeline.Open(point).VerifiedGame;
+                bool atMarker=tick==cut.EndTick && applied==cut.InputCount;
+                Duel original=saved.Game;
+                if (!atMarker)
+                {
+                    var origin=cut.Timeline.Open(cut.Timeline.At(cut.StartTick,0));
+                    origin.Advance(tick,applied);
+                    original=origin.VerifiedGame;
+                }
+                if (ReferenceEquals(original,fork))
+                    throw new InvalidDataException("Marker fork reused a mutable world.");
+                VerifyEquivalent(id,original,fork);
+                if (output != null)
+                {
+                    // Existing production Window supports any stable position
+                    // and preserves the exact knowledge cut. No hand-crafted
+                    // checkpoint or original archive rewrite.
+                    var clip=cut.Window(tick,tick,applied,applied);
+                    var bytes=clip.Encode();
+                    var decoded=RecordedMatch.Read(bytes);
+                    var reopened=decoded.Timeline.Open(decoded.Timeline.At(tick,0)).VerifiedGame;
+                    VerifyEquivalent(id,fork,reopened);
+                    Save(Path.GetFullPath(output),bytes);
+                }
+                // Locals belong to the named marker, not an arbitrary earlier
+                // position. The typed generic API above returns them exactly.
+                Console.WriteLine($"MARKER_FORK {id} tick={tick} operation={applied} typedLocals={atMarker} fingerprint={Hash(fork.SaveState())}");
+                if (atMarker)
+                {
+                    var outputs=ResolveRecipe(id).MarkerLocals?.Invoke(saved.Values) ??
+                        throw new InvalidDataException("Missing actual typed marker locals.");
+                    Console.WriteLine("MARKER_LOCALS "+JsonSerializer.Serialize(outputs,outputs.GetType()));
+                }
+            }
+
             internal static (Duel Game,T Outputs) LoadTimeline<T>(string id,
                 Func<(Duel Game,T Outputs)>? original = null) where T : class
             {
                 var saved = Load<TimelineInputs<T>>(id,
                     captureAuthor:original == null ? null : () => CaptureTimeline(original));
+                // A later named marker in an already loaded data-backed
+                // world inherits that exact verified semantic journal.
+                if (SemanticSetup.Observation is SemanticSetup.CaptureScope observer &&
+                    comparison.Value?.ShouldAuthor(id) != true)
+                    observer.Seed(saved.Game,saved.Inputs.Timeline.Steps.OfType<FixturePreparation>()
+                        .Select(step => step.Operation).ToArray());
                 return (saved.Game,saved.Inputs.Outputs);
             }
 

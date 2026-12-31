@@ -21,13 +21,23 @@ namespace Crossing
             Console.WriteLine("PASS both banks: escort versus held fire, loaded casualty, guard counter, retuned fight and depot raid");
         }
 
+        internal sealed record RunScreenOutputs(int Dir, int Other, int Span);
+
         private static void RunScreen(int seat, FirePolicy stance)
         {
-            var rules=Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0),(GridField("magazine"),16));
-            int dir = seat == 0 ? 1 : -1, other = 1-seat;
-            var (d,span)=DeployedFieldDeck("loaded escort and raider",new[]
-                { (Hull.Worker,-3500*dir,0), (Hull.Worker,1200*dir,0), (Hull.Heavy,6000*dir,0),
-                    (Hull.Patrol,-1500*dir,-1800), (Hull.Patrol,-1500*dir,1800) },rules);
+            string __preparedRecipe=(seat,stance) switch
+            {
+                (0,FirePolicy.Hold) => "run-screen-0-hold",
+                (0,FirePolicy.ArmedOnly) => "run-screen-0-armedonly",
+                (1,FirePolicy.Hold) => "run-screen-1-hold",
+                (1,FirePolicy.ArmedOnly) => "run-screen-1-armedonly",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<RunScreenOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var dir=values.Dir;
+            var other=values.Other;
+            var span=values.Span;
             int load = FieldDeckActor(d,seat,Hull.Worker,span,-3500*dir,ore:true);
             int decoy = FieldDeckActor(d,other,Hull.Worker,span,1200*dir);
             int heavy = FieldDeckActor(d,other,Hull.Heavy,span,6000*dir);

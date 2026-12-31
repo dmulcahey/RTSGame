@@ -19,6 +19,8 @@ namespace Crossing
                   fixture compare-failure SUITE.CASE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
                   fixture compare-aggregate-failure SUITE.CASE RECIPE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
                   fixture compare-captured SUITE.CASE OLD_COMPLETED NEW_COMPLETED OLD_CUT_ROOT RECIPE [RECIPE ...]
+                  fixture compare-retired SUITE.CASE OLD_COMPLETED NEW_COMPLETED OLD_CUT_ROOT RELOCATION_MAP RECIPE
+                  fixture fork-marker RECIPE BUNDLE [--at T --applied N] [--output FILE]
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
@@ -220,9 +222,18 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             a.End();
                             CompareFailureEvidence(key, original, restored, oldCut, newCut, member);
                         }
-                        else if (action == "compare-captured")
+                        else if (action == "fork-marker")
+                        {
+                            string id=a.Word(), bundle=a.Word();
+                            int tick=a.Number("at",-1), applied=a.Number("applied",-1);
+                            string? output=a.Flag("output");
+                            a.End();
+                            Scenario.Situation.VerifyPreparationMarker(id,bundle,tick,applied,output);
+                        }
+                        else if (action is "compare-captured" or "compare-retired")
                         {
                             string key = a.Word(), original = a.Word(), restored = a.Word(), cuts = a.Word();
+                            string? relocation=action=="compare-retired" ? a.Word() : null;
                             var ids = new List<string> { a.Word() };
                             while (a.HasWord) ids.Add(a.Word());
                             a.End();
@@ -234,7 +245,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 !ids.All(id => Scenario.Situation.Known(id) && group.EnumerateArray().Any(row => row.GetString() == id)) ||
                                 Physical(new DirectoryInfo(Path.GetFullPath(original))) == Physical(new DirectoryInfo(Path.GetFullPath(restored))))
                                 throw new InvalidDataException("Expected distinct captures and exact registered members.");
-                            Scenario.Situation.CompareCapturedMembers(key,original,restored,cuts,ids.ToArray());
+                            Scenario.Situation.CompareCapturedMembers(key,original,restored,cuts,ids.ToArray(),relocation);
                         }
                         else if (action == "compare")
                         {

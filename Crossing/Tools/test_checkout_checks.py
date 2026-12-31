@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 629, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (522, 0, 604, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -114,6 +114,8 @@ class Dispatch(unittest.TestCase):
             ("RIDGE_OPENINGS/DuelChecks.FactionOpponent", "Guided/FarShore", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Guided.FarShore"),
             ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
             ("RIDGE_ROLES/DuelChecks.CustodianServices", "CivicPower/seat-0/2", "RIDGE_ROLES.DuelChecks.CustodianServices.CivicPower2.0"),
+            ("RIDGE_ROLES/DuelChecks.LandmarkChecks", "ConcourseCheck/seat-0", "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.0"),
+            ("RIDGE_ROLES/DuelChecks.LandmarkChecks", "FreightProfiles/Radiator/return", "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightProfiles.Radiator.return"),
             ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "StandingInteractions/GuardSight/seat-1", "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.1"),
             ("RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalScoutReports/seat-0", "RIDGE_ROLES.DuelChecks.TacticalScoutReports.ScoutReport.0"),
         ):
@@ -168,7 +170,7 @@ class Dispatch(unittest.TestCase):
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 99, "RIDGE_MANAGED": 104, "RIDGE_ROLES": 121}
+            counts = {"RIDGE_SCENARIOS": 99, "RIDGE_MANAGED": 104, "RIDGE_ROLES": 145}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

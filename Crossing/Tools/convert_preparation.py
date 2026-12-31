@@ -270,6 +270,18 @@ def batch(project, plans):
         if path not in original:
             original[path] = changed[path] = path.read_text()
         retire = plan.get("retireGenericTimeline",False)
+        # Existing IDs may be declared by interpolation in the C# registry.
+        # Check the authoritative catalogue and archived directories too,
+        # before touching any source or constructing an unsafe path.
+        ids = [row["recipe"] for row in plan["variants"]]
+        if any(not RECIPE.fullmatch(recipe) or len(recipe) > 64 for recipe in ids):
+            raise ValueError("Invalid compiler recipe name")
+        if not retire:
+            existing = {recipe for values in catalogue["cases"].values() for recipe in values}
+            for recipe in ids:
+                folder = catalogue_path.parent / recipe
+                if recipe in existing or folder.exists() or folder.is_symlink():
+                    raise ValueError(f"Existing preparation recipe: {recipe}")
         if retire:
             for row in plan["variants"]:
                 recipe = row["recipe"]

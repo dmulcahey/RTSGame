@@ -225,6 +225,8 @@ namespace Crossing
             Console.WriteLine("PASS Ridge two-bank ore conservation, partial return, rare delivery and spend");
         }
 
+        internal sealed record RidgeProductionReleasedOutputs(int Opening,int HeadquartersId);
+
         private static void RidgeProduction()
         {
             // Rally successive recruits to each real exit. Only after every
@@ -269,6 +271,9 @@ namespace Crossing
             var released = d.View(0).Units.Single(u => At(u, free));
             Require(released.Id == highest + 2 && d.View(0).Stock == paid &&
                 Actor(d, 0, occupant).Y <= free.Y - site.Scale.Gap(Hull.Worker, Hull.Worker), "Blocked spawn reused or skipped an ID, overlapped or charged twice");
+            if (Scenario.Situation.WantsPreparationMarker("ridge-production-released"))
+                Scenario.Situation.MarkPreparation("ridge-production-released",d,
+                    new RidgeProductionReleasedOutputs(opening,hq.Id));
             Advance(d, 120);
             Require(d.View(0).Units.Length == opening + RidgeSite.ExitCount + 1, "Duplicate spawn");
             for (int i = 0; i < d.Config.QueueLimit; i++)
