@@ -439,7 +439,8 @@ namespace Crossing
                 paid.Queued==1 && paid.Reserved==0 && paid.Complete==9 && paid.Live==9 &&
                 paid.ProductionTicks==1 && paid.ActorTicks==1,
                 "Paid or housed crew entered the on-map or activity denominator");
-            var bad=Duel.RestoreState(checkpoint,scale);
+            var ground=d.CheckpointTerrain.DepositGround();
+            var bad=Duel.RestoreState(checkpoint,scale,ground);
             CheckMixed(ShelterPacket(bad,0));
             Require(checkpoint.SequenceEqual(bad.SaveState()) &&
                 SeatPacket(d.View(0)).SequenceEqual(SeatPacket(bad.View(0))),
@@ -463,12 +464,12 @@ namespace Crossing
                 RidgeCapacity.SiteCount(reserved)==2 && RidgeRecruitment.From(reserved).SiteClaims==2,
                 "Missing paid tower dispatch or counted an unbuilt foundation as a live site");
             byte[] paidConstruction=d.SaveState();
-            var dispatch=Duel.RestoreState(paidConstruction,scale);
+            var dispatch=Duel.RestoreState(paidConstruction,scale,ground);
             dispatch.StageSiteRows();
             Require(RidgeCapacity.SiteCount(dispatch.View(0))==3,"Missing excess site control");
             RejectRecording(()=>Duel.RestoreState(dispatch.SaveState(),scale),"dispatch plus two saved sites");
             RejectRecording(()=>SeatPacket(dispatch.View(0)),"dispatch plus two published sites");
-            var foundation=Duel.RestoreState(checkpoint,scale);
+            var foundation=Duel.RestoreState(checkpoint,scale,ground);
             Scenario.Situation.CompareDirect(recipe,inputs,foundation,"paid-foundation",() =>
                 (WireCommandEvidence(CheckTowerFoundation(foundation,hq,builder)),1),validEndReport:true);
 
@@ -513,8 +514,8 @@ namespace Crossing
                 using var verification=Scenario.TimingVerification();
                 var archive=recording.Capture().Encode();
                 RejectRecording(()=>RecordedMatch.Read(archive),"compact roster under the installed profile");
-                var read=RecordedMatch.Read(archive,scale,rules);
-                read.Verify();
+                var read=RecordedMatch.Read(archive,scale,out var verified,rules,ground);
+                Scenario.VerifyHistory(read,null,verified);
                 Require(read.Encode().SequenceEqual(archive),"Paid roster changed on compact replay");
                 return (archive,recording.InputCount);
             },validEndReport:true);
@@ -582,7 +583,7 @@ namespace Crossing
             using(Scenario.TimingVerification())
             {
                 var cut=branch.SaveState();
-                var restored=Duel.RestoreState(cut,branch.Scale);
+                var restored=Duel.RestoreState(cut,branch.Scale,branch.CheckpointTerrain.DepositGround());
                 Require(SeatPacket(branch.View(seat)).SequenceEqual(SeatPacket(restored.View(seat))),
                     "Occupied foundation changed on restore");
             }
@@ -743,9 +744,12 @@ namespace Crossing
             var updated=SeatPacket(lost,out var fresh);
             var mark=fresh.KnownBuildings.ToArray().Single(b=>b.Id==id);
             var recording=capture.Capture();
-            recording.Verify();
-            var earlier=recording.Fork(game.Tick,before);
-            var end=recording.Fork(game.Tick);
+            var ground=game.CheckpointTerrain.DepositGround();
+            Scenario.VerifyHistory(recording,null,ground);
+            Duel Fork(int applied=-1) =>
+                recording.Timeline.Open(recording.Timeline.At(game.Tick,applied),ground).VerifiedGame;
+            var earlier=Fork(before);
+            var end=Fork();
             Require(!game.CanSeeThrough(viewer,donor) && !mark.VisibleNow && fresh.ReportedContact(id)==null,
                 "Revoked observer still reports a live target");
             Require(mark.LastSeenTick==prior.Tick && mark.ObservedOwnerSeat==owner && mark.X==lot.X && mark.Y==lot.Y,
@@ -767,7 +771,7 @@ namespace Crossing
             Same(updated,fresh,"Forwarded revocation");
             // A new hostile at the departed donor's last position is a
             // positive contact for its owner only, including after seek.
-            var unseen=recording.Fork(game.Tick);
+            var unseen=Fork();
             Scenario.Situation.CompareDirect(SiteWitnessRecipe,inputs,unseen,"hidden-arrival",() =>
             {
                 var arrival=Own(unseen,owner,Hull.Worker);
