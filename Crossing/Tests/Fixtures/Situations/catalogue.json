@@ -6,6 +6,13 @@
     "ACTION_QUERY.GatherWhileCarrying.Seat1": [
       "action-query-courier-1"
     ],
+    "BOARD_LIBRARY.carrying.C.throughput": [
+      "carrying-throughput-compact-offered"
+    ],
+    "BOARD_LIBRARY.carrying.W.throughput": [
+      "carrying-throughput-wide-offered",
+      "carrying-throughput-wide-full"
+    ],
     "BOARD_LIBRARY.carrying.loaded-thimble": [
       "same-bank-freight"
     ],

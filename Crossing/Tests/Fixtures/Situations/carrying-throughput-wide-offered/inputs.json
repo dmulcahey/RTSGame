@@ -1,0 +1,235 @@
+{
+  "Start": 1,
+  "Requested": 0,
+  "Assigned": 10,
+  "HomePad": 0,
+  "Host": 3,
+  "Stock": 0,
+  "InitialScouts": [],
+  "Supported": [
+    {
+      "Item1": 1574300,
+      "Item2": -921000
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -921000
+    },
+    {
+      "Item1": 1565000,
+      "Item2": -913700
+    },
+    {
+      "Item1": 1574300,
+      "Item2": -919200
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -919200
+    },
+    {
+      "Item1": 1566800,
+      "Item2": -928300
+    },
+    {
+      "Item1": 1566800,
+      "Item2": -913700
+    },
+    {
+      "Item1": 1574300,
+      "Item2": -922800
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -922800
+    },
+    {
+      "Item1": 1563200,
+      "Item2": -913700
+    }
+  ],
+  "Doors": [
+    {
+      "Item1": 1574300,
+      "Item2": -921000
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -921000
+    },
+    {
+      "Item1": 1565000,
+      "Item2": -913700
+    },
+    {
+      "Item1": 1574300,
+      "Item2": -919200
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -919200
+    },
+    {
+      "Item1": 1566800,
+      "Item2": -928300
+    },
+    {
+      "Item1": 1566800,
+      "Item2": -913700
+    },
+    {
+      "Item1": 1574300,
+      "Item2": -922800
+    },
+    {
+      "Item1": 1555700,
+      "Item2": -922800
+    },
+    {
+      "Item1": 1563200,
+      "Item2": -913700
+    }
+  ],
+  "Paid": [
+    {
+      "Id": 1,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 2,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 3,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 4,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 5,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 6,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 7,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 8,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 9,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 10,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 11,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 12,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 13,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    },
+    {
+      "Id": 14,
+      "Duration": 210,
+      "Alloy": 45,
+      "Rare": 0,
+      "DeployTicks": 0,
+      "DonorId": 0,
+      "Kind": 7,
+      "Returning": false
+    }
+  ]
+}

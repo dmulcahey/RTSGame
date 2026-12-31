@@ -14,6 +14,16 @@
         "source.json",
         "wrong.json"
       ]
+    },
+    "carrying-throughput-wide-offered": {
+      "carrying-throughput-wide-offered": [
+        "deposits.json"
+      ]
+    },
+    "carrying-throughput-wide-full": {
+      "carrying-throughput-wide-offered": [
+        "deposits.json"
+      ]
     }
   },
   "inventory": {

@@ -36,6 +36,12 @@ namespace Crossing
                     ["private-deposit-activation"] = Define(DuelChecks.AuthorPrivateDepositActivation,
                         "Before testing occupied activation", (d, x) => d.Tick == 2 && d.Solo && d.CheckpointTerrain.HasPrivateDeposits)
                 };
+                foreach (bool compact in new[] { false, true })
+                foreach (bool full in new[] { false, true })
+                    recipes.Add($"carrying-throughput-{(compact ? "compact" : "wide")}-{(full ? "full" : "offered")}",
+                        Define(() => DuelChecks.AuthorCarryingThroughput(compact, full),
+                            "After the first paid Scout release and before the open or parked branch",
+                            (d,x) => DuelChecks.AtCarryingThroughputCut(d, x, compact, full)));
                 foreach (int seat in new[] { 0, 1 })
                 {
                     recipes.Add($"action-query-courier-{seat}", Define(() => DuelChecks.AuthorCourierQuery(seat),
