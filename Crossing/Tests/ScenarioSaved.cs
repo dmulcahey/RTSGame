@@ -220,8 +220,8 @@ namespace Crossing
                 internal Comparison(bool author, HashSet<string> required)
                 { Author = author; this.required = required; }
                 internal readonly HashSet<string> Used = new(StringComparer.Ordinal);
-                internal readonly Dictionary<MatchRecording, (string Id, int Index, string Start)> Active = new();
-                internal readonly List<(string Id, string Start, string End, int Commands)> Results = new();
+                internal readonly Dictionary<MatchRecording, (string Id, int Index, Endpoint Start)> Active = new();
+                internal readonly List<(string Id, Endpoint Start, Endpoint End, int Commands)> Results = new();
 
                 internal void Begin(string id, Duel game, object values, MatchRecording recording)
                 {
@@ -251,18 +251,56 @@ namespace Crossing
                     Results.Add((cut.Id, cut.Start, State(game, bytes.ToArray()), history.InputCount - cut.Index));
                 }
 
-                private static string State(Duel game, byte[] extra)
+                // Keep each channel independent so a redacted packet mismatch
+                // cannot be mistaken for an order or authoritative-state change.
+                internal sealed record Endpoint(string Payload, string World, string Knowledge, string Reports);
+                private static Endpoint State(Duel game, byte[] extra)
                 {
                     using var bytes = new MemoryStream();
                     using var writer = new BinaryWriter(bytes, Encoding.UTF8, true);
-                    writer.Write(Hash(extra));
-                    writer.Write(Hash(game.SaveState()));
+                    string state = Hash(game.SaveState());
                     var window = MatchKnowledge.Window(game, MatchRecording.Checkpoint(game, 0));
                     writer.Write(window.WindowBytes);
                     window.WriteWindow(writer);
-                    for (int seat = 0; seat < game.SeatCount; seat++)
+                    string knowledge = Hash(bytes.ToArray());
+                    var reports = new string[game.SeatCount];
+                    for (int seat = 0; seat < reports.Length; seat++)
+                    {
+                        bytes.SetLength(0);
                         DuelWire.WriteView(writer, game.View(seat));
-                    return Hash(bytes.ToArray());
+                        reports[seat] = Hash(bytes.ToArray());
+                    }
+                    return new Endpoint(Hash(extra), state, knowledge, string.Join(",", reports));
+                }
+
+                internal void RequireMatch(string key, Comparison restored)
+                {
+                    if (Results.Count != restored.Results.Count)
+                        throw new InvalidDataException($"Changed branch count in {key}.");
+                    for (int i = 0; i < Results.Count; ++i)
+                    {
+                        var a = Results[i];
+                        var b = restored.Results[i];
+                        if (a == b) continue;
+                        var differences = new List<string>();
+                        if (a.Id != b.Id) differences.Add("recipe order");
+                        if (a.Commands != b.Commands) differences.Add("command count");
+                        void Check(string phase, Endpoint x, Endpoint y)
+                        {
+                            if (x.Payload != y.Payload) differences.Add(phase == "start" ? "inputs" : "commands");
+                            if (x.World != y.World) differences.Add(phase + " state");
+                            if (x.Knowledge != y.Knowledge) differences.Add(phase + " knowledge");
+                            if (x.Reports == y.Reports) return;
+                            var left = x.Reports.Split(',');
+                            var right = y.Reports.Split(',');
+                            if (left.Length != right.Length) differences.Add(phase + " audience");
+                            for (int seat = 0; seat < Math.Min(left.Length, right.Length); ++seat)
+                                if (left[seat] != right[seat]) differences.Add($"{phase} seat {seat} report");
+                        }
+                        Check("start", a.Start, b.Start);
+                        Check("end", a.End, b.End);
+                        throw new InvalidDataException($"Changed {string.Join(", ", differences)} in {key}, branch {i} ({a.Id}).");
+                    }
                 }
             }
 
@@ -301,8 +339,7 @@ namespace Crossing
                 }
                 var original = Run(true);
                 var restored = Run(false);
-                if (!original.Results.SequenceEqual(restored.Results))
-                    throw new InvalidDataException($"Changed state, commands or player knowledge in {key}.");
+                original.RequireMatch(key, restored);
                 Console.WriteLine($"EQUIVALENT {key} branches={restored.Results.Count} commands={restored.Results.Sum(r => r.Commands)}");
             }
 
