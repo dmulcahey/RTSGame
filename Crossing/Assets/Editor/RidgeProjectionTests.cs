@@ -1304,9 +1304,9 @@ namespace Crossing.Editor
             using(var dry=new DeckShelter(0))
             using(var quiet=new RidgeEffects.CrestSheet(0))
             {
-                Check(dry.Capacity==0 && quiet.rows.Length==0,"Dry terrain reserved bridge rows.");
+                Check(dry.Capacity==0 && quiet.Capacity==0,"Dry terrain reserved bridge rows.");
                 Reject<InvalidOperationException>(()=>dry.Add(Vector3.zero,Vector3.right,1));
-                Reject<ArgumentOutOfRangeException>(()=>quiet.Publish(1));
+                Reject<InvalidOperationException>(()=>quiet.Emit(Vector4.one));
             }
             // Exercise the production factory. A Light keeps its authored bias
             // even when URP ignores it, so checking the two floats alone misses this.
@@ -1971,18 +1971,28 @@ namespace Crossing.Editor
                 {
                     using var waves=new RidgeEffects.CrestSheet(slots);
                     int limit=2*slots;
-                    Check(waves.rows.Length==limit,"Two distinct wet rails per span were not retained.");
-                    waves.rows[limit-1]=new Vector4(-17,23,.5f,1);
-                    waves.Publish(limit);
+                    Check(waves.Capacity==limit,"Two distinct wet rails per span were not retained.");
+                    var hit=new Vector4(-17,23,.5f,1);
+                    waves.Begin();
+                    waves.Emit(hit);
+                    waves.Publish();
+                    Check(((Texture2D)Shader.GetGlobalTexture(key)).height==1,
+                        "Inactive crossings allocated wet rail rows.");
+                    waves.Begin();
+                    for(int i=0;i<limit;i++) waves.Emit(hit);
+                    Reject<InvalidOperationException>(()=>waves.Emit(Vector4.one));
+                    waves.Publish();
                     var field=(Texture2D)Shader.GetGlobalTexture(key);
                     Check(field.width==1 && field.height==limit &&
-                        ((Vector4)field.GetPixel(0,limit-1)).Equals(waves.rows[limit-1]) &&
+                        ((Vector4)field.GetPixel(0,limit-1)).Equals(hit) &&
                         Shader.GetGlobalFloat(RidgeEffects.WaterCount)==limit,"Last wet rail not exposed.");
-                    Reject<ArgumentOutOfRangeException>(()=>waves.Publish(limit+1));
-                    waves.Publish(1);
+                    waves.Begin();
+                    waves.Emit(Vector4.one);
+                    waves.Publish();
                     Check(field.GetPixel(0,limit-1)==Color.clear &&
                         Shader.GetGlobalFloat(RidgeEffects.WaterCount)==1,"Lost crossing kept a water pulse.");
-                    waves.Publish(0);
+                    waves.Begin();
+                    waves.Publish();
                     Check(Shader.GetGlobalTexture(key)==null && Shader.GetGlobalFloat(RidgeEffects.WaterCount)==0,
                         "Water pulse survived loss of sight.");
                 }
@@ -1995,6 +2005,44 @@ namespace Crossing.Editor
             }
         }
 
+        // Check the shared allocator above the current survey's passage count.
+        // The shader still addresses each row at fixed columns.
+        private static void PassageRowAllocation()
+        {
+            const int requestedRows=257, columns=2;
+            int deviceRows=SystemInfo.maxTextureSize;
+            Check(deviceRows>=requestedRows,"The test device cannot exercise crossing row growth.");
+            Reject<ArgumentOutOfRangeException>(()=>new PassageTextureRows(-1,columns,"Invalid row capacity"));
+            Reject<ArgumentOutOfRangeException>(()=>new PassageTextureRows(1,0,"Invalid row width"));
+            using var rows=new PassageTextureRows(deviceRows+1,columns,"Crossing row allocation control");
+            Check(rows.Data.Length==0 && rows.Texture==null && rows.TryReserve(0) && !rows.TryReserve(-1),
+                "Passage rows reserved storage before an active contribution or accepted a negative count.");
+            Check(rows.TryReserve(1) && rows.Data.Length==columns,"First crossing row overallocated storage.");
+            var first=new Vector4(1,2,3,4);
+            rows.Data[0]=first;
+            Check(rows.Upload().height==1,"Single crossing row uploaded unrelated geometry.");
+            var last=new Vector4(5,6,7,8);
+            for(int count=2;count<=requestedRows;count++)
+            {
+                Check(rows.TryReserve(count),"Passage row growth refused an active contribution.");
+                rows.Data[count*columns-1]=last;
+            }
+            var field=rows.Upload();
+            Check(field.width==columns && field.height>=requestedRows && field.height<2*requestedRows &&
+                ((Vector4)field.GetPixel(0,0)).Equals(first) &&
+                ((Vector4)field.GetPixel(columns-1,requestedRows-1)).Equals(last),
+                "Growth lost an existing crossing row, omitted the last row or allocated unused geometry.");
+            Check(rows.TryReserve(deviceRows),"Passage row allocation rejected the device's last legal row.");
+            rows.Data[deviceRows*columns-1]=last;
+            var boundary=rows.Upload();
+            Check(!rows.TryReserve(deviceRows+1) && rows.Texture==boundary && boundary.height==deviceRows &&
+                ((Vector4)boundary.GetPixel(columns-1,deviceRows-1)).Equals(last),
+                "Device overflow changed the last legal passage texture.");
+            using var tooWide=new PassageTextureRows(1,deviceRows+1,"Invalid crossing texture width");
+            Check(!tooWide.TryReserve(1) && tooWide.Data.Length==0 && tooWide.Texture==null,
+                "Passage row allocation accepted a texture wider than the device allows.");
+        }
+
         // Every seat can report every panel separately. Check the actual
         // point-loaded bytes at both ends and after losing the last grant.
         private static void ReportedShelter()
@@ -2005,6 +2053,26 @@ namespace Crossing.Editor
             var root=new GameObject("Reported shelter test");
             try
             {
+                cover.Begin();
+                cover.Add(Vector3.zero,Vector3.right,1);
+                cover.Publish();
+                Check(((Texture2D)Shader.GetGlobalTexture(DeckShelter.RowsId)).height==1,
+                    "Unbuilt crossing opportunities allocated physical roof rows.");
+                cover.Begin();
+                // The first row of a new pose was gathered before an
+                // invalid next section aborted publication. Poses now match.
+                var retry=new Vector3(4,5,6);
+                cover.Add(retry,Vector3.right,2);
+                Reject<ArgumentException>(()=>cover.Add(retry,Vector3.zero,2));
+                Check(cover.Pending && Shader.GetGlobalTexture(DeckShelter.RowsId)==null &&
+                    Shader.GetGlobalVector(DeckShelter.BoundsId)==Vector4.zero,
+                    "An interrupted report kept the outgoing seat's shelter.");
+                cover.Begin();
+                cover.Add(retry,Vector3.right,2);
+                cover.Publish();
+                Check(!cover.Pending && cover.Count==1 &&
+                    ((Texture2D)Shader.GetGlobalTexture(DeckShelter.RowsId)).GetPixel(0,0)==new Color(retry.x,retry.y,retry.z,2),
+                    "Unchanged bridge poses failed to republish after an interrupted gather.");
                 cover.Begin();
                 int limit=RidgeMap.MaxPassages*ValleyCollapse.Sections;
                 for(int i=0;i<limit;i++) cover.Add(new Vector3(1,2,i),Vector3.right,4);
@@ -2083,6 +2151,7 @@ namespace Crossing.Editor
         {
             VerifyManaged();
             ArcadeSkyBake.Verify();
+            PassageRowAllocation();
             ReportedShelter();
             ReportedCrests();
             River(false);

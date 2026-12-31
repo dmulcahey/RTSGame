@@ -44,57 +44,73 @@ namespace Crossing
             featuresInFlight = signalsInFlight = 0;
             spansInFlight = default;
             siteClock = -1;
-            crests.Publish(0);
+            crests.Begin();
+            crests.Publish();
         }
 
-        // Texture rows belong to this survey's passage count. A uniform
-        // vector array keeps its first registered length across map changes.
-        // Bind only while waves are visible and clear retired rows on shrink.
+        // Each visible wet edge contributes one row in report order.
+        // Unobserved crossings allocate no rows.
         internal sealed class CrestSheet : IDisposable
         {
-            internal readonly Vector4[] rows;
-            private Texture2D? water;
-            private int used;
+            private readonly PassageTextureRows rows;
+            private int count,used;
+            private bool stopped;
+            internal readonly int Capacity;
+            internal readonly Action<Vector4> Emit;
 
             internal CrestSheet(int passages)
             {
                 if((uint)passages>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(passages));
-                rows=new Vector4[passages*ValleyCollapse.CrestsPerSpan];
+                Capacity=checked(passages*ValleyCollapse.CrestsPerSpan);
+                rows=new PassageTextureRows(Capacity,1,"Observed bridge spray");
+                Emit=Add;
             }
 
-            internal void Publish(int count)
+            internal void Begin()
             {
-                if((uint)count>rows.Length) throw new ArgumentOutOfRangeException(nameof(count));
+                count=0;
+                stopped=false;
+            }
+
+            private void Add(Vector4 hit)
+            {
+                if(count>=Capacity) throw new InvalidOperationException("Too many reported crossing crests.");
+                if(stopped || !rows.TryReserve(count+1))
+                {
+                    stopped=true;
+                    Dispose();
+                    throw new InvalidOperationException("Visible crossing crests exceed the device texture limit.");
+                }
+                rows.Data[count++]=hit;
+            }
+
+            internal void Publish()
+            {
+                if(stopped) throw new InvalidOperationException("Cannot publish an incomplete crest texture.");
                 if(used==0 && count==0) return;
-                if(count<used) Array.Clear(rows,count,used-count);
+                if(count<used) Array.Clear(rows.Data,count,used-count);
+                Unbind();
                 if(count>0)
                 {
-                    water??=new Texture2D(1,rows.Length,TextureFormat.RGBAFloat,false,true)
-                    {
-                        name="Observed bridge spray", filterMode=FilterMode.Point,
-                        wrapMode=TextureWrapMode.Clamp, hideFlags=HideFlags.HideAndDontSave
-                    };
-                    water.SetPixelData(rows,0);
-                    water.Apply(false,false);
-                    Shader.SetGlobalTexture(WaterHits,water);
+                    Shader.SetGlobalTexture(WaterHits,rows.Upload());
                     Shader.SetGlobalFloat(WaterLifetime,CrestSeconds);
                     Shader.SetGlobalFloat(WaterCount,count);
-                }
-                else if(Shader.GetGlobalTexture(WaterHits)==water)
-                {
-                    Shader.SetGlobalFloat(WaterCount,0);
-                    Shader.SetGlobalTexture(WaterHits,null);
                 }
                 used=count;
             }
 
+            private void Unbind()
+            {
+                if(rows.Texture==null || Shader.GetGlobalTexture(WaterHits)!=rows.Texture) return;
+                Shader.SetGlobalFloat(WaterCount,0);
+                Shader.SetGlobalTexture(WaterHits,null);
+            }
+
             public void Dispose()
             {
-                Publish(0);
-                if(water==null) return;
-                if(Application.isPlaying) UnityEngine.Object.Destroy(water);
-                else UnityEngine.Object.DestroyImmediate(water);
-                water=null;
+                Unbind();
+                rows.Dispose();
+                used=0;
             }
         }
 
@@ -284,7 +300,7 @@ namespace Crossing
                 for (int slot = 0; slot < signalRemains.Length; slot++) SignalWreck(view, slot);
             }
             siteClock = field.UnitTime;
-            int count = 0;
+            crests.Begin();
             for (int i = 0; i < failures.Length; i++)
             {
                 var broken = failures[i];
@@ -298,9 +314,9 @@ namespace Crossing
                 broken = Failure(view,i);
                 var site = view.Passages[i];
                 bool repairing = site.Builder > 0 && (site.Total == 0 || site.Left < site.Total);
-                broken.Present(RegisteredDeck(view, i), siteClock, repairing, crests.rows, ref count, CrestSeconds);
+                broken.Present(RegisteredDeck(view, i), siteClock, repairing, crests.Emit, CrestSeconds);
             }
-            crests.Publish(count);
+            crests.Publish();
         }
 
         private void SignalWreck(DuelView view, int slot)

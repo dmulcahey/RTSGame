@@ -1057,12 +1057,20 @@ class ScaleEdits(unittest.TestCase):
         limits.inspect(self.root,current)
         roof = self.root / "Crossing/Assets/Valley/DeckShelter.cs"
         full = roof.read_text()
-        for token in ('Columns*Capacity]', 'Columns,Capacity,TextureFormat.RGBAFloat'):
-            with self.subTest(reader=token):
+        for token, change, reader in (
+                ('Capacity,Columns,', 'Capacity,Columns-1,', 'DeckShelter'),
+                ('rows.TryReserve(count+1)', 'rows.TryReserve(count)', 'DeckShelter'),
+                ('target*columns)', 'target*columns-1)', 'PassageTextureRows'),
+                ('height=Data.Length/columns;', 'height=Data.Length/columns-1;', 'PassageTextureRows'),
+                ('columns>deviceRows', 'columns>=deviceRows', 'PassageTextureRows'),
+                ('rows>(uint)ceiling', 'rows>=(uint)ceiling', 'PassageTextureRows')):
+            with self.subTest(reader=reader, token=token):
                 self.assertIn(token, full)
-                roof.write_text(full.replace(token, token.replace('Capacity', 'Capacity-1')))
-                with self.assertRaisesRegex(ValueError, 'DeckShelter'):
+                roof.write_text(full.replace(token, change))
+                with self.assertRaisesRegex(ValueError, reader):
                     limits.inspect(self.root, current)
+        roof.write_text(full.replace('target*columns)', 'columns*target)'))
+        limits.inspect(self.root,current)
         roof.write_text(full)
         weather = roof.parent / "Resources/Valley/RidgeWeather.hlsl"
         code = weather.read_text()

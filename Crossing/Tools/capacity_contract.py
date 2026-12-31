@@ -860,24 +860,66 @@ def check_deck_uploads(sources, readers, limit):
     demand(sections > 0 and crests == 2, 'ValleyCollapse section or crest capacity')
     deck = readers[CS['DeckShelter']]
     shell = block(readers[CS['RidgeInfrastructureCues']], r'classCrestSheet:[^{]+', 'CrestSheet')
+    # A geometry count limits the producer. The actual device may refuse
+    # visible rows earlier. Prove both limits and the growth arithmetic.
+    where = 'PassageTextureRows'
+    rows = block(deck, r'classPassageTextureRows:[^{]+', where)
+    reserve = block(rows, r'boolTryReserve\(int\w+\)', where)
+    upload = block(rows, r'Texture2DUpload\(\)', where)
+    demand('deviceRows=SystemInfo.maxTextureSize;' in rows, where + ' missing device bound')
+    ceiling = one(reserve, r'intceiling=([^;]+);', where)
+    height_check, width_check = one(reserve.replace('(uint)', ''),
+                                    r'if\(([^|]+)\|\|([^;]+?)\)returnfalse;', where)
+    growth = one(reserve, r'inttarget=([^;]+);', where)
+    storage = one(reserve, r'Array.Resize\(ref\w+,checked\(([^;]+)\)\);', where)
+    height = one(upload, r'intheight=([^;]+);', where)
+    actual_width, actual_height = one(upload, r'newTexture2D\(([^,]+),([^,]+),TextureFormat\.RGBAFloat,', where)
+    demand('Data=data;' in reserve and 'SetPixelData(Data,0);' in upload, where + ' backing storage')
+    for maximum, device in ((257, 4096), (limit*sections, 1024)):
+        last = min(maximum, device)
+        for count in sorted({1, last-1, last, last+1}):
+            for width in (1, 2, device, device+1):
+                env = dict(capacity=maximum, deviceRows=device, columns=width,
+                           ceiling=last, rows=count, current=max(0, count-1))
+                quantity(ceiling, env, last, where)
+                quantity(height_check, env, count>last, where)
+                quantity(width_check, env, width>device, where)
+                if count > last or width > device:
+                    continue
+                env['target'] = target = integer(growth, env, where)
+                demand(count <= target <= last, where + ' cannot reserve the requested rows')
+                env['Data.Length'] = target * width
+                quantity(storage, env, target * width, where)
+                quantity(height, env, target, where)
+                env['height'] = target
+                quantity(actual_height, env, target, where)
+                quantity(actual_width, env, width, where)
+
     for where, body, columns, stride in (('DeckShelter', deck, 2, sections), ('CrestSheet', shell, 1, crests)):
         param = one(body, where + r'\(int(\w+)\)', where)
         init = block(body, where + r'\(int\w+\)', where)
         endpoints(init, 'RidgeMap.MaxPassages', limit, where)
-        row, pixels = one(init, r'(\w+)=newVector4\[([^]]+)\]', where)
-        width, height = one(body, r'newTexture2D\(([^,]+),([^,]+),TextureFormat\.RGBAFloat,', where)
+        capacity = one(init, r'Capacity=([^;]+);', where)
+        width = one(init, r'newPassageTextureRows\(Capacity,([^,]+),', where)
+        env = {'ValleyCollapse.Sections': sections, 'ValleyCollapse.CrestsPerSpan': crests}
+        if where == 'DeckShelter':
+            env['Columns'] = integer(one(deck, r'constintColumns=([^;]+);', where), {}, where)
+        quantity(width, env, columns, where)
         for count in (0, 1, 41, limit):
-            expected = count * stride
-            env = {param: count, 'ValleyCollapse.Sections': sections, 'ValleyCollapse.CrestsPerSpan': crests}
-            if where == 'DeckShelter':
-                capacity, expression = one(init, r'(\w+)=([^;]*ValleyCollapse\.Sections[^;]*);', where)
-                env[capacity] = integer(expression, env, where)
-                env['Columns'] = integer(one(deck, r'constintColumns=([^;]+);', where), {}, where)
-                demand(env[capacity] == expected, where + ' wrong section budget')
-            env[row + '.Length'] = integer(pixels, env, where)
-            demand(env[row + '.Length'] == expected * columns, where + ' wrong pixel budget')
-            quantity(width, env, columns, where)
-            quantity(height, env, expected, where)
+            env[param] = count
+            quantity(capacity, env, count * stride, where)
+        add = block(body, r'voidAdd\([^;{}]+\)', where)
+        guard = one(add, r'if\(stopped\|\|!rows\.TryReserve\(([^()]+)\)\)', where)
+        for count in (0, limit*stride-1):
+            quantity(guard, {'count': count}, count+1, where)
+        demand('if(count>=Capacity)throw' in add and 'stopped=true;Dispose();throw' in add,
+               where + ' must stop before exceeding the survey or device')
+        publish = block(body, r'voidPublish\(\)', where)
+        demand('if(stopped)throw' in publish and 'rows.Upload()' in publish and
+               'Unbind();rows.Dispose();' in body, where + ' partial frame')
+    collapse = readers[CS['ValleyCollapse']]
+    demand(re.search(r'foreach\(var\w+incrests\).*crestRow\(newVector4', collapse),
+           'ValleyCollapse must emit each actual crest into the checked rows')
     river = readers['Valley/Resources/Valley/ValleyRiver.shader']
     row, condition = one(river, r'for\(int(\w+)=0;([^;]*_RidgeWaterCount[^;]*);(?:\1\+\+|\+\+\1)\)', 'River crests')
     col, sample = one(river, r'LOAD_TEXTURE2D\(_RidgeWaterHits,int2\(([^,]+),([^)]*)\)\)', 'River crests')

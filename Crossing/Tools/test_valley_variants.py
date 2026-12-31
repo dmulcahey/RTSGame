@@ -319,6 +319,8 @@ class PublicReflectionInputs(unittest.TestCase):
                     'RidgeBridgePermit.EndOf(map,i,actor.X,actor.Y,site.Y,site.FarY)' not in code or
                     'surveyed[span]==permanent' not in code or
                     'SeatSills(i,default,false)' not in code or
+                    'boolcoverChanged=shelter!.Pending;' not in code or
+                    'boolclear=shelter?.Pending==true;' not in code or
                     'coverChanged|=HidePassage(i)' not in code or
                     'clear|=HidePassage(i);if(clear){shelter!.Begin();shelter.Publish();}inspection.Clear();' not in code or
                     'deck.ScaleAt(j)' not in code or
@@ -338,6 +340,8 @@ class PublicReflectionInputs(unittest.TestCase):
                         ('SeatSills(i,default,false)', ''),
                         ('clear|=HidePassage(i);', 'clear=HidePassage(i);'),
                         ('coverChanged|=HidePassage(i);', ''),
+                        ('bool coverChanged=shelter!.Pending;', 'bool coverChanged=false;'),
+                        ('bool clear=shelter?.Pending==true;', 'bool clear=false;'),
                         ('deck.ScaleAt(j)', 'deck.Scale'),
                         ('map.PublicSpan(i)', 'i<2'),
                         ('(chart ?? shelfMap).TidalSpans', 'shelfMap.Survey.TidalSpans')):

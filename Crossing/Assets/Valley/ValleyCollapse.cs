@@ -153,7 +153,7 @@ namespace Crossing
             }
 
             internal void Present(in ValleyFall.Deck site, float seconds, bool repairing,
-                Vector4[] hits, ref int count, float lifetime)
+                System.Action<Vector4> crestRow, float lifetime)
             {
                 if (running && (deck.Origin != site.Origin || deck.Width != site.Width ||
                     deck.Length != site.Length || !deck.Rotation.Equals(site.Rotation))) Clear();
@@ -194,7 +194,7 @@ namespace Crossing
                 {
                     float since = age - crest.Time;
                     if (crest.Speed <= 0 || since < 0 || since >= lifetime) continue;
-                    hits[count++] = new Vector4(crest.Point.x, crest.Point.z, since, Mathf.Clamp01(crest.Speed / 11));
+                    crestRow(new Vector4(crest.Point.x, crest.Point.z, since, Mathf.Clamp01(crest.Speed / 11)));
                 }
             }
         }

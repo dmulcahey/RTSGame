@@ -727,7 +727,7 @@ namespace Crossing
                 for (int j = 0; j < fieldPlates.Length; j++)
                     if (fieldPlates[j] is { } plate) MarkPlate(plate, j);
             }
-            bool coverChanged=false;
+            bool coverChanged=shelter!.Pending;
             if(crossings.Length!=map.SpanCount || inspection.Count!=2*map.PublicCount)
                 throw new InvalidOperationException("Unbound public bridge lighting.");
             for(int i=0;i<inspection.Count;i++) Active(inspection[i],map.Open(i/2));
@@ -964,7 +964,7 @@ namespace Crossing
         {
             // An aborted bind has no next report to clear the old decks.
             // Reuse only inactive kit meshes, never a seat's shelter rows.
-            bool clear=false;
+            bool clear=shelter?.Pending==true;
             for(int i=0;i<shown.Length;i++) clear|=HidePassage(i);
             if(clear)
             {
