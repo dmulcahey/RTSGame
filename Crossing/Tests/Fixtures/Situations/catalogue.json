@@ -160,6 +160,9 @@
     "HARVEST_SIGHT.SurveySeatChecks": [
       "harvest-sight-survey"
     ],
+    "HISTORY_HOST.DuelChecks.HistoryHost": [
+      "engagement-order-batches"
+    ],
     "PACKET_CHANGES.Combat": [
       "packet-combat"
     ],

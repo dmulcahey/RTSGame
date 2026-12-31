@@ -2426,8 +2426,11 @@ namespace Crossing
                         return (evidence,commands);
                     },validEndReport:true);
                 if(directed)
-                    Scenario.Situation.CompareDirect(OrderBatchesRecipe,inputs,opening,"pursuit-growth",()=>
-                        (Cut().CheckFocusGrowth(),0),validEndReport:true);
+                {
+                    var growth=Cut();
+                    Scenario.Situation.CompareDirect(OrderBatchesRecipe,inputs,growth,"pursuit-growth",()=>
+                        (growth.CheckFocusGrowth(),0),validEndReport:true);
+                }
                 var inspection=Cut();
                 Observe(inspection,"inspect",()=>inspection.CheckOrderBatch(directed,_=>{},inspect:true));
                 var game=Cut();

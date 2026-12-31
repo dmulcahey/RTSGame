@@ -365,7 +365,13 @@ namespace Crossing
                     archiveSha256 = Hash(recording), inputsSha256 = Hash(inputs), expectedSha256 = Hash(expected)
                 }));
 
-            private static (Duel Game, object Values, RecordedMatch Cut) ReadSaved(string id, string directory,
+            internal static (RecordedMatch Cut, byte[] Bytes, RidgeMap Terrain) ReadHostInput(string id)
+            {
+                var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
+                return (saved.Cut, saved.Bytes, saved.Game.CheckpointTerrain);
+            }
+
+            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes) ReadSaved(string id, string directory,
                 byte[]? original = null, byte[]? authored = null, RidgeMap? openingTerrain = null)
             {
                 try { return Decode(id, directory, original, authored, openingTerrain); }
@@ -375,7 +381,7 @@ namespace Crossing
                 }
             }
 
-            private static (Duel Game, object Values, RecordedMatch Cut) Decode(string id, string directory,
+            private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes) Decode(string id, string directory,
                 byte[]? original, byte[]? authored, RidgeMap? prior)
             {
                 var recipe = ResolveRecipe(id);
@@ -418,7 +424,7 @@ namespace Crossing
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
                 recipe.VerifyHistory?.Invoke(game,cut);
-                return (game, values, cut);
+                return (game, values, cut, bytes);
             }
 
             private static void CrossingHistory(Duel game, RecordedMatch cut)

@@ -1100,9 +1100,9 @@ namespace Crossing
         // impact step there is no replacement aim. The next step must
         // acquire a new target and submit packed combat words. Only the
         // player can certify Burst.
-        private static void CheckCrossfire(RecordedMatch match)
+        private static void CheckCrossfire(RecordedMatch match,RidgeMap? openingTerrain=null)
         {
-            var cursor=match.Open(match.StartTick,0);
+            var cursor=match.Timeline.Open(match.Timeline.At(match.StartTick,0),openingTerrain);
             var game=cursor.Game;
             var opening=game.WatchReport(RidgeWatch.All);
             var damaged=opening.Units.Where(c=>c.Kind==Hull.Heavy && c.Health==1 && c.Maximum>c.Health)
@@ -1307,12 +1307,19 @@ namespace Crossing
 
         internal static void HistoryHost(string host)
         {
-            // Use a real deployment with automatic reacquisition. The
-            // checks worker and the server independently reconstruct it.
+            // The managed reader and the native host independently replay
+            // the exact tracked crossfire, including automatic reacquisition.
             const int seats=RidgeCapacity.Participants,active=2*RidgeCandidateKernel.Width*seats;
-            var history=ActiveRoster(active,seats,CrossfireTicks,crossfire:true);
-            var bytes=history.Encode();
-            var end=history.Fork(history.EndTick);
+            var (history,bytes,terrain)=Scenario.Situation.ReadHostInput(OrderBatchesRecipe);
+            CheckCrossfire(history,terrain);
+            var cursor=history.Timeline.Open(history.Timeline.At(history.StartTick,0),terrain);
+            cursor.Game.CheckWatchOpening(active);
+            long openingDamage=cursor.Game.WatchDamage;
+            cursor.Advance(history.EndTick,history.InputCount);
+            var end=cursor.VerifiedGame;
+            VerifyOrderBatchesHistory(end,history);
+            Require(end.SeatCount==seats && end.WatchDamage>openingDamage,
+                "Tracked native crossfire changed its roster or dealt no damage.");
             using var receipt=new MemoryStream();
             using(var writer=new BinaryWriter(receipt,System.Text.Encoding.UTF8,true))
             {
