@@ -272,9 +272,9 @@ namespace Crossing
 
         // Stage only the completed facility at a legal free-placement site.
         // Fixed permit boxes obstruct shots at a real depot's outer face.
-        private static (Duel Game,int Depot) SiegePost(RidgeConfig config,int seat,bool solo)
+        private static (Duel Game,int Depot) SiegePost(RidgeConfig config,int seat,bool solo,RidgeMap? survey=null)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,RidgeMap.Generate(68231));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,survey ?? RidgeMap.Generate(68231));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Siege readiness");
             var worker=Own(d,seat,Hull.Worker);
             var field=d.OccupiedFixtureGround;

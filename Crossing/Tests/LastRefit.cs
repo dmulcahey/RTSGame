@@ -6,31 +6,98 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Same field crew and hull. A real hostile shot removes the only
-        // qualified workshop just before, or just after, commissioning.
-        private static void LastRefit(int seat, bool interrupted)
-        {
-            var settings = Preset((GridField("progression"), 0), (GridField("captureTicks"), 3),
+        internal sealed record LastRefitInputs(int Seat,int Tick,int Commands,ulong Survey,
+            int Shop,int Worker,int Rival,int Support,int Wreck,int WreckX,int WreckY,int WreckAmount,bool WreckReusable);
+
+        private static RidgeConfig LastRefitRules() =>
+            Preset((GridField("progression"), 0), (GridField("captureTicks"), 3),
                 (GridField("startAlloy"), RidgeConfig.Standard.Price(Hull.Depot)),
                 (GridField("startRare"), 100), (GridField("capturePercent"), 50));
-            int other = 1 - seat;
-            // Use a surveyed, placeable workshop. A fixed permit box
-            // can block the Heavy's line to the actual outer face.
-            var (d,shop) = SiegePost(settings,seat,solo:false);
-            var lot = Actor(d,seat,shop);
-            var (id, worker, rival) = RetakeSite(d, seat, Hull.Heavy);
-            // RetakeSite uses a Heavy to disable the opposing hull.
-            // Account for that gun before testing the new assembly.
-            int support = Own(d,seat,Hull.Heavy).Id;
-            var request = new Directive(Maneuver.Recover, worker, id, 1);
-            var original = ShelterPacket(d, seat).Wrecks.Single(w => w.Id == id);
-            Require(d.Apply(seat, request), "Recovery order");
-            Advance(d, 2);
-            Require(Actor(d, seat, worker).WorkTicks == 1, "Need final service tick");
-            if (!interrupted) d.Step();
-            d.DamagePost(shop, 1);
-            int attacker = d.StageSiege(shop);
-            Order(d, other, Maneuver.Attack, attacker, shop);
+
+        private static string LastRefitRecipe(int seat) => seat==0 ? "last-refit-first" : "last-refit-second";
+
+        private static Wreck LastRefitWreck(LastRefitInputs cut) => new Wreck
+        {
+            Id=cut.Wreck,X=cut.WreckX,Y=cut.WreckY,Amount=cut.WreckAmount,Kind=Hull.Heavy,Reusable=cut.WreckReusable
+        };
+
+        internal static (Duel Game,LastRefitInputs Inputs) AuthorLastRefit(int seat)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(68231));
+            var (d,shop)=SiegePost(LastRefitRules(),seat,solo:false,survey:survey);
+            var (id,worker,rival)=RetakeSite(d,seat,Hull.Heavy);
+            int support=Own(d,seat,Hull.Heavy).Id;
+            var original=ShelterPacket(d,seat).Wrecks.Single(w=>w.Id==id);
+            Require(d.Apply(seat,new Directive(Maneuver.Recover,worker,id,1)),"Recovery order");
+            Advance(d,2);
+            Require(Actor(d,seat,worker).WorkTicks==1,"Need final service tick");
+            return (d,new LastRefitInputs(seat,d.Tick,d.Recording!.InputCount,d.CheckpointSurvey.SurveyStamp,
+                shop,worker,rival,support,id,original.X,original.Y,original.Amount,original.Reusable));
+        }
+
+        internal static bool AtLastRefitCut(Duel d,LastRefitInputs cut,int seat)
+        {
+            var settings=LastRefitRules();
+            if(cut.Seat!=seat || d.Tick!=cut.Tick || !d.Participants.Paired || d.Solo || !d.StagedSource ||
+                !d.AllActiveSeatsReady || d.Winner!=RidgeOutcome.Playing || !d.Config.Equals(settings) ||
+                d.SourceSeed!=68231 || d.CheckpointSurvey.SurveyStamp!=cut.Survey) return false;
+            var owner=ShelterPacket(d,seat);
+            var other=d.View(1-seat);
+            return owner.Stock==settings.StartAlloy && owner.Rare==settings.StartRare &&
+                owner.ReportedContact(cut.Shop) is {Kind:Hull.Depot,Health:>1} shop && shop.Seat==seat &&
+                owner.ReportedContact(cut.Worker) is {Kind:Hull.Worker,WorkTicks:1,Capturing:true} worker &&
+                worker.Seat==seat && worker.WreckId==cut.Wreck &&
+                other.ReportedContact(cut.Rival) is {Kind:Hull.Worker} rival && rival.Seat==1-seat &&
+                owner.Units.Count(c=>c.Seat==seat && c.Kind==Hull.Heavy)==1 &&
+                owner.ReportedContact(cut.Support) is {Kind:Hull.Heavy} support && support.Seat==seat &&
+                owner.Wrecks.Any(w=>w.Equals(LastRefitWreck(cut))) &&
+                owner.Events.Any(e=>e.Tick==cut.Tick-2 && e.Source==cut.Support && e.Target==cut.Wreck &&
+                    e.Phase==RidgeEventPhase.Instant && e.Lethal) &&
+                other.HonourRoll.Any(c=>c.Lineage==cut.Wreck && c.Members==0);
+        }
+
+        internal static void VerifyLastRefitHistory(Duel game,RecordedMatch cut)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==game.Tick && cut.Seed==68231 && cut.Staged &&
+                !cut.StagedAtStart && cut.InputCount>4,"Last refit lost the original staged siege history");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Tick==0 && ready.Seat==seat && ready.Origin==InputOrigin.Player &&
+                    ready.Accepted && ready.Order.Same(Ready),"Last refit lost an original readiness command");
+            }
+            var recover=cut.Input(cut.InputCount-1);
+            var casualty=cut.Inputs.Single(i=>i.Origin==InputOrigin.Player && i.Order.Action==Maneuver.Attack);
+            Require(casualty.Tick==game.Tick-3 && casualty.Accepted && recover.Tick==game.Tick-2 &&
+                recover.Seat==casualty.Seat && recover.Origin==InputOrigin.Player && recover.Accepted &&
+                recover.Order.Same(new Directive(Maneuver.Recover,recover.Order.Unit,casualty.Order.X,1)) &&
+                game.View(recover.Seat).ReportedContact(recover.Order.Unit) is {WorkTicks:1,Capturing:true} worker &&
+                worker.WreckId==recover.Order.X,"Last refit lost the real lethal shot and subsequent recovery order");
+        }
+
+        // One verified prefix per seat ends immediately before the two
+        // timing alternatives. Commissioning and the lethal hit stay live.
+        private static void LastRefit(int seat,bool interrupted)
+        {
+            string recipe=LastRefitRecipe(seat);
+            var (d,cut)=Scenario.Situation.Load<LastRefitInputs>(recipe,startGameplay:false);
+            // The authored SiegePost recorder belongs to the scenario.
+            // Keep it attached through full verification and comparison.
+            using var gameplay=Scenario.TimedGameplay(d,recipe+(interrupted ? "-interrupted" : "-committed"));
+            var settings=d.Config;
+            int other=1-seat;
+            int shop=cut.Shop,id=cut.Wreck,worker=cut.Worker,rival=cut.Rival,support=cut.Support;
+            var lot=Actor(d,seat,shop);
+            var original=LastRefitWreck(cut);
+            var request=new Directive(Maneuver.Recover,worker,id,1);
+            if(!interrupted) d.Step();
+            int attacker;
+            using(Scenario.TimingFixture(d))
+            {
+                d.DamagePost(shop,1);
+                attacker=d.StageSiege(shop);
+            }
+            Order(d,other,Maneuver.Attack,attacker,shop);
             int? commissioned = null;
             if (!interrupted)
             {
@@ -60,7 +127,7 @@ namespace Crossing
                     "Lethal workshop hit failed to interrupt final assembly cleanly");
                 // Replace the eligible works only. Restart with the same
                 // worker, exposed hull and balance under the same threat.
-                d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y);
+                using(Scenario.TimingFixture(d)) d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y);
                 Require(d.Apply(seat, request), "Rebuilt shop did not release claim");
                 Advance(d, 2);
                 Require(Actor(d, seat, worker).WorkTicks == 1 && d.View(seat).Stock == settings.StartAlloy,
@@ -95,7 +162,8 @@ namespace Crossing
             var settled = Actor(d, seat, vehicle.Id);
             Require((settled.X, settled.Y, settled.Health, settled.Rounds) == (vehicle.X, vehicle.Y, vehicle.Health, 0),
                 "Clearing the shot changed the recovered Heavy");
-            int gun = TerrainStand(d, field, other, Hull.Patrol, stand.X, stand.Y);
+            int gun;
+            using(Scenario.TimingFixture(d)) gun=TerrainStand(d,field,other,Hull.Patrol,stand.X,stand.Y);
             var view = d.View(other);
             var visible = view.ReportedContact(vehicle.Id);
             Require(visible != null && visible.Seat == seat &&

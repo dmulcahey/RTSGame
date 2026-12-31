@@ -196,6 +196,18 @@
     "RETAKE.RetakeChecks.RECOVERY_SECOND": [
       "retake-recovery-1"
     ],
+    "RETAKE.RetakeChecks.REFIT_FIRST_COMMITTED": [
+      "last-refit-first"
+    ],
+    "RETAKE.RetakeChecks.REFIT_FIRST_INTERRUPTED": [
+      "last-refit-first"
+    ],
+    "RETAKE.RetakeChecks.REFIT_SECOND_COMMITTED": [
+      "last-refit-second"
+    ],
+    "RETAKE.RetakeChecks.REFIT_SECOND_INTERRUPTED": [
+      "last-refit-second"
+    ],
     "RETAKE.RetakeChecks.RETAKE_RACE": [
       "retake-strip-race"
     ],

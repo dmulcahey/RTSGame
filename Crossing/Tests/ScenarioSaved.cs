@@ -302,6 +302,12 @@ namespace Crossing
                 recipes.Add("retake-strip-race", Define(DuelChecks.AuthorRetakeStripRace,
                     "Lethal Patrol wreck before competing local strip and assembly orders",
                     DuelChecks.AtRetakeStripRaceCut, historyInputs: 8, verifyHistory: DuelChecks.VerifyRetakeStripRaceHistory));
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add(seat == 0 ? "last-refit-first" : "last-refit-second",
+                        Define(() => DuelChecks.AuthorLastRefit(seat),
+                            "Recovery attached with one service tick left before workshop loss",
+                            (d, x) => DuelChecks.AtLastRefitCut(d, x, seat),
+                            verifyHistory: DuelChecks.VerifyLastRefitHistory, historyCursor: x => x.Commands));
                 recipes.Add("recording-watch-prefix", Define(DuelChecks.AuthorRecordingWatchPrefix,
                     "Real Watch history through its tick-3505 checkpoint", DuelChecks.AtRecordingWatchPrefix,
                     historyCursor:x => x.Applied, verifyHistory:DuelChecks.VerifyRecordingWatchPrefixHistory));

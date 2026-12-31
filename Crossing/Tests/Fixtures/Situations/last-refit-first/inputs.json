@@ -1,0 +1,15 @@
+{
+  "Seat": 0,
+  "Tick": 3,
+  "Commands": 10,
+  "Survey": 14341486537969358240,
+  "Shop": 21,
+  "Worker": 23,
+  "Rival": 22,
+  "Support": 25,
+  "Wreck": 24,
+  "WreckX": -467000,
+  "WreckY": -457000,
+  "WreckAmount": 0,
+  "WreckReusable": true
+}
