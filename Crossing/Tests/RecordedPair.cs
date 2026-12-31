@@ -18,17 +18,19 @@ namespace Crossing
     {
         private sealed class ScoutTrailTrace
         {
+            internal readonly RidgeMap Land;
             internal readonly (int X,int Y) Start,Goal;
             internal int CachedCuts,CachedStops;
-            internal ScoutTrailTrace((int X,int Y) start,(int X,int Y) goal) { Start=start; Goal=goal; }
+            internal ScoutTrailTrace(RidgeMap land,(int X,int Y) start,(int X,int Y) goal)
+            { Land=land; Start=start; Goal=goal; }
         }
 
         [ThreadStatic] private static ScoutTrailTrace? scoutTrail;
 
-        internal static void DescribeScoutTrail((int X,int Y) start,(int X,int Y) goal,Action test)
+        internal static void DescribeScoutTrail(RidgeMap land,(int X,int Y) start,(int X,int Y) goal,Action test)
         {
             var previous=scoutTrail;
-            var trace=new ScoutTrailTrace(start,goal);
+            var trace=new ScoutTrailTrace(land,start,goal);
             scoutTrail=trace;
             try { test(); }
             finally
@@ -65,6 +67,34 @@ namespace Crossing
             }
             Console.WriteLine($"SCOUT frontier reverse={reverse} pitch={pitch} cells={count}/{limit} full={full} closedEnd={closed} " +
                 $"bounds={left},{top}..{right},{bottom} closest={points[closest].X},{points[closest].Y} remainingMm={nearest:F0}");
+            if(pitch==RidgeMap.AccessPitch && limit==2*TrailSide)
+            {
+                var land=scoutTrail!.Land;
+                var portals=land.ConvoyWalls(Hull.Scout).Portals;
+                if(portals!=null)
+                    foreach(ref readonly var leg in portals.Forward)
+                        if(leg.Turns) Console.WriteLine($"SCOUT landing reverse={reverse} span={leg.Span} " +
+                            $"{leg.From.Turn} tie={Tie(leg.From.Turn)} {leg.To.Turn} tie={Tie(leg.To.Turn)}");
+
+                (int X,int Y)? Tie((int X,int Y) turn)
+                {
+                    const int reach=1<<RidgeTileRanges.Shift;
+                    (int X,int Y)? tie=null;
+                    double best=double.PositiveInfinity;
+                    for(int i=1;i<count;i++)
+                    {
+                        ref var p=ref points[i];
+                        int dx=turn.X-p.X,dy=turn.Y-p.Y;
+                        if(Math.Abs(dx)>reach || Math.Abs(dy)>reach) continue;
+                        double distance=Length(dx,dy);
+                        if(distance>=best) continue;
+                        bool clear=reverse ? RidgeConvoy.Clear(land,Hull.Scout,turn.X,turn.Y,p.X,p.Y) :
+                            RidgeConvoy.Clear(land,Hull.Scout,p.X,p.Y,turn.X,turn.Y);
+                        if(clear) { tie=(p.X,p.Y); best=distance; }
+                    }
+                    return tie;
+                }
+            }
         }
 
         static partial void TrailJoined(double sx,double sy,double tx,double ty,bool found,bool full,int matched)
@@ -126,7 +156,7 @@ namespace Crossing
                 "A known occupied Scout pickup was accepted or left incomplete");
 
             var checkpoint=new Duel(deployment).CaptureCheckpoint();
-            Battlefield.DescribeScoutTrail(from,target,()=>
+            Battlefield.DescribeScoutTrail(land,from,target,()=>
             {
                 int paths=0;
                 ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
