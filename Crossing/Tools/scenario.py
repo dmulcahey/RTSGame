@@ -154,12 +154,18 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
+    "ESTUARY": ("Checks.Estuary",),
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
                     "DuelChecks.IndustrialHarvest", "DuelChecks.Endings"),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
+
+
+def grouped_probes(provider):
+    """A probe is partitioned by its suite, never by another caller of the same method."""
+    return ("DuelChecks.RidgeFocus",) if provider in FOCUS_PROBE_SUITES else GROUPED_PROBES.get(provider, ())
 
 
 def verify_recorded_cases(jobs, catalogue, provider):
@@ -175,11 +181,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
                 or any(key != prefix + owner for key, owner in routes)):
             raise ValueError("Recorded scenario cases have an invalid original owner")
         parents = routes
-    elif provider in FOCUS_PROBE_SUITES or provider in GROUPED_PROBES:
-        owners = GROUPED_PROBES.get(provider, ("DuelChecks.RidgeFocus",))
-        parents = [(prefix + owner, owner) for owner in owners]
     else:
-        parents = ()
+        parents = [(prefix + owner, owner) for owner in grouped_probes(provider)]
 
     expansions = catalogue.get("managedProbeChildren")
     child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"

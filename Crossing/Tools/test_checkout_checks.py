@@ -155,6 +155,10 @@ class Dispatch(unittest.TestCase):
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks",
                           "DuelChecks.PowerCut.Kiln.1", "DuelChecks.FactionDenial.Fast.0",
                           "DuelChecks.BayTraffic.Procession.0"),
+            "ESTUARY": ("DuelChecks.CoastChecks", "DuelChecks.WoodlandChecks", "DuelChecks.WorkerClearing",
+                        "DuelChecks.DockOrders", "DuelChecks.PlacementSelection", "DuelChecks.FleetChecks",
+                        "DuelChecks.HullPriority", "DuelChecks.EstuaryHarvest", "DuelChecks.PortDenial",
+                        "DuelChecks.BeachConvoy", "DuelChecks.EstuaryAI", "DuelChecks.RidgeAdminV2"),
             "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent.Denial", "DuelChecks.FactionOpponent.Guided.FarShore",
                                "DuelChecks.CoastExpedition"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
@@ -162,7 +166,8 @@ class Dispatch(unittest.TestCase):
         }.items():
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
-                    ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
+                    ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
+                                                     ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
             counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 95}
             if provider in counts:
@@ -770,6 +775,11 @@ class Dispatch(unittest.TestCase):
         unreviewed = without_review["routes"]["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
         self.assertEqual(carrier["cataloguedSelectors"], unreviewed["cataloguedSelectors"])
         self.assertFalse(unreviewed["reviewedPredicates"])
+        # TRAIL expands this same method to a short name. ESTUARY owns the intact probe.
+        self.assertEqual(routes["case:public/ESTUARY/DuelChecks.RidgeAdminV2"]["cataloguedSelectors"],
+                         ["ESTUARY.DuelChecks.RidgeAdminV2"])
+        self.assertEqual(routes["case:public/TRAIL/DuelChecks.RidgeAdminV2"]["cataloguedSelectors"],
+                         ["TRAIL.RidgeAdminV2"])
         opening = routes["case:public/SCALE_OPENING/DuelChecks.OpeningDeliveries"]
         self.assertEqual(opening["admission"], "official-aggregate-held")
         self.assertTrue(opening["dynamicInput"])

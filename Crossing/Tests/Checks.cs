@@ -14,15 +14,17 @@ internal static partial class Checks
 
     // Each fixture owns its duel. Complete independent probes even when
     // another area fails, then return a failing process status to the wrapper.
-    private static void Estuary()
+    private static void Estuary() => RunProbes(EstuaryProbes());
+    private static Action[] EstuaryProbes() => new Action[]
     {
-        Action[] cases = { DuelChecks.CoastChecks, DuelChecks.WoodlandChecks,
-            DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.PlacementSelection,
-            DuelChecks.FleetChecks, DuelChecks.HullPriority,
-            DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,
-            DuelChecks.EstuaryAI };
-        RunProbes(cases);
-    }
+        DuelChecks.CoastChecks, DuelChecks.WoodlandChecks,
+        DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.PlacementSelection,
+        DuelChecks.FleetChecks, DuelChecks.HullPriority,
+        DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,
+        DuelChecks.EstuaryAI
+    };
+
+    private static IEnumerable<Action> LocalEstuaryProbes() => EstuaryProbes().Append(DuelChecks.RidgeAdminV2);
 
     // Each original probe owned a separate Scenario.Run scope. Keep all
     // dependent transitions inside that scope in both serial and ticket runs.
@@ -376,7 +378,8 @@ internal static partial class Checks
         new("OPPOSED_COAST", Policy.Managed, "coast combat", DuelChecks.OpposedCoast),
         new("COAST_EXPEDITION", Policy.Managed, "coast", DuelChecks.CoastExpedition),
         new("COAST_OPENING", Policy.Managed, "coast", DuelChecks.CoastOpening),
-        new("ESTUARY", Policy.Managed, "coast harvest landing movement", () => RunProbes(Estuary, DuelChecks.RidgeAdminV2)),
+        new("ESTUARY", Policy.Managed, "coast harvest landing movement", () => RunFamilies("ESTUARY"),
+            () => ProbeFamilies(LocalEstuaryProbes(), originalTitle:true)),
         new("ESTUARY_HOST", Policy.Host, "coast network", () => NetworkChecks.CoastHost(Host)),
         new("SITING_HOST", Policy.Host, "construction network", NetworkChecks.FreeHost),
         new("SITING", Policy.Managed, "construction", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity)),
