@@ -10,6 +10,31 @@ namespace Crossing
     // input guard, keyboard branch, focus identities and pointer callbacks.
     internal sealed partial class DuelDesk
     {
+        internal void CheckPlanInput(DuelView paused, Action<bool,string> check)
+        {
+            view=paused;
+            solo=planning=true;
+            check(CanCommand && SoloAdmin(paused),"paused desktop command unavailable");
+            int allowance=Math.Min(paused.Layout.Scale.Profile.PlanBudget,RidgeCapacity.Command.Orders);
+            var full=new PlanRow { Revision=paused.ConfigRevision };
+            for (int i=1;i<=allowance;i++) full.Orders.Add(new Directive(Maneuver.Stop,i));
+            plans.Add(full);
+            var original=PlanRow.Encode(plans);
+            var order=new Directive(Maneuver.Train,1,(int)Hull.Worker);
+            check(!Send(order) && !SendField(order) && pendingGesture==null &&
+                original.AsSpan().SequenceEqual(PlanRow.Encode(plans)),"full plan acknowledged or changed a command");
+            full.Orders.RemoveAt(allowance-1);
+            check(Send(order) && plans.Count==2 && plans[1].Orders[0].Equals(order) && pendingGesture==null,
+                "legal single command returned before commit");
+            plans.RemoveAt(1);
+            check(SendMember(new Directive(Maneuver.Stop,allowance)) && plans.Count==1 &&
+                SendMember(new Directive(Maneuver.Stop,allowance+1)) && !PlannedNotice() &&
+                pendingGesture==null && plans.Count==1 && full.Orders.Count==allowance-1,
+                "over-budget group was split");
+            check(SendMember(new Directive(Maneuver.Stop,allowance)) && PlannedNotice() &&
+                plans.Count==2 && pendingGesture==null,"failed group prevented a valid retry");
+        }
+
         internal void CheckIncidentInput(RidgeField field, DuelView first, DuelView expired,
             DuelView quiet, Action<DuelView> publish, Action<bool,string> check)
         {

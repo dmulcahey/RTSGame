@@ -63,9 +63,11 @@ namespace Crossing
             return flags;
         }
 
-        private bool SendField(Directive d)
+        private bool SendField(Directive d) => SendFieldMember(d) && (!planning || PlannedNotice());
+
+        private bool SendFieldMember(Directive d)
         {
-            if (view==null) return Send(d);
+            if (view==null) return SendMember(d);
             var flags=d.Flags|IntentFlags(d.Action,FieldGesture.Context);
             return SendIntent(new Directive(d.Action,d.Unit,d.X,d.Y,d.Heading,flags,d.X2,d.Y2));
         }
@@ -78,10 +80,15 @@ namespace Crossing
                 if (v==null) return false;
                 var actor=RidgeSelection.Find(v,order.Unit);
                 if (actor==null || !RidgeOrders.CanAppend(v,actor,order))
-                { Notice("Only mobile crews can queue this order."); return false; }
+                {
+                    const string reason="Only mobile crews can queue this order.";
+                    if (planning) return RefusePlanGesture(reason);
+                    Notice(reason);
+                    return false;
+                }
                 // Do not infer another owner's queue from redacted reports or
                 // local plans. The authority checks it on submission.
-                if (actor.Seat!=v.Seat) return Send(order);
+                if (actor.Seat!=v.Seat) return SendMember(order);
                 int pending=actor.Orders.Length;
                 if (planning)
                     foreach (var row in plans)
@@ -96,7 +103,7 @@ namespace Crossing
                     return false;
                 }
             }
-            return Send(order);
+            return SendMember(order);
         }
 
         private static string CommandLabel(RidgeOrders.Order order)

@@ -128,7 +128,7 @@ namespace Crossing
             int sent=0;
             foreach (int id in actors)
             {
-                if (!SendField(new Directive(action,id,span))) break;
+                if (!SendFieldMember(new Directive(action,id,span))) break;
                 sent++;
             }
             if (sent>0) Acknowledge($"{PassageName(v.Layout,span)}   ·   {sent} of {actors.Count} orders requested.");

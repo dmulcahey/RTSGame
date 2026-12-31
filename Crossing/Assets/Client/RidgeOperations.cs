@@ -57,7 +57,7 @@ namespace Crossing
                     !r.Leaving && (d.X==0 || r.Id==d.X))) return;
             }
             if(!SendField(d)) return;
-            if(planning) { PlannedNotice(); return; }
+            if(planning) return;
             recoveryNotice=null;
             if(d.Action!=Maneuver.Recover)
             {

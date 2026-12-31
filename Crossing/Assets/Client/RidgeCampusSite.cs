@@ -101,7 +101,7 @@ namespace Crossing
                 aimHeading??0,Travel);
             string reason=CampusReport.Preview(v,d.Unit,x,y,d.Heading);
             if(reason.Length!=0) { Notice(reason); return false; }
-            if(!Send(d) || planning && !PlannedNotice()) return false;
+            if(!Send(d)) return false;
             ClearCampusSite();
             ResetAim();
             painted=Sheet.None;

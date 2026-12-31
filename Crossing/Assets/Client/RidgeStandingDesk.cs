@@ -58,7 +58,7 @@ namespace Crossing
                 { Notice("Escort selection changed. Check the guards and target."); return; }
             }
             foreach(int id in guards)
-                if(!SendField(new Directive(Maneuver.Escort,id,target))) return;
+                if(!SendFieldMember(new Directive(Maneuver.Escort,id,target))) return;
             Acknowledge($"Escort #{target} requested");
             if(planning) return;
             escortRequest=message;
@@ -222,7 +222,7 @@ namespace Crossing
                 if(u.Seat!=v.Seat || !selected.Contains(u.Id) || u.BuildTicks!=0 || u.Health<=0) continue;
                 if(op==Maneuver.Stance ? !RidgeStanding.Armed(u.Kind) :
                     !RidgeStanding.CanSetDuty(v,u,(Duty)value)) continue;
-                if(!Send(new Directive(op,u.Id,value))) break;
+                if(!SendMember(new Directive(op,u.Id,value))) break;
                 sent++;
             }
             if(sent>0) Acknowledge($"Standing order requested   ·   {sent} eligible");

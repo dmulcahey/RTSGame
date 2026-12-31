@@ -155,7 +155,7 @@ namespace Crossing
                 }
                 if(SendField(new Directive(Maneuver.Found,actor,(int)action)))
                 {
-                    if (planning) { PlannedNotice(); return; }
+                    if (planning) return;
                     campusRequest=null;
                     requestedCampus=k;
                     Acknowledge(action==WorksAction.Attack?"Attack sent to the selected gun.":"Works order sent.");

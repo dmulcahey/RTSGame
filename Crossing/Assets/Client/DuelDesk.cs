@@ -375,7 +375,12 @@ namespace Crossing
         private static Rect Box(Vector2 a, Vector2 b) => Rect.MinMaxRect(
             Mathf.Min(a.x,b.x), Mathf.Min(a.y,b.y), Mathf.Max(a.x,b.x), Mathf.Max(a.y,b.y));
 
-        private bool Send(Directive order) =>
+        // Single-order handlers may consume an aim, quote or selection as
+        // soon as Send returns true. A group instead stages each member and
+        // commits the gesture once, after its final member.
+        private bool Send(Directive order) => SendMember(order) && (!planning || PlannedNotice());
+
+        private bool SendMember(Directive order) =>
             !planning || order.Action==Maneuver.Concede ? Transmit(order) :
             order.Action==Maneuver.Pause ? order.Unit==0 && SubmitPendingPlan() : PlanOrder(order);
 

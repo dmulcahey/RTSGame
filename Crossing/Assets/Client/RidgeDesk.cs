@@ -407,7 +407,7 @@ namespace Crossing
             if (!CanCommand) return;
             CancelBuild();
             var v=view!;
-            int count=RidgeOrders.Stop(v,selected,d=>Send(reset ?
+            int count=RidgeOrders.Stop(v,selected,d=>SendMember(reset ?
                 new Directive(d.Action,d.Unit,flags:OrderFlags.Reset) : d));
             if (count>0) Acknowledge((reset ? "Stop and reset" : "Stop")+$" requested   ·   {count} of {selected.Count}");
         }

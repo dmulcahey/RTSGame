@@ -843,6 +843,15 @@ namespace Crossing.Editor
                 DuelDesk.IncomingEffect(0,true) == "0 damage", "bearing invented a hull hit");
             Check(DuelDesk.IncomingEffect(1,false) == "1% damage" &&
                 DuelDesk.IncomingEffect(1,true) == "1%", "bearing confused a multiplier and a hit");
+            var owner=new GameObject("Paused plan control");
+            owner.SetActive(false);
+            try
+            {
+                var paused=new DuelView { Tick=1, Map=Arena.Ridge, Layout=RidgeMap.Reference,
+                    Solo=true, Paused=true, Winner=-1, Seat=0 }.PairedView();
+                owner.AddComponent<DuelDesk>().CheckPlanInput(paused,Check);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(owner); }
             Fronts();
             WideAlerts();
             LossVolley();
