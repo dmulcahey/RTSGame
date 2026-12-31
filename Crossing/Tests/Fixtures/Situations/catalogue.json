@@ -426,6 +426,12 @@
     "RIDGE_MANAGED.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
     ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.GuardSight.0": [
+      "standing-interactions-guard-sight-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.GuardSight.1": [
+      "standing-interactions-guard-sight-1"
+    ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -449,6 +455,24 @@
     ],
     "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicBailiff.0": [
+      "civic-bailiff-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicCradle.0": [
+      "civic-cradle-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicPower2.0": [
+      "civic-power-0-2"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicReserveClinic.0": [
+      "civic-reserve-0-clinic"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicReserveWard.0": [
+      "civic-reserve-0-ward"
+    ],
+    "RIDGE_ROLES.DuelChecks.CustodianServices.CivicWard.0": [
+      "civic-ward-0"
     ],
     "RIDGE_ROLES.DuelChecks.Endings.IsolatedVessels.0": [
       "ending-coast-0",
@@ -613,8 +637,16 @@
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
     ],
-    "RIDGE_ROLES.DuelChecks.TacticalScoutReports": [
-      "tactical-scout-report-0",
+    "RIDGE_ROLES.DuelChecks.TacticalCrests.WalkingCrest.0": [
+      "tactical-walking-crest-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalCrests.WalkingCrest.1": [
+      "tactical-walking-crest-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalScoutReports.ScoutReport.0": [
+      "tactical-scout-report-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalScoutReports.ScoutReport.1": [
       "tactical-scout-report-1"
     ],
     "RIDGE_ROLES.DuelChecks.TacticalTargets": [
@@ -752,6 +784,12 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.0": [
+      "standing-interactions-guard-sight-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.1": [
+      "standing-interactions-guard-sight-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

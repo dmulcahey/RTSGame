@@ -66,8 +66,26 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        public static void CustodianServices()
+        private enum CivicMember { CivicBuildersHousehold, CivicBuildersIndependent, CivicPriority, CivicPower1, CivicPower2, CivicSharing, CivicReserveClinic, CivicReserveWard, CivicWard, CivicCradle, CivicBailiff, CivicHallExit }
+
+        internal static System.Collections.Generic.IEnumerable<Checks.Family> CivicFamilies()
         {
+            foreach(int seat in new[] { 0, 1 })
+            foreach(CivicMember member in Enum.GetValues(typeof(CivicMember)))
+                yield return Checks.Family.Probe(() => CustodianServices(seat, member),
+                    $"DuelChecks.CustodianServices.{member}.{seat}");
+        }
+
+        public static void CustodianServices() => CustodianServices(null, null);
+
+        private static void CustodianServices(int? onlySeat, CivicMember? onlyMember)
+        {
+            bool Run(CivicMember member, Action test)
+            {
+                if(onlyMember.HasValue && onlyMember.Value != member) return false;
+                test();
+                return onlyMember.HasValue;
+            }
             var cfg = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 100),
                 (GridField("basePower"), 2), (GridField("depotPower"), 2), (GridField("clinicPower"), 2),
                 (GridField("worksSeat"), 30), (GridField("worksBuild"), 30), (GridField("towerPower"), 2),
@@ -85,6 +103,7 @@ namespace Crossing
             var district = RidgeMap.Generate(119, true);
             foreach (int seat in new[] { 0, 1 })
             {
+                if(onlySeat.HasValue && onlySeat.Value != seat) continue;
                 var board = RidgeMap.Generate(ProjectSeed, seat != 0);
                 Duel Start(RidgeMap? map = null)
                 {
@@ -95,34 +114,34 @@ namespace Crossing
                 }
                 var opening = Start(district);
                 var p = CivicGround(opening.View(seat), 25000, 27000, (Hull.Hall, 14000, 0), (Hull.Clinic, -16000, 0));
-                CivicBuilders(opening, seat, p.X, p.Y, false);
-                CivicBuilders(Start(district), seat, p.X, p.Y, true);
+                if (Run(CivicMember.CivicBuildersHousehold, () => CivicBuilders(opening, seat, p.X, p.Y, false))) return;
+                if (Run(CivicMember.CivicBuildersIndependent, () => CivicBuilders(Start(district), seat, p.X, p.Y, true))) return;
                 // Only sites used together must fit together, including
                 // replacement lots. Preserve both original grid surveys.
                 var clinic = Start();
                 var field = clinic.View(seat);
                 var reserve = CivicGround(field, 28000, 18000, (Hull.Depot, 0, 21000), (Hull.Clinic, 0, 0));
-                CivicPriority(board, seat, reserve.X, reserve.Y);
+                if (Run(CivicMember.CivicPriority, () => CivicPriority(board, seat, reserve.X, reserve.Y))) return;
                 p = CivicGround(field, 28000, 18000, (Hull.Clinic, -12500, 0), (Hull.Clinic, 12500, 0),
                     (Hull.Depot, 0, 21000), (Hull.Tower, 15000, 0));
-                CivicPower(clinic, seat, p.X, p.Y, 1);
-                CivicPower(Start(), seat, p.X, p.Y, 2);
+                if (Run(CivicMember.CivicPower1, () => CivicPower(() => clinic, seat, p.X, p.Y, 1))) return;
+                if (Run(CivicMember.CivicPower2, () => CivicPower(() => Start(), seat, p.X, p.Y, 2))) return;
                 // Three clinics and two substations need a broad terrace.
                 var sharing = Start(ShopSurvey(seat));
                 p = CivicGround(sharing.View(seat), 32000, 18000, (Hull.Clinic, -24000, 0), (Hull.Clinic, 0, 0),
                     (Hull.Clinic, 24000, 0), (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000));
-                CivicSharing(sharing, seat, p.X, p.Y);
-                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Clinic);
-                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Ward);
+                if (Run(CivicMember.CivicSharing, () => CivicSharing(sharing, seat, p.X, p.Y))) return;
+                if (Run(CivicMember.CivicReserveClinic, () => CivicReserve(() => Start(), seat, reserve.X, reserve.Y, Hull.Clinic))) return;
+                if (Run(CivicMember.CivicReserveWard, () => CivicReserve(() => Start(), seat, reserve.X, reserve.Y, Hull.Ward))) return;
                 p = CivicGround(field, 32000, 18000, (Hull.Ward, 0, 0), (Hull.Ward, 14000, 0),
                     (Hull.Heavy, 0, -6500), (Hull.Worker, -28500, 0));
-                CivicWard(Start(), seat, p.X, p.Y);
+                if (Run(CivicMember.CivicWard, () => CivicWard(() => Start(), seat, p.X, p.Y))) return;
                 p = CivicGround(field, 29000, 22000, (Hull.Hall, 0, -18000),
                     (Hull.Depot, 0, CivicBerth(board)), (Hull.Tower, 24500, 0));
-                CivicCradle(Start(), seat, p.X, p.Y);
+                if (Run(CivicMember.CivicCradle, () => CivicCradle(() => Start(), seat, p.X, p.Y))) return;
                 p = CivicGround(field, 22000, 18000, (Hull.Hall, 0, 0), (Hull.Depot, 0, 0));
-                CivicBailiff(Start(), seat, p.X, p.Y);
-                CivicHallExit(Start(), seat, p.X, p.Y);
+                if (Run(CivicMember.CivicBailiff, () => CivicBailiff(() => Start(), seat, p.X, p.Y))) return;
+                if (Run(CivicMember.CivicHallExit, () => CivicHallExit(Start(), seat, p.X, p.Y))) return;
                 Console.WriteLine($"PASS Custodians seat {seat} — sites, household supply, charters, shifts, triage, recovery and transfer");
             }
         }
@@ -271,7 +290,9 @@ namespace Crossing
             Require(d.View(seat).HomeWorks.Arrears == 0, "Restored depot failed to repay outstanding demand");
         }
 
-        private static void CivicPower(Duel d, int seat, int x, int y, int branch)
+        internal sealed record CivicPowerOutputs(int First, int Site, int Donor, int Depot, int Worker, int StandX, int StandY, int Patient, int Seat, int X, int Y, int Branch);
+
+        private static (Duel Game,CivicPowerOutputs Outputs) AuthorCivicPower(Duel d, int seat, int x, int y, int branch)
         {
             var cfg = d.Config;
             int first = x - 12500;
@@ -283,6 +304,32 @@ namespace Crossing
             d.StageReach(worker, stand);
             int patient = d.CivicFixture(seat, Hull.Worker, first, y - 12500, 30);
             d.CivicFixture(1 - seat, Hull.Scout, x - 25500, y - 4000);
+            return (d,new CivicPowerOutputs(first,site,donor,depot,worker,stand.X,stand.Y,patient,seat,x,y,branch));
+        }
+
+        private static void CivicPower(global::System.Func<Duel> originalGame, int seat, int x, int y, int branch)
+        {
+            string? __preparedRecipe=(seat,branch) switch
+            {
+                (0,2) => "civic-power-0-2",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<CivicPowerOutputs>(prepared)
+                : AuthorCivicPower(originalGame(),seat,x,y,branch);
+            var cfg=d.Config;
+            var first=values.First;
+            var site=values.Site;
+            var donor=values.Donor;
+            var depot=values.Depot;
+            var worker=values.Worker;
+            var stand=(X:values.StandX,Y:values.StandY);
+            var patient=values.Patient;
+            seat=values.Seat;
+            x=values.X;
+            y=values.Y;
+            branch=values.Branch;
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int rare = d.View(seat).Rare;
             Order(d, seat, Maneuver.Research, depot, branch);
             Advance(d, 30);
@@ -413,10 +460,33 @@ namespace Crossing
             Order(d, attackerSeat, Maneuver.Stance, gun, (int)FirePolicy.Hold);
         }
 
-        private static void CivicReserve(Duel d, int seat, int x, int y, Hull kind)
+        internal sealed record CivicReserveOutputs(int Site, int First, int Seat, int X, int Y, global::Crossing.Hull Kind);
+
+        private static (Duel Game,CivicReserveOutputs Outputs) AuthorCivicReserve(Duel d, int seat, int x, int y, Hull kind)
         {
             int site = d.CivicFixture(seat, kind, x, y);
             int first = d.CivicFixture(seat, Hull.Worker, x, y - 12500, 12);
+            return (d,new CivicReserveOutputs(site,first,seat,x,y,kind));
+        }
+
+        private static void CivicReserve(global::System.Func<Duel> originalGame, int seat, int x, int y, Hull kind)
+        {
+            string? __preparedRecipe=(seat,kind) switch
+            {
+                (0,Hull.Clinic) => "civic-reserve-0-clinic",
+                (0,Hull.Ward) => "civic-reserve-0-ward",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<CivicReserveOutputs>(prepared)
+                : AuthorCivicReserve(originalGame(),seat,x,y,kind);
+            var site=values.Site;
+            var first=values.First;
+            seat=values.Seat;
+            x=values.X;
+            y=values.Y;
+            kind=values.Kind;
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             bool clinic = kind == Hull.Clinic;
             int ticks = d.Config.RepairTicks, cost = d.Config.RepairCost, money = d.View(seat).Stock;
             if (clinic)
@@ -464,7 +534,9 @@ namespace Crossing
             Require(Actor(d, seat, site).Standby == Standby.Ready, $"{kind} kept a stale reserve warning");
         }
 
-        private static void CivicWard(Duel d, int seat, int x, int y)
+        internal sealed record CivicWardOutputs(int Enemy, int Ticks, int Ward, int Gun, int First, int Next, int Third, int Far, int Seat, int X, int Y);
+
+        private static (Duel Game,CivicWardOutputs Outputs) AuthorCivicWard(Duel d, int seat, int x, int y)
         {
             int enemy = 1 - seat, ticks = d.Config.RepairTicks;
             int ward = d.CivicFixture(seat, Hull.Ward, x, y);
@@ -473,6 +545,31 @@ namespace Crossing
             int next = d.CivicFixture(seat, Hull.Worker, x + 7400, y, 12);
             int third = d.CivicFixture(seat, Hull.Worker, x + 7400, y + 4000, 12);
             int far = d.CivicFixture(seat, Hull.Worker, x - 28500, y, 5);
+            return (d,new CivicWardOutputs(enemy,ticks,ward,gun,first,next,third,far,seat,x,y));
+        }
+
+        private static void CivicWard(global::System.Func<Duel> originalGame, int seat, int x, int y)
+        {
+            string? __preparedRecipe=seat switch
+            {
+                0 => "civic-ward-0",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<CivicWardOutputs>(prepared)
+                : AuthorCivicWard(originalGame(),seat,x,y);
+            var enemy=values.Enemy;
+            var ticks=values.Ticks;
+            var ward=values.Ward;
+            var gun=values.Gun;
+            var first=values.First;
+            var next=values.Next;
+            var third=values.Third;
+            var far=values.Far;
+            seat=values.Seat;
+            x=values.X;
+            y=values.Y;
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int stock = d.View(seat).Stock;
             CivicAction(d, seat, ward, FieldOp.Deploy);
             Advance(d, ticks - 1);
@@ -545,7 +642,9 @@ namespace Crossing
         private static int CivicBerth(RidgeMap map) =>
             map.Scale.Site(Hull.Depot).HalfY + RidgeConvoy.Radius(Hull.Cradle) + RidgeSite.StandPitch;
 
-        private static void CivicCradle(Duel d, int seat, int x, int y)
+        internal sealed record CivicCradleOutputs(int Rival, int Ticks, int Hall, int Post, int Vehicle, int RivalGun, int Cradle, int Far, int Seat, int X, int Y);
+
+        private static (Duel Game,CivicCradleOutputs Outputs) AuthorCivicCradle(Duel d, int seat, int x, int y)
         {
             int rival = 1 - seat, ticks = d.Config.RepairTicks;
             int hall = d.CivicFixture(seat, Hull.Hall, x, y - 18000);
@@ -555,6 +654,31 @@ namespace Crossing
             int rivalGun = d.CivicFixture(rival, Hull.Heavy, x + 15300, y);
             int cradle = d.CivicFixture(seat, Hull.Cradle, x, y);
             int far = d.CivicFixture(seat, Hull.Worker, x - 26000, y, 12);
+            return (d,new CivicCradleOutputs(rival,ticks,hall,post,vehicle,rivalGun,cradle,far,seat,x,y));
+        }
+
+        private static void CivicCradle(global::System.Func<Duel> originalGame, int seat, int x, int y)
+        {
+            string? __preparedRecipe=seat switch
+            {
+                0 => "civic-cradle-0",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<CivicCradleOutputs>(prepared)
+                : AuthorCivicCradle(originalGame(),seat,x,y);
+            var rival=values.Rival;
+            var ticks=values.Ticks;
+            var hall=values.Hall;
+            var post=values.Post;
+            var vehicle=values.Vehicle;
+            var rivalGun=values.RivalGun;
+            var cradle=values.Cradle;
+            var far=values.Far;
+            seat=values.Seat;
+            x=values.X;
+            y=values.Y;
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             CivicAction(d, seat, cradle, FieldOp.Recover, far, false);
             CivicAction(d, seat, cradle, FieldOp.Recover, vehicle, false);
             CivicAction(d, seat, cradle, FieldOp.BridgeKit, hall);
@@ -629,7 +753,9 @@ namespace Crossing
                 "Bailiff ignored a large hull's deployment clearance");
         }
 
-        private static void CivicBailiff(Duel d, int seat, int x, int y)
+        internal sealed record CivicBailiffOutputs(int Rival, int DoorX, int DoorY, int Officer, int Gun, int Worker, int Seat, int X, int Y);
+
+        private static (Duel Game,CivicBailiffOutputs Outputs) AuthorCivicBailiff(Duel d, int seat, int x, int y)
         {
             int rival = 1 - seat;
             int post = d.CivicFixture(seat, Hull.Depot, x, y);
@@ -637,6 +763,28 @@ namespace Crossing
             int officer = d.CivicFixture(seat, Hull.Bailiff, door.X + Math.Sign(door.X - x) * 1800, door.Y + 4000, 50);
             int gun = d.CivicFixture(rival, Hull.Heavy, door.X + Math.Sign(door.X - x) * 8000, door.Y + 4000);
             int worker = d.CivicFixture(rival, Hull.Worker, door.X, door.Y, 12);
+            return (d,new CivicBailiffOutputs(rival,door.X,door.Y,officer,gun,worker,seat,x,y));
+        }
+
+        private static void CivicBailiff(global::System.Func<Duel> originalGame, int seat, int x, int y)
+        {
+            string? __preparedRecipe=seat switch
+            {
+                0 => "civic-bailiff-0",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<CivicBailiffOutputs>(prepared)
+                : AuthorCivicBailiff(originalGame(),seat,x,y);
+            var rival=values.Rival;
+            var door=(X:values.DoorX,Y:values.DoorY);
+            var officer=values.Officer;
+            var gun=values.Gun;
+            var worker=values.Worker;
+            seat=values.Seat;
+            x=values.X;
+            y=values.Y;
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int money = d.View(seat).Stock;
             CivicAction(d, seat, officer, FieldOp.Dislodge, gun, false);
             CivicAction(d, seat, officer, FieldOp.Dislodge, worker);

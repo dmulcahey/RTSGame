@@ -150,10 +150,12 @@ internal static partial class Checks
         };
         if (probes!=null)
         {
-            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks).ToArray();
+            var regular=probes.Where(p=>DuelChecks.CompilerPartition(p)==null && p!=DuelChecks.CustodianServices && p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
             var branches = ParameterizedCases(suite)
-                .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>()).ToArray();
+                .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>())
+                .Concat(probes.Contains((Action)DuelChecks.CustodianServices) ? CivicCases : Array.Empty<Family>())
+                .Concat(probes.SelectMany(p=>DuelChecks.CompilerPartition(p) ?? Array.Empty<Family>())).ToArray();
             if (branches.Any(expected => !families.Contains(expected)))
                 throw new InvalidDataException("A case lost or exchanged its seat, source or transition.");
             if (families.Length!=regular.Length+recovery+branches.Length || regular.Any(probe=>families.Count(f=>

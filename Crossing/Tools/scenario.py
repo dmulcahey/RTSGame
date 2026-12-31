@@ -153,10 +153,37 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH", "FLIGHT_CONTACTS", "TRAIL",
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
+CIVIC_OWNER = "DuelChecks.CustodianServices"
+CIVIC_CASES = {
+    "CivicBuilders/seat-0/household": "DuelChecks.CustodianServices.CivicBuildersHousehold.0",
+    "CivicBuilders/seat-0/independent": "DuelChecks.CustodianServices.CivicBuildersIndependent.0",
+    "CivicPriority/seat-0": "DuelChecks.CustodianServices.CivicPriority.0",
+    "CivicPower/seat-0/1": "DuelChecks.CustodianServices.CivicPower1.0",
+    "CivicPower/seat-0/2": "DuelChecks.CustodianServices.CivicPower2.0",
+    "CivicSharing/seat-0": "DuelChecks.CustodianServices.CivicSharing.0",
+    "CivicReserve/seat-0/Clinic": "DuelChecks.CustodianServices.CivicReserveClinic.0",
+    "CivicReserve/seat-0/Ward": "DuelChecks.CustodianServices.CivicReserveWard.0",
+    "CivicWard/seat-0": "DuelChecks.CustodianServices.CivicWard.0",
+    "CivicCradle/seat-0": "DuelChecks.CustodianServices.CivicCradle.0",
+    "CivicBailiff/seat-0": "DuelChecks.CustodianServices.CivicBailiff.0",
+    "CivicHallExit/seat-0": "DuelChecks.CustodianServices.CivicHallExit.0",
+    "CivicBuilders/seat-1/household": "DuelChecks.CustodianServices.CivicBuildersHousehold.1",
+    "CivicBuilders/seat-1/independent": "DuelChecks.CustodianServices.CivicBuildersIndependent.1",
+    "CivicPriority/seat-1": "DuelChecks.CustodianServices.CivicPriority.1",
+    "CivicPower/seat-1/1": "DuelChecks.CustodianServices.CivicPower1.1",
+    "CivicPower/seat-1/2": "DuelChecks.CustodianServices.CivicPower2.1",
+    "CivicSharing/seat-1": "DuelChecks.CustodianServices.CivicSharing.1",
+    "CivicReserve/seat-1/Clinic": "DuelChecks.CustodianServices.CivicReserveClinic.1",
+    "CivicReserve/seat-1/Ward": "DuelChecks.CustodianServices.CivicReserveWard.1",
+    "CivicWard/seat-1": "DuelChecks.CustodianServices.CivicWard.1",
+    "CivicCradle/seat-1": "DuelChecks.CustodianServices.CivicCradle.1",
+    "CivicBailiff/seat-1": "DuelChecks.CustodianServices.CivicBailiff.1",
+    "CivicHallExit/seat-1": "DuelChecks.CustodianServices.CivicHallExit.1",
+}
 GROUPED_PROBES = {
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
-                    "DuelChecks.IndustrialHarvest", "DuelChecks.Endings"),
+                    "DuelChecks.IndustrialHarvest", "DuelChecks.Endings", CIVIC_OWNER),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
@@ -187,12 +214,20 @@ def verify_recorded_cases(jobs, catalogue, provider):
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
                            "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks",
-                           "DuelChecks.Endings")
+                           "DuelChecks.Endings", CIVIC_OWNER)
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
+        if owner == CIVIC_OWNER and (not isinstance(children, list) or
+                                     len(children) != len(CIVIC_CASES) or not all(isinstance(name, str) for name in children) or
+                                     set(children) != set(CIVIC_CASES.values())):
+            raise ValueError("Recorded scenario cases have an invalid civic expansion")
         if owner == "DuelChecks.RidgeFocus":
             pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?)"
         if owner == "DuelChecks.TacticalIntegration":
             pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"
+        generated = [suffix for root, _, suffix, actual_parent in catalogue["reviewedGameplayDue"].get("compilerPartitions", [])
+                     if root.rsplit("/", 1)[-1] == owner]
+        if generated:
+            pattern = rf"(?:{pattern}|{'|'.join(re.escape(name) for name in generated)})"
         if owner == "DuelChecks.IndustrialHarvest":
             pattern = r"[a-z][a-z-]*"
         if (parent not in expected or not isinstance(children, list) or not children
@@ -205,10 +240,17 @@ def verify_recorded_cases(jobs, catalogue, provider):
         del expected[parent]
         expected.update((prefix + name, owner) for name in children)
     observed = [prefix + row["key"].removeprefix(provider + ".") for row in jobs]
+    generated_owners = {prefix + suffix: actual_parent for root, _, suffix, actual_parent in
+                        catalogue["reviewedGameplayDue"].get("compilerPartitions", [])
+                        if prefix + suffix in expected}
+    if any(job.get("owner") != generated_owners[key] for key, job in zip(observed, jobs, strict=True)
+           if key in generated_owners):
+        raise ValueError("Compiler partition actual assertion owner differs")
+
     if (not expected or len(observed) != len(expected) or set(observed) != expected.keys()
             or len({key.casefold() for key in expected}) != len(expected)
             or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)
-            or owners_required and any(job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
+            or any((owners_required or expected[key] == CIVIC_OWNER) and job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
         raise ValueError("Recorded scenario cases differ from the checkout inventory")
 
 
@@ -1194,7 +1236,7 @@ def group_union(members):
 
 
 def capture_group_members(keys):
-    if (len(keys) < 2 or len(set(key.casefold() for key in keys)) != len(keys)
+    if (not keys or len(set(key.casefold() for key in keys)) != len(keys)
             or any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", key) for key in keys)):
         raise ValueError("Expected distinct registered saved situation cases")
     recipes, members = {}, []
@@ -1236,7 +1278,7 @@ def capture_result(folder, key, *, original):
             if line.startswith("CAPTURED "): captures.append(line)
     if (len(family) != 1 or not re.fullmatch(r"FAMILY " + re.escape(key) + r" passed elapsed_us=\d+", family[0])
             or (original and (len(captures) != 1 or not re.fullmatch(
-                r"CAPTURED " + re.escape(key) + r" branches=[1-9]\d* commands=\d+", captures[0])))
+                r"CAPTURED " + re.escape(key) + r"(?: branches=[1-9]\d* commands=\d+(?: markers=[1-9]\d*)?| branches=0 commands=0 markers=[1-9]\d*)", captures[0])))
             or not original and captures):
         raise ValueError("Missing or substituted passing capture case")
     verify_host_evidence(folder, [])
@@ -1273,7 +1315,15 @@ def preserve_capture(key, recipes, destination, evidence):
     retained = destination / "evidence"
     retained.mkdir(mode=0o700)
     histories, _ = case_histories(evidence)
-    for path in [evidence / "output.log", *histories]:
+    traces = evidence / "records/preparation-assertions"
+    require_case_directory(traces, optional=True)
+    assertions = list(traces.iterdir()) if traces.is_dir() else []
+    from workspace import situation_id
+    for path in assertions:
+        if path.suffix != ".json" or not situation_id(path.stem):
+            raise ValueError("Invalid actual preparation assertion trace")
+        require_case_file(path)
+    for path in [evidence / "output.log", *histories, *assertions]:
         freeze(path, retained / path.relative_to(evidence), digest(path))
     if capture_result(retained, key, original=True) != result:
         raise ValueError("Captured original full histories changed")
@@ -1296,11 +1346,13 @@ def capture_worker(item):
     # The spawn dispatcher keeps each lease environment local to one process.
     # Each child owns its own private project, recorder and native reservation.
     with case_process(records, runtime, frozen_root=frozen) as (project, env):
+        env["CROSSING_PREPARATION_ASSERTIONS"] = "1"
         with isolation.slot("native", submissions.DEFAULT_WAIT, project=project) as lease:
             if not lease or isolation.owned("native", project) != "native":
                 raise ValueError("Saved capture worker requires a fresh native reservation")
             lease["scenario"] = fingerprint([key])
-            _check_menu_pressure("native", "Saved capture worker")
+            if (lease.get("pressure") or {}).get("degraded") is not False:
+                raise RuntimeError("Saved capture workers require full host counters")
             with log.open("xb") as output:
                 status = invoke(assembly, ["fixture", "capture", key, "--output", str(destination)], False,
                                 project=project, env=env, stdout=output, stderr=subprocess.STDOUT)
@@ -1351,77 +1403,147 @@ def parallel_capture(members, selected, assembly, frozen, capture):
     return int(failures != 0)
 
 
+def original_capture_case(original, key, catalogue):
+    candidate = original / key
+    if candidate.is_dir():
+        require_case_directory(candidate)
+        evidence = candidate / "evidence"
+        capture_result(evidence,key,original=True)
+        cuts = candidate
+        red = False
+    else:
+        # A failed original must retain the executable failure, never a
+        # fresh draw or a guessed successful prefix.
+        evidence = original / "worker-evidence" / key
+        require_case_directory(evidence)
+        log = evidence / "output.log"
+        require_case_log(log)
+        cuts = None
+        family = []
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                if line.startswith("FAMILY "): family.append(line.rstrip())
+                if line.startswith("Preserved unqualified capture in "):
+                    if cuts is not None: raise ValueError("Ambiguous original failed preparation")
+                    cuts = Path(line.strip().removeprefix("Preserved unqualified capture in "))
+        if (len(family) != 1 or not re.fullmatch(r"FAMILY " + re.escape(key) + r" failed elapsed_us=\d+",family[0])
+                or cuts is None or not cuts.is_relative_to(original / "fixture-captures")):
+            raise ValueError("Missing exact original failed preparation")
+        require_case_directory(cuts)
+        failed = evidence / "records/failed"
+        require_case_directory(failed)
+        bundles = list(failed.iterdir())
+        if len(bundles) != 1:
+            raise ValueError("Missing exact original failed case bundle")
+        require_case_directory(bundles[0])
+        for leaf in ("case.json", "managed.json", "failure.json", "history.rcm", "checkpoint.rcm"):
+            require_case_file(bundles[0]/leaf)
+        case = json.loads((bundles[0]/"case.json").read_bytes())
+        if f'{case.get("suite")}.{case.get("family")}' != key:
+            raise ValueError("Substituted original failed case owner")
+        red = True
+    recipes = tuple(sorted(p.name for p in cuts.iterdir() if p.name != "evidence"))
+    if (not recipes and not red) or not set(recipes) <= set(catalogue[key]):
+        raise ValueError("Missing or substituted original preparation members")
+    return recipes, cuts, evidence, red
+
+
 def qualification_inputs(args):
-    if len(args) < 6 or args[:2] != ["fixture", "qualify-captured"] or args[-2] != "--output":
+    if len(args)<6 or args[:2]!=["fixture","qualify-captured"] or args[-2]!="--output":
         raise ValueError("Expected original capture root, registered cases and fresh output")
-    original, output = Path(args[2]), Path(args[-1])
+    original,output=Path(args[2]),Path(args[-1])
     require_case_directory(original)
-    if not original.is_absolute():
-        raise ValueError("Use an absolute original capture root")
+    if not original.is_absolute(): raise ValueError("Use an absolute original capture root")
     capture_destination(output)
-    keys = args[3:-2]
-    if len({key.casefold() for key in keys}) != len(keys):
+    keys=args[3:-2]
+    if len({key.casefold() for key in keys})!=len(keys):
         raise ValueError("Expected distinct exact qualification cases")
-    catalogue = situation_catalogue()
-    rows = []
+    return qualification_rows(original,keys,situation_catalogue()),output
+
+
+def qualification_rows(original,keys,catalogue):
+    from workspace import SITUATION_FILES,SITUATION_CATALOGUE
+    rows=[]
     for key in keys:
-        runtime = comparison_inputs(["fixture","compare",key])
-        candidate = original / key
-        if candidate.is_dir():
-            require_case_directory(candidate)
-            evidence = candidate / "evidence"
-            capture_result(evidence,key,original=True)
-            cuts = candidate
-            red = False
-        else:
-            # A failed original must retain the executable failure, never a
-            # fresh draw or a guessed successful prefix.
-            evidence = original / "worker-evidence" / key
-            require_case_directory(evidence)
-            log = evidence / "output.log"
-            require_case_log(log)
-            cuts = None
-            family = []
-            with log.open(errors="replace") as stream:
-                for line in stream:
-                    if line.startswith("FAMILY "): family.append(line.rstrip())
-                    if line.startswith("Preserved unqualified capture in "):
-                        if cuts is not None: raise ValueError("Ambiguous original failed preparation")
-                        cuts = Path(line.strip().removeprefix("Preserved unqualified capture in "))
-            if (len(family) != 1 or not re.fullmatch(r"FAMILY " + re.escape(key) + r" failed elapsed_us=\d+",family[0])
-                    or cuts is None or not cuts.is_relative_to(original / "fixture-captures")):
-                raise ValueError("Missing exact original failed preparation")
-            require_case_directory(cuts)
-            failed = evidence / "records/failed"
-            require_case_directory(failed)
-            bundles = list(failed.iterdir())
-            if len(bundles) != 1:
-                raise ValueError("Missing exact original failed case bundle")
-            require_case_directory(bundles[0])
-            for leaf in ("case.json", "managed.json", "failure.json", "history.rcm", "checkpoint.rcm"):
-                require_case_file(bundles[0]/leaf)
-            case = json.loads((bundles[0]/"case.json").read_bytes())
-            if f'{case.get("suite")}.{case.get("family")}' != key:
-                raise ValueError("Substituted original failed case owner")
-            red = True
-        recipes = tuple(sorted(p.name for p in cuts.iterdir() if p.name != "evidence"))
-        if not recipes or not set(recipes) <= set(catalogue[key]):
-            raise ValueError("Missing or substituted original preparation members")
-        from workspace import SITUATION_FILES
+        require_scope("local",{key.partition(".")[0]})
+        if key not in catalogue: raise ValueError("Unknown saved situation case")
+        recipes,cuts,evidence,red=original_capture_case(original,key,catalogue)
+        if not recipes: raise ValueError("No reached original preparation to qualify")
+        source=PROJECT/Path(SITUATION_CATALOGUE).relative_to("Crossing")
+        available=tuple(id for id in catalogue[key] if (source.parent/id).is_dir())
+        if not set(recipes)<=set(available) or not red and len(available)!=len(catalogue[key]):
+            raise ValueError("Original and retired preparation membership differs")
+        runtime={source:digest(source),**{p:digest(p) for p in situation_files({key:available})},
+                 **{p:digest(p) for p in scenario_sources(catalogue[key])}}
         for id in recipes:
-            source = cuts / id
-            require_case_directory(source)
-            if set(p.name for p in source.iterdir()) != set(SITUATION_FILES):
+            source_cut=cuts/id
+            require_case_directory(source_cut)
+            if set(p.name for p in source_cut.iterdir())!=set(SITUATION_FILES):
                 raise ValueError("Incomplete original preparation")
-            for leaf in SITUATION_FILES: require_case_file(source / leaf)
-            # Direct final captures have already emitted typed companions. No
-            # substitution or version fallback after mechanical retirement.
             for leaf in SITUATION_FILES:
-                target = PROJECT / "Tests/Fixtures/Situations" / id / leaf
-                if digest(source / leaf) != digest(target):
+                require_case_file(source_cut/leaf)
+                if digest(source_cut/leaf)!=digest(source.parent/id/leaf):
                     raise ValueError("Original and retired preparation bytes differ")
         rows.append((key,runtime,recipes,cuts,evidence,red))
-    return rows, output
+    return rows
+
+
+def convert_batch_inputs(args):
+    if len(args)<5 or args[:2]!=["fixture","convert-batch"] or args[-2]!="--output":
+        raise ValueError("Expected registered cases and a fresh conversion output")
+    output=Path(args[-1]);capture_destination(output)
+    return capture_group_members(args[2:-2]),output
+
+
+def convert_batch(dll,build,selected,output):
+    """One build, actual original captures, exact installation and ordinary proof."""
+    from workspace import SITUATION_FILES,SITUATIONS,unique
+    capture_destination(output);output.mkdir(mode=0o700)
+    original=output/"original"
+    capture_status=compare_situation_group(dll,build,selected,capture=original)
+    catalogue=situation_catalogue()
+    target_root=PROJECT/Path(SITUATIONS).relative_to("Crossing")
+    keys=[]; pending=[]
+    for key,_ in selected[0]:
+        recipes,cuts,evidence,red=original_capture_case(original,key,catalogue)
+        missing=set(selected[2][key])
+        if not set(recipes)<=missing or not red and set(recipes)!=missing:
+            raise ValueError("Captured preparation membership differs from exact selection")
+        for recipe in recipes:
+            source=cuts/recipe
+            require_case_directory(source)
+            if {p.name for p in source.iterdir()}!=set(SITUATION_FILES):
+                raise ValueError("Incomplete captured preparation")
+            for leaf in SITUATION_FILES:require_case_file(source/leaf)
+            metadata=json.loads((source/"source.json").read_bytes(),object_pairs_hook=unique)
+            data=json.loads((source/"inputs.json").read_bytes(),object_pairs_hook=unique)
+            if (metadata["recipe"]!=recipe or metadata["origin"]!="simulator-generated"
+                or data["Opening"]["CapturedArchiveSha256"]!=metadata["archiveSha256"]
+                or any(metadata[field]!=digest(source/leaf).upper() for field,leaf in
+                       (("archiveSha256","original.rcm"),("inputsSha256","inputs.json"),("expectedSha256","expected.json")))):
+                raise ValueError("Changed captured direct final preparation")
+            destination=target_root/recipe
+            if destination.exists() or destination.is_symlink():
+                raise ValueError("A conversion cannot replace an existing preparation")
+            pending.append((source,destination,{leaf:digest(source/leaf) for leaf in SITUATION_FILES}))
+        print("CONVERSION_CAPTURE "+json.dumps(dict(case=key,reached=recipes,unexecuted=sorted(missing-set(recipes)),originalRed=red),
+              separators=(",",":")),flush=True)
+        if recipes:keys.append(key)
+    # Validate the complete cohort before installing any candidate.
+    # Only immutable fixture companions are added; the compiled source is unchanged.
+    for source,destination,hashes in pending:
+        destination.mkdir(mode=0o700)
+        for leaf,sha in hashes.items():
+            shutil.copyfile(source/leaf,destination/leaf)
+            if digest(destination/leaf)!=sha:raise ValueError("Captured preparation changed during installation")
+    if not keys:
+        print("CONVERSION_SETTLED 0 status=1",flush=True)
+        return 1
+    qualification=qualification_rows(original,keys,catalogue)
+    status=qualify_captured_group(dll,build,qualification,output/"restored")
+    result=int(bool(capture_status or status))
+    print(f"CONVERSION_SETTLED {len(keys)} status={result}",flush=True)
+    return result
 
 
 def qualification_worker(item):
@@ -1430,6 +1552,7 @@ def qualification_worker(item):
     records=folder/"records"; records.mkdir(mode=0o700)
     log=folder/"output.log"; proof=folder/"canonical.log"
     with case_process(records,runtime,frozen_root=frozen) as (project,env):
+        env["CROSSING_PREPARATION_ASSERTIONS"] = "1"
         with isolation.slot("native",submissions.DEFAULT_WAIT,project=project) as lease:
             if not lease or isolation.owned("native",project)!="native":
                 raise ValueError("Qualification worker requires fresh native reservation")
@@ -1444,15 +1567,21 @@ def qualification_worker(item):
                 if not red:
                     before,assertions_a=capture_result(original,key,original=True)
                     after,assertions_b=capture_result(folder,key,original=False)
-                    if before["count"]!=after["count"] or assertions_a!=assertions_b:
-                        raise ValueError("Original and restored executable assertion/history membership differs")
+                    if assertions_a!=assertions_b:
+                        raise ValueError("Original and restored executable assertion membership differs")
+                    # The compiled comparator alone knows whether inherited
+                    # reference histories may differ. Both actual counts have
+                    # already independently matched their recorded declarations.
+                    if before["count"]!=after["count"]:
+                        print(f"QUALIFICATION_HISTORY_COUNTS {key} original={before['count']} restored={after['count']}",flush=True)
                     command=["fixture","compare-captured",key,str(original/"records/simulator/completed"),
                              str(records/"simulator/completed"),str(cuts),*recipes]
                 elif len(recipes)==1:
                     old_failure,=(original/"records/failed").iterdir()
                     new_failure,=(records/"failed").iterdir()
-                    row=json.loads((old_failure/"case.json").read_bytes())
-                    aggregate=row["matches"]!=1
+                    old_case=json.loads((old_failure/"case.json").read_bytes())
+                    new_case=json.loads((new_failure/"case.json").read_bytes())
+                    aggregate=old_case["matches"]!=1 or new_case["matches"]!=1
                     command=["fixture","compare-aggregate-failure" if aggregate else "compare-failure",key]
                     if aggregate: command.append(recipes[0])
                     command.extend([str(old_failure),str(new_failure),str(cuts/recipes[0]),
@@ -1483,7 +1612,10 @@ def qualify_captured_group(dll,build,selected,output):
         union={}; items=[]; witnesses={}
         for key,runtime,recipes,cuts,evidence,red in selected:
             job=jobs[key]
-            required={p:digest(p) for p in runtime_files(["suite",job["suite"]],names,False,job,catalogue=situation_catalogue(runtime=True))}
+            bindings=situation_catalogue(runtime=True)
+            if red:
+                bindings[key]=tuple(id for id in bindings[key] if (PROJECT/"Tests/Fixtures/Situations"/id).is_dir())
+            required={p:digest(p) for p in runtime_files(["suite",job["suite"]],names,False,job,catalogue=bindings)}
             required.update(runtime)
             for p,sha in required.items():
                 if union.setdefault(p,sha)!=sha: raise ValueError("Changed shared qualification input")
@@ -1573,7 +1705,7 @@ def compare_situation_group(dll, build, selected, *, capture=None):
                     evidence = None
                     complete = False
                     try:
-                        _check_menu_pressure("native", f"Saved {kind} group")
+                        _check_menu_pressure()
                         evidence = Path(tempfile.mkdtemp(prefix=f"crossing-{kind}-")).resolve()
                         records = evidence / "records"
                         records.mkdir(mode=0o700)
@@ -1635,6 +1767,7 @@ def compare_situation(dll, args, runtime):
             records.mkdir(mode=0o700)
             log = evidence / "output.log"
             with log.open("xb") as output, case_process(records, runtime) as (project, env):
+                env["CROSSING_PREPARATION_ASSERTIONS"] = "1"
                 status = invoke(dll, args, False, project=project, env=env, stdout=output, stderr=subprocess.STDOUT)
             with log.open(errors="replace") as stream:
                 for line in stream:
@@ -3263,6 +3396,7 @@ def main(argv):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh fixture capture SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER (one fresh candidate subdirectory per case when grouped)\n"
               "Tools/scenario.sh fixture qualify-captured ORIGINAL_ROOT SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
+              "Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
               "Tools/scenario.sh batch --out NEW_FOLDER [--jobs N] [--compare RECEIPT] SUITE... (batch --help for options)\n"
               "Long suites and their automatic reruns require --purpose official on sealed release inputs.")
         return 0
@@ -3270,22 +3404,25 @@ def main(argv):
     compare = argv[:2] == ["fixture", "compare"]
     capture = argv[:2] == ["fixture", "capture"]
     qualify = argv[:2] == ["fixture", "qualify-captured"]
+    convert = argv[:2] == ["fixture", "convert-batch"]
     qualification = qualification_inputs(argv) if qualify else None
+    conversion = convert_batch_inputs(argv) if convert else None
     group = comparison_group_inputs(argv) if compare and len(argv) > 3 else None
     capture_group = capture_group_inputs(argv) if capture and len(argv) > 5 else None
     comparison = (capture_inputs(argv) if capture and capture_group is None else
                   comparison_inputs(argv) if compare and group is None else None)
-    if (compare or capture or qualify) and (opts.purpose != "local" or menu_digest is not None):
+    if (compare or capture or qualify or convert) and (opts.purpose != "local" or menu_digest is not None):
         raise ValueError("Saved case comparisons and captures are local checks only")
     with isolation.producer("scenario", PROJECT) as owner, release_source(opts.purpose):
-        if argv[0] == "suite" or compare or capture or qualify:
+        if argv[0] == "suite" or compare or capture or qualify or convert:
             isolation.require_counter_access("native")
         if menu_digest is not None and not isolation._inherited():
             code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)
         else:
             with prepare() as (dll, build):
                 names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-            code = (qualify_captured_group(dll, build, *qualification) if qualification is not None else
+            code = (convert_batch(dll, build, *conversion) if conversion is not None else
+                    qualify_captured_group(dll, build, *qualification) if qualification is not None else
                     compare_situation_group(dll, build, capture_group[0], capture=capture_group[1]) if capture_group is not None else
                     compare_situation_group(dll, build, group) if group is not None else
                     compare_situation(dll, argv, comparison) if comparison is not None else

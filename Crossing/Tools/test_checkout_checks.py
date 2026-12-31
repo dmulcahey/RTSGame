@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (449, 0, 677, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 629, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -113,6 +113,9 @@ class Dispatch(unittest.TestCase):
             ("SCENARIOS/DuelChecks.RecordingChecks", "RecordingChecks", "SCENARIOS.DuelChecks.RecordingChecks"),
             ("RIDGE_OPENINGS/DuelChecks.FactionOpponent", "Guided/FarShore", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Guided.FarShore"),
             ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
+            ("RIDGE_ROLES/DuelChecks.CustodianServices", "CivicPower/seat-0/2", "RIDGE_ROLES.DuelChecks.CustodianServices.CivicPower2.0"),
+            ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "StandingInteractions/GuardSight/seat-1", "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.1"),
+            ("RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalScoutReports/seat-0", "RIDGE_ROLES.DuelChecks.TacticalScoutReports.ScoutReport.0"),
         ):
             self.assertEqual(leaves["case:public/" + root, name]["selector"], ticket)
         continuation = "case:public/SCENARIOS/DuelChecks.MatchStateChecks"
@@ -160,11 +163,12 @@ class Dispatch(unittest.TestCase):
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
-            jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
+            generated_owners = {suffix: parent for _, _, suffix, parent in catalogue["reviewedGameplayDue"]["compilerPartitions"]}
+            jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=generated_owners.get(name, owner)) for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 95}
+            counts = {"RIDGE_SCENARIOS": 99, "RIDGE_MANAGED": 104, "RIDGE_ROLES": 121}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
@@ -184,6 +188,11 @@ class Dispatch(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
                         checkout.scenario.verify_recorded_cases(jobs, damaged, provider)
             checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
+            generated = next((job for job in jobs if job["key"].split(".",1)[1] in generated_owners),None)
+            if generated:
+                corrupted = [dict(job, owner="DuelChecks.WrongOwner") if job is generated else job for job in jobs]
+                with self.assertRaisesRegex(ValueError, "actual assertion owner"):
+                    checkout.scenario.verify_recorded_cases(corrupted, catalogue, provider)
             for missing in samples:
                 others = [job for job in jobs if job["key"] != provider + "." + missing]
                 self.assertEqual(len(others), len(jobs) - 1)

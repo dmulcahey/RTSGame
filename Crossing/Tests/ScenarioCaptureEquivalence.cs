@@ -151,10 +151,18 @@ namespace Crossing
                 }
                 var original = ReadMembers(originalDirectory);
                 var restored = ReadMembers(restoredDirectory);
+                if (original.Length != restored.Length)
+                {
+                    if (!ids.All(UsesInheritedCapture))
+                        throw new InvalidDataException("Unexpected unrelated captured history count change.");
+                    Console.WriteLine($"CAPTURE_REFERENCE_COUNTS {key} original={original.Length} restored={restored.Length}");
+                }
                 var usedOld = new HashSet<RecordedMatch>();
                 var usedNew = new HashSet<RecordedMatch>();
                 foreach (string id in ids)
                 {
+                    if (ResolveRecipe(id).MarkerCapture)
+                        throw new InvalidDataException("A captured observation is not a converted assertion-bearing suffix.");
                     string path = Path.GetFullPath(Path.Combine("Tests","Fixtures","Situations",id));
                     var (cut,saved) = ReadCapturedCut(id,Path.Combine(originalCuts,id),path);
                     var oldRows = original.Where(history => ContainsCut(history,cut)).ToArray();
@@ -163,6 +171,8 @@ namespace Crossing
                         !usedNew.Add(newRows[0]))
                         throw new InvalidDataException($"Missing, ambiguous or reused captured member {id}.");
                     int extra = CompareCapturedHistory(id,cut,saved,oldRows[0],newRows[0]);
+                    string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
+                    VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory));
                     // Extant typed recipe must regenerate the original prefix
                     // independently; there is no repeat of its whole test.
                     VerifySaved(path);

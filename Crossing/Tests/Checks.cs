@@ -30,13 +30,21 @@ internal static partial class Checks
     {
         foreach (var probe in probes)
         {
-            if (probe==DuelChecks.RetakeChecks)
+            if (DuelChecks.CompilerPartition(probe) is Checks.Family[] generated)
+            {
+                foreach (var item in generated) yield return item;
+            }
+            else if (probe==DuelChecks.RetakeChecks)
             {
                 foreach (var item in DuelChecks.RetakeFamilies()) yield return item;
             }
             else if (probe==DuelChecks.StandingChecks)
             {
                 foreach (var item in StandingCases) yield return item;
+            }
+            else if (probe==DuelChecks.CustodianServices)
+            {
+                foreach (var item in CivicCases) yield return item;
             }
             else if (probe==DuelChecks.LiveOpening)
             {
@@ -75,6 +83,8 @@ internal static partial class Checks
     private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
         .Concat(DuelChecks.PowerCutFamilies()).ToArray();
     private static readonly Family[] StandingCases = DuelChecks.StandingFamilies().ToArray();
+    private static readonly Family[] CivicCases =
+        FromProbe(DuelChecks.CustodianServices, DuelChecks.CivicFamilies()).ToArray();
     private static readonly Family[] LiveOpeningCases = DuelChecks.LiveOpeningFamilies().ToArray();
     private static readonly Family[] DoctrineCases = DuelChecks.CheckAllDoctrineFamilies().ToArray();
     private static readonly Family[] MatchStateCases = DuelChecks.MatchStateFamilies().ToArray();

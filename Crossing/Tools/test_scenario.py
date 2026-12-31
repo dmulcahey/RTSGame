@@ -414,9 +414,9 @@ class Batches(unittest.TestCase):
                                 (fixture / "original.rcm").write_bytes(b"corrupted")
                         return 0
                     with (patch.object(scenario, "inputs", return_value=build["source"]),
-                          patch.object(scenario.isolation, "slot", return_value=nullcontext({"result": 0})),
+                          patch.object(scenario.isolation, "slot", return_value=nullcontext({"result": 0,"pressure":{"degraded":False}})),
                           patch.object(scenario.isolation, "owned", return_value="native"),
-                          patch.object(scenario, "_check_menu_pressure"), patch.object(scenario, "invoke", invoke),
+                          patch.object(scenario, "invoke", invoke),
                           patch.object(scenario.submissions, "width", return_value=2),
                           patch.object(scenario.submissions, "completed", side_effect=lambda fn,items,width: ((i,fn(item)) for i,item in enumerate(items))),
                           patch("sys.stdout", new_callable=io.StringIO) as printed, redirect_stderr(io.StringIO())):
@@ -451,6 +451,14 @@ class Batches(unittest.TestCase):
                 log += "CAPTURED M.A branches=1 commands=10\n"
             (folder / "output.log").write_text(log)
         scenario.compare_captured_result(first, restored, "M.A")
+        original_log = first / "output.log"
+        first_log = original_log.read_text()
+        original_log.write_text(first_log.replace("branches=1 commands=10", "branches=0 commands=0 markers=2"))
+        scenario.compare_captured_result(first, restored, "M.A")
+        original_log.write_text(first_log.replace("branches=1 commands=10", "branches=0 commands=0 markers=0"))
+        with self.assertRaisesRegex(ValueError, "passing capture case"):
+            scenario.compare_captured_result(first, restored, "M.A")
+        original_log.write_text(first_log)
         history = restored / "records/simulator/completed/full.rcm"
         history.write_bytes(b"changed-input")
         with self.assertRaisesRegex(ValueError, "recordings differ"):
@@ -478,6 +486,7 @@ class Batches(unittest.TestCase):
             runtime = scenario.capture_inputs(args)
             def invoke(dll, command, native, *, project, env, stdout, stderr):
                 self.assertEqual(command,args)
+                self.assertEqual(env["CROSSING_PREPARATION_ASSERTIONS"],"1")
                 self.assertFalse(destination.exists())
                 destination.mkdir()
                 for recipe in ("alpha", "beta"):
@@ -489,6 +498,9 @@ class Batches(unittest.TestCase):
                 completed = Path(env["CROSSING_CASE_RECORD_DIR"]) / "simulator/completed"
                 completed.mkdir(parents=True)
                 (completed / "full.rcm").write_bytes(b"actual original recording")
+                traces=Path(env["CROSSING_CASE_RECORD_DIR"])/"preparation-assertions"
+                traces.mkdir()
+                (traces/"alpha.json").write_bytes(b'actual assertion observations')
                 stdout.write(b"RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\nCAPTURED M.A branches=1 commands=1\n")
                 return 0
             with patch.object(scenario, "invoke", invoke), patch("sys.stdout", new_callable=io.StringIO):
@@ -496,6 +508,7 @@ class Batches(unittest.TestCase):
             self.assertEqual({p.name for p in destination.iterdir()},{"alpha","beta","evidence"})
             self.assertEqual((destination/"evidence/records/simulator/completed/full.rcm").read_bytes(), b"actual original recording")
             self.assertEqual(scenario.capture_result(destination/"evidence","M.A",original=True)[0]["count"],1)
+            self.assertEqual((destination/"evidence/records/preparation-assertions/alpha.json").read_bytes(),b"actual assertion observations")
 
     def test_saved_comparison_group_exact_union_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["alpha", "beta"], "N.C": ["unused"]})
@@ -1858,7 +1871,8 @@ class Batches(unittest.TestCase):
         }
         routes = [[f"case:public/{suite}/{owner}", suite, owner] for suite, groups in bindings.items() for owner in groups]
         catalogue = dict(managedRoutes=routes, originalManagedAdmissions={"ordinary": [row[0] for row in routes]},
-                         managedProbeChildren={owner: leaves for groups in bindings.values() for owner, leaves in groups.items()})
+                         managedProbeChildren={owner: leaves for groups in bindings.values() for owner, leaves in groups.items()},
+                         reviewedGameplayDue={"compilerPartitions":[]})
         inventory = self.root / "Tools/checkout_inventory.json"
         inventory.parent.mkdir()
         inventory.write_text(json.dumps(catalogue))

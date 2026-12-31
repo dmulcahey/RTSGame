@@ -440,6 +440,11 @@ def shared_span_owners(selector):
 
 def reviewed_probe_suffix(owner, predicate, children):
     """Resolve only original probes and explicit argument dimensions."""
+    if owner == scenario.CIVIC_OWNER:
+        suffix = scenario.CIVIC_CASES.get(predicate)
+        workspace.require(suffix is not None and suffix in children,
+                          f"Unregistered reviewed gameplay selector for {owner}/{predicate}")
+        return suffix
     if owner == "DuelChecks.TacticalIntegration" and predicate.startswith("TacticalTargets/"):
         workspace.require(predicate in TACTICAL_TARGETS, f"Unknown tactical target {predicate}")
         return TACTICAL_TARGETS[predicate][0].split(".", 1)[1]
@@ -661,6 +666,12 @@ def reviewed_gameplay(catalogue, admissions):
               "shortDirect": sum(kind == short for _, _, kind in originals)}
     route = "case:public/SHARED_ROUTE/SharedRouteChecks.Run"
     children = review["childSelectors"]
+    partitions = review.get("compilerPartitions", [])
+    compiler_rows = {(root, predicate): suffix for root, predicate, suffix, parent in partitions}
+    known_originals = {(root, name) for root, name, _ in additional}
+    workspace.require(len(compiler_rows) == len(partitions) and compiler_rows.keys() <= known_originals and all(suffix.startswith(parent + ".") for _, _, suffix, parent in partitions),
+                      "Missing or duplicated compiler partition original")
+
     shared = [(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route]
     supplied_shared = [tuple(row) for row in children if row[0] == route]
     workspace.require(len(supplied_shared) == len(shared) and set(supplied_shared) == set(shared),
@@ -696,6 +707,10 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(endings == {key: short if direct else eligible
                                   for key, (_, direct) in ENDINGS_BINDINGS.items()},
                       "Missing or reclassified original Endings case")
+    civic_root = "case:public/RIDGE_ROLES/" + scenario.CIVIC_OWNER
+    civic = {(root, name): kind for root, name, kind in additional if root == civic_root}
+    workspace.require(civic == {(civic_root, predicate): eligible for predicate in scenario.CIVIC_CASES},
+                      "Missing or reclassified original civic predicate")
     retake_cases = set()
     flight = {(root, name): kind for root, name, kind in additional if root == FLIGHT_ROOT}
     workspace.require(flight == {(FLIGHT_ROOT, name): short if name in FLIGHT_DIRECT else eligible
@@ -707,6 +722,12 @@ def reviewed_gameplay(catalogue, admissions):
                       "Missing or reclassified original Trail convoy case")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in compiler_rows:
+            suffix = compiler_rows[root, name]
+            workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
+                              "Compiler partition is not registered")
+            expected.append((root, name, f"{provider}.{suffix}"))
+            continue
         if (root, name) in FLIGHT_TRAIL_BINDINGS:
             selector = FLIGHT_TRAIL_BINDINGS[root, name]
             workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),

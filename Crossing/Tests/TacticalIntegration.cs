@@ -885,15 +885,23 @@ namespace Crossing
 
         // Keep both units inside their nominal sight and firing range. Only
         // the moving line across the crest can open and close this contact.
+        internal sealed record WalkingCrestOutputs(int LaneWatchX, int LaneWatchY, int LaneHiddenX, int LaneHiddenY, int LaneVisibleX, int LaneVisibleY, int Other, int Guard, int Rival);
+
         private static void WalkingCrest(int bank)
         {
-            var cfg=Preset((GridField("sightPercent"),150),(GridField("rangePercent"),200),
-                (GridField("Patrol.rangeMm"),12500));
-            var d=DeployedMatch(cfg);
-            var lane=TacticalCrest(d,bank,Hull.Patrol,24000,4000);
-            int other=1-bank;
-            int guard=d.StageCrossingActor(bank,Hull.Patrol,lane.Watch.X,lane.Watch.Y);
-            int rival=d.StageCrossingActor(other,Hull.Patrol,lane.Hidden.X,lane.Hidden.Y);
+            string __preparedRecipe=bank switch
+            {
+                0 => "tactical-walking-crest-0",
+                1 => "tactical-walking-crest-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<WalkingCrestOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var cfg=d.Config;
+            var lane=(Watch:(X:values.LaneWatchX,Y:values.LaneWatchY),Hidden:(X:values.LaneHiddenX,Y:values.LaneHiddenY),Visible:(X:values.LaneVisibleX,Y:values.LaneVisibleY));
+            var other=values.Other;
+            var guard=values.Guard;
+            var rival=values.Rival;
             foreach(int s in new[]{bank,other})
                 Order(d,s,Maneuver.Stance,s==bank?guard:rival,(int)FirePolicy.Hold);
             d.Step();

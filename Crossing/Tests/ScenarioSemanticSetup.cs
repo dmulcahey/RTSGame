@@ -73,11 +73,13 @@ namespace Crossing
         {
             private static readonly AsyncLocal<CaptureScope?> active = new();
 
-            internal static CaptureScope BeginCapture()
+            internal static CaptureScope? Observation => active.Value is { Multiple:true } scope ? scope : null;
+
+            internal static CaptureScope BeginCapture(bool multiple = false)
             {
                 if (active.Value != null)
                     throw new InvalidOperationException("Nested semantic preparation capture.");
-                var scope = new CaptureScope();
+                var scope = new CaptureScope(multiple);
                 active.Value = scope;
                 return scope;
             }
@@ -86,6 +88,14 @@ namespace Crossing
             {
                 private readonly int thread = Environment.CurrentManagedThreadId;
                 private readonly List<PreparationOperation> operations = new();
+                private readonly Dictionary<Duel,List<PreparationOperation>>? observed;
+                private readonly Dictionary<Duel,string> unsupported = new();
+                internal bool Multiple => observed != null;
+                internal bool OwningThread => thread == Environment.CurrentManagedThreadId;
+                internal CaptureScope(bool multiple)
+                {
+                    if (multiple) observed = new();
+                }
                 private Duel? owner;
                 private bool finished, disposed;
 
@@ -98,26 +108,41 @@ namespace Crossing
                 internal void Bind(Duel game)
                 {
                     RequireActive();
+                    if (observed != null)
+                    {
+                        if (!observed.ContainsKey(game)) observed.Add(game,new List<PreparationOperation>());
+                        return;
+                    }
                     if (owner != null && !ReferenceEquals(owner, game))
                         throw new InvalidDataException("A semantic preparation capture may own only one game.");
                     owner = game;
                 }
 
-                internal void Add(Duel game, PreparationOperation operation)
+                internal void Add(Duel game, Func<PreparationOperation> operation)
                 {
                     Bind(game);
-                    operations.Add(operation);
+                    try { (observed == null ? operations : observed[game]).Add(operation()); }
+                    catch (InvalidDataException error) when (Multiple)
+                    {
+                        // Observation must not change unrelated original work.
+                        // The affected marker fails admission if ever requested.
+                        unsupported[game]=error.Message;
+                    }
                 }
 
-                internal PreparationOperation[] Finish(Duel game)
+                internal PreparationOperation[] Finish(Duel game, RecordedMatch cut)
                 {
                     Bind(game);
+                    if (unsupported.TryGetValue(game,out string? reason))
+                        throw new InvalidDataException("Unsupported observed fixture: "+reason);
                     if (!game.Participants.Paired)
                         throw new InvalidDataException("Semantic preparation requires an ordinary pair.");
                     var current = Recording(game);
-                    var result = operations.ToArray();
-                    VerifyFixtureHistory(current.Capture(), result);
-                    finished = true;
+                    if (cut.EndTick != game.Tick || cut.InputCount != current.InputCount)
+                        throw new InvalidDataException("Changed preparation marker cursor.");
+                    var result = (observed == null ? operations : observed[game]).ToArray();
+                    VerifyFixtureHistory(cut, result);
+                    if (!Multiple) finished = true;
                     return result;
                 }
 
@@ -140,6 +165,10 @@ namespace Crossing
             {
                 var scope = active.Value;
                 if (scope == null) return null;
+                if (scope.Multiple && (!scope.OwningThread || !game.Participants.Paired ||
+                    game.Recording is not MatchRecording source || source.EditDepth != 0 ||
+                    source.HasRolled || source.AbsoluteInputCount != source.InputCount || source.Error != null))
+                    return null;
                 scope.Bind(game);
                 var recording = Recording(game);
                 return new CapturePoint(scope, game, recording, game.Tick, recording.InputCount);
@@ -175,7 +204,7 @@ namespace Crossing
             {
                 if (point == null) return;
                 if (!ReferenceEquals(point.Game, game)) throw new InvalidDataException("Changed charter fixture owner.");
-                point.Owner.Add(game, new CharterPreparation(point.Tick, point.Cursor,
+                point.Owner.Add(game, () => new CharterPreparation(point.Tick, point.Cursor,
                     CompletedFixture(game, point.Recording, point.Tick, point.Cursor), seat, branch));
             }
 
@@ -183,7 +212,7 @@ namespace Crossing
             {
                 if (point == null) return;
                 if (!ReferenceEquals(point.Game, game)) throw new InvalidDataException("Changed actor fixture owner.");
-                point.Owner.Add(game, new ActorPreparation(point.Tick, point.Cursor,
+                point.Owner.Add(game, () => new ActorPreparation(point.Tick, point.Cursor,
                     CompletedFixture(game, point.Recording, point.Tick, point.Cursor), seat, kind, x, y, id));
             }
 
@@ -192,7 +221,7 @@ namespace Crossing
             {
                 if (!ReferenceEquals(point.Game, game))
                     throw new InvalidDataException("Changed generated semantic fixture owner.");
-                point.Owner.Add(game, create(point.Tick, point.Cursor,
+                point.Owner.Add(game, () => create(point.Tick, point.Cursor,
                     CompletedFixture(game, point.Recording, point.Tick, point.Cursor)));
             }
 

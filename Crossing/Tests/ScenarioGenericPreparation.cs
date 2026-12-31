@@ -122,13 +122,24 @@ namespace Crossing
             private static (Duel Game,TimelineInputs<T> Inputs) CaptureTimeline<T>(Func<(Duel Game,T Outputs)> original)
                 where T : class
             {
+                if (SemanticSetup.Observation is SemanticSetup.CaptureScope observer)
+                {
+                    var (game, outputs) = original();
+                    return CaptureTimeline(game,outputs,observer);
+                }
                 using var semantic = SemanticSetup.BeginCapture();
-                var (game, outputs) = original();
+                var (live, values) = original();
+                return CaptureTimeline(live,values,semantic);
+            }
+
+            private static (Duel Game,TimelineInputs<T> Inputs) CaptureTimeline<T>(Duel game,T outputs,
+                SemanticSetup.CaptureScope semantic) where T : class
+            {
                 if (game.Recording is not MatchRecording recording ||
                     game.Deployment is not RidgeDeployment deployment || game.Solo)
                     throw new InvalidDataException("Unsupported original timeline opening.");
-                var operations = semantic.Finish(game);
                 var cut = recording.Capture();
+                var operations = semantic.Finish(game,cut);
                 var timeline = PreparationTimeline.Capture(cut, operations);
                 var cursor = cut.Timeline.Open(cut.Timeline.At(0, 0));
                 var ground = cursor.VerifiedGame.CheckpointTerrain.DepositGround();
@@ -151,7 +162,8 @@ namespace Crossing
             // execution produces the final canonical recipe; no second draw,
             // provisional shape, metadata rewrite or family-specific replay.
             private static Recipe DefineTimeline<T>(string id, string boundary, Func<Duel,T,bool>? atBoundary = null,
-                Func<(Duel Game,T Outputs)>? original = null, bool captureFromCaller = false) where T : class =>
+                Func<(Duel Game,T Outputs)>? original = null, bool captureFromCaller = false,
+                bool assertionTrace = false, bool markerCapture = false, bool inheritedCapture = false) where T : class =>
                 Define<TimelineInputs<T>>(() =>
                 {
                     var inputs = ReadPreparation<TimelineInputs<T>>(id);
@@ -177,13 +189,35 @@ namespace Crossing
                             throw new InvalidDataException("Changed captured preparation archive.");
                     }) with
                     {
-                        CaptureTimeline = original != null || captureFromCaller,
+                        CaptureTimeline = original != null || captureFromCaller || markerCapture,
+                        MarkerCapture = markerCapture,
+                        InheritedCapture = captureFromCaller || inheritedCapture,
+                        AssertionTrace = assertionTrace,
                         CaptureOriginal = original == null ? null : () =>
                         {
                             var captured = CaptureTimeline(original!);
                             return (captured.Game,(object)captured.Inputs);
                         }
                     };
+
+            // A marker is an observation of an already-executing original
+            // test. It does not replace its prefix, assert success, or count
+            // as an independent converted gameplay branch.
+            internal static bool UsesInheritedCapture(string id) => ResolveRecipe(id).InheritedCapture;
+
+            internal static bool WantsPreparationMarker(string id) =>
+                comparison.Value?.Captures(id) == true && ResolveRecipe(id).MarkerCapture;
+
+            internal static void MarkPreparation<T>(string id,Duel game,T outputs) where T : class
+            {
+                if (!WantsPreparationMarker(id) || comparison.Value is not Comparison run ||
+                    SemanticSetup.Observation is not SemanticSetup.CaptureScope observer ||
+                    ResolveRecipe(id).Shape != typeof(TimelineInputs<T>) ||
+                    game.Recording is not MatchRecording recording)
+                    throw new InvalidDataException("Unexpected named preparation marker.");
+                var captured = CaptureTimeline(game,outputs,observer);
+                run.Mark(id,game,captured.Inputs,recording);
+            }
 
             internal static (Duel Game,T Outputs) LoadTimeline<T>(string id,
                 Func<(Duel Game,T Outputs)>? original = null) where T : class

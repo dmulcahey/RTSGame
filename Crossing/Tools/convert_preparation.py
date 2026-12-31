@@ -141,8 +141,10 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
         if not params:
             if len(chosen) != 1:
                 raise ValueError("Parameterless method has ambiguous variants")
+            marker = (f'            using var __assertions=Scenario.Situation.PreparationAssertions("{chosen[0]["recipe"]}");\n'
+                      if plan.get("assertionTrace") else "")
             return (header + f'            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>("{chosen[0]["recipe"]}");\n' +
-                    "".join(rebuilt))
+                    marker + "".join(rebuilt))
         key = params[0] if len(params) == 1 else "(" + ",".join(params) + ")"
         arms = []
         for row in chosen:
@@ -156,7 +158,9 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
                     f"                : {author}({','.join(params)});\n")
         else:
             load = f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe);\n"
-        return header + mapping + load + "".join(rebuilt)
+        marker = ("            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);\n"
+                  if plan.get("assertionTrace") else "")
+        return header + mapping + load + marker + "".join(rebuilt)
 
     def registration(row, original):
         recipe = row["recipe"]
@@ -164,6 +168,8 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
                 f'                    {json.dumps(plan["boundary"])}')
         if original:
             line += f", original:() => {owner}.{author}({','.join(row['args'])})"
+        if plan.get("assertionTrace"):
+            line += ", assertionTrace:true"
         return line + "));\n"
 
     before = catalogue["cases"]

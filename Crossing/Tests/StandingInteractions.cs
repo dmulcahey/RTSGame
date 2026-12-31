@@ -93,21 +93,21 @@ namespace Crossing
             Require(Actor(d,seat,yard).Queued==0 && d.View(seat).Stock==paid,"second debit on release");
         }
 
+        internal sealed record GuardSightOutputs(int GId, int RivalId, int RivalX, int RivalY, int PostX, int PostY);
+
         private static void GuardSight(int seat)
         {
-            var d=DeployedMatch();
-            var g=Own(d,seat,Hull.Patrol);
-            var rival=Own(d,1-seat,Hull.Patrol);
-            Order(d,seat,Maneuver.Stance,g.Id,(int)FirePolicy.ArmedOnly);
-            Order(d,1-seat,Maneuver.Stance,rival.Id,(int)FirePolicy.Hold);
-            var v=d.View(seat);
-            int gap=v.Layout.Scale.Gap(g.Kind,rival.Kind);
-            var post=OpenStrip(v.Layout,gap,gap,anchor:(g.X,g.Y),accept:(x,y)=>
-                d.OpenForStage(g.Id,x,y) && d.OpenForStage(rival.Id,x+gap,y) &&
-                Battlefield.Length(x-rival.X,y-rival.Y)>RidgeTactics.MaximumSight(v.Config,v.Config.Sight(g.Kind)) &&
-                v.Layout.FireLine(x,y,x+gap,y));
-            d.SetObserverFixture(g.Id,post);
-            d.SetObserverFixture(rival.Id,(post.X+gap,post.Y));
+            string __preparedRecipe=seat switch
+            {
+                0 => "standing-interactions-guard-sight-0",
+                1 => "standing-interactions-guard-sight-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<GuardSightOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var g=new { Id=values.GId };
+            var rival=new { Id=values.RivalId,X=values.RivalX,Y=values.RivalY };
+            var post=(X:values.PostX,Y:values.PostY);
             d.Step();
             Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
                 "Armed-only guard failed to acquire and strike the rival");

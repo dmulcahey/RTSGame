@@ -12,6 +12,18 @@ Check schema, origin, decoded content and the rights and data allowlist automati
 
 Run ordinary tests with checkout-relative inputs and declared tools. A current assertion determines the result. A prior run, private archive or installed game cannot be a prerequisite. Keep routine outputs in the run directory and retain only needed diagnoses. Genuine historical playback and official qualification keep their own authorization.
 
+## Convert procedural preparation to saved situations
+
+After the compiler has identified the exact preparation boundaries, typed live-outs and owning cases, register provisional recipes in the saved-situation catalogue. From an isolated `Crossing` checkout, run the original cases and the same assertions from saved cuts in one local build:
+
+```bash
+Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output "$run_root/conversion"
+```
+
+Use exact independent case owners, not duplicate aliases of the same recipe, and a fresh absolute output outside the checkout. The shared scheduler admits independent workers without copying the Unity project. Each completed preparation installs its four exact companions in `Tests/Fixtures/Situations/<recipe>/`. The ordinary restored case runs once, and the production comparator checks the captured history, typed regenerated preparation, terminal state and reports, and required actual assertion observations.
+
+`CONVERSION_CAPTURE` distinguishes reached from unexecuted cuts. `QUALIFY_STATUS` records the original outcome, ordinary outcome and independent proof status. A red case can qualify as an equivalent conversion only when its original failure and restored failure match; it remains red. A failure before the cut leaves no qualified fixture. The overall command returns nonzero if any original or restored case is red, incomplete or unproved. Preserve actual failures and do not redraw for a pass. Retire the procedural prefix and commit only exact qualified companions, keeping the original assertions and unconverted paths intact.
+
 ## Check a clean checkout
 
 Start at the root of an isolated Apple silicon checkout. Supply a direct `.git` directory, local objects, no remotes, no hidden index entries and only the exact candidate’s tracked files. During the reset, the [rights reader](../Tools/KitTransfer/source_rights.py) requires the approved `refs/heads/main` and, when that base predates the product registry, `refs/crossing/reviewed-products`. Missing reviewed inputs block the run. Never assign those refs to the candidate to satisfy a check.

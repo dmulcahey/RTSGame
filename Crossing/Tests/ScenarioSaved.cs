@@ -18,7 +18,7 @@ namespace Crossing
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
                 string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
                 Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale, bool CaptureTimeline = false,
-                Func<(Duel Game, object Values)>? CaptureOriginal = null);
+                Func<(Duel Game, object Values)>? CaptureOriginal = null, bool AssertionTrace = false, bool MarkerCapture = false, bool InheritedCapture = false);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
@@ -583,6 +583,26 @@ namespace Crossing
                     "Before first original tested order/assertion"));
                 recipes.Add("tactical-scout-report-1", DefineTimeline<global::Crossing.DuelChecks.ScoutReportOutputs>("tactical-scout-report-1",
                     "Before first original tested order/assertion"));
+                recipes.Add("civic-power-0-2", DefineTimeline<global::Crossing.DuelChecks.CivicPowerOutputs>("civic-power-0-2",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("civic-reserve-0-clinic", DefineTimeline<global::Crossing.DuelChecks.CivicReserveOutputs>("civic-reserve-0-clinic",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("civic-reserve-0-ward", DefineTimeline<global::Crossing.DuelChecks.CivicReserveOutputs>("civic-reserve-0-ward",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("civic-ward-0", DefineTimeline<global::Crossing.DuelChecks.CivicWardOutputs>("civic-ward-0",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("civic-cradle-0", DefineTimeline<global::Crossing.DuelChecks.CivicCradleOutputs>("civic-cradle-0",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("civic-bailiff-0", DefineTimeline<global::Crossing.DuelChecks.CivicBailiffOutputs>("civic-bailiff-0",
+                    "Before next original tested operation", inheritedCapture:true, assertionTrace:true));
+                recipes.Add("standing-interactions-guard-sight-0", DefineTimeline<global::Crossing.DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-0",
+                    "Before first original tested order/assertion", assertionTrace:true));
+                recipes.Add("standing-interactions-guard-sight-1", DefineTimeline<global::Crossing.DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-1",
+                    "Before first original tested order/assertion", assertionTrace:true));
+                recipes.Add("tactical-walking-crest-0", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-0",
+                    "Before first original tested order/assertion", assertionTrace:true));
+                recipes.Add("tactical-walking-crest-1", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-1",
+                    "Before first original tested order/assertion", assertionTrace:true));
                 return recipes;
             }
 
@@ -758,6 +778,7 @@ namespace Crossing
                 internal bool ShouldAuthor(string id) => Author && (captureTargets == null || captureTargets.Contains(id));
                 internal bool Captures(string id) => captureTargets?.Contains(id) == true;
                 internal readonly HashSet<string> Used = new(StringComparer.Ordinal);
+                internal readonly HashSet<string> Observed = new(StringComparer.Ordinal);
                 internal readonly Dictionary<MatchRecording, (string Id, int Index, Endpoint Start)> Active = new();
                 internal readonly List<(string Id, Endpoint Start, Endpoint End, int Commands)> Results = new();
 
@@ -775,6 +796,16 @@ namespace Crossing
                     }
                     Used.Add(id);
                     Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
+                }
+
+                internal void Mark(string id,Duel game,object values,MatchRecording recording)
+                {
+                    if (capture == null || !Captures(id) || !ResolveRecipe(id).MarkerCapture ||
+                        Used.Contains(id) || !ResolveRecipe(id).AtBoundary(game,values))
+                        throw new InvalidDataException($"Missing, duplicate or invalid named preparation marker {id}.");
+                    SavePreparedCut(id,Path.Combine(capture,id),game,values,recording,save:true);
+                    Used.Add(id);
+                    Observed.Add(id);
                 }
 
                 internal void Branch(string id, Duel game, string mode)
@@ -924,7 +955,7 @@ namespace Crossing
                 try
                 {
                     Checks.RepeatCase(selection.Suite, selection.Name);
-                    if (!run.Used.SetEquals(selection.Ids) || run.Active.Count != 0 || run.Results.Count < selection.Ids.Count)
+                    if (!run.Used.SetEquals(selection.Ids) || run.Active.Count != 0 || run.Results.Count < selection.Ids.Count - run.Observed.Count)
                         throw new InvalidDataException($"Missing required transition in {key}.");
                     return run;
                 }
@@ -959,11 +990,14 @@ namespace Crossing
                 string pending = NewFolder("fixture-captures", Path.GetDirectoryName(final));
                 try
                 {
+                    using var observation = targets.Any(id => ResolveRecipe(id).MarkerCapture)
+                        ? SemanticSetup.BeginCapture(multiple:true) : null;
                     var result = RunCase(key, selection, true, pending, targets);
                     // A green original assertion-bearing execution is required
                     // before these prepared cuts become a candidate output.
                     Directory.Move(pending, final);
-                    Console.WriteLine($"CAPTURED {key} branches={result.Results.Count} commands={result.Results.Sum(r => r.Commands)}");
+                    string markers = result.Observed.Count == 0 ? "" : $" markers={result.Observed.Count}";
+                    Console.WriteLine($"CAPTURED {key} branches={result.Results.Count} commands={result.Results.Sum(r => r.Commands)}{markers}");
                 }
                 catch
                 {
