@@ -47,7 +47,9 @@ namespace Crossing
                     aboard==ids.Count ? hosts.Count==1 ? "   ·   Host selected" : "   ·   Hosts selected" : ""));
         }
 
-        private readonly List<PlanRow> plans=new List<PlanRow>(PlanRow.Limit);
+        private readonly List<PlanRow> plans=new List<PlanRow>();
+        private const int PlanPageSize=8;
+        private int planPage;
         private long planVersion;
         private bool planning,resumeRequested;
         private PlanRow? pendingGesture;
@@ -59,7 +61,7 @@ namespace Crossing
             if (planning) adminPending=null;
             planning=resumeRequested=false;
             pendingGesture=null;
-            planSent=planSkipped=0;
+            planSent=planSkipped=planPage=0;
             plannedResume=default;
             planVersion++;
             plans.Clear();
@@ -101,6 +103,7 @@ namespace Crossing
             // The writer now owns the batch. A late confirmation cannot
             // cause an automatic retry, even if Admin's timeout expires.
             plans.Clear();
+            planPage=0;
             return true;
         }
 
@@ -161,6 +164,7 @@ namespace Crossing
             if (view==null || !PlanRow.TryMerge(plans,pendingGesture,view.Layout.Scale.Profile.PlanBudget,out int replaced))
                 return RefusePlanGesture("Plan full. This order was not added. Remove an order or resume.");
             pendingGesture=null;
+            planPage=LastPlanPage;
             planVersion++;
             Notice(replaced>0 ? $"Replaced {replaced} earlier routes   ·   {plans.Count} pending" :
                 $"Plan {plans.Count} pending   ·   {Shortcut(RidgeKey.Plan)} sends your orders and resumes.");
@@ -171,6 +175,7 @@ namespace Crossing
         {
             if (!planning || !CanCommand || (uint)index>=plans.Count) return;
             plans.RemoveAt(index);
+            planPage=Math.Min(planPage,LastPlanPage);
             planVersion++;
             pendingGesture=null;
             painted=Sheet.None;
@@ -304,7 +309,11 @@ namespace Crossing
             };
         }
 
-        private Rect PlanBox=>new Rect(PlacingBridge ? ui.W-286 : 900,119,270,73+37*plans.Count);
+        private int LastPlanPage=>Math.Max(0,plans.Count-1)/PlanPageSize;
+        private int PlanFirst=>planPage*PlanPageSize;
+        private int PlanEnd=>Math.Min(PlanFirst+PlanPageSize,plans.Count);
+        private Rect PlanBox=>new Rect(PlacingBridge ? ui.W-286 : 900,119,270,
+            73+37*(PlanEnd-PlanFirst)+(LastPlanPage>0 ? 37 : 0));
 
         private bool ShowPlanCard(DuelView v)=>planning && v.Paused && !resumeRequested && SoloAdmin(v);
 
@@ -322,11 +331,11 @@ namespace Crossing
             var box=PlanBox;
             ui.Card(box);
             ui.Text(new Rect(box.x+12,124,246,25),"PAUSED / PRIVATE PLAN",14,Amber,true);
-            for (int i=0;i<plans.Count;i++)
+            for (int i=PlanFirst;i<PlanEnd;i++)
             {
                 int index=i;
                 var row=plans[i];
-                float y=154+37*i;
+                float y=154+37*(i-PlanFirst);
                 string text=$"{i+1}. "+((row.Orders[0].Flags&OrderFlags.Append)!=0 ? "+ " : "")+IntentLabel(v,row);
                 ui.Fit(new Rect(box.x+8,y,188,32),text,15,White,minimum:12);
                 ui.Button(new Rect(box.x+198,y,66,32),"Cancel",()=>
@@ -334,7 +343,25 @@ namespace Crossing
                     if (index<plans.Count && plans[index]==row) CancelPlan(index);
                 },enabled:!waiting,size:14,binding:new HudTarget(index,sighting:planVersion));
             }
-            ui.Text(new Rect(box.x+12,153+37*plans.Count,246,30),"Orders checked on resume.",15,Quiet);
+            float footer=153+37*(PlanEnd-PlanFirst);
+            if (LastPlanPage>0)
+            {
+                int page=planPage;
+                void Page(float x,string label,int target) =>
+                    ui.Button(new Rect(box.x+x,footer,80,30),label,()=>
+                    {
+                        if (page!=planPage || target<0 || target>LastPlanPage) return;
+                        planPage=target;
+                        planVersion++;
+                        painted=Sheet.None;
+                    },enabled:!waiting && target>=0 && target<=LastPlanPage,size:14,
+                        binding:new HudTarget(target,1,sighting:planVersion));
+                Page(8,"Previous",page-1);
+                ui.Text(new Rect(box.x+91,footer,96,30),$"{PlanFirst+1}–{PlanEnd} of {plans.Count}",14,Quiet);
+                Page(182,"Next",page+1);
+                footer+=37;
+            }
+            ui.Text(new Rect(box.x+12,footer,246,30),"Orders checked on resume.",15,Quiet);
         }
     }
 }

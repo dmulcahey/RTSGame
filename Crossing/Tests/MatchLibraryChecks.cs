@@ -1201,6 +1201,20 @@ namespace Crossing
             Require(restored.Length==2 && restored[0].Orders.SequenceEqual(new[]{March(5),March(7)}) &&
                 restored[1].Orders.Single().Equals(new Directive(Maneuver.Stop,6)), "Plan merge did not survive storage");
 
+            var nine=new List<PlanRow>();
+            foreach (int id in Enumerable.Range(1,9))
+                Require(PlanRow.TryMerge(nine,new PlanRow { Orders={March(id)} },9,out removed) && removed==0,
+                    $"Legal gesture {id} was refused");
+            var nineBytes=PlanRow.Encode(nine);
+            Require(!PlanRow.TryMerge(nine,new PlanRow { Orders={March(10)} },9,out removed) &&
+                removed==0 && nineBytes.SequenceEqual(PlanRow.Encode(nine)),
+                "The over-budget gesture changed a committed row");
+            using var input=new BinaryReader(new MemoryStream(nineBytes));
+            Require(PlanRow.Read(input).Select(row=>row.Orders.Single().Unit).SequenceEqual(Enumerable.Range(1,9)) &&
+                input.BaseStream.Position==nineBytes.Length, "Nine gestures changed order or width on restore");
+            RejectRecording(()=>PlanRow.Read(new BinaryReader(new MemoryStream(nineBytes,0,nineBytes.Length-1,false))),
+                "truncated nine-gesture plan");
+
             var profile=RidgeCapacity.Resolve(mobile:16,sites:1);
             int last=profile.Mobile*PlanRow.OrdersPerActor;
             Require(last<RidgeCapacity.Command.Orders && PlanRow.OrderBudget(profile.PlanBudget)==last,
@@ -1447,7 +1461,7 @@ namespace Crossing
                 var rows = new[] { reopenedPlan };
                 Reject<InvalidDataException>(() => library.Store("Not paused",saved.Window(31,35),rows),"unpaused draft");
                 Reject<InvalidDataException>(() => library.Store("Finished",next.Capture(),rows),"finished draft");
-                Reject<InvalidDataException>(() => PlanRow.Encode(Enumerable.Repeat(reopenedPlan,PlanRow.Limit+1).ToArray()),
+                Reject<InvalidDataException>(() => PlanRow.Encode(Enumerable.Repeat(reopenedPlan,RidgeCapacity.Command.Orders+1).ToArray()),
                     "too many gestures");
                 reopenedPlan.Revision++;
                 Reject<InvalidDataException>(() => library.Store("Old rules",saved,rows),"stale revision");
@@ -1464,8 +1478,7 @@ namespace Crossing
                     "maximum plan size");
                 // Mutate the first action byte after the two counts,
                 // revision and foundation, leaving the rest of the row intact.
-                const int actionOffset = sizeof(byte) + 2 * sizeof(int) +
-                    (RidgeCapacity.Command.Orders>PlanRow.CompactOrders ? sizeof(ushort) : sizeof(byte));
+                const int actionOffset = sizeof(byte) + 2 * sizeof(int) + 2 * sizeof(ushort);
                 Require(encoded[actionOffset]==(byte)Maneuver.Stop,"plan action offset");
                 encoded[actionOffset]=(byte)Maneuver.Tune;
                 Reject<InvalidDataException>(() => PlanRow.Read(new BinaryReader(new MemoryStream(encoded))),"invalid plan operation");
@@ -1475,7 +1488,7 @@ namespace Crossing
                 // Refuse both unmarked and retired extended layouts. The
                 // old extended marker could otherwise admit a plain Stop.
                 var retired=PlanRow.Encode(new[]{new PlanRow { Orders={new Directive(Maneuver.Stop,5)} }});
-                foreach(byte marker in new byte[]{1,0x81,0xc1})
+                foreach(byte marker in new byte[]{1,0x21,0x61,0x81,0xc1})
                 {
                     retired[0]=marker;
                     RejectRecording(()=>PlanRow.Read(new BinaryReader(new MemoryStream(retired))),"obsolete plan layout");

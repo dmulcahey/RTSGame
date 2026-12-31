@@ -76,7 +76,7 @@ namespace Crossing
     // the independently checked header. The body is a normal RecordedMatch.
     public sealed partial class MatchLibrary
     {
-        public const int FormatVersion = 3;
+        public const int FormatVersion = 4;
         public const int TitleLimit = 80;
         private const string Extension = ".crossing-match";
         private const int Magic = 0x314C4352, HeaderLimit = 512 + PlanRow.MaximumBytes, DigestSize = 32;

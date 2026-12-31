@@ -385,12 +385,15 @@ internal static partial class NetworkChecks
             var cancel = new Directive(Maneuver.CancelJob, site.Id, site.Jobs.Single().Id);
             var draft = new PlanRow { Revision = view.ConfigRevision };
             draft.Orders.Add(cancel);
-            session.Save("Still paused", new[] { draft });
+            var nine=Enumerable.Range(1,8).Select(alloy=>new PlanRow { Revision=view.ConfigRevision,
+                Orders={new Directive(Maneuver.Reserve,0,alloy)} }).Append(draft).ToArray();
+            session.Save("Still paused",nine);
             draft.Orders.Clear();
             SavedReport(session, v => !session.Saving, "Private plan");
             var slot = library.List().Single(e=>e.Title=="Still paused");
-            var pending = slot.Draft.Single().Orders.Single();
-            Require(pending.Action==cancel.Action && pending.Unit==cancel.Unit && pending.X==cancel.X &&
+            var pending = slot.Draft.SelectMany(row=>row.Orders).ToArray();
+            var expected = Enumerable.Range(1,8).Select(alloy=>new Directive(Maneuver.Reserve,0,alloy)).Append(cancel);
+            Require(slot.Draft.Count==9 && pending.SequenceEqual(expected) &&
                 Headquarters(session.Link!.Latest!).Jobs.Single().Id==site.Jobs.Single().Id,
                 "Saved plan was submitted or its pending ticket changed");
             var same = library.Read(slot.Id);
@@ -399,11 +402,15 @@ internal static partial class NetworkChecks
             Require(link.Send(new Directive(Maneuver.Step)), "Resumed step");
             var step = SavedReport(session, v => v.Tick > held.EndTick, "Resumed step receipt");
             Require(step.Tick == held.EndTick + 1 && step.Paused && Headquarters(step).Jobs.Single().Id == site.Jobs.Single().Id &&
-                link.SubmitPlan(new[]{pending}, step.Tick),
+                link.SubmitPlan(pending, step.Tick),
                 "Resumed paid order or plan");
             var after = SaveNow(session, library, "Released");
             var result = after.Fork(after.EndTick).View(0);
-            Require(!result.Paused && Headquarters(result).Queued == 0 && result.Stock == view.Config.StartAlloy &&
+            var applied=Enumerable.Range(same.InputCount,after.InputCount-same.InputCount).Select(after.Input)
+                .Where(input=>input.Origin==InputOrigin.Player && input.Accepted &&
+                    (input.Order.Action is Maneuver.Reserve or Maneuver.CancelJob)).Select(input=>input.Order);
+            Require(applied.SequenceEqual(pending) && !result.Paused && result.KeepAlloy==8 &&
+                Headquarters(result).Queued == 0 && result.Stock == view.Config.StartAlloy &&
                 link.Send(new Directive(Maneuver.Concede)), "Cancelled job refund");
             SavedReport(session, v => v.Winner == 1, "Completed solo");
             session.Dispose();

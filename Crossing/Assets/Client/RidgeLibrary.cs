@@ -184,6 +184,8 @@ namespace Crossing
                 v.Paused && v.Tick==continuedFrom.EndTick)
             {
                 plans.AddRange(continuedFrom.Draft);
+                planPage=0;
+                planVersion++;
                 Notice($"Resumed paused · {plans.Count} pending · Review before pressing {Shortcut(RidgeKey.Plan)} to send");
                 return;
             }

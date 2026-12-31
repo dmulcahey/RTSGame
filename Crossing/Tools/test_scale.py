@@ -797,6 +797,28 @@ class ScaleEdits(unittest.TestCase):
                 self.assertEqual(stopped.exception.code, 2)
                 self.assertIn(f"arithmetic can overflow signed Int{width}", error.getvalue())
 
+    def test_private_plan_readers(self):
+        cap = self.doc["capacity"]
+        for owner, old, changed, reason in (
+            ("MatchPlan", "const byte Format=0x10", "const byte Format=0x08", "private plan format"),
+            ("MatchPlan", "int count=file.ReadUInt16()", "int count=file.ReadByte()", "MatchPlan"),
+            ("MatchPlan", "checked((ushort)rows.Count)", "checked((byte)rows.Count)", "writer widths"),
+            ("MatchPlan", "n<=remaining-(count-i-1)", "n<=remaining", "MatchPlan"),
+            ("MatchPlan", "if (kept>remaining) return false;", "if (kept>remaining) break;", "MatchPlan"),
+            ("RidgePlans", "view.Layout.Scale.Profile.PlanBudget", "int.MaxValue", "live profile merge"),
+        ):
+            with self.subTest(owner=owner, changed=changed):
+                path = self.root / "Crossing/Assets" / limits.CS[owner]
+                original = path.read_text()
+                self.assertEqual(original.count(old), 1)
+                try:
+                    path.write_text(original.replace(old, changed))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        limits.inspect(self.root, cap)
+                finally:
+                    path.write_text(original)
+        limits.inspect(self.root, cap)
+
     def test_opening_and_direct_capacity_bindings(self):
         current = self.doc["capacity"]
         # The smallest complete profile must not inherit a larger order floor.

@@ -149,6 +149,7 @@ SIZE = {key: struct.calcsize('<' + code) for key, code in
         dict(byte='B', ushort='H', int='i', long='q', ulong='Q').items()}
 DIRECTIVE_BYTES = struct.calcsize('<B6iB')
 OWNER_QUEUE_COUNT, READ_OWNER_QUEUE_COUNT = 'byte', 'ReadByte'
+UINT16_MAX = (1 << (8 * SIZE['ushort'])) - 1
 PENDING_ORDER_LIMIT = (1 << (8 * SIZE[OWNER_QUEUE_COUNT])) - 1
 
 
@@ -1068,6 +1069,66 @@ def check_pending_orders(readers, values):
     endpoints(count_rows, 'PendingLimit', aggregate, stream, refuse=False, used=limit)
 
 
+def check_plan_rows(readers, values):
+    path = CS['MatchPlan']
+    source = readers[path]
+    tag = one(source, r'constbyteFormat=([^;]+);', path)
+    quantity(tag, {}, 0x10, path + ' private plan format')
+    row = one(source, r'constintRowBytes=([^;]+);', path)
+    row_bytes = struct.calcsize('<iiH')
+    quantity(row, {}, row_bytes, path + ' private plan row')
+    save = values['Save.Orders']
+    maximum = one(source, r'constintMaximumBytes=([^;]+);', path)
+    quantity(maximum, {'RidgeCapacity.Save.Orders': save, 'RowBytes': row_bytes,
+                       'DirectiveCodec.Size': DIRECTIVE_BYTES},
+             struct.calcsize('<BH') + save * (row_bytes + DIRECTIVE_BYTES), path + ' file header')
+    writer = block(source, r'byte\[\]Encode\([^()]*\)', path)
+    demand(re.search(r'\.Write\(Format\);[^;]*\.Write\(checked\(\(ushort\)\w+\.Count\)\);', writer)
+           and re.search(r'\.Write\(checked\(\(ushort\)\w+\.Orders.Count\)\);', writer), path + ' writer widths')
+    write_budget = one(writer, r'int(\w+)=RidgeCapacity.Command.Orders;', path)
+    endpoints(writer, 'RidgeCapacity.Command.Orders', values['Command.Orders'], path + ' writer count', refuse=False)
+    endpoints(writer, 'EncodedOrders', UINT16_MAX, path + ' writer encoded rows', count=2, refuse=False)
+    endpoints(writer, write_budget, values['Command.Orders'], path + ' writer order budget', refuse=False)
+    demand(re.search(rf'{write_budget}-=\w+\.Orders.Count;', writer), path + ' writer budget charge')
+    reader = block(source, r'PlanRow\[\]Read\([^()]*\)', path)
+    tag_input = one(reader, r'byte(\w+)=\w+\.ReadByte\(\);', path)
+    count, remaining = one(reader, r'int(\w+)=\w+\.ReadUInt16\(\),(\w+)=RidgeCapacity.Save.Orders;', path)
+    entries = one(reader, r'int(\w+)=\w+\.ReadUInt16\(\);', path)
+    idx = one(reader, r'for\(int(\w+)=0;\1<' + count + r';\1\+\+\)', path)
+    before_allocation = reader.split('newPlanRow[' + count + ']')[0]
+    demand(before_allocation != reader and 'Check(' + tag_input + '==Format);' in before_allocation,
+           path + ' format check before allocating rows')
+    endpoints(before_allocation, remaining, save, path + ' total rows', refuse=False)
+    width = one(before_allocation, r'\(long\)' + count + r'\*([^<]+)<=\w+.Length-\w+.Position', path)
+    quantity(width, {'RowBytes': row_bytes, 'DirectiveCodec.Size': DIRECTIVE_BYTES},
+             row_bytes + DIRECTIVE_BYTES, path + ' minimum row bytes')
+    predicate = one(reader, rf'\b{entries}([<>]=?{remaining}[^)]*\([^)]*\))', path)
+    for position, following, budget in ((0, 1, 2), (8, 0, 1), (255, 3, 10)):
+        last = budget - following
+        for size in (last, last + 1):
+            env = {idx: position, count: position + following + 1, remaining: budget, entries: size}
+            quantity(entries + predicate, env, size == last, path + ' surviving row budget')
+    demand(f'{remaining}-={entries};' in reader, path + ' row budget charge')
+    merge = block(source, r'boolTryMerge\([^()]*\)', path)
+    demand(re.search(r'\bint\w+=OrderBudget\(\w+\);', merge), path + ' profile merge budget')
+    profile, effective = one(source, r'intOrderBudget\(int(\w+)\)=>([^;]+);', path)
+    command = values['Command.Orders']
+    for requested in (9, command, command + 1):
+        quantity(effective, {profile: requested, 'RidgeCapacity.Command.Orders': command},
+                 min(requested, command), path + ' effective merge budget')
+    desk = CS['RidgePlans']
+    route = block(readers[desk], r'boolPlannedNotice\(\)', desk)
+    demand(re.search(r'PlanRow\.TryMerge\([^,]+,[^,]+,\w+\.Layout\.Scale\.Profile\.PlanBudget,', route),
+           desk + ' live profile merge')
+    survivor, budget = one(merge, r'if\((\w+)>(\w+)\)returnfalse;', path)
+    accepted = one(merge, r'\w+\.Add\(\w+\);returntrue;', path)
+    reject = f'if({survivor}>{budget})returnfalse;'
+    charge = f'{budget}-={survivor};'
+    demand(reject + charge in merge and merge.index(reject) < merge.index(accepted) and
+           merge.index(reject) < merge.index('.RemoveAll('),
+           path + ' transactional merge budget')
+
+
 def check_history(readers, archive, values, reserve):
     def source(owner):
         return readers[CS[owner]]
@@ -1248,6 +1309,7 @@ def inspect(root, capacity):
     live_readers(sources, values)
     check_abi(readers)
     check_pending_orders(readers, values)
+    check_plan_rows(readers, values)
     check_work(sources, values)
     archive = archive_limits(seats * cap['mobile'], number('MatchState', 'IncludedQueues'),
                              number('MatchState', 'BlockMiB'))

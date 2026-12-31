@@ -15,7 +15,7 @@ namespace Crossing
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
         internal const string DeveloperRecordingDirectory = "CROSSING_RECORD_DIR";
         // Every nonempty private plan uses the current marked directive layout.
-        internal const int LibraryPipeVersion = 5;
+        internal const int LibraryPipeVersion = 6;
         internal const string SurveyBlocked="SURVEY_BLOCKED", AddressBlocked="ADDRESS_BLOCKED";
         // READY includes rebuilding and admitting the public survey in the
         // local helper. The peer does not have an open socket at this point.

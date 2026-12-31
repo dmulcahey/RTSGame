@@ -194,8 +194,8 @@ namespace Crossing
 
         private static void PlanCountBoundaries(PlanRow plan, byte[] encoded)
         {
-            const int offset = sizeof(byte) + 2 * sizeof(int);
-            foreach (int n in new[] {PlanRow.CompactOrders-1, PlanRow.CompactOrders, PlanRow.CompactOrders+1})
+            const int offset = sizeof(byte) + sizeof(ushort) + 2 * sizeof(int);
+            foreach (int n in new[] {255,256,257})
             {
                 if (n > plan.Orders.Count) continue;
                 var row = new PlanRow();
@@ -205,8 +205,7 @@ namespace Crossing
                 Require(PlanRow.Read(reader).Single().Orders.SequenceEqual(row.Orders) &&
                     reader.BaseStream.Position == frame.Length, $"Wrong private plan width at {n}");
             }
-            if (plan.Orders.Count <= PlanRow.CompactOrders) return;
-            // A zero compact count denotes 256. In a wide row it is invalid.
+            // An empty row or a row larger than the whole plan budget is invalid.
             foreach (ushort bad in new ushort[] {0, ushort.MaxValue})
             {
                 var damaged = (byte[])encoded.Clone();
