@@ -3337,8 +3337,8 @@
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 54,
-    "shortDirect": 85,
+    "eligibleCandidates": 57,
+    "shortDirect": 87,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
     "unbound": [
@@ -3360,7 +3360,10 @@
       ["case:public/BOARD_LIBRARY/DuelChecks.ShoreAgreement", [], ["shore.dispatch"]],
       ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", ["carrying.loaded-thimble", "carrying.W.throughput", "carrying.C.throughput", "carrying.W.leads", "carrying.C.leads", "carrying.W.evacuation", "carrying.C.evacuation", "carrying.W.exits", "carrying.C.exits"], []],
       ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", [], ["controller-replay"]],
-      ["case:public/ENGAGEMENT/EngagementChecks.Run", [], ["PointCapacity", "ElevatedVolley", "OrderBatches", "SparseCombat", "PendingVolley", "VolleyRanks", "CombatReaders", "PointDisclosure", "PreparedEngagement"]]
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", [], ["PointCapacity", "ElevatedVolley", "OrderBatches", "SparseCombat", "PendingVolley", "VolleyRanks", "CombatReaders", "PointDisclosure", "PreparedEngagement"]],
+      ["case:public/SIGHT_SHOT/DuelChecks.SightShot", ["SightShot"], []],
+      ["case:public/SHELTER_REPORTS/DuelChecks.ShelterReports", ["ShelterReports"], []],
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", ["repair-wire"], ["impact-wire", "transit-wire"]]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
@@ -3488,7 +3491,12 @@
       ["case:public/ENGAGEMENT/EngagementChecks.Run", "VolleyRanks", "ENGAGEMENT.VolleyRanks"],
       ["case:public/ENGAGEMENT/EngagementChecks.Run", "CombatReaders", "ENGAGEMENT.CombatReaders"],
       ["case:public/ENGAGEMENT/EngagementChecks.Run", "PointDisclosure", "ENGAGEMENT.PointDisclosure"],
-      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PreparedEngagement", "ENGAGEMENT.PreparedEngagement"]
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PreparedEngagement", "ENGAGEMENT.PreparedEngagement"],
+      ["case:public/SIGHT_SHOT/DuelChecks.SightShot", "SightShot", "SIGHT_SHOT.SightShot"],
+      ["case:public/SHELTER_REPORTS/DuelChecks.ShelterReports", "ShelterReports", "SHELTER_REPORTS.ShelterReports"],
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "repair-wire", "COMBAT_WIRE.repair-wire"],
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "impact-wire", "COMBAT_WIRE.impact-wire"],
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "transit-wire", "COMBAT_WIRE.transit-wire"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [
