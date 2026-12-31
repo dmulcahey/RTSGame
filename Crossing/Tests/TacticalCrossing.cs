@@ -5,6 +5,20 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Use the same point optics and prospective bridge geometry as the
+        // completed-deck publication. An unbuilt field site remains private.
+        internal bool CrossingScoutSight(int seat,RidgeMap ground,(int X,int Y) from,(int X,int Y) to)
+        {
+            var sensor=RidgeAdvance.Observe(Config,0,sides[seat],Hull.Scout,study[seat].Fit,false,false);
+            return GroundSight(new SensorOrigin(from.X,from.Y,sensor),to.X,to.Y,proposal:ground);
+        }
+
+        internal bool CrossingScoutSeesDeck(int seat,RidgeMap ground,int span,(int X,int Y) from) =>
+            new[]{-1,0,1}.Any(edge=>CrossingScoutSight(seat,ground,from,SpanPoint(ground,span,edge)));
+    }
+
     public static partial class DuelChecks
     {
         internal static void RecordedCrossings()
@@ -131,10 +145,46 @@ namespace Crossing
                 return null;
             }
 
+            // The rival sees the completed link from a real dry stand
+            // while the builder remains private, then withdraws under orders
+            // before the later convoy uses the link.
+            ((int X,int Y) Eye,(int X,int Y) Retreat)? Witness(Duel game,RidgeMap paid,int link,int end,
+                (int X,int Y) builder,CrossingStands lane,(int X,int Y) delivery)
+            {
+                var opposite=paid.Approach(link,1-end);
+                var inner=paid.BridgeAnchor(link,end);
+                long dx=opposite.X-inner.X,dy=opposite.Y-inner.Y;
+                int radius=cfg.Sight(Hull.Scout);
+                int retreatBudget=cfg.WeatherTicks-3*cfg.Period(Hull.Heavy)-
+                    cfg.BridgeTicks(game.View(bank).Own,true)-2;
+                int reach=retreatBudget*cfg.Speed(Hull.Scout,game.View(rival).Own)/Duel.Rate;
+                foreach(var eye in SurveyStands(paid,opposite))
+                {
+                    if(Math.Max(Math.Abs(eye.X-opposite.X),Math.Abs(eye.Y-opposite.Y))>radius) break;
+                    if(!game.OpenProjectStand(Hull.Scout,eye.X,eye.Y) ||
+                        !game.CrossingScoutSeesDeck(rival,paid,link,eye) ||
+                        game.CrossingScoutSight(rival,game.OccupiedFixtureGround,eye,builder)) continue;
+                    foreach(var shelter in SurveyStands(paid,eye))
+                    {
+                        long mx=shelter.X-eye.X,my=shelter.Y-eye.Y;
+                        if(Math.Max(Math.Abs(mx),Math.Abs(my))>reach) break;
+                        if(mx*dx+my*dy<=0 || mx*mx+my*my>(long)reach*reach ||
+                            !game.OpenProjectStand(Hull.Scout,shelter.X,shelter.Y) ||
+                            !RidgeConvoy.Clear(paid,Hull.Scout,eye.X,eye.Y,shelter.X,shelter.Y) ||
+                            game.CrossingScoutSeesDeck(rival,paid,link,shelter) ||
+                            new[]{delivery,lane.Gun,lane.Guard,lane.Load}
+                                .Any(p=>game.CrossingScoutSight(rival,paid,shelter,p))) continue;
+                        return (eye,shelter);
+                    }
+                }
+                return null;
+            }
+
             // The paid route must carry this same cargo from the same stand
             // across a different deck once the first crossing is gone.
             (int Entry,int Link,int End,int First,int Far,CrossingStands Stands,
-                (RidgeSite Site,(int X,int Y) Face)? Service)? PairFor(RidgeMap m,Duel? occupied=null)
+                (RidgeSite Site,(int X,int Y) Face)? Service,
+                ((int X,int Y) Eye,(int X,int Y) Retreat)? Observer)? PairFor(RidgeMap m,Duel? occupied=null)
             {
                 var candidates=from i in Enumerable.Range(0,m.PublicCount)
                     where m.Open(i)
@@ -168,8 +218,11 @@ namespace Crossing
                         RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Gun.X,encounter.Gun.Y,encounter.Park.X,encounter.Park.Y)==null ||
                         RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Enemy.X,encounter.Enemy.Y,encounter.Observe.X,encounter.Observe.Y)==null)
                         continue;
-                    var service=occupied==null ? null : Receiver(occupied,paid,i,j,end,exit,builder,encounter);
-                    if(occupied==null || service.HasValue) return (i,j,end,first,far,encounter,service);
+                    if(occupied==null) return (i,j,end,first,far,encounter,null,null);
+                    var service=Receiver(occupied,paid,i,j,end,exit,builder,encounter);
+                    if(!service.HasValue) continue;
+                    var observer=Witness(occupied,paid,j,end,builder,encounter,exit);
+                    if(observer.HasValue) return (i,j,end,first,far,encounter,service,observer);
                 }
                 return null;
             }
@@ -187,18 +240,19 @@ namespace Crossing
             int founder=Own(d,bank,Hull.Worker).Id;
             string readyToBuild=RidgeSiting.Ready(live,founder,Hull.Base);
             Require(readyToBuild.Length==0,$"Cannot commission a forward HQ on {map.Code} seat {bank}: {readyToBuild}");
-            var (entry,link,linkEnd,first,far,encounter,service)=PairFor(map,d) ??
+            var (entry,link,linkEnd,first,far,encounter,service,observer)=PairFor(map,d) ??
                 throw new InvalidOperationException($"No occupied tactical bypass with a receiving HQ on {map.Code} seat {bank}: " +
                     $"{receiverLots} supported lots, {receiverDoors} accessible receiving frontages, " +
-                    $"{receiverRoutes} with both routes intact. {receiverRefusal}");
+                    $"{receiverRoutes} with both routes intact. A lawful rival witness is also required. {receiverRefusal}");
             var (receiver,workFace)=service!.Value;
+            var (lookout,retreat)=observer!.Value;
             var stand=encounter.HomeCrew;
             var preview=map.WithGround(map.OpenMask.With(link),link,first,map.ClearedMask,farY:far);
             var exit=preview.Approach(link,linkEnd);
             int y=exit.Y;
             Require(d.OpenProjectStand(Hull.Worker,exit.X,exit.Y) &&
                 d.OpenProjectStand(Hull.Patrol,exit.X,exit.Y),$"Blocked landing on {map.Code} bank {bank}");
-            int builder, other, gun, enemy, guard, load, exposed;
+            int builder, other, gun, enemy, guard, load, exposed, witness;
             int Place(int seat,Hull kind,(int X,int Y) p,bool ore=false)
             {
                 Require(d.OpenProjectStand(kind,p.X,p.Y),$"No open {kind} stand at {p} on {map.Code}");
@@ -213,6 +267,7 @@ namespace Crossing
                 guard=Place(bank,Hull.Patrol,encounter.Guard);
                 load=Place(bank,Hull.Worker,encounter.Load,true);
                 exposed=Place(rival,Hull.Worker,encounter.Exposed);
+                witness=Place(rival,Hull.Scout,lookout);
                 d.StageReach(founder,workFace);
                 var refusal=RidgeSiting.Probe(d.View(bank),founder,Hull.Base,receiver.X,receiver.Y);
                 Require(refusal.Length==0,$"Forward HQ no longer qualifies after staging on {map.Code}: {refusal}");
@@ -258,13 +313,20 @@ namespace Crossing
             var work=Pair();
             Require(!work.Home.Layout.Open(link) && work.Home.Passages[link].Builder==builder &&
                 work.Home.Passages[link].Left==1 && work.Home.Stock==balance &&
-                work.Away.Passages[link].Builder==0 && work.Away.Passages[link].Y==map.SpanNearY(link) && work.Away.Passages[link].FarY==map.SpanFarY(link),
+                !work.Away.Layout.Open(link) && work.Away.Passages[link].Builder==0 &&
+                work.Away.Passages[link].Y==map.SpanNearY(link) && work.Away.Passages[link].FarY==map.SpanFarY(link),
                 "Free bridge quote or hidden construction");
             d.Step();
             var open=Pair();
             Require(open.Home.Layout.Open(link) && open.Home.Layout.SpanNearY(link)==first && open.Home.Layout.SpanFarY(link)==far &&
-                open.Away.Layout.Open(link) && open.Away.Layout.SpanNearY(link)==first && open.Away.Layout.SpanFarY(link)==far && open.Home.Stock==balance,
-                "Wrong free bridge alignment, discovery or charge");
+                open.Away.Layout.Open(link) && open.Away.Passages[link].Seen &&
+                open.Away.Layout.SpanNearY(link)==first && open.Away.Layout.SpanFarY(link)==far && open.Home.Stock==balance &&
+                open.Away.Stock==cfg.StartAlloy,
+                $"Wrong free bridge alignment, discovery or charge at {d.Tick} site {entry}/{link}: " +
+                $"expected {first}/{far}, owner={open.Home.Layout.Open(link)}/{open.Home.Layout.SpanNearY(link)}/{open.Home.Layout.SpanFarY(link)} " +
+                $"rival={open.Away.Layout.Open(link)}/{open.Away.Layout.SpanNearY(link)}/{open.Away.Layout.SpanFarY(link)} " +
+                $"stock={open.Home.Stock}/{balance}, rival stock={open.Away.Stock}/{cfg.StartAlloy}");
+            March(d,rival,witness,retreat);
             March(d,bank,builder,stand);
 
             // Start one attack and three regular breach volleys so the span
@@ -278,6 +340,7 @@ namespace Crossing
             Require(ready.Home.HomeWorks.Online && ready.Home.Units.Any(c=>c.Seat==bank &&
                 c.Kind==Hull.Base && c.BuildTicks==0 && c.X==receiver.X && c.Y==receiver.Y),
                 "Commissioning incomplete before the return");
+            Require(At(ready.Away.Units.Single(c=>c.Id==witness),retreat),"Rival witness exposed the later approach by failing to withdraw");
             Require(veteran.Rank>0 && veteran.Lineage==guard &&
                 veteran.Originals==CrewInfo.Size && veteran.Credits==1 && ready.Home.HonourRoll.Length==0 &&
                 ready.Away.HonourRoll.Count(c=>c.Lineage==exposed && c.Members==0)==1 &&
