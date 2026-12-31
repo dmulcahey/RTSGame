@@ -63,6 +63,58 @@ class RosterStorage(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIsNone(rescans.search((assets/path).read_text()), "Use the report's authorized contact index")
 
+    def test_pending_order_readers_match_owner_queue(self):
+        cap = scale.decode(scale.SOURCE.read_bytes())["capacity"]
+        _, proof, _ = limits.inspect(scale.ROOT, cap)
+        owners = proof["owners"]
+        pending = owners["DirectiveCodec.QueueLimit"]
+        self.assertEqual(pending["symbol"], "DirectiveCodec.QueueLimit")
+        self.assertIn("Core/Duel.cs", pending["readers"])
+        self.assertIn("Link/DuelLink.cs", pending["readers"])
+        bounds = {"Walkers": owners["Walkers"]["bound"]}
+        readers = {}
+        for owner in ("MatchDirective", "Duel", "MatchStream", "DuelLink", "DuelTransport",
+                      "RidgeIntentAuthority", "RidgeIntentDesk"):
+            path = limits.CS[owner]
+            raw = (scale.ROOT / "Crossing/Assets" / path).read_text()
+            readers[path] = "".join(limits.source_code(raw).split())
+
+        # Exercise the production declarations through the verifier with
+        # one reader changed at a time. A matching reference elsewhere
+        # must not hide a shortened or unwired consumer.
+        for owner, old, changed, reason in (
+            ("DuelLink", ".Write((byte)orders.Length);", ".Write((ushort)orders.Length);", "write width"),
+            ("DuelLink", "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadByte();",
+             "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadUInt16();", "read width"),
+            ("DuelLink", "orders.Length>DirectiveCodec.QueueLimit", "orders.Length>=DirectiveCodec.QueueLimit", "writer"),
+            ("DuelLink", "count>DirectiveCodec.QueueLimit", "count>=DirectiveCodec.QueueLimit", "reader"),
+            ("DuelLink", "count>DirectiveCodec.QueueLimit", "c.Lab.Id>DirectiveCodec.QueueLimit", "reader"),
+            ("RidgeIntentAuthority", "Count>=DirectiveCodec.QueueLimit", "Count>DirectiveCodec.QueueLimit", "append"),
+            ("RidgeIntentDesk", "pending>=DirectiveCodec.QueueLimit", "pending>DirectiveCodec.QueueLimit", "append"),
+            ("DuelTransport", "Pending<=DirectiveCodec.QueueLimit", "Pending<DirectiveCodec.QueueLimit", "receipt"),
+            ("Duel", "?DirectiveCodec.QueueLimit:0", "?DirectiveCodec.QueueLimit-1:0", "mobile pending transfer"),
+            ("MatchStream", "Queue(values,transfer,limit,true);", "Queue(values,transfer,limit,false);", "checkpoint path"),
+            ("MatchStream", "Count(values.Count,limit,actorOrders)", "Count(values.Count,limit-1,actorOrders)",
+             "checkpoint queue count"),
+            ("MatchStream", "n<=PendingLimit-pending", "n<PendingLimit-pending", "wrong PendingLimit boundary"),
+        ):
+            with self.subTest(owner=owner, changed=changed):
+                path = limits.CS[owner]
+                self.assertEqual(readers[path].count(old), 1)
+                altered = {**readers, path: readers[path].replace(old, changed)}
+                with self.assertRaisesRegex(ValueError, reason):
+                    limits.check_pending_orders(altered, dict(bounds))
+
+        # A checked cast and an equivalent append comparison have the
+        # same effects on the last legal input and its successor.
+        wire, desk = (limits.CS[owner] for owner in ("DuelLink", "RidgeIntentDesk"))
+        equivalent = {**readers,
+                      wire: readers[wire].replace("(byte)orders.Length", "checked((byte)orders.Length)"),
+                      desk: readers[desk].replace("pending>=DirectiveCodec.QueueLimit",
+                                                 "pending>DirectiveCodec.QueueLimit-1")}
+        limits.check_pending_orders(equivalent, bounds)
+        self.assertEqual(bounds["DirectiveCodec.QueueLimit"], pending["bound"])
+
     def test_roster_size_never_sets_thread_stack_size(self):
         # Packed query words have one bit per actor. Review new stack
         # shapes before raising the profile. Survey-sized crossing buffers

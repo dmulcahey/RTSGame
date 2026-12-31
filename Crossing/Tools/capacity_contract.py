@@ -50,6 +50,8 @@ CHANNELS = {
     'Map.MaxPassages': 'RidgeCapacity RidgeCrossings MatchStream RidgeStanding DuelLink DeckShelter RidgeInfrastructureCues',
     'Outer': 'RidgeConfig RidgeAdmin',
     'Layout.MaxSites': 'MatchTerrain MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
+    'DirectiveCodec.QueueLimit': 'Duel DuelLink DuelTransport MatchState MatchStream RidgeIntentAuthority '
+                                 'RidgeIntentDesk TransitWireChecks ActiveRosterChecks',
 }
 
 # Include indirect readers in preflight, the digest seal and sparse KitTransfer
@@ -70,7 +72,7 @@ GROUPS = {
     'Link': 'ReportChanges DuelTransport DuelOrders DuelLink',
     'Client': '''
         RidgeInfrastructureCues RidgePassageDesk RidgeSpanControls
-        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans RidgeIncidentInput RidgePanel
+        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans RidgeIncidentInput RidgePanel RidgeIntentDesk
         RidgeCommandBar RidgeSpecialists RidgeWalkerCompute
         RidgeFleetView RidgeSelection RidgeIndustry RidgeRoles RidgeCollectors RidgeEffects
         RidgeRemains RidgeShroud RidgeProjection RidgeMotion RidgeIntent ViewRig RidgeImpulses
@@ -85,6 +87,7 @@ GROUPS = {
         ScenarioCommand RoleHost ScaleOpenings WatchParity ScenarioScript''',
 }
 CS = {name: f'{folder}/{name}.cs' for folder, names in GROUPS.items() for name in names.split()}
+CS['RidgeIntentAuthority'] = 'Core/RidgeIntent.cs'
 READERS = {file: {key for key, names in CHANNELS.items() if name in names.split()}
            for name, file in CS.items()}
 SOURCES = tuple(sorted(
@@ -130,7 +133,8 @@ def declarations(values):
     demand(set(CHANNELS) <= values.keys(), 'undeclared reader dimension')
     demand(all(name in CS for names in CHANNELS.values() for name in names.split()), 'unregistered reader')
     return {name: {'bound': size, 'unit': 'bytes per row' if name.endswith('Bytes') else 'slots',
-                   'symbol': 'Ridge' + name if name.startswith(('Layout.', 'Map.')) else 'RidgeCapacity.' + name,
+                   'symbol': name if name.startswith('DirectiveCodec.') else
+                   'Ridge' + name if name.startswith(('Layout.', 'Map.')) else 'RidgeCapacity.' + name,
                    'readers': sorted(CS[key] for key in CHANNELS.get(name, '').split())}
             for name, size in sorted(values.items())}
 
@@ -143,6 +147,9 @@ ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.m
               ast.Lt: operator.lt, ast.LtE: operator.le, ast.Eq: operator.eq}
 SIZE = {key: struct.calcsize('<' + code) for key, code in
         dict(byte='B', ushort='H', int='i', long='q', ulong='Q').items()}
+DIRECTIVE_BYTES = struct.calcsize('<B6iB')
+OWNER_QUEUE_COUNT, READ_OWNER_QUEUE_COUNT = 'byte', 'ReadByte'
+PENDING_ORDER_LIMIT = (1 << (8 * SIZE[OWNER_QUEUE_COUNT])) - 1
 
 
 @lru_cache(maxsize=512)
@@ -245,7 +252,9 @@ def source_code(raw):
 
 def uses(raw):
     source = source_code(raw)
-    return set(CHANNEL.findall(source)) | set(re.findall(r'\bRidge(Layout\.MaxSites|Map\.MaxPassages)\b', source))
+    return (set(CHANNEL.findall(source)) |
+            set(re.findall(r'\bRidge(Layout\.MaxSites|Map\.MaxPassages)\b', source)) |
+            set(re.findall(r'\bDirectiveCodec\.QueueLimit\b', source)))
 
 
 def validate_readers(readers):
@@ -706,7 +715,7 @@ def live_readers(readers, values):
     amount = values['Wire.SiteBytes']
     budget = integer(one(transfer, r'constintMaxReport=([^;]+);', 'DuelTransport'),
                      {'RidgeCapacity.Wire.Contacts': values['Wire.Contacts'],
-                      'DirectiveCodec.QueueLimit': 255, 'DirectiveCodec.Size': struct.calcsize('<B6iB')},
+                      'DirectiveCodec.QueueLimit': PENDING_ORDER_LIMIT, 'DirectiveCodec.Size': DIRECTIVE_BYTES},
                      CS['DuelTransport'])
     demand(0 < budget < 1 << 31, 'DuelTransport report budget exceeds signed lengths')
     max_rows = (budget - SIZE['int']) // amount
@@ -985,14 +994,78 @@ def check_abi(readers):
                'DuelTransport unverified ' + field)
     demand(re.search(r'\.Write\(Physical\)', peer) and re.search(r'\.ReadByte\(\)==\w+;', hello),
            'DuelTransport missing physical identity')
-    directive = readers[CS['MatchDirective']]
-    quantity(one(directive, r'constintSize=([^;]+);', 'DirectiveCodec'), {},
-             struct.calcsize('<B6iB'), 'DirectiveCodec')
-    quantity(one(directive, r'constintQueueLimit=([^;]+);', 'DirectiveCodec'), {'byte.MaxValue': 255},
-             255, 'DirectiveCodec')
     aperture = readers['Valley/Resources/Valley/RidgeAperture.hlsl']
     demand('TEXTURE2D(_RidgeApertures)' in aperture and '_RidgeApertureCount<=RIDGE_APERTURES' in aperture,
            'RidgeAperture shader projection')
+
+
+def check_pending_orders(readers, values):
+    """Check the actor FIFO in authority, owner projection and checkpoints."""
+    symbol = 'DirectiveCodec.QueueLimit'
+    limit = PENDING_ORDER_LIMIT
+    env = {symbol: limit}
+    definition = readers[CS['MatchDirective']]
+    quantity(one(definition, r'constintSize=([^;]+);', 'DirectiveCodec'), {}, DIRECTIVE_BYTES, 'DirectiveCodec')
+    quantity(one(definition, r'constintQueueLimit=([^;]+);', 'DirectiveCodec'),
+             {OWNER_QUEUE_COUNT + '.MaxValue': limit}, limit, 'DirectiveCodec')
+    values[symbol] = limit
+
+    def boundary(body, count, last, legal, where):
+        expression = r'(?<![\w.])' + re.escape(count) + r'([<>]=?)(' + re.escape(symbol) + r'\b(?:[-+][0-9_]+)?)'
+        op, rhs = one(body, expression, where)
+        for count, result in ((last, legal), (last + 1, not legal)):
+            quantity(f'{count}{op}{rhs}', env, result, where)
+
+    wire = CS['DuelLink']
+    writer = block(readers[wire], r'voidWritePose\([^()]*\)', wire)
+    rows = one(writer, r'var(\w+)=\w+\.Orders;', wire + ' owner queue')
+    length = rows + '.Length'
+    cast = r'\(' + OWNER_QUEUE_COUNT + r'\)' + re.escape(length)
+    demand(re.search(r'\.Write\((?:' + cast + r'|checked\(' + cast + r'\))\);', writer),
+           wire + ' owner queue write width')
+    boundary(writer, length, limit, False, wire + ' owner queue writer')
+    reader = block(readers[wire], r'voidReadPose\([^()]*\)', wire)
+    count = one(reader, r'int(\w+)=\w+\.' + READ_OWNER_QUEUE_COUNT + r'\(\);', wire + ' owner queue read width')
+    demand(re.search(r'newDirective\[' + count + r'\]', reader), wire + ' owner queue allocation')
+    boundary(reader, count, limit, False, wire + ' owner queue reader')
+
+    authority = CS['RidgeIntentAuthority']
+    body = block(readers[authority], r'boolRidgeIntent\([^()]*\)', authority)
+    actor = one(body, r'var(\w+)=[^;]*\bOrderActor\([^;]*;', authority + ' append actor')
+    boundary(body, actor + '.Orders?.Count', limit - 1, False, authority + ' append')
+    desk = CS['RidgeIntentDesk']
+    body = block(readers[desk], r'boolSendIntent\([^()]*\)', desk)
+    count = one(body, r'int(\w+)=\w+\.Orders\.Length;', desk + ' append count')
+    boundary(body, count, limit - 1, False, desk + ' append')
+    transport = CS['DuelTransport']
+    outcome = r'boolValidOutcome\(long\w+,inRidgeOrderResult(\w+),DuelView\w+\)'
+    result = one(readers[transport], outcome, transport)
+    outcomes = block(readers[transport], outcome, transport)
+    boundary(outcomes, result + '.Pending', limit, True, transport + ' pending receipt')
+
+    duel = CS['Duel']
+    transfer = block(readers[duel], r'voidTransferQueue\([^()]*\)', duel)
+    mobile, fixed = one(transfer, r'\.Pending\([^{}]*\{[^{}]*\},'
+                        r'RidgeStats\.Mobile\(\w+\.Kind\)\?([^:]+):([^;]+)\);', duel + ' pending transfer')
+    quantity(mobile, env, limit, duel + ' mobile pending transfer')
+    quantity(fixed, env, 0, duel + ' structure pending transfer')
+    stream = CS['MatchStream']
+    checkpoint = readers[stream]
+    aggregate = values['Walkers'] * limit
+    quantity(one(checkpoint, r'constintPendingLimit=([^;]+);', stream),
+             {**env, 'RidgeCapacity.Walkers': values['Walkers']}, aggregate, stream)
+    size, convert, bound = one(checkpoint, r'voidPending\(Queue<Directive>(\w+),Func<Directive,Directive>(\w+),'
+                               r'int(\w+)\)', stream)
+    demand(f'=>Queue({size},{convert},{bound},true);' in checkpoint, stream + ' pending checkpoint path')
+    queue = r'voidQueue<T>\(Queue<T>(\w+),Func<T,T>\w+,int(\w+),bool(\w+)\)'
+    rows, bound, actor = one(checkpoint, queue, stream)
+    transfer = block(checkpoint, queue, stream)
+    demand(f'Count({rows}.Count,{bound},{actor})' in transfer, stream + ' checkpoint queue count')
+    count = r'intCount\(int\w+,int(\w+),bool\w+\)'
+    bound = one(checkpoint, count, stream)
+    count_rows = block(checkpoint, count, stream)
+    endpoints(count_rows, bound, limit, stream, refuse=False)
+    endpoints(count_rows, 'PendingLimit', aggregate, stream, refuse=False, used=limit)
 
 
 def check_history(readers, archive, values, reserve):
@@ -1002,8 +1075,8 @@ def check_history(readers, archive, values, reserve):
     # Derive the production envelope again from its actual constant fields.
     # Keep archive_limits independent of those expressions and codec values.
     state = source('MatchState')
-    env = {'RidgeCapacity.Walkers': values['Walkers'], 'DirectiveCodec.QueueLimit': 255,
-           'DirectiveCodec.Size': struct.calcsize('<B6iB'), 'SnapshotReserve': reserve}
+    env = {'RidgeCapacity.Walkers': values['Walkers'], 'DirectiveCodec.QueueLimit': PENDING_ORDER_LIMIT,
+           'DirectiveCodec.Size': DIRECTIVE_BYTES, 'SnapshotReserve': reserve}
     for owner, field in (('MatchState', 'BlockMiB'), ('MatchState', 'BlockLimit'),
                          ('MatchState', 'IncludedQueues'), ('MatchState', 'ExtraQueues'),
                          ('MatchState', 'ExtraOrders'), ('MatchState', 'StateLimit'),
@@ -1127,8 +1200,7 @@ def trace_graph(original, slots):
 def archive_limits(walkers, included, block_mib):
     # Independent wire arithmetic. The wire check fixes the two bytes and
     # six Int32 fields. Plans and pending actor orders have separate owners.
-    directive = struct.calcsize('<B6iB')
-    per_queue = struct.calcsize('<i') + ((1 << 8) - 1) * directive
+    per_queue = SIZE['int'] + PENDING_ORDER_LIMIT * DIRECTIVE_BYTES
     block = block_mib << 20
     demand(0 < included * per_queue < block, 'included pending queues exhaust the private block')
     state = block + max(0, walkers - included) * per_queue
@@ -1175,6 +1247,7 @@ def inspect(root, capacity):
     passage_readers(sources, readers, values)
     live_readers(sources, values)
     check_abi(readers)
+    check_pending_orders(readers, values)
     check_work(sources, values)
     archive = archive_limits(seats * cap['mobile'], number('MatchState', 'IncludedQueues'),
                              number('MatchState', 'BlockMiB'))
