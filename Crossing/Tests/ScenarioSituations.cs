@@ -342,6 +342,10 @@ namespace Crossing
                 var input = Inputs(control, 0, 3);
                 var liveRecipe = new Situation("r55/paid-live", 1, Origin.Recorded);
                 var journal = control.Recording!;
+                var trace = current.Value!.matches.Single(t => ReferenceEquals(t.Capture, journal));
+                var (_, end) = ReplayExport(control, journal, control.CheckpointTerrain);
+                Require(trace.Replayed(trace.Snapshot()) && end.VerifiedGame.SaveState().SequenceEqual(control.SaveState()),
+                    "Verified export did not cover the actual live cursor.");
                 Reject<InvalidOperationException>(() => liveRecipe.Capture(new Duel(Arena.Ridge,
                     Side.Custodians, Side.FarShore, rules, survey:field)), "Untracked source supplied a branch.");
                 Reject<InvalidDataException>(() => new Situation("r55/mislabel", 1, Origin.Authored).Capture(control),
@@ -410,6 +414,7 @@ namespace Crossing
                 Require(!control.Apply(1, cancel) && control.Apply(0, cancel) && journal.InputCount == 5,
                     "The original recorder lost subsequent commands.");
                 var continued = RecordedMatch.Read(journal.Capture().Encode());
+                Require(!trace.Replayed(continued), "An earlier cursor covered commands appended after capture.");
                 continued.Verify();
                 var restoredLive = liveRecipe.Restore(capturedInput);
                 Require(continued.InputCount == 5 && continued.EndTick == 2 &&
@@ -418,6 +423,26 @@ namespace Crossing
                     restoredLive.Tick == 1 && restoredLive.SaveState().SequenceEqual(state) &&
                     restoredLive.Recording!.InputCount == 0 && Home(restoredLive).QueueTicks == paid.Duration,
                     "Continued replay or restored cut lost its exact cursor.");
+
+                Reject<InvalidOperationException>(() => ReplayExport(restoredLive, journal, field),
+                    "An independent game was allowed to verify another owner's recorder.");
+                // Finish reads the recorder's disposal snapshot. A same-tick
+                // rejection changes its input cursor without advancing time.
+                foreach (bool append in new[] { false, true })
+                {
+                    var owned = restoredLive.CaptureCheckpoint().Restore();
+                    owned.RestoreKnowledge(restoredLive.CaptureKnowledge());
+                    var writer = Record(owned, openingTerrain:field);
+                    var lease = current.Value!.matches.Single(t => ReferenceEquals(t.Capture, writer));
+                    using (writer)
+                    {
+                        ReplayExport(owned, writer, field);
+                        if (append) Require(!owned.Apply(1, cancel), "Opponent cancelled the paid ticket.");
+                    }
+                    Require(lease.Error == null && lease.Sealed != null && lease.Sealed.EndTick == restoredLive.Tick &&
+                        lease.Sealed.InputCount == (append ? 1 : 0) && lease.Replayed(lease.Sealed) == !append,
+                        "Disposal reused an older input cursor or failed to recognize its exact archive.");
+                }
 
                 Reject<ArgumentException>(() => Inputs(control, -1, 3), "Accepted malformed draw.");
                 Reject<InvalidOperationException>(() => recipe.Fork(input, Natural), "Replaced recipe callback.");

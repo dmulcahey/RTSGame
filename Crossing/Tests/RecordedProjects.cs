@@ -7,8 +7,9 @@ namespace Crossing
     {
         private const int ProjectSeed = 68231;
 
-        private static MatchRecording RecordProject(Duel d, int interval = Duel.Rate) =>
-            Scenario.Record(d, snapshotEvery: interval, fingerprintEvery: 7, seed: ProjectSeed);
+        private static MatchRecording RecordProject(Duel d, int interval = Duel.Rate, RidgeMap? openingTerrain = null) =>
+            Scenario.Record(d, snapshotEvery: interval, fingerprintEvery: 7, seed: ProjectSeed,
+                openingTerrain: openingTerrain);
 
         // A fixture replaces the entire state. Compare the live result just
         // before that edit so it cannot hide a divergence between fingerprints.
@@ -18,15 +19,14 @@ namespace Crossing
         // The fixture edits are private simulation inputs. Exercise the file
         // round trip and both playback paths, including every intervening mark.
         private static RecordedMatch ReplayProject(Duel live, MatchRecording recording,
-            int tick, int applied, (int Tick, int Applied, byte[] State) before, string scenario)
+            int tick, int applied, (int Tick, int Applied, byte[] State) before, string scenario,
+            RidgeMap? openingTerrain = null)
         {
-            var match = RecordedMatch.Read(recording.Capture().Encode());
+            var (match, cold) = Scenario.ReplayExport(live, recording, openingTerrain);
             Require(match.Staged && match.Seed == ProjectSeed && match.EndTick == live.Tick,
                 $"{scenario} lost fixture, seed or final tick");
-            // Verify the whole decoded journal from cold. Only its validated
-            // ground is shared with the independent intermediate restore.
-            var cold = new MatchCursor(match);
-            cold.Advance(match.EndTick, match.InputCount);
+            // The intermediate restore owns independent state on the same
+            // verified ground as the complete replay of the decoded journal.
             var ground = cold.VerifiedGame.CheckpointTerrain.DepositGround();
             var cursor = match.Timeline.Open(match.Timeline.At(tick, applied), ground);
             Require(ReferenceEquals(cursor.VerifiedGame.CheckpointSurvey, ground.Survey) &&

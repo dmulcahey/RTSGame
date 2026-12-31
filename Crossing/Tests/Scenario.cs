@@ -25,6 +25,14 @@ namespace Crossing
             internal RecordedMatch? Sealed;
             internal RecordedMatch? VerifiedSetup;
             internal RidgeMap? VerifiedTerrain;
+            // Only this recorder may reuse its replay. Compare all encoded
+            // inputs, marks and knowledge again at the last consumer.
+            internal byte[]? ReplayedDigest;
+            internal RecordedMatch Snapshot() => VerifiedTerrain == null
+                ? Capture.Capture() : Capture.Freeze().Export(VerifiedTerrain);
+            internal bool Replayed(RecordedMatch history) =>
+                ReferenceEquals(history, VerifiedSetup) || (ReplayedDigest != null &&
+                    SHA256.HashData(history.Encode()).AsSpan().SequenceEqual(ReplayedDigest));
             internal Exception? Error;
             internal Trace(Duel game, MatchRecording capture, string origin)
             { Game = game; Capture = capture; Origin = origin; }
@@ -34,7 +42,7 @@ namespace Crossing
                 if (Sealed != null) return;
                 try
                 {
-                    Sealed = Capture.Capture();
+                    Sealed = Snapshot();
                     // An actor lease can end before suite verification. Compare
                     // its last live seat reports while the owner still exists.
                     Situation.CheckResult(Game, Capture, Sealed);
@@ -542,7 +550,7 @@ namespace Crossing
 
         // A diagnostics observer may report a completed prefix. It cannot
         // skip any check, choose the cursor or change the expected end.
-        internal static void VerifyHistory(RecordedMatch history, Action<int,int>? progress, RidgeMap? verifiedTerrain = null)
+        internal static MatchCursor VerifyHistory(RecordedMatch history, Action<int,int>? progress, RidgeMap? verifiedTerrain = null)
         {
             using var timing = TimingVerification();
             // Only the checked terrain may be shared. Always reconstruct the
@@ -552,7 +560,7 @@ namespace Crossing
             if (progress == null)
             {
                 cursor.Advance(history.EndTick, history.InputCount);
-                return;
+                return cursor;
             }
             int end = history.EndTick;
             int through = history.StartTick;
@@ -562,6 +570,25 @@ namespace Crossing
                 cursor.Advance(through, through == end ? history.InputCount : history.Position(through));
                 progress(cursor.Tick, end);
             } while (through < end);
+            return cursor;
+        }
+
+        // A project already asks for a complete replay of the exported file
+        // and a separate intermediate restore. Credit only the first replay.
+        internal static (RecordedMatch Match, MatchCursor End) ReplayExport(
+            Duel live, MatchRecording recording, RidgeMap? openingTerrain)
+        {
+            using var timing = TimingVerification();
+            if (!ReferenceEquals(live.Recording, recording))
+                throw new InvalidOperationException("Replay export requires this live game's recorder.");
+            var trace = current.Value?.matches.SingleOrDefault(t =>
+                ReferenceEquals(t.Capture, recording) && ReferenceEquals(t.Game, live));
+            var source = recording.Freeze().Export(openingTerrain ?? live.CheckpointTerrain.DepositGround());
+            byte[] bytes = source.Encode();
+            var match = RecordedMatch.Read(bytes, live.Scale, out var ground, openingTerrain: openingTerrain);
+            var end = VerifyHistory(match, current.Value?.reportVerification, ground);
+            if (trace != null) trace.ReplayedDigest = SHA256.HashData(bytes);
+            return (match, end);
         }
 
         private Action<int,int>? reportVerification;
@@ -580,8 +607,8 @@ namespace Crossing
                 try
                 {
                     if (trace.Error != null) throw trace.Error;
-                    var history = trace.Sealed ?? trace.Capture.Capture();
-                    if (!ReferenceEquals(history, trace.VerifiedSetup))
+                    var history = trace.Sealed ?? trace.Snapshot();
+                    if (!trace.Replayed(history))
                         VerifyHistory(history, reportVerification, trace.VerifiedTerrain);
                     Situation.CheckResult(trace.Game, trace.Capture, history);
                     if (history.Staged) staged++;
