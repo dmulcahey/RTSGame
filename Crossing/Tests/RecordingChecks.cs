@@ -219,45 +219,101 @@ namespace Crossing
             Console.WriteLine($"PASS controller scratch grew {small.Length} to {grown.Length}, reused after shrink, checkpoint {expected.Length}");
         }
 
-        internal static void RecordingChecks()
+        private const int RecordingWatchSeed=68231,RecordingWatchDraw=7;
+        private const int RecordingWatchSnapshot=701,RecordingWatchFingerprint=107;
+        private const int RecordingWatchCut=5*RecordingWatchSnapshot,RecordingWatchEnd=4561;
+        internal sealed record RecordingWatchInputs(int Tick,int Applied);
+
+        private static void AdvanceRecordingWatch(Duel game,int through)
         {
-            int seed = 68231;
-            var map = RidgeMap.Generate(seed);
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, survey:map, deployments:7);
-            using var recorder = game.Record(701, 107, watch:true);
-            for (int i = 0; i < 4561; i++)
+            for (int i=game.Tick;i<through;i++)
             {
                 game.WatchTick((i & 2) != 0);
                 if (i % 11 == 0) _ = game.WatchReport(i % 3 - 1);
             }
+            Require(game.Tick==through,"Watch stopped before the recorded boundary");
+        }
+
+        internal static (Duel Game,RecordingWatchInputs Inputs) AuthorRecordingWatchPrefix()
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(RecordingWatchSeed));
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:survey,deployments:RecordingWatchDraw);
+            var recorder=Scenario.Record(game,RecordingWatchSnapshot,RecordingWatchFingerprint,
+                watch:true,seed:RecordingWatchSeed);
+            AdvanceRecordingWatch(game,RecordingWatchCut);
+            Console.WriteLine($"WATCH_PREFIX tick={game.Tick} applied={recorder.InputCount}");
+            return (game,new RecordingWatchInputs(game.Tick,recorder.InputCount));
+        }
+
+        internal static bool AtRecordingWatchPrefix(Duel game,RecordingWatchInputs inputs) =>
+            inputs.Tick==RecordingWatchCut && inputs.Applied>0 && game.Tick==inputs.Tick && game.Map==Arena.Ridge &&
+            game.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)) &&
+            game.StartDraw==RecordingWatchDraw && game.SourceSeed==RecordingWatchSeed && !game.StagedSource &&
+            game.CanWatch && !game.Paused && game.AllActiveSeatsReady && game.Winner==RidgeOutcome.Playing &&
+            game.Config.Equals(RidgeConfig.Standard) &&
+            game.CheckpointTerrain.MatchesDraw(RecordingWatchSeed,false,game.Config.CoverCount);
+
+        internal static void VerifyRecordingWatchPrefixHistory(Duel game,RecordedMatch cut)
+        {
+            var last=cut.Marks[^1];
+            Require(!cut.Staged && cut.Seed==RecordingWatchSeed && cut.StartTick==0 && cut.EndTick==game.Tick &&
+                cut.SnapshotEvery==RecordingWatchSnapshot && cut.FingerprintEvery==RecordingWatchFingerprint &&
+                cut.CheckpointCount==1+RecordingWatchCut/RecordingWatchSnapshot && last.HasState &&
+                last.Tick==RecordingWatchCut && last.Applied==cut.InputCount &&
+                cut.Inputs.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
+                cut.Inputs.Count(i=>i.Origin==InputOrigin.Controller)>5 &&
+                cut.Inputs.Count(i=>i.Origin==InputOrigin.Decision)>5,
+                "The saved Watch prefix changed its real controller history or scheduled checkpoints");
+            var readiness=cut.Inputs.Where(i=>i.Origin==InputOrigin.Controller &&
+                i.Tick==0 && i.Order.Action==Maneuver.Commit).ToArray();
+            Require(readiness.Length==2 && readiness.Select(i=>i.Seat).SequenceEqual(new[]{0,1}) &&
+                readiness.All(i=>i.Accepted && i.Order.Same(Ready)),
+                "The saved Watch prefix did not preserve the original controller deployment order");
+        }
+
+        internal static void RecordingChecks()
+        {
+            var (game,inputs)=Scenario.Situation.Load<RecordingWatchInputs>("recording-watch-prefix",
+                startGameplay:false);
+            using var recorder=game.Recording!;
+            Require(recorder.InputCount==inputs.Applied,"Watch continuation lost the original input cursor");
+            using (Scenario.TimedGameplay(game,"recording-watch-suffix")) AdvanceRecordingWatch(game,RecordingWatchEnd);
             var original = recorder.Capture();
             StreamingFingerprint(game, original);
             var bytes = CheckedArchive(original, measure:true);
             var match = RecordedMatch.Decode(bytes);
-            Require(match.Seed == seed && match.StartTick == 0 && match.EndTick == game.Tick &&
-                match.CheckpointCount == 7 && match.FingerprintEvery == 107 &&
-                match.SnapshotEvery == 701 && original.FinalFingerprint == match.FinalFingerprint, "Lost match metadata");
+            Require(match.Seed == RecordingWatchSeed && match.StartTick == 0 && match.EndTick == game.Tick &&
+                match.CheckpointCount == 7 && match.FingerprintEvery == RecordingWatchFingerprint &&
+                match.SnapshotEvery == RecordingWatchSnapshot && original.FinalFingerprint == match.FinalFingerprint,
+                "Lost match metadata");
             match.Verify();
             int orders = match.Inputs.Count(i => i.Origin == InputOrigin.Controller);
             int plans = match.Inputs.Count(i => i.Origin == InputOrigin.Decision);
             Require(orders > 5 && plans > 5 && match.Inputs.Any(i => i.Order.Action == Maneuver.Commit &&
                 i.Origin == InputOrigin.Controller && i.Tick == 0), "Controller decisions or attempts lost");
             var cursor = match.Open(2214);
-            Require(cursor.RestoredTick == 2103 && cursor.Tick == 2214 && cursor.Game.StartDraw == 7, "Nearest preceding checkpoint");
+            Require(cursor.RestoredTick == 2103 && cursor.Tick == 2214 && cursor.Game.StartDraw == RecordingWatchDraw,
+                "Nearest preceding checkpoint");
+            var terrain=cursor.Game.CheckpointTerrain;
             cursor.Seek(73);
             Require(cursor.RestoredTick == 0 && cursor.Tick == 73, "Rewind before first checkpoint");
             cursor.Seek(match.EndTick);
             Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()), "Last checkpoint suffix disagrees");
-            var alternative = match.Fork(2231);
-            alternative.WatchTick();
-            var expected = match.Fork(2231);
-            expected.WatchTick();
+            Duel Branch(int tick) => match.Timeline.Open(match.Timeline.At(tick,-1),terrain).Game;
+            var alternative = Branch(2231);
+            using (Scenario.TimedGameplay(alternative,"recording-first-fork")) alternative.WatchTick();
+            var expected = Branch(2231);
+            using (Scenario.TimedGameplay(expected,"recording-second-fork")) expected.WatchTick();
             Require(alternative.SaveState().SequenceEqual(expected.SaveState()), "Restored controller memory");
-            Require(alternative.Apply(1, new Directive(Maneuver.Concede)) && alternative.Winner == 0 &&
-                match.Fork(2232).Winner == -1 && game.Winner == -1, "Fork wrote through");
+            bool conceded;
+            using (Scenario.TimedGameplay(alternative,"recording-fork-withdrawal"))
+                conceded=alternative.Apply(1,new Directive(Maneuver.Concede));
+            Require(conceded && alternative.Winner == 0 &&
+                Branch(2232).Winner == -1 && game.Winner == -1, "Fork wrote through");
             int count = match.InputCount;
-            game.WatchTick();
-            Require(match.InputCount == count && match.EndTick == 4561, "Live continuation changed sealed history");
+            // Keep the live recorder attached through the independent fork and archive checks.
+            using (Scenario.TimedGameplay(game,"recording-live-continuation")) game.WatchTick();
+            Require(match.InputCount == count && match.EndTick == RecordingWatchEnd, "Live continuation changed sealed history");
 
             static void Reject(byte[] bad, string reason)
             {
@@ -288,7 +344,7 @@ namespace Crossing
             match.Inputs.SetForTest(0,new MatchInput(first.Tick, first.Seat, first.Order, first.Origin, !first.Accepted));
             try { match.Verify(); throw new Exception("Missed divergent acceptance"); }
             catch (InvalidDataException e) { Require(e.Message.Contains("tick 0, operation 0"), "Incorrect first divergence"); }
-            Console.WriteLine($"PASS Watch {game.BoardCode}, seed {seed}, {orders} controller inputs, {plans} decisions, " +
+            Console.WriteLine($"PASS Watch {game.BoardCode}, seed {RecordingWatchSeed}, {orders} controller inputs, {plans} decisions, " +
                 $"{match.CheckpointCount} checkpoints, {match.FingerprintCount} fingerprints, {bytes.Length} bytes");
         }
 

@@ -427,6 +427,9 @@
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ],
+    "SCENARIOS.DuelChecks.RecordingChecks": [
+      "recording-watch-prefix"
+    ],
     "SHARED_ROUTE.BerthOrders": [
       "shared-route-berth-orders"
     ],

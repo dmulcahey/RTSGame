@@ -16,18 +16,23 @@ namespace Crossing
             // Authoring and the expensive prefix proof are explicit operations.
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
-                string Boundary, Func<Duel, object, bool> AtBoundary, int HistoryInputs,
+                string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
                 Action<Duel, RecordedMatch>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
-                Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null) where T : class
+                Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
+                Func<T,int>? historyCursor = null) where T : class
             {
                 // An initial shot or a held simulation step can be a required
                 // prefix even when no commands were submitted.
-                if (historyInputs < 0 || historyInputs.HasValue != (verifyHistory != null))
+                // Real controller histories have variable-length command streams.
+                // Bind their tracked input cursor, cut and independent history checks together.
+                if (historyInputs < 0 || (historyInputs.HasValue && historyCursor != null) ||
+                    (historyInputs.HasValue || historyCursor != null) != (verifyHistory != null))
                     throw new ArgumentException("A recorded prefix needs both its input count and its independent checks.");
                 return new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
-                    boundary, (game, values) => atBoundary(game, (T)values), historyInputs ?? 0, verifyHistory, scale);
+                    boundary, (game, values) => atBoundary(game, (T)values),
+                    values => historyCursor == null ? historyInputs ?? 0 : historyCursor((T)values), verifyHistory, scale);
             }
 
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
@@ -263,6 +268,9 @@ namespace Crossing
                             "Housed worker and observed wreck before reserving bridge escrow",
                             (d,x) => DuelChecks.AtRecoverySelectionCut(d, x, seat), historyInputs:9,
                             verifyHistory:(d,cut) => DuelChecks.VerifyRecoverySelectionHistory(d, cut, seat)));
+                recipes.Add("recording-watch-prefix", Define(DuelChecks.AuthorRecordingWatchPrefix,
+                    "Real Watch history through its tick-3505 checkpoint", DuelChecks.AtRecordingWatchPrefix,
+                    historyCursor:x => x.Applied, verifyHistory:DuelChecks.VerifyRecordingWatchPrefixHistory));
                 recipes.Add("combat-archive-projectile-flight",
                     Define(DuelChecks.AuthorProjectileFlightArchive,
                         "Quiet minimum-speed Watch before staging archive flight grammar",
@@ -388,9 +396,9 @@ namespace Crossing
                 { IncludeFields = true, WriteIndented = true };
             private static byte[] Details(Recipe recipe, object values) =>
                 JsonSerializer.SerializeToUtf8Bytes(values, recipe.Shape, Shapes);
-            private static byte[] Expected(Recipe recipe) => Encoding.UTF8.GetBytes(Json(new
+            private static byte[] Expected(Recipe recipe, object values) => Encoding.UTF8.GetBytes(Json(new
             {
-                boundary = recipe.Boundary, applied = recipe.HistoryInputs,
+                boundary = recipe.Boundary, applied = recipe.HistoryInputs(values),
                 inputType = recipe.Shape.Name
             }));
             private static byte[] Source(string id, RecordedMatch cut, byte[] recording, byte[] inputs, byte[] expected) =>
@@ -433,7 +441,7 @@ namespace Crossing
                 var values = JsonSerializer.Deserialize(inputs, recipe.Shape, Shapes) ??
                     throw new InvalidDataException($"Missing situation inputs for {id}.");
                 var bytes = Leaf("original.rcm", RecordedMatch.FileLimit);
-                var expected = Expected(recipe);
+                var expected = Expected(recipe, values);
                 var source = Leaf("source.json");
                 if (original != null && !bytes.SequenceEqual(original) || authored != null && !inputs.SequenceEqual(authored) ||
                     !inputs.SequenceEqual(Details(recipe, values)) || !Leaf("expected.json").SequenceEqual(expected))
@@ -447,7 +455,7 @@ namespace Crossing
                 if (cut.Staged && cut.StartTick == 0 && cut.InputCount == 0 && cut.Timeline.Knowledge.WindowBytes == 0)
                     throw new InvalidDataException($"Staged opening {id} lacks original seat knowledge.");
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
-                    cut.InputCount != recipe.HistoryInputs)
+                    cut.InputCount != recipe.HistoryInputs(values))
                     throw new InvalidDataException($"Stale or mismatched situation {id}.");
                 // Authoring already requires a forward verification from the
                 // opening. Use that cursor's end state for the boundary and
@@ -715,7 +723,7 @@ namespace Crossing
                         throw new InvalidDataException($"Author missed {id}: {recipe.Boundary}.");
                     var bytes = cut.Encode();
                     var inputs = Details(recipe, values);
-                    var expected = Expected(recipe);
+                    var expected = Expected(recipe, values);
                     if (save)
                     {
                         if (Directory.Exists(directory)) throw new IOException("Use a new fixture directory.");
