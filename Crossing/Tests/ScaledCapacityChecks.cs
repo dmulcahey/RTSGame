@@ -200,11 +200,16 @@ namespace Crossing
             d.Step();
         }
 
-        private static Duel CapacityReplay(MatchRecording recorder, Duel d)
+        private static Duel CapacityReplay(MatchRecording recorder, Duel d, RidgeMap? verifiedTerrain = null)
         {
-            var history = RecordedMatch.Read(recorder.Capture().Encode(),d.Scale);
-            history.Verify();
-            var fork = history.Fork(d.Tick);
+            using var verification = Scenario.TimingVerification();
+            var history = RecordedMatch.Read(recorder.Capture().Encode(),d.Scale,out var decodedTerrain,
+                openingTerrain:verifiedTerrain);
+            // Keep cold controls cold. An equivalent sibling may use the
+            // terrain the reader just checked against its own archive.
+            var terrain = verifiedTerrain == null ? null : decodedTerrain;
+            Scenario.VerifyHistory(history,progress:null,verifiedTerrain:terrain);
+            var fork = history.Timeline.Open(history.Timeline.At(d.Tick),terrain).VerifiedGame;
             Require(fork.SaveState().SequenceEqual(d.SaveState()), "Restored capacity state differs");
             return fork;
         }
@@ -749,9 +754,17 @@ namespace Crossing
             Advance(d, 10);
             Require(Actor(d,0,labs[0]).Lab.Left == 20 && Actor(d,0,labs[1]).Lab.Left == 30 &&
                 Actor(d,0,labs[2]).Lab.Left == 20, "A stopped lab blocked unrelated work");
-            CheckStudyCheckpoint(d,labs[0],labs[1]);
+            using(Scenario.TimingVerification()) CheckStudyCheckpoint(d,labs[0],labs[1]);
             var fork = CapacityReplay(history, d);
-            var casualty = history.Capture().Fork(d.Tick);
+            var verifiedTerrain=fork.CheckpointTerrain;
+            MatchTimeline activeStudies;
+            using(Scenario.TimingVerification()) activeStudies=history.Capture().Timeline;
+            Duel StudySibling()
+            {
+                using var verification=Scenario.TimingVerification();
+                return activeStudies.Open(activeStudies.End,verifiedTerrain).VerifiedGame;
+            }
+            var casualty = StudySibling();
             int beforeLoss = casualty.View(0).Stock;
             casualty.StrikeSite(labs[0]);
             var beforeSettlement=Duel.RestoreState(casualty.SaveState(),casualty.Scale);
@@ -762,7 +775,7 @@ namespace Crossing
             Require(casualty.View(0).Stock == beforeLoss && casualty.View(0).ResearchSite == labs[1] &&
                 Actor(casualty,0,labs[2]).Lab.Left == 19 && !casualty.View(0).Siege,
                 "Destroying one lab refunded the order, unlocked the project or lost independent work");
-            var terminal=history.Capture().Fork(d.Tick);
+            var terminal=StudySibling();
             terminal.StrikeSite(labs[0]);
             foreach(var rival in terminal.View(1).Units.Where(u=>u.Seat==1))
                 terminal.StrikeSite(rival.Id);
@@ -791,13 +804,18 @@ namespace Crossing
             int restarted=branch.InputCount;
             Require(!fork.Apply(0,new Directive(Maneuver.Research,labs[1],RidgeAdvance.Tools)),
                 "Duplicate study admitted");
-            var replay=RecordedMatch.Read(branch.Capture().Encode(),fork.Scale);
-            replay.Verify();
-            var cursor=replay.Open(fork.Tick,cancelled);
+            MatchCursor cursor;
+            using(Scenario.TimingVerification())
+            {
+                var replay=RecordedMatch.Read(branch.Capture().Encode(),fork.Scale,out var terrain,
+                    openingTerrain:verifiedTerrain);
+                Scenario.VerifyHistory(replay,progress:null,verifiedTerrain:terrain);
+                cursor=replay.Timeline.Open(replay.Timeline.At(fork.Tick,cancelled),terrain);
+            }
             var refunded=cursor.Observe(0);
             Require(refunded.Stock==stock+100 && refunded.Rare==rare+15 &&
                 refunded.ReportedContact(labs[1])!.Lab.Id==0,"Original two-currency refund lost on seek");
-            cursor.Advance(fork.Tick,restarted);
+            using(Scenario.TimingVerification()) cursor.Advance(fork.Tick,restarted);
             var replacement=cursor.Observe(0);
             var newLab=replacement.ReportedContact(labs[1])!;
             Require(replacement.ResearchSite==labs[0] && replacement.ResearchTicks==20 &&
@@ -813,7 +831,7 @@ namespace Crossing
                 d.View(0).ResearchSite == labs[1] && d.View(0).ResearchTicks == 10, "Independent completion or study summary");
             Advance(d,10);
             Require(d.View(0).Fit == RidgeAdvance.Tools && d.View(0).Research == 0, "Restored lab failed to finish once");
-            CapacityReplay(history, d);
+            CapacityReplay(history,d,verifiedTerrain);
             Console.WriteLine("PASS independent siege, equipment and network studies, doctrine lock, per-site pause and original refund");
         }
 
