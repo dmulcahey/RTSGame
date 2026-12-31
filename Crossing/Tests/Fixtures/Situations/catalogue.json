@@ -319,6 +319,11 @@
     "SHARED_ROUTE.WatchFields": [
       "shared-route-watch-fields"
     ],
+    "SHELTER_REPORTS.ShelterReports": [
+      "shelter-report-procession",
+      "shelter-report-hq",
+      "shelter-report-roster"
+    ],
     "SIGHTING_GAP.sight.dense-all": [
       "sight-dense"
     ],

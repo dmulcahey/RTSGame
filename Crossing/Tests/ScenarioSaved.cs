@@ -224,6 +224,12 @@ namespace Crossing
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
+                recipes.Add("shelter-report-procession", Define(DuelChecks.AuthorShelterProcession,
+                    "Staged Procession before opening its workshop and the first boarding attempt", DuelChecks.AtShelterProcessionCut));
+                recipes.Add("shelter-report-hq", Define(DuelChecks.AuthorShelterHq,
+                    "Damaged Worker at the open HQ door before requesting shelter", DuelChecks.AtShelterHqCut));
+                recipes.Add("shelter-report-roster", Define(DuelChecks.AuthorShelterReportRoster,
+                    "All eight Watch seats committed before detached shelter reports", DuelChecks.AtShelterReportRosterCut));
                 recipes.Add("shared-route-berth-orders", Define(DuelChecks.AuthorBerthOrders,
                     "Ready loaded Skimmer before ordered berth claims", DuelChecks.AtBerthOrdersCut));
                 recipes.Add("shared-route-movement-profiles", Define(DuelChecks.AuthorMovementProfiles,

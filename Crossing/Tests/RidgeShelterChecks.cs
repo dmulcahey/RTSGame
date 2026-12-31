@@ -134,11 +134,12 @@ namespace Crossing
         private static void ShelterAdmissionChecks()
         {
             ProcessionBoardingChecks();
-            var d=DeployedMatch(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1),(ShelterKey("evacPercent"),50)));
-            var home=Own(d,0,Hull.Base);
-            int crew=Own(d,0,Hull.Worker).Id, guard=Own(d,0,Hull.Patrol).Id;
+            const string id="shelter-report-hq";
+            var (d,cut)=Scenario.Situation.Load<ShelterHqInputs>(id,startGameplay:false);
+            var home=Actor(d,0,cut.Home);
+            int crew=cut.Crew,guard=cut.Guard;
             int threshold=(home.Maximum*d.Config.EvacPercent+99)/100;
-            d.StageDoor(home.Id,crew);
+            using var timed=Scenario.TimedGameplay(d,id);
             void Check(int expected)
             {
                 var view=ShelterPacket(d,0);
@@ -171,6 +172,32 @@ namespace Crossing
             Require(!d.Apply(0,new Directive(Maneuver.Shelter,guard,home.Id)),"Occupied bunk admitted another crew");
         }
 
+        internal sealed record ShelterHqInputs(int Home,int Crew,int Guard);
+
+        internal static (Duel Game,ShelterHqInputs Inputs) AuthorShelterHq()
+        {
+            var config=Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1),(ShelterKey("evacPercent"),50));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Deployment readiness");
+            var home=Own(d,0,Hull.Base);
+            int crew=Own(d,0,Hull.Worker).Id,guard=Own(d,0,Hull.Patrol).Id;
+            d.StageDoor(home.Id,crew);
+            return (d,new ShelterHqInputs(home.Id,crew,guard));
+        }
+
+        internal static bool AtShelterHqCut(Duel d,ShelterHqInputs cut)
+        {
+            if(d.Solo || !d.Participants.Paired || !d.AllActiveSeatsReady || !d.StagedSource ||
+                d.Winner!=RidgeOutcome.Playing || d.Config.Fog || d.Config.Bunks!=1 || d.Config.EvacPercent!=50) return false;
+            var view=d.View(0);
+            return view.Residents.Length==0 &&
+                view.ReportedContact(cut.Home) is { Seat:0,Kind:Hull.Base,HoldPost:false } &&
+                view.ReportedContact(cut.Guard) is { Seat:0,Kind:Hull.Patrol,BoardingId:0 } &&
+                view.ReportedContact(cut.Crew) is { Seat:0,Kind:Hull.Worker,State:Work.Idle,BoardingId:0,Veteran:1 } crew &&
+                crew.Health==crew.Maximum-5;
+        }
+
         private static void ProcessionBoardingChecks()
         {
             bool caught=false;
@@ -179,11 +206,11 @@ namespace Crossing
             Require(caught,"Idle Procession with an active path escaped the projection check");
 
             const int seat=0;
-            var (d,host,_,_,_)=ProjectRoad(seat,Hull.Procession);
+            const string id="shelter-report-procession";
+            var (d,cut)=Scenario.Situation.Load<ShelterProcessionInputs>(id,startGameplay:false);
+            int host=cut.Host,crew=cut.Crew;
             var start=Actor(d,seat,host);
-            // Reuse the open workshop approach and lane in ConcourseCheck.
-            const int approach=21000;
-            int crew=d.StageLandmarkActor(seat,Hull.Worker,start.X+approach,start.Y);
+            using var timed=Scenario.TimedGameplay(d,id);
             ProjectOp(d,seat,host,FieldOp.Service);
             d.Step();
             void Check(Work state,int room)
@@ -214,9 +241,33 @@ namespace Crossing
             Order(d,seat,Maneuver.Stop,host);
             Check(Work.Idle,d.Config.Bunks);
             Order(d,seat,Maneuver.Shelter,crew,host);
-            int budget=2*Rate*(1+approach/d.Config.Speed(Hull.Worker,d.View(seat).Own));
+            int budget=2*Rate*(1+WorkshopApproach/d.Config.Speed(Hull.Worker,d.View(seat).Own));
             Until(d,budget,()=>d.View(seat).Residents.Any(r=>r.Id==crew && r.Host==host),
                 "Parked Procession did not admit the same crew");
+        }
+
+        internal sealed record ShelterProcessionInputs(int Host,int Crew);
+
+        internal static (Duel Game,ShelterProcessionInputs Inputs) AuthorShelterProcession()
+        {
+            const int seat=0;
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(ProjectSeed));
+            var (d,host,_,_,_)=ProjectRoad(seat,Hull.Procession,survey:survey);
+            var start=Actor(d,seat,host);
+            int crew=d.StageLandmarkActor(seat,Hull.Worker,start.X+WorkshopApproach,start.Y);
+            return (d,new ShelterProcessionInputs(host,crew));
+        }
+
+        internal static bool AtShelterProcessionCut(Duel d,ShelterProcessionInputs cut)
+        {
+            if(d.Solo || !d.Participants.Paired || !d.AllActiveSeatsReady || !d.StagedSource ||
+                d.Winner!=RidgeOutcome.Playing || d.Config.Fog || d.SourceSeed!=ProjectSeed) return false;
+            var view=d.View(0);
+            return view.Own==Side.Custodians && view.HomeWorks.Online && view.Residents.Length==0 &&
+                view.ReportedContact(cut.Host) is { Seat:0,Kind:Hull.Procession,State:Work.Idle,HoldPost:false } host &&
+                host.Detail.Mode==FieldOp.None &&
+                view.ReportedContact(cut.Crew) is { Seat:0,Kind:Hull.Worker,State:Work.Idle,BoardingId:0 } crew &&
+                (crew.X,crew.Y)==(host.X+WorkshopApproach,host.Y);
         }
 
         // Stage only the completed facility at a legal free-placement site.

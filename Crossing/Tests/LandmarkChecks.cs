@@ -49,13 +49,13 @@ namespace Crossing
 
         private static (Duel Game, int Unit, int Near, int Far, int Lot) ProjectRoad(
             int seat, Hull kind, Hull payload = Hull.Radiator, bool fog = false, bool river = false, bool solo = false,
-            bool firstExit = false)
+            bool firstExit = false,RidgeMap? survey = null)
         {
             bool custodians = kind == Hull.Procession;
             // Both widths see a contested field installation. Ordinary haul
             // controls stay on their original unmodified production draw.
-            var map=river ? PassageBoard(m=>FieldSlot(m,i=>ClearFreightSpan(m,i))>=0,
-                "freight handoff",seat==1,ProjectSeed) : RidgeMap.Generate(ProjectSeed);
+            var map=survey ?? (river ? PassageBoard(m=>FieldSlot(m,i=>ClearFreightSpan(m,i))>=0,
+                "freight handoff",seat==1,ProjectSeed) : RidgeMap.Generate(ProjectSeed));
             var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;

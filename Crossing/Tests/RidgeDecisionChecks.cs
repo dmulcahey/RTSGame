@@ -232,7 +232,7 @@ namespace Crossing
 
         // Deliberately reverse the ID and report order for both workers and
         // equally distant shelters. Reject the first input even with open beds.
-        internal static void CheckShelterReport(DuelView view)
+        internal static int CheckShelterReport(DuelView view,BinaryWriter evidence)
         {
             var origin=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Worker &&
                 view.Layout.FireLine(c.X,c.Y,c.X,c.Y));
@@ -266,6 +266,7 @@ namespace Crossing
             if(view.Residents.Length==0 || sight-3<=view.Config.Reach(gun.Kind) || !view.Hostile(gun.Seat))
                 throw new Exception("Missing incoming and departing occupants or exposed worker control");
 
+            int commands=0;
             void Check(Contact? target,bool rejectAll=false,Contact? retry=null)
             {
                 int attempts=0;
@@ -275,7 +276,11 @@ namespace Crossing
                     if(seat!=view.Seat || expected==null || attempts>=workers.Length ||
                         !order.Equals(new Directive(Maneuver.Shelter,workers[attempts].Id,expected.Id)))
                         throw new Exception($"Unexpected shelter input {attempts} for {seat}: {order.Unit} to {order.X}");
-                    return ++attempts==2 && !rejectAll;
+                    bool allow=++attempts==2 && !rejectAll;
+                    DirectiveCodec.Write(evidence,order);
+                    evidence.Write(allow);
+                    commands++;
+                    return allow;
                 }
                 var checkedDoors=new System.Collections.Generic.HashSet<int>();
                 bool SafeDoor(Contact host,int clearance)
@@ -292,6 +297,8 @@ namespace Crossing
                     plan.Priced!=(accepted==null) || plan.Alloy!=view.Stock || plan.Rare!=view.Rare ||
                     !plan.Boarding(reserved.Id) || target!=null && !checkedDoors.Contains(target.Id))
                     throw new Exception($"Shelter retries, reservation or balance changed for seat {view.Seat}");
+                evidence.Write(attempts);
+                evidence.Write(accepted?.Id ?? 0);
             }
             Check(first,rejectAll:true);
             Check(first);
@@ -312,6 +319,7 @@ namespace Crossing
             first.HoldPost=false;
             first.BuildTicks=1;
             Check(null);
+            return commands;
         }
 
         private sealed partial class RidgeOpponent
@@ -1044,12 +1052,45 @@ namespace Crossing
         internal static void ShelterReports()
         {
             ShelterAdmissionChecks();
-            var game=MatchFixtures.Create(RidgeCapacity.Participants,computers:true);
-            game.WatchTick();
+            const string id="shelter-report-roster";
+            var (game,inputs)=Scenario.Situation.Load<ShelterReportRosterInputs>(id,startGameplay:false,compareRecording:false);
             Require(game.AllActiveSeatsReady && game.Tick==1,"Missing committed shelter reports");
-            for(int seat=0;seat<game.SeatCount;seat++) Duel.CheckShelterReport(game.View(seat));
+            Scenario.Situation.CompareDirect(id,inputs,game,"all-seat-shelter-decisions",()=>
+            {
+                using var bytes=new MemoryStream();
+                using var evidence=new BinaryWriter(bytes);
+                int commands=0;
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    evidence.Write(seat);
+                    commands+=Duel.CheckShelterReport(game.View(seat),evidence);
+                }
+                evidence.Flush();
+                return (bytes.ToArray(),commands);
+            },validEndReport:true);
             Console.WriteLine($"PASS {game.SeatCount} seats, ordered shelter retries, door checks and same-tick reservations");
         }
+
+        internal sealed record ShelterReportRosterInputs(int Seats);
+
+        internal static (Duel Game,ShelterReportRosterInputs Inputs) AuthorShelterReportRoster()
+        {
+            const int seats=RidgeCapacity.Participants;
+            var people=new RidgeRoster(MatchFixtures.People(seats,computers:true));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(people));
+            var game=new Duel(new RidgeDeployment(people,survey,MatchFixtures.Rules(seats)));
+            _=Scenario.Record(game,watch:true);
+            game.WatchTick();
+            Require(game.AllActiveSeatsReady && game.Tick==1,"Missing committed shelter reports");
+            return (game,new ShelterReportRosterInputs(game.SeatCount));
+        }
+
+        internal static bool AtShelterReportRosterCut(Duel game,ShelterReportRosterInputs inputs)=>
+            inputs.Seats==RidgeCapacity.Participants && game.SeatCount==inputs.Seats && game.Tick==1 &&
+            game.AllActiveSeatsReady && game.CanWatch && !game.StagedSource &&
+            game.Winner==RidgeOutcome.Playing && game.ActiveMask==game.Participants.All &&
+            game.Participants.SameAs(new RidgeRoster(MatchFixtures.People(inputs.Seats,computers:true))) &&
+            game.Config.Equals(MatchFixtures.Rules(inputs.Seats));
 
         // Deliberate dense staging after legal deployment. Replay cannot
         // test planning, so force fresh decisions on both restored branches.

@@ -1271,6 +1271,7 @@ class Batches(unittest.TestCase):
             "BOARD_LIBRARY": {"DuelChecks.BoardLibraryChecks": ["deposit-access", "fresh-coast.inlet-1C"],
                               "DuelChecks.ShoreAgreement": ["shore.dispatch"],
                               "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
+            "SHELTER_REPORTS": {"DuelChecks.ShelterReports": ["ShelterReports"]},
             "SIGHTING_GAP": {"DuelChecks.SightingGapChecks": ["sight.dense-all", "sight.dense-mixed"]},
             "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
             "TIMELINE": {"DuelChecks.TimelineChecks": ["TimelineCursorChecks", "RetainedKnowledgeChecks"]},
