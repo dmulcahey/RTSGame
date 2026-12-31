@@ -205,14 +205,20 @@ namespace Crossing
                     "Two paid Scout sweeps before the first watched live planning decision", DuelChecks.AtRecordedScoutMarchCut));
                 recipes.Add("shared-route-bridge-march", Define(DuelChecks.AuthorBridgeMarch,
                     "Both Patrols and the unseen worker at their reached pursuit starts", DuelChecks.AtBridgeMarchCut));
+                recipes.Add("shared-route-shore-rain", Define(DuelChecks.AuthorShoreRain,
+                    "Crews at dock site and bridge before placing the dock", DuelChecks.AtShoreRainCut));
                 recipes.Add("shared-route-prepared-march", Define(DuelChecks.AuthorPreparedMarch,
                     "Fitted workers before prepared orders and scoped speed changes", DuelChecks.AtPreparedMarchCut));
+                recipes.Add("shared-route-paid-scout-approaches", Define(DuelChecks.AuthorPaidScoutApproaches,
+                    "Both paid Scouts released through their production doors before March", DuelChecks.AtPaidScoutApproachesCut));
                 foreach (var kind in new[] { "point", "elevated-standard", "elevated-short", "elevated-flat",
                         "pending", "roster", "allied", "scout" })
                     recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
+                recipes.Add("shared-route-berth-orders", Define(DuelChecks.AuthorBerthOrders,
+                    "Ready loaded Skimmer before ordered berth claims", DuelChecks.AtBerthOrdersCut));
                 recipes.Add("shared-route-movement-profiles", Define(DuelChecks.AuthorMovementProfiles,
                     "Two issued Patrol marches before personal and rule speed edits", DuelChecks.AtMovementProfilesCut,
                     historyInputs:DuelChecks.MovementProfilesPrefixInputs, verifyHistory:DuelChecks.VerifyMovementProfilesPrefix));

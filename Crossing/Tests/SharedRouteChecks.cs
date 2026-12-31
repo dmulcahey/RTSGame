@@ -11,6 +11,13 @@ using Path=System.Collections.Generic.Stack<(int X,int Y)>;
 
 namespace Crossing
 {
+    public sealed partial class RidgeWatch
+    {
+        // ShoreRain stages only the crews' approach. Inspect the resulting
+        // real play with the same Watch clock and perspective code.
+        internal static RidgeWatch InspectShoreRain(RecordedMatch archive) => new RidgeWatch(archive,inspection:true);
+    }
+
     public sealed partial class RidgeMap
     {
         [ThreadStatic] internal static int PickupFailures,RepeatedPickups;
@@ -527,44 +534,74 @@ namespace Crossing
 
         // The marine chart stops at the river mouth. Keep both witnesses on
         // their legal surfaces in one played match, including the build and launch.
-        internal static void ShoreRain()
+        private const string ShoreRainSituation="shared-route-shore-rain";
+        internal sealed record ShoreRainInputs(int Seed,int Tick,int Worker,int Witness,int Guard,int Span,int PierX,int PierY,
+            int Heading,(int X,int Y) Bank,(int X,int Y) Near,(int X,int Y) Far,int Rain,ulong Survey);
+
+        internal static (Duel Game,ShoreRainInputs Inputs) AuthorShoreRain()
         {
-            const int seed=905595137;
-            var survey=RidgeMap.Generate(seed,false);
+            foreach(var (seed,compact) in new[]{(905595137,false),(68231,false),(615,true)})
+                if(TryShoreRain(seed,compact) is { } result) return result;
+            throw new InvalidOperationException("No surveyed shore supports the rain patrol, dock and visible firing approach.");
+        }
+
+        private static (Duel Game,ShoreRainInputs Inputs)? TryShoreRain(int seed,bool compact)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(seed,compact));
             int cost=RidgeConfig.Standard.Price(Hull.Dock)+RidgeConfig.Standard.Price(Hull.Cutter);
             var config=CapacityRules(("fog",1),("weatherTicks",40*Rate),("startAlloy",cost));
             var game=CapacityGame(config,solo:false,survey:survey);
             var owning=game.View(0);
+            var rival=game.View(1);
             var map=owning.Layout;
             var shore=map.Coast;
             int worker=Own(game,0,Hull.Worker).Id,witness=Own(game,1,Hull.Worker).Id;
             int guard=Own(game,0,Hull.Patrol).Id,gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            int span=SurveyedTrip.Straight(map,Hull.Patrol);
+            var straight=SurveyedTrip.StraightLanes(map,Hull.Patrol).Take(1).ToArray();
+            if(straight.Length==0) return null;
+            int span=straight[0];
             var west=map.Approach(span,0);
-            var east=map.Approach(span,1);
             // Keep the crew, witness and cutter approach on the same surveyed
             // normal. Leave a turning disc between the hull and dock fingers.
-            (ShoreSite,(int X,int Y),(int X,int Y),(int X,int Y)) Launch()
+            (ShoreSite,(int X,int Y),(int X,int Y),(int X,int Y))? Launch()
             {
                 var home=map.Pad(owning.HomePad);
-                foreach(var p in shore.Beaches(home.X,home.Y,dock:true))
-                foreach(int side in new[]{-1,1})
+                var beaches=shore.Beaches(home.X,home.Y,dock:true);
+                foreach(var p in beaches)
                 {
-                    var watch=p.At(-gap,side*(p.Pier.DockHalf+2*gap));
-                    int flank=side*(p.Pier.DockHalf+map.Marine.HullRadius+gap);
-                    var a=p.At(p.Pier.BerthDistance,flank);
-                    var b=p.At(p.Pier.ExitDistance,flank);
-                    if(RidgeConvoy.Fits(map,Hull.Worker,p.Service.X,p.Service.Y) &&
-                        RidgeConvoy.Fits(map,Hull.Worker,watch.X,watch.Y) &&
-                        map.Fits(RidgeSiting.Site(map,0,0,Hull.Dock,p.X,p.Y,p.Heading)) &&
-                        RidgeFleet.CanLaunch(map,p,0) && shore.Clear(a.X,a.Y,b.X,b.Y) &&
-                        shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y) &&
-                        game.PressureStand(worker,p.Service.X,p.Service.Y) && game.PressureStand(witness,watch.X,watch.Y))
-                        return (p,watch,a,b);
+                    var dock=RidgeSiting.Site(map,0,0,Hull.Dock,p.X,p.Y,p.Heading);
+                    if(!RidgeConvoy.Fits(map,Hull.Worker,p.Service.X,p.Service.Y) || !map.Fits(dock) ||
+                        !RidgeFleet.CanLaunch(map,p,0) || !game.PressureStand(worker,p.Service.X,p.Service.Y)) continue;
+                    foreach(int side in new[]{-1,1})
+                    {
+                        int flank=side*(p.Pier.DockHalf+map.Marine.HullRadius+gap);
+                        var b=p.At(p.Pier.ExitDistance,flank);
+                        if(!shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y)) continue;
+                        foreach(int forward in new[]{p.Pier.BerthDistance,map.Marine.StandOff+gap,map.Marine.StandOff+gap/2})
+                        {
+                            var a=p.At(forward,flank);
+                            if(!shore.Clear(a.X,a.Y,b.X,b.Y)) continue;
+                            // Use a real dry stand within reciprocal rain
+                            // sight. A clear ray alone can be out of range.
+                            foreach(int inland in new[]{gap,gap/2,map.Scale.Wall(Hull.Worker)+1,p.Pier.ServiceDistance})
+                            foreach(int lateral in new[]{side*(p.Pier.DockHalf+2*gap),flank})
+                            {
+                                var watch=p.At(-inland,lateral);
+                                if(!ShoreRainRange(rival,map,Hull.Worker,watch,a) || ShoreRainRange(rival,map,Hull.Worker,watch,b) ||
+                                    !ShoreRainRange(owning,map,Hull.Cutter,a,watch) ||
+                                    !RidgeConvoy.Fits(map,Hull.Worker,watch.X,watch.Y) ||
+                                    !game.PressureStand(witness,watch.X,watch.Y) || !map.FireLine(a.X,a.Y,watch.X,watch.Y) ||
+                                    dock.IntersectsPath(a.X,a.Y,watch.X,watch.Y,0,0,true)) continue;
+                                return (p,watch,a,b);
+                            }
+                        }
+                    }
                 }
-                throw new InvalidOperationException("No legal shore with a dock, witness and rain patrol lane");
+                Console.WriteLine($"Shore rain author rejected {map.Code}: {beaches.Count} sampled docks, no complete lane");
+                return null;
             }
-            var (pier,bank,near,far)=Launch();
+            if(Launch() is not { } candidate) return null;
+            var (pier,bank,near,far)=candidate;
             CapacityStart(game);
             // The cutter must fire the first shot and leave a living witness.
             Order(game,0,Maneuver.Stance,guard,(int)FirePolicy.Hold);
@@ -572,7 +609,59 @@ namespace Crossing
             int cycle=config.WeatherTicks*RidgeTactics.Phases;
             Advance(game,(cycle-game.Tick%cycle)%cycle);
             int rain=game.Tick+config.WeatherTicks;
-            using var history=Scenario.Record(game,seed:seed,watch:true);
+            Scenario.Record(game,seed:seed,watch:true);
+            return (game,new ShoreRainInputs(seed,game.Tick,worker,witness,guard,span,pier.X,pier.Y,pier.Heading,
+                bank,near,far,rain,survey.SurveyStamp));
+        }
+
+        private static ShoreSite ShoreRainPier(DuelView view,ShoreRainInputs inputs)
+        {
+            var map=view.Layout;
+            var home=map.Pad(view.HomePad);
+            return map.Coast.Beaches(home.X,home.Y,dock:true).First(p=>
+                (p.X,p.Y,p.Heading)==(inputs.PierX,inputs.PierY,inputs.Heading));
+        }
+
+        private static bool ShoreRainRange(DuelView owner,RidgeMap map,Hull hull,(int X,int Y) from,(int X,int Y) to)
+        {
+            var rules=owner.Config;
+            int sight=RidgeAdvance.Observe(rules,rules.WeatherTicks,owner.Own,hull,owner.Fit,owner.NetworkActive).Radius;
+            int reach=RidgeTactics.Elevated(rules,map,from.X,from.Y,to.X,to.Y,sight);
+            long x=(long)from.X-to.X,y=(long)from.Y-to.Y;
+            return x*x+y*y<=(long)reach*reach;
+        }
+
+        internal static bool AtShoreRainCut(Duel game,ShoreRainInputs inputs)
+        {
+            var owner=game.View(0);
+            var map=owner.Layout;
+            if(game.Tick!=inputs.Tick || !game.AllActiveSeatsReady || !game.CanWatch || !game.StagedSource ||
+                game.SourceSeed!=inputs.Seed || game.CheckpointTerrain.SurveyStamp!=inputs.Survey ||
+                inputs.Rain-game.Tick!=game.Config.WeatherTicks || RidgeTactics.Phase(game.Config,game.Tick)!=0 ||
+                (uint)inputs.Span>=(uint)map.PublicCount || !map.Open(inputs.Span)) return false;
+            var pier=ShoreRainPier(owner,inputs);
+            var rival=game.View(1);
+            return At(Actor(game,0,inputs.Worker),pier.Service) && At(Actor(game,1,inputs.Witness),inputs.Bank) &&
+                At(Actor(game,0,inputs.Guard),map.Approach(inputs.Span,0)) &&
+                map.Coast.Clear(inputs.Near.X,inputs.Near.Y,inputs.Far.X,inputs.Far.Y) &&
+                ShoreRainRange(rival,map,Hull.Worker,inputs.Bank,inputs.Near) &&
+                !ShoreRainRange(rival,map,Hull.Worker,inputs.Bank,inputs.Far) &&
+                ShoreRainRange(owner,map,Hull.Cutter,inputs.Near,inputs.Bank);
+        }
+
+        internal static void ShoreRain()
+        {
+            var (game,inputs)=Scenario.Situation.Load<ShoreRainInputs>(ShoreRainSituation);
+            using var history=game.Recording!;
+            var owner=game.View(0);
+            var config=game.Config;
+            var map=owner.Layout;
+            var pier=ShoreRainPier(owner,inputs);
+            int worker=inputs.Worker,witness=inputs.Witness,guard=inputs.Guard,span=inputs.Span,rain=inputs.Rain;
+            var near=inputs.Near;
+            var far=inputs.Far;
+            var west=map.Approach(span,0);
+            var east=map.Approach(span,1);
             Scenario.Order(game,0,new Directive(Maneuver.PlaceDock,worker,pier.X,pier.Y,pier.Heading));
             Until(game,config.Duration(Hull.Dock)+Rate,()=>game.View(0).Units.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0),
                 "Completed Custodian dock");
@@ -586,17 +675,38 @@ namespace Crossing
                 RidgeFleet.Navigable(water,near.X,near.Y,0) && !RidgeFleet.Navigable(water,map.SpanX(span),map.SpanY(span),0),
                 "Invalid launch, shore or river control");
             Order(game,0,Maneuver.Stance,id,(int)FirePolicy.Hold);
-            March(game,0,id,near);
-            Require(!game.Apply(0,new Directive(Maneuver.March,id,map.SpanX(span),map.SpanY(span))) &&
-                !game.Apply(1,new Directive(Maneuver.March,id,far.X,far.Y)),
-                "Cutter accepted an underpass or a rival order");
 
-            // Time the guard's ordinary crossing to the next rain phase.
-            int approach=(map.SpanX(span)-west.X)*Rate/Actor(game,0,guard).Speed;
-            Require(game.Tick<rain-approach,"Launch missed the daylight approach");
-            Advance(game,rain-approach-game.Tick);
-            March(game,0,guard,(east.X,east.Y));
-            Advance(game,approach-Rate/2);
+            // Preserve the original Cutter departure lead. A longer real
+            // bridge can require its Patrol to leave before the Cutter.
+            // Choose the first attainable day-to-rain boundary without
+            // changing weather, movement speed, the deck, or either route.
+            int seaLead=rain-launch;
+            int approach=checked((map.SpanX(span)-west.X)*Rate)/Actor(game,0,guard).Speed;
+            Require(seaLead>Rate/2 && approach>=Rate/2,"Shore controls need time to depart before the daylight sample");
+            if(rain-approach<=launch)
+            {
+                int cycle=checked(config.WeatherTicks*RidgeTactics.Phases);
+                int cycles=(launch-(rain-approach))/cycle+1;
+                Console.WriteLine($"Shore rain rejected boundary {rain}: launch={launch}, Patrol lead={approach}");
+                rain=checked(rain+cycles*cycle);
+            }
+            int seaStart=rain-seaLead,guardStart=rain-approach;
+            void DepartCutter()
+            {
+                Advance(game,seaStart-game.Tick);
+                March(game,0,id,near);
+                Require(!game.Apply(0,new Directive(Maneuver.March,id,map.SpanX(span),map.SpanY(span))) &&
+                    !game.Apply(1,new Directive(Maneuver.March,id,far.X,far.Y)),
+                    "Cutter accepted an underpass or a rival order");
+            }
+            void DepartPatrol()
+            {
+                Advance(game,guardStart-game.Tick);
+                March(game,0,guard,(east.X,east.Y));
+            }
+            if(seaStart<=guardStart) { DepartCutter(); DepartPatrol(); }
+            else { DepartPatrol(); DepartCutter(); }
+            Advance(game,rain-Rate/2-game.Tick);
             var sun=Actor(game,0,id);
             var entering=Actor(game,0,guard);
             Require(RidgeTactics.Phase(config,game.Tick)==0 && map.OnFailedSection(span,entering.X,entering.Y) &&
@@ -606,9 +716,10 @@ namespace Crossing
             var leaving=Actor(game,0,guard);
             Require(RidgeTactics.Phase(config,game.Tick)==1 && map.OnFailedSection(span,leaving.X,leaving.Y) &&
                 leaving.X>map.SpanX(span) && (wet.X,wet.Y)!=(sun.X,sun.Y),"Missing motion into rain");
-            Until(game,config.WeatherTicks,()=>At(Actor(game,0,id),near),"Cutter alongside dock");
-            Require(At(Actor(game,0,guard),(east.X,east.Y)) && game.View(0).ReportedContact(witness)!=null,
-                "Patrol failed to cross or target stayed hidden");
+            int rainRemaining=checked(rain+config.WeatherTicks-game.Tick-1);
+            Until(game,rainRemaining,()=>At(Actor(game,0,id),near) && At(Actor(game,0,guard),(east.X,east.Y)),
+                "Cutter alongside dock and Patrol across during rain");
+            Require(game.View(0).ReportedContact(witness)!=null,"Shore target stayed hidden after both arrivals");
             var beforeShot=Actor(game,1,witness);
             Require(game.View(1).ReportedContact(id) is {HasOwnerFacts:false} &&
                 beforeShot.Health>config.Damage(Hull.Cutter),"Absent or wounded shore witness before volley");
@@ -631,7 +742,12 @@ namespace Crossing
             Until(game,config.WeatherTicks,()=>game.View(1).ReportedContact(id)!=null,"Rival reacquired cutter");
             int seen=game.Tick;
             Until(game,config.WeatherTicks,()=>At(Actor(game,0,id),near),"Cutter returned alongside");
-            var watch=new RidgeWatch(history.Capture());
+            using var verification=Scenario.TimingVerification();
+            var archive=history.Capture();
+            Require(archive.Staged,"ShoreRain lost its staged approach origin");
+            RejectRecording(()=>new RidgeWatch(archive),"a staged ShoreRain recording in player Watch");
+            var watch=RidgeWatch.InspectShoreRain(archive);
+            Require(watch.Playback && !watch.CanPractice,"Staged ShoreRain inspection granted practice");
             watch.Seek(fire-1);
             var first=watch.Display(1).ReportedContact(id)!;
             watch.SingleStep();
@@ -881,20 +997,85 @@ namespace Crossing
 
         // Exercise fractional starts on today's survey. Both scouts leave
         // occupied production doors and march toward the opposite landing.
-        internal static void ScoutApproaches()
+        private const string ScoutApproachesSituation="shared-route-paid-scout-approaches";
+        internal sealed record PaidScoutApproachesInputs(int Seed,int Draw,int Tick,int[] Scouts,
+            (double X,double Y)[] Starts,(int X,int Y)[] Targets,ulong Survey);
+
+        internal static (Duel Game,PaidScoutApproachesInputs Inputs) AuthorPaidScoutApproaches()
         {
-            var game=CapacityGame(solo:false);
+            foreach(var (seed,compact) in new[]{(68231,false),(615,true)})
+            {
+                var survey=Scenario.Situation.Proposals(RidgeMap.Generate(seed,compact));
+                var decks=Enumerable.Range(0,survey.PublicCount).Where(survey.Open)
+                    .SelectMany(span=>new[]{survey.Approach(span,0),survey.Approach(span,1)}).ToArray();
+                if(decks.Length==0) continue;
+                long Distance(int pad)
+                {
+                    var home=survey.Pad(pad);
+                    return decks.Min(p=>Math.Abs((long)p.X-home.X)+Math.Abs((long)p.Y-home.Y));
+                }
+                var ranks=survey.Homelands.ToArray().ToDictionary(pad=>pad,Distance);
+                long PairDistance(int draw)
+                {
+                    var (first,second)=survey.PairedHomes(draw);
+                    return Math.Max(ranks[first],ranks[second]);
+                }
+                // Keep the original draw as the first control. Then check
+                // nearby pairs on the same whole survey and deposit rows.
+                // Nominal distance orders the authored candidates only.
+                var alternatives=Enumerable.Range(1,survey.PairedDrawCount-1).OrderBy(PairDistance).Take(4);
+                foreach(int draw in alternatives.Prepend(0))
+                    if(TryPaidScoutApproaches(survey,seed,draw) is { } candidate) return candidate;
+            }
+            throw new InvalidOperationException("No authored paid Scout pair reached legal opposite exits from both production doors.");
+        }
+
+        private static (Duel Game,PaidScoutApproachesInputs Inputs)? TryPaidScoutApproaches(RidgeMap survey,int seed,int draw)
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
+            if(game.StartDraw!=draw) return null;
+            Require(game.CheckpointTerrain.SameDeposits(survey),"Paid Scout author changed the exact private geology");
             CapacityStart(game);
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 Order(game,seat,Maneuver.Train,Own(game,seat,Hull.Base).Id,(int)Hull.Scout);
             Advance(game,game.Config.Duration(Hull.Scout)+game.Config.DeployTicks+Rate);
+            var scouts=Enumerable.Range(0,RidgeCapacity.PairedSeats).Select(seat=>Own(game,seat,Hull.Scout).Id).ToArray();
+            var starts=scouts.Select(game.ScoutPosition).ToArray();
+            var targets=new (int X,int Y)[scouts.Length];
+            for(int seat=0;seat<scouts.Length;seat++)
+            {
+                var from=starts[seat];
+                try { targets[seat]=SurveyedTrip.ReachableExit(game.View(seat).Layout,Hull.Scout,from.X,from.Y); }
+                catch(InvalidOperationException ex) when(ex.Message.StartsWith("No Scout crossing witness",StringComparison.Ordinal))
+                {
+                    Console.WriteLine($"Paid Scout author rejected {seed}/{draw} seat {seat}: {ex.Message}");
+                    return null;
+                }
+            }
+            return (game,new PaidScoutApproachesInputs(seed,draw,game.Tick,scouts,starts,targets,survey.SurveyStamp));
+        }
+
+        internal static bool AtPaidScoutApproachesCut(Duel game,PaidScoutApproachesInputs inputs) =>
+            game.Tick==inputs.Tick && !game.Solo && game.AllActiveSeatsReady && !game.StagedSource &&
+            game.SourceSeed==inputs.Seed && game.StartDraw==inputs.Draw &&
+            game.CheckpointTerrain.SurveyStamp==inputs.Survey && inputs.Scouts.Length==RidgeCapacity.PairedSeats &&
+            inputs.Starts.Length==RidgeCapacity.PairedSeats && inputs.Targets.Length==RidgeCapacity.PairedSeats &&
+            inputs.Scouts.Distinct().Count()==inputs.Scouts.Length &&
+            Enumerable.Range(0,RidgeCapacity.PairedSeats).All(seat=>Own(game,seat,Hull.Scout).Id==inputs.Scouts[seat] &&
+                game.ScoutPosition(inputs.Scouts[seat])==inputs.Starts[seat] &&
+                RidgeConvoy.Fits(game.View(seat).Layout,Hull.Scout,inputs.Targets[seat].X,inputs.Targets[seat].Y));
+
+        internal static void ScoutApproaches()
+        {
+            var (game,inputs)=Scenario.Situation.Load<PaidScoutApproachesInputs>(ScoutApproachesSituation);
+            using var recording=game.Recording!;
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var opening=game.View(seat);
                 var scout=Own(game,seat,Hull.Scout);
                 var start=game.ScoutPosition(scout.Id);
                 var known=opening.Layout;
-                var (tx,ty)=SurveyedTrip.ReachableExit(known,Hull.Scout,start.X,start.Y);
+                var (tx,ty)=inputs.Targets[seat];
                 bool Through(RidgeMap board,double sx,double sy,IEnumerable<(int X,int Y)> steps)=>
                     Enumerable.Range(0,board.PublicCount).Any(i=>board.Open(i) && Duel.CrossesDeck(board,i,sx,sy,steps));
                 March(game,seat,scout.Id,(tx,ty));
@@ -946,12 +1127,16 @@ namespace Crossing
                     x=step.X; y=step.Y;
                 }
             }
+            Scenario.Situation.CheckResult(game,recording,recording.Capture());
         }
 
-        internal static void BerthOrders()
+        private const string BerthOrdersSituation="shared-route-berth-orders";
+        internal sealed record BerthOrdersInputs(int Tick,int Boat,int Dock,int Node,int X,int Y,int Heading,ulong Survey);
+
+        internal static (Duel Game,BerthOrdersInputs Inputs) AuthorBerthOrders()
         {
             const int seat=1;
-            var chart=RidgeMap.Generate(615,true);
+            var chart=Scenario.Situation.Proposals(RidgeMap.Generate(615,true));
             var config=CapacityRules(("fog",1),("capacity",Duel.IndexedRoster));
             var source=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:chart);
             CapacityStart(source);
@@ -960,25 +1145,47 @@ namespace Crossing
             int boat=source.FleetActor(seat,Hull.Skimmer,site.At(35000),loaded:true);
             source.StageMarchingLines(Duel.IndexedRoster,false);
             int node=source.StageBerthLoad(boat);
+            Scenario.Record(source);
+            return (source,new BerthOrdersInputs(source.Tick,boat,dock,node,site.X,site.Y,site.Heading,chart.SurveyStamp));
+        }
 
-            byte[] Return(Duel game,MatchRecording record,bool scan)
+        internal static bool AtBerthOrdersCut(Duel game,BerthOrdersInputs inputs)
+        {
+            const int seat=1;
+            var view=game.View(seat);
+            return game.Tick==inputs.Tick && game.AllActiveSeatsReady && game.StagedSource && game.SourceSeed==615 &&
+                game.CheckpointTerrain.SurveyStamp==inputs.Survey && view.Layout.WetNode(inputs.Node) &&
+                view.ReportedContact(inputs.Boat) is {HasOwnerFacts:true,Kind:Hull.Skimmer} &&
+                view.ReportedContact(inputs.Dock) is {HasOwnerFacts:true,Kind:Hull.Dock} dock &&
+                (dock.X,dock.Y)==(inputs.X,inputs.Y);
+        }
+
+        internal static void BerthOrders()
+        {
+            const int seat=1;
+
+            byte[] Return(Duel game,MatchRecording record,BerthOrdersInputs inputs,bool scan)
             {
                 game.UseCandidateScans(scan,scan);
-                game.CheckBerthOrder(boat,node,dock,scan);
-                Order(game,seat,Maneuver.Stop,boat);
-                game.CheckBerthOrder(boat,node,dock,scan);
+                game.CheckBerthOrder(inputs.Boat,inputs.Node,inputs.Dock,scan);
+                Order(game,seat,Maneuver.Stop,inputs.Boat);
+                game.CheckBerthOrder(inputs.Boat,inputs.Node,inputs.Dock,scan);
                 game.Step();
                 CapacityReplay(record,game);
-                return record.Capture().Encode();
+                var result=record.Capture();
+                Scenario.Situation.CheckResult(game,record,result);
+                return result.Encode();
             }
 
             // Keep the uninterrupted scan as the control. Only the identical
             // authored setup is shared. Each branch issues and replays its own
             // real orders and owns its own candidate scratch.
-            (Duel Game,byte[] Scan,byte[] Indexed)? comparison=null;
+            (Duel Game,BerthOrdersInputs Inputs,ShoreSite Site,byte[] Scan,byte[] Indexed)? comparison=null;
             void RecordedReturns()
             {
-                using var record=Scenario.Record(source);
+                var (source,inputs)=Scenario.Situation.Load<BerthOrdersInputs>(BerthOrdersSituation);
+                var site=SavedFleetSite(source.View(seat).Layout,seat,inputs.X,inputs.Y,inputs.Heading);
+                using var record=source.Recording!;
                 var recipe=new Scenario.Situation("r55/shared-route/berth-orders",1,Scenario.Origin.Authored);
                 var input=recipe.Capture(source);
                 var indexed=recipe.Restore(input);
@@ -986,18 +1193,20 @@ namespace Crossing
                     Enumerable.Range(0,source.SeatCount).All(i=>
                         ObservationBytes(indexed.View(i)).SequenceEqual(ObservationBytes(source.View(i)))),
                     "Restored berth changed physical reservations, the clock or seat observations");
+                Scenario.Situation.CompareBranch(BerthOrdersSituation,indexed,"indexed-return");
 
-                var scan=Return(source,record,scan:true);
+                var scan=Return(source,record,inputs,scan:true);
                 record.Dispose();
-                Scenario.Isolated(()=>source.CheckBerthChanges(boat,dock,site));
-                comparison=(indexed,scan,Return(indexed,indexed.Recording!,scan:false));
+                Scenario.Isolated(()=>source.CheckBerthChanges(inputs.Boat,inputs.Dock,site));
+                using var indexRecord=indexed.Recording!;
+                comparison=(indexed,inputs,site,scan,Return(indexed,indexRecord,inputs,scan:false));
             }
 
             // Close and verify the branch journal before directly staging
             // near, dead, unknown and foreign claims on that same live game.
             Scenario.Probe(RecordedReturns);
-            var (indexed,scan,index)=comparison ?? throw new InvalidOperationException("Missing berth comparison");
-            Scenario.Isolated(()=>indexed.CheckBerthChanges(boat,dock,site));
+            var (indexed,inputs,site,scan,index)=comparison ?? throw new InvalidOperationException("Missing berth comparison");
+            Scenario.Isolated(()=>indexed.CheckBerthChanges(inputs.Boat,inputs.Dock,site));
             Require(scan.SequenceEqual(index),"Berth indexing changed recorded commands or movement");
         }
 

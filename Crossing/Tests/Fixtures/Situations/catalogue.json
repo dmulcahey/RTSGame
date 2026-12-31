@@ -272,6 +272,9 @@
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ],
+    "SHARED_ROUTE.BerthOrders": [
+      "shared-route-berth-orders"
+    ],
     "SHARED_ROUTE.BridgeMarch": [
       "shared-route-bridge-march"
     ],
@@ -298,6 +301,12 @@
     ],
     "SHARED_ROUTE.RecordedScoutMarch": [
       "shared-route-recorded-scout-march"
+    ],
+    "SHARED_ROUTE.ScoutApproaches": [
+      "shared-route-paid-scout-approaches"
+    ],
+    "SHARED_ROUTE.ShoreRain": [
+      "shared-route-shore-rain"
     ],
     "SHARED_ROUTE.WatchFields": [
       "shared-route-watch-fields"
