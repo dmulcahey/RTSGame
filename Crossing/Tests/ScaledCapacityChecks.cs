@@ -735,25 +735,29 @@ namespace Crossing
 
         internal static void CapacityLabs()
         {
-            var (d,inputs)=Scenario.Situation.Load<CapacityLabsInputs>("capacity-labs");
+            var (d,inputs)=Scenario.Situation.Load<CapacityLabsInputs>("capacity-labs",startGameplay:false);
             using var history=d.Recording!;
             var c=d.Config;
             int[] labs=inputs.Labs;
             bool Start(int index,int project) => d.Apply(0,new Directive(Maneuver.Research,labs[index],project));
-            Require(Start(0, 1) && !Start(1, 2), "Competing doctrines admitted");
-            Advance(d, c.ProjectTicks(1));
-            Require(d.View(0).Doctrine == 1 && Start(0,3) && Start(1,RidgeAdvance.Tools) && Start(2,RidgeAdvance.Network) &&
-                !Start(3,RidgeAdvance.Optics) && !Start(3,3) && !Start(1,3), "Local or shared study locks");
-            var current = ShelterPacket(d,0);
-            Require(current.Units.Count(u => u.Lab.Id != 0) == 3 &&
-                d.View(1).Units.All(u => u.Lab.Id == 0) &&
-                !d.Apply(0,new Directive(Maneuver.Train,labs[1],(int)Hull.Worker)) &&
-                !RidgeRecruitment.From(current).Available(current.Units.Single(u => u.Id == labs[2])),
-                "Busy depot accepted recruits or leaked a private study");
-            Order(d,0,Maneuver.Grid,labs[1],RidgeGrid.Suspended);
-            Advance(d, 10);
-            Require(Actor(d,0,labs[0]).Lab.Left == 20 && Actor(d,0,labs[1]).Lab.Left == 30 &&
-                Actor(d,0,labs[2]).Lab.Left == 20, "A stopped lab blocked unrelated work");
+            DuelView current;
+            using(Scenario.TimedGameplay(d,"admit-and-pause-studies"))
+            {
+                Require(Start(0, 1) && !Start(1, 2), "Competing doctrines admitted");
+                Advance(d, c.ProjectTicks(1));
+                Require(d.View(0).Doctrine == 1 && Start(0,3) && Start(1,RidgeAdvance.Tools) && Start(2,RidgeAdvance.Network) &&
+                    !Start(3,RidgeAdvance.Optics) && !Start(3,3) && !Start(1,3), "Local or shared study locks");
+                current = ShelterPacket(d,0);
+                Require(current.Units.Count(u => u.Lab.Id != 0) == 3 &&
+                    d.View(1).Units.All(u => u.Lab.Id == 0) &&
+                    !d.Apply(0,new Directive(Maneuver.Train,labs[1],(int)Hull.Worker)) &&
+                    !RidgeRecruitment.From(current).Available(current.Units.Single(u => u.Id == labs[2])),
+                    "Busy depot accepted recruits or leaked a private study");
+                Order(d,0,Maneuver.Grid,labs[1],RidgeGrid.Suspended);
+                Advance(d, 10);
+                Require(Actor(d,0,labs[0]).Lab.Left == 20 && Actor(d,0,labs[1]).Lab.Left == 30 &&
+                    Actor(d,0,labs[2]).Lab.Left == 20, "A stopped lab blocked unrelated work");
+            }
             using(Scenario.TimingVerification()) CheckStudyCheckpoint(d,labs[0],labs[1]);
             var fork = CapacityReplay(history, d);
             var verifiedTerrain=fork.CheckpointTerrain;
@@ -767,9 +771,11 @@ namespace Crossing
             var casualty = StudySibling();
             int beforeLoss = casualty.View(0).Stock;
             casualty.StrikeSite(labs[0]);
-            var beforeSettlement=Duel.RestoreState(casualty.SaveState(),casualty.Scale);
-            casualty.Step();
-            beforeSettlement.Step();
+            Duel beforeSettlement;
+            using(Scenario.TimingVerification())
+                beforeSettlement=Duel.RestoreState(casualty.SaveState(),casualty.Scale);
+            using(Scenario.TimedGameplay(casualty,"settle-casualty")) casualty.Step();
+            using(Scenario.TimedGameplay(beforeSettlement,"settle-restored-casualty")) beforeSettlement.Step();
             Require(beforeSettlement.SaveState().SequenceEqual(casualty.SaveState()),
                 "Restored casualty cut changed study retirement");
             Require(casualty.View(0).Stock == beforeLoss && casualty.View(0).ResearchSite == labs[1] &&
@@ -779,31 +785,41 @@ namespace Crossing
             terminal.StrikeSite(labs[0]);
             foreach(var rival in terminal.View(1).Units.Where(u=>u.Seat==1))
                 terminal.StrikeSite(rival.Id);
-            terminal.Step();
-            var final=ShelterPacket(terminal,0);
-            Require(terminal.Winner==0 && final.ResearchSite==labs[1] && final.ResearchTicks==30 &&
-                final.Stock==beforeLoss && !final.Siege &&
-                Duel.RestoreState(terminal.SaveState(),terminal.Scale).View(0).ResearchSite==labs[1],
-                "Terminal casualty left the retired depot in the research summary");
+            using(Scenario.TimedGameplay(terminal,"settle-terminal-casualty")) terminal.Step();
+            using(Scenario.TimingVerification())
+            {
+                var final=ShelterPacket(terminal,0);
+                Require(terminal.Winner==0 && final.ResearchSite==labs[1] && final.ResearchTicks==30 &&
+                    final.Stock==beforeLoss && !final.Siege &&
+                    Duel.RestoreState(terminal.SaveState(),terminal.Scale).View(0).ResearchSite==labs[1],
+                    "Terminal casualty left the retired depot in the research summary");
+            }
 
             int stock = fork.View(0).Stock;
-            Adjust(fork, GridField("fit.alloy"), 10);
-            Adjust(fork, GridField("fit.rare"), 5);
-            Adjust(fork, GridField("fit.ticks"), 60);
+            using(Scenario.TimedGameplay(fork,"requote-study"))
+            {
+                Adjust(fork, GridField("fit.alloy"), 10);
+                Adjust(fork, GridField("fit.rare"), 5);
+                Adjust(fork, GridField("fit.ticks"), 60);
+            }
             using var branch=Scenario.Record(fork);
             int rare=fork.View(0).Rare;
-            Order(fork,0,Maneuver.CancelResearch,labs[1]);
-            int cancelled=branch.InputCount;
-            VerifyStudyOwner(current,labs[0],labs[1],fork.View(0));
-            Require(!fork.Apply(0,new Directive(Maneuver.CancelResearch,labs[1])) &&
-                fork.View(0).Stock == stock + c.ProjectAlloy(RidgeAdvance.Tools) &&
-                Actor(fork,0,labs[0]).Lab.Left == 20, "Refund used the new quote or changed another lab");
-            // Same tick, producer and project. Only the recorded commands
-            // distinguish cancellation from the new payment.
-            Order(fork,0,Maneuver.Research,labs[1],RidgeAdvance.Tools);
-            int restarted=branch.InputCount;
-            Require(!fork.Apply(0,new Directive(Maneuver.Research,labs[1],RidgeAdvance.Tools)),
-                "Duplicate study admitted");
+            int cancelled,restarted;
+            using(Scenario.TimedGameplay(fork,"refund-and-restart-study"))
+            {
+                Order(fork,0,Maneuver.CancelResearch,labs[1]);
+                cancelled=branch.InputCount;
+                VerifyStudyOwner(current,labs[0],labs[1],fork.View(0));
+                Require(!fork.Apply(0,new Directive(Maneuver.CancelResearch,labs[1])) &&
+                    fork.View(0).Stock == stock + c.ProjectAlloy(RidgeAdvance.Tools) &&
+                    Actor(fork,0,labs[0]).Lab.Left == 20, "Refund used the new quote or changed another lab");
+                // Same tick, producer and project. Only the recorded commands
+                // distinguish cancellation from the new payment.
+                Order(fork,0,Maneuver.Research,labs[1],RidgeAdvance.Tools);
+                restarted=branch.InputCount;
+                Require(!fork.Apply(0,new Directive(Maneuver.Research,labs[1],RidgeAdvance.Tools)),
+                    "Duplicate study admitted");
+            }
             MatchCursor cursor;
             using(Scenario.TimingVerification())
             {
@@ -825,12 +841,15 @@ namespace Crossing
                 fork.View(0).Stock==replacement.Stock && fork.View(0).Rare==replacement.Rare &&
                 RidgeAdvance.StudyAt(replacement,current.ReportedContact(labs[1])!).Id==0,
                 "Same-depot restart lost its own quote, charge, cursor or report scope");
-            Order(d,0,Maneuver.Grid,labs[1],RidgeGrid.Normal);
-            Advance(d, 20);
-            Require(d.View(0).Siege && d.View(0).NetworkBuilt && d.View(0).Fit == 0 &&
-                d.View(0).ResearchSite == labs[1] && d.View(0).ResearchTicks == 10, "Independent completion or study summary");
-            Advance(d,10);
-            Require(d.View(0).Fit == RidgeAdvance.Tools && d.View(0).Research == 0, "Restored lab failed to finish once");
+            using(Scenario.TimedGameplay(d,"finish-studies"))
+            {
+                Order(d,0,Maneuver.Grid,labs[1],RidgeGrid.Normal);
+                Advance(d, 20);
+                Require(d.View(0).Siege && d.View(0).NetworkBuilt && d.View(0).Fit == 0 &&
+                    d.View(0).ResearchSite == labs[1] && d.View(0).ResearchTicks == 10, "Independent completion or study summary");
+                Advance(d,10);
+                Require(d.View(0).Fit == RidgeAdvance.Tools && d.View(0).Research == 0, "Restored lab failed to finish once");
+            }
             CapacityReplay(history,d,verifiedTerrain);
             Console.WriteLine("PASS independent siege, equipment and network studies, doctrine lock, per-site pause and original refund");
         }
