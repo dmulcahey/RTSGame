@@ -66,6 +66,7 @@ namespace Crossing
             var opening = game.SaveState();
             int tick = game.Tick;
             byte[]? prior = null;
+            RidgeMap? restoredGround = null;
             using var owner = new FieldLink();
             using var rival = new FieldLink();
 
@@ -80,9 +81,16 @@ namespace Crossing
                 var hash = MatchRecording.Fingerprint(bytes);
                 Require(prior == null || !hash.SequenceEqual(prior), $"Fingerprint missed {field}");
                 prior = hash;
-                var restored = Duel.RestoreState(bytes, game.Scale);
+                // The opening restore reads cold. Later reads still decode
+                // every checkpoint row, sharing only that verified origin.
+                var restored = Duel.RestoreState(bytes, game.Scale, restoredGround);
+                Require(restoredGround == null
+                    ? !ReferenceEquals(restored.CheckpointSurvey, game.CheckpointSurvey)
+                    : ReferenceEquals(restored.CheckpointSurvey, restoredGround.Survey),
+                    "Snapshot restore used the wrong survey origin");
                 Require(restored.SnapshotFields(heavy.Id) == actual && bytes.SequenceEqual(restored.SaveState()),
                     $"Checkpoint lost {field}");
+                restoredGround ??= restored.CheckpointTerrain.DepositGround();
 
                 for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
                 {
@@ -98,10 +106,10 @@ namespace Crossing
                     }
 
                     var full = game.View(seat);
-                    var cold = restored.View(seat);
+                    var restoredView = restored.View(seat);
                     var expected = SeatPacket(full, out var decoded);
                     Require(Matches(full) && Matches(decoded), $"Filtered or decoded report lost or exposed {at}");
-                    Require(Matches(cold) && expected.SequenceEqual(SeatPacket(cold)), $"Restored report differs at {at}");
+                    Require(Matches(restoredView) && expected.SequenceEqual(SeatPacket(restoredView)), $"Restored report differs at {at}");
                     var link = seat == 0 ? owner : rival;
                     if (seat == 1 && privateChange)
                         Require(expected.SequenceEqual(SeatPacket(link.Last!)), $"Private order changed rival report at {at}");
