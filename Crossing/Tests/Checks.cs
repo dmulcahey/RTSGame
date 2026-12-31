@@ -17,7 +17,7 @@ internal static partial class Checks
     private static void Estuary() => RunProbes(EstuaryProbes());
     private static Action[] EstuaryProbes() => new Action[]
     {
-        DuelChecks.CoastChecks, DuelChecks.WoodlandChecks,
+        DuelChecks.CoastChecks, DuelChecks.WoodlandSurveys, DuelChecks.WoodlandChecks,
         DuelChecks.WorkerClearing, DuelChecks.DockOrders, DuelChecks.PlacementSelection,
         DuelChecks.FleetChecks, DuelChecks.HullPriority,
         DuelChecks.EstuaryHarvest, DuelChecks.PortDenial, DuelChecks.BeachConvoy,

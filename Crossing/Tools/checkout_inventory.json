@@ -681,7 +681,8 @@
   },
   "managedProbeChildren": {
     "Checks.Estuary": [
-      "DuelChecks.CoastChecks", "DuelChecks.WoodlandChecks", "DuelChecks.WorkerClearing",
+      "DuelChecks.CoastChecks", "DuelChecks.WoodlandSurveys", "DuelChecks.WoodlandChecks",
+      "DuelChecks.WorkerClearing",
       "DuelChecks.DockOrders", "DuelChecks.PlacementSelection", "DuelChecks.FleetChecks",
       "DuelChecks.HullPriority", "DuelChecks.EstuaryHarvest", "DuelChecks.PortDenial",
       "DuelChecks.BeachConvoy", "DuelChecks.EstuaryAI"

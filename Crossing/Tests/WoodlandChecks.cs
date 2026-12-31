@@ -219,8 +219,23 @@ namespace Crossing
                 Require(RidgeFeature.Exists(map,id) && RidgeFeature.Bank(id)==seat &&
                     RidgeFeature.GroveIndex(id)==i && (all&(1UL<<id))==0 &&
                     RidgeFeature.Woodlot(restored,id)==g,"Duplicate or moved woodlot "+label);
-                Require(bodies.Length>=3 && bodies.SequenceEqual(restored.GroveBodies(seat,i)),
+                Require(!bodies.IsEmpty && bodies.SequenceEqual(restored.GroveBodies(seat,i)),
                     "Missing or non-reproducible stand "+label);
+                // Growth can exhaust the available ground before a seed
+                // patch becomes a mature belt. Verify the entire footprint
+                // and its removal even for those small stands.
+                if(bodies.Length<3)
+                {
+                    var remaining=map.TerrainRows.ToArray().ToList();
+                    foreach(var p in bodies)
+                        Require(remaining.Remove((p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth)),
+                            "Small stand absent from the physical terrain "+label);
+                    var felled=map.WithClearings(1UL<<id);
+                    Require(felled.Cleared(id) && !map.Cleared(id) && !restored.Cleared(id) &&
+                        felled.TerrainRows.SequenceEqual(remaining.ToArray()) &&
+                        felled.WithClearings(0).TerrainRows.SequenceEqual(map.TerrainRows),
+                        "Small stand clearing changed another obstacle or its source "+label);
+                }
                 if(bodies.Length>3) spread++;
                 int l=int.MaxValue,t=l,r=int.MinValue,b=r;
                 int cores=0;
@@ -243,7 +258,7 @@ namespace Crossing
                     Require(connected && map.Blocked(p.X,p.Y),
                         $"Disconnected, submerged or missing body {j} {p} of {label}");
                 }
-                if(cores>=2) matureBanks|=1<<seat;
+                if(bodies.Length>=3 && cores>=2) matureBanks|=1<<seat;
                 Require(l>=g.X-g.Width && t>=g.Y-g.Depth && r<=g.X+g.Width && b<=g.Y+g.Depth &&
                     2*g.Width-(r-l)<=1 && 2*g.Depth-(b-t)<=1,
                     "Loose broad phase "+label);
@@ -384,7 +399,7 @@ namespace Crossing
             }
         }
 
-        public static void WoodlandChecks()
+        public static void WoodlandSurveys()
         {
             Require(RidgeFeature.Grove(0,0)==10 && RidgeFeature.Grove(1,0)==18 &&
                 RidgeFeature.Grove(1,7)==25 && RidgeFeature.Grove(1,RidgeFeature.GroveSlots-1)==RidgeFeature.WoodLimit-1,
@@ -424,7 +439,11 @@ namespace Crossing
                     deep+=mass.Deep;
                 }
             }
-            // Exercise actual gameplay separately from the footprint tests.
+            Console.WriteLine($"PASS Woodland {boards} surveys, {deep}/{cells} cells with mature crown clearance on ordinary rolls");
+        }
+
+        public static void WoodlandChecks()
+        {
             // A closed tributary once isolated the east stand on this draw.
             const int pocket=-1620270563;
             var direct=RidgeMap.Generate(pocket,true);
@@ -439,7 +458,6 @@ namespace Crossing
             ForestAccess(wide,0);
             ForestAccess(RidgeMap.Generate(615,true),1);
             RejectShallowCut(wide);
-            Console.WriteLine($"PASS Woodland {boards} surveys, {deep}/{cells} cells with mature crown clearance on ordinary rolls");
         }
     }
 }
