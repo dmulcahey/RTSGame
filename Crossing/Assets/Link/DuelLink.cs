@@ -1892,9 +1892,10 @@ namespace Crossing
                 var v=latest;
                 if(orders==null || tick==submittedAt || closed || !localBot || v==null || !v.Solo ||
                     v.Seat!=0 || v.Tick!=tick || !v.Paused || v.Winner>=0 ||
-                    orders.Length>=RidgeCapacity.Wire.Orders || !pending.Fits(orders.Length + 1)) return false;
+                    orders.Length>Math.Min(v.Layout.Scale.Profile.PlanBudget,RidgeCapacity.Command.Orders) ||
+                    !pending.Fits(orders.Length + 1)) return false;
                 foreach(var d in orders)
-                    if(!PlanRow.Allowed(d.Action) || !DirectiveCodec.ValidExtension(d)) return false;
+                    if(!PlanRow.Allowed(d.Action) || !DirectiveCodec.RidgeFrame(d,false)) return false;
                 submittedAt=tick;
                 firstSequence = pending.Submitted + 1;
                 foreach(var d in orders) pending.Enqueue(d);

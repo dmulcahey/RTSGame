@@ -1280,10 +1280,21 @@ internal static partial class NetworkChecks
     {
         var orders = new[] { new Directive(Maneuver.Stance,guard,(int)FirePolicy.Hold),
             new Directive(Maneuver.Reserve,0,20,10) };
-        Require(!link.SubmitPlan(orders,tick-1) &&
-            !link.SubmitPlan(new[] { orders[0], new Directive(Maneuver.Step) },tick) &&
-            link.SubmitPlan(orders,tick) && !link.SubmitPlan(orders,tick),
-            "plan must reject stale, embedded admin and duplicate submissions");
+        long before = link.SubmittedOrders;
+        void Refuse(Directive[] rejected, int at, string reason)
+        {
+            Require(!link.SubmitPlan(rejected,at,out long first) && first==0 && link.SubmittedOrders==before,
+                $"{reason} plan changed the submission cursor");
+        }
+        Refuse(orders,tick-1,"Stale");
+        Refuse(new[] { orders[0], new Directive(Maneuver.Step) },tick,"Embedded admin");
+        Refuse(new[] { orders[0], new Directive(Maneuver.Stop,0) },tick,"Malformed stop");
+        int limit = Math.Min(link.Latest!.Layout.Scale.Profile.PlanBudget,RidgeCapacity.Command.Orders);
+        Refuse(Enumerable.Repeat(orders[0],limit+1).ToArray(),tick,"Over-budget");
+        Require(link.SubmitPlan(orders,tick,out long accepted) && accepted==before+1 &&
+            link.SubmittedOrders==before+orders.Length+1, "Rejected plan prevented a valid retry at the same tick");
+        before=link.SubmittedOrders;
+        Refuse(orders,tick,"Duplicate");
     }
 
     // Use the real link with a paused in-range pair. The native helper
