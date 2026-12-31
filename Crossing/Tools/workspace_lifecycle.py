@@ -504,24 +504,38 @@ def _accounted(root, boot):
     return [r for r in records if r['status'] != 'retired' and not _vanished_scratch(root, r, boot)], damaged
 
 
+def _same_volume(item, device, volume):
+    recorded = item.get('volume_uuid')
+    if volume and recorded:
+        return volume == recorded
+    return device == item['device']
+
+
 def _budget(root, dest, estimate, *, requester=None, boot=_BOOT_UNSET):
     require(type(estimate) is int and estimate >= 0, 'Invalid disk reservation')
     limits = policy(root)
     active, damaged = _accounted(root, _boot() if boot is _BOOT_UNSET else boot)
-    device = dest.parent.stat().st_dev
-    local = [r for r in active if r['device'] == device]
+    parent = dest.parent
+    device, volume = parent.stat().st_dev, _volume_uuid(parent)
+    local = [r for r in active if _same_volume(r, device, volume)]
     promised = sum(r['reserve'] + sum(c['bytes'] for c in r['consumers'].values()) for r in local)
-    allocated = sum(r['allocated'] for r in active)
+    allocated = sum(r['allocated'] for r in local)
     scratch = allocated + promised
-    free = shutil.disk_usage(dest.parent).free
+    # Workspace allocations are useful policy estimates. APFS clones can
+    # share extents and the filesystem's free count already reflects on-disk use.
+    free = shutil.disk_usage(parent).free
+    projected_free = free - promised - estimate
+    projected_scratch = scratch + estimate
     if estimate:
-        require(free - promised - estimate >= limits['critical_free_bytes'],
+        require(projected_free >= limits['critical_free_bytes'],
                 'Critical free-space reserve: delay disk-intensive work')
-        def fits(other):
-            return (free - other - estimate >= limits['minimum_free_bytes']
-                    and allocated + other + estimate <= limits['intervention_bytes'])
-        if promised and not fits(promised):
-            if requester and not damaged and fits(0):
+        require(free - estimate >= limits['minimum_free_bytes'],
+                'Minimum free-space reserve: delay disk-intensive work')
+        require(allocated + estimate <= limits['intervention_bytes'],
+                'Workspace intervention budget: delay disk-intensive work')
+        if (projected_scratch > limits['intervention_bytes']
+                or projected_free < limits['minimum_free_bytes']):
+            if requester and not damaged:
                 claims = [(r, key, c) for r in local if r['status'] == 'active'
                           for key, c in r['consumers'].items() if c['bytes']]
                 creators = [r for r in local if r['status'] == 'creating' and r['reserve'] > 0
@@ -530,11 +544,12 @@ def _budget(root, dest, estimate, *, requester=None, boot=_BOOT_UNSET):
                 if sum(c['bytes'] for _, _, c in claims) + sum(r['reserve'] for r in creators) == promised:
                     raise ReservationOverlap(root, requester, claims, creators)
             raise ValueError(ReservationOverlap.reason)
+    # Warm, log and archive review totals retain their registry-wide scope.
     return dict(free_bytes=free, scratch_bytes=scratch, reserved_bytes=promised,
                 warm_bytes=sum(r['allocated'] for r in active if r['retention'] == 'warm'),
                 logs_bytes=sum(r.get('logs', 0) for r in active),
-                damaged=damaged, pressure=scratch + estimate > limits['soft_bytes']
-                or free - promised - estimate < limits['minimum_free_bytes'])
+                damaged=damaged, pressure=projected_scratch > limits['soft_bytes']
+                or projected_free < limits['minimum_free_bytes'])
 
 
 def _new(dest, owner, revision, info, retention, creator):

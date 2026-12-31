@@ -5,7 +5,7 @@ changing pin, process, archive, cache or policy contracts. Protect users' inputs
 and historical evidence against false idleness. Exercise both refusals and
 eligible neighbors. No engine, actual job registry or existing scratch trees.
 """
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import fcntl
 import hashlib
 import io
@@ -392,6 +392,82 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(ValueError):
             life.budget(self.directory)
 
+    def test_intervention_budget_applies_with_zero_one_and_multiple_reservations(self):
+        self.create('held')
+        original = self.state()
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0,
+                        intervention_bytes=original['allocated'] + 10)
+        with self.assertRaisesRegex(ValueError, 'Workspace intervention budget'):
+            life.attach(self.dest, 'managed', 11)
+        self.assertEqual(self.state(), original)
+
+        with ExitStack() as admitted:
+            for remaining, request in ((10, 3), (7, 4), (3, 3)):
+                if remaining < 10:
+                    with self.assertRaisesRegex(ValueError, 'defer overlapping'):
+                        life.attach(self.dest, 'managed', remaining + 1)
+                token = life.attach(self.dest, 'managed', request)
+                admitted.callback(life.release, token, 0)
+            self.assertEqual(life.budget(self.directory)['usage']['reserved_bytes'], 10)
+            self.assertEqual(len(self.state()['consumers']), 3)
+
+    def test_first_reservation_obeys_measured_minimum_free_space(self):
+        self.create('held')
+        self.set_policy(minimum_free_bytes=80, critical_free_bytes=40)
+        with mock.patch.object(life.shutil, 'disk_usage', return_value=mock.Mock(free=100)):
+            with self.assertRaisesRegex(ValueError, 'Minimum free-space reserve'):
+                life.attach(self.dest, 'managed', 21)
+            self.assertFalse(self.state()['consumers'])
+            token = life.attach(self.dest, 'managed', 20)
+            self.addCleanup(life.release, token, 0)
+            self.assertEqual(life.budget(self.directory)['usage']['reserved_bytes'], 20)
+
+    def test_workspace_budget_counts_only_the_target_volume(self):
+        self.create('held')
+        neighbor = self.directory/'neighbor'
+        self.create('held', path=neighbor)
+        token = life.attach(neighbor, 'managed', 30)
+        self.addCleanup(life.release, token, 0)
+        device = self.directory.stat().st_dev
+        volume = 'a'*32
+        home = dict(self.state(), volume_uuid=volume)
+        other = dict(self.state(neighbor), device=device + 1, volume_uuid='b'*32)
+        self.set_policy(minimum_free_bytes=80, critical_free_bytes=40, soft_bytes=0,
+                        intervention_bytes=home['allocated'] + 20)
+
+        with mock.patch.object(life, '_accounted', return_value=([home, other], [])), \
+                mock.patch.object(life, '_volume_uuid', return_value=volume) as identity, \
+                mock.patch.object(life.shutil, 'disk_usage', return_value=mock.Mock(free=100)) as disk:
+            with life._gate(self.root):
+                result = life._budget(self.root, self.dest, 20)
+                self.assertEqual((result['free_bytes'], result['scratch_bytes'], result['reserved_bytes']),
+                                 (100, home['allocated'], 0))
+                disk.assert_called_once_with(self.directory)
+                identity.assert_called_once_with(self.directory)
+
+                # A stable volume UUID still identifies an existing reservation
+                # if a reboot reassigned its device number.
+                other['volume_uuid'] = volume
+                # Both allocations count even after every live reservation ends.
+                with self.assertRaisesRegex(ValueError, 'Workspace intervention budget'):
+                    life._budget(self.root, self.dest, 20)
+                # Leave room for the request itself so only the pending 30 bytes
+                # prevent admission. Test that separately from the hard refusal.
+                self.set_policy(minimum_free_bytes=80, critical_free_bytes=40, soft_bytes=0,
+                                intervention_bytes=home['allocated'] + other['allocated'] + 20)
+                report = life._budget(self.root, self.dest, 0)
+                self.assertEqual((report['scratch_bytes'], report['reserved_bytes']),
+                                 (home['allocated'] + other['allocated'] + 30, 30))
+                with self.assertRaisesRegex(ValueError, 'defer overlapping'):
+                    life._budget(self.root, self.dest, 20)
+
+                # Older registrations or an unavailable UUID probe use st_dev.
+                other.pop('volume_uuid')
+                other['device'] = device
+                identity.return_value = None
+                with self.assertRaisesRegex(ValueError, 'defer overlapping'):
+                    life._budget(self.root, self.dest, 20)
+
     def temporary_capture(self, retention='held', *, folder='crossing-example'):
         # Model a disappearing macOS scratch parent without clearing a real
         # directory or unmounting anything. Revisit with boot and pin semantics.
@@ -415,13 +491,22 @@ class Ownership(unittest.TestCase):
         dest.parent.rename(self.directory/'preserved')
         self.boot = 'b'*32
         self.create('held')
+        allocated = self.state()['allocated']
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0,
+                        soft_bytes=allocated, intervention_bytes=allocated + 5)
+        with life._gate(self.root):
+            self.assertEqual(life._budget(self.root, self.dest, 5)['scratch_bytes'], allocated)
+            with self.assertRaisesRegex(ValueError, 'Workspace intervention budget'):
+                life._budget(self.root, self.dest, 6)
+        with self.assertRaises(FileNotFoundError):
+            life.attach(dest, 'editor', 1)
+
+        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0,
+                        soft_bytes=allocated + 10, intervention_bytes=allocated + 15)
         peer = life.attach(self.dest, 'editor', 10)
         self.addCleanup(life.release, peer, 0)
-        used = self.state()['allocated'] + 10
-        self.set_policy(minimum_free_bytes=0, critical_free_bytes=0,
-                        soft_bytes=used, intervention_bytes=used + 5)
         report = life.budget(self.directory)['usage']
-        self.assertEqual((report['scratch_bytes'], report['reserved_bytes']), (used, 10))
+        self.assertEqual((report['scratch_bytes'], report['reserved_bytes']), (allocated + 10, 10))
         self.assertFalse(report['pressure'])
         next_job = life.attach(self.dest, 'editor', 5)
         self.addCleanup(life.release, next_job, 0)
@@ -463,9 +548,11 @@ class Ownership(unittest.TestCase):
                     self.assertEqual(charged(), item['allocated'])
             self.boot = 'b'*32
             self.assertEqual(charged(), 0)
-            for observed in (None, 'd'*32):
-                volume.return_value = observed
-                self.assertEqual(charged(), item['allocated'])
+            volume.return_value = None
+            self.assertEqual(charged(), item['allocated'])
+            volume.return_value = 'd'*32
+            self.assertEqual(charged(), 0)
+            self.assertEqual(life._accounted(self.root, self.boot), ([item], []))
             volume.return_value = 'c'*32
             for key in ('volume_uuid', 'parent_inode'):
                 altered = item.copy()
@@ -631,12 +718,14 @@ class Ownership(unittest.TestCase):
         item.pop('volume_uuid', None)
         self.assertEqual(scratch(), 0)
         item['device'] += 1
-        self.assertEqual(scratch(), used)  # Missing parent on another volume.
+        self.assertEqual(scratch(), 0)
+        self.assertEqual(life._accounted(self.root, self.boot), ([item], []))
         item['volume_uuid'] = 'c'*32
         with mock.patch.object(life, '_volume_uuid') as volume:
             for observed in (None, 'd'*32):
                 volume.return_value = observed
-                self.assertEqual(scratch(), used)
+                self.assertEqual(scratch(), 0)
+                self.assertEqual(life._accounted(self.root, self.boot), ([item], []))
             volume.return_value = item['volume_uuid']
             self.assertEqual(scratch(), 0)
             self.boot = item['creator']['boot']
@@ -644,7 +733,8 @@ class Ownership(unittest.TestCase):
                 self.assertEqual(scratch(), used)  # Same boot cannot renumber a live mount.
             item['device'] -= 1
             volume.return_value = 'd'*32
-            self.assertEqual(scratch(), used)  # Reused device number.
+            self.assertEqual(scratch(), 0)  # Its UUID identifies a different volume.
+            self.assertEqual(life._accounted(self.root, self.boot), ([item], []))
 
     def test_replaced_system_temp_requires_data_alias_and_previous_pin(self):
         # An arbitrary mount at /private/tmp must never qualify merely because
@@ -674,8 +764,8 @@ class Ownership(unittest.TestCase):
         peer = life.attach(neighbor, 'editor')
         self.addCleanup(life.release, peer, 0)
         total = self.state()['allocated'] + self.state(neighbor)['allocated'] + life.DEFAULTS['editor_bytes']
-        def denied(path, retryable):
-            with self.assertRaisesRegex(ValueError, 'overlapping') as caught:
+        def denied(path, retryable, reason='overlapping'):
+            with self.assertRaisesRegex(ValueError, reason) as caught:
                 life.attach(path, 'editor')
             self.assertEqual(isinstance(caught.exception, life.ReservationOverlap), retryable)
             return caught.exception
@@ -684,7 +774,7 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(life.ReservationOverlap):  # Same process cannot wait for itself.
             refusal.wait_needed()
         self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0, intervention_bytes=total-1)
-        denied(self.dest, False)
+        denied(self.dest, False, 'Workspace intervention budget')
         self.set_policy(minimum_free_bytes=0, critical_free_bytes=0, soft_bytes=0, intervention_bytes=total)
         with mock.patch.object(ws, 'ROOT', neighbor):
             denied(self.dest, False)  # Separate source pin.

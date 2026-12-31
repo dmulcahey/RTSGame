@@ -1396,8 +1396,8 @@ esac
         work.mkdir(mode=0o700)
         with patch.object(workspace, 'ROOT', dest), \
                 patch.object(isolation.time, 'sleep', side_effect=AssertionError('unexpected wait')):
-            def refused(path, wait=3):
-                with self.assertRaisesRegex(ValueError, 'overlapping'), \
+            def refused(path, wait=3, reason='overlapping'):
+                with self.assertRaisesRegex(ValueError, reason), \
                         isolation.slot('managed', wait=wait, project=path):
                     self.fail('admitted')
             refused(work, 0)
@@ -1420,7 +1420,7 @@ esac
             with patch.object(lifecycle, '_private', side_effect=another_device):
                 refused(work)
             disk.free = lifecycle.DEFAULTS['minimum_free_bytes'] + lifecycle.DEFAULTS['managed_bytes'] - 1
-            refused(work)
+            refused(work, reason='Minimum free-space reserve')
         self.assertFalse(state()['consumers'])
         self.outside()
 
@@ -1659,7 +1659,7 @@ esac
                     self.assertRaises(lifecycle.ReservationOverlap), isolation.slot('editor', wait=10, project=dest):
                 self.fail('waited for unverified owner')
             for wait, free, error in ((0, disk.free, 'overlapping'),
-                                      (10, disk.free - 1, 'overlapping'),
+                                      (10, disk.free - 1, 'Minimum free-space reserve'),
                                       (10, limits['critical_free_bytes'], 'Critical')):
                 disk.free = free
                 with self.assertRaisesRegex(ValueError, error), isolation.slot('editor', wait=wait, project=dest):
