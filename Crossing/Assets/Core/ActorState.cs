@@ -73,7 +73,8 @@ namespace Crossing
             stream.List(quarters, actors.Room, RidgeCapacity.Save.Contacts);
             stream.List(houseLifts, actors.Lift);
             actors.CheckPackedActors();
-            foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
+            for(int seat=0;seat<SeatCount;seat++)
+                stream.List(clinicFeeds[seat],feed=>actors.Feed(feed,seat));
             if (stream.Reading) actors.CheckWreckIdentities();
             for (int i = 0; i < cancelledJobs.Length; i++)
             {
@@ -154,7 +155,8 @@ namespace Crossing
                 MatchStream.Check(role==Role.ClinicFeed ? game.IsParticipantSeat(seat) : game.InPlay(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
-                if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
+                if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction,
+                    new ParkedActor(game.units.Hot.ReportIdentity));
                 seen.Add(id, u!);
                 Fields(u!,ref rampMm,role);
                 // Consume paid capacity before reading the tickets. An
@@ -198,6 +200,10 @@ namespace Crossing
                     MatchStream.Check(order.Donor==null || CanRefit(order.Donor,seat,order.Kind),
                         "Invalid saved refit ticket.");
                 }
+                // A positive definition in a borrowing role is retained
+                // history, such as a dead truck with work left to reverse.
+                // Negative references above keep their original lifetime.
+                if(s.Reading && !owned) u.RestoreRetired();
                 return u;
             }
 
@@ -438,13 +444,18 @@ namespace Crossing
                 MatchStream.Check((packing?.Count ?? 0)==0,"Packing actor has no saved lift.");
             }
 
-            internal ClinicFeed Feed(ClinicFeed feed)
+            private HashSet<int>? fedClinics;
+
+            internal ClinicFeed Feed(ClinicFeed feed,int seat)
             {
-                // Allocation precedes settlement. A clinic plan can still
-                // refer to a destroyed site until the next allocation.
+                // A live clinic has a field row. Settlement can leave a
+                // destroyed clinic's allocation until the next allocation.
                 feed.Site = Actor(feed.Site,Role.ClinicFeed);
-                MatchStream.Check(feed.Site.Kind == Hull.Clinic &&
-                    (game.InPlay(feed.Site.Seat) || feed.Site.Health <= 0), "Invalid clinic site.");
+                var site=feed.Site;
+                MatchStream.Check(site.Kind==Hull.Clinic && (site.Health<=0 ||
+                    game.InPlay(site.Seat) && ReferenceEquals(game.Find(site.Id),site)), "Invalid clinic site.");
+                MatchStream.Check(site.Seat==seat,"Clinic allocation belongs to another seat.");
+                MatchStream.Check((fedClinics??=new HashSet<int>()).Add(site.Id),"Duplicate clinic allocation.");
                 s.Field(ref feed.Staffed); s.Field(ref feed.Charge); s.Field(ref feed.Partner);
                 return feed;
             }

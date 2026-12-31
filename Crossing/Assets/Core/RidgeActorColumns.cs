@@ -163,7 +163,9 @@ namespace Crossing
         // only while detached. A live actor keeps no shadow copy of its state.
         private sealed class ParkedActor
         {
+            internal readonly object? Origin;
             internal ValuesRow Values;
+            internal ParkedActor(object? origin=null) => Origin=origin;
         }
 
         private struct ValuesRow
@@ -189,6 +191,7 @@ namespace Crossing
             internal ulong Generation => Key.Generation;
             internal int Row { get; private set; } = -1;
             internal bool Detached => parked!=null && !retired;
+            internal object? ParkedOrigin => parked?.Origin;
             private bool retired;
 
             // Value properties prevent a borrowed mutable ref from surviving
@@ -391,6 +394,8 @@ namespace Crossing
 
             internal void RestoreRow(in ValuesRow values) => Parked.Values=values;
 
+            internal void RestoreRetired() => retired=true;
+
             internal void Attach(ActorKey key,int row)
             {
                 key.Owner.Store(row,in Parked.Values);
@@ -414,8 +419,9 @@ namespace Crossing
                 retired=!retain;
                 if(retain || Kind is Hull.Mover or Hull.Clinic || Detail.Mode==FieldOp.Pack || Room!=null)
                 {
-                    parked=new ParkedActor();
-                    columns!.Read(Row,out parked.Values);
+                    var source=columns!;
+                    parked=new ParkedActor(source.ReportIdentity);
+                    source.Read(Row,out parked.Values);
                 }
                 else last=(X,Y,Health);
                 Row=-1;
@@ -699,8 +705,8 @@ namespace Crossing
                 KnowledgeVersion++;
             }
 
-            // A report owns its own change cursor. A knowledge read must
-            // never consume changes still needed by another generation.
+            // This token identifies the world without retaining its storage.
+            // Report readers also keep their own change cursors.
             internal readonly object ReportIdentity=new object();
             internal ulong ReportVersion { get; private set; }
             internal ulong ClearedReportVersion { get; private set; }
@@ -1060,6 +1066,8 @@ namespace Crossing
             internal void Add(Unit actor)
             {
                 if(!actor.Detached) throw new InvalidOperationException("Actor already placed or retired.");
+                if(actor.ParkedOrigin is object origin && origin!=ReportIdentity)
+                    throw new InvalidOperationException("Wrong actor origin.");
                 Reserve(count+1);
                 int slot=count;
                 if(firstFree>=0)

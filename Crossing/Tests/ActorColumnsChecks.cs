@@ -393,16 +393,29 @@ namespace Crossing
                     Require(tail.FaceX==8 && tail.FaceY==7,"facing order");
                 }
                 var first=hot.At(0);
+                var firstKey=first.Key;
                 Require(roster.Remove(first) && tail.Row==0,"missing relocation");
                 Move(7,8,3,2,true);
                 first.CompleteStride(5,6); first.SetFacing(1,3);
                 Require(first.Detached && first.X==5 && first.FaceY==3 && tail.X==7,"detached authority");
                 var foreign=new ActorRoster(2);
-                foreign.Add(first);
-                Reject(()=>hot.CompleteStride(first,9,9),"Wrong actor owner.");
-                Reject(()=>hot.SetFacing(first,9,9),"Wrong actor owner.");
-                Require(tail.X==7 && tail.FaceY==2,"foreign write");
-                foreign.Hot.Close();
+                try
+                {
+                    var other=Scout(first.Id+1);
+                    foreign.Add(other);
+                    ulong version=foreign.MembershipVersion, sourceVersion=roster.MembershipVersion;
+                    Reject(()=>foreign.Add(first),"Wrong actor origin.");
+                    Require(foreign.Count==1 && foreign.MembershipVersion==version && foreign[0]==other &&
+                        foreign.Lookup(first.Id)==null && roster.MembershipVersion==sourceVersion &&
+                        first.Detached && hot.Resolve(firstKey)==null,"refusal changed membership");
+                    Reject(()=>hot.CompleteStride(other,9,9),"Wrong actor owner.");
+                    Reject(()=>hot.SetFacing(other,9,9),"Wrong actor owner.");
+                    Require(tail.X==7 && tail.FaceY==2,"foreign write");
+                    roster.Add(first);
+                    Require(roster.Lookup(first.Id)==first && hot.Resolve(first.Key)==first &&
+                        hot.Resolve(firstKey)==null && first.X==5 && first.FaceY==3,"same-origin return lost actor state");
+                }
+                finally { foreign.Hot.Close(); }
                 long bytes=GC.GetAllocatedBytesForCurrentThread();
                 for(int i=0;i<n;i++)
                 {

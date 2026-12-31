@@ -99,6 +99,44 @@ namespace Crossing
                 clinicFeeds.SelectMany(x => x).All(p => Find(p.Site.Id) == p.Site);
         }
 
+        private void CheckRestoredActorOrigin(Unit actor)
+        {
+            if(!actor.Detached || Find(actor.Id)!=null)
+                throw new InvalidOperationException("Origin control needs a detached actor.");
+            var foreign=new ActorRoster(SeatCount);
+            var version=units.MembershipVersion;
+            try
+            {
+                try
+                {
+                    foreign.Add(actor);
+                    throw new InvalidOperationException("Accepted a restored actor from another world.");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Wrong actor origin.") { }
+                if(foreign.Count!=0 || foreign.MembershipVersion!=0 || units.MembershipVersion!=version ||
+                    !actor.Detached || Find(actor.Id)!=null)
+                    throw new InvalidOperationException("Origin refusal changed actor membership.");
+            }
+            finally { foreign.Hot.Close(); }
+        }
+
+        internal void CheckRestoredGuestOrigin(int host,int guest) =>
+            CheckRestoredActorOrigin(quarters.Single(q=>q.Host.Id==host).Guests.Single(g=>g.Crew.Id==guest).Crew);
+
+        internal void CheckRestoredDonorOrigin(int host,int ticket)
+        {
+            foreach(var job in Find(host)!.Training)
+            {
+                if(job.Id!=ticket || job.Donor==null) continue;
+                CheckRestoredActorOrigin(job.Donor);
+                return;
+            }
+            throw new InvalidOperationException("Origin control needs a restored refit donor.");
+        }
+
+        internal void CheckRestoredPackedOrigin(int mover,int lot) =>
+            CheckRestoredActorOrigin(houseLifts.Single(lift=>lift.Mover.Id==mover && lift.Lot.Id==lot).Lot);
+
         private static byte[] SavedWords(params int[] words)
         {
             var bytes=new byte[words.Length*sizeof(int)];
@@ -180,6 +218,28 @@ namespace Crossing
             if(Find(id)!=null || truck.Health>0 || truck.Crew?.Info.Members!=0 || !truck.Detail.Returning)
                 throw new InvalidOperationException("Wrong reverse lift casualty state.");
             var ground=CheckpointTerrain.DepositGround();
+            var restored=RestoreState(state,Scale,ground);
+            var retained=restored.houseLifts.Single().Mover;
+            if(retained.Id!=id || retained.Health>0 || !retained.Detail.Returning)
+                throw new InvalidOperationException("Restore lost its retained carrier.");
+            void RefuseAttachment(ActorRoster roster)
+            {
+                ulong version=roster.MembershipVersion;
+                try
+                {
+                    roster.Add(retained);
+                    throw new InvalidOperationException("Accepted a retired carrier.");
+                }
+                catch(InvalidOperationException e) when(e.Message==$"Invalid or duplicate actor {id}.") { }
+                if(roster.MembershipVersion!=version || roster.Lookup(id)!=null)
+                    throw new InvalidOperationException("Retired carrier refusal changed membership.");
+            }
+            RefuseAttachment(restored.units);
+            var foreign=new ActorRoster(SeatCount);
+            try { RefuseAttachment(foreign); }
+            finally { foreign.Hot.Close(); }
+            if(!state.SequenceEqual(restored.SaveState()))
+                throw new InvalidOperationException("Retired carrier refusal changed the checkpoint.");
             int offset=SavedActorOffset(state,truck,0,state.Length);
             var revived=state.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(revived.AsSpan(SavedHealth(state,offset,truck)),1);
@@ -432,12 +492,62 @@ namespace Crossing
             units[0].SetPath(null);
             if (!ReplaceActors()) return false;
             var restored = Find(worker.Id)!;
-            return restored.X == worker.X && restored.Y == worker.Y &&
+            bool preserved=restored.X == worker.X && restored.Y == worker.Y &&
                 restored.Stats != null && restored.Stats == restored.RepairTerms && restored.Stats == restored.SiteTerms &&
                 restored.Path!.SequenceEqual(worker.Path!) && Find(site.Id)!.Path?.Count == 0 && units[0].Path == null &&
                 restored.Crew != crew && restored.Crew!.Info.Equals(crew.Info) && crew.Info.Replacements > 0 &&
                 stations.Distinct().Count() > 1 && stations.SequenceEqual(
                     Enumerable.Range(0, crew.Capacity).Select(i => restored.Crew.Station(i)));
+            if(preserved) CheckClinicFeedArchive(Find(site.Id)!);
+            return preserved;
+        }
+
+        private void CheckClinicFeedArchive(Unit clinic)
+        {
+            var plan=clinicFeeds[clinic.Seat].Single();
+            if(!ReferenceEquals(plan.Site,clinic) || clinic.Health<=0)
+                throw new InvalidOperationException("Live allocation did not resolve to the field clinic.");
+
+            // Keep the production archive and issued actor unchanged. Move
+            // just the clinic's definition from the roster to its feed.
+            var state=ActorBytes();
+            using var storage=new MemoryStream();
+            using(var writer=new BinaryWriter(storage,System.Text.Encoding.UTF8,true))
+                new ActorTable(new MatchStream(writer),this).RosterEntry(clinic);
+            var row=storage.ToArray();
+            int start=SavedPart(state,row);
+            int end=start+row.Length;
+            var reference=SavedWords(-clinic.Id).Concat(new[]{plan.Staffed ? (byte)1 : (byte)0})
+                .Concat(SavedWords(plan.Charge,plan.Partner)).ToArray();
+            int feed=end+SavedPart(state.AsSpan(end),reference);
+            int count=feed-sizeof(int), firstSeat=count-sizeof(int), after=feed+reference.Length;
+            if(clinic.Seat!=1 || BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(firstSeat))!=0 ||
+                BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(count))!=1)
+                throw new InvalidOperationException("Expected a single clinic allocation for the second seat.");
+
+            var detached=state.AsSpan(0,start).ToArray().Concat(state.AsSpan(end,feed-end).ToArray())
+                .Concat(row).Concat(state.AsSpan(feed+sizeof(int)).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(detached,units.Count-1);
+            Refuse(detached,"Invalid clinic site.");
+
+            var duplicate=state.AsSpan(0,after).ToArray().Concat(reference).Concat(state.AsSpan(after).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(duplicate.AsSpan(count),2);
+            Refuse(duplicate,"Duplicate clinic allocation.");
+
+            var wrongSeat=state.AsSpan(0,firstSeat).ToArray().Concat(SavedWords(1)).Concat(reference)
+                .Concat(SavedWords(0)).Concat(state.AsSpan(after).ToArray()).ToArray();
+            Refuse(wrongSeat,"Clinic allocation belongs to another seat.");
+
+            void Refuse(byte[] archive,string reason)
+            {
+                try { ReadActorBytes(archive); }
+                catch(InvalidDataException e) when(e.Message==reason)
+                {
+                    ReadActorBytes(state);
+                    return;
+                }
+                throw new InvalidOperationException("Restored an invalid clinic allocation: "+reason);
+            }
         }
     }
 
@@ -516,6 +626,7 @@ namespace Crossing
         {
             var (ferryGame,inputs)=Scenario.Situation.Load<ActorStateFerryInputs>("actor-state-ferry",startGameplay:false);
             int ferry=inputs.Ferry;
+            ferryGame.CheckRestoredGuestOrigin(ferry,inputs.Heavy);
             var unexpectedlyAccepted=new List<string>();
             ferryGame.CheckSavedRoomCapacity(ferry,"ferryCapacity",2,1,"Saved ferry exceeds its rated load.",unexpectedlyAccepted);
             RequireMalformedRefusals(unexpectedlyAccepted);
@@ -562,6 +673,7 @@ namespace Crossing
             Order(d, 0, Maneuver.Evacuate, home, worker);
             Require(d.ReplaceActors() && Actor(d, 0, home).HoldPost && d.View(0).Residents.Single().Leaving,
                 "Restored host lost its guest or exit order");
+            d.CheckRestoredGuestOrigin(home,worker);
             d.Step();
             Require(Actor(d, 0, worker).Cargo == 3 && d.View(0).Evacuated == 1, "Restored guest failed to leave once");
 
@@ -621,6 +733,7 @@ namespace Crossing
             var blocked=d.CaptureCheckpoint().Restore();
             Require(Actor(blocked,0,home).Jobs.Single().Returning && blocked.View(0).Units.All(u=>u.Id!=donor),
                 "Saved blocked return released the donor prematurely");
+            blocked.CheckRestoredDonorOrigin(home,ticket);
             blocked.StrikeSite(plugs[0]);
             blocked.Step();
             Require(Actor(blocked,0,donor).Veteran==1 && Actor(blocked,0,home).Queued==0 && blocked.View(0).Stock==0,
@@ -673,6 +786,7 @@ namespace Crossing
             Require(Actor(road, 0, lot).Detail.Offline && road.ReplaceActors(), "Lost shared lot during packing");
             Until(road, 600, () => Actor(road, 0, mover).Detail.Load == lot, "Actor snapshot freight pickup");
             Require(road.ReplaceActors(), "Packed shop was still deployed");
+            road.CheckRestoredPackedOrigin(mover,lot);
             var packed=road.CaptureCheckpoint().Restore();
             Require(Actor(packed,0,mover).Detail.Load==lot && packed.View(0).Units.All(u=>u.Id!=lot),
                 "Saved packed workshop lost the distinction between field and detached actors");
