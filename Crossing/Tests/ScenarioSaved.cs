@@ -401,7 +401,13 @@ namespace Crossing
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
                     cut.InputCount != recipe.HistoryInputs)
                     throw new InvalidDataException($"Stale or mismatched situation {id}.");
-                var cursor = cut.Timeline.Open(cut.Timeline.End, openingTerrain);
+                // Authoring already requires a forward verification from the
+                // opening. Use that cursor's end state for the boundary and
+                // equivalence checks instead of separately restoring the end.
+                var cursor = original == null
+                    ? cut.Timeline.Open(cut.Timeline.End, openingTerrain)
+                    : cut.Timeline.Open(cut.Timeline.At(cut.StartTick, 0), openingTerrain);
+                if (original != null) cursor.Advance(cut.EndTick, cut.InputCount);
                 var game = cursor.VerifiedGame;
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
@@ -666,7 +672,6 @@ namespace Crossing
                         Write("source.json", Source(id, cut, bytes, inputs, expected));
                     }
                     var restored = ReadSaved(id, directory, bytes, inputs);
-                    restored.Cut.Verify();
                     VerifyEquivalent(id, game, restored.Game);
                     if (!save && values is DuelChecks.QueuedIntentInputs queue)
                     {
@@ -675,6 +680,17 @@ namespace Crossing
                         DuelChecks.CheckQueuedIntent(game, queue);
                         DuelChecks.CheckQueuedIntent(restored.Game, (DuelChecks.QueuedIntentInputs)restored.Values);
                         VerifyEquivalent(id, game, restored.Game);
+                    }
+                    else if (ReferenceEquals(cut, prefix) && game.Tick == prefix.EndTick &&
+                        history.InputCount == prefix.InputCount &&
+                        MatchRecording.Fingerprint(game).SequenceEqual(prefix.Marks[^1].Hash))
+                    {
+                        // ReadSaved matched the exact emitted bytes before
+                        // replaying them from the opening. Credit only that
+                        // unchanged registered trace, never a rebased cut.
+                        var trace = scope.matches.SingleOrDefault(t =>
+                            ReferenceEquals(t.Game, game) && ReferenceEquals(t.Capture, history));
+                        if (trace != null) trace.VerifiedSetup = trace.Sealed = prefix;
                     }
                     scope.Finish(publish:false);
                 }
