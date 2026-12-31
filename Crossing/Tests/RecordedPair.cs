@@ -14,6 +14,72 @@ namespace Crossing
         internal static bool ReferenceCreated => reference.IsValueCreated;
     }
 
+    public static partial class Battlefield
+    {
+        private sealed class ScoutTrailTrace
+        {
+            internal readonly (int X,int Y) Start,Goal;
+            internal int CachedCuts,CachedStops;
+            internal ScoutTrailTrace((int X,int Y) start,(int X,int Y) goal) { Start=start; Goal=goal; }
+        }
+
+        [ThreadStatic] private static ScoutTrailTrace? scoutTrail;
+
+        internal static void DescribeScoutTrail((int X,int Y) start,(int X,int Y) goal,Action test)
+        {
+            var previous=scoutTrail;
+            var trace=new ScoutTrailTrace(start,goal);
+            scoutTrail=trace;
+            try { test(); }
+            finally
+            {
+                scoutTrail=previous;
+                Console.WriteLine($"SCOUT search reused lattice cuts={trace.CachedCuts}, terminal stops={trace.CachedStops}");
+            }
+        }
+
+        private static bool TracedTrail(double sx,double sy,double tx,double ty,bool reverse=false) =>
+            scoutTrail is { } trace && (sx,sy)==(reverse ? trace.Goal : trace.Start) &&
+            (tx,ty)==(reverse ? trace.Start : trace.Goal);
+
+        static partial void RepeatedStop() { if(scoutTrail is { } trace) trace.CachedStops++; }
+
+        static partial void LatticeCut(bool reverse,bool paired,bool reused)
+        {
+            if(reused && scoutTrail is { } trace) trace.CachedCuts++;
+        }
+
+        static partial void TrailFrontier(double sx,double sy,double tx,double ty,bool reverse,int pitch,int limit,
+            TrailPoint[] points,int count,bool full,bool closed)
+        {
+            if(!TracedTrail(sx,sy,tx,ty,reverse)) return;
+            int left=points[0].X,right=left,top=points[0].Y,bottom=top,closest=0;
+            double nearest=double.PositiveInfinity;
+            for(int i=0;i<count;i++)
+            {
+                ref var p=ref points[i];
+                left=Math.Min(left,p.X); right=Math.Max(right,p.X);
+                top=Math.Min(top,p.Y); bottom=Math.Max(bottom,p.Y);
+                double distance=Length(tx-p.X,ty-p.Y);
+                if(distance<nearest) { nearest=distance; closest=i; }
+            }
+            Console.WriteLine($"SCOUT frontier reverse={reverse} pitch={pitch} cells={count}/{limit} full={full} closedEnd={closed} " +
+                $"bounds={left},{top}..{right},{bottom} closest={points[closest].X},{points[closest].Y} remainingMm={nearest:F0}");
+        }
+
+        static partial void TrailJoined(double sx,double sy,double tx,double ty,bool found,bool full,int matched)
+        {
+            if(TracedTrail(sx,sy,tx,ty)) Console.WriteLine($"SCOUT opposing join found={found} reverseFull={full} match={matched}");
+        }
+
+        static partial void TrailPortal(double sx,double sy,int tx,int ty,int span,(int X,int Y) from,
+            (int X,int Y) to,bool deck,RouteResolution? entry,RouteResolution? exit)
+        {
+            if(TracedTrail(sx,sy,tx,ty))
+                Console.WriteLine($"SCOUT portal {span} {from}->{to} deckClear={deck} entry={entry} exit={exit}");
+        }
+    }
+
     public static partial class DuelChecks
     {
         // Cover a disjoint travel band, a remote harbour district and a
@@ -59,9 +125,12 @@ namespace Crossing
             Require(blocked.Resolution==Battlefield.RouteResolution.Unreachable && blocked.AsStack()==null,
                 "A known occupied Scout pickup was accepted or left incomplete");
 
-            int paths=0;
             var checkpoint=new Duel(deployment).CaptureCheckpoint();
-            ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
+            Battlefield.DescribeScoutTrail(from,target,()=>
+            {
+                int paths=0;
+                ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
+            });
             Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
         }
 

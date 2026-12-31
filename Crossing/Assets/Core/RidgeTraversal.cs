@@ -297,6 +297,8 @@ namespace Crossing
     public static partial class Battlefield
     {
         static partial void RepeatedStop();
+        static partial void TrailPortal(double sx,double sy,int tx,int ty,int span,(int X,int Y) from,
+            (int X,int Y) to,bool deck,RouteResolution? entry,RouteResolution? exit);
         private static RouteResolution Trail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
             RidgeMap.BridgePortals? portals,out bool closed,int probeHalf=0,ConvoyLink? link=null,
@@ -337,9 +339,14 @@ namespace Crossing
                     if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY) is { } failed)
                     {
                         incomplete|=failed==RouteResolution.Incomplete;
+                        TrailPortal(sx,sy,tx,ty,leg.Span,(entryX,entryY),(exitX,exitY),true,failed,null);
                         continue;
                     }
-                    if(!clear(entryX,entryY,exitX,exitY)) continue;
+                    if(!clear(entryX,entryY,exitX,exitY))
+                    {
+                        TrailPortal(sx,sy,tx,ty,leg.Span,(entryX,entryY),(exitX,exitY),false,null,null);
+                        continue;
+                    }
 
                     // The two searches are independent. When known
                     // traffic crowds the start, prove it can reach this
@@ -357,10 +364,17 @@ namespace Crossing
                         return RouteResolution.Found;
                     }
 
-                    if(!Leg(exitX,exitY,tx,ty)) continue;
+                    var exit=TryLeg(exitX,exitY,tx,ty);
+                    if(exit!=RouteResolution.Found)
+                    {
+                        incomplete|=exit==RouteResolution.Incomplete;
+                        TrailPortal(sx,sy,tx,ty,leg.Span,(entryX,entryY),(exitX,exitY),true,null,exit);
+                        continue;
+                    }
                     if(exitX!=tx || exitY!=ty)route.Push((exitX,exitY));
                     if(entryX!=sx || entryY!=sy)route.Push((entryX,entryY));
                     var entry=TryLeg(sx,sy,entryX,entryY,attempts?.BridgeSearch);
+                    TrailPortal(sx,sy,tx,ty,leg.Span,(entryX,entryY),(exitX,exitY),true,entry,exit);
                     if(entry==RouteResolution.Found) return entry;
                     incomplete|=entry==RouteResolution.Incomplete;
                     if(!traffic) attempts?.RefusedApproach(sx,sy,entryX,entryY,entry);
@@ -853,6 +867,9 @@ namespace Crossing
         }
 
         static partial void LatticeCut(bool reverse,bool paired,bool reused);
+        static partial void TrailFrontier(double sx,double sy,double tx,double ty,bool reverse,int pitch,int limit,
+            TrailPoint[] points,int count,bool full,bool closed);
+        static partial void TrailJoined(double sx,double sy,double tx,double ty,bool found,bool full,int matched);
         private static bool SeekTrail(RidgeMap map,double sx,double sy,double tx,double ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,int limit,bool reverse,out bool full,
             int spacing=0,ConvoyLink? link=null,Func<int,int,bool>? meet=null,bool opposite=false,
@@ -937,7 +954,11 @@ namespace Crossing
                     if(check && count>=CornerRows.Limit)
                     {
                         check=false;
-                        if(ClosedTerminal()) return false;
+                        if(ClosedTerminal())
+                        {
+                            TrailFrontier(sx,sy,tx,ty,reverse,pitch,limit,points,count,full,true);
+                            return false;
+                        }
                     }
                     ref var current=ref points[from];
                     double ax=from==0 ? sx : current.X,ay=from==0 ? sy : current.Y;
@@ -1002,6 +1023,7 @@ namespace Crossing
                     attempts.SaveCut(reverse,cut);
                     LatticeCut(reverse,paired,false);
                 }
+                TrailFrontier(sx,sy,tx,ty,reverse,pitch,limit,points,count,full,false);
                 return Join(count);
 
                 bool Improves(int x,int y,double cost,out int bucket,out int id)
@@ -1058,8 +1080,10 @@ namespace Crossing
                         // Both searches use the same survey lattice. An
                         // exact shared turn needs no extra connecting sweep.
                         opposing.Searched=true;
-                        if(!SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out opposing.Full,
-                            spacing,meet:Meet,finalAttempt:true)) return false;
+                        bool found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out opposing.Full,
+                            spacing,meet:Meet,finalAttempt:true);
+                        TrailJoined(sx,sy,tx,ty,found,opposing.Full,hit);
+                        if(!found) return false;
                         join=hit;
                     }
                     if(join!=0)
