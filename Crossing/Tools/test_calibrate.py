@@ -97,7 +97,10 @@ class Calibration(unittest.TestCase):
         queue.calibration = lease
         self.held = set()
         queue.producers = lambda _: nullcontext((self.held.add, {}))
-        queue.install_profile = Mock(side_effect=lambda profile, only: profile)
+        def install(profile, only, verify_source):
+            verify_source()
+            return profile
+        queue.install_profile = Mock(side_effect=install)
         queue.load_profile = lambda: dict(resources={'other': {'preserved': True}})
         queue.validate_profile = Mock(side_effect=lambda profile: profile)
         self.args = ['--adapter', str(self.path)]
@@ -216,6 +219,7 @@ class Calibration(unittest.TestCase):
 
     def test_qualify_review_promote_and_preserve_other_classes(self):
         report = self.trial()
+        self.assertEqual(report['fingerprints']['adapter'], cal.fingerprint(self.path))
         self.assertIsNone(report['stop'])
         self.assertEqual(report['candidate'], dict(matched=True, workers=1, limit=2,
                                                   serial_per_min=60, parallel_per_min=120))
@@ -224,7 +228,14 @@ class Calibration(unittest.TestCase):
         self.assertEqual(parallel['compressed_growth_mib'], 3)
         self.assertEqual(parallel['peak_concurrency'], [2, 2])
         self.assertAlmostEqual(parallel['transport_s'], .12)
-        self.assertEqual(self.cli('--review', str(self.out)), 0)
+        load = cal.adapter
+        def replace_equivalently(path, source):
+            replacement = path.with_name('equivalent.py')
+            replacement.write_bytes(source)
+            replacement.replace(path)
+            return load(path, source)
+        with patch.object(cal, 'adapter', side_effect=replace_equivalently):
+            self.assertEqual(self.cli('--review', str(self.out)), 0)
         queue.install_profile.assert_not_called()
         self.assertEqual(self.cli('--promote', str(self.out)), 0)
         current = queue.install_profile.call_args.args[0]
@@ -233,7 +244,8 @@ class Calibration(unittest.TestCase):
         self.assertEqual({k: row[k] for k in report['candidate']}, report['candidate'])
         self.assertEqual(row['serial'], [60, 60])
         self.assertEqual(row['parallel'], [120, 120])
-        self.assertEqual(queue.install_profile.call_args.kwargs, {'only': 'light'})
+        self.assertEqual(queue.install_profile.call_args.kwargs['only'], 'light')
+        self.assertTrue(callable(queue.install_profile.call_args.kwargs['verify_source']))
         self.assertEqual(current['hardware'], queue.hardware())
 
     def test_wide_candidate_still_requires_equivalence_and_measured_overlap(self):
@@ -276,6 +288,66 @@ class Calibration(unittest.TestCase):
         self.path.write_text(WORKLOAD + '\n# different workload')
         with self.assertRaisesRegex(ValueError, 'Different host'):
             self.cli('--promote', str(self.out))
+        self.path.write_text(WORKLOAD)
+        load = cal.adapter
+        def replace_during_import(path, source):
+            path.write_text("raise AssertionError('substituted source ran')\n")
+            return load(path, source)
+        with patch.object(cal, 'adapter', side_effect=replace_during_import):
+            with self.assertRaisesRegex(ValueError, 'adapter changed during use'):
+                self.cli('--promote', str(self.out))
+        self.path.write_text(WORKLOAD)
+
+        evidence = cal.evidence
+        def change_during_review(*args):
+            result = evidence(*args)
+            self.path.write_text(WORKLOAD + '\n# changed during review')
+            return result
+        with patch.object(cal, 'evidence', side_effect=change_during_review):
+            with self.assertRaisesRegex(ValueError, 'adapter changed during use'):
+                self.cli('--promote', str(self.out))
+        self.path.write_text(WORKLOAD)
+
+        scheduler_path = str(Path(__file__).resolve().parents[2] / 'benchmark')
+        with patch.object(sys, 'path', [scheduler_path, *sys.path]):
+            import isolation as scheduler
+
+        @contextmanager
+        def registry_after_wait():
+            self.path.write_text(WORKLOAD + '\n# changed while waiting for the registry')
+            yield
+
+        with (patch.object(queue, 'install_profile', scheduler.install_profile),
+              patch.object(scheduler, '_registry', registry_after_wait),
+              patch.object(scheduler, '_directory', return_value=self.base),
+              patch.object(scheduler, '_profile', return_value=queue.load_profile()),
+              patch.object(scheduler, 'validate_profile', side_effect=lambda value: value),
+              patch.object(scheduler, '_save') as save):
+            with self.assertRaisesRegex(ValueError, 'adapter changed during use'):
+                self.cli('--promote', str(self.out))
+        save.assert_not_called()
+        self.path.write_text(WORKLOAD)
+
+        self.path.write_text(f"from pathlib import Path\nPath(__file__).write_text({WORKLOAD!r})\n" + WORKLOAD)
+        invalid = self.base / 'import-drift'
+        with patch.object(cal, 'measure') as measure:
+            with self.assertRaisesRegex(ValueError, 'adapter changed during use'):
+                cal.trial(self.path, invalid, resource='light', levels=[1], jobs=1)
+        measure.assert_not_called()
+        self.assertFalse(invalid.exists())
+
+        unpublished = self.base / 'unpublished-drift'
+        write = Path.write_text
+        def change_after_staging(path, text, *args, **kwargs):
+            result = write(path, text, *args, **kwargs)
+            if path == unpublished / '.report.tmp':
+                write(self.path, WORKLOAD + '\n# changed after report staging')
+            return result
+        with patch.object(self, 'out', unpublished), patch.object(Path, 'write_text', change_after_staging):
+            with self.assertRaisesRegex(ValueError, 'adapter changed during use'):
+                self.trial()
+        self.assertFalse((unpublished / 'report.json').exists())
+        self.assertFalse((unpublished / '.report.tmp').exists())
         self.path.write_text(WORKLOAD)
         self.lifecycle.write_text('changed')
         with self.assertRaisesRegex(ValueError, 'Different host'):

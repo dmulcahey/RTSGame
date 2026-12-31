@@ -58,19 +58,29 @@ def fingerprint(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
-def identity(path):
-    return dict(adapter=fingerprint(path), driver=fingerprint(__file__),
+def identity(adapter_sha256):
+    return dict(adapter=adapter_sha256, driver=fingerprint(__file__),
                 scheduler={p.name: fingerprint(p) for p in isolation.SOURCES},
                 python=sys.version)
 
 
-def adapter(path):
+def adapter_source(path):
     require(path.is_absolute() and path.is_file() and path.suffix == '.py',
             'Expected an absolute path to the trusted Python workload')
+    return path.read_bytes()
+
+
+def require_current_adapter(path, expected):
+    require(fingerprint(path) == expected, 'Calibration adapter changed during use')
+
+
+def adapter(path, source):
     spec = importlib.util.spec_from_file_location('_calibration_workload', path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Execute the same bytes used to identify the run, without reopening the
+    # source pathname or reusing bytecode from a previous adapter.
+    exec(compile(source, str(path), 'exec', dont_inherit=True), module.__dict__)
     require(callable(getattr(module, 'command', None)) and callable(getattr(module, 'digest', None)),
             'Expected workload.command and workload.digest')
     return module
@@ -401,11 +411,16 @@ def trial(path, out, **options):
 def _trial(path, out, retain, **options):
     hardware = isolation.hardware()
     plan = controls(hardware, **options)
-    module = adapter(path)
+    source = adapter_source(path)
+    source_sha256 = hashlib.sha256(source).hexdigest()
+    fingerprints = identity(source_sha256)
+    module = adapter(path, source)
+    require_current_adapter(path, source_sha256)
     if hasattr(module, 'preflight'):
         module.preflight(plan['resource'], plan['levels'][-1])
+        require_current_adapter(path, source_sha256)
     root = output_root(out, create=True)
-    report = dict(version=1, hardware=hardware, controls=plan, fingerprints=identity(path), runs=[])
+    report = dict(version=1, hardware=hardware, controls=plan, fingerprints=fingerprints, runs=[])
     started = time.monotonic()
     for level in plan['levels']:
         for repeat in range(plan['repeats']):
@@ -415,8 +430,13 @@ def _trial(path, out, retain, **options):
             # Keep usable diagnostics after an interrupted experiment, never a
             # promotable partial run. Full CLI launches count in measured wall.
             temp = root / '.report.tmp'
-            temp.write_text(json.dumps(report, allow_nan=False, indent=2) + '\n')
-            temp.replace(root / 'report.json')
+            content = json.dumps(report, allow_nan=False, indent=2) + '\n'
+            temp.write_text(content)
+            try:
+                require_current_adapter(path, source_sha256)
+                temp.replace(root / 'report.json')
+            finally:
+                temp.unlink(missing_ok=True)
             if report['finished']:
                 return report
 
@@ -427,13 +447,16 @@ def profile(path, directory, *, promote=False):
     content = (root / 'report.json').read_bytes()
     report = json.loads(content)
     host = isolation.hardware()
+    source = adapter_source(path)
+    source_sha256 = hashlib.sha256(source).hexdigest()
     require(report['version'] == 1 and report['hardware'] == host
-            and report['fingerprints'] == identity(path), 'Different host, adapter, interpreter or harness')
+            and report['fingerprints'] == identity(source_sha256), 'Different host, adapter, interpreter or harness')
     plan = controls(host, **report['controls'])
     decision = assess(plan, report['runs'])
     require(all(report[k] == v for k, v in decision.items()) and decision['candidate'],
             'No matching qualified repeated trials')
-    module = adapter(path)
+    module = adapter(path, source)
+    require_current_adapter(path, source_sha256)
     for run in report['runs']:
         for pos, job in enumerate(run['jobs']):
             expected = f"level-{run['level']}/repeat-{run['repeat']}/{pos}"
@@ -449,7 +472,11 @@ def profile(path, directory, *, promote=False):
     row['stamp'] = isolation.calibration_stamp(name, row)
     merged = current['resources'] | {name: row}
     selected = isolation.validate_profile(dict(version=1, hardware=host, resources=merged))
-    return isolation.install_profile(selected, only=name) if promote else selected
+    require_current_adapter(path, source_sha256)
+    if promote:
+        return isolation.install_profile(selected, only=name,
+                                         verify_source=lambda: require_current_adapter(path, source_sha256))
+    return selected
 
 
 def exercise(out, exercise, wait=0, timeout=3600):
@@ -466,7 +493,7 @@ def exercise(out, exercise, wait=0, timeout=3600):
     root = output_root(out, create=True)
     report = dict(runner=exercise[0], arguments=hashlib.sha256(json.dumps(exercise).encode()).hexdigest(),
                   hardware=isolation.hardware(), profile=isolation.load_profile(),
-                  fingerprints=identity(cmd[0]))
+                  fingerprints=identity(fingerprint(cmd[0])))
     with (root / 'stdout.log').open('xb') as stdout, (root / 'stderr.log').open('xb') as stderr:
         with isolation.workload(wait) as lease:
             start = time.monotonic()

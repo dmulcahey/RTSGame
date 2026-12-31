@@ -213,13 +213,16 @@ def validate_profile(profile):
     return profile
 
 
-def install_profile(profile, *, only=None):
+def install_profile(profile, *, only=None, verify_source=None):
     with _registry():
         root = _directory()
         if only is not None:
             validate_profile(profile)
             profile = dict(profile, resources=_profile(root)['resources'] | {only: profile['resources'][only]})
-        _save(root/'profile.json', validate_profile(profile))
+        profile = validate_profile(profile)
+        if verify_source is not None:
+            verify_source()
+        _save(root/'profile.json', profile)
         return profile
 
 
