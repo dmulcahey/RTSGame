@@ -358,12 +358,13 @@ namespace Crossing
         // A carrier can wait while the guard takes a screened approach to
         // its next shoulder. Moving the guard there can take several
         // strides before the first new ray clears a relief edge.
-        private bool TryNearEscort(Unit guard,Unit worker,RidgeMap map,int sight,int interval,
+        private bool TryNearEscort(Unit guard,Unit worker,RidgeMap map,int sight,
             out (int X,int Y)? setup)
         {
             setup=null;
             if(guard.Speed<=0) return false;
-            Span<(int X,int Y)> carrier=stackalloc (int,int)[interval];
+            Span<(int X,int Y)> carrier=stackalloc (int,int)[EscortInterval];
+            int interval=carrier.Length;
             for(int i=0;i<carrier.Length;i++) carrier[i]=EscortPreview(worker,i+1);
             long reach=Math.Min(EscortReach(guard,worker),sight);
             long reach2=reach*reach;
@@ -837,7 +838,7 @@ namespace Crossing
             (int X,int Y)? setup=null;
             if(!direct && close && (blind || !currentScreen))
             {
-                if(TryNearEscort(guard,target,plan,sight,interval,out setup)) return;
+                if(TryNearEscort(guard,target,plan,sight,out setup)) return;
                 if(!currentRay && TryEscortDetour(guard,target,plan,sight,interval,setup)) return;
             }
             if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&

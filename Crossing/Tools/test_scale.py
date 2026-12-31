@@ -142,6 +142,7 @@ class RosterStorage(unittest.TestCase):
         layout = (core/'RidgeLayout.cs').read_text()
         board = (core/'RidgeBoard.cs').read_text()
         capacity = (core/'RidgeCapacity.cs').read_text()
+        duel = (core/'Duel.cs').read_text()
         # Preserve token boundaries and ignore commented-out guards and
         # quoted examples when identifying a provider in the same block.
         def code(text):
@@ -222,21 +223,75 @@ class RosterStorage(unittest.TestCase):
                     scopes[-1] += part
             return scopes
 
-        def claim_bytes(raw):
-            body = limits.block(declared(raw, 'RidgeCapacity'), r'\bstruct\s+SeatClaims\b', 'SeatClaims')
-            # Six Int32 counters per participant. A wider field or a new
-            # auto-property needs another review of this stack allocation.
+        def record_bytes(body, types, *, read_only=False):
             if re.search(r'\{\s*(?:get|set|init)\b', body):
                 return None
-            width = 0
+            width, alignment = 0, 1
             for part in open_scopes(body)[0].split(';'):
-                if not part.strip() or '=>' in part:
+                if (not part.strip() or
+                        re.match(r'\s*(?:internal|public|private)\s+(?:readonly\s+)?'
+                                 r'(?:\w+\s+)?\w+(?:\([^;=]*\))?\s*=>', part)):
                     continue
-                fields = re.fullmatch(r'\s*(?:internal|public|private)\s+int\s+(\w+(?:\s*,\s*\w+)*)\s*', part)
-                if not fields:
+                fields = re.fullmatch(r'\s*(?:internal|public|private)\s+' +
+                                      (r'readonly\s+' if read_only else '') +
+                                      r'(\w+)\s+(\w+(?:\s*,\s*\w+)*)\s*', part)
+                if not fields or fields[1] not in types:
                     return None
-                width += (1 + fields[1].count(',')) * limits.SIZE['int']
-            return width
+                size = limits.SIZE[fields[1]]
+                alignment = max(alignment, size)
+                width = (width + size - 1) // size * size + (1 + fields[2].count(',')) * size
+            return (width + alignment - 1) // alignment * alignment
+
+        def claim_bytes(raw):
+            body = limits.block(declared(raw, 'RidgeCapacity'), r'\bstruct\s+SeatClaims\b', 'SeatClaims')
+            return record_bytes(body, {'int'})
+
+        def seat_record_bytes(source, kind):
+            # Prove the actual layout of a private Duel field record. Reject
+            # attributed layouts, competing types, aliases and managed fields.
+            if not re.fullmatch(r'\w+', kind) or re.search(r'\busing\s+@?' + kind + r'\s*=', source):
+                return None
+            if len(re.findall(r'\b(?:class|struct|interface|enum|record)\s+@?' + kind + r'\b', source)) != 1:
+                return None
+            try:
+                owner = declared(source, 'Duel')
+                pattern = r'[;}]\s*private\s+readonly\s+struct\s+' + kind + r'\b'
+                declaration = re.search(pattern, owner)
+                if not declaration or len(open_scopes(owner[:declaration.start()])) != 1:
+                    return None
+                body = limits.block(owner, pattern, kind)
+                return record_bytes(body, {'int', 'long'}, read_only=True)
+            except ValueError:
+                return None
+
+        def pair_extent(source, start, count):
+            # A pair of Int32 values takes eight bytes. A count must resolve
+            # to a visible constant or a fixed rule on the simulation clock.
+            # A mutable call argument cannot establish an allocation bound.
+            base = re.fullmatch(r'(\w+)(?:\+\d+)?', count)
+            if not base:
+                return False
+            name = base[1]
+            scopes = open_scopes(source[:start])
+            if any(re.search(r'\b(?:for|foreach|while)\s*\([^{}]*\)\s*$|\bdo\s*$', scope)
+                   for scope in scopes[:-1]):
+                return False
+            visible = ' '.join(scopes)
+            local = re.findall(r'\bconst\s+int\s+' + name + r'\s*=\s*(\d+)\s*;', visible)
+            try:
+                if len(local) == 1:
+                    return 0 < limits.integer(count, {name: int(local[0])}, name) <= 64
+                if (re.search(r'\bMath\b(?!\s*\.)|\b(?:var|int)\s+Rate\b', source) or
+                        re.search(r'\b\w+\s+' + name + r'\b(?!\s*=>)', visible)):
+                    return False
+                property_expression = limits.one(
+                    declared(source, 'Duel'), r'\bprivate\s+static\s+int\s+' + name + r'\s*=>\s*([^;]+);', name)
+                rate = limits.constants(declared(duel, 'Duel'))['Rate']
+                ticks = limits.integer(rate, {}, 'Duel.Rate')
+                extent = limits.integer(''.join(property_expression.split()), {'Rate': ticks}, name)
+                return 0 < limits.integer(count, {name: extent}, name) <= 64
+            except (IndexError, KeyError, ValueError):
+                return False
 
         def two_sensors(prefix, count):
             # The service and shop append one (x, y, radius) each. A
@@ -340,6 +395,15 @@ class RosterStorage(unittest.TestCase):
                         and not re.search(r'\bRidgeCapacity\b(?!\s*\.)', source)
                         and fixed_member(capacity, 'RidgeCapacity', 'Participants', 8)):
                     continue
+                # A fixed participant record uses at most 192 stack bytes,
+                # independent of the live roster or the chosen pickup.
+                if (count == 'RidgeCapacity.Participants'
+                        and not re.search(r'\bRidgeCapacity\b(?!\s*\.)', source)
+                        and fixed_member(capacity, 'RidgeCapacity', 'Participants', 8)
+                        and len(open_scopes(source[:match.start()])) == 4):
+                    width = seat_record_bytes(source, kind)
+                    if width is not None and 0 < width <= 24:
+                        continue
                 # A pickup retries at most five physical berths. Check the
                 # layout declaration independently of the name of the span.
                 if kind == 'bool':
@@ -354,6 +418,8 @@ class RosterStorage(unittest.TestCase):
                 if (kind == '(int,int)' and count == 'SmallGraph' and caller == 'RidgeTraversal.cs'
                         and not re.search(r'\b\w+\s+@?SmallGraph\b', source)
                         and fixed_member(owner, 'Battlefield', count, graph_cells)):
+                    continue
+                if kind == '(int,int)' and pair_extent(source, match.start(), count):
                     continue
                 if (caller == 'Battlefield.cs' and kind == 'int' and re.fullmatch(r'\w+', count)
                         and len(re.findall(r'\b\w+\s+@?SmallGraph\b', source)) == 1
@@ -481,11 +547,40 @@ class RosterStorage(unittest.TestCase):
         cue = (core/'RidgeRules.cs').read_text()
         self.assertEqual(1, code(cue).count(sector_count))
         self.assertFalse(list(unsafe(cue, caller='RidgeRules.cs')))
+        pickup = 'stackalloc PickupYard[RidgeCapacity.Participants]'
+        self.assertEqual(2, code(cue).count(pickup))
+        self.assertEqual(24, seat_record_bytes(cue, 'PickupYard'))
+        renamed_pickup = cue.replace('PickupYard', 'FrontageYard')
+        self.assertFalse(list(unsafe(renamed_pickup, caller='RidgeRules.cs')))
+        for bad in (
+                cue.replace(pickup, 'stackalloc PickupYard[units.Count]'),
+                cue.replace(pickup, 'stackalloc PickupYard[RidgeCapacity.Mobile]'),
+                cue.replace(pickup, 'stackalloc PickupYard[RidgeCapacity.Participants*actors.Length]'),
+                cue.replace('internal readonly long Distance;', 'internal readonly long Distance,Extra;'),
+                cue.replace('internal readonly long Distance;', 'internal readonly Unit Distance;'),
+                cue.replace('internal readonly long Distance;',
+                            'internal readonly long Distance; internal readonly long Extra = ((Func<long>)(()=>1))();'),
+                cue.replace('private readonly struct PickupYard',
+                            '[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential,Size=1024)]'
+                            'private readonly struct PickupYard')):
+            self.assertNotEqual(cue, bad)
+            self.assertEqual(2, len(list(unsafe(bad, caller='RidgeRules.cs'))))
         for malformed in (cue.replace('Coarse=8', 'Coarse=80'), cue.replace('Scan, Return', 'Scan, Other, Return'),
                           cue.replace(sector_count, 'ForestCue.Sectors'), cue.replace(sector_count, 'units.Count')):
             self.assertNotEqual(cue, malformed)
             self.assertTrue(list(unsafe(malformed, caller='RidgeRules.cs')))
         self.assertTrue(list(unsafe(cue, caller='Other.cs')))
+        escort = (core/'RidgeEscort.cs').read_text()
+        self.assertFalse(list(unsafe(escort, caller='RidgeEscort.cs')))
+        for changed in (
+                escort.replace('const int directions=32;', 'const int directions=64;'),
+                escort.replace('const int directions=32;', 'int directions=units.Count;'),
+                escort.replace('[EscortInterval]', '[units.Count]'),
+                escort.replace('[EscortInterval]', '[interval]'),
+                escort.replace('Rate / 5', 'Rate * 5'),
+                escort.replace('Rate / 5', 'units.Count')):
+            self.assertNotEqual(escort, changed)
+            self.assertTrue(list(unsafe(changed, caller='RidgeEscort.cs')))
         self.assertFalse(list(unsafe(field + method + 'if(test){return;}' + ray)))
         self.assertTrue(list(unsafe(field + method + 'while(more){step();}' + ray)))
         actual = (core/'RidgeFiring.cs').read_text()

@@ -167,7 +167,10 @@ namespace Crossing
                     if(Behind(actor) is RidgeSite fallback) return fallback;
                 return null;
             }
-            Span<uint> rows=stackalloc uint[grid.Words];
+            // Quotes can run inside another candidate scan. Keep the query's
+            // roster-sized rows local to this call, off the thread stack.
+            using var scratch=new RidgeCapacity.Scratch<uint>(grid.Words);
+            var rows=scratch.Items;
             grid.Targets(rows,Round(x),Round(y),Scale.Gap(Hull.Thimble,Hull.Sifter)+1);
             var scan=new CandidateRows(rows,units.Count);
             for(int i=scan.Next();i>=0;i=scan.Next())
