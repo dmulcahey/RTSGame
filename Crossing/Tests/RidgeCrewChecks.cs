@@ -31,22 +31,6 @@ namespace Crossing
             RidgeStop(u);
             u.State = Work.Idle;
         }
-
-        internal int CrewOpponent()
-        {
-            using var edit = new Scenario.Edit(this);
-            return RidgeAdd(1, Hull.Heavy,
-            (RidgeLayout.OriginX + 4000, layout.MainY)).Id;
-        }
-
-        internal int CrewWorkshop()
-        {
-            using var edit = new Scenario.Edit(this);
-            var target = RidgeAdd(0, Hull.Patrol, (RidgeLayout.OriginX, layout.MainY));
-            target.Health = 1;
-            target.Fire = FirePolicy.Hold;
-            return target.Id;
-        }
     }
 
     public static partial class DuelChecks
@@ -145,6 +129,26 @@ namespace Crossing
             BadSave(10,-1,"negative station service");
         }
 
+        private const int CrewGunOffset=4000;
+
+        // Keep the same short repair, Guard-credit and Heavy firing lanes.
+        // Neither the old origin nor the main river station implies clear ground.
+        private static (int X,int Y) CrewEngagement(Duel d,int subject,int worker,int offset)
+        {
+            var field=d.View(0).Layout;
+            var kind=Actor(d,0,subject).Kind;
+            var p=OpenStrip(field,CrewGunOffset,2200,across:true,accept:(x,y)=>
+                d.OpenProjectStand(kind,x,y) && d.OpenProjectStand(Hull.Worker,x-offset,y) &&
+                d.OpenProjectStand(Hull.Heavy,x+CrewGunOffset,y) &&
+                field.FireLine(x-offset,y,x+CrewGunOffset,y) &&
+                (kind==Hull.Lead
+                    ? d.OpenProjectStand(Hull.Heavy,x,y-CrewGunOffset) && field.FireLine(x,y,x,y-CrewGunOffset)
+                    : d.OpenProjectStand(Hull.Worker,x,y+2200) && field.FireLine(x,y,x,y+2200)));
+            d.StageReach(subject,p);
+            d.StageReach(worker,(p.X-offset,p.Y));
+            return p;
+        }
+
         private static void CrewChecks()
         {
             var cfg = Preset((GridField("fog"), 0), (GridField("startAlloy"), 10),
@@ -155,11 +159,11 @@ namespace Crossing
                 (GridField("repairCost"), 1), (GridField("repairTicks"), 3),
                 (GridField("Worker.hp"), 240), (GridField("Worker.ticks"), 30), (GridField("Patrol.ticks"), 30),
                 (GridField("Patrol.alloy"), 5));
-            var d = Match(cfg, true);
+            var d = DeployedMatch(cfg, true);
             int guard = Own(d, 0, Hull.Patrol).Id, worker = Own(d, 0, Hull.Worker).Id;
             int hq = Own(d, 0, Hull.Base).Id;
-            d.CrewLane(guard, 0);
-            d.CrewLane(worker, -1800);
+            int repairGap=d.Scale.Gap(Hull.Worker,Hull.Patrol)+1;
+            var post=CrewEngagement(d,guard,worker,repairGap);
             EarnGuardCredit(d,0);
             EarnGuardCredit(d,0);
             var veteran = Actor(d, 0, guard).Crew;
@@ -167,7 +171,7 @@ namespace Crossing
                 veteran.Rank == 2 && veteran.Honours == 2 && veteran.Credits == 2,
                 "Two lethal volleys did not train the original crew");
             Order(d, 0, Maneuver.Stance, guard, (int)FirePolicy.Hold);
-            int enemy = d.CrewOpponent();
+            int enemy = d.StageLandmarkActor(1,Hull.Heavy,post.X+CrewGunOffset,post.Y);
             Order(d, 1, Maneuver.Attack, enemy, guard);
             d.Step();
             Order(d, 1, Maneuver.Stance, enemy, (int)FirePolicy.Hold);
@@ -206,8 +210,9 @@ namespace Crossing
             Require(child.Id != guard && child.Kind == Hull.Worker && child.Crew.Equals(repaired) &&
                 child.Crew.Name(Side.FarShore) == veteran.Name(Side.FarShore), "Refit lost crew history");
             Order(d, 0, Maneuver.Stop, child.Id);
-            d.CrewLane(child.Id, -1800);
-            int target = d.CrewWorkshop();
+            d.StageReach(child.Id,(post.X-repairGap,post.Y));
+            int target = d.StageScaleActor(0,Hull.Patrol,post,hold:true);
+            d.DamagePost(target,1);
             Order(d, 0, Maneuver.Repair, child.Id, target);
             Advance(d, 3);
             Require(Actor(d, 0, child.Id).Crew.Rank == 1, "Replacements jumped to expert in one job");
@@ -253,15 +258,15 @@ namespace Crossing
             Require(resident.Crew.Lineage == guard && resident.Crew.Rank == 1 &&
                 ShelterPacket(d, 1).Residents.Length == 0, "Resident identity or privacy lost");
             CrewReceipt(d,resident.Crew,resident:true);
-            d.StrikeSite(depot);
+            d.StageFatalHit(depot);
             d.Step();
             var roll = ShelterPacket(d, 0).HonourRoll.Single();
             Require(roll.Lineage == guard && roll.Members == 0 && roll.Honours == 1 &&
                 ShelterPacket(d, 1).HonourRoll.Length == 0, "Lost shelter failed to retire its crew privately");
             CrewReceipt(d,roll,retired:true);
 
-            d = Match(cfg);
-            d.ExtraWorks(0);
+            d = DeployedMatch(cfg);
+            d.FrontierDepot(0);
             hq = Own(d, 0, Hull.Base).Id;
             guard = Own(d, 0, Hull.Patrol).Id;
             d.StrikeSite(Own(d, 0, Hull.Worker).Id);
@@ -271,7 +276,7 @@ namespace Crossing
             d.Step();
             Require(d.View(0).HonourRoll.Count(c => c.Lineage == guard) == 1 &&
                 d.View(0).Units.All(c => c.Crew.Lineage != guard), "Lost producer retained a live donor");
-            d = Match(cfg);
+            d = DeployedMatch(cfg);
             Require(d.View(0).HonourRoll.Length == 0 && d.View(1).HonourRoll.Length == 0 &&
                 Own(d, 0, Hull.Patrol).Crew.Rank == 0, "Crew record crossed matches");
             IndividualLeads();
@@ -280,7 +285,7 @@ namespace Crossing
 
         private static void IndividualLeads()
         {
-            var d = Match(Preset((GridField("fog"), 0), (GridField("Lead.hp"), 120), (GridField("frontalGuard"), 0),
+            var d = DeployedMatch(Preset((GridField("fog"), 0), (GridField("Lead.hp"), 120), (GridField("frontalGuard"), 0),
                 (GridField("Lead.damage"), 20), (GridField("Lead.periodTicks"), 12),
                 (GridField("Heavy.hp"), 20), (GridField("Heavy.damage"), 48), (GridField("veteranKills"), 1),
                 (GridField("repairTicks"), 3), (GridField("repairAmount"), 96)), true);
@@ -292,13 +297,15 @@ namespace Crossing
                     Actor(d, 1 - seat, lead.Id).Crew.Lineage == 0, "A unique lead gained a crew or leaked its record");
             }
             int id = Own(d, 0, Hull.Lead).Id, worker = Own(d, 0, Hull.Worker).Id;
-            d.CrewLane(id, 0);
-            d.CrewLane(worker, -2200);
+            var post=CrewEngagement(d,id,worker,d.Scale.Gap(Hull.Worker,Hull.Lead)+1);
             // Two lethal volleys train one occupant. The second exchange
             // leaves 24/120 HP, with no fictitious casualty or replacement.
             for (int i = 0; i < 2; i++)
             {
-                int foe = d.CrewOpponent();
+                // Leave the first wreck in place. Both firing positions
+                // have the same range and passed the occupied survey above.
+                int foe = i==0 ? d.StageLandmarkActor(1,Hull.Heavy,post.X+CrewGunOffset,post.Y)
+                               : d.StageLandmarkActor(1,Hull.Heavy,post.X,post.Y-CrewGunOffset);
                 Order(d, 1, Maneuver.Attack, foe, id);
                 Order(d, 0, Maneuver.Attack, id, foe);
                 d.Step();
