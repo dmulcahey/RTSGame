@@ -144,6 +144,89 @@ internal static partial class NetworkChecks
         finally { game.OrderChanged-=peer.Notify; }
     }
 
+    private static void SearchIncompleteReceipt(DuelView owner,DuelView other,int scout)
+    {
+        const int epoch=7;
+        var actor=owner.ReportedContact(scout);
+        Require(actor is { Kind:Hull.Scout } && actor.Seat==owner.Seat && owner.Seat!=other.Seat,
+            "Search receipt needs a Scout in the requesting seat's report");
+
+        var orders=new DuelOrders();
+        var march=new Directive(Maneuver.March,scout,actor!.X,actor.Y+RidgeMap.ReliefPitch);
+        long sequence=orders.Enqueue(march);
+        Require(orders.Dequeue().Order.Equals(march),"Search receipt lost its submitted March");
+
+        RidgeOrderResult Refusal(DuelView view,int unit) =>
+            new RidgeOrderResult(view.Tick,view.Seat,unit,RidgeOrderStage.Refused,RidgeReason.SearchIncomplete);
+        byte[] Report(DuelView view,long revision,(long Sequence,RidgeOrderResult Result)[] results)
+        {
+            using var stream=new MemoryStream();
+            using var writer=new BinaryWriter(stream);
+            DuelTransport.WriteReport(writer,epoch,revision,view,Array.Empty<BattleEvent>(),results.Length,results);
+            return stream.ToArray();
+        }
+        using var reader=new DuelTransport.Receiver(preparedSurvey:owner.Layout.Survey);
+        DuelView Read(byte[] packet,DuelView? previous,out (long Sequence,RidgeOrderResult Result)[] results)
+        {
+            using var input=new BinaryReader(new MemoryStream(packet,false));
+            Require(input.ReadByte()==DuelTransport.Report,"Search receipt report tag");
+            return reader.Read(input,previous,out results,bounded:true);
+        }
+        void Reject(Action receive,string label)
+        {
+            bool rejected=false;
+            try { receive(); }
+            catch(InvalidDataException) { rejected=true; }
+            Require(rejected,"Search receipt admitted "+label);
+        }
+
+        var prior=Read(Report(owner,1,Array.Empty<(long,RidgeOrderResult)>()),null,out var empty);
+        Require(prior.Seat==owner.Seat && empty.Length==0,"Search receipt baseline crossed seats");
+        var good=Report(owner,2,new[]{(sequence,Refusal(owner,scout))});
+        // The outcome is last. Mutate the independently specified wire
+        // fields after the writer accepted the valid refusal.
+        const int outcomeBytes=sizeof(long)+7*sizeof(int)+2*sizeof(byte);
+        const int unitOffset=sizeof(long)+sizeof(int),stageOffset=unitOffset+sizeof(int);
+        int tail=good.Length-outcomeBytes;
+        void RejectPacket(byte[] packet,string label)
+        {
+            Reject(()=>Read(packet,prior,out _),label);
+            Require(reader.Epoch==epoch && reader.Revision==1,"Rejected "+label+" advanced the report");
+        }
+        void Alter(int offset,Action<BinaryWriter> write,string label)
+        {
+            var changed=(byte[])good.Clone();
+            using(var output=new BinaryWriter(new MemoryStream(changed,true)))
+            {
+                output.BaseStream.Position=tail+offset;
+                write(output);
+            }
+            RejectPacket(changed,label);
+        }
+        Alter(0,w=>w.Write(0L),"unsolicited sequence-zero refusal");
+        Alter(unitOffset,w=>w.Write(0),"non-actor refusal");
+        Alter(stageOffset,w=>w.Write((byte)RidgeOrderStage.Accepted),"success with search refusal");
+        Alter(stageOffset+sizeof(byte),w=>w.Write(byte.MaxValue),"unknown reason");
+        int otherUnit=Headquarters(other).Id;
+        RejectPacket(Report(other,2,new[]{(sequence,Refusal(other,otherUnit))}),"other seat's report");
+        Reject(()=>Report(owner,2,new[]{(sequence,Refusal(other,otherUnit))}),"other seat's result under this report");
+
+        var current=Read(good,prior,out var outcomes);
+        var result=outcomes.Single();
+        Require(reader.Revision==2 && current.Seat==owner.Seat && result.Sequence==sequence &&
+            result.Result.Seat==owner.Seat && result.Result.Unit==scout &&
+            result.Result.Stage==RidgeOrderStage.Refused && result.Result.Reason==RidgeReason.SearchIncomplete,
+            "Search refusal did not survive the settled private report");
+        Reject(()=>orders.Publish(new[]{(sequence,Refusal(current,Headquarters(current).Id))},current),
+            "unrelated actor");
+        Reject(()=>orders.Publish(new[]{(sequence+1,result.Result)},current),"unsubmitted sequence");
+        Require(!orders.TryRead(out _),"An unrelated outcome mutated the pending inbox");
+        orders.Publish(outcomes,current);
+        Require(orders.TryRead(out var receipt) && receipt.Decision && receipt.Sequence==sequence &&
+            receipt.Order.Equals(march) && receipt.Result.Reason==RidgeReason.SearchIncomplete &&
+            !orders.TryRead(out _) && !orders.Retry(sequence),"Search refusal did not settle only the matching March");
+    }
+
     private static DuelView? Offer(DuelHost.ViewWriter writer, Duel game, int seat,
         Func<int,Duel.WorldGeneration> publish)
     {
@@ -225,6 +308,7 @@ internal static partial class NetworkChecks
             var scout=first.ReportedContact(id)!;
             Require(scout.Seat==ally && scout.Sighting>0 && !writer.Send(first,start.Number),
                 "stale generation or missing shared scout");
+            SearchIncompleteReceipt(start.View(ally),first,id);
             Require(writer.Request(game,seat,out bool due) && due && writer.Acknowledge(1),"missing new demand");
             bool interrupted=false;
             try

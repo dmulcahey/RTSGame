@@ -56,8 +56,11 @@ namespace Crossing
 
         // The order result depends only on known terrain. A failed replacement
         // leaves the old path intact. Repeated orders must not cancel avoidance.
-        private bool RidgeRoute(Unit u, int x, int y)
+        private bool RidgeRoute(Unit u, int x, int y) => RidgeRoute(u,x,y,out _);
+
+        private bool RidgeRoute(Unit u, int x, int y, out bool incomplete)
         {
+            incomplete=false;
             if (RidgeStats.Marine(u.Kind)) return SeaRoute(u,x,y);
             var known = TravelFor(u.Seat);
             if (u.Speed <= 0 || !known.Contains(x,y) ||
@@ -81,8 +84,10 @@ namespace Crossing
                 result=leg.Resolution;
             }
             if(result!=Battlefield.RouteResolution.Found)
-                return RouteResult(u,result==Battlefield.RouteResolution.Incomplete
-                    ? RidgeRouteSignal.SearchIncomplete : RidgeRouteSignal.Failed,false);
+            {
+                incomplete=result==Battlefield.RouteResolution.Incomplete;
+                return RouteResult(u,incomplete ? RidgeRouteSignal.SearchIncomplete : RidgeRouteSignal.Failed,false);
+            }
             u.TargetX = x;
             u.TargetY = y;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;

@@ -19,7 +19,8 @@ namespace Crossing
         Exit = 13, Assembly = 14, Route = 15, Unsafe = 16, Returning = 17,
         QueueEnded = 18, QueueFull = 19, Waiting = 20, Grid = 21, Occupied = 22,
         // Local live status from the private standby byte, never a job receipt.
-        EscortEnded = 23
+        EscortEnded = 23,
+        SearchIncomplete = 24
     }
 
     // The original job ID is unique within its match and issuing seat. A
@@ -56,6 +57,7 @@ namespace Crossing
         {
             RidgeReason.None => ("", ""),
             RidgeReason.InvalidOrder => ("Invalid order", "Check the selected action."),
+            RidgeReason.SearchIncomplete => ("Route search incomplete", "Order unchanged. Try a nearer waypoint."),
             RidgeReason.Position => ("Position unavailable", "Choose another point or heading."),
             RidgeReason.Target => ("Target unavailable", "Choose a visible target."),
             RidgeReason.QueueFull => ("Route queue full", "Wait for a leg to finish or replace the route."),

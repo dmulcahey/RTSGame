@@ -638,24 +638,47 @@ namespace Crossing
         // A route hint never grants admission. Check both legs on the
         // current seat map before replacing any prior intent. Keeping a
         // single ordinary path preserves the assigned slot across retries.
-        private bool MarchRoute(Unit actor,Directive order)
+        private bool MarchRoute(Unit actor,Directive order,ref OrderDecision decision)
         {
-            if((order.Flags&OrderFlags.Via)==0) return RidgeRoute(actor,order.X,order.Y);
+            // A bounded miss says nothing about the requested destination.
+            // Preserve the current intent and keep the refusal local to this order.
+            if((order.Flags&OrderFlags.Via)==0)
+            {
+                bool accepted=RidgeRoute(actor,order.X,order.Y,out bool incomplete);
+                return incomplete ? decision.Refuse(RidgeReason.SearchIncomplete) : accepted;
+            }
             if(actor.Speed<=0 || RidgeStats.Marine(actor.Kind)) return false;
             var map=PassagePlan(actor,actor.X,actor.Y);
             int x=order.X2,y=order.Y2;
             if(!RidgeConvoy.Fits(map,actor.Kind,x,y) || !map.Contains(order.X,order.Y))
                 return RouteResult(actor,RidgeRouteSignal.DestinationInvalid,false);
-            var approach=FieldRoute(actor,x,y,map);
-            if(approach==null) return RouteResult(actor,RidgeRouteSignal.Failed,false);
-            var departure=FieldRoute(x,y,order.X,order.Y,map,actor.Kind,this);
-            if(departure==null) return RouteResult(actor,RidgeRouteSignal.Failed,false);
+            bool large=RidgeConvoy.Large(actor.Kind);
+            var first=RidgeConvoy.PlanLeg(this,map,actor.Kind,actor.X,actor.Y,x,y,
+                heading:large ? TravelHeading(actor) : -1);
+            var approach=first.AsStack();
+            if(approach==null) return MarchFailure(actor,first.Resolution,ref decision);
+            var last=RidgeConvoy.PlanLeg(this,map,actor.Kind,x,y,order.X,order.Y);
+            var departure=last.AsStack();
+            if(departure==null) return MarchFailure(actor,last.Resolution,ref decision);
+            if(!large && UsesTrafficLanes(map))
+            {
+                approach=TrafficLanes(approach,actor.X,actor.Y,map,actor.Kind);
+                departure=TrafficLanes(departure,x,y,map,actor.Kind);
+            }
             Battlefield.Prepend(this,departure,approach);
             actor.SetPath(departure);
             actor.TargetX=order.X;
             actor.TargetY=order.Y;
             actor.Retry=actor.Stalled=actor.AvoidId=actor.Turn=0;
             return RouteResult(actor,RidgeRouteSignal.Planned,true);
+        }
+
+        private bool MarchFailure(Unit actor,Battlefield.RouteResolution result,ref OrderDecision decision)
+        {
+            if(result!=Battlefield.RouteResolution.Incomplete)
+                return RouteResult(actor,RidgeRouteSignal.Failed,false);
+            decision.Refuse(RidgeReason.SearchIncomplete);
+            return RouteResult(actor,RidgeRouteSignal.SearchIncomplete,false);
         }
 
         // Only selected, owned land crews need private readiness. All other

@@ -313,7 +313,7 @@ namespace Crossing
                     return u.Kind == Hull.Worker && order.Y == 0 && RidgeRepair(u, order.X);
                 case Maneuver.March:
                     if (!RidgeStats.Mobile(u.Kind) || !LandmarkReadyToMarch(u) ||
-                        !MarchRoute(u,order)) return false;
+                        !MarchRoute(u,order,ref decision)) return false;
                     RedirectSight(u,ref decision);
                     ReleaseTask(u);
                     LandmarkMarch(u);
