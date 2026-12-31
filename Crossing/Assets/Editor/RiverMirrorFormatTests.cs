@@ -8,7 +8,7 @@ using Object = UnityEngine.Object;
 
 namespace Crossing.Editor
 {
-    // Use VerifyPrecreatedTarget for the reference alone. Verify also requires packed format support.
+    // VerifyReference checks the ordinary format. Verify also requires packed format support.
     // Readback waits are confined to this isolated correctness check.
     public static class RiverMirrorFormatTests
     {
@@ -752,44 +752,93 @@ namespace Crossing.Editor
         public static void Verify()
         {
             RequireMetal();
-            var depth = GraphicsFormat.None;
-            foreach (bool packed in new[] {false, true})
-            {
-                var target = RiverMirror.Target("test", packed);
-                var state = new RiverMirror.TargetState();
-                try
-                {
-                    Require(target.width == 1280 && target.height == 720 && !target.IsCreated(), "Changed initial size or lifetime.");
-                    int gain = 1;
-                    foreach (int width in new[] {1280, 1120, 960, 1280})
-                    {
-                        target.Release();
-                        target.width = width;
-                        target.height = width * 9 / 16;
-                        state.Ensure(target, packed);
-                        if (depth == GraphicsFormat.None) depth = target.depthStencilFormat;
-                        Require(target.depthStencilFormat == depth && depth != GraphicsFormat.None &&
-                            target.antiAliasing == 1 && !target.sRGB && target.wrapMode == TextureWrapMode.Clamp &&
-                            target.filterMode == FilterMode.Trilinear && target.useMipMap && target.autoGenerateMips &&
-                            target.mipmapCount == (width < 1024 ? 10 : 11) && target.graphicsFormat ==
-                            (packed ? GraphicsFormat.B10G11R11_UFloatPack32 : GraphicsFormat.R16G16B16A16_SFloat),
-                            "River descriptor changed on resize.");
-                        CheckRange(target, packed);
-                        CheckMips(target, gain);
-                        gain *= 2;
-                    }
-                    if (packed)
-                    {
-                        target.Release();
-                        target.autoGenerateMips = false;
-                        try { state.Ensure(target, true); }
-                        catch (InvalidOperationException) when (!target.IsCreated()) { continue; }
-                        throw new InvalidOperationException("Packed mirror accepted stale mips.");
-                    }
-                }
-                finally { target.Release(); Object.DestroyImmediate(target); }
-            }
+            var depth = VerifyTarget(false, GraphicsFormat.None);
+            VerifyTarget(true, depth);
             Debug.Log("RIVER VERIFY passed control, packed, mip refresh, recovery and stale-mip rejection.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
+#endif
+        public static void VerifyReference()
+        {
+            RequireMetal();
+            VerifyTarget(false, GraphicsFormat.None);
+            Debug.Log("RIVER VERIFY reference passed FP16 range, resize, mip refresh and fractional filtering.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal")]
+#endif
+        public static void VerifyPackedCapability()
+        {
+            RequireMetal();
+            const GraphicsFormat format = GraphicsFormat.B10G11R11_UFloatPack32;
+            const GraphicsFormatUsage required = GraphicsFormatUsage.Render | GraphicsFormatUsage.Sample |
+                GraphicsFormatUsage.Linear | GraphicsFormatUsage.Blend;
+            var missing = GraphicsFormatUsage.None;
+            foreach (var usage in new[] { GraphicsFormatUsage.Render, GraphicsFormatUsage.Sample,
+                                           GraphicsFormatUsage.Linear, GraphicsFormatUsage.Blend })
+                if (!SystemInfo.IsFormatSupported(format, usage)) missing |= usage;
+            bool combined = SystemInfo.IsFormatSupported(format, required);
+            bool admitted = missing == GraphicsFormatUsage.None && combined;
+
+            RenderTexture? target = null;
+            try
+            {
+                target = RiverMirror.Target("capability", true);
+                Require(admitted && target.graphicsFormat == format && !target.IsCreated(),
+                    "Packed capability guard accepted unsupported or substituted storage.");
+                Debug.Log("RIVER PACKED CAPABILITY admitted the exact uncreated format.");
+            }
+            catch (NotSupportedException refusal) when (!admitted)
+            {
+                Require(refusal.Message == $"River comparison disqualified {format}: missing={missing}, combined={combined}.",
+                    "Packed capability guard refused for a different reason.");
+                Debug.Log($"RIVER PACKED CAPABILITY refused {format}: missing={missing}, combined={combined}.");
+            }
+            finally
+            {
+                if (target != null) { target.Release(); Object.DestroyImmediate(target); }
+            }
+        }
+
+        private static GraphicsFormat VerifyTarget(bool packed, GraphicsFormat depth)
+        {
+            var target = RiverMirror.Target("test", packed);
+            var state = new RiverMirror.TargetState();
+            try
+            {
+                Require(target.width == 1280 && target.height == 720 && !target.IsCreated(), "Changed initial size or lifetime.");
+                int gain = 1;
+                foreach (int width in new[] {1280, 1120, 960, 1280})
+                {
+                    target.Release();
+                    target.width = width;
+                    target.height = width * 9 / 16;
+                    state.Ensure(target, packed);
+                    if (depth == GraphicsFormat.None) depth = target.depthStencilFormat;
+                    Require(target.depthStencilFormat == depth && depth != GraphicsFormat.None &&
+                        target.antiAliasing == 1 && !target.sRGB && target.wrapMode == TextureWrapMode.Clamp &&
+                        target.filterMode == FilterMode.Trilinear && target.useMipMap && target.autoGenerateMips &&
+                        target.mipmapCount == (width < 1024 ? 10 : 11) && target.graphicsFormat ==
+                        (packed ? GraphicsFormat.B10G11R11_UFloatPack32 : GraphicsFormat.R16G16B16A16_SFloat),
+                        "River descriptor changed on resize.");
+                    CheckRange(target, packed);
+                    CheckMips(target, gain);
+                    gain *= 2;
+                }
+                target.Release();
+                target.autoGenerateMips = false;
+                try { state.Ensure(target, packed); }
+                catch (InvalidOperationException refusal) when (!target.IsCreated() &&
+                    refusal.Message.StartsWith("Invalid river target ", StringComparison.Ordinal))
+                {
+                    return depth;
+                }
+                throw new InvalidOperationException("River mirror accepted stale mips.");
+            }
+            finally { target.Release(); Object.DestroyImmediate(target); }
         }
     }
 }
