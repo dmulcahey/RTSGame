@@ -70,6 +70,35 @@
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ],
+    "SIGHTING_GAP.sight.dense-all": [
+      "sight-dense"
+    ],
+    "SIGHTING_GAP.sight.dense-mixed": [
+      "sight-dense"
+    ],
+    "SIGHTING_GAP.sight.independent-knowledge": [
+      "sight-independent"
+    ],
+    "SIGHTING_GAP.sight.matched-density": [
+      "sight-density-dense-0",
+      "sight-density-dense-1",
+      "sight-density-dense-2",
+      "sight-density-dense-3",
+      "sight-density-dense-4",
+      "sight-density-dense-5",
+      "sight-density-sparse-0",
+      "sight-density-sparse-1",
+      "sight-density-sparse-2",
+      "sight-density-sparse-3",
+      "sight-density-sparse-4",
+      "sight-density-sparse-5"
+    ],
+    "SIGHTING_GAP.sight.remapped": [
+      "sight-remapped"
+    ],
+    "SIGHTING_GAP.sight.stationary": [
+      "sight-stationary"
+    ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"
     ],

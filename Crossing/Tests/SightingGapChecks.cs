@@ -1046,7 +1046,7 @@ namespace Crossing
             {
                 actor.X+=1.5; // A rounding tie within DensityMoves.
                 SetHull(actor,actor.Row,units.Count);
-                actor.Heading=TravelHeading(actor);
+                if(RidgeConvoy.Large(actor.Kind)) actor.Heading=TravelHeading(actor);
             }
             long refreshed=KnowledgeIndexWork.Origins;
             int journals=allocator.JournalReads;
@@ -1281,6 +1281,11 @@ namespace Crossing
             Console.WriteLine($"EX03 {label} active={active} warm={warm} visits={after.Visits-before.Visits} tests={tests} cells={touched} bins={scanned} pointCandidates={candidates} pruned={pruned} allCandidates={q.Candidates-initial.Candidates} hints={hints} rays={rays} footprint={probes}/{area} deferred={deferred}");
             return touched;
         }
+
+        internal (Hull Kind,double X,double Y,int Sight)[] DensityMoverShape() =>
+            units.Where(u=>RidgeStats.Mobile(u.Kind))
+                .Select(u=>(Kind:u.Kind,X:u.X,Y:u.Y,Sight:FieldSight(u)))
+                .OrderBy(u=>u.Y).ThenBy(u=>u.X).ThenBy(u=>u.Kind).ThenBy(u=>u.Sight).ToArray();
 
         internal void RecoverDensitySight(int seat,Contact eye)
         {
@@ -1754,17 +1759,38 @@ namespace Crossing
                     "Sight comparison started with different authority state.");
         }
 
-        private static void IndependentKnowledge()
+        internal sealed record IndependentSightInputs(int Tick,int Actors);
+
+        private static Duel PrepareIndependentSight(RidgeMap survey)
         {
-            var cfg=CapacityRules(("fog",1),("weatherTicks",0));
-            var survey=RidgeMap.Reference.WithPrivateDeposits();
+            var d=ScaleBattle(CapacityRules(("fog",1),("weatherTicks",0)),map:survey);
+            d.StageSensorReserve();
+            return d;
+        }
+
+        internal static (Duel Game,IndependentSightInputs Inputs) AuthorIndependentSight()
+        {
+            var game=PrepareIndependentSight(Scenario.Situation.Proposals(RidgeMap.Reference));
+            return (game,new IndependentSightInputs(game.Tick,game.ActorMembership.Field));
+        }
+
+        internal static bool AtIndependentSightCut(Duel game,IndependentSightInputs input) =>
+            game.StagedSource && game.AllActiveSeatsReady && game.Config.Fog &&
+            game.Config.WeatherTicks==0 && game.Tick==input.Tick &&
+            game.ActorMembership.Field==input.Actors && input.Actors>Duel.IndexedRoster;
+
+        private static void IndependentKnowledge(bool saved=false)
+        {
+            var prior=saved ? null : RidgeMap.Reference.WithPrivateDeposits();
             Duel Setup()
             {
-                var d=ScaleBattle(cfg,map:survey);
-                d.StageSensorReserve();
-                d.PrepareKnowledge();
-                d.Step();
-                return d;
+                var game=saved ? Scenario.Situation.Load<IndependentSightInputs>("sight-independent").Game :
+                    PrepareIndependentSight(prior!);
+                // Build the live knowledge grid and preserve the transition
+                // into the first measured tick on every independent branch.
+                game.PrepareKnowledge();
+                game.Step();
+                return game;
             }
             var game=Setup();
             var silent=Setup();
@@ -1846,7 +1872,7 @@ namespace Crossing
             Require(dense.Tests-beforeDense.Tests>local.Tests-quiet.Tests,"Dense movement control did not exercise more rows");
             // Disclose a building then withdraw without producing a lens.
             // A later seat switch must recover its last authorized timestamp.
-            int gap=cfg.Sight(Hull.Heavy)/2;
+            int gap=game.Config.Sight(Hull.Heavy)/2;
             var lot=ScaleLot(game,Hull.Base,gap);
             int house=game.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
             int eye=game.StageScaleActor(0,Hull.Heavy,lot.ToWorld(-lot.LocalHalfX-gap,0),hold:true);
@@ -1868,7 +1894,9 @@ namespace Crossing
         // and a forward opponent. Only one observer moves. Stage the
         // same change in an unchanged roster, a forced identity remap and a
         // direct rebuild without the grid. Version changes are test inputs.
-        private static void StationarySightings()
+        internal sealed record StationarySightInputs(int Eye,int Tick,int Actors);
+
+        private static RidgeDeployment StationarySightDeployment(RidgeMap survey)
         {
             const int seats=RidgeCapacity.Participants,viewer=2,owner=0;
             var people=MatchFixtures.People(seats);
@@ -1876,62 +1904,90 @@ namespace Crossing
             people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,sight:1<<owner);
             // An authoritative deployment realizes private deposits once.
             // Every test path builds separate actors and warmed sight state.
-            var deployment=new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(seats));
-            (Duel Game,int Eye) Setup()
-            {
-                var game=new Duel(deployment);
-                CommitRoster(game);
-                var lanes=game.DensityLanes(false);
-                // Rank zero retains the original forward opponent. At rank
-                // one, the first column is the moving donor and the second
-                // is a stationary hostile. Keep the same rows and owners.
-                int donorIndex=RidgeMap.Banks,probeIndex=donorIndex+1;
-                var donor=lanes[donorIndex];
-                var probe=lanes[probeIndex];
-                var ground=game.OccupiedFixtureGround;
-                long reach=RidgeTactics.MaximumSight(game.Config,donor.Sight);
-                long limit=reach*reach;
-                bool Room(int x,int y)
-                {
-                    for(int i=0;i<lanes.Length;i++)
-                    {
-                        if(i==probeIndex) continue;
-                        var row=lanes[i];
-                        long dx=(long)x-row.X,dy=(long)y-row.Y;
-                        long gap=ground.Scale.Gap(probe.Kind,row.Kind)+2L;
-                        if(dx*dx+dy*dy<gap*gap) return false;
-                    }
-                    return game.ClearWatchLane(1,probe.Kind,x,y,x+2,y);
-                }
+            return new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(seats));
+        }
 
-                // Choose a real stand inside both rectangles and beyond
-                // both maximum sight circles. The result must not depend
-                // on grid cell alignment or another observer's current cue.
-                bool found=false;
-                foreach(var (x,y) in SurveyStands(ground,(donor.X,donor.Y)))
+        private static (Duel Game,StationarySightInputs Inputs) PrepareStationarySight(RidgeDeployment deployment,bool record)
+        {
+            var game=new Duel(deployment);
+            if(record) Scenario.Record(game);
+            CommitRoster(game);
+            var lanes=game.DensityLanes(false);
+            // Rank zero retains the original forward opponent. At rank
+            // one, the first column is the moving donor and the second
+            // is a stationary hostile. Keep the same rows and owners.
+            int donorIndex=RidgeMap.Banks,probeIndex=donorIndex+1;
+            var donor=lanes[donorIndex];
+            var probe=lanes[probeIndex];
+            var ground=game.OccupiedFixtureGround;
+            long reach=RidgeTactics.MaximumSight(game.Config,donor.Sight);
+            long limit=reach*reach;
+            bool Room(int x,int y)
+            {
+                for(int i=0;i<lanes.Length;i++)
                 {
-                    long dx=(long)x-donor.X,dy=(long)y-donor.Y;
-                    if(Math.Max(Math.Abs(dx),Math.Abs(dy))>reach) break;
-                    long moved=dx-1;
-                    if(Math.Abs(moved)>reach || dx*dx+dy*dy<=limit || moved*moved+dy*dy<=limit ||
-                        !Room(x,y)) continue;
-                    lanes[probeIndex]=(probe.Kind,x,y,probe.Sight);
-                    found=true;
-                    break;
+                    if(i==probeIndex) continue;
+                    var row=lanes[i];
+                    long dx=(long)x-row.X,dy=(long)y-row.Y;
+                    long gap=ground.Scale.Gap(probe.Kind,row.Kind)+2L;
+                    if(dx*dx+dy*dy<gap*gap) return false;
                 }
-                Require(found,$"No open stationary hostile in both sight rectangles outside both radii on {ground.Code}.");
-                var pair=game.StageDensity(lanes,RidgeCapacity.PairedSeats,false);
-                return (game,pair.Eye);
+                return game.ClearWatchLane(1,probe.Kind,x,y,x+2,y);
             }
-            var (dirty,eye)=Setup();
+
+            // Choose a real stand inside both rectangles and beyond
+            // both maximum sight circles. The result must not depend
+            // on grid cell alignment or another observer's current cue.
+            bool found=false;
+            foreach(var (x,y) in SurveyStands(ground,(donor.X,donor.Y)))
+            {
+                long dx=(long)x-donor.X,dy=(long)y-donor.Y;
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))>reach) break;
+                long moved=dx-1;
+                if(Math.Abs(moved)>reach || dx*dx+dy*dy<=limit || moved*moved+dy*dy<=limit ||
+                    !Room(x,y)) continue;
+                lanes[probeIndex]=(probe.Kind,x,y,probe.Sight);
+                found=true;
+                break;
+            }
+            Require(found,$"No open stationary hostile in both sight rectangles outside both radii on {ground.Code}.");
+            var pair=game.StageDensity(lanes,RidgeCapacity.PairedSeats,false);
+            return (game,new StationarySightInputs(pair.Eye,game.Tick,game.ActorMembership.Field));
+        }
+
+        internal static (Duel Game,StationarySightInputs Inputs) AuthorStationarySight() =>
+            PrepareStationarySight(StationarySightDeployment(Scenario.Situation.Proposals(RidgeMap.Reference)),record:true);
+
+        internal static bool AtStationarySightCut(Duel game,StationarySightInputs input) =>
+            game.StagedSource && game.AllActiveSeatsReady && game.SeatCount==RidgeCapacity.Participants &&
+            game.Tick==input.Tick && game.ActorMembership.Field==input.Actors && input.Actors>Duel.IndexedRoster &&
+            game.CanSeeThrough(2,0) && game.View(0).ReportedContact(input.Eye) is { Seat:0 };
+
+        private static void StationarySightings(bool saved=false)
+        {
+            const int seats=RidgeCapacity.Participants,viewer=2,owner=0;
+            var prior=saved ? null : StationarySightDeployment(RidgeMap.Reference);
+            (Duel Game,StationarySightInputs Inputs) Setup()
+            {
+                if(!saved) return PrepareStationarySight(prior!,record:false);
+                var cut=Scenario.Situation.Load<StationarySightInputs>("sight-stationary");
+                cut.Game.PrepareKnowledge();
+                cut.Game.CheckKnowledgeRows();
+                return cut;
+            }
+            var (dirty,input)=Setup();
             var remap=Setup().Game;
             var direct=Setup().Game;
             MatchSightOpening(dirty,remap,direct);
+            int eye=input.Eye;
             int rank=dirty.EyeRank(eye);
             var mark=dirty.KnownSighting(viewer,eye);
             Require(mark.Serial>0 && dirty.CanSeeThrough(viewer,owner),"Missing granted observer control.");
             foreach(var game in new[]{dirty,remap,direct})
             {
+                // Keep the nudge and the selected refresh in one recorded edit.
+                // Sealing the nudge alone would run the dirty refresh first.
+                using var edit=new Scenario.Edit(game);
                 var before=game.KnowledgeWork;
                 var index=game.KnowledgeIndexWork;
                 var cost=game.Detection;
@@ -2000,26 +2056,53 @@ namespace Crossing
             dirty.CheckFoundationLoss(depot,viewer);
         }
 
-        private static void RemappedSightings()
+        internal sealed record RemappedSightInputs(int Target,int Eye,int Tick,int Actors);
+
+        private static RidgeDeployment RemappedSightDeployment(RidgeMap survey) =>
+            new RidgeDeployment(new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants)),
+                survey,MatchFixtures.Rules(RidgeCapacity.Participants));
+
+        private static (Duel Game,RemappedSightInputs Inputs) PrepareRemappedSight(RidgeDeployment deployment,bool record)
+        {
+            var game=new Duel(deployment);
+            if(record) Scenario.Record(game);
+            Scenario.Audience(game);
+            CommitRoster(game);
+            var pair=game.StageDensity(game.DensityLanes(false),RidgeCapacity.PairedSeats,false);
+            return (game,new RemappedSightInputs(pair.Target,pair.Eye,game.Tick,game.ActorMembership.Field));
+        }
+
+        internal static (Duel Game,RemappedSightInputs Inputs) AuthorRemappedSight() =>
+            PrepareRemappedSight(RemappedSightDeployment(Scenario.Situation.Proposals(RidgeMap.Reference)),record:true);
+
+        internal static bool AtRemappedSightCut(Duel game,RemappedSightInputs input) =>
+            game.StagedSource && game.AllActiveSeatsReady && game.CanWatch && game.SeatCount==RidgeCapacity.Participants &&
+            game.Tick==input.Tick && game.ActorMembership.Field==input.Actors &&
+            input.Actors>2*Duel.PublicationWidth && input.Target!=input.Eye &&
+            game.View(1).ReportedContact(input.Target) is { Seat:1 } &&
+            game.View(0).ReportedContact(input.Eye) is { Seat:0 };
+
+        private static void RemappedSightings(bool saved=false)
         {
             const int seats=RidgeCapacity.Participants,width=Duel.PublicationWidth;
-            var deployment=new RidgeDeployment(new RidgeRoster(MatchFixtures.People(seats)),
-                RidgeMap.Reference,MatchFixtures.Rules(seats));
-            (Duel Game,int Target,int Eye) Setup()
+            var prior=saved ? null : RemappedSightDeployment(RidgeMap.Reference);
+            (Duel Game,RemappedSightInputs Inputs) Setup()
             {
-                var d=new Duel(deployment);
-                Scenario.Audience(d);
-                CommitRoster(d);
-                var pair=d.StageDensity(d.DensityLanes(false),RidgeCapacity.PairedSeats,false);
-                return (d,pair.Target,pair.Eye);
+                if(!saved) return PrepareRemappedSight(prior!,record:false);
+                var cut=Scenario.Situation.Load<RemappedSightInputs>("sight-remapped");
+                cut.Game.PrepareKnowledge();
+                cut.Game.CheckKnowledgeRows();
+                return cut;
             }
-            var (game,target,eye)=Setup();
+            var (game,input)=Setup();
             var oracle=Setup().Game;
             MatchSightOpening(game,oracle);
+            int target=input.Target,eye=input.Eye;
             var allocator=new Duel.SightAllocator();
             Duel.WorldGeneration held;
             byte[] original;
             using(game.OwnActorColumns(allocator))
+            using(game.Recording)
             {
                 var publish=game.LivePublisher();
                 held=publish(0);
@@ -2033,6 +2116,10 @@ namespace Crossing
                 var checks=SightReaders(oracle);
                 void Compare(Action<Duel> edit)
                 {
+                    // A compound edit must reach the same observation boundary
+                    // in both branches before either recorder seals it.
+                    using var gameEdit=new Scenario.Edit(game);
+                    using var oracleEdit=new Scenario.Edit(oracle);
                     var before=game.KnowledgeWork;
                     var initial=oracle.KnowledgeWork;
                     long origins=game.KnowledgeIndexWork.Origins;
@@ -2083,13 +2170,16 @@ namespace Crossing
 
                 // Force native retirement-list growth. A rejected storage
                 // span must not expose half-remapped membership on retry.
-                game.LoseEyes(Enumerable.Range(width,tail+1).ToArray());
-                allocator.ShortRetirements=true;
-                try { game.PrepareKnowledge(); throw new Exception("Accepted short retirement list."); }
-                catch(InvalidOperationException e) when(e.Message=="Invalid phase list storage.") { }
-                Require(!allocator.ShortRetirements,"Wrong remap allocation failed.");
-                game.PrepareKnowledge();
-                game.CheckKnowledgeRows();
+                using(new Scenario.Edit(game))
+                {
+                    game.LoseEyes(Enumerable.Range(width,tail+1).ToArray());
+                    allocator.ShortRetirements=true;
+                    try { game.PrepareKnowledge(); throw new Exception("Accepted short retirement list."); }
+                    catch(InvalidOperationException e) when(e.Message=="Invalid phase list storage.") { }
+                    Require(!allocator.ShortRetirements,"Wrong remap allocation failed.");
+                    game.PrepareKnowledge();
+                    game.CheckKnowledgeRows();
+                }
                 Console.WriteLine($"PASS sight remap localTests={local} forcedFullTests={full}");
                 game.CheckPackedEyes(allocator);
                 game.CheckJournalBounds(allocator);
@@ -2098,24 +2188,70 @@ namespace Crossing
                 "Native storage leak or deferred reader inherited a later rank.");
         }
 
-        private static void MatchedSightDensity()
+        private static readonly (int Seats,int Owners,bool Spread,bool Grant)[] MatchedSightVariants =
         {
-            const int pair=RidgeCapacity.PairedSeats,all=RidgeCapacity.Participants,viewer=2;
-            var survey=RidgeMap.Reference.WithPrivateDeposits();
-            Duel Open(int seats,bool grant=false)
-            {
-                var people=MatchFixtures.People(seats);
-                if(seats==all)
-                {
-                    var p=people[viewer];
-                    people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,
-                        sight:grant ? 1<<0 : 0);
-                }
-                var game=new Duel(new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(all)));
-                CommitRoster(game);
-                return game;
-            }
+            (RidgeCapacity.Participants,RidgeCapacity.PairedSeats,false,false),
+            (RidgeCapacity.PairedSeats,RidgeCapacity.PairedSeats,false,false),
+            (RidgeCapacity.PairedSeats,RidgeCapacity.PairedSeats,true,false),
+            (RidgeCapacity.Participants,RidgeCapacity.PairedSeats,true,false),
+            (RidgeCapacity.Participants,RidgeCapacity.Participants,true,false),
+            (RidgeCapacity.Participants,RidgeCapacity.PairedSeats,false,true)
+        };
 
+        internal sealed record MatchedSightInputs(bool Sparse,int Variant,int Active,int Target,int Eye,int Tick);
+
+        internal static IEnumerable<(string Id,bool Sparse,int Variant)> MatchedSightRecipes()
+        {
+            foreach(bool sparse in new[]{false,true})
+                for(int variant=0;variant<MatchedSightVariants.Length;variant++)
+                    yield return (MatchedSightRecipe(sparse,variant),sparse,variant);
+        }
+
+        private static string MatchedSightRecipe(bool sparse,int variant) =>
+            $"sight-density-{(sparse ? "sparse" : "dense")}-{variant}";
+
+        private static Duel OpenMatchedSight(RidgeMap survey,int seats,bool grant,bool record=false)
+        {
+            const int all=RidgeCapacity.Participants,viewer=2;
+            var people=MatchFixtures.People(seats);
+            if(seats==all)
+            {
+                var p=people[viewer];
+                people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,
+                    sight:grant ? 1<<0 : 0);
+            }
+            var game=new Duel(new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(all)));
+            if(record) Scenario.Record(game);
+            CommitRoster(game);
+            return game;
+        }
+
+        internal static (Duel Game,MatchedSightInputs Inputs) AuthorMatchedSight(bool sparse,int variant)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var (seats,owners,spread,grant)=MatchedSightVariants[variant];
+            var source=OpenMatchedSight(survey,RidgeCapacity.Participants,false,record:variant==0);
+            var lanes=source.DensityLanes(sparse);
+            var game=variant==0 ? source : OpenMatchedSight(survey,seats,grant,record:true);
+            var (target,eye)=game.StageDensity(lanes,owners,spread,orderedFootprints:true);
+            return (game,new MatchedSightInputs(sparse,variant,lanes.Length,target,eye,game.Tick));
+        }
+
+        internal static bool AtMatchedSightCut(Duel game,MatchedSightInputs input,bool sparse,int variant)
+        {
+            var (seats,owners,_,grant)=MatchedSightVariants[variant];
+            return input.Sparse==sparse && input.Variant==variant && input.Tick==game.Tick &&
+                input.Active==Duel.IndexedRoster*RidgeMap.Banks && input.Target!=input.Eye &&
+                game.StagedSource && game.AllActiveSeatsReady && game.SeatCount==seats &&
+                game.ActorMembership.Field==input.Active+seats &&
+                Enumerable.Range(0,seats).Count(seat=>game.View(seat).Units.Any(u=>u.Seat==seat && RidgeStats.Mobile(u.Kind)))==owners &&
+                (seats!=RidgeCapacity.Participants || game.CanSeeThrough(2,0)==grant);
+        }
+
+        private static void MatchedSightDensity(bool saved=false)
+        {
+            const int all=RidgeCapacity.Participants,viewer=2;
+            var prior=saved ? null : RidgeMap.Reference.WithPrivateDeposits();
             // Vary seat count without redistributing a sensor, then vary
             // distribution without changing the number or range of sensors.
             // Two-seat matches require opposing teams, so only the matched
@@ -2123,20 +2259,47 @@ namespace Crossing
             long dense=0;
             foreach(bool sparse in new[]{false,true})
             {
-                var source=Open(all);
-                var lanes=source.DensityLanes(sparse);
+                var source=saved ? null : OpenMatchedSight(prior!,all,false);
+                var lanes=source?.DensityLanes(sparse);
                 long baseline=0,warmed=0;
-                foreach(var (seats,owners,spread,grant) in new[]{
-                    (all,pair,false,false),(pair,pair,false,false),
-                    (pair,pair,true,false),(all,pair,true,false),(all,all,true,false),
-                    (all,pair,false,true)})
+                int activeLanes=0;
+                RidgeMap? ground=null;
+                (Hull Kind,double X,double Y,int Sight)[]? movers=null;
+                for(int variant=0;variant<MatchedSightVariants.Length;variant++)
                 {
-                    var game=baseline==0 ? source : Open(seats,grant);
-                    var (target,eye)=game.StageDensity(lanes,owners,spread,orderedFootprints:true);
+                    var (seats,owners,spread,grant)=MatchedSightVariants[variant];
+                    Duel game;
+                    int target,eye,active;
+                    if(saved)
+                    {
+                        var cut=Scenario.Situation.Load<MatchedSightInputs>(MatchedSightRecipe(sparse,variant));
+                        game=cut.Game;
+                        (target,eye,active)=(cut.Inputs.Target,cut.Inputs.Eye,cut.Inputs.Active);
+                        game.PrepareKnowledge();
+                        game.CheckKnowledgeRows();
+                    }
+                    else
+                    {
+                        game=variant==0 ? source! : OpenMatchedSight(prior!,seats,grant);
+                        (target,eye)=game.StageDensity(lanes!,owners,spread,orderedFootprints:true);
+                        active=lanes!.Length;
+                    }
                     string label=$"sparse={sparse} seats={seats} owners={owners} spread={spread} grant={grant}";
-                    var first=game.DensityCut(lanes.Length,owners,false,label);
-                    var next=game.DensityCut(lanes.Length,owners,true,label);
-                    if(baseline==0) { baseline=first; warmed=next; }
+                    if(variant==0)
+                    {
+                        ground=game.CheckpointTerrain;
+                        movers=game.DensityMoverShape();
+                    }
+                    else
+                    {
+                        var terrain=game.CheckpointTerrain;
+                        Require(terrain.SameSurvey(ground) && terrain.SameDeposits(ground) &&
+                            movers!.SequenceEqual(game.DensityMoverShape()),
+                            $"Matched sight fixture changed the survey or moving sensors {label}.");
+                    }
+                    var first=game.DensityCut(active,owners,false,label);
+                    var next=game.DensityCut(active,owners,true,label);
+                    if(variant==0) { baseline=first; warmed=next; activeLanes=active; }
                     Require(first==baseline && next==warmed,
                         $"Seat or owner count changed the physical sight footprint {label}.");
                     if(seats!=all || spread) continue;
@@ -2162,7 +2325,7 @@ namespace Crossing
                 else
                 {
                     Require(baseline>dense,$"Sparse and dense coverage did not separate {baseline} vs {dense}.");
-                    Console.WriteLine($"PASS shared sight cut, {lanes.Length} open lanes, dense {dense} cells, sparse {baseline}.");
+                    Console.WriteLine($"PASS shared sight cut, {activeLanes} open lanes, dense {dense} cells, sparse {baseline}.");
                 }
             }
         }
@@ -2173,29 +2336,53 @@ namespace Crossing
             CheckDenseKnowledge(true);
         }
 
-        private static void CheckDenseKnowledge(bool partial)
+        internal sealed record DenseSightInputs(int Target,int Tick,int Actors);
+
+        private static RidgeDeployment DenseSightDeployment(RidgeMap survey)
         {
             // Seat 1 may borrow seat 0. The reverse is deliberately absent.
             var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
             var p=people[1];
             people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,sight:1<<0);
-            var deployment=new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(people.Length));
+            return new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(people.Length));
+        }
+
+        private static (Duel Game,DenseSightInputs Inputs) PrepareDenseSight(RidgeDeployment deployment,bool record)
+        {
+            var game=new Duel(deployment);
+            if(record) Scenario.Record(game);
+            CommitRoster(game);
+            game.StageSensorReserve();
+            game.StageRosterGun(0,0);
+            int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            int target=game.StageRosterGun(2,gap);
+            // A cluster outside maximum sight can still occupy a cell
+            // in the rectangular sensor query. The oracle checks misses.
+            int edge=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Patrol));
+            for(int seat=3;seat<game.SeatCount;seat++)
+                game.StageRosterGun(seat,-edge-(seat-2)*gap);
+            return (game,new DenseSightInputs(target,game.Tick,game.ActorMembership.Field));
+        }
+
+        internal static (Duel Game,DenseSightInputs Inputs) AuthorDenseSight() =>
+            PrepareDenseSight(DenseSightDeployment(Scenario.Situation.Proposals(RidgeMap.Reference)),record:true);
+
+        internal static bool AtDenseSightCut(Duel game,DenseSightInputs input) =>
+            game.StagedSource && game.AllActiveSeatsReady && game.SeatCount==RidgeCapacity.Participants &&
+            game.Tick==input.Tick && game.ActorMembership.Field==input.Actors && input.Actors>Duel.IndexedRoster &&
+            game.CanSeeThrough(1,0) && !game.CanSeeThrough(0,1) &&
+            game.View(2).ReportedContact(input.Target) is { Seat:2,Kind:Hull.Patrol };
+
+        private static void CheckDenseKnowledge(bool partial,bool saved=false)
+        {
+            var deployment=saved ? null : DenseSightDeployment(RidgeMap.Reference);
             (Duel Game,int Target) Setup()
             {
-                var game=new Duel(deployment);
-                CommitRoster(game);
-                game.StageSensorReserve();
-                game.StageRosterGun(0,0);
-                int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
-                int target=game.StageRosterGun(2,gap);
-                // A cluster outside maximum sight can still occupy a cell
-                // in the rectangular sensor query. The oracle checks misses.
-                int edge=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Patrol));
-                for(int seat=3;seat<game.SeatCount;seat++)
-                    game.StageRosterGun(seat,-edge-(seat-2)*gap);
+                var (game,input)=saved ? Scenario.Situation.Load<DenseSightInputs>("sight-dense") :
+                    PrepareDenseSight(deployment!,record:false);
                 game.PrepareKnowledge();
                 game.CheckKnowledgeRows();
-                return (game,target);
+                return (game,input.Target);
             }
             var (live,target)=Setup();
             var (reference,other)=Setup();
@@ -2207,6 +2394,7 @@ namespace Crossing
             var restored=SightReaders(retry);
             var allocator=new Duel.SightAllocator();
             using(live.OwnActorColumns(allocator))
+            using(live.Recording)
             {
                 if(!partial) live.CheckPointClears();
                 int centre=RidgeLayout.OriginX;
@@ -3025,11 +3213,8 @@ namespace Crossing
             Require(!Actor(game,1,id).SameSighting(prior),"A stationary target retained a broken sighting");
         }
 
-        internal static void SightingGapChecks()
+        private static void StaleSensorReuse()
         {
-            FacingSight();
-            StationarySightings();
-            ReliefRays();
             Scenario.Isolated(() =>
             {
                 var game=ScaleBattle(CapacityRules(("fog",1)));
@@ -3040,6 +3225,10 @@ namespace Crossing
                     game.OpenProjectStand(Hull.Scout,x+2,y));
                 game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,stand));
             });
+        }
+
+        private static void UnseenFoundationLoss()
+        {
             Scenario.Isolated(() =>
             {
                 // Deliberately stage a dirty casualty without fog. The
@@ -3049,27 +3238,16 @@ namespace Crossing
                 var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Worker));
                 game.CheckFoundationLoss(game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y)),0);
             });
-            IndependentKnowledge();
-            SurveySaturation();
-            SurveyClearing();
+        }
+
+        private static void CompareSurveyWalls()
+        {
             var wallSurvey=RidgeMap.Reference.WithPrivateDeposits();
             Require(SurveyWall(wallSurvey,false)==SurveyWall(wallSurvey,true),"A distant reserve amplified local wall repair");
-            SurveyRelocation();
-            SurveyDiscovery();
-            SurveyContributors();
-            Scenario.Isolated(SurveyRetry);
-            DenseKnowledge();
-            MatchedSightDensity();
-            var high=RidgeConfig.Setting(GridField("highSight"));
-            foreach(int seed in new[]{68231,615})
-            foreach(bool compact in new[]{false,true})
-            {
-                var survey=RidgeMap.Generate(seed,compact);
-                foreach(int value in new[]{high.Min,high.Initial,high.Max,high.Initial})
-                    CapacityGame(CapacityRules(("highSight",value)),false,survey).CheckGradeEnvelope();
-            }
-            Console.WriteLine("PASS unequal sight ranges, diagonal and grade ties, rejected stale distance");
-            RemappedSightings();
+        }
+
+        private static void SkippedSightings()
+        {
             var live=Duel.RidgeVolleyFixture(repair:true);
             var plain=live.CaptureCheckpoint().Restore();
             plain.RestoreKnowledge(live.CaptureKnowledge());
@@ -3100,7 +3278,10 @@ namespace Crossing
                     a.Units.Zip(b.Units,(x,y)=>x.SameSighting(y)).All(x=>x),
                     $"Skipped volley differed from ordered sight for seat {seat}.");
             }
+        }
 
+        private static void JammedSightings()
+        {
             // Make a scout visible as an ordinary point first. On concealment
             // a jammer invalidates the long scan without moving either end.
             var rules=CapacityRules(("fog",1),("weatherTicks",300),("nightSight",50),("highSight",50));
@@ -3133,7 +3314,10 @@ namespace Crossing
                 "A stale observer bridged a jammed scan.");
             Duel.RestoreState(edge.SaveState(),edge.Scale).CheckRouteDisclosure(detector,hidden);
             KnowledgeHandoff(edge);
+        }
 
+        private static void TransferredSightings()
+        {
             // Returning to the original owner must still break continuity
             // when both transfers occurred between publications.
             const int count=RidgeCapacity.Participants, owner=3, other=5;
@@ -3146,6 +3330,77 @@ namespace Crossing
             game.CheckUnpublished(edit:true);
             game.StageObservedTransfer(owner,id);
             Require(!first.SameSighting(Actor(game,0,id)),"Transferred contact retained its private history.");
+        }
+
+        private static IEnumerable<(int Seed,bool Compact)> SightGradeSurveys()
+        {
+            foreach(int seed in new[]{68231,615})
+            foreach(bool compact in new[]{false,true})
+                yield return (seed,compact);
+        }
+
+        private static void CheckSightGrades(int seed,bool compact)
+        {
+            var high=RidgeConfig.Setting(GridField("highSight"));
+            var survey=RidgeMap.Generate(seed,compact);
+            // Revisit the initial setting after the extreme values on the
+            // same survey. All four game and proof states are private.
+            foreach(int value in new[]{high.Min,high.Initial,high.Max,high.Initial})
+                CapacityGame(CapacityRules(("highSight",value)),false,survey).CheckGradeEnvelope();
+        }
+
+        internal static IEnumerable<Checks.Family> SightingGapFamilies()
+        {
+            yield return Checks.Family.Probe(FacingSight,"sight.facing");
+            yield return Checks.Family.Probe(() => StationarySightings(saved:true),"sight.stationary");
+            yield return Checks.Family.Probe(ReliefRays,"sight.relief-rays");
+            yield return Checks.Family.Probe(StaleSensorReuse,"sight.sensor-reuse");
+            yield return Checks.Family.Probe(UnseenFoundationLoss,"sight.foundation-loss");
+            yield return Checks.Family.Probe(() => IndependentKnowledge(saved:true),"sight.independent-knowledge");
+            yield return Checks.Family.Probe(SurveySaturation,"sight.survey-saturation");
+            yield return Checks.Family.Probe(SurveyClearing,"sight.survey-clearing");
+            yield return Checks.Family.Probe(CompareSurveyWalls,"sight.survey-wall");
+            yield return Checks.Family.Probe(SurveyRelocation,"sight.survey-relocation");
+            yield return Checks.Family.Probe(SurveyDiscovery,"sight.survey-discovery");
+            yield return Checks.Family.Probe(SurveyContributors,"sight.survey-contributors");
+            yield return Checks.Family.Probe(() => Scenario.Isolated(SurveyRetry),"sight.survey-retry");
+            yield return Checks.Family.Probe(() => CheckDenseKnowledge(false,saved:true),"sight.dense-all");
+            yield return Checks.Family.Probe(() => CheckDenseKnowledge(true,saved:true),"sight.dense-mixed");
+            yield return Checks.Family.Probe(() => MatchedSightDensity(saved:true),"sight.matched-density");
+            foreach(var (seed,compact) in SightGradeSurveys())
+                yield return Checks.Family.Probe(() => CheckSightGrades(seed,compact),
+                    $"sight.grade-{seed}{(compact ? "C" : "W")}");
+            yield return Checks.Family.Probe(() => RemappedSightings(saved:true),"sight.remapped");
+            yield return Checks.Family.Probe(SkippedSightings,"sight.volley-gap");
+            yield return Checks.Family.Probe(JammedSightings,"sight.jammed-scan");
+            yield return Checks.Family.Probe(TransferredSightings,"sight.contact-transfer");
+        }
+
+        // Keep the original single-scope run as the matched control while
+        // qualification compares the new runner's independent child results.
+        internal static void SightingGapChecks()
+        {
+            FacingSight();
+            StationarySightings();
+            ReliefRays();
+            StaleSensorReuse();
+            UnseenFoundationLoss();
+            IndependentKnowledge();
+            SurveySaturation();
+            SurveyClearing();
+            CompareSurveyWalls();
+            SurveyRelocation();
+            SurveyDiscovery();
+            SurveyContributors();
+            Scenario.Isolated(SurveyRetry);
+            DenseKnowledge();
+            MatchedSightDensity();
+            foreach(var (seed,compact) in SightGradeSurveys()) CheckSightGrades(seed,compact);
+            Console.WriteLine("PASS unequal sight ranges, diagonal and grade ties, rejected stale distance");
+            RemappedSightings();
+            SkippedSightings();
+            JammedSightings();
+            TransferredSightings();
             Console.WriteLine("PASS skipped sightings, private volleys, cold origins, jammed scanner and transfer");
         }
     }

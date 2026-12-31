@@ -83,6 +83,18 @@ namespace Crossing
                         (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
                         scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
+                recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
+                    "Reserve staged before knowledge measurement", DuelChecks.AtIndependentSightCut));
+                recipes.Add("sight-stationary", Define(DuelChecks.AuthorStationarySight,
+                    "Dense sight-sharing roster before the eye nudge", DuelChecks.AtStationarySightCut));
+                recipes.Add("sight-remapped", Define(DuelChecks.AuthorRemappedSight,
+                    "Audience roster before rank retirement", DuelChecks.AtRemappedSightCut));
+                recipes.Add("sight-dense", Define(DuelChecks.AuthorDenseSight,
+                    "Unilateral sight roster before point changes", DuelChecks.AtDenseSightCut));
+                foreach (var (id, sparse, variant) in DuelChecks.MatchedSightRecipes())
+                    recipes.Add(id, Define(() => DuelChecks.AuthorMatchedSight(sparse, variant),
+                        "Matched sight roster before the first observed movement",
+                        (d, x) => DuelChecks.AtMatchedSightCut(d, x, sparse, variant)));
                 return recipes;
             }
 
