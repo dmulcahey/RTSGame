@@ -257,6 +257,12 @@ namespace Crossing
                         "pending", "roster", "allied", "scout" })
                     recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),
                         "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
+                foreach (bool mixed in new[] { false, true })
+                    recipes.Add($"roster-controllers-{(mixed ? "mixed-eight" : "eight-ai")}",
+                        Define(() => DuelChecks.AuthorRosterControllers(mixed),
+                            "Before any human Ready or autonomous controller decision",
+                            (d, x) => DuelChecks.AtRosterControllersCut(d, x, mixed), historyInputs:0,
+                            verifyHistory:DuelChecks.VerifyRosterControllersHistory));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
                 recipes.Add("sight-shot-approach", Define(DuelChecks.AuthorSightShot,

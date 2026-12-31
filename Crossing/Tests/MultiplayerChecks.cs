@@ -777,20 +777,61 @@ namespace Crossing
             yield return new Checks.Family("mixed-eight",()=>RosterControllers(mixed:true));
         }
 
+        internal sealed record RosterControllersInputs(bool Mixed,int? Seed,ulong Survey);
+
+        private static RidgeRoster ControllerRoster(bool mixed) =>
+            new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants,computers:!mixed,mixed:mixed));
+
+        private static string RosterControllersId(bool mixed) =>
+            $"roster-controllers-{(mixed ? "mixed-eight" : "eight-ai")}";
+
+        internal static (Duel Game,RosterControllersInputs Inputs) AuthorRosterControllers(bool mixed)
+        {
+            var roster=ControllerRoster(mixed);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(roster));
+            var game=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count)));
+            Scenario.Record(game,snapshotEvery:2,fingerprintEvery:1,watch:true);
+            return (game,new RosterControllersInputs(mixed,game.SourceSeed,game.CheckpointSurvey.SurveyStamp));
+        }
+
+        internal static bool AtRosterControllersCut(Duel game,RosterControllersInputs inputs,bool mixed)
+        {
+            var roster=ControllerRoster(mixed);
+            return inputs.Mixed==mixed && inputs.Seed==RidgeMap.Reference.SourceSeed && game.SourceSeed==inputs.Seed &&
+                game.CheckpointSurvey.SurveyStamp==inputs.Survey && game.Map==Arena.Ridge &&
+                game.Participants.SameAs(roster) && game.Config.Equals(MatchFixtures.Rules(roster.Count)) &&
+                game.Tick==0 && game.CanWatch && !game.Solo && !game.StagedSource && !game.AllActiveSeatsReady &&
+                game.ActiveMask==game.Participants.All && game.Winner==RidgeOutcome.Playing &&
+                Enumerable.Range(0,roster.Count).All(seat=>
+                    game.View(seat) is { Plan:0, DeploymentConflict:false });
+        }
+
+        internal static void VerifyRosterControllersHistory(Duel game,RecordedMatch opening)
+        {
+            Require(opening.StartTick==0 && opening.EndTick==0 && opening.InputCount==0 && game.CanWatch &&
+                !opening.Staged && opening.Seed==game.SourceSeed && opening.SnapshotEvery==2 && opening.FingerprintEvery==1,
+                "The roster opening must retain the original Watch recording cadence before any submitted readiness or decision");
+        }
+
         private static void RosterControllers(bool mixed)
         {
             const int count=RidgeCapacity.Participants;
-            var roster=new RidgeRoster(MatchFixtures.People(count,computers:!mixed,mixed:mixed));
-            var game=MatchFixtures.Open(roster);
+            var roster=ControllerRoster(mixed);
+            var (game,cut)=Scenario.Situation.Load<RosterControllersInputs>(RosterControllersId(mixed),startGameplay:false);
+            Require(AtRosterControllersCut(game,cut,mixed),"Wrong saved situation before roster readiness");
             var watch=new RidgeWatch(game);
-            using var record=game.Record(2,1,watch:true);
-            for(int seat=0;seat<count;seat++)
-                if(roster[seat].Controller==RidgeController.Human)
-                    Require(game.Apply(seat,Ready),"Human readiness");
-            game.WatchTick();
-            Require(game.Tick==1 && game.AllActiveSeatsReady,"Controller readiness");
-            int before=record.InputCount;
-            game.WatchTick();
+            using var record=game.Recording!;
+            int before;
+            using(Scenario.TimedGameplay(game,"roster-controller-start"))
+            {
+                for(int seat=0;seat<count;seat++)
+                    if(roster[seat].Controller==RidgeController.Human)
+                        Require(game.Apply(seat,Ready),"Human readiness");
+                game.WatchTick();
+                Require(game.Tick==1 && game.AllActiveSeatsReady,"Controller readiness");
+                before=record.InputCount;
+                game.WatchTick();
+            }
             var expected=game.SaveState();
             var match=RecordedMatch.Read(record.Capture().Encode());
             match.Verify();
@@ -804,7 +845,7 @@ namespace Crossing
                 game.CheckViewerRows(watch.Observe(seat));
             }
             var fork=match.Fork(1,before);
-            fork.WatchTick();
+            using(Scenario.TimedGameplay(fork,"restored-roster-controllers")) fork.WatchTick();
             Require(expected.SequenceEqual(fork.SaveState()),"Restored controller plan drift");
             var playback=new RidgeWatch(match);
             playback.Seek(game.Tick,record.InputCount);

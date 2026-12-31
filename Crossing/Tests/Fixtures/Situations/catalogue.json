@@ -247,6 +247,12 @@
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
     ],
+    "ROSTER_AI.eight-ai": [
+      "roster-controllers-eight-ai"
+    ],
+    "ROSTER_AI.mixed-eight": [
+      "roster-controllers-mixed-eight"
+    ],
     "ROSTER_AI_ORDERS.BotFocus": [
       "roster-ai-focus-same-positive",
       "roster-ai-focus-same-negative",
