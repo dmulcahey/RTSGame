@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 
@@ -2234,20 +2235,30 @@ namespace Crossing
                     throw new InvalidOperationException("Staged pursuit lacks a visible target");
             return (gun,target);
         }
-        private BinaryWriter? engagementWitness;
-        private int engagementCommands;
+
+        // Test observers belong to the current operation. Even a checkpoint
+        // taken inside the callback must contain only simulation state.
+        private sealed class EngagementWitness
+        {
+            internal readonly BinaryWriter Writer;
+            internal int Commands;
+            internal EngagementWitness(BinaryWriter writer) => Writer=writer;
+        }
+
+        private static readonly ConditionalWeakTable<Duel,EngagementWitness> engagementObservers=new();
 
         internal bool EngagementApply(int seat,Directive order)
         {
             int tick=Tick;
             bool accepted=Apply(seat,order);
-            if(engagementWitness is BinaryWriter writer)
+            if(engagementObservers.TryGetValue(this,out var observer))
             {
+                var writer=observer.Writer;
                 writer.Write(tick);
                 writer.Write(seat);
                 DirectiveCodec.Write(writer,order);
                 writer.Write(accepted);
-                engagementCommands++;
+                observer.Commands++;
             }
             return accepted;
         }
@@ -2275,12 +2286,12 @@ namespace Crossing
         {
             using var bytes=new MemoryStream();
             using var writer=new BinaryWriter(bytes);
-            if(engagementWitness!=null) throw new InvalidOperationException("An engagement observation is already open.");
-            engagementWitness=writer;
-            engagementCommands=0;
+            var observer=new EngagementWitness(writer);
+            if(!engagementObservers.TryAdd(this,observer))
+                throw new InvalidOperationException("An engagement observation is already open.");
             try { run(writer); }
-            finally { engagementWitness=null; }
-            commands=engagementCommands;
+            finally { engagementObservers.Remove(this); }
+            commands=observer.Commands;
             writer.Flush();
             evidence=bytes.ToArray();
         }

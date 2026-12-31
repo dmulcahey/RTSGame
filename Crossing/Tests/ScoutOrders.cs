@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -28,12 +29,12 @@ namespace Crossing
             { Building=building; Goal=point; Last=last; District=district; Order=order; }
         }
 
-        private System.Collections.Generic.List<ScoutMarchProbe>? scoutMarches;
+        private static readonly ConditionalWeakTable<Duel,List<ScoutMarchProbe>> scoutObservers=new();
 
         partial void ScoutMarchSubmitted(int seat,int tick,int building,(int X,int Y) point,int last,
             bool district,Directive order,bool accepted,int input)
         {
-            if(scoutMarches==null || !accepted) return;
+            if(!accepted || !scoutObservers.TryGetValue(this,out var scoutMarches)) return;
             if(input>=0)
             {
                 var recorded=recording!.Input(input);
@@ -46,14 +47,14 @@ namespace Crossing
 
         internal ScoutMarchProbe[] ThinkScoutOrders(int seat)
         {
-            if(scoutMarches!=null) throw new InvalidOperationException("Overlapping scout observations.");
-            scoutMarches=new System.Collections.Generic.List<ScoutMarchProbe>();
+            var scoutMarches=new List<ScoutMarchProbe>();
+            if(!scoutObservers.TryAdd(this,scoutMarches)) throw new InvalidOperationException("Overlapping scout observations.");
             try
             {
                 Think(seat);
                 return scoutMarches.ToArray();
             }
-            finally { scoutMarches=null; }
+            finally { scoutObservers.Remove(this); }
         }
 
         internal void CheckScoutPriority(DuelView report,(int X,int Y) first,(int X,int Y) second,(int X,int Y) recent) =>

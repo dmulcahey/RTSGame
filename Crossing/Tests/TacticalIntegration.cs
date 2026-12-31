@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -240,11 +241,12 @@ namespace Crossing
             }
         }
 
-        private (int Worker,int Guard,SortedDictionary<string,int> Counts,List<string>? Decisions)? escortTrace;
+        private sealed record EscortTrace(int Worker,int Guard,SortedDictionary<string,int> Counts,List<string>? Decisions);
+        private static readonly ConditionalWeakTable<Duel,EscortTrace> escortTraces=new();
 
         partial void TraceEscort(Unit guard,Unit worker,string reason)
         {
-            if (escortTrace is not {} trace || trace.Guard!=guard.Id || trace.Worker!=worker.Id) return;
+            if (!escortTraces.TryGetValue(this,out var trace) || trace.Guard!=guard.Id || trace.Worker!=worker.Id) return;
             trace.Counts.TryGetValue(reason,out int count);
             trace.Counts[reason]=count+1;
             if(reason is "screened bypass approaches the carrier turn" or "screened regroup closes the pair's gap" or
@@ -262,7 +264,6 @@ namespace Crossing
             using var evidence=Scenario.Record(fork,origin:"escort pre-stall");
             var counts=new SortedDictionary<string,int>(StringComparer.Ordinal);
             var decisions=followPrefix ? new List<string>() : null;
-            fork.escortTrace=(workerId,guardId,counts,decisions);
             string Describe(Duel game)
             {
                 var worker=game.Find(workerId)!;
@@ -302,6 +303,7 @@ namespace Crossing
             }
             int steps=followPrefix ? Math.Min(2*Rate,Tick-beforeStall) : 2*EscortInterval+1;
             bool wasMoving=false;
+            escortTraces.Add(fork,new EscortTrace(workerId,guardId,counts,decisions));
             if(followPrefix) fork.PhaseChanged+=CaptureTravel;
             try
             {
@@ -327,7 +329,11 @@ namespace Crossing
                     wasMoving=moving;
                 }
             }
-            finally { if(followPrefix) fork.PhaseChanged-=CaptureTravel; }
+            finally
+            {
+                if(followPrefix) fork.PhaseChanged-=CaptureTravel;
+                escortTraces.Remove(fork);
+            }
             return $"live {Describe(this)}; before {before}; {probe}; after {Describe(fork)}; " +
                 string.Join(", ",counts.Select(row=>$"{row.Key}={row.Value}")) +
                 (prefix.Count==0 ? "" : Environment.NewLine+string.Join(Environment.NewLine,prefix));
