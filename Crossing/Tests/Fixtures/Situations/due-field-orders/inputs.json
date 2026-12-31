@@ -1,0 +1,14 @@
+{
+  "Start": {
+    "Tick": 1,
+    "Seed": 68231,
+    "Rules": "CB85DDDF",
+    "Rows": 20
+  },
+  "Builder": 5,
+  "Passenger": 6,
+  "Home": 4,
+  "Span": 22,
+  "West": -976000,
+  "East": -720000
+}

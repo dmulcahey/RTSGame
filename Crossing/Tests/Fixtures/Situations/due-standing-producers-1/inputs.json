@@ -1,0 +1,15 @@
+{
+  "Start": {
+    "Tick": 0,
+    "Seed": 0,
+    "Rules": "1A87CBB6",
+    "Rows": 21
+  },
+  "Seat": 1,
+  "Home": 4,
+  "Depot": 22,
+  "X": 1433000,
+  "Y": -841000,
+  "OpeningRows": 20,
+  "OpeningStock": 220
+}

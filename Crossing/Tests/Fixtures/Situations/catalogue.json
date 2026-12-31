@@ -61,6 +61,36 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "DUE_WORK.FieldSelection": [
+      "due-idle-roster"
+    ],
+    "DUE_WORK.IdleDueWork": [
+      "due-idle-roster"
+    ],
+    "DUE_WORK.LinkedProducerDeaths": [
+      "due-tail-ready"
+    ],
+    "DUE_WORK.PackedCasualtyTail": [
+      "due-tail-packed"
+    ],
+    "DUE_WORK.PaidDueWork": [
+      "due-paid-work"
+    ],
+    "DUE_WORK.PartialCasualtyTail": [
+      "due-idle-roster"
+    ],
+    "DUE_WORK.RecordedFieldOrders": [
+      "due-field-orders"
+    ],
+    "DUE_WORK.StaleMembership": [
+      "due-tail-ready"
+    ],
+    "DUE_WORK.StandingProducers.Seat0": [
+      "due-standing-producers-0"
+    ],
+    "DUE_WORK.StandingProducers.Seat1": [
+      "due-standing-producers-1"
+    ],
     "PACKET_CHANGES.Combat": [
       "packet-combat"
     ],

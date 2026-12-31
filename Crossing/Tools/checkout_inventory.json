@@ -804,6 +804,20 @@
       "RosterTruce.PendingShot",
       "RosterElimination",
       "RosterMutualDestruction"
+    ],
+    "DuelChecks.DueWorkChecks": [
+      "RecordedFieldOrders",
+      "PreparationGraph",
+      "PreparationCancellation",
+      "StandingProducers.Seat0",
+      "StandingProducers.Seat1",
+      "IdleDueWork",
+      "PaidDueWork",
+      "FieldSelection",
+      "PartialCasualtyTail",
+      "PackedCasualtyTail",
+      "LinkedProducerDeaths",
+      "StaleMembership"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

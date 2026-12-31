@@ -116,6 +116,21 @@ namespace Crossing
                     recipes.Add($"cargo-projection-fixed-{sample}", Define(() => DuelChecks.AuthorFixedSalvage(sample),
                         "Before ordering the worker to recover the wreck",
                         (d, x) => x.Sample == sample && DuelChecks.AtFixedSalvageCut(d, x)));
+                recipes.Add("due-field-orders", Define(DuelChecks.AuthorDueFieldOrders,
+                    "Deployed builder and passenger before the paid orders", DuelChecks.AtDueFieldOrdersCut,
+                    historyInputs:4, verifyHistory:DuelChecks.VerifyDueFieldHistory));
+                foreach (int seat in Enumerable.Range(0, RidgeCapacity.PairedSeats))
+                    recipes.Add($"due-standing-producers-{seat}", Define(() => DuelChecks.AuthorDueStandingProducers(seat),
+                        "Two idle producers before ordering a shared production goal",
+                        (d, x) => DuelChecks.AtDueStandingProducersCut(d, x, seat)));
+                recipes.Add("due-idle-roster", Define(DuelChecks.AuthorDueIdleRoster,
+                    "Idle indexed roster before comparing scheduled and scanned work", DuelChecks.AtDueIdleRosterCut));
+                recipes.Add("due-paid-work", Define(DuelChecks.AuthorDuePaidWork,
+                    "Charged unit before the paid work transition", DuelChecks.AtDuePaidWorkCut));
+                foreach (bool packed in new[] { false, true })
+                    recipes.Add(packed ? "due-tail-packed" : "due-tail-ready", Define(() => DuelChecks.AuthorDueTail(packed),
+                        "Legal roster before isolated casualty and stale entry controls",
+                        (d, x) => DuelChecks.AtDueTailCut(d, x, packed)));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
