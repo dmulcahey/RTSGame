@@ -35,12 +35,14 @@ namespace Crossing
         public static bool ReplacesRoute(Directive order) =>
             (order.Flags&OrderFlags.Append)==0 && (PlannedRoute(order) || order.Action==Maneuver.Stop);
 
+        internal static int OrderBudget(int profileBudget) => Math.Min(profileBudget,RidgeCapacity.Command.Orders);
+
         // The player edits one gesture at a time. Only commit a whole gesture
         // if its surviving rows can be saved and submitted on this profile.
         public static bool TryMerge(List<PlanRow> committed,PlanRow gesture,int budget,out int replaced)
         {
             replaced=0;
-            int limit=Math.Min(budget,RidgeCapacity.Command.Orders);
+            int limit=OrderBudget(budget);
             if (gesture.Orders.Count==0 || gesture.Orders.Count>limit ||
                 gesture.Revision<0 || gesture.Foundation<0 || committed.Contains(gesture)) return false;
             var actors=new HashSet<int>();
@@ -78,7 +80,7 @@ namespace Crossing
         }
 
         // Only Resume can check the target, ownership and cost.
-        private static bool Valid(Directive order) =>
+        internal static bool Valid(Directive order) =>
             Allowed(order.Action) && DirectiveCodec.RidgeFrame(order,false);
 
         // Copy synchronously while the desk owns the editable lists. The

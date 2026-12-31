@@ -23,6 +23,7 @@ internal static partial class NetworkChecks
         FreshSession();
         CancelledReport();
         ReceiptPublicationCut();
+        VolleyConnection(FrozenGame(), PlannedVolley);
         OrderOverflow(FrozenGame().View(0));
         Console.WriteLine("PASS private projection on demand, ordered retry, grant cut, recovery and bounded admission");
     }

@@ -977,6 +977,21 @@ namespace Crossing
             var restored=PlanRow.Read(new BinaryReader(new MemoryStream(PlanRow.Encode(rows))));
             Require(restored.Length==2 && restored[0].Orders.SequenceEqual(new[]{March(5),March(7)}) &&
                 restored[1].Orders.Single().Equals(new Directive(Maneuver.Stop,6)), "Plan merge did not survive storage");
+
+            var profile=RidgeCapacity.Resolve(mobile:16,sites:1);
+            int last=profile.Mobile*PlanRow.OrdersPerActor;
+            Require(last<RidgeCapacity.Command.Orders && PlanRow.OrderBudget(profile.PlanBudget)==last,
+                "The reduced profile did not exercise its effective plan budget");
+            var full=new PlanRow();
+            full.Orders.AddRange(Enumerable.Range(1,last).Select(id=>March(id)));
+            var reduced=new List<PlanRow>();
+            Require(PlanRow.TryMerge(reduced,full,profile.PlanBudget,out removed) && removed==0,
+                "The last order within the reduced profile was refused");
+            var fullBytes=PlanRow.Encode(reduced);
+            var extraLeg=new PlanRow {Orders={March(1,true)}};
+            Require(!PlanRow.TryMerge(reduced,extraLeg,profile.PlanBudget,out removed) && removed==0 &&
+                reduced.Count==1 && reduced[0]==full && PlanRow.Encode(reduced).SequenceEqual(fullBytes),
+                "The first order beyond the reduced profile changed its committed plan");
             Console.WriteLine("Verified whole pending gestures, replacements, appended legs, refusal and restore");
         }
 

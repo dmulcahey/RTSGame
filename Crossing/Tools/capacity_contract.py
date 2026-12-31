@@ -29,7 +29,7 @@ CHANNELS = {
     'Walkers': 'MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
                'RidgeFlightState RidgeOrders DuelOrders',
     'Contacts': 'DuelTypes RidgeConfig RidgeCandidates',
-    'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture RidgeIncidentInput DuelLink',
+    'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture RidgeIncidentInput',
     'Save.Mobile': 'ActorState',
     'Save.Contacts': 'ActorState MatchFile',
     'Save.Queue': 'ActorState',
