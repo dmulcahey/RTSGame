@@ -140,11 +140,64 @@ namespace Crossing
         // starter pickup and hull are those of an ordinary freight order.
         // A search miss here used to deny a real same-district approach. The
         // workers' routes alone cannot certify a Thimble or its turns.
+        // The occupied guard used to move a few millimetres and
+        // appear 4.48 m higher on the side of the deck. Both endpoints
+        // were free, and the prepared travel box also certified the hop.
+        private static void RaisedDeckApproach(RidgeMap survey)
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
+                survey:Scenario.Situation.Proposals(survey));
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Bridge approach readiness");
+            Advance(game,1);
+            const int x=-279515,y=-377600;
+            const Hull kind=Hull.Patrol;
+            var start=(X:-279053,Y:-380719);
+            var goal=(X:x,Y:y+1);
+            int id=Own(game,0,kind).Id;
+            game.StageReach(id,start);
+            var actual=game.OccupiedFixtureGround;
+            foreach(var map in new[]{actual,game.View(0).Layout,game.View(1).Layout})
+            {
+                int wall=map.Scale.Wall(kind);
+                Require(map.TidalSupport(x,y,out int tread) && !map.TidalSupport(x,y-1,out _) &&
+                    tread-map.Grade(x,y)>2*RidgeMap.CliffRise &&
+                    map.Grade(x,y-1)>RidgeCoast.Water && RidgeConvoy.Fits(map,kind,x,y-1) &&
+                    RidgeConvoy.Fits(map,kind,x,y+1),"Lost the dry, raised bridge witness");
+                Require(RidgeConvoy.Clear(map,kind,start.X,start.Y,x,start.Y) &&
+                    RidgeConvoy.Clear(map,kind,x,start.Y,start.X,start.Y) &&
+                    map.SupportsTravel(kind,x,y+2*wall,x+wall,y+2*wall),"Blocked the shoulder or tread");
+                Require(!map.OpenTravel(kind,x,y-1,x,y+1) &&
+                    !map.SupportsTravel(kind,x,y-.6,x,y-.4) &&
+                    !map.SupportsTravel(kind,x,y-.4,x,y-.6) &&
+                    !map.GroundPassage(x,y-1,x,y+1,wall,wall) &&
+                    !map.GroundPassage(x,y+1,x,y-1,wall,wall) &&
+                    !RidgeConvoy.Clear(map,kind,start.X,start.Y,x,y+1) &&
+                    !RidgeConvoy.Clear(map,kind,x,y+1,start.X,start.Y),
+                    "Crossed an unsupported deck side or certified it for batch movement");
+            }
+
+            Scenario.Order(game,0,new Directive(Maneuver.March,id,goal.X,goal.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+            int budget=OrderedTravelTicks(game,0,id,goal)+Duel.Rate;
+            var current=Actor(game,0,id);
+            for(int i=0;i<budget && !At(current,goal);i++)
+            {
+                int before=actual.SupportGrade(current.X,current.Y);
+                game.Step();
+                current=Actor(game,0,id);
+                Require(Math.Abs(actual.SupportGrade(current.X,current.Y)-before)<=RidgeMap.CliffRise,
+                    $"Patrol climbed an exposed bridge side on tick {game.Tick}");
+            }
+            Require(At(current,goal),"Patrol could not reach the deck by a fitted approach");
+            game.CheckPreparedTreadStride(id,(-279514,-377603),goal);
+            Console.WriteLine($"PASS {survey.Code} occupied Patrol reached the raised deck at {game.Tick} without a side entry");
+        }
+
         private static void FreightPassage(int seed)
         {
             const int bank=1;
             const Hull kind=Hull.Thimble;
             var survey=RidgeMap.Generate(seed,false);
+            if(seed==68231) RaisedDeckApproach(survey);
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Freight readiness");
             Advance(game,1);

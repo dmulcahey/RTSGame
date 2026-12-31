@@ -241,15 +241,75 @@ namespace Crossing
         }
 
         private TravelSheet? inlandTravel,coastalTravel;
+
+        // The survey supplies both tread and ground elevations. A dry
+        // shoulder can be walkable beside a deck without reaching its tread.
+        // Check transitions before the flat-tile shortcut. The supported
+        // longitudinal shoes still use the ordinary ground and span sweeps.
+        private bool TreadTransitions(in Footing body,ReadOnlySpan<TidalSpan> spans)
+        {
+            if(spans.IsEmpty || body.DX==0 && body.DY==0) return true;
+            double tx=body.X+body.DX,ty=body.Y+body.DY;
+            double left=Math.Min(body.X,tx),right=Math.Max(body.X,tx);
+            double top=Math.Min(body.Y,ty),bottom=Math.Max(body.Y,ty);
+            foreach(ref readonly var deck in spans)
+            {
+                const double margin=Battlefield.ClipMargin;
+                if(left-margin>deck.Right || right+margin<deck.Left ||
+                    top-margin>deck.Bottom || bottom+margin<deck.Top) continue;
+                if(!TreadSides(body,deck,body.X,body.Y,tx,ty)) return false;
+                // Actor support and visibility read millimetre centres.
+                // A sub-mm live stride must not switch those surfaces first.
+                double rx=Math.Round(body.X),ry=Math.Round(body.Y);
+                double rtx=Math.Round(tx),rty=Math.Round(ty);
+                if((rx!=body.X || ry!=body.Y || rtx!=tx || rty!=ty) &&
+                    !TreadSides(body,deck,rx,ry,rtx,rty)) return false;
+            }
+            return true;
+        }
+
+        private bool TreadSides(in Footing body,in TidalSpan deck,double x,double y,double tx,double ty)
+        {
+            double from=deck.Across(x,y),to=deck.Across(tx,ty);
+            return TreadSide(body,deck,x,y,tx,ty,from,to) &&
+                TreadSide(body,deck,x,y,tx,ty,-from,-to);
+        }
+
+        private bool TreadSide(in Footing body,in TidalSpan deck,double sx,double sy,double tx,double ty,
+            double from,double to)
+        {
+            if((from<=deck.HalfWidth)==(to<=deck.HalfWidth)) return true;
+            double fraction=(deck.HalfWidth-from)/(to-from);
+            double x=sx+fraction*(tx-sx),y=sy+fraction*(ty-sy);
+            double along=deck.Along(x,y);
+            if(along<=0 || along>=deck.Length) return true;
+
+            double rise=Math.Abs(deck.Elevation(x,y)-ReliefSurface.Sample(x,y));
+            // As for the surveyed tread profile, allow millimetre rounding.
+            // A chassis can bridge a lip only within its existing grade
+            // allowance across the supporting footprint, never over a
+            // longer run than the terrain cell used for that allowance.
+            if(rise<=1) return true;
+            double nx=-deck.Sin,ny=deck.Cos;
+            double halfWidth=Math.Abs(nx*body.C+ny*body.S)*body.Across+
+                Math.Abs(ny*body.C-nx*body.S)*body.Along;
+            double run=Math.Min(2*halfWidth,ReliefPitch);
+            if(run==0) return false;
+            double grade=rise*ReliefPitch/run;
+            return !body.Tilt(nx*grade,ny*grade);
+        }
+
         private bool Supported(in Footing body)
         {
             if(BrokenGap(body.X,body.Y,body.X+body.DX,body.Y+body.DY,body.EX,body.EY)) return false;
             // Heights are immutable. The supporting road sections belong
             // to the live match or this seat's latest disclosed report.
+            var spans=TidalSpans;
+            if(!TreadTransitions(body,spans)) return false;
             var map=Survey;
             var land=Volatile.Read(ref map.inlandTravel) ??
                 PublishGeometry(ref map.inlandTravel,new TravelSheet(map,true));
-            if(!land.Clear(body,TidalSpans)) return false;
+            if(!land.Clear(body,spans)) return false;
             if(Math.Min(body.Y,body.Y+body.DY)-body.EY>=ShelfTop &&
                 Math.Max(Math.Abs(body.X-OriginX),Math.Abs(body.X+body.DX-OriginX))+body.EX<=LandMargin)
                 return true;

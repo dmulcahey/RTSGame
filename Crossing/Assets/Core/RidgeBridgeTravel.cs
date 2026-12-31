@@ -224,7 +224,7 @@ namespace Crossing
             // A square box certifies every diagonal, even when a normal
             // equal-radius travel test would use a round stem clearance.
             if(CrossesWake(x,y,x,y,hx,hy) || BrokenGap(x,y,x,y,hx,hy) ||
-                !Coast.CutsClear(x,y,x,y,hx,hy) ||
+                !Coast.CutsClear(x,y,x,y,hx,hy) || TouchesTreadSide(x,y,hx,hy) ||
                 !GroundBox(x,y,hx,hy,walls.Grade)) return false;
             var rows=new Battlefield.WallIndex.Rows(walls.Index,l,t,r,b);
             for(int i=rows.Next();i<walls.Boxes.Length;i=rows.Next())
@@ -233,6 +233,25 @@ namespace Crossing
                 if(l<=w.R && r>=w.L && t<=w.B && b>=w.T) return false;
             }
             return true;
+        }
+
+        // A stationary support box cannot certify a change of tread.
+        // Leave these strides to the normal directed ground sweep.
+        private bool TouchesTreadSide(double x,double y,int hx,int hy)
+        {
+            foreach(ref readonly var deck in TidalSpans)
+            {
+                if(x-hx>deck.Right || x+hx<deck.Left || y-hy>deck.Bottom || y+hy<deck.Top) continue;
+                double lateralX=-deck.Sin*deck.HalfWidth,lateralY=deck.Cos*deck.HalfWidth;
+                for(int side=-1;side<=1;side+=2)
+                {
+                    double enter=0,leave=1;
+                    if(Battlefield.Clip(deck.X+side*lateralX,deck.TX-deck.X,x-hx,x+hx,ref enter,ref leave) &&
+                       Battlefield.Clip(deck.Y+side*lateralY,deck.TY-deck.Y,y-hy,y+hy,ref enter,ref leave))
+                        return true;
+                }
+            }
+            return false;
         }
 
         // Test the physical estuary before granting any deck support.
