@@ -188,6 +188,58 @@ namespace Crossing
             return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
         }
 
+        internal void CheckEscortRangeBoundary(int workerId,int guardId)
+        {
+            var fork=CaptureCheckpoint().Restore();
+            fork.RestoreKnowledge(CaptureKnowledge());
+            var worker=fork.Find(workerId)!;
+            var guard=fork.Find(guardId)!;
+            var known=fork.PassagePlan(guard,guard.X,guard.Y);
+            var next=EscortStride(worker);
+            int wx=worker.MapX,wy=worker.MapY;
+            long reach=Math.Min(fork.FieldSight(guard),fork.Config.EscortGap+(worker.Speed+guard.Speed)*Math.Max(1,Rate/5)/Rate);
+            long reach2=reach*reach;
+            double stride=(double)guard.Speed/Rate;
+            double bearing=Math.Atan2(guard.Y-wy,guard.X-wx);
+            if(Distance2(guard,wx,wy)>reach2 || !known.FireLine(guard.MapX,guard.MapY,wx,wy) || guard.CheckAt<=fork.Tick)
+                throw Scenario.Assertion("Expected a currently screened pair before the guard's next scheduled route choice",null);
+
+            foreach(bool outward in new[]{false,true})
+            {
+                var point=ClearStride(outward);
+                using (var edit=new Scenario.Edit(fork)) EscortStepTo(guard,point);
+                var position=(guard.X,guard.Y);
+                fork.FollowEscort(guard,worker);
+                bool correctRoute=outward ? !(guard.Path?.Count>0) : guard.Path is { Count:1 } path && path.Peek()==point;
+                if((guard.X,guard.Y)!=position || guard.Standby!=Standby.Ready || !correctRoute)
+                    throw Scenario.Assertion(outward ? "The guard retained a clear-ray step outside the authorized escort range" :
+                        "The guard dropped a clear step that still screens the carrier inside range",null);
+            }
+
+            (int X,int Y) ClearStride(bool outward)
+            {
+                const int directions=32;
+                for(double distance=stride;distance>=1;distance/=2)
+                for(int i=0;i<directions;i++)
+                {
+                    double angle=bearing+(outward ? 0 : Math.PI)+i*(2*Math.PI/directions);
+                    int x=Round(guard.X+distance*Math.Cos(angle)),y=Round(guard.Y+distance*Math.Sin(angle));
+                    var step=new Stride(guard.X,guard.Y,(x,y),guard.Speed);
+                    if(step.Distance<.001 || !fork.Walkable(guard,step.X,step.Y) || fork.Conflict(guard,step.X,step.Y)!=null)
+                        continue;
+                    double dx=step.X-wx,dy=step.Y-wy;
+                    if((dx*dx+dy*dy>reach2)!=outward) continue;
+                    int sx=Round(step.X),sy=Round(step.Y);
+                    if(!known.FireLine(sx,sy,wx,wy) || !fork.CurrentPassages.FireLine(sx,sy,wx,wy)) continue;
+                    // The old decision must approve this direction by ray
+                    // alone, so the negative control isolates range.
+                    if(known.FireLine(guard.MapX,guard.MapY,next.X,next.Y) && !known.FireLine(sx,sy,next.X,next.Y)) continue;
+                    return (x,y);
+                }
+                throw new InvalidOperationException($"The recorded cut has no physically clear {(outward ? "outward" : "inward")} guard stride with an open ray.");
+            }
+        }
+
         private (int Worker,int Guard,SortedDictionary<string,int> Counts,List<string>? Decisions)? escortTrace;
 
         partial void TraceEscort(Unit guard,Unit worker,string reason)
@@ -472,6 +524,7 @@ namespace Crossing
                 $"first turn {(first.Length>0 ? first[0] : default)}");
             var crew=Actor(game,seat,expected.Guard).Crew;
             Require(expected.Remote<0 || crew.Rank>0,"The earned veteran is missing from its detour cut");
+            if(expected.Profile=="convoy") game.CheckEscortRangeBoundary(expected.Worker,expected.Guard);
             double remaining=Length(expected.Carrier,first);
             using var evidence=Scenario.Record(game,origin:id);
             Scenario.StartTimedGameplay(game);

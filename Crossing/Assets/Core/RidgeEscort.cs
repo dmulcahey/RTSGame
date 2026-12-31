@@ -221,13 +221,20 @@ namespace Crossing
             return alternate!=null && ClearsWaitingCarrier(guard,worker,alternate) ? alternate : null;
         }
 
-        private static bool EscortMoveKeepsScreen(Unit guard,Unit worker,RidgeMap map,int gx,int gy)
+        private static bool EscortMoveKeepsScreen(Unit guard,Unit worker,RidgeMap map,double gx,double gy,long reach2)
         {
             var next=EscortStride(worker);
-            // If today's guard position cannot see the next carrier stride,
-            // the carrier waits. Otherwise either actor can move first.
-            return map.FireLine(gx,gy,worker.MapX,worker.MapY) &&
-                (!map.FireLine(guard.MapX,guard.MapY,next.X,next.Y) || map.FireLine(gx,gy,next.X,next.Y));
+            // If today's guard cannot screen the next carrier stride, the
+            // carrier waits. Otherwise either actor can move first. Use the
+            // same continuous range and rounded ray as EscortRegroup.
+            return Screens(gx,gy,worker.MapX,worker.MapY) &&
+                (!Screens(guard.X,guard.Y,next.X,next.Y) || Screens(gx,gy,next.X,next.Y));
+
+            bool Screens(double sx,double sy,int x,int y)
+            {
+                double dx=sx-x,dy=sy-y;
+                return dx*dx+dy*dy<=reach2 && map.FireLine(Round(sx),Round(sy),x,y);
+            }
         }
 
         // A carrier can wait while the guard takes a screened approach to
@@ -305,12 +312,12 @@ namespace Crossing
                 bool screened=true;
                 for(double along=stride;along<length;along+=stride)
                 {
-                    int sx=Round(guard.X+dx*along/length),sy=Round(guard.Y+dy*along/length);
-                    if(EscortMoveKeepsScreen(guard,worker,map,sx,sy)) continue;
+                    double sx=guard.X+dx*along/length,sy=guard.Y+dy*along/length;
+                    if(EscortMoveKeepsScreen(guard,worker,map,sx,sy,reach2)) continue;
                     screened=false;
                     break;
                 }
-                if(!screened || !EscortMoveKeepsScreen(guard,worker,map,x,y)) continue;
+                if(!screened || !EscortMoveKeepsScreen(guard,worker,map,x,y,reach2)) continue;
                 best=covered;
                 setupDistance=setupGap;
                 goal=(x,y);
@@ -549,18 +556,19 @@ namespace Crossing
                 return;
             }
             bool convoy = ConvoyLeg(target) && !Committed(target);
-            long reach = EscortReach(guard,target);
-            bool close = convoy && Distance2(guard,x,y) <= reach*reach;
+            long reach = Math.Min(EscortReach(guard,target),sight);
+            long nextReach2=reach*reach;
+            bool close = convoy && Distance2(guard,x,y) <= nextReach2;
             bool retain = false;
             RidgeMap? plan = null;
             if (!direct && close && guard.Path is { Count: >0 } screen)
             {
                 plan = PassagePlan(guard, guard.X, guard.Y);
-                var g = EscortStride(guard);
+                var g = new Stride(guard.X,guard.Y,screen.Peek(),guard.Speed);
                 // Guard locomotion is independent of the carrier's turn in
                 // the travel order. A veto of its next waypoint leaves the
                 // current position and its still-valid screen in place.
-                if (!EscortMoveKeepsScreen(guard,target,plan,g.X,g.Y))
+                if (!EscortMoveKeepsScreen(guard,target,plan,g.X,g.Y,nextReach2))
                 {
                     EscortHold(guard,Standby.Ready);
                     TraceEscort(guard,target,"guard waits in existing screen");
@@ -575,15 +583,13 @@ namespace Crossing
                     if(!retain && guard.CheckAt<=Tick)
                     {
                         var next=EscortStride(target);
-                        long screenReach=Math.Min(reach,sight);
-                        long screenReach2=screenReach*screenReach;
                         // A carrier waiting at a blind bend has no forward
                         // displacement to match. Keep a still-useful guard
                         // route to a shoulder that covers the blocked stride.
-                        bool waiting=RidgeSpan(guard.MapX,guard.MapY,next.X,next.Y)>screenReach2 ||
+                        bool waiting=Distance2(guard,next.X,next.Y)>nextReach2 ||
                             !plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y);
-                        retain=waiting && guard.Stalled==0 && RidgeSpan(guard.TargetX,guard.TargetY,x,y)<=screenReach2 &&
-                            RidgeSpan(guard.TargetX,guard.TargetY,next.X,next.Y)<=screenReach2 &&
+                        retain=waiting && guard.Stalled==0 && RidgeSpan(guard.TargetX,guard.TargetY,x,y)<=nextReach2 &&
+                            RidgeSpan(guard.TargetX,guard.TargetY,next.X,next.Y)<=nextReach2 &&
                             plan.FireLine(guard.TargetX,guard.TargetY,x,y) &&
                             plan.FireLine(guard.TargetX,guard.TargetY,next.X,next.Y) &&
                             !RidgeFleet.Obstructs(guard.TargetX,guard.TargetY,x,y,next.X,next.Y,Gap(guard,target)+2) &&
@@ -633,8 +639,7 @@ namespace Crossing
             var preview = convoy ? EscortPreview(target,interval) : (X:x,Y:y);
             bool blind=convoy && !plan.FireLine(guard.MapX,guard.MapY,preview.X,preview.Y);
             var nextStride = close ? EscortStride(target) : default;
-            long nextReach=Math.Min(reach,sight);
-            bool currentScreen = close && RidgeSpan(guard.MapX,guard.MapY,nextStride.X,nextStride.Y)<=nextReach*nextReach &&
+            bool currentScreen = close && Distance2(guard,nextStride.X,nextStride.Y)<=nextReach2 &&
                 plan.FireLine(guard.MapX,guard.MapY,nextStride.X,nextStride.Y);
             (int X,int Y)? setup=null;
             if(!direct && close && (blind || !currentScreen))
@@ -687,7 +692,7 @@ namespace Crossing
                 if (!direct && close && route.Count>0)
                 {
                     var step=new Stride(guard.X,guard.Y,route.Peek(),guard.Speed);
-                    if (!EscortMoveKeepsScreen(guard,target,plan,Round(step.X),Round(step.Y))) continue;
+                    if (!EscortMoveKeepsScreen(guard,target,plan,step.X,step.Y,nextReach2)) continue;
                 }
                 if (!direct && !SafeTrip(guard, route))
                 {
