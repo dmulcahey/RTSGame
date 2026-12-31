@@ -475,8 +475,8 @@ namespace Crossing
             // The same scouts make genuine observations of the nearer
             // competing fields, before either depot exists or can be seen.
             var arrival=ShelterPacket(d,seat);
-            var scout=Actor(d,seat,recruited);
-            var optics=RidgeAdvance.Observe(arrival,scout) ??
+            var recruit=Actor(d,seat,recruited);
+            var optics=RidgeAdvance.Observe(arrival,recruit) ??
                 throw new InvalidOperationException($"Seat {seat} does not own recruited scout {recruited}");
             int radius=cfg.Sight(Hull.Scout);
             int gap=map.Scale.Gap(Hull.Scout,Hull.Scout);
