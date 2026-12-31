@@ -732,33 +732,55 @@ namespace Crossing
 
         internal static void BerthOrders()
         {
+            const int seat=1;
             var chart=RidgeMap.Generate(615,true);
             var config=CapacityRules(("fog",1),("capacity",Duel.IndexedRoster));
-            byte[] Run(bool scan)
+            var source=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:chart);
+            CapacityStart(source);
+            var site=FleetShore(source.View(seat).Layout,seat);
+            int dock=source.FleetActor(seat,Hull.Dock,(site.X,site.Y));
+            int boat=source.FleetActor(seat,Hull.Skimmer,site.At(35000),loaded:true);
+            source.StageMarchingLines(Duel.IndexedRoster,false);
+            int node=source.StageBerthLoad(boat);
+
+            byte[] Return(Duel game,MatchRecording record,bool scan)
             {
-                const int seat=1;
-                var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:chart);
-                CapacityStart(game);
-                var site=FleetShore(game.View(seat).Layout,seat);
-                int dock=game.FleetActor(seat,Hull.Dock,(site.X,site.Y));
-                int boat=game.FleetActor(seat,Hull.Skimmer,site.At(35000),loaded:true);
-                game.StageMarchingLines(Duel.IndexedRoster,false);
                 game.UseCandidateScans(scan,scan);
-                int node=game.StageBerthLoad(boat);
-                byte[] journal;
-                using(var record=Scenario.Record(game))
-                {
-                    game.CheckBerthOrder(boat,node,dock,scan);
-                    Order(game,seat,Maneuver.Stop,boat);
-                    game.CheckBerthOrder(boat,node,dock,scan);
-                    game.Step();
-                    CapacityReplay(record,game);
-                    journal=record.Capture().Encode();
-                }
-                Scenario.Isolated(()=>game.CheckBerthChanges(boat,dock,site));
-                return journal;
+                game.CheckBerthOrder(boat,node,dock,scan);
+                Order(game,seat,Maneuver.Stop,boat);
+                game.CheckBerthOrder(boat,node,dock,scan);
+                game.Step();
+                CapacityReplay(record,game);
+                return record.Capture().Encode();
             }
-            Require(Run(true).SequenceEqual(Run(false)),"Berth indexing changed recorded commands or movement");
+
+            // Keep the uninterrupted scan as the control. Only the identical
+            // authored setup is shared. Each branch issues and replays its own
+            // real orders and owns its own candidate scratch.
+            (Duel Game,byte[] Scan,byte[] Indexed)? comparison=null;
+            void RecordedReturns()
+            {
+                using var record=Scenario.Record(source);
+                var recipe=new Scenario.Situation("r55/shared-route/berth-orders",1,Scenario.Origin.Authored);
+                var input=recipe.Capture(source);
+                var indexed=recipe.Restore(input);
+                Require(indexed.Tick==source.Tick && indexed.SaveState().SequenceEqual(source.SaveState()) &&
+                    Enumerable.Range(0,source.SeatCount).All(i=>
+                        ObservationBytes(indexed.View(i)).SequenceEqual(ObservationBytes(source.View(i)))),
+                    "Restored berth changed physical reservations, the clock or seat observations");
+
+                var scan=Return(source,record,scan:true);
+                record.Dispose();
+                Scenario.Isolated(()=>source.CheckBerthChanges(boat,dock,site));
+                comparison=(indexed,scan,Return(indexed,indexed.Recording!,scan:false));
+            }
+
+            // Close and verify the branch journal before directly staging
+            // near, dead, unknown and foreign claims on that same live game.
+            Scenario.Probe(RecordedReturns);
+            var (indexed,scan,index)=comparison ?? throw new InvalidOperationException("Missing berth comparison");
+            Scenario.Isolated(()=>indexed.CheckBerthChanges(boat,dock,site));
+            Require(scan.SequenceEqual(index),"Berth indexing changed recorded commands or movement");
         }
 
         internal static void OwnedSkimmerRoute()
