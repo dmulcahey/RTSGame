@@ -145,6 +145,15 @@ def requested_suites(commands):
     return keys
 
 
+def verify_recorded_cases(jobs, catalogue):
+    """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
+    expected = {key for key, suite, *_ in catalogue["managedRoutes"] if suite == "SCENARIOS"}
+    observed = ["case:public/SCENARIOS/" + row["key"].removeprefix("SCENARIOS.") for row in jobs]
+    if (not expected or len(observed) != len(expected) or set(observed) != expected
+            or any(row["suite"] != "SCENARIOS" or not row["key"].startswith("SCENARIOS.") for row in jobs)):
+        raise ValueError("Recorded scenario cases differ from the checkout inventory")
+
+
 def discover_jobs(dll, command, *, env=None):
     """Only dispatch a unique, bounded set of tickets from this exact assembly."""
     jobs = json.loads(isolation.command(["dotnet", dll, *command], cwd=PROJECT, env=env,
@@ -174,6 +183,8 @@ def discover_jobs(dll, command, *, env=None):
             raise ValueError("Missing or duplicate Stage opening owner")
     elif any(row["suite"] != command[command.index("--suite-jobs")+1] for row in jobs):
         raise ValueError("Substituted compiled suite")
+    elif jobs[0]["suite"] == "SCENARIOS":
+        verify_recorded_cases(jobs, runner.read(PROJECT / "Tools/checkout_inventory.json"))
     return jobs
 
 

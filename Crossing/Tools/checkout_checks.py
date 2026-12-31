@@ -193,10 +193,12 @@ def verify_dispatch(folder, expected, root, seal):
     return results
 
 
-def verify_non_suite(folder, results, routes, blocked):
+def verify_non_suite(folder, results, routes, blocked, catalogue):
     """Only join routes to providers that completed in this invocation."""
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
+    if "SCENARIOS" in results:
+        ticket_providers.add("SCENARIOS")
     if ticket_providers:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
@@ -206,12 +208,15 @@ def verify_non_suite(folder, results, routes, blocked):
                           "Missing local compiled ticket dispatch")
         for provider in ticket_providers:
             jobs = batch["families"][provider]
+            if provider == "SCENARIOS":
+                scenario.verify_recorded_cases(jobs, catalogue)
             outcome, = (row for row in batch["results"] if row["key"] == provider)
             workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
                               and set(outcome["assertions"]) == {job["key"] for job in jobs}
                               and outcome["log"] == results[provider]["log"]
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
+            scenario.verify_families(path.parent / provider, jobs, outcome)
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
                     "passed" if row["provider"] in results else "not-selected")
@@ -375,7 +380,7 @@ def main():
         folder = opts.run_dir / "checks"
         command(root, *args, "--out", folder, env=env)
         results = verify_dispatch(folder, expected, root, seal)
-        report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked)
+        report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked, catalogue)
     if opts.editor_role:
         report["editorOutcomes"] = run_editor_roles(root, opts.editor_role, env, opts.run_dir)
     workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during execution")

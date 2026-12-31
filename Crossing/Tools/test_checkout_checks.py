@@ -55,6 +55,16 @@ class Dispatch(unittest.TestCase):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = catalogue["inventory"]
         checkout.inventory(catalogue, items)
+        # Even if discovery and the worker both omit the same case the checkout must refuse.
+        jobs = [dict(suite=suite, key=f"{suite}.{owner}") for _, suite, owner, *_ in catalogue["managedRoutes"]
+                if suite == "SCENARIOS"]
+        checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue)
+        for missing in ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks", "DuelChecks.RecordingChecks"):
+            others = [job for job in jobs if job["key"] != "SCENARIOS." + missing]
+            self.assertEqual(len(others), len(jobs) - 1)
+            for bad in (others, others + [others[0]], others + [dict(suite="SCENARIOS", key="SCENARIOS.Other")]):
+                with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+                    checkout.scenario.verify_recorded_cases(bad, catalogue)
         first = next(row for row in catalogue["managedRoutes"] if row[1] == "DUEL_MANAGED")
         for fault in ("omit", "duplicate", "reclassify"):
             with self.subTest(fault=fault):
