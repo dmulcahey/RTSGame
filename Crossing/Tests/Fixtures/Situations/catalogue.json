@@ -97,6 +97,31 @@
     "DUE_WORK.StandingProducers.Seat1": [
       "due-standing-producers-1"
     ],
+    "ENGAGEMENT.CombatReaders": [
+      "engagement-ready-roster",
+      "engagement-ready-allied"
+    ],
+    "ENGAGEMENT.ElevatedVolley": [
+      "engagement-ready-elevated-standard",
+      "engagement-ready-elevated-short",
+      "engagement-ready-elevated-flat"
+    ],
+    "ENGAGEMENT.PendingVolley": [
+      "engagement-ready-pending"
+    ],
+    "ENGAGEMENT.PointCapacity": [
+      "engagement-ready-point"
+    ],
+    "ENGAGEMENT.PointDisclosure": [
+      "engagement-ready-roster",
+      "engagement-ready-scout"
+    ],
+    "ENGAGEMENT.PreparedEngagement": [
+      "engagement-ready-roster"
+    ],
+    "ENGAGEMENT.VolleyRanks": [
+      "engagement-ready-roster"
+    ],
     "HARVEST_LANES.ConstructionSupply.FourthLot": [
       "harvest-construction-opening"
     ],

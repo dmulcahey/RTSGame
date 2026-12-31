@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 
@@ -285,7 +286,7 @@ namespace Crossing
             if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
         }
 
-        internal void CheckVolleyGrowth(Duel reference)
+        private void CheckVolleyGrowth(Duel reference,BinaryWriter evidence)
         {
             StageEngagementComparison(false);
             reference.StageEngagementComparison(true);
@@ -324,13 +325,29 @@ namespace Crossing
                 if(allocator.ShortImpactMask || allocator.IssuedPicks!=3)
                     throw new InvalidOperationException("Failed to recover picks or reach the impact mask");
                 int issued=allocator.IssuedLists;
-                CheckedVolley(_=>{},false);
-                reference.CheckedVolley(_=>{},false);
-                if(!SaveState().SequenceEqual(reference.SaveState()) || allocator.IssuedPicks!=3 ||
+                using(Scenario.TimedGameplay(this,"volley-growth-indexed"))
+                    CheckedVolley(_=>{},false);
+                using(Scenario.TimedGameplay(reference,"volley-growth-scan"))
+                    reference.CheckedVolley(_=>{},false);
+                var state=SaveState();
+                if(!state.SequenceEqual(reference.SaveState()) || allocator.IssuedPicks!=3 ||
                     allocator.IssuedLists!=issued || issued<2)
                     throw new InvalidOperationException("Retry changed shot order or replaced live storage");
+                WriteEngagementOutcome(evidence);
+                evidence.Write(state.Length);
+                evidence.Write(state);
+                var mark=new MatchMark(Tick,0,Convert.FromHexString(ScenarioFiles.Hash(state)),null);
+                var knowledge=MatchKnowledge.Window(this,mark);
+                evidence.Write(knowledge.WindowBytes);
+                knowledge.WriteWindow(evidence);
             }
             if(allocator.Storage.Live!=0) throw new InvalidOperationException("Volley storage was not released");
+        }
+
+        internal (byte[] Evidence,int Commands) ObserveVolleyGrowth(Duel reference)
+        {
+            ObserveEngagementCase(writer=>CheckVolleyGrowth(reference,writer),out var evidence,out int commands);
+            return (evidence,commands);
         }
 
         internal void CheckedVolley(Action<int> afterWrite,bool advance)
@@ -473,8 +490,9 @@ namespace Crossing
                 stale.FiringAt=b;
             }
             UseCandidateScans(reference,reference);
+            using var gameplay=Scenario.TimedGameplay(this,$"volley-{reference}-{indexed}-{prepared}-{priorHit}");
             foreach(var (source,target) in new[]{(a,b),(b,a),(c,b)})
-                if(!Apply(Find(source)!.Seat,new Directive(Maneuver.Attack,source,target)))
+                if(!EngagementApply(Find(source)!.Seat,new Directive(Maneuver.Attack,source,target)))
                     throw new Exception("Missing reciprocal attack.");
             var all=Enumerable.Range(0,units.Count).ToArray();
             bool compact=indexed && !reference;
@@ -530,7 +548,11 @@ namespace Crossing
             UseCandidateScans(!indexed,!indexed);
             VolleySample sample;
             PhaseChanged+=Inspect;
-            try { sample=ObserveVolley(); }
+            try
+            {
+                using var gameplay=Scenario.TimedGameplay(this,$"pending-volley-{lethal}-{indexed}");
+                sample=ObserveVolley();
+            }
             finally { PhaseChanged-=Inspect; }
             var view=View(0);
             if(sample.Shooters.Count==0 || sample.Prepared!=indexed || view.Events.Any(e=>e.Tick==Tick))
@@ -819,7 +841,7 @@ namespace Crossing
                 EnterPhase(RidgePhase.Pursuit);
                 RidgePursuit();
                 EnterPhase(RidgePhase.Idle);
-                if(!Apply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+                if(!EngagementApply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
                     throw new Exception("Missing same-tick replacement command.");
                 EnterPhase(RidgePhase.Combat);
                 if(lines.ForCombat(this)!=null) throw new Exception("Borrowed ranks across a command.");
@@ -980,7 +1002,7 @@ namespace Crossing
         // Stage one packed removal. The held gun owns the last physical row,
         // the worker with an obsolete cue owns the last rank, and an unarmed
         // depot already carries damage. No fresh shot or pick is needed.
-        internal void CheckFiringColumns()
+        internal byte[] CheckFiringColumns()
         {
             using var edit=new Scenario.Edit(this);
             units.Clear();
@@ -999,6 +1021,8 @@ namespace Crossing
             depot.Pending=1;
             int health=depot.Health;
             var meter=new TravelMeter();
+            using var evidence=new MemoryStream();
+            using var writer=new BinaryWriter(evidence);
             using(var lease=OwnActorColumns(meter))
             {
                 var hot=units.Hot;
@@ -1064,8 +1088,11 @@ namespace Crossing
                     Console.WriteLine($"PASS staged combat columns {count} actors, one borrow each, remap, short retry, dirty masks and empty volley");
                 }
                 finally { impacts?.Release(); engagements?.Release(); EnterPhase(RidgePhase.Idle); }
+                WriteEngagementOutcome(writer,packedColumns:true);
             }
             if(meter.Host.Live!=0) throw new Exception("Combat column borrow outlived its owner.");
+            writer.Flush();
+            return evidence.ToArray();
         }
 
         // Keep the whole staged volley cooling. Only cooldowns and changed
@@ -1217,7 +1244,12 @@ namespace Crossing
                 int right=x+2*game.layout.Margin,bottom=game.layout.Bottom;
                 void Add(Hull kind,int cx,int cy)
                 {
-                    int seat=game.units.Count%game.SeatCount;
+                    int preferred=game.units.Count%game.SeatCount,seat=preferred;
+                    while(!RidgeDesigns.Supports(game.sides[seat],kind))
+                    {
+                        seat=(seat+1)%game.SeatCount;
+                        if(seat==preferred) throw new InvalidOperationException($"No combat cell test faction supports {kind}.");
+                    }
                     game.units.Add(new Unit(game.AllocateId(seat),seat,kind,cx,cy,game.sides[seat]));
                 }
                 foreach(Hull kind in Enum.GetValues(typeof(Hull)))
@@ -1411,21 +1443,38 @@ namespace Crossing
             // The generic woodland lane does not test this weapon offset.
             // Keep both actors on the same real flank with a clear shot.
             var kind=scout ? Hull.Scout : Hull.Patrol;
-            bool Clear(WoodlandFace face)
+            int depth=edge;
+            bool Clear(WoodlandFace face,int distance)
             {
-                var tip=face.At(ScreenDistance(kind,edge));
-                var eye=face.At(edge+gap);
-                return RidgeOpen(new Unit(0,1,kind,tip.X,tip.Y,sides[1]),tip.X,tip.Y) &&
+                var tip=face.At(ScreenDistance(kind,distance));
+                var eye=face.At(distance+gap);
+                return (scout || CurrentPassages.Overhead(tip.X,tip.Y)==RidgeMap.Canopy.Open) &&
+                    RidgeOpen(new Unit(0,1,kind,tip.X,tip.Y,sides[1]),tip.X,tip.Y) &&
                     RidgeOpen(new Unit(0,0,Hull.Patrol,eye.X,eye.Y,sides[0]),eye.X,eye.Y) &&
                     CurrentPassages.FireLine(eye.X,eye.Y,tip.X,tip.Y);
             }
-            var lane=ScreenFace(0,Clear);
-            var target=Find(AtScreen(0,1,kind,edge,0,lane:lane))!;
-            var gun=Find(AtScreen(0,0,Hull.Patrol,edge+gap,0,lane:lane))!;
+            var lane=ScreenFace(0,face=>
+            {
+                if(scout) return Clear(face,edge);
+                // Keep the ordinary point beyond the crown without changing
+                // the separation. A wooded point requires the observer scan.
+                const int stride=RidgeMap.ReliefPitch/8;
+                for(int distance=edge;distance<=edge+2*RidgeMap.ReliefPitch;distance+=stride)
+                    if(Clear(face,distance))
+                    {
+                        depth=distance;
+                        return true;
+                    }
+                return false;
+            });
+            var target=Find(AtScreen(0,1,kind,depth,0,lane:lane))!;
+            var gun=Find(AtScreen(0,0,Hull.Patrol,depth+gap,0,lane:lane))!;
+            if(!scout && CurrentPassages.Overhead(target.MapX,target.MapY)!=RidgeMap.Canopy.Open)
+                throw new Exception("Ordinary point disclosure control has overhead cover.");
             if(scout) target.State=Work.Move;
             if(!Config.Fog || gap<=Config.CloseDetect || !RidgeVisible(gun.Seat,target) ||
                 !FiringLine(gun,target).Within(CurrentPassages,LiveReach(gun)) ||
-                !Apply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+                !EngagementApply(gun.Seat,new Directive(Maneuver.Attack,gun.Id,target.Id)))
                 throw new Exception("Missing visible point order on clear ground.");
             var grid=candidates??=new CandidateGrid();
             if(scout)
@@ -1548,7 +1597,7 @@ namespace Crossing
             var target=Find(StageRosterGun(2,early ? cap+1 : cap))!;
             var grid=candidates??=new CandidateGrid();
             int slot=units.Hot.Rank(gun.Row),ally=units.Hot.Rank(eye.Row),rank=units.Hot.Rank(target.Row);
-            bool Attack(Unit u) => Apply(u.Seat,new Directive(Maneuver.Attack,u.Id,target.Id,flags:OrderFlags.Direct));
+            bool Attack(Unit u) => EngagementApply(u.Seat,new Directive(Maneuver.Attack,u.Id,target.Id,flags:OrderFlags.Direct));
             if(!Config.Fog || cap>=gun.Range || ally!=slot+1 || !CanSeeThrough(gun.Seat,eye.Seat) ||
                 !FiringLine(gun,target).Within(CurrentPassages,gun.Range) ||
                 GroundSight(gun,target.MapX,target.MapY)==early || !GroundSight(eye,target.MapX,target.MapY) ||
@@ -1557,7 +1606,7 @@ namespace Crossing
             if(early) eye.Health=0;
             else
             {
-                if(!Attack(eye) || !Apply(target.Seat,new Directive(Maneuver.March,target.Id,
+                if(!Attack(eye) || !EngagementApply(target.Seat,new Directive(Maneuver.March,target.Id,
                     gun.MapX+gun.Range,gun.MapY,flags:OrderFlags.Direct)))
                     throw new Exception("Missing allied shot or departure order.");
                 if(lethal) eye.Pending=eye.Health;
@@ -1623,7 +1672,7 @@ namespace Crossing
             dead.Health=0;
             int slot=units.Hot.Rank(gun.Row);
             if(slot==gun.Row || cap>=gun.Range || cap!=FieldSight(gun) ||
-                !Apply(0,new Directive(Maneuver.Attack,gun.Id,target.Id,flags:OrderFlags.Direct)))
+                !EngagementApply(0,new Directive(Maneuver.Attack,gun.Id,target.Id,flags:OrderFlags.Direct)))
                 throw new Exception("Missing remapped gun at its personal sight boundary.");
             var grid=candidates??=new CandidateGrid();
             var plan=engagements??=new Engagements();
@@ -1807,7 +1856,7 @@ namespace Crossing
             PrepareKnowledge();
             var gun=units.First(u=>u.Seat==eye.Seat && u.Kind==Hull.Patrol);
             var order=new Directive(Maneuver.Attack,gun.Id,target.Id);
-            bool Attack() => Apply(gun.Seat,order);
+            bool Attack() => EngagementApply(gun.Seat,order);
             var grid=new CandidateGrid();
             candidates=grid;
             try
@@ -1962,7 +2011,7 @@ namespace Crossing
             }
             UseCandidateScans(scan,scan);
             candidates!.Sensors=!scan;
-            if(!Apply(0,new Directive(Maneuver.Attack,gun.Id,target.Id)))
+            if(!EngagementApply(0,new Directive(Maneuver.Attack,gun.Id,target.Id)))
                 throw new InvalidOperationException("No legal focus for the approach control.");
             SurfaceCheck Try(bool shared=false)
             {
@@ -2135,15 +2184,105 @@ namespace Crossing
             UseCandidateScans(reference,reference);
             candidates!.Sensors=!reference;
             foreach(int id in new[]{first,second})
-                if(!Apply(0,new Directive(Maneuver.Attack,id,distant)))
+                if(!EngagementApply(0,new Directive(Maneuver.Attack,id,distant)))
                     throw new InvalidOperationException("Staged pursuit lacks a visible target");
             return (gun,target);
+        }
+        private BinaryWriter? engagementWitness;
+        private int engagementCommands;
+
+        internal bool EngagementApply(int seat,Directive order)
+        {
+            int tick=Tick;
+            bool accepted=Apply(seat,order);
+            if(engagementWitness is BinaryWriter writer)
+            {
+                writer.Write(tick);
+                writer.Write(seat);
+                DirectiveCodec.Write(writer,order);
+                writer.Write(accepted);
+                engagementCommands++;
+            }
+            return accepted;
+        }
+
+        internal void ObserveEngagementCase(Action run,out byte[] evidence,out int commands) =>
+            ObserveEngagementCase(writer=>
+            {
+                run();
+                WriteEngagementOutcome(writer);
+            },out evidence,out commands);
+
+        private void ObserveEngagementCase(Action<BinaryWriter> run,out byte[] evidence,out int commands)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            if(engagementWitness!=null) throw new InvalidOperationException("An engagement observation is already open.");
+            engagementWitness=writer;
+            engagementCommands=0;
+            try { run(writer); }
+            finally { engagementWitness=null; }
+            commands=engagementCommands;
+            writer.Flush();
+            evidence=bytes.ToArray();
+        }
+
+        private void WriteEngagementOutcome(BinaryWriter writer,bool packedColumns=false)
+        {
+            writer.Write(Tick);
+            writer.Write((int)Phase);
+            writer.Write(Winner);
+            writer.Write(units.Count);
+            foreach(var unit in units)
+            {
+                writer.Write(unit.Id);
+                writer.Write(unit.Row);
+                writer.Write(unit.Seat);
+                writer.Write((int)unit.Kind);
+                writer.Write(unit.MapX);
+                writer.Write(unit.MapY);
+                writer.Write(unit.Health);
+                writer.Write(unit.Pending);
+                writer.Write((int)unit.State);
+                writer.Write(unit.AttackId);
+                writer.Write(unit.FiringAt);
+                writer.Write(unit.TargetX);
+                writer.Write(unit.TargetY);
+                if(packedColumns)
+                {
+                    writer.Write(unit.Damage);
+                    writer.Write(unit.Cooldown);
+                    writer.Write(unit.Maximum);
+                    writer.Write((int)unit.Fire);
+                }
+            }
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                // The packed-column control deliberately replaces the founding
+                // roster. Read the same per-seat events without rebuilding a
+                // world report for that synthetic actor layout.
+                var events=packedColumns ? RidgeEvents(seat) : View(seat).Events;
+                writer.Write(events.Length);
+                foreach(var item in events)
+                {
+                    writer.Write(item.Serial);
+                    writer.Write(item.LaunchSerial);
+                    writer.Write(item.Tick);
+                    writer.Write(item.Source);
+                    writer.Write(item.Target);
+                    writer.Write(item.Damage);
+                    writer.Write(item.Lethal);
+                    writer.Write((int)item.Phase);
+                    writer.Write((int)item.Outcome);
+                }
+            }
         }
     }
 
     internal static class EngagementChecks
     {
-        internal static void Run() => DuelChecks.EngagementComparison();
+        internal static void Run() => Checks.RunFamilies("ENGAGEMENT");
+        internal static IEnumerable<Checks.Family> Families() => DuelChecks.EngagementFamilies();
     }
 
     public static partial class DuelChecks
@@ -2233,24 +2372,31 @@ namespace Crossing
             Console.WriteLine("PASS Active march, focus, replacement, fault recovery, reversed blocks and private damage");
         }
 
-        private static void PendingVolley(bool lethal)
+        private static void PendingVolleys()
         {
-            // Use two human seats so both private reports are legal network packets.
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore);
-            Scenario.Order(game,0,Ready);
-            Scenario.Order(game,1,Ready);
-            int producer=Own(game,0,Hull.Base).Id;
-            Scenario.Order(game,0,new Directive(Maneuver.Train,producer,(int)Hull.Patrol));
-            int passenger=game.StageAuthorityLoss(producer,lethal);
-            int carrier=game.StagePendingReserve(passenger);
-            var direct=Duel.RestoreState(game.SaveState());
-            direct.CheckPendingVolley(producer,carrier,passenger,lethal,false);
-            game.CheckPendingVolley(producer,carrier,passenger,lethal,true);
-            Require(direct.SaveState().SequenceEqual(game.SaveState()),"Prior damage changed indexed authority.");
-            for(int seat=0;seat<game.SeatCount;seat++)
-                Require(SeatPacket(direct.View(seat)).SequenceEqual(SeatPacket(game.View(seat))),
-                    $"Prior damage changed private observations for seat {seat}.");
-            Console.WriteLine($"PASS staged prior damage lethal={lethal} direct and indexed deployment, crew and power");
+            var starts=new EngagementStarts();
+            foreach(bool lethal in new[]{true,false})
+            {
+                var game=starts.Fork("pending");
+                starts.Observe("pending",game,$"pending-indexed-{lethal}",()=>
+                {
+                    int producer=Own(game,0,Hull.Base).Id;
+                    using(Scenario.TimedGameplay(game,$"pending-order-{lethal}"))
+                        Require(game.EngagementApply(0,new Directive(Maneuver.Train,producer,(int)Hull.Patrol)),
+                            "Missing paid pending volley");
+                    int passenger=game.StageAuthorityLoss(producer,lethal);
+                    int carrier=game.StagePendingReserve(passenger);
+                    var direct=game.CaptureCheckpoint().Restore();
+                    starts.Observe("pending",direct,$"pending-scan-{lethal}",
+                        ()=>direct.CheckPendingVolley(producer,carrier,passenger,lethal,false),validEndReport:true);
+                    game.CheckPendingVolley(producer,carrier,passenger,lethal,true);
+                    Require(direct.SaveState().SequenceEqual(game.SaveState()),"Prior damage changed indexed authority.");
+                    for(int seat=0;seat<game.SeatCount;seat++)
+                        Require(SeatPacket(direct.View(seat)).SequenceEqual(SeatPacket(game.View(seat))),
+                            $"Prior damage changed private observations for seat {seat}.");
+                    Console.WriteLine($"PASS staged prior damage lethal={lethal} direct and indexed deployment, crew and power");
+                },validEndReport:true);
+            }
         }
 
         internal static void CompareScoutCuts(Duel warm,Duel cold,Duel scan,int viewer,int target,bool expected)
@@ -2275,16 +2421,33 @@ namespace Crossing
         // attack moved the gun before firing, hiding the same range error.
         private static void CheckElevatedVolley()
         {
-            var rules=Preset((GridField("sightPercent"),50));
-            int radius=rules.Sight(Hull.Heavy),gap=radius+1;
-            Require(rules.TrySet(GridField("Heavy.rangeMm"),radius,out var shortGun),
-                "Missing one-millimetre weapon control");
-            var survey=ScaleBattle(rules);
-            var lot=ScaleLot(survey,Hull.Base,gap);
+            var starts=new EngagementStarts();
+            var survey=starts.Fork("elevated-standard");
+            int radius=survey.Config.Sight(Hull.Heavy),gap=radius+1;
+            var map=survey.CheckpointTerrain;
+            var lot=ElevatedWall();
             var wall=lot.ToWorld(-lot.LocalHalfX,0);
             var stand=lot.ToWorld(-lot.LocalHalfX-gap,0);
-            var map=survey.View(0).Layout;
             var slope=Cliff();
+
+            RidgeSite ElevatedWall()
+            {
+                const int step=RidgeMap.ReliefPitch;
+                for(int x=RidgeLayout.OriginX+30000;x<=RidgeLayout.OriginX+map.LandMargin;x+=step)
+                for(int y=RidgeLayout.MinY+12000;y<=RidgeLayout.MaxY-12000;y+=step)
+                {
+                    var basis=new RidgeSite(0,1,Hull.Base,x,y,scale:map.Scale);
+                    var edge=basis.ToWorld(-basis.LocalHalfX,0);
+                    var from=basis.ToWorld(-basis.LocalHalfX-gap,0);
+                    var approach=basis.ToWorld(-basis.LocalHalfX-2000,0);
+                    if(RidgeTactics.Elevated(survey.Config,map,from.X,from.Y,edge.X,edge.Y,radius)<gap ||
+                        !map.Fits(basis) || !survey.OpenProjectStand(Hull.Heavy,from.X,from.Y) ||
+                        !map.Clear(from.X,from.Y,approach.X,approach.Y) ||
+                        !map.FireLine(from.X,from.Y,edge.X,edge.Y)) continue;
+                    return basis;
+                }
+                throw new InvalidOperationException($"No legal raised Heavy stand and visible downhill base face on {map.Code}.");
+            }
             ((int X,int Y) High,(int X,int Y) Low) Cliff()
             {
                 // Find real stations on opposite sides of a traversal wall.
@@ -2318,15 +2481,23 @@ namespace Crossing
                 int gun=game.StageScaleActor(0,Hull.Heavy,from,hold:directed);
                 game.StageSensorReserve();
                 game.UseCandidateScans(!indexed,!indexed);
-                if(directed)
+                Require(game.View(0).ReportedContact(target)!=null,
+                    $"Downhill target #{target} undisclosed before volley cliff={cliff} ordered={directed}; " +
+                    $"from {from}, aim {to}, sight {radius}/{RidgeTactics.Elevated(game.Config,map,from.X,from.Y,to.X,to.Y,radius)}");
+                bool prepared;
+                using(Scenario.TimedGameplay(game,$"elevated-{cliff}-{directed}-{indexed}-{allowed}"))
                 {
-                    game.Step();
-                    Require(game.Apply(0,new Directive(Maneuver.Attack,gun,target)),"Visible downhill order rejected");
+                    if(directed)
+                    {
+                        game.Step();
+                        Require(game.EngagementApply(0,new Directive(Maneuver.Attack,gun,target)),"Visible downhill order rejected");
+                    }
+                    prepared=game.StepMeasuredVolley();
                 }
-                bool prepared=game.StepMeasuredVolley();
                 var view=game.View(0);
                 var source=Actor(game,0,gun);
-                var enemy=view.Units.Single(c=>c.Id==target);
+                var enemy=view.ReportedContact(target) ?? throw new InvalidOperationException(
+                    $"Downhill target #{target} undisclosed after volley cliff={cliff} ordered={directed}; from {from}, aim {to}");
                 var line=RidgeTargeting.Shot(view,source,enemy);
                 var hits=view.Events.Where(e=>e.Source==gun && e.Target==target && e.Tick==view.Tick).ToArray();
                 int height=RidgeTactics.Elevated(view.Config,view.Layout,from.X,from.Y,to.X,to.Y,radius);
@@ -2341,10 +2512,8 @@ namespace Crossing
             }
             // A tower can see a scout's report beyond its own pivot. A
             // weapon on the rim still needs its personal downhill radius.
-            void Tower(bool bonus)
+            void Tower(Duel game,bool bonus)
             {
-                Require(rules.TrySet(GridField("highSight"),0,out var flat),"Missing flat tower control");
-                var game=ScaleBattle(bonus ? rules : flat);
                 var site=TowerLot();
                 var victim=site.ToWorld(-site.LocalHalfX-gap,0);
                 var spotter=site.ToWorld(-site.LocalHalfX-gap/2,0);
@@ -2355,11 +2524,14 @@ namespace Crossing
                 var source=view.Units.Single(c=>c.Id==unit);
                 var enemy=view.Units.Single(c=>c.Id==target);
                 Duel.CheckAlertReport(view);
-                Require(RidgeTargeting.Shot(view,source,enemy).InReach==bonus &&
-                    RidgeTargeting.CanAttack(view,source,enemy)==bonus &&
-                    game.Apply(0,new Directive(Maneuver.Attack,unit,target))==bonus,
-                    "Tower pursuit, prediction or acceptance borrowed the scout's sight");
-                game.Step();
+                using(Scenario.TimedGameplay(game,$"tower-{bonus}"))
+                {
+                    Require(RidgeTargeting.Shot(view,source,enemy).InReach==bonus &&
+                        RidgeTargeting.CanAttack(view,source,enemy)==bonus &&
+                        game.EngagementApply(0,new Directive(Maneuver.Attack,unit,target))==bonus,
+                        "Tower pursuit, prediction or acceptance borrowed the scout's sight");
+                    game.Step();
+                }
                 Require(game.View(0).Events.Any(e=>e.Source==unit && e.Target==target && e.Damage>0)==bonus,
                     "Tower damage disagreed with its accepted shot");
                 Console.WriteLine($"PASS Perch tower bonus={bonus} reach={source.Reach} gap={gap}");
@@ -2379,68 +2551,179 @@ namespace Crossing
                 }
                 throw new Exception("No downhill tower with a disclosed patrol.");
             }
-            Tower(true);
-            Tower(false);
-            Fire(survey,false,false,false,true);
-            Fire(ScaleBattle(rules),false,true,true,true);
-            Fire(ScaleBattle(rules),true,false,true,true);
-            Fire(ScaleBattle(rules),true,true,false,true);
-            Fire(ScaleBattle(shortGun),false,false,true,false);
+            starts.Run("elevated-standard","tower-raised",game=>Tower(game,true),validEndReport:true);
+            starts.Run("elevated-flat","tower-flat",game=>Tower(game,false),validEndReport:true);
+            starts.Observe("elevated-standard",survey,"wall-auto",()=>Fire(survey,false,false,false,true),validEndReport:true);
+            starts.Run("elevated-standard","wall-directed",game=>Fire(game,false,true,true,true),validEndReport:true);
+            starts.Run("elevated-standard","cliff-auto",game=>Fire(game,true,false,true,true),validEndReport:true);
+            starts.Run("elevated-standard","cliff-directed",game=>Fire(game,true,true,false,true),validEndReport:true);
+            starts.Run("elevated-short","short-weapon",game=>Fire(game,false,false,true,false),validEndReport:true);
         }
 
-        internal static void EngagementComparison()
+        internal sealed record EngagementStartInputs(string Kind,int Tick,int? Seed,string Rules,int Actors);
+
+        private static RidgeConfig EngagementOpeningRules(string kind)
         {
-            // Nearby starts can exchange Guard rounds on the opening tick.
-            // The staged cuts below isolate individual phases, so a live
-            // round would need travel that these checks deliberately omit.
-            // Hold founding Guards for that tick, then restore their orders.
-            static void Open(Duel game)
+            if(kind=="point")
             {
+                int field=GridField("sightPercent");
+                Require(MatchFixtures.Rules(4).TrySet(field,RidgeConfig.Setting(field).Min,out var tuned),
+                    "Rejected point sight preset");
+                return tuned;
+            }
+            if(kind=="scout") return CapacityRules(("fog",1));
+            if(kind=="pending") return RidgeConfig.Standard;
+            if(kind is "roster" or "allied") return MatchFixtures.Rules(4);
+            var rules=Preset((GridField("sightPercent"),50));
+            if(kind=="elevated-standard") return rules;
+            if(kind=="elevated-short" && rules.TrySet(GridField("Heavy.rangeMm"),rules.Sight(Hull.Heavy),out var shortGun))
+                return shortGun;
+            if(kind=="elevated-flat" && rules.TrySet(GridField("highSight"),0,out var flat)) return flat;
+            throw new ArgumentException($"Unknown or invalid engagement opening {kind}.",nameof(kind));
+        }
+
+        internal static (Duel Game,EngagementStartInputs Inputs) AuthorEngagementStart(string kind)
+        {
+            var rules=EngagementOpeningRules(kind);
+            bool roster=kind is "roster" or "point" or "allied";
+            bool elevated=kind.StartsWith("elevated-",StringComparison.Ordinal);
+            var survey=Scenario.Situation.Proposals(kind=="scout" ? RidgeMap.Generate(68231) : RidgeMap.Reference);
+            Duel game;
+            if(roster)
+            {
+                bool allies=kind!="roster";
+                var people=MatchFixtures.People(4,teamSize:allies ? 2 : 1,sight:allies);
+                game=new Duel(new RidgeDeployment(new RidgeRoster(people),survey,rules));
                 ReadyHumans(game);
                 Require(game.AllActiveSeatsReady,"Simultaneous deployment conflict");
-                var guards=Enumerable.Range(0,game.SeatCount)
-                    .SelectMany(seat=>game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol))
-                    .ToArray();
+                // Hold existing Guards for readiness, then return their actual
+                // policies. No fixture start may introduce a round in flight.
+                var guards=Enumerable.Range(0,game.SeatCount).SelectMany(seat=>
+                    game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol)).ToArray();
                 foreach(var guard in guards) Order(game,guard.Seat,Maneuver.Stance,guard.Id,(int)FirePolicy.Hold);
                 game.Step();
                 Require(game.Tick==1 && game.Winner==RidgeOutcome.Playing && game.GuardRoundsForCheck()==0,
                     "Staged engagement requires a live opening without rounds in transit.");
                 foreach(var guard in guards) Order(game,guard.Seat,Maneuver.Stance,guard.Id,(int)guard.Fire);
             }
-
-            static Duel Start()
+            else
             {
-                var game=MatchFixtures.Create(4);
-                Open(game);
+                game=kind=="scout" ? CapacityGame(rules,solo:false,survey:survey) :
+                    new Duel(Arena.Ridge,elevated ? Side.FarShore : Side.Custodians,
+                        elevated ? Side.Custodians : Side.FarShore,rules,false,survey);
+                ReadyHumans(game);
+                Require(game.AllActiveSeatsReady,"Engagement readiness");
+                if(kind=="scout") game.Step();
+                if(kind=="scout" || elevated) game.StageScaleDuel();
+            }
+            return (game,new EngagementStartInputs(kind,game.Tick,game.SourceSeed,game.Config.Digest,
+                game.ActorMembership.Field));
+        }
+
+        internal static bool AtEngagementStartCut(Duel game,EngagementStartInputs inputs,string kind)
+        {
+            bool roster=kind is "roster" or "point" or "allied";
+            bool stripped=kind=="scout" || kind.StartsWith("elevated-",StringComparison.Ordinal);
+            int tick=roster || kind=="scout" ? 1 : 0;
+            return inputs.Kind==kind && game.Tick==tick && inputs.Tick==tick &&
+                game.SourceSeed==(kind=="scout" ? 68231 : 0) && game.SourceSeed==inputs.Seed &&
+                game.Config.Digest==inputs.Rules && game.Config.Equals(EngagementOpeningRules(kind)) &&
+                game.Winner==RidgeOutcome.Playing && game.AllActiveSeatsReady && !game.Solo &&
+                game.Participants.Paired!=roster && game.SeatCount==(roster ? 4 : 2) &&
+                game.StagedSource==stripped && game.ActorMembership.Field==inputs.Actors &&
+                (!stripped || inputs.Actors==game.SeatCount) && (!roster || game.GuardRoundsForCheck()==0) &&
+                (kind is not ("point" or "allied") || game.CanSeeThrough(0,1) && !game.Hostile(0,1));
+        }
+
+        private sealed class EngagementStarts
+        {
+            private sealed record Opening(Duel.RecordingCheckpoint World,Duel.KnowledgeSnapshot Knowledge,
+                EngagementStartInputs Inputs);
+            private readonly Dictionary<string,Opening> openings=new();
+
+            internal Duel Fork(string kind)
+            {
+                if(!openings.TryGetValue(kind,out var opening))
+                {
+                    var (source,inputs)=Scenario.Situation.Load<EngagementStartInputs>(
+                        "engagement-ready-"+kind,startGameplay:false,compareRecording:false);
+                    Require(AtEngagementStartCut(source,inputs,kind),"Changed engagement readiness");
+                    openings.Add(kind,opening=new Opening(source.CaptureCheckpoint(),source.CaptureKnowledge(),inputs));
+                }
+                var game=opening.World.Restore();
+                game.RestoreKnowledge(opening.Knowledge);
+                Require(opening.World.State.SequenceEqual(game.SaveState()),"Engagement fork changed readiness");
                 return game;
             }
 
-            const int seats=4;
-            int field=GridField("sightPercent");
-            Require(MatchFixtures.Rules(seats).TrySet(field,RidgeConfig.Setting(field).Min,out var tuned),
-                "Rejected point sight preset");
-            var profiles=new Duel(new RidgeDeployment(
-                new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true)),RidgeMap.Reference,tuned));
-            Open(profiles);
-            profiles.CheckFiringSensors();
-            foreach(var (early,lethal) in new[]{(true,true),(false,true),(false,false)})
+            internal void Observe(string kind,Duel game,string mode,Action run,bool validEndReport=false)
             {
-                var roster=new RidgeRoster(MatchFixtures.People(seats,teamSize:2,sight:true));
-                var point=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,tuned));
-                Open(point);
-                point.CheckPointCap(early,lethal);
+                Scenario.Situation.CompareDirect("engagement-ready-"+kind,openings[kind].Inputs,game,mode,()=>
+                {
+                    game.ObserveEngagementCase(run,out var evidence,out int commands);
+                    return (evidence,commands);
+                },validEndReport);
             }
-            CheckElevatedVolley();
-            OrderBatches();
-            SparseCombat();
-            PendingVolley(true);
-            PendingVolley(false);
-            static int CompareVolley(bool indexed,bool prepared,int priorHit=0)
+
+            internal void Run(string kind,string mode,Action<Duel> run,bool validEndReport=false)
             {
-                var ordered=Start();
-                var compact=Start();
-                int hit=ordered.CheckVolleyRanks(true,indexed,prepared,priorHit);
-                compact.CheckVolleyRanks(false,indexed,prepared,priorHit);
+                var game=Fork(kind);
+                Observe(kind,game,mode,()=>run(game),validEndReport);
+            }
+
+            private void ObserveLeased(string mode,Func<Duel,(byte[] Evidence,int Commands)> exercise)
+            {
+                const string kind="roster";
+                var game=Fork(kind);
+                // Each probe owns its actor columns. Compare captured results
+                // with the same source cut after the probe releases the lease.
+                var probe=game.CaptureCheckpoint().Restore();
+                probe.RestoreKnowledge(game.CaptureKnowledge());
+                Scenario.Situation.CompareDirect("engagement-ready-"+kind,openings[kind].Inputs,game,mode,
+                    ()=>exercise(probe),validEndReport:true);
+            }
+
+            internal void CheckPackedFiringColumns() =>
+                ObserveLeased(nameof(Duel.CheckFiringColumns),probe=>(probe.CheckFiringColumns(),0));
+
+            internal void CheckVolleyGrowth(Duel reference) =>
+                ObserveLeased("volley-growth",probe=>probe.ObserveVolleyGrowth(reference));
+        }
+
+        internal static IEnumerable<Checks.Family> EngagementFamilies()
+        {
+            yield return new("PointCapacity",PointCapacity);
+            yield return new("ElevatedVolley",CheckElevatedVolley);
+            yield return new("OrderBatches",OrderBatches);
+            yield return new("SparseCombat",SparseCombat);
+            yield return new("PendingVolley",PendingVolleys);
+            yield return new("VolleyRanks",VolleyRanks);
+            yield return new("CombatReaders",CombatReaders);
+            yield return new("PointDisclosure",PointDisclosure);
+            yield return new("PreparedEngagement",PreparedEngagement);
+        }
+
+        private static void PointCapacity()
+        {
+            var starts=new EngagementStarts();
+            starts.Run("point","firing-sensors",game=>game.CheckFiringSensors());
+            foreach(var (early,lethal) in new[]{(true,true),(false,true),(false,false)})
+                starts.Run("point",$"point-cap-{early}-{lethal}",game=>game.CheckPointCap(early,lethal));
+        }
+
+        private static void VolleyRanks()
+        {
+            var starts=new EngagementStarts();
+            int CompareVolley(bool indexed,bool prepared,int priorHit=0)
+            {
+                var ordered=starts.Fork("roster");
+                var compact=starts.Fork("roster");
+                int hit=0;
+                string branch=$"volley-{indexed}-{prepared}-{priorHit}";
+                starts.Observe("roster",ordered,branch+"-ordered",
+                    ()=>hit=ordered.CheckVolleyRanks(true,indexed,prepared,priorHit),validEndReport:true);
+                starts.Observe("roster",compact,branch+"-compact",
+                    ()=>compact.CheckVolleyRanks(false,indexed,prepared,priorHit),validEndReport:true);
                 Require(ordered.SaveState().SequenceEqual(compact.SaveState()),"Compact volley changed credit or casualties.");
                 for(int seat=0;seat<ordered.SeatCount;seat++)
                     Require(SeatPacket(ordered.View(seat)).SequenceEqual(SeatPacket(compact.View(seat))),
@@ -2451,135 +2734,170 @@ namespace Crossing
             CompareVolley(true,false);
             int firstHit=CompareVolley(true,true);
             CompareVolley(true,true,firstHit);
-            foreach(bool dense in new[]{false,true})
+        }
+
+        private static void CombatReaders()
+        {
+            var starts=new EngagementStarts();
+            void CheckReader(string mode,Action run)
             {
-                var allied=MatchFixtures.Create(4,teamSize:2,sight:true);
-                Open(allied);
-                allied.CheckHostileWords(dense);
+                try { run(); }
+                catch(IndexOutOfRangeException error)
+                {
+                    Console.Error.WriteLine($"Combat reader {mode}: {error}");
+                    throw;
+                }
             }
-            Start().CheckCombatCells(false);
+            void Reader(string mode,Action<Duel> run) => CheckReader(mode,()=>starts.Run("roster",mode,run));
+            foreach(bool dense in new[]{false,true})
+                starts.Run("allied",$"hostile-words-{dense}",game=>game.CheckHostileWords(dense));
+            starts.Run("roster","combat-cells",game=>game.CheckCombatCells(false));
             var chart=RidgeMap.Reference;
             var changed=chart.Scale.With(new RidgeScaleEdit("CU-Procession",width:2*chart.Scale.Get("CU-Procession").Width));
             var resized=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,survey:chart.WithScale(changed));
             var columns=new Duel.GridAllocator();
             using(resized.OwnActorColumns(columns)) resized.CheckCombatCells(true);
             Require(columns.Live==0,"Rebuilt combat cells retained attached storage.");
-            Start().CheckEngagementPreparation();
-            Start().CheckDirectedReview();
-            Start().CheckImpactSight();
-            Start().CheckPursuitOrigins();
-            Start().CheckReviewNetwork();
-            Start().CheckFiringColumns();
-            Start().CheckVolleyCues(true);
-            Start().CheckVolleyCues(false);
-            Start().CheckPickReuse();
-            Start().CheckAlternateRank();
-            Start().CheckVolleyGrowth(Start());
-            Start().CheckBlockedEngagement();
-            Start().CheckBookingChanges();
-            var direct=Start();
-            var indexed=Start();
-            direct.CheckSharedSurface();
-            direct.CheckSurfaceSearch(true);
-            indexed.CheckSurfaceSearch(false);
+            Reader(nameof(Duel.CheckEngagementPreparation),game=>game.CheckEngagementPreparation());
+            Reader(nameof(Duel.CheckDirectedReview),game=>game.CheckDirectedReview());
+            Reader(nameof(Duel.CheckImpactSight),game=>game.CheckImpactSight());
+            Reader(nameof(Duel.CheckPursuitOrigins),game=>game.CheckPursuitOrigins());
+            Reader(nameof(Duel.CheckReviewNetwork),game=>game.CheckReviewNetwork());
+            CheckReader(nameof(Duel.CheckFiringColumns),starts.CheckPackedFiringColumns);
+            Reader("volley-cues-direct",game=>game.CheckVolleyCues(true));
+            Reader("volley-cues-indexed",game=>game.CheckVolleyCues(false));
+            Reader(nameof(Duel.CheckPickReuse),game=>game.CheckPickReuse());
+            Reader(nameof(Duel.CheckAlternateRank),game=>game.CheckAlternateRank());
+            var reference=starts.Fork("roster");
+            starts.Observe("roster",reference,"volley-growth-reference",()=>
+                CheckReader("volley-growth",()=>starts.CheckVolleyGrowth(reference)));
+            Reader(nameof(Duel.CheckBlockedEngagement),game=>game.CheckBlockedEngagement());
+            Reader(nameof(Duel.CheckBookingChanges),game=>game.CheckBookingChanges());
+            var direct=starts.Fork("roster");
+            var indexed=starts.Fork("roster");
+            starts.Observe("roster",direct,"surface-scan",()=>
+            {
+                direct.CheckSharedSurface();
+                direct.CheckSurfaceSearch(true);
+            });
+            starts.Observe("roster",indexed,"surface-indexed",()=>indexed.CheckSurfaceSearch(false));
             Require(direct.SaveState().SequenceEqual(indexed.SaveState()),"Indexed approach changed ordered state.");
-            var sight=Start();
-            sight.StageSensorReserve();
-            int eye=sight.StageRosterGun(0,0);
-            int target=sight.StageRosterGun(3,sight.Config.Reach(Hull.Patrol));
-            sight.CheckFocusSight(target,eye);
-            var edge=CapacityGame(CapacityRules(("fog",1)),solo:false);
-            CapacityStart(edge);
-            edge.StageScaleDuel();
-            edge.CheckScoutFocus();
-            foreach(var (scout,early) in new[]{(false,false),(true,true),(true,false)})
-            {
-                var point=CapacityGame(CapacityRules(("fog",1)),solo:false);
-                CapacityStart(point);
-                point.StageScaleDuel();
-                point.CheckPointFocus(scout,early);
-            }
-            Console.WriteLine("PASS point disclosure on clear rays, concealed before pursuit and after travel");
+        }
 
-            var game=Start();
-            var baseline=Start();
-            var recovered=Start();
-            var shot=game.StageEngagementComparison(false);
-            baseline.StageEngagementComparison(true);
-            recovered.StageEngagementComparison(false);
-            var saved=recovered.SaveState();
-            var packets=Enumerable.Range(0,recovered.SeatCount).Select(i=>SeatPacket(recovered.View(i))).ToArray();
-            foreach(bool fatal in new[]{false,true})
+        private static void PointDisclosure()
+        {
+            var starts=new EngagementStarts();
+            starts.Run("roster","focus-sight",sight=>
             {
-                RejectPreparation(fault=>recovered.CheckedVolley(fault,false),fatal);
-                Require(saved.SequenceEqual(recovered.SaveState()),"Rejected preparation committed a volley");
-                for(int seat=0;seat<recovered.SeatCount;seat++)
-                    Require(packets[seat].SequenceEqual(SeatPacket(recovered.View(seat))),
-                        $"Rejected preparation changed private seat {seat}");
-            }
-            int writes=0;
-            for(int tick=0;tick<2;tick++)
+                sight.StageSensorReserve();
+                int eye=sight.StageRosterGun(0,0);
+                int target=sight.StageRosterGun(3,sight.Config.Reach(Hull.Patrol));
+                sight.CheckFocusSight(target,eye);
+            });
+            starts.Run("scout","scout-focus",game=>game.CheckScoutFocus());
+            foreach(var (scout,early) in new[]{(false,false),(true,true),(true,false)})
+                starts.Run("scout",$"point-focus-{scout}-{early}",game=>game.CheckPointFocus(scout,early));
+            Console.WriteLine("PASS point disclosure on clear rays, concealed before pursuit and after travel");
+        }
+
+        private static void PreparedEngagement()
+        {
+            var starts=new EngagementStarts();
+            var game=starts.Fork("roster");
+            var baseline=starts.Fork("roster");
+            var recovered=starts.Fork("roster");
+            starts.Observe("roster",game,"prepared-indexed",()=>
+                starts.Observe("roster",baseline,"prepared-scan",()=>
+                    starts.Observe("roster",recovered,"prepared-retry",Exercise,validEndReport:true),
+                    validEndReport:true),validEndReport:true);
+
+            void Exercise()
             {
-                // As in playback, exploration travels separately from the
-                // authority bytes. Neither checkpoint inherits a live grid.
-                Duel? cold=null,bare=null;
-                if(tick!=0)
+                var shot=game.StageEngagementComparison(false);
+                baseline.StageEngagementComparison(true);
+                recovered.StageEngagementComparison(false);
+                var saved=recovered.SaveState();
+                var packets=Enumerable.Range(0,recovered.SeatCount).Select(i=>SeatPacket(recovered.View(i))).ToArray();
+                foreach(bool fatal in new[]{false,true})
                 {
-                    var checkpoint=game.CaptureCheckpoint();
-                    bare=checkpoint.Restore();
-                    cold=checkpoint.Restore();
-                    cold.RestoreKnowledge(game.CaptureKnowledge());
-                    bare.Step();
-                    cold.Step();
+                    using(Scenario.TimedGameplay(recovered,$"prepared-rejected-{fatal}"))
+                        RejectPreparation(fault=>recovered.CheckedVolley(fault,false),fatal);
+                    Require(saved.SequenceEqual(recovered.SaveState()),"Rejected preparation committed a volley");
+                    for(int seat=0;seat<recovered.SeatCount;seat++)
+                        Require(packets[seat].SequenceEqual(SeatPacket(recovered.View(seat))),
+                            $"Rejected preparation changed private seat {seat}");
                 }
-                game.Step();
-                baseline.Step();
-                if(tick==0)
+                int writes=0;
+                for(int tick=0;tick<2;tick++)
                 {
-                    recovered.CheckedVolley(block=>
+                    // As in playback, exploration travels separately from the
+                    // authority bytes. Neither checkpoint inherits a live grid.
+                    Duel? cold=null,bare=null;
+                    if(tick!=0)
                     {
-                        if(block==0 && Interlocked.Increment(ref writes)==1)
-                            throw new InvalidOperationException("fault after writing first engagement block");
-                    },true);
-                    Require(writes==2,"Missing full engagement retry");
-                }
-                else recovered.Step();
-                var expected=baseline.SaveState();
-                Require(game.SaveState().SequenceEqual(expected) && recovered.SaveState().SequenceEqual(expected) &&
-                    (cold==null || cold.SaveState().SequenceEqual(expected) && bare!.SaveState().SequenceEqual(expected)),
-                    "Prepared, recovered or restored volley changed state or death order");
-                bool missingHistory=false;
-                for(int seat=0;seat<game.SeatCount;seat++)
-                {
-                    var directView=baseline.View(seat);
-                    var packet=SeatPacket(directView);
-                    void CheckView(Duel match,string path)
-                    {
-                        var view=match.View(seat);
-                        bool samePacket=SeatPacket(view).SequenceEqual(packet);
-                        bool sameLand=directView.Exploration!.SameCoverage(view.Exploration);
-                        Require(samePacket && sameLand,$"Volley {path} seat={seat} tick={game.Tick} " +
-                            $"packet={samePacket} exploration={sameLand}");
+                        var checkpoint=game.CaptureCheckpoint();
+                        bare=checkpoint.Restore();
+                        cold=checkpoint.Restore();
+                        cold.RestoreKnowledge(game.CaptureKnowledge());
+                        using(Scenario.TimedGameplay(bare,"prepared-bare"))
+                            bare.Step();
+                        using(Scenario.TimedGameplay(cold,"prepared-restored"))
+                            cold.Step();
                     }
-                    CheckView(game,"indexed");
-                    CheckView(recovered,"retry");
-                    if(cold==null) continue;
-                    CheckView(cold,"restored");
-                    // Negative control. Restoring only authority must not
-                    // silently pass this particular remembered-land check.
-                    var incomplete=bare!.View(seat);
-                    if(!directView.Exploration!.SameCoverage(incomplete.Exploration))
+                    using(Scenario.TimedGameplay(game,$"prepared-indexed-{tick}"))
+                        game.Step();
+                    using(Scenario.TimedGameplay(baseline,$"prepared-scan-{tick}"))
+                        baseline.Step();
+                    using(Scenario.TimedGameplay(recovered,$"prepared-retry-{tick}"))
                     {
-                        missingHistory=true;
-                        Console.WriteLine($"Partial checkpoint seat={seat} tick={game.Tick} " +
-                            $"packet={SeatPacket(incomplete).SequenceEqual(packet)} exploration=False");
+                        if(tick==0)
+                        {
+                            recovered.CheckedVolley(block=>
+                            {
+                                if(block==0 && Interlocked.Increment(ref writes)==1)
+                                    throw new InvalidOperationException("fault after writing first engagement block");
+                            },true);
+                            Require(writes==2,"Missing full engagement retry");
+                        }
+                        else recovered.Step();
                     }
+                    var expected=baseline.SaveState();
+                    Require(game.SaveState().SequenceEqual(expected) && recovered.SaveState().SequenceEqual(expected) &&
+                        (cold==null || cold.SaveState().SequenceEqual(expected) && bare!.SaveState().SequenceEqual(expected)),
+                        "Prepared, recovered or restored volley changed state or death order");
+                    bool missingHistory=false;
+                    for(int seat=0;seat<game.SeatCount;seat++)
+                    {
+                        var directView=baseline.View(seat);
+                        var packet=SeatPacket(directView);
+                        void CheckView(Duel match,string path)
+                        {
+                            var view=match.View(seat);
+                            bool samePacket=SeatPacket(view).SequenceEqual(packet);
+                            bool sameLand=directView.Exploration!.SameCoverage(view.Exploration);
+                            Require(samePacket && sameLand,$"Volley {path} seat={seat} tick={game.Tick} " +
+                                $"packet={samePacket} exploration={sameLand}");
+                        }
+                        CheckView(game,"indexed");
+                        CheckView(recovered,"retry");
+                        if(cold==null) continue;
+                        CheckView(cold,"restored");
+                        // Negative control. Restoring only authority must not
+                        // silently pass this particular remembered-land check.
+                        var incomplete=bare!.View(seat);
+                        if(!directView.Exploration!.SameCoverage(incomplete.Exploration))
+                        {
+                            missingHistory=true;
+                            Console.WriteLine($"Partial checkpoint seat={seat} tick={game.Tick} " +
+                                $"packet={SeatPacket(incomplete).SequenceEqual(packet)} exploration=False");
+                        }
+                    }
+                    Require(bare==null || missingHistory,"Missing exploration control for a partial checkpoint.");
                 }
-                Require(bare==null || missingHistory,"Missing exploration control for a partial checkpoint.");
+                Require(game.View(0).Events.Count(e=>e.Lethal && e.Source==shot.Gun && e.Target==shot.Target)==1,
+                    "The prepared volley must credit exactly one lethal hit");
+                Console.WriteLine("PASS Prepared engagement ranks, stale cuts, fatal and persistent release, single retry, scalar state and private impacts");
             }
-            Require(game.View(0).Events.Count(e=>e.Lethal && e.Source==shot.Gun && e.Target==shot.Target)==1,
-                "The prepared volley must credit exactly one lethal hit");
-            Console.WriteLine("PASS Prepared engagement ranks, stale cuts, fatal and persistent release, single retry, scalar state and private impacts");
         }
     }
 }

@@ -101,9 +101,9 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (130, 54, 76))
+                         (139, 54, 85))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (130, 0, 0, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (139, 0, 0, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),

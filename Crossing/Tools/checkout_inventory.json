@@ -900,6 +900,17 @@
       "repair-wire",
       "impact-wire",
       "transit-wire"
+    ],
+    "EngagementChecks.Run": [
+      "PointCapacity",
+      "ElevatedVolley",
+      "OrderBatches",
+      "SparseCombat",
+      "PendingVolley",
+      "VolleyRanks",
+      "CombatReaders",
+      "PointDisclosure",
+      "PreparedEngagement"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],
@@ -3283,7 +3294,7 @@
   },
   "reviewedGameplayDue": {
     "eligibleCandidates": 54,
-    "shortDirect": 76,
+    "shortDirect": 85,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
     "unbound": [
@@ -3304,7 +3315,8 @@
       ["case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks", [], ["fresh-coast.seed--2147483648W", "fresh-coast.seed--2147483648C"]],
       ["case:public/BOARD_LIBRARY/DuelChecks.ShoreAgreement", [], ["shore.dispatch"]],
       ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", ["carrying.loaded-thimble", "carrying.W.throughput", "carrying.C.throughput", "carrying.W.leads", "carrying.C.leads", "carrying.W.evacuation", "carrying.C.evacuation", "carrying.W.exits", "carrying.C.exits"], []],
-      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", [], ["controller-replay"]]
+      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", [], ["controller-replay"]],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", [], ["PointCapacity", "ElevatedVolley", "OrderBatches", "SparseCombat", "PendingVolley", "VolleyRanks", "CombatReaders", "PointDisclosure", "PreparedEngagement"]]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
@@ -3423,7 +3435,16 @@
       ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.evacuation", "BOARD_LIBRARY.carrying.C.evacuation"],
       ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.W.exits", "BOARD_LIBRARY.carrying.W.exits"],
       ["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks", "carrying.C.exits", "BOARD_LIBRARY.carrying.C.exits"],
-      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", "controller-replay", "ROSTER_TOOLS.controller-replay"]
+      ["case:public/ROSTER_TOOLS/DuelChecks.RosterReplayTools", "controller-replay", "ROSTER_TOOLS.controller-replay"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PointCapacity", "ENGAGEMENT.PointCapacity"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "ElevatedVolley", "ENGAGEMENT.ElevatedVolley"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "OrderBatches", "ENGAGEMENT.OrderBatches"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "SparseCombat", "ENGAGEMENT.SparseCombat"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PendingVolley", "ENGAGEMENT.PendingVolley"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "VolleyRanks", "ENGAGEMENT.VolleyRanks"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "CombatReaders", "ENGAGEMENT.CombatReaders"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PointDisclosure", "ENGAGEMENT.PointDisclosure"],
+      ["case:public/ENGAGEMENT/EngagementChecks.Run", "PreparedEngagement", "ENGAGEMENT.PreparedEngagement"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

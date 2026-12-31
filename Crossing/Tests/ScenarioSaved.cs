@@ -207,6 +207,10 @@ namespace Crossing
                     "Both Patrols and the unseen worker at their reached pursuit starts", DuelChecks.AtBridgeMarchCut));
                 recipes.Add("shared-route-prepared-march", Define(DuelChecks.AuthorPreparedMarch,
                     "Fitted workers before prepared orders and scoped speed changes", DuelChecks.AtPreparedMarchCut));
+                foreach (var kind in new[] { "point", "elevated-standard", "elevated-short", "elevated-flat",
+                        "pending", "roster", "allied", "scout" })
+                    recipes.Add("engagement-ready-" + kind, Define(() => DuelChecks.AuthorEngagementStart(kind),
+                        "Fresh roster before the selected engagement", (d, x) => DuelChecks.AtEngagementStartCut(d, x, kind)));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
                 recipes.Add("shared-route-movement-profiles", Define(DuelChecks.AuthorMovementProfiles,
