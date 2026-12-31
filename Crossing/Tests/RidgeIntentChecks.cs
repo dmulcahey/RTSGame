@@ -636,30 +636,49 @@ namespace Crossing
             Console.WriteLine("PASS unstaged player save, replay and independent branch");
         }
 
+        private static (int Start,int First,int Second,int Target,int Y) QueuedIntentLane(Duel d)
+        {
+            const int toFirst = 1700, toSecond = 2400, toTarget = 7900;
+            var ground = d.OccupiedFixtureGround;
+            bool Sweep(int from, int to, int y) => RidgeConvoy.Clear(ground, Hull.Patrol, from, y, to, y);
+            bool Suitable(int first, int y)
+            {
+                int start = first - toFirst, second = first + toSecond, target = second + toTarget;
+                return d.OpenProjectStand(Hull.Patrol, start, y) && d.OpenProjectStand(Hull.Patrol, first, y) &&
+                    d.OpenProjectStand(Hull.Patrol, second, y) && d.OpenProjectStand(Hull.Worker, target, y) &&
+                    Sweep(start, first, y) && Sweep(first, second, y) && Sweep(second, first, y) &&
+                    ground.FireLine(second, y, target, y);
+            }
+            var (first, y) = OpenStrip(ground, toSecond + toTarget, ground.Scale.Wall(Hull.Patrol),
+                across:true, accept:Suitable);
+            return (first - toFirst, first, first + toSecond, first + toSecond + toTarget, y);
+        }
+
         // Two paused waypoints and an original enemy ID survive recording
         // and restoration. Forking away a target must never select a decoy.
         private static void QueuedIntent()
         {
             var d = IntentMatch();
             using var capture = Scenario.Record(d, 7, 3);
-            int id = d.SpanFixture(0, Hull.Patrol, 0, -7600);
-            int target = d.SpanFixture(1, Hull.Worker, 0, 4400);
-            int y = d.View(0).Layout.MainY;
+            var lane = QueuedIntentLane(d);
+            int id = d.StageCrossingActor(0, Hull.Patrol, lane.Start, lane.Y);
+            int target = d.StageCrossingActor(1, Hull.Worker, lane.Target, lane.Y);
             d.Step();
             int pausedTick = d.Tick;
             Order(d, 0, Maneuver.Pause, 1);
-            var first = new Directive(Maneuver.March, id, OriginX - 5900, y, flags:Direct | Exact);
-            var second = new Directive(Maneuver.March, id, OriginX - 3500, y, flags:Append | Direct);
+            var first = new Directive(Maneuver.March, id, lane.First, lane.Y, flags:Direct | Exact);
+            var second = new Directive(Maneuver.March, id, lane.Second, lane.Y, flags:Append | Direct);
             var attack = new Directive(Maneuver.Attack, id, target, flags:Append | Direct);
-            Require(d.Apply(0, first) && d.Apply(0, second) && d.Apply(0, attack), "Queue submission");
+            Require(d.Apply(0, first, out var initial), $"Queued fixture approach {lane} was refused: {initial.Reason}");
+            Require(d.Apply(0, second) && d.Apply(0, attack), "Queue submission");
             var waiting = Actor(d, 0, id);
             Require(waiting.Orders.SequenceEqual(new[]{second, attack}) && waiting.Flags == first.Flags &&
-                waiting.AttackId < 0 && waiting.TargetX == first.X && waiting.X == OriginX - 7600 &&
+                waiting.AttackId < 0 && waiting.TargetX == first.X && At(waiting, (lane.Start, lane.Y)) &&
                 Actor(d, 1, id).Orders.Length == 0 && Actor(d, 1, id).Flags == OrderFlags.None,
                 "Append changed the active leg or exposed private intent");
             Require(!d.Apply(1, second) && !d.Apply(0, new Directive(Maneuver.Attack, id, id, flags:Append)) &&
-                !d.Apply(0, new Directive(Maneuver.March, id, int.MaxValue, y, flags:Cautious)) &&
-                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March, id, first.X, y, flags:Direct | Cautious), true) &&
+                !d.Apply(0, new Directive(Maneuver.March, id, int.MaxValue, lane.Y, flags:Cautious)) &&
+                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March, id, first.X, lane.Y, flags:Direct | Cautious), true) &&
                 Actor(d, 0, id).Orders.SequenceEqual(waiting.Orders) && Actor(d, 0, id).Flags == first.Flags,
                 "Foreign or invalid order changed a paid or active route");
             d.Step();
@@ -690,7 +709,7 @@ namespace Crossing
                 Require(scan.SaveState().SequenceEqual(d.SaveState()), "Queued activation changed under full scan");
             });
             fork.StrikeSite(target);
-            fork.SpanFixture(1, Hull.Worker, 0, 4400);
+            fork.StageCrossingActor(1, Hull.Worker, lane.Target, lane.Y);
             Order(fork, 0, Maneuver.Pause, 0);
             Advance(fork, d.Tick - pausedTick + 1);
             var lost = Actor(fork, 0, id);
@@ -716,16 +735,18 @@ namespace Crossing
         {
             var d = IntentMatch();
             using var capture = Scenario.Record(d, 7, 3);
-            int id = d.SpanFixture(0, Hull.Patrol, 0, -7600);
-            int y = d.View(0).Layout.MainY;
+            var lane = QueuedIntentLane(d);
+            int id = d.StageCrossingActor(0, Hull.Patrol, lane.Start, lane.Y);
             d.Step();
+            Require(At(Actor(d, 0, id), (lane.Start, lane.Y)) &&
+                d.View(1).ReportedContact(id)?.Seat == 0, "Queued fixture lost its placed Patrol or guest contact");
             Order(d, 0, Maneuver.Stance, id, (int)FirePolicy.Hold);
-            var first = new Directive(Maneuver.March, id, OriginX - 5900, y, flags:Direct | Exact);
-            var repeat = new Directive(Maneuver.March, id, OriginX - 3500, y, flags:Direct | Append);
-            var last = new Directive(Maneuver.March, id, first.X, y, flags:Direct | Append);
+            var first = new Directive(Maneuver.March, id, lane.First, lane.Y, flags:Direct | Exact);
+            var repeat = new Directive(Maneuver.March, id, lane.Second, lane.Y, flags:Direct | Append);
+            var last = new Directive(Maneuver.March, id, first.X, lane.Y, flags:Direct | Append);
             int limit = DirectiveCodec.QueueLimit;
             var expected = Enumerable.Repeat(repeat, limit - 1).Append(last).ToArray();
-            Require(d.Apply(0, first), "Initial route was refused");
+            Require(d.Apply(0, first, out var initial), $"Queued fixture approach {lane} was refused: {initial.Reason}");
             for (int i = 0; i < expected.Length; i++)
                 Require(d.Apply(0, expected[i], out var accepted) && accepted.Stage == RidgeOrderStage.Queued &&
                     accepted.Pending == i + 1, $"Legal queued leg {i + 1} was refused or miscounted");
