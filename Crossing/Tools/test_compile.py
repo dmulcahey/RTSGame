@@ -284,7 +284,8 @@ class Catalogue(unittest.TestCase):
             self.digest_trial(self.project)
 
     def test_mac_recording_digest(self):
-        # Compile each admitted Core binding against one file-only bundle.
+        # Exercise the recording digest and private file sync through each
+        # admitted Core binding against one file-only bundle.
         # Keep IL2CPP and packaged replay as separate gates.
         trial = self.digest_trial(preflight.PROJECT)
         tools = preflight.toolchain.resolve('native')['paths']
@@ -307,6 +308,41 @@ namespace Crossing
     public sealed partial class MatchRecording
     {
         static void Check(bool ok,string reason) { if(!ok) throw new Exception(reason); }
+
+        static void VerifyPrivateSync(string path)
+        {
+            const UnixFileMode privateMode=UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            var expected=new byte[]{3,17,201};
+            string pending=path+".partial";
+            MatchLibrary.WriteNew(path,expected.Length,null,writer =>
+            {
+                writer.Write(expected,0,2);
+                var stream=writer.BaseStream;
+                MatchLibrary.SyncRecording(stream);
+                Check(File.GetUnixFileMode(pending)==privateMode,"Unexpected recording mode");
+                File.SetUnixFileMode(pending,privateMode | UnixFileMode.GroupRead);
+                try
+                {
+                    try
+                    {
+                        MatchLibrary.SyncRecording(stream);
+                        throw new Exception("Sync accepted a recording readable by the group");
+                    }
+                    catch(IOException e) when(e.Message=="Cannot seal the private recording.") { }
+                    Check(stream.CanWrite && stream.Length==2 && !File.Exists(path) &&
+                          File.ReadAllBytes(pending).AsSpan().SequenceEqual(expected.AsSpan(0,2)),
+                          "Rejected sync changed the pending recording or closed its writer");
+                }
+                finally { File.SetUnixFileMode(pending,privateMode); }
+                MatchLibrary.SyncRecording(stream);
+                writer.Write(expected[2]);
+                MatchLibrary.SyncRecording(stream);
+                Check(!File.Exists(path),"Sync published an unfinished recording");
+            });
+            Check(!File.Exists(pending) && File.GetUnixFileMode(path)==privateMode &&
+                  File.ReadAllBytes(path).AsSpan().SequenceEqual(expected),"Private recording commit changed bytes");
+        }
+
         public static void Main(string[] args)
         {
             var library=NativeLibrary.Load(args[0]);
@@ -322,6 +358,7 @@ namespace Crossing
 #else
             Check(args[1]=="client","Wrong release target");
 #endif
+            VerifyPrivateSync(Path.Combine(Path.GetDirectoryName(args[2])!,args[1]+".sync"));
             foreach(int count in new[]{0,1,page-1,page,page+1,bytes.Length})
             {
                 var expected=SHA256.HashData(bytes.AsSpan(0,count));
