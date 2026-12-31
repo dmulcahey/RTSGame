@@ -316,7 +316,45 @@ TACTICAL_TARGETS = {"TacticalTargets/" + pred: (TACTICAL_GROUP + suffix, span, o
 TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTICAL_TARGETS.items() if span}
 
 
+STANDING_PREFIX = "RIDGE_SCENARIOS.DuelChecks.StandingChecks."
+
+
+def standing_contracts():
+    for seat in (0, 1):
+        yield (f"ServiceSight/seat-{seat}", f"ServiceSight.{seat}", (),
+               f"ServiceSight seat-{seat}: armed contact recalled scout, two distinct service warnings")
+        for kind in ("repair", "ammunition"):
+            yield (f"ServiceCompetition-{kind}/seat-{seat}", f"ServiceCompetition.{kind.capitalize()}.{seat}", (),
+                   f"ServiceCompetition-{kind} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release")
+            yield (f"ServiceDemand-{kind}/seat-{seat}", f"ServiceDemand.{kind.capitalize()}.{seat}", (),
+                   f"ServiceDemand-{kind} seat-{seat}: shared roster, sixteen warnings and budget refusals")
+    yield ("paid-recruitment-replacement", "PaidRecruitmentReplacement",
+           ("standing-paid-recruitment", "standing-paid-replacement"),
+           "paid-recruitment-replacement: private standing orders, one reserve-aware debit, replayed recruitment and paid casualty replacement")
+    yield ("StandingDefence", "StandingDefence", (),
+           "StandingDefence: armed-only and free aim, hold with explicit target, and scout withdrawal")
+    yield ("unsafe-trip", "UnsafeTrip", ("standing-unsafe-trip",),
+           "unsafe-trip: safe paid receiver, legal direct override, unsafe hold and unchanged loaded retry")
+    for mode in ("assigned", "reversed"):
+        yield (f"surveyed-threat-{mode}", f"SurveyedThreat{mode.capitalize()}", ("standing-surveyed-threat",),
+               f"surveyed-threat-{mode}: visible rare deposit did not bypass the unsafe corridor")
+    yield ("unknown-and-loaded-carrier", "UnknownAndLoadedCarrier", ("standing-unknown-and-loaded-carrier",),
+           "unknown-and-loaded-carrier: hidden rare refused, lawful pickup, stop preserved cargo, delivery and manual override")
+    yield ("service-reserve-override", "ServiceReserveOverride", ("standing-service-reserve-override",),
+           "service-reserve-override: one paid automatic repair, second held at reserve and manual debit")
+
+
+STANDING_CONTRACTS = {STANDING_PREFIX + suffix: ((FOCUS_GAMEPLAY_ROOT, f"StandingChecks/{predicate}"), spans,
+                                                  f"PASS Standing {outcome}")
+                      for predicate, suffix, spans, outcome in standing_contracts()}
+STANDING_SELECTORS = {key: selector for selector, (key, _, _) in STANDING_CONTRACTS.items()}
+STANDING_DIRECT = {key: selector for selector, (key, spans, _) in STANDING_CONTRACTS.items() if not spans}
+
+
 def shared_span_owners(selector):
+    if selector in STANDING_CONTRACTS:
+        key, spans, _ = STANDING_CONTRACTS[selector]
+        return {key: spans} if spans else {}
     if selector == FIELD_ANGLES:
         return FIELD_ANGLE_SPANS
     if selector == WORKS_RECOVERY:
@@ -552,9 +590,19 @@ def reviewed_gameplay(catalogue, admissions):
                         if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/"))
                             or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/")))}
     workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
+    standing = {(root, name): kind for root, name, kind in additional
+                if root == FOCUS_GAMEPLAY_ROOT and name.startswith("StandingChecks/")}
+    workspace.require(standing == dict.fromkeys(STANDING_SELECTORS, eligible),
+                      "Missing or reclassified original StandingChecks case")
     retake_cases = set()
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in STANDING_SELECTORS:
+            selector = STANDING_SELECTORS[root, name]
+            workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
+                              f"Unregistered reviewed StandingChecks selector for {name}")
+            expected.append((root, name, selector))
+            continue
         if (root, name) in reviewed_partitions:
             selector = reviewed_partitions[root, name]
             suffix = selector.split(".", 1)[1]
@@ -1074,6 +1122,9 @@ def verify_reviewed_probe_outcomes(path, selector):
         expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in FIELD_ANGLE_SPANS)
         expected += (re.escape("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
                                "Guard travel, zero hull damage, movement, crest, observed elevation and level fire"),)
+    elif selector in STANDING_CONTRACTS:
+        prefix = ("PASS Standing ",)
+        expected = (re.escape(STANDING_CONTRACTS[selector][2]),)
     elif selector == WORKS_RECOVERY:
         prefix = ("PASS WorksRecoveryEdges/", "PASS both banks and factions:")
         expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in WORKS_RECOVERY_SPANS)
@@ -1218,6 +1269,28 @@ def verify_partition_transitions(selector, owners, by_name):
                 facing = variant not in ("zero-heading", "coincident-zero-heading")
                 require_span(span, minimum=2, accepted=2 + facing, rejected=0, stable_rows=True)
         return
+    if selector in STANDING_CONTRACTS:
+        _, names, _ = STANDING_CONTRACTS[selector]
+        spans = [by_name[name] for name in names]
+        outcome = selector.removeprefix(STANDING_PREFIX)
+        if outcome == "PaidRecruitmentReplacement":
+            recruit, replace = spans
+            require_span(recruit, minimum=3, accepted=9, rejected=6)
+            require_span(replace, accepted=1, rejected=0)
+        else:
+            live, = spans
+            if outcome.startswith("SurveyedThreat"):
+                require_span(live, ticks=1, accepted=1, rejected=0)
+            elif outcome == "UnsafeTrip":
+                # One normal 30 Hz work interval plus two movement steps.
+                require_span(live, ticks=30 + 2, accepted=2, rejected=0)
+            elif outcome == "UnknownAndLoadedCarrier":
+                require_span(live, minimum=3, accepted=5, rejected=0)
+            else:
+                require_span(live, minimum=2, accepted=3, rejected=0)
+        workspace.require(all(span["ActorRows"] > 0 for span in spans),
+                          f"Missing living standing-order actors for {selector}")
+        return
     if selector == WORKS_RECOVERY:
         for (_, predicate), (name,) in owners.items():
             span = by_name[name]
@@ -1346,6 +1419,7 @@ def account_gameplay_timing(reviewed, managed_execution):
                   fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
                   shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0,
                   coupledAssertions=0, coupledAssertionsCovered=0)
+    standing_direct_count = standing_direct_covered = 0
     for case in cases:
         selector = case["selector"]
         eligible = case["classification"] == "eligible-candidate"
@@ -1401,6 +1475,12 @@ def account_gameplay_timing(reviewed, managed_execution):
             totals["shortDirectAtOrAboveThreshold"] += disposition == "at-or-above-threshold"
             continue
         result = outcomes.get(selector)
+        identity = case["root"], case["predicate"]
+        standing_direct = identity in STANDING_DIRECT
+        if standing_direct:
+            standing_direct_count += 1
+            workspace.require(eligible and selector == STANDING_DIRECT[identity],
+                              "Misbound direct StandingChecks assertion")
         if not selector or not (selector.startswith(provider + ".") or short_direct and selector == provider):
             disposition = "unbound"
         elif selector not in partitions and (selectors[selector.casefold()] != 1 or shared_span_owners(selector)):
@@ -1415,7 +1495,13 @@ def account_gameplay_timing(reviewed, managed_execution):
         else:
             totals["fresh"] += eligible
             row = result.get("timing")
-            if row is None:
+            if standing_direct:
+                workspace.require(row is None or row.get("CaseId") == selector and row.get("Passed") is True
+                                  and row.get("Complete") is False and row.get("LiveTicks") == 0,
+                                  f"Direct StandingChecks assertion reported live timing for {selector}")
+                standing_direct_covered += 1
+                disposition = "direct-assertion"
+            elif row is None:
                 disposition = "missing-timing"
             elif row.get("CaseId") != selector or row.get("Passed") is not True:
                 disposition = "unmatched-timing"
@@ -1447,6 +1533,7 @@ def account_gameplay_timing(reviewed, managed_execution):
                 case["timing"] = dict(disposition=disposition, **evidence)
                 continue
         case["timing"] = dict(disposition=disposition)
+    totals.update(standingDirectAssertions=standing_direct_count, standingDirectAssertionsCovered=standing_direct_covered)
     totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
     earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
     # The reviewed subset and its timing rows cannot establish the denominator.

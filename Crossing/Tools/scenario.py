@@ -189,7 +189,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
                            "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if owner == "DuelChecks.RidgeFocus":
-            pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12])"
+            pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?)"
         if owner == "DuelChecks.TacticalIntegration":
             pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"
         if owner == "DuelChecks.IndustrialHarvest":

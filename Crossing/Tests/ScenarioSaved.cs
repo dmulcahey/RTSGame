@@ -157,6 +157,25 @@ namespace Crossing
                             "Ready with original depot and concealed heavy before the recovery orders",
                             (d, x) => DuelChecks.AtWorksRecoveryCut(d, x, reverse, seat),
                             historyInputs:4, verifyHistory:DuelChecks.VerifyWorksRecoveryHistory));
+                recipes.Add("standing-yard-paid", Define(DuelChecks.AuthorStandingYard,
+                    "Paid occupied yard before standing recruitment and unsafe delivery",
+                    DuelChecks.AtStandingYardCut, historyInputs:3, verifyHistory:DuelChecks.VerifyStandingYardHistory));
+                foreach (bool reversed in new[] { false, true })
+                    recipes.Add(reversed ? "standing-threat-reversed" : "standing-threat-assigned",
+                        Define(() => DuelChecks.AuthorStandingObserver(reversed),
+                            "Private standing observer before the surveyed threat",
+                            (d, x) => DuelChecks.AtStandingObserverCut(d, x, reversed),
+                            historyInputs:3, verifyHistory:DuelChecks.VerifyStandingFixtureHistory));
+                recipes.Add("standing-defence", Define(DuelChecks.AuthorStandingDefence,
+                    "Standing defence before the first threat",
+                    DuelChecks.AtStandingDefenceCut, historyInputs:2, verifyHistory:DuelChecks.VerifyStandingDefenceHistory));
+                recipes.Add("standing-unknown-carrier", Define(DuelChecks.AuthorStandingUnknownCarrier,
+                    "Commissioned kiln before carrier disclosure",
+                    DuelChecks.AtStandingUnknownCarrierCut, historyInputs:3, verifyHistory:DuelChecks.VerifyStandingCarrierHistory));
+                recipes.Add("standing-service-reserve", Define(DuelChecks.AuthorStandingServiceReserve,
+                    "Service reserve before the private repair request",
+                    DuelChecks.AtStandingServiceReserveCut, historyInputs:3, verifyHistory:DuelChecks.VerifyStandingFixtureHistory));
+
                 foreach (var (id, seat, mode) in DuelChecks.FieldAngleRecipes())
                     recipes.Add(id, Define(() => DuelChecks.AuthorFieldAngle(seat, mode),
                         "Original occupied FieldAngles geometry before the first public order",

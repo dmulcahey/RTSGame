@@ -274,7 +274,13 @@
       "field-angle-zero-1",
       "field-angle-move-1",
       "field-angle-crest-1",
-      "field-angle-hit-1-west"
+      "field-angle-hit-1-west",
+      "standing-yard-paid",
+      "standing-defence",
+      "standing-threat-assigned",
+      "standing-threat-reversed",
+      "standing-unknown-carrier",
+      "standing-service-reserve"
     ],
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
       "doctrine-funded-0-1"
@@ -312,6 +318,27 @@
       "works-recovery-normal-seat-1",
       "works-recovery-reversed-seat-0",
       "works-recovery-reversed-seat-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
+      "standing-yard-paid"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceReserveOverride": [
+      "standing-service-reserve"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.StandingDefence": [
+      "standing-defence"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.SurveyedThreatAssigned": [
+      "standing-threat-assigned"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.SurveyedThreatReversed": [
+      "standing-threat-reversed"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.UnknownAndLoadedCarrier": [
+      "standing-unknown-carrier"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.UnsafeTrip": [
+      "standing-yard-paid"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -505,6 +532,27 @@
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
+      "standing-yard-paid"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceReserveOverride": [
+      "standing-service-reserve"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.StandingDefence": [
+      "standing-defence"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.SurveyedThreatAssigned": [
+      "standing-threat-assigned"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.SurveyedThreatReversed": [
+      "standing-threat-reversed"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnknownAndLoadedCarrier": [
+      "standing-unknown-carrier"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnsafeTrip": [
+      "standing-yard-paid"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

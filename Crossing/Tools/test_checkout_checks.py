@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (335, 0, 791, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (352, 0, 774, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -161,7 +161,7 @@ class Dispatch(unittest.TestCase):
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 68, "RIDGE_MANAGED": 73, "RIDGE_ROLES": 65}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 65}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
@@ -1374,6 +1374,67 @@ class Dispatch(unittest.TestCase):
         log.write_text("\n".join(doctrine_lines).replace("15 to 18", "15 to 15"))
         with self.assertRaisesRegex(ValueError, "original probe outcomes"):
             checkout.verify_reviewed_probe_outcomes(log, doctrine)
+
+
+    def test_standing_cases_keep_direct_assertions_and_require_current_order_transitions(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {row[0]: row[4] for row in catalogue["managedRoutes"]}
+        reviewed = checkout.reviewed_gameplay(catalogue, admissions)
+        cases = [row for row in reviewed["caseBindings"] if row["root"] == checkout.FOCUS_GAMEPLAY_ROOT
+                 and row["predicate"].startswith("StandingChecks/")]
+        self.assertEqual(len(cases), 17)
+        self.assertEqual(len({row["selector"] for row in cases}), 17)
+
+        prefix = "RIDGE_SCENARIOS.DuelChecks.StandingChecks."
+        direct = prefix + "ServiceSight.0"
+        live = prefix + "PaidRecruitmentReplacement"
+        log = self.folder / "standing.log"
+        outcomes = {
+            direct: "PASS Standing ServiceSight seat-0: armed contact recalled scout, two distinct service warnings",
+            live: ("PASS Standing paid-recruitment-replacement: private standing orders, one reserve-aware debit, "
+                   "replayed recruitment and paid casualty replacement"),
+        }
+        for selector, witness in outcomes.items():
+            log.write_text(witness)
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+            for other in ("", witness + "\n" + witness, "PASS Standing different outcome"):
+                log.write_text(other)
+                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        def span(name, ticks, accepted, rejected):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=1_000, HeldSteps=0,
+                        ActorRows=20 * ticks, AcceptedOrders=accepted, RejectedOrders=rejected)
+
+        def measure(spans, *, direct_status="passed", direct_ticks=0, live_status="passed", extras=()):
+            timing = dict(CaseId=live, Passed=True, Complete=True, SpanCount=len(spans), Spans=spans,
+                          SetupTicks=3, **{key: sum(row[key] for row in spans) for key in checkout.scenario.SPAN_TOTALS})
+            results = {live: dict(status=live_status, timing=timing)}
+            if direct_status is not None:
+                results[direct] = dict(status=direct_status, timing=dict(
+                    CaseId=direct, Passed=True, Complete=False, LiveTicks=direct_ticks))
+            sample = dict(allDueResolved=False, caseBindings=deepcopy(cases) + list(extras))
+            checkout.account_gameplay_timing(sample, {"RIDGE_SCENARIOS": dict(cases=results)})
+            return sample["timingCoverage"]
+
+        spans = [span("standing-paid-recruitment", 200, 9, 6), span("standing-paid-replacement", 7, 1, 0)]
+        coverage = measure(spans)
+        self.assertEqual((coverage["eligibleCases"], coverage["covered"], coverage["setupTicks"],
+                          coverage["standingDirectAssertions"], coverage["standingDirectAssertionsCovered"]),
+                         (17, 1, 3, 11, 1))
+        coverage = measure(spans, direct_status="reused", live_status="reused")
+        self.assertEqual((coverage["covered"], coverage["standingDirectAssertionsCovered"]), (0, 0))
+        self.assertEqual(measure(spans, direct_status=None)["standingDirectAssertionsCovered"], 0)
+        with self.assertRaisesRegex(ValueError, "reported live timing"):
+            measure(spans, direct_ticks=1)
+        for bad in (spans[:1], [spans[0], spans[0]]):
+            with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                measure(bad)
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure([spans[0], dict(spans[1], AcceptedOrders=0)])
+        duplicated = dict(next(row for row in cases if row["selector"] == direct), predicate="wrong direct owner")
+        coverage = measure(spans, extras=[duplicated])
+        self.assertEqual(coverage["standingDirectAssertionsCovered"], 0)
 
 
 class EditorOutcome(unittest.TestCase):

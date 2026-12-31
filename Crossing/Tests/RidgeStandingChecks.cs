@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -303,23 +304,26 @@ namespace Crossing
                 foreach(var gun in cover) units.Remove(gun);
             }
             int before=stock[w.Seat];
-            // Retry once on the existing work cadence. Travel precedes work,
-            // so the first two steps after the retry must move the load.
-            for(int i=0;i<Rate;i++)
+            using (Scenario.TimedGameplay(this,"standing-unsafe-trip"))
             {
-                Step();
-                if(w.Cargo!=7 || w.LoadNode!=source || (w.MapX,w.MapY)!=post.Origin || stock[w.Seat]!=before)
-                    throw new Exception("Held cargo moved, changed source or paid before the retry");
+                // Retry once on the existing work cadence. Travel precedes work,
+                // so the first two steps after the retry must move the load.
+                for(int i=0;i<Rate;i++)
+                {
+                    Step();
+                    if(w.Cargo!=7 || w.LoadNode!=source || (w.MapX,w.MapY)!=post.Origin || stock[w.Seat]!=before)
+                        throw new Exception("Held cargo moved, changed source or paid before the retry");
+                }
+                if(w.Receiver!=near.Id || (w.TargetX,w.TargetY)!=homeDoor || !(w.Path?.Count>0) || !SafeTrip(w,w.Path))
+                    throw new Exception($"Cleared HQ route changed at {Tick}: expected {near.Id} at {homeDoor}, got {w.Receiver} at {(w.TargetX,w.TargetY)}");
+                Step(); Step();
+                double moved=Battlefield.Length(w.MapX-post.Origin.X,w.MapY-post.Origin.Y);
+                if(w.Receiver!=near.Id || w.Cargo!=7 || !(w.Path?.Count>0) || stock[w.Seat]!=before ||
+                    moved<=0 || moved>2.0*w.Speed/Rate+1)
+                    throw new Exception($"Last load failed from {(w.MapX,w.MapY)} to {(w.TargetX,w.TargetY)}. HQ {near.Id} yard {far} receiver {w.Receiver} state {w.State} path {w.Path?.Count} cargo {w.Cargo} stock {stock[w.Seat]}/{before}");
+                if(!Apply(0,new Directive(Maneuver.Stop,id)) ||
+                   !Apply(0,new Directive(Maneuver.Duty,id,(int)Duty.Alloy))) throw new Exception("resume order");
             }
-            if(w.Receiver!=near.Id || (w.TargetX,w.TargetY)!=homeDoor || !(w.Path?.Count>0) || !SafeTrip(w,w.Path))
-                throw new Exception($"Cleared HQ route changed at {Tick}: expected {near.Id} at {homeDoor}, got {w.Receiver} at {(w.TargetX,w.TargetY)}");
-            Step(); Step();
-            double moved=Battlefield.Length(w.MapX-post.Origin.X,w.MapY-post.Origin.Y);
-            if(w.Receiver!=near.Id || w.Cargo!=7 || !(w.Path?.Count>0) || stock[w.Seat]!=before ||
-                moved<=0 || moved>2.0*w.Speed/Rate+1)
-                throw new Exception($"Last load failed from {(w.MapX,w.MapY)} to {(w.TargetX,w.TargetY)}. HQ {near.Id} yard {far} receiver {w.Receiver} state {w.State} path {w.Path?.Count} cargo {w.Cargo} stock {stock[w.Seat]}/{before}");
-            if(!Apply(0,new Directive(Maneuver.Stop,id)) ||
-               !Apply(0,new Directive(Maneuver.Duty,id,(int)Duty.Alloy))) throw new Exception("resume order");
             using (new Scenario.Edit(this)) StandingStep();
             if(w.Cargo!=7 || w.LoadNode!=source || w.Receiver!=near.Id || !w.Returning || remaining[source]!=0 ||
                 !(w.Path?.Count>0) || !SafeTrip(w,w.Path) || stock[w.Seat]!=before)
@@ -613,9 +617,67 @@ namespace Crossing
             return station??throw new InvalidOperationException("Depot lacks a staged HQ return");
         }
 
-        private static Duel StandingObserver(int deployment)
+        internal sealed record StandingPoint(int X,int Y)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",1)),deployments:deployment);
+            internal StandingPoint((int X,int Y) point) : this(point.X,point.Y) { }
+            internal (int X,int Y) Position => (X,Y);
+        }
+
+        internal sealed record StandingYardInputs(int Yard,int Worker,int Slot,StandingPoint Side,StandingPoint Lane,
+            StandingPoint Origin,StandingPoint Threat,StandingPoint[] Cover);
+
+        private static Duel OpenStanding(RidgeConfig config,int deployment=0) =>
+            Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,
+                survey:Scenario.Situation.Proposals(RidgeMap.Reference),deployments:deployment);
+
+        internal static (Duel Game,StandingYardInputs Inputs) AuthorStandingYard()
+        {
+            var d=OpenStanding(CapacityRules(("startAlloy",1000),("startRare",100),("fog",0)));
+            var post=StandingYard(d);
+            return (d,new StandingYardInputs(Own(d,0,Hull.Depot).Id,Own(d,0,Hull.Worker).Id,post.Slot,
+                new(post.Side),new(post.Lane),new(post.Origin),new(post.Threat),
+                post.Cover.Select(point=>new StandingPoint(point)).ToArray()));
+        }
+
+        internal static bool AtStandingYardCut(Duel d,StandingYardInputs inputs)
+        {
+            var view=d.View(0);
+            return !d.StagedSource && !d.Solo && d.AllActiveSeatsReady && d.Tick>0 &&
+                !d.Config.Fog && d.Config.StartAlloy==1000 && d.Config.StartRare==100 &&
+                view.Stock==d.Config.StartAlloy-d.Config.Price(Hull.Depot) && view.Rare==d.Config.StartRare &&
+                view.ReportedContact(inputs.Yard) is { Seat:0,Kind:Hull.Depot,BuildTicks:0,Queued:0,Maintain:0 } &&
+                view.ReportedContact(inputs.Worker) is { Seat:0,Kind:Hull.Worker,Cargo:0,Duty:Duty.Off } &&
+                (uint)inputs.Slot<RidgeLayout.SlotCount && inputs.Cover!=null &&
+                inputs.Origin!=null && inputs.Side!=null && inputs.Lane!=null && inputs.Threat!=null &&
+                d.OpenForStage(inputs.Worker,inputs.Origin.X,inputs.Origin.Y) &&
+                view.Layout.FireLine(inputs.Threat.X,inputs.Threat.Y,inputs.Origin.X,inputs.Origin.Y);
+        }
+
+        internal static void VerifyStandingYardHistory(Duel d,RecordedMatch cut)
+        {
+            VerifyStandingReadyHistory(d,cut,3,staged:false);
+            var placed=cut.Input(2);
+            var yard=Own(d,0,Hull.Depot);
+            Require(placed.Origin==InputOrigin.Player && placed.Seat==0 && placed.Tick==0 && placed.Accepted &&
+                placed.Order.Action==Maneuver.PlaceDepot && (placed.Order.X,placed.Order.Y)==(yard.X,yard.Y) &&
+                yard.BuildTicks==0 && d.View(0).Stock==d.Config.StartAlloy-d.Config.Price(Hull.Depot),
+                "Standing yard lost the accepted placement, completed build or actual debit");
+            var end=Scenario.VerifyHistory(cut,null,d.CheckpointTerrain.DepositGround()).VerifiedGame;
+            Require(end.SaveState().SequenceEqual(d.SaveState()) && Enumerable.Range(0,d.SeatCount).All(seat=>
+                SeatPacket(end.View(seat)).SequenceEqual(SeatPacket(d.View(seat)))),
+                "Standing yard opening replay changed the completed receiver or either seat's view");
+        }
+
+        internal sealed record StandingObserverInputs(int Requested,int Prospect,int Worker);
+
+        internal static (Duel Game,StandingObserverInputs Inputs) AuthorStandingObserver(bool reversed)
+        {
+            var survey=RidgeMap.Reference;
+            var primary=survey.PairedHomes(0);
+            int reverse=RidgeDeployment.PairedDraw(survey,primary.Second,primary.First);
+            Require(reverse>0,"Missing reversed homeland assignment");
+            int deployment=reversed ? reverse : 0;
+            var d=OpenStanding(CapacityRules(("startingGuards",1)),deployment);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"policy ready");
             var v=d.View(0);
             int guard=Own(d,0,Hull.Patrol).Id;
@@ -626,12 +688,28 @@ namespace Crossing
             int prospect=d.StageRareObserver(v,guard,home);
             var surveyed=d.View(0);
             Require(surveyed.Observed(prospect) && surveyed.Remaining[prospect]>0,"Observer failed to survey the remote seam");
-            return d;
+            return (d,new StandingObserverInputs(deployment,prospect,Own(d,0,Hull.Worker).Id));
         }
 
-        private static void StandingDefence()
+        internal static bool AtStandingObserverCut(Duel d,StandingObserverInputs inputs,bool reversed)
         {
-            var d=DeployedMatch();
+            var survey=d.CheckpointSurvey;
+            var primary=survey.PairedHomes(0);
+            int expected=reversed ? RidgeDeployment.PairedDraw(survey,primary.Second,primary.First) : 0;
+            var view=d.View(0);
+            return d.Tick==0 && d.StagedSource && d.AllActiveSeatsReady && !d.Solo &&
+                d.Config.StartingGuards==1 && inputs.Requested==expected && (expected>0)==reversed &&
+                (uint)inputs.Prospect<(uint)view.Layout.SiteTotal && view.Observed(inputs.Prospect) &&
+                view.Remaining[inputs.Prospect]>0 &&
+                view.ReportedContact(inputs.Worker) is { Seat:0,Kind:Hull.Worker,Duty:Duty.Off } && d.SeesRare(0);
+        }
+
+        internal sealed record StandingDefenceInputs(int Guard,int X,int Y,int Gap);
+
+        internal static (Duel Game,StandingDefenceInputs Inputs) AuthorStandingDefence()
+        {
+            var d=OpenStanding(RidgeConfig.Standard);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Standing defence opening");
             var field=d.View(0).Layout;
             int gap=Math.Max(field.Scale.Gap(Hull.Scout,Hull.Patrol),
                 Math.Max(field.Scale.Gap(Hull.Worker,Hull.Patrol),field.Scale.Gap(Hull.Patrol,Hull.Patrol)));
@@ -643,103 +721,234 @@ namespace Crossing
                 d.OpenProjectStand(Hull.Scout,a+2*gap,b) && field.FireLine(a-gap,b,a-gap,b+gap) &&
                 field.FireLine(a-gap,b,a,b) && field.FireLine(a,b,a+gap,b) &&
                 RidgeConvoy.Clear(field,Hull.Scout,a+gap,b,a+2*gap,b));
-            d.CheckDefence(Own(d,0,Hull.Patrol).Id,x,y,gap);
+            return (d,new StandingDefenceInputs(Own(d,0,Hull.Patrol).Id,x,y,gap));
         }
 
-        private static void StandingChecks()
+        internal static bool AtStandingDefenceCut(Duel d,StandingDefenceInputs inputs) =>
+            d.Tick==0 && !d.StagedSource && d.AllActiveSeatsReady && d.Config.Equals(RidgeConfig.Standard) &&
+            inputs.Gap==Math.Max(d.Scale.Gap(Hull.Scout,Hull.Patrol),
+                Math.Max(d.Scale.Gap(Hull.Worker,Hull.Patrol),d.Scale.Gap(Hull.Patrol,Hull.Patrol))) &&
+            d.View(0).ReportedContact(inputs.Guard) is { Seat:0,Kind:Hull.Patrol } &&
+            d.OpenProjectStand(Hull.Patrol,inputs.X-inputs.Gap,inputs.Y) &&
+            d.OpenProjectStand(Hull.Scout,inputs.X+2*inputs.Gap,inputs.Y);
+
+        internal sealed record StandingWorkerInputs(int Worker,int Home);
+
+        internal static (Duel Game,StandingWorkerInputs Inputs) AuthorStandingUnknownCarrier()
         {
-            var serviceSurvey=RidgeMap.Reference.WithPrivateDeposits();
+            var d=OpenStanding(CapacityRules(("startingGuards",0)));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"hidden test ready");
+            Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission);
+            Require(!d.SeesRare(0),"test needs hidden deposit");
+            return (d,new StandingWorkerInputs(Own(d,0,Hull.Worker).Id,Own(d,0,Hull.Base).Id));
+        }
+
+        internal static bool AtStandingUnknownCarrierCut(Duel d,StandingWorkerInputs inputs) =>
+            d.Tick==0 && !d.StagedSource && d.AllActiveSeatsReady && d.Config.StartingGuards==0 &&
+            !d.SeesRare(0) && d.View(0).ReportedContact(inputs.Home) is { Seat:0,Kind:Hull.Base } &&
+            d.View(0).ReportedContact(inputs.Worker) is { Seat:0,Kind:Hull.Worker,Cargo:0,Duty:Duty.Off };
+
+        internal static (Duel Game,StandingWorkerInputs Inputs) AuthorStandingServiceReserve()
+        {
+            var d=OpenStanding(RidgeConfig.Standard);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Standing service opening");
+            int worker=Own(d,0,Hull.Worker).Id,home=Own(d,0,Hull.Base).Id;
+            d.PatchSite(worker,home);
+            return (d,new StandingWorkerInputs(worker,home));
+        }
+
+        internal static bool AtStandingServiceReserveCut(Duel d,StandingWorkerInputs inputs)
+        {
+            var view=d.View(0);
+            return d.Tick==0 && d.StagedSource && d.AllActiveSeatsReady &&
+                d.Config.Equals(RidgeConfig.Standard) && view.Stock==d.Config.StartAlloy &&
+                view.ReportedContact(inputs.Worker) is { Seat:0,Kind:Hull.Worker,Duty:Duty.Off } &&
+                view.ReportedContact(inputs.Home) is { Seat:0,Kind:Hull.Base } home &&
+                home.Health==home.Maximum-3*d.Config.RepairAmount;
+        }
+
+        private static void VerifyStandingReadyHistory(Duel d,RecordedMatch cut,int count,bool staged)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==d.Tick && cut.InputCount==count &&
+                !cut.StagedAtStart && cut.Staged==staged,"Standing cut lost its original opening");
+            for(int seat=0;seat<2;++seat)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Standing cut lost an original readiness order");
+            }
+        }
+
+        internal static void VerifyStandingDefenceHistory(Duel d,RecordedMatch cut) =>
+            VerifyStandingReadyHistory(d,cut,2,staged:false);
+
+        internal static void VerifyStandingFixtureHistory(Duel d,RecordedMatch cut)
+        {
+            VerifyStandingReadyHistory(d,cut,3,staged:true);
+            var fixture=cut.Input(2);
+            Require(fixture.Origin==InputOrigin.Fixture && fixture.Seat==-1 && fixture.Tick==0 &&
+                fixture.Accepted && fixture.Data!=null,"Standing cut lost the original physical placement");
+        }
+
+        internal static void VerifyStandingCarrierHistory(Duel d,RecordedMatch cut)
+        {
+            VerifyStandingReadyHistory(d,cut,3,staged:false);
+            var found=cut.Input(2);
+            Require(found.Origin==InputOrigin.Player && found.Seat==0 && found.Tick==0 && found.Accepted &&
+                found.Order.Same(new Directive(Maneuver.Found,0,(int)WorksAction.Commission)),
+                "Standing carrier cut lost the original kiln commission");
+        }
+
+        internal static void StandingChecks()
+        {
+            foreach(var family in StandingFamilies()) Scenario.Probe(family.Test,family.Name);
+            Console.WriteLine("PASS Ridge owner policies, shared live/paid target, replacement, guard, scout, cargo, safer receiver, unsafe hold, last load and service reserve");
+        }
+
+        internal static IEnumerable<Checks.Family> StandingFamilies()
+        {
+            const string prefix="DuelChecks.StandingChecks.";
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var sight=CrossingMatch(serviceSurvey,RidgeConfig.Standard);
-                var field=sight.TestPhysicalDeposits;
-                int step=(seat==0 ? -1 : 1)*field.Scale.Gap(Hull.Scout,Hull.Patrol);
-                var contact=OpenStrip(field,2*Math.Abs(step),Math.Abs(step),across:true,accept:(a,b)=>
-                    sight.OpenProjectStand(Hull.Patrol,a,b) && sight.OpenProjectStand(Hull.Scout,a+step,b) &&
-                    sight.OpenProjectStand(Hull.Scout,a+2*step,b) && field.FireLine(a,b,a+step,b) &&
-                    RidgeConvoy.Clear(field,Hull.Scout,a+step,b,a+2*step,b));
-                sight.ServiceSight(seat,contact);
+                int bank=seat;
+                yield return Checks.Family.Probe(()=>CheckStandingServiceSight(bank),prefix+$"ServiceSight.{bank}");
                 foreach(bool ammunition in new[]{false,true})
                 {
-                    CrossingMatch(serviceSurvey,RidgeConfig.Standard).ServiceCompetition(seat,ammunition);
-                    CrossingMatch(serviceSurvey,RidgeConfig.Standard).ServiceDemand(seat,ammunition);
+                    string kind=ammunition ? "Ammunition" : "Repair";
+                    yield return Checks.Family.Probe(()=>CheckStandingServiceCompetition(bank,ammunition),
+                        prefix+$"ServiceCompetition.{kind}.{bank}");
+                    yield return Checks.Family.Probe(()=>CheckStandingServiceDemand(bank,ammunition),
+                        prefix+$"ServiceDemand.{kind}.{bank}");
                 }
             }
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
-                CapacityRules(("startAlloy",1000),("startRare",100),("fog",0)));
-            using var owned=d.Recording==null ? Scenario.Record(d) : null;
-            var station=StandingYard(d);
-            int home=Own(d,0,Hull.Base).Id, worker=Own(d,0,Hull.Worker).Id;
-            int yard=Own(d,0,Hull.Depot).Id, available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
-            var placed=d.Recording!.Capture();
-            placed.Verify();
-            int placedTick=d.Tick;
+            yield return Checks.Family.Probe(CheckStandingRecruitment,prefix+"PaidRecruitmentReplacement");
+            yield return Checks.Family.Probe(CheckStandingDefence,prefix+"StandingDefence");
+            yield return Checks.Family.Probe(CheckStandingUnsafeTrip,prefix+"UnsafeTrip");
+            yield return Checks.Family.Probe(()=>CheckStandingSurveyedThreat(false),prefix+"SurveyedThreatAssigned");
+            yield return Checks.Family.Probe(()=>CheckStandingSurveyedThreat(true),prefix+"SurveyedThreatReversed");
+            yield return Checks.Family.Probe(CheckStandingUnknownCarrier,prefix+"UnknownAndLoadedCarrier");
+            yield return Checks.Family.Probe(CheckStandingServiceReserve,prefix+"ServiceReserveOverride");
+        }
+
+        private static Duel StandingServiceMatch() =>
+            CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Reference),RidgeConfig.Standard);
+
+        private static void CheckStandingServiceSight(int seat)
+        {
+            var sight=StandingServiceMatch();
+            var field=sight.TestPhysicalDeposits;
+            int step=(seat==0 ? -1 : 1)*field.Scale.Gap(Hull.Scout,Hull.Patrol);
+            var contact=OpenStrip(field,2*Math.Abs(step),Math.Abs(step),across:true,accept:(a,b)=>
+                sight.OpenProjectStand(Hull.Patrol,a,b) && sight.OpenProjectStand(Hull.Scout,a+step,b) &&
+                sight.OpenProjectStand(Hull.Scout,a+2*step,b) && field.FireLine(a,b,a+step,b) &&
+                RidgeConvoy.Clear(field,Hull.Scout,a+step,b,a+2*step,b));
+            sight.ServiceSight(seat,contact);
+            Console.WriteLine($"PASS Standing ServiceSight seat-{seat}: armed contact recalled scout, two distinct service warnings");
+        }
+
+        private static void CheckStandingServiceCompetition(int seat,bool ammunition)
+        {
+            StandingServiceMatch().ServiceCompetition(seat,ammunition);
+            Console.WriteLine($"PASS Standing ServiceCompetition-{(ammunition ? "ammunition" : "repair")} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release");
+        }
+
+        private static void CheckStandingServiceDemand(int seat,bool ammunition)
+        {
+            StandingServiceMatch().ServiceDemand(seat,ammunition);
+            Console.WriteLine($"PASS Standing ServiceDemand-{(ammunition ? "ammunition" : "repair")} seat-{seat}: shared roster, sixteen warnings and budget refusals");
+        }
+
+        private static void CheckStandingRecruitment()
+        {
+            const string id="standing-yard-paid";
+            var (d,inputs)=Scenario.Situation.Load<StandingYardInputs>(id,startGameplay:false);
+            int home=Own(d,0,Hull.Base).Id,worker=inputs.Worker;
+            int yard=inputs.Yard,available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
             int guard=Own(d,0,Hull.Patrol).Id, count=d.Config.StartingGuards+1;
             int node=RidgeLayout.HomeNode(d.View(0).HomePad);
-            byte[] guest=SeatPacket(d.View(1));
-            Order(d,0,Maneuver.Reserve,0,available,d.Config.StartRare);
-            Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,count);
-            Order(d,0,Maneuver.Maintain,yard,(int)Hull.Patrol,count);
-            Order(d,0,Maneuver.RallyNode,home,node);
-            Order(d,0,Maneuver.Stance,guard,(int)FirePolicy.Hold);
-            Order(d,0,Maneuver.Duty,worker,(int)Duty.Alloy);
-            Require(guest.SequenceEqual(SeatPacket(d.View(1))),"private standing instructions leaked under open vision");
-            SeatPacket(d.View(0));
-            Require(!d.Apply(1,new Directive(Maneuver.Duty,worker,(int)Duty.Alloy)) &&
-                !d.Apply(0,new Directive(Maneuver.Stance,guard,256)) &&
-                !d.Apply(0,new Directive(Maneuver.Duty,guard,(int)Duty.Alloy)) &&
-                !d.Apply(0,new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveMax+1,0)) &&
-                !d.Apply(0,new Directive(Maneuver.Maintain,home,(int)Hull.Heavy,count)) &&
-                !d.Apply(0,new Directive(Maneuver.Maintain,home,(int)Hull.Patrol,d.Config.Capacity+1)),
-                "foreign, out-of-bounds or locked standing order");
-            Order(d,0,Maneuver.Stop,worker);
-            d.Step();
-            Require(Actor(d,0,home).Standby==Standby.Budget && Actor(d,0,yard).Standby==Standby.Budget,"reserve not enforced");
-            // A reserve may exceed inventory. It must not block units that
-            // only cost the other currency.
-            Order(d,0,Maneuver.Reserve,0,0,150);
             int Queued() => Actor(d,0,home).Queued+Actor(d,0,yard).Queued;
-            Until(d,Rate,()=>Queued()>0,"no automatic payment");
-            Require(Queued()==1 && d.View(0).Stock==available-d.Config.Price(Hull.Patrol),"producer double-spend");
-            Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,0);
-            Require(Queued()==1 && Actor(d,0,home).RallyNode==node,"cancel deleted paid work or independent rally");
-            Until(d,Rate*60,()=>Queued()==0,"automatic recruit blocked");
+            using (Scenario.TimedGameplay(d,"standing-paid-recruitment"))
+            {
+                byte[] guest=SeatPacket(d.View(1));
+                Order(d,0,Maneuver.Reserve,0,available,d.Config.StartRare);
+                Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,count);
+                Order(d,0,Maneuver.Maintain,yard,(int)Hull.Patrol,count);
+                Order(d,0,Maneuver.RallyNode,home,node);
+                Order(d,0,Maneuver.Stance,guard,(int)FirePolicy.Hold);
+                Order(d,0,Maneuver.Duty,worker,(int)Duty.Alloy);
+                Require(guest.SequenceEqual(SeatPacket(d.View(1))),"private standing instructions leaked under open vision");
+                SeatPacket(d.View(0));
+                Require(!d.Apply(1,new Directive(Maneuver.Duty,worker,(int)Duty.Alloy)) &&
+                    !d.Apply(0,new Directive(Maneuver.Stance,guard,256)) &&
+                    !d.Apply(0,new Directive(Maneuver.Duty,guard,(int)Duty.Alloy)) &&
+                    !d.Apply(0,new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveMax+1,0)) &&
+                    !d.Apply(0,new Directive(Maneuver.Maintain,home,(int)Hull.Heavy,count)) &&
+                    !d.Apply(0,new Directive(Maneuver.Maintain,home,(int)Hull.Patrol,d.Config.Capacity+1)),
+                    "foreign, out-of-bounds or locked standing order");
+                Order(d,0,Maneuver.Stop,worker);
+                d.Step();
+                Require(Actor(d,0,home).Standby==Standby.Budget && Actor(d,0,yard).Standby==Standby.Budget,"reserve not enforced");
+                // A reserve may exceed inventory. It must not block units that
+                // only cost the other currency.
+                Order(d,0,Maneuver.Reserve,0,0,150);
+                Until(d,Rate,()=>Queued()>0,"no automatic payment");
+                Require(Queued()==1 && d.View(0).Stock==available-d.Config.Price(Hull.Patrol),"producer double-spend");
+                Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,0);
+                Require(Queued()==1 && Actor(d,0,home).RallyNode==node,"cancel deleted paid work or independent rally");
+                Until(d,Rate*60,()=>Queued()==0,"automatic recruit blocked");
+            }
             // Keep the paid recruitment history intact. Only the casualty control injects a loss.
-            var paid=d.Recording!.Capture();
-            paid.Verify();
-            d=Scenario.Fork(paid,d.Tick);
+            var terrain=d.CheckpointTerrain.DepositGround();
+            var (paid,_)=Scenario.ReplayExport(d,d.Recording!,terrain);
+            d=Scenario.Fork(paid,d.Tick,openingTerrain:terrain);
+            Scenario.Situation.CompareBranch(id,d,"replayed-replacement");
             Require(d.View(0).Units.Count(u=>u.Seat==0 && u.Kind==Hull.Patrol)==count &&
                 Actor(d,0,yard).Maintain==count && Queued()==0,"replayed recruitment or replacement policy");
+            using var replacement=Scenario.TimedGameplay(d,"standing-paid-replacement");
             d.StrikeSite(guard);
             Until(d,Rate,()=>Queued()>0,"lost guard not replaced");
             Require(Actor(d,0,yard).Queued==1 && d.View(0).Stock==available-2*d.Config.Price(Hull.Patrol),"loss payment");
             Order(d,0,Maneuver.Stop,yard);
             Require(Actor(d,0,yard).Maintain==0 && Queued()==1,"stop refunded paid order");
-            StandingDefence();
-            d=Scenario.Fork(placed,placedTick);
-            d.CheckUnsafeTrip(Own(d,0,Hull.Worker).Id,station);
-            // The forward guards can observe a seam across a corridor that the
-            // worker cannot see. Remove those observers for the unknown case.
-            var survey=RidgeMap.Reference;
-            var primary=survey.PairedHomes(0);
-            int reverse=RidgeDeployment.PairedDraw(survey,primary.Second,primary.First);
-            Require(reverse>0,"Missing reversed homeland assignment");
-            foreach(int deployment in new[]{0,reverse})
-            {
-                d=StandingObserver(deployment);
-                worker=Own(d,0,Hull.Worker).Id;
-                Require(d.SeesRare(0),"test needs forward observer");
-                Order(d,0,Maneuver.Duty,worker,(int)Duty.Rare);
-                d.Step();
-                var idle=Actor(d,0,worker);
-                Require(idle.NodeId<0 && idle.Cargo==0 && idle.Standby==Standby.Unsafe,
-                    "known deposit beyond sight corridor should hold irrespective of hidden enemy start");
-            }
-            d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",0)));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"hidden test ready");
-            Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission); // Far Shore needs a live kiln to unload.
-            worker=Own(d,0,Hull.Worker).Id;
+            Console.WriteLine("PASS Standing paid-recruitment-replacement: private standing orders, one reserve-aware debit, replayed recruitment and paid casualty replacement");
+        }
+
+        private static void CheckStandingDefence()
+        {
+            var (d,inputs)=Scenario.Situation.Load<StandingDefenceInputs>("standing-defence",startGameplay:false);
+            d.CheckDefence(inputs.Guard,inputs.X,inputs.Y,inputs.Gap);
+            Console.WriteLine("PASS Standing StandingDefence: armed-only and free aim, hold with explicit target, and scout withdrawal");
+        }
+
+        private static void CheckStandingUnsafeTrip()
+        {
+            var (d,inputs)=Scenario.Situation.Load<StandingYardInputs>("standing-yard-paid",startGameplay:false);
+            var post=new Duel.ReturnPost(inputs.Side.Position,inputs.Lane.Position,inputs.Origin.Position,
+                inputs.Threat.Position,inputs.Slot) { Cover=inputs.Cover.Select(point=>point.Position).ToArray() };
+            d.CheckUnsafeTrip(inputs.Worker,post);
+            Console.WriteLine("PASS Standing unsafe-trip: safe paid receiver, legal direct override, unsafe hold and unchanged loaded retry");
+        }
+
+        private static void CheckStandingSurveyedThreat(bool reversed)
+        {
+            string variant=reversed ? "reversed" : "assigned";
+            var (d,inputs)=Scenario.Situation.Load<StandingObserverInputs>($"standing-threat-{variant}",startGameplay:false);
+            Require(d.SeesRare(0),"test needs forward observer");
+            using var gameplay=Scenario.TimedGameplay(d,"standing-surveyed-threat");
+            Order(d,0,Maneuver.Duty,inputs.Worker,(int)Duty.Rare);
+            d.Step();
+            var idle=Actor(d,0,inputs.Worker);
+            Require(idle.NodeId<0 && idle.Cargo==0 && idle.Standby==Standby.Unsafe,
+                "known deposit beyond sight corridor should hold irrespective of hidden enemy start");
+            Console.WriteLine($"PASS Standing surveyed-threat-{variant}: visible rare deposit did not bypass the unsafe corridor");
+        }
+
+        private static void CheckStandingUnknownCarrier()
+        {
+            var (d,inputs)=Scenario.Situation.Load<StandingWorkerInputs>("standing-unknown-carrier",startGameplay:false);
+            int worker=inputs.Worker;
             Require(!d.SeesRare(0),"test needs hidden deposit");
+            using var gameplay=Scenario.TimedGameplay(d,"standing-unknown-and-loaded-carrier");
             Order(d,0,Maneuver.Duty,worker,(int)Duty.Rare);
             d.Step();
             Require(Actor(d,0,worker).Standby==Standby.NoWork && Actor(d,0,worker).NodeId<0 &&
@@ -753,11 +962,16 @@ namespace Crossing
             Until(d,Rate*30,()=>Actor(d,0,worker).Cargo==0,"no automatic return");
             Order(d,0,Maneuver.Gather,worker,RidgeLayout.HomeNode(d.View(0).HomePad));
             Require(Actor(d,0,worker).Duty==Duty.Off,"manual order failed to override");
-            d=DeployedMatch();
-            worker=Own(d,0,Hull.Worker).Id; home=Own(d,0,Hull.Base).Id;
-            d.PatchSite(worker,home);
+            Console.WriteLine("PASS Standing unknown-and-loaded-carrier: hidden rare refused, lawful pickup, stop preserved cargo, delivery and manual override");
+        }
+
+        private static void CheckStandingServiceReserve()
+        {
+            var (d,inputs)=Scenario.Situation.Load<StandingWorkerInputs>("standing-service-reserve",startGameplay:false);
+            int worker=inputs.Worker,home=inputs.Home;
             int reserve=d.View(0).Stock-d.Config.RepairCost;
             int hp=Actor(d,0,home).Health;
+            using var gameplay=Scenario.TimedGameplay(d,"standing-service-reserve-override");
             Order(d,0,Maneuver.Reserve,0,reserve,0);
             Order(d,0,Maneuver.Duty,worker,(int)Duty.Service);
             Until(d,Rate*10,()=>Actor(d,0,home).Health>hp,"service did not repair");
@@ -766,7 +980,7 @@ namespace Crossing
                     Actor(d,0,worker).Standby==Standby.Budget,"second patch breached reserve");
             Order(d,0,Maneuver.Repair,worker,home);
             Until(d,Rate*10,()=>d.View(0).Stock<reserve,"manual service refused override");
-            Console.WriteLine("PASS Ridge owner policies, shared live/paid target, replacement, guard, scout, cargo, safer receiver, unsafe hold, last load and service reserve");
+            Console.WriteLine("PASS Standing service-reserve-override: one paid automatic repair, second held at reserve and manual debit");
         }
     }
 }
