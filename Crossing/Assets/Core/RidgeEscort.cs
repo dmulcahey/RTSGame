@@ -5,6 +5,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        partial void TraceEscort(Unit guard, Unit worker, string reason);
+
         // Escort is a private assignment layered on normal movement. It
         // neither owns the protected unit's orders nor assigns enemy targets.
         private static bool Escortable(Unit? target, int seat) =>
@@ -179,8 +181,11 @@ namespace Crossing
         private bool TryEscortSidestep(Unit guard, Unit worker, RidgeMap plan, (int X,int Y) next,
             double heading, int interval)
         {
-            if (guard.Speed <= 0 || !RidgeConvoy.Clear(plan, worker.Kind, worker.X, worker.Y, next.X, next.Y))
-                return false;
+            TraceEscort(guard,worker,"local search");
+            if (guard.Speed <= 0)
+            { TraceEscort(guard,worker,"local guard speed"); return false; }
+            if (!RidgeConvoy.Clear(plan, worker.Kind, worker.X, worker.Y, next.X, next.Y))
+            { TraceEscort(guard,worker,"local worker sweep"); return false; }
             int clearance = Gap(guard, worker) + 2;
             int cadence = Math.Max(1, (guard.Speed * interval + Rate - 1) / Rate);
             int limit = Math.Max(cadence, clearance);
@@ -196,11 +201,20 @@ namespace Crossing
                     double angle = heading + i * (2 * Math.PI / directions);
                     int px = Round(guard.X + offset * Math.Cos(angle));
                     int py = Round(guard.Y + offset * Math.Sin(angle));
-                    if (RidgeSpan(wx,wy,px,py) > leash ||
-                        RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,px,py,clearance) ||
-                        RidgeFleet.Obstructs(px,py,worker.X,worker.Y,next.X,next.Y,clearance) ||
-                        !plan.FireLine(px,py,wx,wy) || !plan.FireLine(px,py,next.X,next.Y) ||
-                        !RidgeConvoy.Clear(plan, guard.Kind, guard.X, guard.Y, px, py) || Assigned(guard, px, py)) continue;
+                    if (RidgeSpan(wx,wy,px,py) > leash)
+                    { TraceEscort(guard,worker,"local leash"); continue; }
+                    if (RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,px,py,clearance))
+                    { TraceEscort(guard,worker,"local guard crosses worker"); continue; }
+                    if (RidgeFleet.Obstructs(px,py,worker.X,worker.Y,next.X,next.Y,clearance))
+                    { TraceEscort(guard,worker,"local worker crosses guard"); continue; }
+                    if (!plan.FireLine(px,py,wx,wy))
+                    { TraceEscort(guard,worker,"local current ray"); continue; }
+                    if (!plan.FireLine(px,py,next.X,next.Y))
+                    { TraceEscort(guard,worker,"local next ray"); continue; }
+                    if (!RidgeConvoy.Clear(plan, guard.Kind, guard.X, guard.Y, px, py))
+                    { TraceEscort(guard,worker,"local guard sweep"); continue; }
+                    if (Assigned(guard, px, py))
+                    { TraceEscort(guard,worker,"local reservation"); continue; }
 
                     // Keep the carrier in sight at each ordinary guard
                     // position on the straight approach to this offset.
@@ -214,13 +228,17 @@ namespace Crossing
                         screened = false;
                         break;
                     }
-                    if (!screened || !SafeTrip(guard,new RouteSteps((px,py),null,1),guard.MapX,guard.MapY)) continue;
+                    if (!screened)
+                    { TraceEscort(guard,worker,"local moving ray"); continue; }
+                    if (!SafeTrip(guard,new RouteSteps((px,py),null,1),guard.MapX,guard.MapY))
+                    { TraceEscort(guard,worker,"local safe trip"); continue; }
                     route[0] = (px,py);
                     guard.SetPreparedPath(route);
                     guard.TargetX = px;
                     guard.TargetY = py;
                     guard.State = Work.Move;
                     guard.Standby = Standby.Ready;
+                    TraceEscort(guard,worker,"local accepted");
                     return true;
                 }
                 if (offset == limit) return false;
@@ -229,6 +247,7 @@ namespace Crossing
 
         private void FollowEscort(Unit guard, Unit target)
         {
+            TraceEscort(guard,target,"follow");
             int x = target.MapX, y = target.MapY;
             int sight = FieldSight(guard);
             // A committed guard can use the friendly roster to catch up.
@@ -236,19 +255,23 @@ namespace Crossing
             bool direct = Committed(guard);
             if (!direct && !RidgeSees(guard, x, y, sight))
             {
+                TraceEscort(guard,target,"follow outside sight");
                 EscortHold(guard, Standby.Unsafe);
                 return;
             }
-            if (guard.CheckAt > Tick) return;
+            if (guard.CheckAt > Tick)
+            { TraceEscort(guard,target,"follow timer"); return; }
             int interval = EscortInterval;
             guard.CheckAt = Tick + interval;
             if (!direct && (Threat(guard.Seat, guard.MapX, guard.MapY) || Threat(guard.Seat, x, y)))
             {
+                TraceEscort(guard,target,"follow threat");
                 EscortHold(guard, Standby.Unsafe);
                 return;
             }
             if (guard.Stalled >= Rate / 2)
             {
+                TraceEscort(guard,target,"follow stalled guard");
                 EscortHold(guard, Standby.Stalled);
                 return;
             }
@@ -282,6 +305,7 @@ namespace Crossing
             if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
                 plan.Clear(guard.X, guard.Y, x, y))
             {
+                TraceEscort(guard,target,"follow holds in screen");
                 EscortHold(guard, Standby.Ready);
                 return;
             }
@@ -294,9 +318,17 @@ namespace Crossing
             if (!direct && screening && blind)
             {
                 var next = EscortPreview(target, 1);
-                if (!plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y) &&
-                    TryEscortSidestep(guard,target,plan,next,heading,interval)) return;
+                if (plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y))
+                    TraceEscort(guard,target,"local ineligible clear stride");
+                else if (TryEscortSidestep(guard,target,plan,next,heading,interval)) return;
             }
+            else
+            {
+                if(direct) TraceEscort(guard,target,"local ineligible direct");
+                else if(!screening) TraceEscort(guard,target,convoy ? "local ineligible leash" : "local ineligible convoy");
+                else TraceEscort(guard,target,"local ineligible clear preview");
+            }
+            TraceEscort(guard,target,"ring search");
             const int slots = 16;
             // At a turnaround in a one-wide loading aisle, take point
             // straight ahead, then around a bend before trying either side.
@@ -315,19 +347,27 @@ namespace Crossing
                 {
                     double vx = preview.X - x, vy = preview.Y - y;
                     if (slot == -1 && (!BendPoint(target, offset, out px, out py) ||
-                        RidgeSpan(x,y,px,py) < (long)Gap(guard,target)*Gap(guard,target))) continue;
+                        RidgeSpan(x,y,px,py) < (long)Gap(guard,target)*Gap(guard,target)))
+                    { TraceEscort(guard,target,"ring bend gap"); continue; }
                     if (slot >= 0 && (px-x)*vx + (py-y)*vy > 0 &&
-                        Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy)) continue;
-                    if (!plan.FireLine(px,py,preview.X,preview.Y)) continue;
+                        Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy))
+                    { TraceEscort(guard,target,"ring in outgoing lane"); continue; }
+                    if (!plan.FireLine(px,py,preview.X,preview.Y))
+                    { TraceEscort(guard,target,"ring preview ray"); continue; }
                 }
-                if (plan.Blocked(px, py) || Assigned(guard, px, py) || !plan.Clear(px, py, x, y) ||
-                    !direct && !RidgeSees(guard, px, py, sight)) continue;
+                if (plan.Blocked(px, py)) { TraceEscort(guard,target,"ring blocked point"); continue; }
+                if (Assigned(guard, px, py)) { TraceEscort(guard,target,"ring reservation"); continue; }
+                if (!plan.Clear(px, py, x, y)) { TraceEscort(guard,target,"ring current line"); continue; }
+                if (!direct && !RidgeSees(guard, px, py, sight))
+                { TraceEscort(guard,target,"ring outside guard sight"); continue; }
                 var route = FieldRoute(guard, px, py, plan);
-                if (route == null) continue;
-                if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2)) continue;
+                if (route == null) { TraceEscort(guard,target,"ring no route"); continue; }
+                if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2))
+                { TraceEscort(guard,target,"ring outside leash"); continue; }
                 if (!direct && !SafeTrip(guard, route))
                 {
                     unsafeTrip = true;
+                    TraceEscort(guard,target,"ring safe trip");
                     continue;
                 }
                 // An open shoulder can still send the lead patrol
@@ -336,13 +376,15 @@ namespace Crossing
                 {
                     var turn = route.Peek();
                     if (RidgeFleet.Obstructs(target.X, target.Y, guard.X, guard.Y,
-                        turn.X, turn.Y, Gap(guard, target))) continue;
+                        turn.X, turn.Y, Gap(guard, target)))
+                    { TraceEscort(guard,target,"ring guard crosses worker"); continue; }
                 }
                 guard.SetPath(route);
                 guard.TargetX = px;
                 guard.TargetY = py;
                 guard.State = Work.Move;
                 guard.Standby = Standby.Ready;
+                TraceEscort(guard,target,"ring accepted");
                 return;
             }
             EscortHold(guard, unsafeTrip ? Standby.Unsafe : Standby.NoLane);

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using static Crossing.RidgeLayout;
@@ -185,6 +186,41 @@ namespace Crossing
             if(worker.Path is not { Count:>0 }) return true;
             var stride=new Stride(worker.X,worker.Y,worker.Path.Peek(),worker.Speed);
             return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
+        }
+
+        private (int Worker,int Guard,SortedDictionary<string,int> Counts)? escortTrace;
+
+        partial void TraceEscort(Unit guard,Unit worker,string reason)
+        {
+            if (escortTrace is not {} trace || trace.Guard!=guard.Id || trace.Worker!=worker.Id) return;
+            trace.Counts.TryGetValue(reason,out int count);
+            trace.Counts[reason]=count+1;
+        }
+
+        internal string VeteranEscortTrace(int workerId,int guardId)
+        {
+            // Diagnose the failed pair without touching its original match
+            // or rerunning any of the journey that reached this checkpoint.
+            var fork=CaptureCheckpoint().Restore();
+            fork.RestoreKnowledge(CaptureKnowledge());
+            var counts=new SortedDictionary<string,int>(StringComparer.Ordinal);
+            fork.escortTrace=(workerId,guardId,counts);
+            string Describe(Duel game)
+            {
+                var worker=game.Find(workerId)!;
+                var guard=game.Find(guardId)!;
+                var next=worker.Path is { Count:>0 } ? EscortPreview(worker,1) : (worker.MapX,worker.MapY);
+                var plan=game.PassagePlan(guard,guard.X,guard.Y);
+                bool known=game.TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,next.Item1,next.Item2);
+                bool safe=plan.FireLine(guard.MapX,guard.MapY,next.Item1,next.Item2);
+                return $"tick {game.Tick}, retry {guard.CheckAt}, worker {worker.Id} {worker.State}/{worker.Flags} " +
+                    $"speed {worker.Speed} path {worker.Path?.Count}, guard {guard.Id} {guard.Standby}/{guard.Flags} " +
+                    $"speed {guard.Speed} stalled {guard.Stalled}, distance {Math.Sqrt(Distance2(guard,worker.MapX,worker.MapY)):F2} " +
+                    $"gap {game.Config.EscortGap}, next {next} known {known} plan {safe}: {game.CrewStepSample(workerId,guardId)}";
+            }
+            string before=Describe(fork);
+            for(int tick=0;tick<2*EscortInterval+1 && fork.Winner<0;tick++) fork.Step();
+            return $"before {before}; after {Describe(fork)}; " + string.Join(", ",counts.Select(row=>$"{row.Key}={row.Value}"));
         }
 
         // Only the starting tick, health and cooldown are staged. Damage,
@@ -816,8 +852,12 @@ namespace Crossing
                     break;
                 }
             }
-            Require(arrival>0 && guardCross>0 && loadCross>0 && stalls==0,
-                $"Detour stalled {d.CrewStepSample(load,guard)}");
+            if (!(arrival>0 && guardCross>0 && loadCross>0 && stalls==0))
+            {
+                Console.Error.WriteLine($"Escort boundary {d.VeteranEscortTrace(load,guard)}");
+                throw Scenario.Assertion($"Detour stalled {d.CrewStepSample(load,guard)}",
+                    "Both actors cross, deliver and regroup without a stall");
+            }
             Order(d,bank,Maneuver.Stop,guard);
             Order(d,bank,Maneuver.Stop,load);
             var stop=d.PassageLocation(guard);
