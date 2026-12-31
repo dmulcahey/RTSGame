@@ -1369,7 +1369,7 @@ namespace Crossing
             const int seat=0, size=RidgeFormation.RegionalMinimum;
             var ground=TravelFor(seat);
             int pitch=Scale.Gap(Hull.Worker,Hull.Worker);
-            int wall=Scale.Wall(Hull.Worker),tile=1<<RidgeTileRanges.Shift;
+            int wall=Scale.Wall(Hull.Worker);
             var raster=new Battlefield.TurnTiles.Raster(ground);
             var walkers=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
             // Keep the Watch deployment and mixed roster. Author one legally
