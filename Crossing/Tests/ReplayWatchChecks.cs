@@ -433,7 +433,7 @@ namespace Crossing
             {
                 var altered=facts.ToArray();
                 System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(offset),value);
-                RejectRecording(()=>MatchKnowledge.ReadWindow(altered,mark,cut.Scale),label);
+                RejectRecording(()=>MatchKnowledge.ReadWindow(altered,mark,cut.Scale,out _),label);
             }
             int seat=3*sizeof(int)+mark.Hash.Length;
             int contact=seat+4*sizeof(int)+sizeof(ulong);
@@ -441,7 +441,7 @@ namespace Crossing
             Refuse(seat,1,"foreign clip perspective");
             Refuse(contact,observer.Id,"undisclosed contact in clip");
             Refuse(contact+sizeof(int)+sizeof(ulong),mark.Tick+1,"future sighting in clip");
-            RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale),"foreign opening state");
+            RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale,out _),"foreign opening state");
             // The two staged poses precede the next checkpoint. A cold
             // reader installs both fixtures to reconstruct private terrain.
             // Counting from the selected mark would miss both replacements.

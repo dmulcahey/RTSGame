@@ -181,10 +181,10 @@ namespace Crossing
         internal RidgeMap CheckpointSurvey => layout.Survey;
         internal RidgeMap CheckpointTerrain => layout;
 
-        internal static Duel RestoreState(MatchMark mark,RidgeScaleSnapshot scale)
+        internal static Duel RestoreState(MatchMark mark,RidgeScaleSnapshot scale,RidgeMap? survey=null)
         {
             using var input=mark.Open();
-            return RestoreState(input,scale,mark.StateBytes,null,null,null);
+            return RestoreState(input,scale,mark.StateBytes,null,null,survey);
         }
 
         internal static Duel RestoreCheckpoint(MatchTimeline history,int at,RidgeMap? survey)

@@ -24,6 +24,7 @@ namespace Crossing
             internal readonly string Origin;
             internal RecordedMatch? Sealed;
             internal RecordedMatch? VerifiedSetup;
+            internal RidgeMap? VerifiedTerrain;
             internal Exception? Error;
             internal Trace(Duel game, MatchRecording capture, string origin)
             { Game = game; Capture = capture; Origin = origin; }
@@ -384,11 +385,11 @@ namespace Crossing
             return Register(game, recording, origin);
         }
 
-        private static MatchRecording Register(Duel game, MatchRecording recording, string origin)
+        private static MatchRecording Register(Duel game, MatchRecording recording, string origin, RidgeMap? verifiedTerrain = null)
         {
             if (current.Value is Scenario active)
             {
-                var trace = new Trace(game, recording, origin);
+                var trace = new Trace(game, recording, origin) { VerifiedTerrain = verifiedTerrain };
                 active.matches.Add(trace);
                 recording.OnClose = trace.Seal;
                 if (active.recent != null) recording.ObserveRecent(active.recent);
@@ -516,15 +517,18 @@ namespace Crossing
 
         // A diagnostics observer may report a completed prefix. It cannot
         // skip any check, choose the cursor or change the expected end.
-        internal static void VerifyHistory(RecordedMatch history, Action<int,int>? progress)
+        internal static void VerifyHistory(RecordedMatch history, Action<int,int>? progress, RidgeMap? verifiedTerrain = null)
         {
             using var timing = TimingVerification();
+            // Only the checked terrain may be shared. Always reconstruct the
+            // opening, replay every command and verify every intervening mark.
+            var cursor = verifiedTerrain == null ? new MatchCursor(history)
+                : history.Timeline.Open(history.Timeline.At(history.StartTick, 0), verifiedTerrain);
             if (progress == null)
             {
-                history.Verify();
+                cursor.Advance(history.EndTick, history.InputCount);
                 return;
             }
-            var cursor = new MatchCursor(history);
             int end = history.EndTick;
             int through = history.StartTick;
             do
@@ -552,7 +556,8 @@ namespace Crossing
                 {
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Capture.Capture();
-                    if (!ReferenceEquals(history, trace.VerifiedSetup)) VerifyTrace(history);
+                    if (!ReferenceEquals(history, trace.VerifiedSetup))
+                        VerifyHistory(history, reportVerification, trace.VerifiedTerrain);
                     Situation.CheckResult(trace.Game, trace.Capture, history);
                     if (history.Staged) staged++;
                     if (!publish) continue;

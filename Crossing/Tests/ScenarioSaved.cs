@@ -123,11 +123,13 @@ namespace Crossing
                     !metadata.RootElement.TryGetProperty("archiveSha256", out var sha) ||
                     sha.ValueKind != JsonValueKind.String || sha.GetString() != Hash(bytes))
                     throw new InvalidDataException($"Changed situation archive for {id}.");
-                var cut = RecordedMatch.Read(bytes, recipe.Scale?.Invoke() ?? RidgeScale.Default);
+                var cut = RecordedMatch.Read(bytes, recipe.Scale?.Invoke() ?? RidgeScale.Default, out var openingTerrain);
+                if (cut.Staged && cut.StartTick == 0 && cut.InputCount == 0 && cut.Timeline.Knowledge.WindowBytes == 0)
+                    throw new InvalidDataException($"Staged opening {id} lacks original seat knowledge.");
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
                     cut.InputCount != (recipe.PreserveHistory ? 3 : 0))
                     throw new InvalidDataException($"Stale or mismatched situation {id}.");
-                var cursor = cut.Timeline.Open(cut.Timeline.End);
+                var cursor = cut.Timeline.Open(cut.Timeline.End, openingTerrain);
                 var game = cursor.VerifiedGame;
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
@@ -262,7 +264,7 @@ namespace Crossing
                     var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
                     game = saved.Game;
                     values = saved.Values;
-                    recording = Register(game, game.Continue(saved.Cut), id);
+                    recording = Register(game, game.Continue(saved.Cut), id, game.CheckpointTerrain);
                 }
                 run?.Begin(id, game, values, recording);
                 Scenario.StartTimedGameplay(game);
@@ -338,11 +340,13 @@ namespace Crossing
                 }
                 static MatchKnowledge Window(Duel game) =>
                     MatchKnowledge.Window(game, MatchRecording.Checkpoint(game, 0));
-                if (!original.SaveState().SequenceEqual(restored.SaveState()) ||
-                    !Window(original).SameWindow(Window(restored)) || original.SeatCount != restored.SeatCount ||
-                    !Enumerable.Range(0, original.SeatCount).All(seat =>
-                        Packet(original, seat).SequenceEqual(Packet(restored, seat))))
-                    throw new InvalidDataException($"Saved situation {id} changed state, knowledge or a seat report.");
+                if (!original.SaveState().SequenceEqual(restored.SaveState()) || original.SeatCount != restored.SeatCount)
+                    throw new InvalidDataException($"Saved situation {id} changed authoritative state.");
+                if (!Window(original).SameWindow(Window(restored)))
+                    throw new InvalidDataException($"Saved situation {id} changed the legal knowledge window.");
+                for (int seat = 0; seat < original.SeatCount; seat++)
+                    if (!Packet(original, seat).SequenceEqual(Packet(restored, seat)))
+                        throw new InvalidDataException($"Saved situation {id} changed seat {seat} report.");
             }
 
             internal static string Prepare(string id, string root)

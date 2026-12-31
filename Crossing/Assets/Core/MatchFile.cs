@@ -32,15 +32,17 @@ namespace Crossing
             return new MatchKnowledge(bytes.ToArray());
         }
 
-        internal static MatchKnowledge ReadWindow(byte[] record,MatchMark opening,RidgeScaleSnapshot scale)
+        internal static MatchKnowledge ReadWindow(byte[] record,MatchMark opening,RidgeScaleSnapshot scale,
+            out RidgeMap? checkpointTerrain,RidgeMap? priorTerrain=null)
         {
             using var input=new BinaryReader(new MemoryStream(record,false));
-            var game=Duel.RestoreState(opening,scale);
+            var game=Duel.RestoreState(opening,scale,priorTerrain);
             try { game.WindowFacts(new MatchStream(input),opening); }
             catch(EndOfStreamException e) { throw new InvalidDataException("Incomplete clip knowledge.",e); }
             MatchStream.Check(input.BaseStream.Position==record.Length,"Unexpected clip knowledge.");
             var knowledge=new MatchKnowledge(record);
             knowledge.Remember(0,game);
+            checkpointTerrain=game.CheckpointTerrain;
             return knowledge;
         }
     }
@@ -404,17 +406,23 @@ namespace Crossing
 
         internal static RecordedMatch Decode(Stream source,RidgeScaleSnapshot scale,RidgeConfig? expectedRules=null)
         {
-            var recording = Read(source, scale, expectedRules);
+            var recording = Read(source, scale, out _, expectedRules);
             MatchStream.Check(!recording.Staged, "Development fixtures cannot be loaded as player matches.");
             return recording;
         }
 
         internal static RecordedMatch Read(byte[] file) => Read(file, RidgeScale.Default);
 
-        internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
+        internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null) =>
+            Read(file, scale, out _, expectedRules);
+
+        // The immediate caller can seed a separate cursor with the terrain
+        // just validated during decoding. The archive retains no live world.
+        internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, out RidgeMap? checkpointTerrain,
+            RidgeConfig? expectedRules = null)
         {
             using var source=new MemoryStream(file,false);
-            return Read(source,scale,expectedRules);
+            return Read(source,scale,out checkpointTerrain,expectedRules);
         }
 
         // A library slot contains a summary followed by the same envelope
@@ -466,7 +474,8 @@ namespace Crossing
             public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
         }
 
-        private static RecordedMatch Read(Stream source,RidgeScaleSnapshot scale,RidgeConfig? expectedRules)
+        private static RecordedMatch Read(Stream source,RidgeScaleSnapshot scale,out RidgeMap? checkpointTerrain,
+            RidgeConfig? expectedRules)
         {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
             using var section=new ArchiveSection(source);
@@ -477,7 +486,8 @@ namespace Crossing
             MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
             byte flags=io.Byte();
             MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
-            return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0,expanded);
+            return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0,expanded,
+                out checkpointTerrain);
         }
 
         private static BinaryReader OpenBody(ArchiveSection section,BinaryReader reader,out long expanded)
@@ -582,7 +592,8 @@ namespace Crossing
         }
 
         private static RecordedMatch ReadHistory(BinaryReader input, bool staged,
-            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window,long expanded)
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window,long expanded,
+            out RidgeMap? checkpointTerrain)
         {
             int length = (int)input.BaseStream.Length;
             var io = new MatchStream(input);
@@ -634,8 +645,11 @@ namespace Crossing
                 lastPosition = applied;
             }
             MatchStream.Check(canonical==expanded,"Invalid expanded match size.");
+            var priorTerrain=opening.Deployment?.Map;
+            checkpointTerrain=priorTerrain;
             var knowledge=window ? MatchKnowledge.ReadWindow(Exact(input,
-                checked((int)(input.BaseStream.Length-input.BaseStream.Position))),marks[0],scale) : null;
+                checked((int)(input.BaseStream.Length-input.BaseStream.Position))),marks[0],scale,
+                out checkpointTerrain,priorTerrain) : null;
             MatchStream.Check(lastPosition == events.Length &&
                 input.BaseStream.Position == input.BaseStream.Length, "Incomplete match history.");
             // Inputs precede the opening mark on disk. Validate against that

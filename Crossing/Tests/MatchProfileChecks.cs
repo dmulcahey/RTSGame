@@ -189,6 +189,9 @@ namespace Crossing
             var different=state.ToArray();
             different[stampOffset]^=1;
             RejectRecording(()=>Duel.RestoreState(different,physical),"changed generation with unchanged plan");
+            var brokenMark=new MatchMark(0,0,MatchRecording.Fingerprint(different),different);
+            RejectRecording(()=>Duel.RestoreState(brokenMark,physical,game.CheckpointTerrain),
+                "changed generation with unchanged plan and shared terrain");
             Duel.CheckpointIdentity identity=default;
             Duel.InspectCheckpoint(state,physical,null,ref identity);
             Duel.InspectCheckpoint(state,cosmetic,null,ref identity);

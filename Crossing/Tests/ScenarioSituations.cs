@@ -438,7 +438,12 @@ namespace Crossing
                 var prior = FromArchive(original.Bytes, original.ArchiveDigest, 1, 0, Origin.Recorded);
                 Require(state.SequenceEqual(prior.SaveState()), "Retained archive changed a paid cut.");
                 var other = survey.WithPrivateDeposits();
-                Require(!field.SameDeposits(other), "Missing private-placement contrast.");
+                Require(field.Code == other.Code && field.SameSurvey(other) && !field.SameDeposits(other),
+                    "Missing same-survey private-placement contrast.");
+                var reused = RecordedMatch.Read(original.Bytes, field.Scale, out var terrain);
+                Require(terrain != null && terrain.SameDeposits(field), "Decoded cut lost its verified private terrain.");
+                Reject<InvalidDataException>(() => reused.Timeline.Open(reused.Timeline.End, other),
+                    "Warmed cursor accepted different private deposits on an identical survey.");
                 Reject<ArgumentException>(() => Parameters.RequireRealized(survey), "Accepted unrealized deposits.");
                 Reject<ArgumentException>(() => Inputs(control, null, 3), "Missing paired draw.");
                 Reject<ArgumentException>(() => Inputs(control, 0, -1), "Negative command cursor.");
@@ -547,7 +552,8 @@ namespace Crossing
                 {
                     Require(source.Tick == 0 && source.Revision == 0 && source.StagedSource == staged,
                         "Opening knowledge control missed tick zero, revision zero or its source origin.");
-                    var cut = RecordedMatch.Read(recorder.Capture().Encode(), source.Scale, source.Config);
+                    var cut = RecordedMatch.Read(recorder.Capture().Encode(), source.Scale, out var terrain,
+                        source.Config);
                     var window = cut.Timeline.Knowledge;
                     Require(cut.StartTick == 0 && cut.EndTick == 0 && cut.InputCount == 0 && cut.Staged == staged,
                         "Opening knowledge round trip changed the archive origin or cursor.");
@@ -558,7 +564,13 @@ namespace Crossing
                     else
                         Require(window.WindowBytes == 0 && window.At(0) == null,
                             "A virgin opening no longer re-derives its initial knowledge.");
-                    VerifyEquivalent("tick-zero opening", source, cut.Open(0, 0).VerifiedGame);
+                    var cold = cut.Open(0, 0).VerifiedGame;
+                    var shared = cut.Timeline.Open(cut.Timeline.End, terrain).VerifiedGame;
+                    Require(terrain != null && ReferenceEquals(shared.CheckpointSurvey, terrain.Survey) &&
+                        !ReferenceEquals(cold.CheckpointSurvey, shared.CheckpointSurvey),
+                        "Opening terrain was not reused by a separate cursor.");
+                    VerifyEquivalent("tick-zero opening", source, cold);
+                    VerifyEquivalent("tick-zero opening with shared terrain", cold, shared);
                 }
                 static Duel Begin(Duel game)
                 {
