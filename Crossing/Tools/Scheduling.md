@@ -11,7 +11,7 @@ Use bounded diagnosis and safety checks until independent functional acceptance 
 | Work | Entry point |
 | --- | --- |
 | Lightweight checks | `check.sh targeted` with explicit bounded selectors |
-| [Signed Stage](../../.agents/skills/crossing-release/SKILL.md#build-stage) | `build.sh --purpose local` in a sealed copy, including offscreen lifecycle and fresh Watch. The workspace lock protects mutable inputs. Signing takes the shared destination lock. |
+| [Signed Stage](../../.agents/skills/crossing-release/SKILL.md#build-stage) | `build.sh --purpose local` in a sealed copy, including offscreen lifecycle and fresh Watch. The build holds the workspace lock and an exclusive [Stage lock](stage_guard.py) through the Editor build, signing and both smoke checks. Independent Stage readers share that same lock. A lock identity mismatch fails verification. |
 | Managed compilation | `check.sh preflight` or `host.sh` |
 | Short menu replay | A bounded opening replay holds one managed reservation and its build lock through preparation and plain `verify`. The launcher rechecks the digest, full host counters and pressure before playback. Other scenario runs keep their native reservation. |
 | Headless simulation | `scenario.sh` or the native suite |
