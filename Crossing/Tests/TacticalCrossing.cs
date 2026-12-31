@@ -77,9 +77,64 @@ namespace Crossing
                 return null;
             }
 
+            // A crossing and its receiver are one test input. The game's
+            // receiver can use either bank of bays or a working side face.
+            // Requiring a single preferred bay would discard legal services.
+            int receiverLots=0,receiverDoors=0,receiverRoutes=0;
+            string receiverRefusal="";
+            (RidgeSite Site,(int X,int Y) Face)? Receiver(Duel game,RidgeMap paid,int entry,int link,int end,
+                (int X,int Y) exit,(int X,int Y) builder,CrossingStands lane)
+            {
+                var view=game.View(bank);
+                int founderId=Own(game,bank,Hull.Worker).Id;
+                var ground=game.OccupiedFixtureGround;
+                var inner=paid.BridgeAnchor(link,1-end);
+                long dx=exit.X-inner.X,dy=exit.Y-inner.Y;
+                bool Inland((int X,int Y) pt)=>(pt.X-exit.X)*dx+(pt.Y-exit.Y)*dy>0;
+                int limit=8*RidgeMap.BridgeHalfWidth;
+                var actors=new[]{(Hull.Worker,builder),(Hull.Worker,lane.RivalCrew),
+                    (Hull.Heavy,lane.Gun),(Hull.Heavy,lane.Enemy),(Hull.Patrol,lane.Guard),
+                    (Hull.Worker,lane.Load),(Hull.Worker,lane.Exposed)};
+                foreach(var sitePoint in SurveyStands(paid,exit))
+                {
+                    if(Math.Max(Math.Abs(sitePoint.X-exit.X),Math.Abs(sitePoint.Y-exit.Y))>limit) break;
+                    if(!Inland(sitePoint)) continue;
+                    var site=RidgeSiting.Site(ground,0,bank,Hull.Base,sitePoint.X,sitePoint.Y);
+                    if(!ground.Fits(site) || !paid.Fits(site) || RidgeSiting.InUse(view,site,founderId) ||
+                        RidgeConvoy.Blocks(site,Hull.Worker,exit.X,exit.Y) ||
+                        actors.Any(a=>RidgeConvoy.Blocks(site,a.Item1,a.Item2.X,a.Item2.Y))) continue;
+                    receiverLots++;
+                    string refusal=RidgeSiting.Probe(view,founderId,Hull.Base,site.X,site.Y);
+                    if(refusal.Length!=0) { receiverRefusal=refusal; continue; }
+                    var withSite=paid.WithSites(paid.Structures.Append(site).ToArray(),paid.Supports);
+                    var doors=Enumerable.Range(0,SlotCount).SelectMany(i=>new[]{site.Delivery(i,true),site.Delivery(i,false)})
+                        .Concat(Enumerable.Range(0,RidgeSite.Faces).Select(site.Approach));
+                    if(!doors.Any(door=>!withSite.Blocked(door.X,door.Y) &&
+                        withSite.Visible(door.X,door.Y,site.X,site.Y) &&
+                        RidgeConvoy.Plan(withSite,Hull.Worker,exit.X,exit.Y,door.X,door.Y)!=null)) continue;
+                    receiverDoors++;
+                    var before=withSite.WithPassages(withSite.OpenMask.With(entry));
+                    var primary=RidgeConvoy.Plan(before,Hull.Worker,lane.Load.X,lane.Load.Y,lane.Goal.X,lane.Goal.Y);
+                    var bypass=RidgeConvoy.Plan(withSite,Hull.Worker,lane.Load.X,lane.Load.Y,exit.X,exit.Y);
+                    if(primary==null || !Duel.CrossesDeck(before,entry,lane.Load.X,lane.Load.Y,primary) ||
+                        bypass==null || !Duel.CrossesDeck(withSite,link,lane.Load.X,lane.Load.Y,bypass)) continue;
+                    receiverRoutes++;
+                    foreach(var face in RidgeSiting.WorkFaces(ground,site))
+                    {
+                        if(!Inland(face) || !game.OpenForStage(founderId,face.X,face.Y) ||
+                            !RidgeConvoy.Fits(withSite,Hull.Worker,face.X,face.Y) ||
+                            actors.Any(a=>Math.Max(Math.Abs(a.Item2.X-face.X),Math.Abs(a.Item2.Y-face.Y))<
+                                ground.Scale.Gap(a.Item1,Hull.Worker))) continue;
+                        return (site,face);
+                    }
+                }
+                return null;
+            }
+
             // The paid route must carry this same cargo from the same stand
             // across a different deck once the first crossing is gone.
-            (int Entry,int Link,int End,int First,int Far,CrossingStands Stands)? PairFor(RidgeMap m,Duel? occupied=null)
+            (int Entry,int Link,int End,int First,int Far,CrossingStands Stands,
+                (RidgeSite Site,(int X,int Y) Face)? Service)? PairFor(RidgeMap m,Duel? occupied=null)
             {
                 var candidates=from i in Enumerable.Range(0,m.PublicCount)
                     where m.Open(i)
@@ -108,11 +163,13 @@ namespace Crossing
                             !occupied.OpenProjectStand(Hull.Patrol,exit.X,exit.Y))) continue;
                     var cargo=encounter.Load;
                     var path=RidgeConvoy.Plan(paid,Hull.Worker,cargo.X,cargo.Y,exit.X,exit.Y);
-                    if(path!=null && Duel.CrossesDeck(paid,j,cargo.X,cargo.Y,path) &&
-                        RidgeConvoy.Plan(paid,Hull.Worker,exit.X,exit.Y,encounter.HomeCrew.X,encounter.HomeCrew.Y)!=null &&
-                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Gun.X,encounter.Gun.Y,encounter.Park.X,encounter.Park.Y)!=null &&
-                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Enemy.X,encounter.Enemy.Y,encounter.Observe.X,encounter.Observe.Y)!=null)
-                        return (i,j,end,first,far,encounter);
+                    if(path==null || !Duel.CrossesDeck(paid,j,cargo.X,cargo.Y,path) ||
+                        RidgeConvoy.Plan(paid,Hull.Worker,exit.X,exit.Y,encounter.HomeCrew.X,encounter.HomeCrew.Y)==null ||
+                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Gun.X,encounter.Gun.Y,encounter.Park.X,encounter.Park.Y)==null ||
+                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Enemy.X,encounter.Enemy.Y,encounter.Observe.X,encounter.Observe.Y)==null)
+                        continue;
+                    var service=occupied==null ? null : Receiver(occupied,paid,i,j,end,exit,builder,encounter);
+                    if(occupied==null || service.HasValue) return (i,j,end,first,far,encounter,service);
                 }
                 return null;
             }
@@ -127,8 +184,14 @@ namespace Crossing
             var live=d.View(bank);
             var map=live.Layout;
             const int goods=7;
-            var (entry,link,linkEnd,first,far,encounter)=PairFor(map,d) ??
-                throw new InvalidOperationException($"Occupied tactical bypass unavailable on {map.Code}");
+            int founder=Own(d,bank,Hull.Worker).Id;
+            string readyToBuild=RidgeSiting.Ready(live,founder,Hull.Base);
+            Require(readyToBuild.Length==0,$"Cannot commission a forward HQ on {map.Code} seat {bank}: {readyToBuild}");
+            var (entry,link,linkEnd,first,far,encounter,service)=PairFor(map,d) ??
+                throw new InvalidOperationException($"No occupied tactical bypass with a receiving HQ on {map.Code} seat {bank}: " +
+                    $"{receiverLots} supported lots, {receiverDoors} accessible receiving frontages, " +
+                    $"{receiverRoutes} with both routes intact. {receiverRefusal}");
+            var (receiver,workFace)=service!.Value;
             var stand=encounter.HomeCrew;
             var preview=map.WithGround(map.OpenMask.With(link),link,first,map.ClearedMask,farY:far);
             var exit=preview.Approach(link,linkEnd);
@@ -136,44 +199,11 @@ namespace Crossing
             Require(d.OpenProjectStand(Hull.Worker,exit.X,exit.Y) &&
                 d.OpenProjectStand(Hull.Patrol,exit.X,exit.Y),$"Blocked landing on {map.Code} bank {bank}");
             int builder, other, gun, enemy, guard, load, exposed;
-            int founder=Own(d,bank,Hull.Worker).Id;
             int Place(int seat,Hull kind,(int X,int Y) p,bool ore=false)
             {
                 Require(d.OpenProjectStand(kind,p.X,p.Y),$"No open {kind} stand at {p} on {map.Code}");
                 return d.StageCrossingActor(seat,kind,p.X,p.Y,ore);
             }
-            // The founding HQ can be kilometres away. Build a forward HQ
-            // beside the route, on a real foundation with a fitted work face.
-            RidgeSite Receiver()
-            {
-                var ground=d.OccupiedFixtureGround;
-                var inner=preview.BridgeAnchor(link,1-linkEnd);
-                long dx=exit.X-inner.X,dy=exit.Y-inner.Y;
-                bool Inland((int X,int Y) pt)=>(pt.X-exit.X)*dx+(pt.Y-exit.Y)*dy>0;
-                int limit=8*RidgeMap.BridgeHalfWidth;
-                var pickup=map.PickupAt(HomeNode(live.HomePad),SlotCount/2);
-                foreach(var p in SurveyStands(map,exit))
-                {
-                    if(Math.Max(Math.Abs(p.X-exit.X),Math.Abs(p.Y-exit.Y))>limit) break;
-                    if(!Inland(p)) continue;
-                    var hq=RidgeSiting.Site(ground,0,bank,Hull.Base,p.X,p.Y);
-                    if(!ground.Fits(hq) || RidgeConvoy.Blocks(hq,Hull.Worker,exit.X,exit.Y)) continue;
-                    var received=preview.WithPassages(preview.OpenMask.Without(entry))
-                        .WithSites(preview.Structures.Append(hq).ToArray(),preview.Supports);
-                    bool north=hq.ToLocal(pickup.X,pickup.Y).Y<0;
-                    var door=hq.Delivery(Duel.ReceivingLane(hq,pickup,north,SlotCount/2),north);
-                    if(RidgeConvoy.Plan(received,Hull.Worker,exit.X,exit.Y,door.X,door.Y)==null) continue;
-                    foreach(var face in hq.WorkFrontage(ground))
-                    {
-                        if(!Inland(face) || !d.OpenForStage(founder,face.X,face.Y) ||
-                            !d.OpenProjectStand(Hull.Worker,face.X,face.Y)) continue;
-                        d.StageReach(founder,face);
-                        if(RidgeSiting.Probe(d.View(bank),founder,Hull.Base,p.X,p.Y)=="") return hq;
-                    }
-                }
-                throw new InvalidOperationException($"No forward HQ on {map.Code} bank {bank}");
-            }
-            RidgeSite receiver;
             using (new Scenario.Edit(d))
             {
                 builder=Place(bank,Hull.Worker,RidgeBridgePermit.BridgeFace(map,link,linkEnd,first,far,Hull.Worker,0));
@@ -183,7 +213,9 @@ namespace Crossing
                 guard=Place(bank,Hull.Patrol,encounter.Guard);
                 load=Place(bank,Hull.Worker,encounter.Load,true);
                 exposed=Place(rival,Hull.Worker,encounter.Exposed);
-                receiver=Receiver();
+                d.StageReach(founder,workFace);
+                var refusal=RidgeSiting.Probe(d.View(bank),founder,Hull.Base,receiver.X,receiver.Y);
+                Require(refusal.Length==0,$"Forward HQ no longer qualifies after staging on {map.Code}: {refusal}");
             }
 
             static bool Private(DuelView v)=>v.Units.All(c=>c.Seat==v.Seat ||
