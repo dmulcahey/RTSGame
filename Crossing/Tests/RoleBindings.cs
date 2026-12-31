@@ -389,8 +389,8 @@ namespace Crossing
         }
 
         // The packaged catalogue fixes the order, defaults, units and edit scopes.
-        // Only storage-dependent maxima can vary across builds. Check them against
-        // the actual consumers before excluding them from the fixed fingerprints.
+        // Capacity and survey-space maxima can change independently of the
+        // catalogue. Verify those bounds before comparing its fixed metadata.
         private static void CheckRoleExports()
         {
             static string Sha(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -400,6 +400,26 @@ namespace Crossing
             {
                 var f = RidgeConfig.Setting(i);
                 string max = f.Max.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (f.Key == "outerLimit")
+                {
+                    // The v20 reference predates physical survey IDs above the byte range.
+                    // Retain the original reference for every other field and export line.
+                    const int priorMaximum = 255;
+                    Require(f.Max == RidgeMap.MaxPassages && f.Initial == RidgeConfig.InitialFieldPermits &&
+                        f.Max > priorMaximum, "Field bridge permits do not follow the survey bound");
+                    foreach (int limit in new[] { priorMaximum, priorMaximum + 1, f.Max })
+                        Require(RidgeConfig.Standard.TrySet(i, limit, out var rules) &&
+                            RidgeConfig.TryParse(rules.Encode(), out var canonical) && canonical.OuterLimit == limit &&
+                            RidgeConfig.TryImportText(rules.ExportText(), out var named, out _) && named.Equals(canonical),
+                            $"Field bridge permit bound failed to round-trip at {limit}");
+                    Require(!RidgeConfig.Standard.TrySet(i, checked(f.Max + 1), out _),
+                        "Field bridge permits accepted a value outside the survey bound");
+                    string line = FormattableString.Invariant($"# {f.Label} [{f.Min}..{f.Max}] step {f.Step} live\nouterLimit={f.Initial}\n");
+                    Require(current.Contains(line, StringComparison.Ordinal), "Field bridge permit export misstates the bound");
+                    current = current.Replace(line, line.Replace($"..{max}]", $"..{priorMaximum}]", StringComparison.Ordinal),
+                        StringComparison.Ordinal);
+                    max = priorMaximum.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
                 bool site = f.Key=="siteLimit" || f.Stat==RidgeStat.BuildingLimit;
                 if (site || f.Key is "capacity" or "queueLimit")
                 {
