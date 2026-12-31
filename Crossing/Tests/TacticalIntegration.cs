@@ -635,7 +635,8 @@ namespace Crossing
             d.OccupiedFixtureGround.Overhead(p.X,p.Y)==RidgeMap.Canopy.Open;
 
         private static ((int X,int Y) Watch,(int X,int Y) Hidden,(int X,int Y) Visible) TacticalCrest(
-            Duel d,int seat,Hull observer,int distance,int march)
+            Duel d,int seat,Hull observer,int distance,int march,
+            Func<(int X,int Y),(int X,int Y),(int X,int Y),bool>? accepts=null)
         {
             var map=d.OccupiedFixtureGround;
             var opening=d.TacticalCrestOpeningRanges();
@@ -662,7 +663,8 @@ namespace Crossing
                         !RidgeConvoy.Clear(map,Hull.Patrol,visible.X,visible.Y,hidden.X,hidden.Y) ||
                         !d.TacticalProbeSight(seat,observer,eye,1-seat,Hull.Patrol,visible) ||
                         observer==Hull.Patrol && (!d.TacticalCrestCanFire(seat,eye,visible) ||
-                            !d.TacticalCrestStationary(seat,eye,visible,hidden))) continue;
+                            !d.TacticalCrestStationary(seat,eye,visible,hidden)) ||
+                        accepts!=null && !accepts(eye,hidden,visible)) continue;
                     return (eye,hidden,visible);
                 }
             }
@@ -835,6 +837,49 @@ namespace Crossing
                 $"regroup {arrival}, stalls {stalls}, delivery, evacuation, paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
         }
 
+        private static ((int X,int Y) Eye,(int X,int Y) Start,(int X,int Y) End) RainCrest(Duel d)
+        {
+            var map=d.OccupiedFixtureGround;
+            var cfg=d.Config;
+            var observer=d.View(0);
+            double stride=(double)cfg.Speed(Hull.Patrol,d.View(1).Own)/Duel.Rate;
+            long rain=RidgeAdvance.Observe(cfg,cfg.WeatherTicks,observer.Own,Hull.Scout,
+                observer.Fit,observer.NetworkActive).Range.Limit;
+            ((int X,int Y) Eye,(int X,int Y) Start,(int X,int Y) End) route=default;
+            bool Fits((int X,int Y) eye,(int X,int Y) hidden,(int X,int Y) visible)
+            {
+                int dx=Math.Sign(visible.X-hidden.X),dy=Math.Sign(visible.Y-hidden.Y);
+                int low=0,high=Math.Abs(visible.X-hidden.X)+Math.Abs(visible.Y-hidden.Y);
+                (int X,int Y) At(int offset)=>(hidden.X+dx*offset,hidden.Y+dy*offset);
+                bool Day((int X,int Y) p)=>d.TacticalProbeSight(0,Hull.Scout,eye,1,Hull.Patrol,p);
+                // Find adjacent blocked and visible points on the occupied
+                // transect, then leave margin on both sides of the first step.
+                while(high-low>1)
+                {
+                    int mid=low+(high-low)/2;
+                    if(Day(At(mid))) high=mid;
+                    else low=mid;
+                }
+                int first=high-Math.Max(1,(int)(stride/2));
+                var start=At(first);
+                if(first<0 || first+Math.Ceiling(stride*cfg.RepairTicks)>Math.Abs(visible.X-hidden.X)+Math.Abs(visible.Y-hidden.Y) ||
+                    map.FireLine(eye.X,eye.Y,start.X,start.Y) ||
+                    !map.Visible(eye.X,eye.Y,start.X,start.Y) || !map.WoodlandSight(eye.X,eye.Y,start.X,start.Y) ||
+                    !OpenGround(d,Hull.Patrol,start)) return false;
+                for(int tick=1;tick<=cfg.RepairTicks;tick++)
+                {
+                    var p=At(first+(int)Math.Round(tick*stride));
+                    long x=(long)p.X-eye.X,y=(long)p.Y-eye.Y;
+                    if(x*x+y*y<=rain*rain || !Day(p) || !OpenGround(d,Hull.Patrol,p)) return false;
+                }
+                route=(eye,start,visible);
+                return true;
+            }
+            int approach=2*RidgeMap.ReliefPitch;
+            TacticalCrest(d,0,Hull.Scout,cfg.Sight(Hull.Scout)-RidgeMap.ReliefPitch,approach,Fits);
+            return route;
+        }
+
         private static (byte[] Opening,byte[] Packets) RainVolley(RidgeMap board,int speed,bool survive)
         {
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
@@ -860,16 +905,12 @@ namespace Crossing
             }
             for(int s=0;s<2;s++)
                 Require(watch.Observe(s).Units.Any(c=>c.Id==hands[1-s]),"Daytime sight control");
-            // An unrelated scout on the shelf watches another crew step just
-            // inside a tangent. Rain then takes it out of observation again.
-            int X(int metres)=>OriginX-metres*1000;
-            int row=Enumerable.Range(0,(MaxY-MinY)/1000+1).Select(i=>MinY+1000*i)
-                .First(y=>board.Clear(X(162),y,X(194),y) && board.Visible(X(162),y,X(194),y));
-            int eye=d.SpanFixture(0,Hull.Scout,0,0);
-            int traveller=d.SpanFixture(1,Hull.Patrol,0,0);
-            d.SetObserverFixture(eye,(X(162),row));
-            d.SetObserverFixture(traveller,(X(186),row));
-            March(d,1,traveller,(X(182),row));
+            // An isolated scout sees the moving patrol cross a real crest's
+            // sight boundary before rain reduces the scout's range.
+            var route=RainCrest(d);
+            d.StageCrossingActor(0,Hull.Scout,route.Eye.X,route.Eye.Y);
+            int traveller=d.StageCrossingActor(1,Hull.Patrol,route.Start.X,route.Start.Y);
+            March(d,1,traveller,route.End);
             Require(watch.Observe(0).Units.All(c=>c.Id!=traveller),"Crest did not screen the traveller");
             // Normal playback takes three reads. Accelerated playback can
             // cross multiple ticks in a frame, including the sight change.
