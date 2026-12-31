@@ -436,7 +436,7 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
                 serialParallelEquivalence="unmeasured")
 
 
-def attach_saved_situations(coverage, catalogue):
+def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
     by_selector = {selector: route for route in coverage["routes"].values()
                    for selector in route["cataloguedSelectors"]}
     unbound = []
@@ -447,6 +447,24 @@ def attach_saved_situations(coverage, catalogue):
         else:
             route.setdefault("savedSituations", {})[selector] = inputs
     coverage["savedSituationSelectorsWithoutCataloguedBinding"] = sorted(unbound)
+
+    bound_sources = set()
+    for selector, route in by_selector.items():
+        direct = scenario_inputs.get(selector)
+        authors = {name: scenario_inputs[name] for name in catalogue.get(selector, ()) if name in scenario_inputs}
+        if direct is None and not authors:
+            continue
+        sources = {selector: direct, **authors} if direct is not None else authors
+        for name, groups in sources.items():
+            for group, leaves in groups.items():
+                for leaf in leaves:
+                    path = workspace.relative(f"Crossing/Tests/Fixtures/Scenarios/{group}/{leaf}")
+                    workspace.require(workspace.is_digest(sealed_files.get(path)),
+                                      f"Missing sealed scenario input for {name}: {path}")
+        evidence = route.setdefault("scenarioInputs", {})
+        evidence[selector] = dict(direct=direct or {}, savedSituationAuthors=authors)
+        bound_sources.update(sources)
+    coverage["scenarioInputBindingsWithoutCataloguedConsumer"] = sorted(scenario_inputs.keys() - bound_sources)
 
 
 def opening_inventory(catalogue, official):
@@ -973,7 +991,7 @@ def main():
     portable, held, blocked, gameplay = inventory(catalogue, discovered["inventory"])
     coverage = gameplay["dispatchCoverage"]
     attach_saved_situations(coverage, workspace.situation_catalogue(
-        workspace.input_path(root, workspace.SITUATION_CATALOGUE).read_bytes()))
+        workspace.input_path(root, workspace.SITUATION_CATALOGUE).read_bytes()), catalogue["scenarioInputs"], seal["files"])
     native = {key for key in portable if discovered["inventory"][key]["provider"] == "native"}
     if not opts.allow_native:
         blocked.update({key: "native-checks runner not selected" for key in native})
