@@ -61,8 +61,101 @@ namespace Crossing
 
             int paths=0;
             var checkpoint=new Duel(deployment).CaptureCheckpoint();
-            ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
+            try
+            {
+                ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
+            }
+            catch(InvalidOperationException failure) when(failure.Data["Actual"]!=null)
+            {
+                // An independently swept continuation can explain a direct
+                // search failure. It cannot pass the production assertion.
+                try { CheckScoutTies(land,from,target); }
+                catch(Exception evidence) when(HostRecordings.OptionalCaptureError(evidence))
+                { Console.WriteLine($"SCOUT candidate witness rejected: {evidence.Message}"); }
+                throw;
+            }
             Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
+        }
+
+        private static void CheckScoutTies(RidgeMap land,(int X,int Y) from,(int X,int Y) goal)
+        {
+            const Hull hull=Hull.Scout;
+            var portals=land.ConvoyWalls(hull).Portals;
+            if(portals==null || !land.TryRegion(from.X,from.Y,out var origin) ||
+                !land.TryRegion(goal.X,goal.Y,out var destination)) return;
+            var spans=new HashSet<int>();
+            var turns=new HashSet<(int X,int Y)>();
+            AddTurns(origin);
+            if(!origin.Equals(destination)) AddTurns(destination);
+            foreach(ref readonly var road in land.TravelApproaches)
+            {
+                if(!spans.Contains(road.Span)) continue;
+                Add((road.X,road.Y));
+                Add((road.TX,road.TY));
+            }
+            // Inspect two fixed transects through the middle first. A dry
+            // tie is legal, and no nominated turn requires using its deck.
+            int dx=goal.X-from.X,dy=goal.Y-from.Y;
+            double length=Battlefield.Length(dx,dy);
+            if(length==0 || turns.Count<4) return;
+            var quoted=new Dictionary<((int X,int Y) From,(int X,int Y) To),Battlefield.Leg>();
+            foreach(int side in new[]{-1,1})
+            {
+                double offset=side*Battlefield.CornerRows.District;
+                var waypoints=new List<(int X,int Y)> { from };
+                var unused=new HashSet<(int X,int Y)>(turns);
+                foreach(double fraction in new[]{.35,.45,.55,.65})
+                {
+                    double x=from.X+fraction*dx-offset*dy/length;
+                    double y=from.Y+fraction*dy+offset*dx/length;
+                    var turn=unused.OrderBy(p=>Battlefield.Length(p.X-x,p.Y-y)).ThenBy(p=>p.X).ThenBy(p=>p.Y).First();
+                    waypoints.Add(turn);
+                    unused.Remove(turn);
+                }
+                waypoints.Add(goal);
+                var routes=new Stack<(int X,int Y)>?[waypoints.Count-1];
+                // Bound the diagnostic to three short interior queries per
+                // transect, then ask for its two terminal legs only if viable.
+                for(int i=1;i<routes.Length-1;i++) Quote(i);
+                if(routes.Skip(1).Take(routes.Length-2).Any(path=>path==null)) continue;
+                Quote(0);
+                Quote(routes.Length-1);
+                if(routes.Any(path=>path==null)) continue;
+                var joined=new Stack<(int X,int Y)>(routes.SelectMany(path=>path!).Reverse());
+                double metres=CheckSurveySegments(land,joined,from,goal,hull,"joined scout witness ")/1000;
+                Console.WriteLine($"SCOUT verified joined witness lengthM={metres:F0} turns={joined.Count}");
+                return;
+
+                void Quote(int index)
+                {
+                    var a=waypoints[index];var b=waypoints[index+1];
+                    if(!quoted.TryGetValue((a,b),out var leg))
+                    {
+                        leg=RidgeConvoy.PlanLeg(null,land,hull,a.X,a.Y,b.X,b.Y);
+                        quoted.Add((a,b),leg);
+                    }
+                    routes[index]=leg.AsStack();
+                    Console.WriteLine($"SCOUT tie {a} -> {b} {leg.Resolution}");
+                }
+            }
+            Console.WriteLine("SCOUT no joined witness from the tested ties");
+
+            void AddTurns(RidgeMap.LandRegion region)
+            {
+                foreach(ref readonly var leg in portals!.Outgoing(region))
+                {
+                    if(!leg.Turns || !RidgeConvoy.Clear(land,hull,leg.From.Turn.X,leg.From.Turn.Y,
+                        leg.To.Turn.X,leg.To.Turn.Y)) continue;
+                    spans.Add(leg.Span);
+                    Add(leg.From.Turn);
+                    Add(leg.To.Turn);
+                }
+            }
+
+            void Add((int X,int Y) point)
+            {
+                if(point!=from && point!=goal && RidgeConvoy.Fits(land,hull,point.X,point.Y)) turns.Add(point);
+            }
         }
 
         private static void CheckAdmission(int seed)
