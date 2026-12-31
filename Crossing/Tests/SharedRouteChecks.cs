@@ -3986,47 +3986,53 @@ internal sealed class SharedRouteChecks
         // This check compares route storage. Give both searches the same
         // occupied authority even across processes and fresh invocations.
         var authority=DuelChecks.FreezeSupplyGeometry(RidgeMap.Reference);
-        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority);
-        var commit=new Directive(Maneuver.Commit,1);
-        Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
-        // A cliff or tree sends the march through the terrain solver before
-        // the corner search. Only the staged cut should obstruct this lane.
-        var survey=game.TestTravelDeposits(1);
-        var home=survey.Structures.ToList().Single(site=>site.Seat==1 && site.Kind==Hull.Base);
         const int leg=6000,cutDepth=1400;
-        (int Centre,int Start,int Goal,int Y) DeliveryLane()
+        // Pick only by geometric preconditions, before any order, price
+        // or cache result can influence which delivery is exercised.
+        (Duel Game,int Centre,int Start,int Goal,int Y) DeliveryLane()
         {
-            // Search both flanks of the actual receiver, not its suggested
-            // pad. The trip, staged cut and cold route assertions stay fixed.
-            int wall=survey.Scale.Wall(Hull.Worker),stride=2*wall+1;
-            int around=cutDepth+wall+1;
-            int distance=survey.Scale.Gap(Hull.Sifter,Hull.Thimble);
-            int arrival=(int)Math.Ceiling(Math.Sqrt(2)*distance)+2;
-            // Only the approach to the door is traversed. The carrier must
-            // never be required to drive through the middle of the rig.
-            var rig=new RidgeSite(0,1,Hull.Sifter,0,-arrival,scale:survey.Scale);
-            int doorY=RidgeConvoy.Door(rig,Hull.Thimble,3).Y;
+            var commit=new Directive(Maneuver.Commit,1);
             int straight=0,chutes=0;
-            for(int shift=0;shift<=home.HalfY;shift+=stride)
-            foreach(int y in shift==0 ? new[]{home.Y} : new[]{home.Y-shift,home.Y+shift})
-            for(int offset=0;offset<=2*home.HalfX;offset+=stride)
-            foreach(int side in new[]{1,-1})
+            var inspected=new HashSet<int>();
+            for(int draw=0;draw<authority.PairedDrawCount;draw++)
             {
-                int centre=home.X+side*(home.HalfX+leg+stride+offset);
-                int start=centre+side*leg,goal=centre-side*leg;
-                if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y)) continue;
-                straight++;
-                if(!RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y+doorY)) continue;
-                chutes++;
-                foreach(int laneY in new[]{y-around,y+around})
-                    if(RidgeConvoy.Clear(survey,Hull.Worker,start,y,start,laneY) &&
-                        RidgeConvoy.Clear(survey,Hull.Worker,start,laneY,goal,laneY) &&
-                        RidgeConvoy.Clear(survey,Hull.Worker,goal,laneY,goal,y))
-                        return (centre,start,goal,y);
+                if(!inspected.Add(authority.PairedHomes(draw).Second)) continue;
+                var candidate=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority,deployments:draw);
+                Require(candidate.Apply(0,commit) && candidate.Apply(1,commit),"Route admission");
+                var survey=candidate.TestTravelDeposits(1);
+                var home=survey.Structures.ToList().Single(site=>site.Seat==1 && site.Kind==Hull.Base);
+                // Search both flanks of the actual receiver, not its suggested
+                // pad. The trip, staged cut and cold route assertions stay fixed.
+                int wall=survey.Scale.Wall(Hull.Worker),stride=2*wall+1;
+                int around=cutDepth+wall+1;
+                int distance=survey.Scale.Gap(Hull.Sifter,Hull.Thimble);
+                int arrival=(int)Math.Ceiling(Math.Sqrt(2)*distance)+2;
+                // Only the approach to the door is traversed. The carrier must
+                // never be required to drive through the middle of the rig.
+                var rig=new RidgeSite(0,1,Hull.Sifter,0,-arrival,scale:survey.Scale);
+                int doorY=RidgeConvoy.Door(rig,Hull.Thimble,3).Y;
+                for(int shift=0;shift<=home.HalfY;shift+=stride)
+                foreach(int y in shift==0 ? new[]{home.Y} : new[]{home.Y-shift,home.Y+shift})
+                for(int offset=0;offset<=2*home.HalfX;offset+=stride)
+                foreach(int side in new[]{1,-1})
+                {
+                    int centre=home.X+side*(home.HalfX+leg+stride+offset);
+                    int start=centre+side*leg,goal=centre-side*leg;
+                    if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y)) continue;
+                    straight++;
+                    if(!RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y+doorY)) continue;
+                    chutes++;
+                    foreach(int laneY in new[]{y-around,y+around})
+                        if(RidgeConvoy.Clear(survey,Hull.Worker,start,y,start,laneY) &&
+                            RidgeConvoy.Clear(survey,Hull.Worker,start,laneY,goal,laneY) &&
+                            RidgeConvoy.Clear(survey,Hull.Worker,goal,laneY,goal,y))
+                            return (candidate,centre,start,goal,y);
+                }
             }
-            throw new InvalidOperationException($"Missing clear 12 m delivery lane at {home.X},{home.Y} on {survey.Code}: {straight} straight, {chutes} chute approaches, no bypass");
+            throw new InvalidOperationException($"Missing clear 12 m delivery lane on {authority.Code}: {inspected.Count} homes, {straight} straight, {chutes} chute approaches, no bypass");
         }
         var lane=DeliveryLane();
+        var game=lane.Game;
         int cy=lane.Y;
         int worker=game.StageScaleActor(1,Hull.Worker,(lane.Start,cy));
         var (hostCut,cut)=game.StageRouteCut(1,lane.Centre,cy,cutDepth);
