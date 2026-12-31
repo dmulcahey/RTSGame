@@ -250,8 +250,14 @@ namespace Crossing
             }
         }
 
-        private readonly record struct PowerCutLot(int X, int Y, int Turn, (int X, int Y) Door = default)
+        private readonly struct PowerCutLot
         {
+            internal readonly int X, Y, Turn;
+            internal readonly (int X, int Y) Door;
+
+            internal PowerCutLot(int x, int y, int turn, (int X, int Y) door = default) =>
+                (X, Y, Turn, Door) = (x, y, turn, door);
+
             internal (int X, int Y) At(int dx, int dy) => Turn switch
             {
                 0 => (X + dx, Y + dy),
@@ -333,7 +339,7 @@ namespace Crossing
                 }
                 foreach (var door in first.WorkFrontage(completed))
                     if (Stand(Hull.Worker, door) && ClearOfPatient(door, patient) && ClearOfPatient(door, next))
-                        return lot with { Door = door };
+                        return new PowerCutLot(lot.X, lot.Y, lot.Turn, door);
                 return null;
             }
         }
