@@ -264,8 +264,8 @@ class RosterStorage(unittest.TestCase):
             except ValueError:
                 return None
 
-        def pair_extent(source, start, count):
-            # A pair of Int32 values takes eight bytes. A count must resolve
+        def pair_extent(source, start, count, max_pairs):
+            # The caller accounts for both coordinates. A count must resolve
             # to a visible constant or a fixed rule on the simulation clock.
             # A mutable call argument cannot establish an allocation bound.
             base = re.fullmatch(r'(\w+)(?:\+\d+)?', count)
@@ -285,12 +285,12 @@ class RosterStorage(unittest.TestCase):
                    for scope in scopes[:-1]):
                 return False
             if count.isdecimal():
-                return 0 < int(count) <= 64
+                return 0 < int(count) <= max_pairs
             visible = ' '.join(scopes)
             local = re.findall(r'\bconst\s+int\s+' + name + r'\s*=\s*(\d+)\s*;', visible)
             try:
                 if len(local) == 1:
-                    return 0 < limits.integer(count, {name: int(local[0])}, name) <= 64
+                    return 0 < limits.integer(count, {name: int(local[0])}, name) <= max_pairs
                 if (re.search(r'\bMath\b(?!\s*\.)|\b(?:var|int)\s+Rate\b', source) or
                         re.search(r'\b\w+\s+' + name + r'\b(?!\s*=>)', visible)):
                     return False
@@ -299,7 +299,7 @@ class RosterStorage(unittest.TestCase):
                 rate = limits.constants(declared(duel, 'Duel'))['Rate']
                 ticks = limits.integer(rate, {}, 'Duel.Rate')
                 extent = limits.integer(''.join(property_expression.split()), {'Rate': ticks}, name)
-                return 0 < limits.integer(count, {name: extent}, name) <= 64
+                return 0 < limits.integer(count, {name: extent}, name) <= max_pairs
             except (IndexError, KeyError, ValueError):
                 return False
 
@@ -372,11 +372,20 @@ class RosterStorage(unittest.TestCase):
                     if count != surface_size or not fixed_surface(source, match.start(), caller):
                         yield match.group()
                     continue
+                # Two ints per trail cell (256 bytes), or at most four ints
+                # per graph cell (512 bytes) even on a large traffic retry.
+                if (kind == '(int,int)' and count == 'SmallGraph' and caller == 'RidgeTraversal.cs'
+                        and not re.search(r'\b\w+\s+@?SmallGraph\b', source)
+                        and fixed_member(owner, 'Battlefield', count, graph_cells)):
+                    continue
                 # Apply the same 512-byte pair budget to literals, named
                 # tuples and local constants. A literal may not bypass a
                 # narrower contract by taking the byte-mask path.
-                pair = ''.join(unnamed.split()) == '(int,int)'
-                if pair and pair_extent(source, match.start(), count):
+                pair = ''.join(unnamed.split())
+                if pair in ('(int,int)', '(double,double)'):
+                    pair_bytes = 2 * limits.SIZE['int'] if pair == '(int,int)' else 2 * 8
+                    if not pair_extent(source, match.start(), count, 512 // pair_bytes):
+                        yield match.group()
                     continue
                 if count.isdecimal():
                     # Keep the dedicated consumer checks for the native
@@ -439,12 +448,6 @@ class RosterStorage(unittest.TestCase):
                                 else fixed_member(layout_source, 'RidgeLayout', slots[2], 5)):
                             continue
                 # Battlefield's closed-end searches have fixed local budgets.
-                # Two ints per trail cell (256 bytes), or at most four ints
-                # per graph cell (512 bytes) even on a large traffic retry.
-                if (kind == '(int,int)' and count == 'SmallGraph' and caller == 'RidgeTraversal.cs'
-                        and not re.search(r'\b\w+\s+@?SmallGraph\b', source)
-                        and fixed_member(owner, 'Battlefield', count, graph_cells)):
-                    continue
                 if (caller == 'Battlefield.cs' and kind == 'int' and re.fullmatch(r'\w+', count)
                         and len(re.findall(r'\b\w+\s+@?SmallGraph\b', source)) == 1
                         and not re.search(r'\bMath\b(?!\s*\.)', source)
@@ -596,10 +599,13 @@ class RosterStorage(unittest.TestCase):
         self.assertTrue(list(unsafe(cue, caller='Other.cs')))
         escort = (core/'RidgeEscort.cs').read_text()
         self.assertFalse(list(unsafe(escort, caller='RidgeEscort.cs')))
-        for pair in ('(int,int)', '(int X, int Y)'):
-            for extent in (1, 33, 64, 65, 256):
+        for pair, maximum in (('(int,int)', 64), ('(int X, int Y)', 64),
+                              ('(double,double)', 32), ('(double X, double Y)', 32)):
+            for extent in (1, 32, 33, 64, 65, 256):
                 sample = f'stackalloc {pair}[{extent}]'
-                self.assertEqual(bool(list(unsafe(sample))), extent > 64, sample)
+                self.assertEqual(bool(list(unsafe(sample))), extent > maximum, sample)
+            self.assertTrue(list(unsafe(f'stackalloc {pair}[units.Count]')))
+        self.assertTrue(list(unsafe('stackalloc Stride[6]')))
         for changed in (
                 escort.replace('const int directions=32;', 'const int directions=64;'),
                 escort.replace('const int directions=32;', '\n#if NEVER\nconst int directions=32;\n#endif\n'),
