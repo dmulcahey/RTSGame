@@ -9,9 +9,10 @@ internal static partial class NetworkChecks
 {
     // Corrupt a genuine packet after encoding, then exercise the outgoing
     // guard separately, so either direction can fail independently.
-    internal static void RejectParticipation(DuelView source,string label,int? winner=null,int? retired=null)
+    internal static void RejectParticipation(DuelView source,string label,int? winner=null,int? retired=null,
+        RidgeMap? preparedSurvey=null)
     {
-        var changed=RoundTrip(source);
+        var changed=RoundTrip(source,preparedSurvey:preparedSurvey);
         if(winner.HasValue) changed.Winner=winner.Value;
         if(retired.HasValue)
         {
@@ -31,7 +32,7 @@ internal static partial class NetworkChecks
             w.Write(changed.HostileMask);
             w.Write(changed.SightMask);
             w.Write(changed.ControlMask);
-        });
+        },preparedSurvey:preparedSurvey);
         using var sink=new BinaryWriter(Stream.Null);
         try { DuelWire.WriteView(sink,changed); }
         catch(InvalidDataException) { return; }
@@ -937,26 +938,34 @@ namespace Crossing
             Console.WriteLine($"PASS bounded profile {count*sites} live sites and {live} shared + {remembered} stale, saved and decoded");
         }
 
-        private static void CheckResult(Duel game)
+        private static RidgeMap CheckResult(Duel game)
         {
             var state=game.SaveState();
             var restored=Duel.RestoreState(state);
             Require(state.SequenceEqual(restored.SaveState()),"Result changed in a checkpoint");
+            // Decode the first full report cold. Only that public survey may
+            // be shared. Each seat and the restored match get a fresh reader.
+            RidgeMap? survey=null;
             for(int seat=0;seat<game.SeatCount;seat++)
             {
-                var packet=SeatPacket(game.View(seat),out var view);
-                Require(view.Winner==game.Winner && view.ActiveMask==game.ActiveMask &&
+                var source=game.View(seat);
+                var packet=SeatPacket(source,out var view,preparedSurvey:survey);
+                survey??=view.Layout.Survey;
+                Require(!survey.HasPrivateDeposits && !ReferenceEquals(source.Layout.Survey,survey) &&
+                    ReferenceEquals(view.Layout.Survey,survey) && view.Winner==game.Winner && view.ActiveMask==game.ActiveMask &&
                     view.DeadPosition==game.View(seat).DeadPosition &&
-                    packet.SequenceEqual(SeatPacket(restored.View(seat))),"Result changed in a private packet");
+                    packet.SequenceEqual(SeatPacket(restored.View(seat),out _,preparedSurvey:survey)),
+                    "Result changed in a private packet");
             }
+            return survey ?? throw new InvalidOperationException("No independent seat report.");
         }
 
-        private static void RejectResult(Duel game,int viewer,int winner,string label)
+        private static void RejectResult(Duel game,int viewer,int winner,string label,RidgeMap survey)
         {
             var bytes=game.CorruptResult(winner);
             RejectRecording(()=>Duel.CheckpointFormat(bytes,game.Scale),label+" in a seek");
-            RejectRecording(()=>Duel.RestoreState(bytes),label+" in a restore");
-            NetworkChecks.RejectParticipation(game.View(viewer),label,winner);
+            RejectRecording(()=>Duel.RestoreState(bytes,game.Scale,game.CheckpointTerrain),label+" in a restore");
+            NetworkChecks.RejectParticipation(game.View(viewer),label,winner,preparedSurvey:survey);
         }
 
         private static void TeamSettlement()
@@ -965,11 +974,11 @@ namespace Crossing
             var concede=new Directive(Maneuver.Concede);
             const int representative=2,teammate=3;
             Require(team.Apply(0,concede) && team.Apply(1,concede) && team.Winner==representative,"Team settlement");
-            CheckResult(team);
-            RejectResult(team,0,teammate,"higher surviving representative");
-            RejectResult(team,0,RidgeOutcome.Draw,"draw with a sole surviving team");
-            RejectResult(team,0,RidgeOutcome.Playing,"ongoing match with a sole surviving team");
-            RejectRecording(()=>Duel.RestoreState(team.CorruptResult(RidgeOutcome.Draw,dead:true)),
+            var survey=CheckResult(team);
+            RejectResult(team,0,teammate,"higher surviving representative",survey);
+            RejectResult(team,0,RidgeOutcome.Draw,"draw with a sole surviving team",survey);
+            RejectResult(team,0,RidgeOutcome.Playing,"ongoing match with a sole surviving team",survey);
+            RejectRecording(()=>Duel.RestoreState(team.CorruptResult(RidgeOutcome.Draw,dead:true),team.Scale,team.CheckpointTerrain),
                 "dead position with a sole surviving team");
         }
 
@@ -984,7 +993,7 @@ namespace Crossing
             Require(stalled.Winner==RidgeOutcome.Draw && stalled.View(0).DeadPosition &&
                 stalled.ActiveMask==stalled.Participants.All,"Missing contested dead position");
             CheckResult(stalled);
-            RejectRecording(()=>Duel.RestoreState(stalled.CorruptResult(dead:false)),"unexplained contested draw");
+            RejectRecording(()=>Duel.RestoreState(stalled.CorruptResult(dead:false),stalled.Scale,stalled.CheckpointTerrain),"unexplained contested draw");
         }
 
         private static void RetiredSiteAndClinic()
@@ -1063,18 +1072,20 @@ namespace Crossing
             var opening=game.View(viewer);
             Require(opening.Units.Any(u=>u.Seat==seen && u.Kind==Hull.Base),"Missing hostile HQ witness");
             var foreign=game.View(other);
-            var bytes=SeatPacket(opening,out var decoded);
+            var bytes=SeatPacket(opening,out var decoded,previous:null);
+            var survey=decoded.Layout.Survey;
             Require(decoded.Seat==viewer && decoded.Hostile(other) && !decoded.Controls(other) &&
                 decoded.Participants.SequenceEqual(opening.Participants) &&
                 decoded.Units.All(u=>u.Seat!=other) && decoded.HomeFor(other)==-1 &&
                 !RidgeRoster.PairedLobby(decoded,decoded.Own,false),"mixed seat became a lobby peer or shared a faction's private view");
             game.CheckViewerRows(decoded);
             NetworkChecks.RejectRosterFields(opening,other);
-            RejectResult(game,viewer,viewer,"victory in a contested FFA");
-            NetworkChecks.RejectParticipation(opening,"live contact from a retired seat",retired:seen);
-            RejectRecording(()=>Duel.RestoreState(game.CorruptResult(active:game.ActiveMask & ~(1<<seen))),
+            RejectResult(game,viewer,viewer,"victory in a contested FFA",survey);
+            NetworkChecks.RejectParticipation(opening,"live contact from a retired seat",retired:seen,preparedSurvey:survey);
+            RejectRecording(()=>Duel.RestoreState(game.CorruptResult(active:game.ActiveMask & ~(1<<seen)),
+                game.Scale,game.CheckpointTerrain),
                 "saved live actor from a retired seat");
-            RejectResult(game,viewer,RidgeOutcome.Draw,"contested draw without a dead position");
+            RejectResult(game,viewer,RidgeOutcome.Draw,"contested draw without a dead position",survey);
 
             const int epoch=47;
             using var sender=new ReportChanges();

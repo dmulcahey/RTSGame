@@ -119,7 +119,8 @@ namespace Crossing
             int version = Header(io,null,scale,out _,out int speed);
             var rules = Setup(io, null, out var roster, out var starts, out _);
             MatchStream.Check(expectedRules == null || rules.Equals(expectedRules), "Incompatible opening rule digest.");
-            if (opening.Roster == null)
+            var originalRoster = opening.Roster;
+            if (originalRoster == null)
             {
                 opening.Roster=roster;
                 opening.Speed=speed;
@@ -130,13 +131,11 @@ namespace Crossing
                     MatchStream.Check((uint)opening.PairedDraw<RidgeMap.MaxHomelands*(RidgeMap.MaxHomelands-1),
                         "Invalid paired opening index.");
                 }
-                if(starts!=null)
-                    opening.Deployment=DeploymentFor(roster,opening.Terrain.Restore(scale),rules,starts);
             }
             else
             {
                 MatchStream.Check(opening.Speed==speed, "Projectile speed changed during replay.");
-                MatchStream.Check(roster.SameAs(opening.Roster), "Participant roster changed during replay.");
+                MatchStream.Check(roster.SameAs(originalRoster), "Participant roster changed during replay.");
                 opening.Terrain!.Check(io);
                 if(roster.Paired) MatchStream.Check(io.Number()==opening.PairedDraw,
                     "Paired opening changed during replay.");
@@ -147,8 +146,12 @@ namespace Crossing
                         MatchStream.Check(starts[seat].Equals(deployment[seat]), "Deployment changed during replay.");
                 }
             }
-            // A pair stores its mutable home layout before the clock.
+            // An explicit roster's clock and outcome can be checked before
+            // compiling its opening terrain. A pair stores mutable home
+            // layout before the clock.
             if(!roster.Paired) ClockState(io,null,roster);
+            if(originalRoster==null && starts!=null)
+                opening.Deployment=DeploymentFor(roster,opening.Terrain!.Restore(scale),rules,starts);
             return version;
         }
 
@@ -258,8 +261,8 @@ namespace Crossing
 
         internal static Duel RestoreState(byte[] checkpoint) => RestoreState(checkpoint, RidgeScale.Default);
 
-        internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale) =>
-            RestoreState(checkpoint,scale,checkpoint.Length,null,null);
+        internal static Duel RestoreState(byte[] checkpoint, RidgeScaleSnapshot scale, RidgeMap? survey = null) =>
+            RestoreState(checkpoint,scale,checkpoint.Length,null,null,survey);
 
         private static Duel RestoreState(byte[] checkpoint,RidgeScaleSnapshot scale,int length,bool? staged,int? seed,
             RidgeMap? survey=null)
