@@ -137,6 +137,14 @@ namespace Crossing
                 recipes.Add("prerequisite-assembly-bay", Define(DuelChecks.AuthorPrerequisiteAssembly,
                     "Commissioned powered assembly bay before any purchase", DuelChecks.AtPrerequisiteAssemblyCut,
                     historyInputs:4, verifyHistory:DuelChecks.VerifyPrerequisiteAssemblyHistory));
+                recipes.Add("harvest-sight-survey", Define(DuelChecks.AuthorHarvestSightSurvey,
+                    "Dense reserve before the first live pose and injected survey failure",
+                    DuelChecks.AtHarvestSightSurveyCut));
+                foreach (bool fog in new[] { false, true })
+                    recipes.Add(fog ? "harvest-sight-fog" : "harvest-sight-open",
+                        Define(() => DuelChecks.AuthorHarvestSightGather(fog),
+                            "Ready harvest crew before the first Gather",
+                            (d, x) => x.Fog == fog && DuelChecks.AtHarvestSightGatherCut(d, x)));
                 recipes.Add("harvest-recorded-supply", Define(DuelChecks.AuthorHarvestRecordedSupply,
                     "Commissioned receivers and paid Thimble before loading", DuelChecks.AtHarvestRecordedSupplyCut,
                     historyInputs:5, verifyHistory:DuelChecks.VerifyHarvestRecordedSupplyHistory));

@@ -881,6 +881,11 @@
     ],
     "DuelChecks.ExtendedRoster": [
       "eight-seat-coastal"
+    ],
+    "DuelChecks.HarvestSightChecks": [
+      "SurveySeatChecks",
+      "GatherOpen",
+      "GatherFog"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

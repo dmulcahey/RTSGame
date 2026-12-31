@@ -1279,6 +1279,7 @@ class Batches(unittest.TestCase):
             "ROSTER_COMBAT": {"DuelChecks.RosterCombat": ["FieldRelations.Dislodge", "RosterTruce.PendingShot"]},
             "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
             "HARVEST_LANES": {"DuelChecks.HarvestLaneChecks": ["FrontierReceivingTraffic", "ReservationOrders"]},
+            "HARVEST_SIGHT": {"DuelChecks.HarvestSightChecks": ["SurveySeatChecks", "GatherFog"]},
             "ROSTER_FINAL": {"DuelChecks.PairedFinal": ["loser-0", "loser-1"]},
             "ROSTER_AI": {"DuelChecks.RosterControllers": ["eight-ai", "mixed-eight"]},
             "ROSTER_TEAMS": {"DuelChecks.RosterTeams": ["SharedFormationLimits", "8-seats.sight-true.control-true"]},

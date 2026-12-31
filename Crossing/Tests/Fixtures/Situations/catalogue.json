@@ -103,6 +103,15 @@
     "HARVEST_LANES.RecordedSupply": [
       "harvest-recorded-supply"
     ],
+    "HARVEST_SIGHT.GatherFog": [
+      "harvest-sight-fog"
+    ],
+    "HARVEST_SIGHT.GatherOpen": [
+      "harvest-sight-open"
+    ],
+    "HARVEST_SIGHT.SurveySeatChecks": [
+      "harvest-sight-survey"
+    ],
     "PACKET_CHANGES.Combat": [
       "packet-combat"
     ],
