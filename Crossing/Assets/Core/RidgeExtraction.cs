@@ -93,7 +93,8 @@ namespace Crossing
         // Quote the same working face for a player preview, a bot and an
         // accepted assignment. Only allied destinations reserve a stand.
         internal static HarvestLeg HarvestRoute(RidgeHarvestFacts v,Contact mover,int node,
-            Contact? source=null,(int X,int Y)? avoid=null)
+            Contact? source=null,(int X,int Y)? avoid=null,
+            Func<RidgeMap,int,int,Stack<(int X,int Y)>?>? approach=null)
         {
             bool risk=((source??mover).Flags&OrderFlags.Direct)!=0;
             var mask=v.Layout.OpenMask;
@@ -161,7 +162,7 @@ namespace Crossing
                 if(best.Path!=null && (p.RearBlocked!=blocked || p.Bound>=length*length)) break;
                 bool checkSafety=!risk && FrontierCampus.Applies(mover.X,mover.Y,p.X,p.Y);
                 if(checkSafety && unsafeDeparture) continue;
-                var path=v.Approach(board,mover,source,departure,p.X,p.Y);
+                var path=approach==null ? v.Approach(board,mover,source,departure,p.X,p.Y) : approach(board,p.X,p.Y);
                 if(path==null) continue;
                 double cost=RidgeStanding.RouteLength(mover.X,mover.Y,path);
                 if(cost>=length || checkSafety && !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
@@ -389,22 +390,101 @@ namespace Crossing
             u.ServiceAt=Tick;
         }
 
+        private bool ActiveHarvestPickup(int node) => (uint)node<layout.DrySites && layout.Active(Config,node);
+
+        private bool ReplaceHarvestPickup(Unit u,RidgeHarvestFacts facts,Func<RidgeMap,int,int,Stack<(int X,int Y)>?>? approach=null)
+        {
+            var leg=RidgeActions.HarvestRoute(facts,HarvestContact(u),u.NodeId,null,
+                u.Slot<0 ? null : (u.DeliveryX,u.DeliveryY),approach);
+            if(leg.Path==null) return false;
+            HarvestTravel(u,leg);
+            return true;
+        }
+
+        // Plan the backing leg from the same seat's survey and disclosed
+        // traffic. The ordered commit still tests every actual displacement.
+        private bool HarvestRetreatClear(Unit u,RidgeMap board,int x,int y,CandidateGrid? index)
+        {
+            if(!RidgeConvoy.Clear(board,u.Kind,u.X,u.Y,x,y,TravelHeading(u))) return false;
+            Span<uint> rows=index==null ? default : index.Selection();
+            index?.Detours(rows,this,u,TrafficX,TrafficY);
+            var scan=new CandidateRows(rows,units.Count,index==null ? default : index.OtherMedium(false));
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var other=units[i];
+                if(other==u || other.Health<=0 || other.Speed<=0 || RidgeStats.Marine(other.Kind)) continue;
+                int gap=Gap(u,other);
+                if(!RidgeFleet.Obstructs(other.X,other.Y,u.X,u.Y,x,y,gap) &&
+                    !RidgeFleet.Obstructs(other.MapX,other.MapY,u.MapX,u.MapY,x,y,gap)) continue;
+                if(RidgeVisible(u.Seat,other) && !AlignedTrafficClear(u,x,y,other,(other.X,other.Y))) return false;
+            }
+            foreach(var room in quarters)
+                if(RampPassenger(room) is Unit guest && BlocksRamp(guest,u,x,y,true) && RidgeVisible(u.Seat,guest))
+                    return false;
+            return true;
+        }
+
+        // A slight sidestep resets the generic stall counter, even though a
+        // parked ally still obstructs the final loading leg. Try another
+        // admitted face on the work cadence without moving the parked crew.
+        private bool RecoverBlockedHarvestPickup(Unit u,Unit blocker)
+        {
+            if(searches==0 || u.Retry>Tick || Tick<u.ServiceAt || u.RouteHeld ||
+                u.State!=Work.Gather || !RidgeDesigns.Industrial(u.Kind) || u.Cargo!=0 ||
+                u.Slot<0 || u.Path is not { Count:1 } || !ActiveHarvestPickup(u.NodeId) ||
+                blocker.Seat!=u.Seat || blocker.Path is { Count:>0 }) return false;
+            --searches;
+            u.ServiceAt=Tick+Rate;
+            using var lease=new DetourScratch(this);
+            var traffic=lease.Boxes;
+            var facts=HarvestFacts(u.Seat,u.NodeId);
+            var index=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
+            int gap=Gap(u,blocker)+2,x=blocker.MapX,y=blocker.MapY;
+            var parked=(L:x-gap,T:y-gap,R:x+gap,B:y+gap);
+            (int X,int Y)? departure=null;
+            if(TrafficHit(u.X,u.Y,u.X,u.Y,parked))
+            {
+                departure=LeaveSquare(u,blocker,keepDestination:false,
+                    sweep:(rx,ry)=>HarvestRetreatClear(u,facts.Layout,rx,ry,index));
+                if(!departure.HasValue) return false;
+            }
+            double sx=departure?.X ?? u.X,sy=departure?.Y ?? u.Y;
+            Parked(u,sx,sy,index,traffic,keepDestination:false,except:blocker);
+            traffic.Add(parked);
+            int heading=TravelHeading(u);
+            Stack<(int X,int Y)>? Approach(RidgeMap board,int tx,int ty)
+            {
+                if(departure is {} back && !RidgeConvoy.Clear(board,u.Kind,u.X,u.Y,back.X,back.Y,heading)) return null;
+                var path=RidgeConvoy.Plan(this,board,u.Kind,sx,sy,tx,ty,traffic,heading);
+                if(path!=null && departure is {} first) path.Push(first);
+                return path;
+            }
+            return ReplaceHarvestPickup(u,facts,Approach) && RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
+        }
+
         private void HarvestPickup(Unit u)
         {
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
             watchActivity?.Mark(u.Key,Participation.Economy);
 #endif
-            if(!layout.Active(Config,u.NodeId)) { ReleaseTask(u); return; }
+            if(!ActiveHarvestPickup(u.NodeId)) { ReleaseTask(u); return; }
             if(u.Slot<0 || u.Path?.Count>0)
             {
                 if(Tick<u.ServiceAt || u.Slot>=0 && u.Stalled<2*Rate) return;
-                var leg=RidgeActions.HarvestRoute(HarvestFacts(u.Seat),HarvestContact(u),u.NodeId,null,
-                    u.Slot<0 ? null : (u.DeliveryX,u.DeliveryY));
-                if(leg.Path!=null) HarvestTravel(u,leg);
-                else
+                if(u.Slot>=0 && u.Path is { Count:1 } path)
                 {
-                    RidgeStop(u);
-                    u.Slot=-1;
+                    var step=new Stride(u.X,u.Y,path.Peek(),u.Speed);
+                    if(Conflict(u,step.X,step.Y) is Unit blocker && blocker.Seat==u.Seat &&
+                        !(blocker.Path?.Count>0))
+                    {
+                        if(searches==0 || u.Retry>Tick) u.ServiceAt=Math.Max(Tick+Rate,u.Retry);
+                        else RecoverBlockedHarvestPickup(u,blocker);
+                        return;
+                    }
+                }
+                if(!ReplaceHarvestPickup(u,HarvestFacts(u.Seat,u.NodeId)))
+                {
+                    if(u.Slot<0) RidgeStop(u);
                     u.ServiceAt=Tick+Rate;
                     u.Standby=Standby.NoLane;
                 }

@@ -5,6 +5,24 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal string FreightPickupBlock(int id)
+        {
+            var actor=Find(id)!;
+            var next=actor.Path is { Count:>0 } path ? path.Peek() : (actor.DeliveryX,actor.DeliveryY);
+            var stride=new Stride(actor.X,actor.Y,next,actor.Speed);
+            var ground=CurrentPassages;
+            var blocker=Conflict(actor,stride.X,stride.Y);
+            string blockedBy=blocker==null ? "none" : $"{blocker.Id}/{blocker.Seat}/{blocker.Kind} at {(blocker.MapX,blocker.MapY)}";
+            return $"node={actor.NodeId}, face={actor.Slot}, delivery={(actor.DeliveryX,actor.DeliveryY)}, " +
+                $"turns={actor.Path?.Count ?? 0}, next={next}, stride=({stride.X:F3},{stride.Y:F3}), " +
+                $"heading={TravelHeading(actor)}, goal bearing={RidgeConvoy.Bearing(stride.VX,stride.VY)}, " +
+                $"walkable={Walkable(actor,stride.X,stride.Y)}, can turn={ground.TurnClear(actor.Kind,actor.X,actor.Y,actor.X,actor.Y)}, " +
+                $"blocker={blockedBy}, retry={actor.Retry}, stalled={actor.Stalled}, steering={actor.Turn}/{actor.AvoidId}, service={actor.ServiceAt}";
+        }
+    }
+
     public static partial class DuelChecks
     {
         // Keep this oracle independent of the movement tile index and
@@ -106,40 +124,76 @@ namespace Crossing
         // strip in both directions. Recheck the final pickup and the return.
         private static void LongWorkerPassage()
         {
-            var map=RidgeMap.Generate(0,false).ForDeployment();
+            var survey=RidgeMap.Generate(0,false);
+            var map=survey.ForDeployment();
             var rules=RidgeConfig.Standard;
             int pad=map.PairedHomes(0).First;
             var home=RidgeHomestead.Opening(map,0,pad,rules);
             Require(home.Allowed,"Missing founding crew "+map.Code);
             var start=home.Crew[SlotCount];
-            // Select a remote pickup from independent survey connectivity.
-            // The pathfinder must still prove every turn in both directions.
-            var end=Enumerable.Range(0,map.DrySites)
-                .Where(id=>id!=HomeNode(pad) && !map.CoastNode(id) && map.TrySite(id,out _) && map.Active(rules,id))
-                .Select(id=>map.PickupAt(id,SlotCount-1))
-                .Where(p=>map.MainlandAccess(pad,p.X,p.Y) &&
-                    RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y) &&
-                    !RidgeConvoy.Clear(map,Hull.Worker,start.X,start.Y,p.X,p.Y))
-                .OrderByDescending(p=>Math.Abs(start.X-p.X)+Math.Abs(start.Y-p.Y)).First();
-            foreach(var (a,b) in new[]{(start,end),(end,start)})
+            // Select on surveyed connectivity before invoking the pathfinder.
+            bool Detour(RidgeMap ground,int district,(int X,int Y) a,(int X,int Y) b) =>
+                ground.MainlandAccess(district,a.X,a.Y) && ground.MainlandAccess(district,b.X,b.Y) &&
+                RidgeConvoy.Fits(ground,Hull.Worker,a.X,a.Y) && RidgeConvoy.Fits(ground,Hull.Worker,b.X,b.Y) &&
+                !RidgeConvoy.Clear(ground,Hull.Worker,a.X,a.Y,b.X,b.Y) &&
+                !RidgeConvoy.Clear(ground,Hull.Worker,b.X,b.Y,a.X,a.Y);
+            (int X,int Y)? RemotePickup(RidgeMap ground,int district,(int X,int Y) crew) =>
+                Enumerable.Range(0,ground.DrySites)
+                    .Where(id=>id!=HomeNode(district) && !ground.CoastNode(id) && ground.TrySite(id,out _) && ground.Active(rules,id))
+                    .Select(id=>ground.PickupAt(id,SlotCount-1))
+                    .OrderByDescending(p=>Math.Abs(crew.X-p.X)+Math.Abs(crew.Y-p.Y))
+                    .Where(p=>Detour(ground,district,crew,p)).Select(p=>((int X,int Y)?)p).FirstOrDefault();
+            var original=RemotePickup(map,pad,start);
+            if(original is { } pickup) { Prove(map,start,pickup); return; }
+            Console.WriteLine($"CONTROL {map.Code} first offered home {pad} has no non-direct shared-mainland remote pickup");
+
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var seen=new System.Collections.Generic.HashSet<(RidgeStart,RidgeStart)>();
+            var authority=Scenario.Situation.Proposals(survey);
+            for(int draw=0;draw<map.PairedDrawCount;draw++)
             {
-                var route=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y);
-                if(route==null) throw new Exception($"Missed worker detour {map.Code} {a} -> {b}");
-                var previous=a;
-                foreach(var p in route)
+                var deployment=RidgeDeployment.CreatePair(roster,authority,rules,draw);
+                if(!seen.Add((deployment[0],deployment[1]))) continue;
+                var occupied=OccupiedPair(deployment);
+                for(int seat=0;seat<roster.Count;seat++)
                 {
-                    Require(RidgeConvoy.Clear(map,Hull.Worker,previous.X,previous.Y,p.X,p.Y) &&
-                        !map.Blocked(p.X,p.Y),$"Invalid detour leg {map.Code} {previous} -> {p}");
-                    previous=p;
+                    int district=deployment[seat].Pad;
+                    var crew=deployment.Home(seat).Crew[SlotCount];
+                    if(RemotePickup(occupied,district,crew) is not { } remote) continue;
+                    Prove(occupied,crew,remote);
+                    return;
                 }
-                Require(previous==b,$"Wrong worker destination {map.Code} {previous} != {b}");
+            }
+
+            // Some districts have only the founding deposit. Keep a real
+            // loading face and a surveyed, connected distant approach.
+            var loading=map.PickupAt(HomeNode(pad),SlotCount-1);
+            var approach=map.MainlandSites(pad)
+                .OrderByDescending(p=>Math.Abs(loading.X-p.X)+Math.Abs(loading.Y-p.Y))
+                .Where(p=>Detour(map,pad,p,loading)).Select(p=>((int X,int Y)?)p).FirstOrDefault();
+            if(approach is not { } stand)
+                throw new InvalidOperationException($"No worker detour to a real pickup on {map.Code} after {seen.Count} distinct occupied draws");
+            Prove(map,stand,loading);
+
+            static void Prove(RidgeMap map,(int X,int Y) start,(int X,int Y) end)
+            {
+                foreach(var (a,b) in new[]{(start,end),(end,start)})
+                {
+                    var route=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y);
+                    if(route==null) throw new Exception($"Missed worker detour {map.Code} {a} -> {b}");
+                    var previous=a;
+                    foreach(var p in route)
+                    {
+                        Require(RidgeConvoy.Clear(map,Hull.Worker,previous.X,previous.Y,p.X,p.Y) &&
+                            !map.Blocked(p.X,p.Y),$"Invalid detour leg {map.Code} {previous} -> {p}");
+                        previous=p;
+                    }
+                    Require(previous==b,$"Wrong worker destination {map.Code} {previous} != {b}");
+                }
+                Console.WriteLine($"PASS {map.Code} Worker followed a surveyed detour both ways between {start} and {end}");
             }
         }
 
-        // Reuse a paid opening so the known site layer, occupied support,
-        // starter pickup and hull are those of an ordinary freight order.
-        // A search miss here used to deny a real same-district approach. The
-        // workers' routes alone cannot certify a Thimble or its turns.
         // The occupied guard used to move a few millimetres and
         // appear 4.48 m higher on the side of the deck. Both endpoints
         // were free, and the prepared travel box also certified the hop.
@@ -192,38 +246,112 @@ namespace Crossing
             Console.WriteLine($"PASS {survey.Code} occupied Patrol reached the raised deck at {game.Tick} without a side entry");
         }
 
+        // Use a paid opening so the occupied ground, known starter pickup
+        // and hull are those of an ordinary freight order.
         private static void FreightPassage(int seed)
         {
             const int bank=1;
             const Hull kind=Hull.Thimble;
             var survey=RidgeMap.Generate(seed,false);
             if(seed==68231) RaisedDeckApproach(survey);
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Freight readiness");
-            Advance(game,1);
+            var authority=Scenario.Situation.Proposals(survey);
+            Duel Open(int draw)
+            {
+                var live=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority,deployments:draw);
+                Require(live.Apply(0,Ready) && live.Apply(1,Ready),"Freight readiness");
+                Advance(live,1);
+                return live;
+            }
+            (int Span,(int X,int Y) Near,(int X,int Y) Far)? Footing(RidgeMap m,int home,(int X,int Y) source) =>
+                (from i in Enumerable.Range(0,m.PublicCount)
+                 from e in new[]{0,1}
+                 let near=m.Approach(i,e)
+                 let far=m.Approach(i,1-e)
+                 where m.Open(i) && m.MainlandAccess(home,near.X,near.Y) &&
+                     RidgeConvoy.Clear(m,kind,near.X,near.Y,far.X,far.Y) &&
+                     RidgeConvoy.Clear(m,kind,far.X,far.Y,near.X,near.Y) &&
+                     !RidgeConvoy.Clear(m,Hull.Procession,near.X,near.Y,far.X,far.Y)
+                 orderby Math.Abs(near.X-source.X)+Math.Abs(near.Y-source.Y)
+                 select ((int,(int,int),(int,int))?)(i,near,far)).FirstOrDefault();
+
+            var game=Open(0);
+            var initial=game.View(bank);
+            if(Footing(initial.Layout,initial.HomePad,initial.Layout.Pad(initial.HomePad))==null)
+            {
+                Console.WriteLine($"CONTROL {seed}/{initial.Layout.Code} requested draw 0, occupied home {initial.HomePad}: no fitted public crossing in its mainland");
+                var original=game.Deployment!;
+                var seen=new System.Collections.Generic.HashSet<(RidgeStart,RidgeStart)> { (original[0],original[1]) };
+                int chosen=-1,home=-1;
+                for(int draw=1;draw<authority.PairedDrawCount;draw++)
+                {
+                    var deployment=RidgeDeployment.CreatePair(game.Participants,authority,game.Config,draw);
+                    int district=deployment[bank].Pad;
+                    if(!seen.Add((deployment[0],deployment[1]))) continue;
+                    var occupied=OccupiedPair(deployment);
+                    if(Footing(occupied,district,occupied.Pad(district))==null) continue;
+                    chosen=draw;
+                    home=district;
+                    break;
+                }
+                Require(chosen>=0,$"{seed} has no fitted public approach after checking {seen.Count} distinct occupied draws");
+                game=Open(chosen);
+                Require(game.View(bank).HomePad==home && game.View(bank).Layout.SurveyStamp==initial.Layout.SurveyStamp,
+                    "Selected freight draw changed its survey or occupied district");
+            }
             Order(game,bank,Maneuver.Train,Own(game,bank,Hull.Base).Id,(int)kind);
             Until(game,game.Config.Duration(kind)+Duel.Rate,
                 ()=>game.View(bank).Units.Any(c=>c.Seat==bank && c.Kind==kind),"Thimble was not trained");
             int id=Own(game,bank,kind).Id;
             var view=game.View(bank);
             int ore=HomeNode(view.HomePad);
+            string quote=RidgeActions.HarvestQuote(new RidgeHarvestFacts(view,ore),Actor(game,bank,id),ore,out var pickup);
+            Require(view.KnownSeam(ore) && quote.Length==0 && pickup.Path!=null,
+                $"{seed} home {view.HomePad} has no authorized Thimble pickup: {quote}");
+            var parked=seed==4 ? view.ReportedContact(14) : null;
+            Require(seed!=4 || parked is { Seat:bank, Kind:Hull.Worker, X:1195100, Y:26900 },
+                "Lost the original seed-4 allied blocker");
             Order(game,bank,Maneuver.Gather,id,ore);
-            Until(game,Duel.Rate*60,()=>Actor(game,bank,id).Cargo>0,"Freight pickup stalled");
+            var loaded=Actor(game,bank,id);
+            Require(loaded.NodeId==ore && loaded.State==Work.Gather &&
+                (loaded.TargetX,loaded.TargetY)==(pickup.X,pickup.Y) && game.HarvestSample(id).Face==pickup.Face,
+                "Initial Gather did not commit the quoted pickup");
+            int Travel((int X,int Y) goal)=>OrderedTravelTicks(game,bank,id,goal)+
+                (game.OrderedNorth(id).Length+1)*2*Duel.Rate;
+            int pickupBudget=Math.Max(60*Duel.Rate,Travel((pickup.X,pickup.Y))+game.Config.GatherTicks);
+            int lastMotion=game.Tick;
+            var selected=(pickup.X,pickup.Y);
+            string? arrival=null;
+            for(int tick=0;tick<pickupBudget && loaded.Cargo==0;tick++)
+            {
+                game.Step();
+                var next=Actor(game,bank,id);
+                if((next.X,next.Y)!=(loaded.X,loaded.Y)) lastMotion=game.Tick;
+                loaded=next;
+                if(loaded.Cargo==0 && loaded.NodeId==ore) selected=(loaded.TargetX,loaded.TargetY);
+                if(arrival==null && Battlefield.Length(loaded.TargetX-loaded.X,loaded.TargetY-loaded.Y)<=
+                    (double)loaded.Speed/Duel.Rate)
+                    arrival=$"tick {game.Tick} at {(loaded.X,loaded.Y)}, work={loaded.WorkTicks}; {game.FreightPickupBlock(id)}";
+            }
+            if(loaded.Cargo<=0)
+                throw new InvalidOperationException($"{seed} home {view.HomePad} pickup {(pickup.X,pickup.Y)} stalled after {pickupBudget} ticks: " +
+                    $"position {(loaded.X,loaded.Y)}, target {(loaded.TargetX,loaded.TargetY)}, {loaded.State}/{loaded.Standby}, " +
+                    $"held={loaded.RouteHeld}, work={loaded.WorkTicks}, last motion tick {lastMotion} of {game.Tick}; {game.FreightPickupBlock(id)}. " +
+                    $"First approach within one stride: {arrival ?? "not reached"}");
+            Require(At(loaded,selected),"Thimble did not pick up at the last admitted loading face");
+            if(parked!=null)
+            {
+                var ally=Actor(game,bank,parked.Id);
+                Require(selected!=(pickup.X,pickup.Y) && (ally.X,ally.Y,ally.TargetX,ally.TargetY,ally.State,ally.Duty)==
+                    (parked.X,parked.Y,parked.TargetX,parked.TargetY,parked.State,parked.Duty),
+                    "Thimble did not change its blocked face or displaced the allied worker");
+            }
             Order(game,bank,Maneuver.Stop,id);
             var truck=Actor(game,bank,id);
             var known=game.View(bank);
             var m=known.Layout;
             var source=(truck.X,truck.Y);
-            var choices=from i in Enumerable.Range(0,m.PublicCount)
-                        from e in new[]{0,1}
-                        let near=m.Approach(i,e)
-                        let far=m.Approach(i,1-e)
-                        where m.Open(i) && m.MainlandAccess(known.HomePad,near.X,near.Y) &&
-                            RidgeConvoy.Clear(m,kind,near.X,near.Y,far.X,far.Y) &&
-                            !RidgeConvoy.Clear(m,Hull.Procession,near.X,near.Y,far.X,far.Y)
-                        orderby Math.Abs(near.X-source.X)+Math.Abs(near.Y-source.Y)
-                        select (i,near,far);
-            var (span,end,other)=choices.First();
+            var (span,end,other)=Footing(m,known.HomePad,source) ??
+                throw new InvalidOperationException($"{seed} occupied home {known.HomePad} has no fitted public freight approach at loading");
             Require(truck.Cargo>0 && truck.Cargo==view.Remaining[ore]-known.Remaining[ore] &&
                 RidgeConvoy.Clear(m,kind,end.X,end.Y,other.X,other.Y) &&
                 !RidgeConvoy.Clear(m.WithPassages(m.OpenMask.Without(span)),kind,end.X,end.Y,other.X,other.Y) &&
@@ -245,7 +373,15 @@ namespace Crossing
                 }
                 Require(at==b,$"Wrong freight destination {m.Code} {at} expected {b}");
             }
-            March(game,bank,id,end);
+            foreach(var point in new[]{end,source})
+            {
+                Scenario.Order(game,bank,new Directive(Maneuver.March,id,point.X,point.Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+                Until(game,Travel(point),()=>At(Actor(game,bank,id),point),
+                    $"Loaded Thimble could not reach {point} on {m.Code} span {span}");
+                Require(Actor(game,bank,id).Cargo==truck.Cargo,$"Freight changed cargo before returning on {m.Code}");
+            }
+            Console.WriteLine($"PASS {seed}/{m.Code} home {known.HomePad} carried {truck.Cargo} raw to span {span} and back");
         }
 
         internal static void TraversalChecks(int seed,bool compact)

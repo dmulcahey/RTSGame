@@ -1325,8 +1325,9 @@ namespace Crossing
         // inside its planning square. If neither tangent escapes, step back
         // to a legal face before planning around the parked unit. The step
         // back becomes a normal waypoint, never an instantaneous displacement.
-        private (int X, int Y)? LeaveSquare(Unit u, Unit v)
+        private (int X, int Y)? LeaveSquare(Unit u, Unit v,bool keepDestination=true,Func<int,int,bool>? sweep=null)
         {
+            bool Clear(int x,int y)=>sweep==null ? Walkable(u,x,y) && Conflict(u,x,y)==null : sweep(x,y);
             int gap = Gap(u, v);
             double dx = u.X - v.X, dy = u.Y - v.Y;
             if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > gap + 4) return null;
@@ -1334,8 +1335,8 @@ namespace Crossing
             // the turning circle. Keep a genuinely occupied goal pending.
             bool large=RidgeConvoy.Large(u.Kind);
             int margin=gap+3;
-            if(large ? Distance2(v,u.TargetX,u.TargetY)<=(long)margin*margin :
-                Math.Max(Math.Abs(u.TargetX-v.X),Math.Abs(u.TargetY-v.Y))<=margin) return null;
+            if(keepDestination && (large ? Distance2(v,u.TargetX,u.TargetY)<=(long)margin*margin :
+                Math.Max(Math.Abs(u.TargetX-v.X),Math.Abs(u.TargetY-v.Y))<=margin)) return null;
             if(large && dx*dx+dy*dy<(double)gap*gap)
             {
                 // A long chassis may be beside a parked rig, inside turning
@@ -1354,7 +1355,7 @@ namespace Crossing
                 {
                     int x=Round(u.X+fx*run),y=Round(u.Y+fy*run);
                     if(!RidgeHeading.SameAxis(RidgeConvoy.Bearing(x-u.X,y-u.Y),heading)) continue;
-                    if(Walkable(u,x,y) && Conflict(u,x,y)==null) return (x,y);
+                    if(Clear(x,y)) return (x,y);
                 }
                 return null;
             }
@@ -1364,7 +1365,7 @@ namespace Crossing
                 if ((across ? dx : dy) == 0) continue;
                 int x = across ? v.MapX + Math.Sign(dx) * (gap + 12) : u.MapX;
                 int y = across ? u.MapY : v.MapY + Math.Sign(dy) * (gap + 12);
-                if (Walkable(u, x, y) && Conflict(u, x, y) == null) return (x, y);
+                if(Clear(x,y)) return (x,y);
             }
             return null;
         }
@@ -2483,6 +2484,7 @@ namespace Crossing
 #endif
                 u.Stalled++;
                 int gap = Gap(u, blocker);
+                if(RecoverBlockedHarvestPickup(u,blocker)) return false;
                 if(u.Stalled==1 && u.Seat==blocker.Seat)
                 {
                     if(u.Cargo==0 && blocker.Cargo>0 && GiveWayToDelivery(u,blocker) ||
