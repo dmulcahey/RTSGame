@@ -56,11 +56,15 @@ BLOCKERS = MEASUREMENT_ONLY | {"The Crossing", "CrossingServer", "Meridian", "Un
             "Blender", "ShaderCompileWorker", "UnrealBuildTool", "UnityShaderCompiler",
             "UnityPackageManager", "zenserver", "Unity Hub Helper"}
 
-# Start conservatively until a matched calibration qualifies this host and
-# workload. Mixed reservations still share one host budget.
-INITIAL = dict(light=4, managed=4, native=3, editor=2, player=2, blender=2, gpu=1)
+# A soft CPU charge can follow observed demand for lightweight test work.
+# Memory, GPU and engine reservations remain hard, including during trials.
+TEST_CLASSES = frozenset(('light', 'managed', 'native'))
+SLOTS_PER_CPU = 3
+CPU_TARGET = 80
+ENGINE_LIMITS = dict(editor=2, player=2, blender=2, gpu=1)
 EXCLUSIVE = ('measure', 'calibration')
 CLASS_LIMIT = 'class limit'
+TEST_LIMIT = 'host test slot limit'
 WORKERS = dict(editor=3, player=1, blender=2, gpu=2)
 MIN_GAIN = 1.05
 MAX_SCATTER = .25
@@ -332,7 +336,7 @@ def _compatible(job, resource, project=None):
 
 def owned(resource=None, project=None):
     """Authenticate an active lease and, when requested, its resource class."""
-    if resource is not None and resource not in (*INITIAL, 'measure'):
+    if resource is not None and resource not in (*COST, 'measure'):
         raise ValueError('Unknown isolation class')
     job = _authenticate()
     _compatible(job, resource, project)
@@ -341,7 +345,7 @@ def owned(resource=None, project=None):
 
 def warm(data):
     """Default user headroom shared by admission and calibration."""
-    return (data['cpu_busy_pct'] >= 80 or data['memory_free_pct'] <= 20
+    return (data['cpu_busy_pct'] >= CPU_TARGET or data['memory_free_pct'] <= 20
             or data['compressed_growth_mib_s'] > 64 or (data['swap_growth_mib_s'] or 0) > 4
             or (data['disk_busy_pct'] or 0) >= 80 or (data['gpu_busy_pct'] or 0) >= 85
             or (data['pressure_level'] or 1) > 1)
@@ -454,23 +458,50 @@ def _finish(state, job, elapsed, result, scenario=None):
 
 def _cost(resource, workers):
     cpu, memory, gpu = COST[resource]
+    if resource in TEST_CLASSES:
+        # Reserve a share even between bursts. New starts additionally pay
+        # the full nominal CPU estimate against the most recent reading.
+        cpu = CPU_TARGET / (100 * SLOTS_PER_CPU)
     return [max(cpu, (workers or 0) if resource in WORKERS else 0), memory, gpu]
 
 
+def host_slot_ceiling(host):
+    return SLOTS_PER_CPU * host['cpu_count']
+
+
 def _budget(host):
-    return max(1, host['cpu_count'] * .8), host['memory_mib'] * .75, 1
+    return max(1, host['cpu_count'] * CPU_TARGET / 100), host['memory_mib'] * .75, 1
 
 
 def capacity(host, *costs):
     """Upper bound on simultaneous leases; each additional lease still has to fit."""
     minimum = map(min, zip(*costs, strict=True))
-    return min(math.floor(total / cost) for total, cost in zip(_budget(host), minimum, strict=True)
-               if cost)
+    return min(host_slot_ceiling(host), *(math.floor(total / cost)
+               for total, cost in zip(_budget(host), minimum, strict=True) if cost))
+
+
+def resource_limit(resource, host, row):
+    workers = row.get('workers', WORKERS.get(resource))
+    maximum = capacity(host, _cost(resource, workers))
+    return min(maximum, row.get('limit', ENGINE_LIMITS.get(resource, maximum)))
+
+
+def _cpu_room(active, prior, job, host, data, sampled):
+    # Charge each start only once per shared sensor interval. On the next
+    # reading its CPU usage is part of observed host load. Do not grow a
+    # whole wave on the same cached idle sample, or starve an older waiter.
+    def demand(item):
+        return max(COST[item['resource']][0], item['cost'][0])
+
+    unmeasured = math.fsum(demand(item) for item in active if item.get('admitted_sample') == sampled)
+    reserved = max((demand(item) for item in prior if item['resource'] in COST), default=0)
+    room = host['cpu_count'] * (CPU_TARGET - data['cpu_busy_pct']) / 100
+    return unmeasured + demand(job) + reserved <= room
 
 
 def require_capacity(resource, limit, workers, host):
     """Refuse impossible simultaneous targets before reserving a calibration window."""
-    if (resource not in INITIAL or type(limit) is not int or limit < 1
+    if (resource not in COST or type(limit) is not int or limit < 1
             or type(workers) is not int or not 1 <= workers <= host['cpu_count']
             or (resource not in WORKERS and workers != 1)):
         raise ValueError('Invalid isolation resource, concurrency or worker count')
@@ -487,7 +518,7 @@ def _fit(active, prior, cost, host, reduction):
     budget = _budget(host)
     for axis, maximum in enumerate(budget):
         reserved = max((job['cost'][axis] for job in prior), default=0)
-        taken = sum(job['cost'][axis] for job in active)
+        taken = math.fsum(job['cost'][axis] for job in active)
         allowed = max(cost[axis], maximum / (2 ** reduction))
         if cost[axis] > maximum or taken + cost[axis] + reserved > allowed:
             return False
@@ -502,7 +533,7 @@ def _missing_counters(resource, data):
 
 def require_counter_access(resource):
     """Check permission before preparing a cohort. Admission still samples live pressure."""
-    if resource in INITIAL and resource not in ('light', 'managed') and not _inherited():
+    if resource in COST and resource not in ('light', 'managed') and not _inherited():
         # The first sample needs no history to identify denied Darwin counters.
         data = sample(None)
         if data['degraded']:
@@ -533,7 +564,7 @@ def _admit(state, job, lease, receipt):
         active = [item for item in active if item.get('trial') == trial]
     if any(item['resource'] in EXCLUSIVE or item.get('trial') and not trial for item in active + prior):
         return 'exclusive request ahead'
-    if resource in INITIAL:
+    if resource in COST:
         # Only a solitary compiler or light check can use partial readings.
         # Retry a cached partial sample under this launcher's permissions
         # before making a sharing decision. Waiting cannot grant access.
@@ -583,8 +614,19 @@ def _admit(state, job, lease, receipt):
             return room_reason
         if sum(item['resource'] == resource for item in active) >= limit:
             return CLASS_LIMIT
-        if not _fit(active, prior, job['cost'], hardware(), reduction):
+        host = hardware()
+        tests = sum(item['resource'] in TEST_CLASSES for item in active)
+        if resource in TEST_CLASSES and tests >= host_slot_ceiling(host):
+            return TEST_LIMIT
+        if not _fit(active, prior, job['cost'], host, reduction):
             return 'aggregate CPU, memory or GPU budget'
+        # The first eligible request can start on a quiet queue. A cheaper
+        # class cannot repeatedly take this exception ahead of a waiter.
+        has_tests = tests or resource in TEST_CLASSES or any(
+            peer['resource'] in TEST_CLASSES for peer in prior)
+        if has_tests and (active or prior) and not _cpu_room(
+                active, prior, job, host, data, state['sampled']):
+            return 'waiting for CPU headroom'
         if game_slot:
             # The queue shares a one-second reading. Catch a lost opening
             # before taking the GPU lease, on the original queue deadline.
@@ -599,6 +641,8 @@ def _admit(state, job, lease, receipt):
         fcntl.flock(lease, lock | fcntl.LOCK_NB)
     except BlockingIOError:
         return 'measurement lock in use'
+    if resource in COST:
+        job['admitted_sample'] = state['sampled']
     job['active'] = True
 
 
@@ -618,7 +662,7 @@ def _request(resource, project, trial, experiment):
         else:
             target = load_profile()['resources'].get(resource, {})
         workers = target.get('workers', WORKERS.get(resource)) if resource in WORKERS else None
-        job.update(project=_project(project), limit=target.get('limit', INITIAL[resource]),
+        job.update(project=_project(project), limit=max(1, resource_limit(resource, hardware(), target)),
                    workers=workers, cost=_cost(resource, workers))
     return job
 
@@ -817,7 +861,7 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                         break
                     except _lifecycle().ReservationOverlap as overlap:
                         blocked = time.monotonic()
-                        if not wait or resource not in INITIAL:
+                        if not wait or resource not in COST:
                             raise
                         needs_wait = overlap.wait_needed()
                         if pending is None:
@@ -853,7 +897,7 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                         # extend this yield. Enroll and drain normally on release.
                         if live_desk and not enrolled:
                             active = {j['lease'] for j in state['jobs']
-                                      if j['active'] and j['resource'] in INITIAL and not j.get('trial')}
+                                      if j['active'] and j['resource'] in COST and not j.get('trial')}
                             desk_owners = active if desk_owners is None else desk_owners & active
                         if enrolled:
                             job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
@@ -867,11 +911,12 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                     if not reason:
                         break
                     receipt['reason'] = reason
-                    contended = live_desk or resource in INITIAL and not trial
+                    contended = live_desk or resource in COST and not trial
                     peers = desk_owners or ()
-                    if contended and reason == CLASS_LIMIT:
+                    if contended and reason in (CLASS_LIMIT, TEST_LIMIT):
+                        classes = TEST_CLASSES if reason == TEST_LIMIT else (resource,)
                         peers = [item['lease'] for item in state['jobs']
-                                 if item['active'] and item['resource'] == resource]
+                                 if item['active'] and item['resource'] in classes]
                     _pause(receipt, min(4 if desk_owners else .20, _remaining(receipt, started, wait)), peers)
                 _same_project(project, job, source)
                 # A successful sensor pass can itself be late. Unwind the lease
@@ -933,7 +978,7 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
 
 @contextmanager
 def slot(resource='native', wait=0, project=None, *, landscape=False, live_desk=False, fresh_menu=None):
-    if resource not in (*INITIAL, 'measure'):
+    if resource not in (*COST, 'measure'):
         raise ValueError('Unknown isolation class')
     owner = _authenticate() if _inherited() else None
     if live_desk and owner:
@@ -1449,7 +1494,7 @@ def _other_blockers(*, trial, live_desk=False):
     if live_desk and parents.get(os.getpid()) != os.getppid():
         raise RuntimeError("Missing fresh menu owner in process survey")
     with _registry() as state:
-        owners = {job['pid']: job for job in state['jobs'] if job['active'] and job['resource'] in INITIAL}
+        owners = {job['pid']: job for job in state['jobs'] if job['active'] and job['resource'] in COST}
     busy = []
     for pid, name in tasks:
         # An outer peer must not hide this launcher's own exiting helpers.
@@ -1465,7 +1510,7 @@ def check(label):
     # It grants no permission to reuse that project's lease.
     owner = _authenticate() if _inherited() else {}
     # Calibration children need peer filtering, but they are timed too.
-    _check(label, owner.get('resource') in INITIAL, trial=bool(owner.get('trial')))
+    _check(label, owner.get('resource') in COST, trial=bool(owner.get('trial')))
 
 
 def check_live_desk(label, environment):
@@ -1537,7 +1582,7 @@ def main(argv):
             raise SystemExit('Incompatible player lease')
         result = command(argv[1:], declared_player=True)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
-    if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*INITIAL, *EXCLUSIVE):
+    if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*COST, *EXCLUSIVE):
         # A shell launcher calling 'owned' from a grandchild must see the
         # process tree even when the resource itself is an ordinary compiler.
         preflight(argv[1], descendants=True)
@@ -1552,7 +1597,7 @@ def main(argv):
     if argv[:1] == ['check'] and len(argv) == 2:
         return check(argv[1])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--resource', choices=(*INITIAL, 'measure'), default='native')
+    parser.add_argument('--resource', choices=(*COST, 'measure'), default='native')
     parser.add_argument('--diagnostic-workers', type=int, choices=(3, 6, 9, 12))
     parser.add_argument('--project', type=Path, help='isolated project directory (default: this checkout)')
     parser.add_argument('--wait', type=float, default=0, help='seconds to wait for admission')

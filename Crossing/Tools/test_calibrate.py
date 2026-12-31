@@ -85,7 +85,6 @@ class Calibration(unittest.TestCase):
         self.lifecycle.write_text('original')
         queue.SOURCES = (wrapper, Path(sensors.__file__), self.lifecycle)
         queue.hardware = lambda: dict(cpu_count=4, model='test')
-        queue.INITIAL = dict(light=4)
         queue.MIN_GAIN, queue.MAX_SCATTER = 1.05, .25
         queue.calibration_stamp = lambda name, row: 'fake-proof'
         queue.WORKERS = {}
@@ -238,6 +237,15 @@ class Calibration(unittest.TestCase):
         self.assertEqual(current['hardware'], queue.hardware())
 
     def test_wide_candidate_still_requires_equivalence_and_measured_overlap(self):
+        scheduler_path = str(Path(__file__).resolve().parents[2] / 'benchmark')
+        with patch.object(sys, 'path', [scheduler_path, *sys.path]):
+            import isolation as scheduler
+        host = dict(cpu_count=18, memory_mib=49152)
+        with patch.object(cal, 'isolation', scheduler):
+            self.assertEqual(cal.controls(host, 'light', [1, 54], 54)['levels'], [1, 54])
+            with self.assertRaisesRegex(ValueError, 'maximum 54'):
+                cal.controls(host, 'light', [1, 55], 55)
+
         queue.hardware = lambda: dict(cpu_count=32, model='test')
         for index in range(4, 25):
             (self.base / str(index)).mkdir()

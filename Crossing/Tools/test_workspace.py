@@ -1995,7 +1995,7 @@ class Isolation(unittest.TestCase):
         with mock.patch.dict(os.environ, MERIDIAN_TICKET='fixture'), \
                 mock.patch.object(isolation, '_authenticate') as auth, \
                 mock.patch.object(isolation.subprocess, 'check_output') as ps:
-            for resource in isolation.INITIAL:
+            for resource in isolation.COST:
                 auth.return_value = dict(resource=resource)
                 ps.return_value = '11 1 ' + epic[0] + '\n12 11 ' + epic[1]
                 with self.subTest(resource=resource):
@@ -2352,9 +2352,18 @@ def editor_write_protection(project):
         subprocess.run(self.start+['true'], env=self.env, check=True, timeout=4)
 
     def test_caps_and_cross_class_exclusion(self):
-        self.assertEqual(isolation.INITIAL, dict(light=4, managed=4, native=3,
-                         editor=2, player=2, blender=2, gpu=1))
-        for resource, count in isolation.INITIAL.items():
+        # Exercise the real CLI and locks with a small, explicitly matched
+        # profile. The uncalibrated 54-slot boundary uses dry leases below.
+        rows = {}
+        for name in ('light', 'managed', 'native'):
+            row = dict(limit=5, workers=1, serial_per_min=10, parallel_per_min=20,
+                       serial=[10, 10], parallel=[20, 20], report='b'*64, matched=True)
+            row['stamp'] = isolation.calibration_stamp(name, row)
+            rows[name] = row
+        isolation.install_profile(dict(version=1, hardware=self.host, resources=rows))
+        self.assertEqual(isolation.ENGINE_LIMITS, dict(editor=2, player=2, blender=2, gpu=1))
+        for resource in isolation.COST:
+            count = 5 if resource in rows else isolation.ENGINE_LIMITS[resource]
             with self.subTest(resource=resource):
                 tasks = [self.launch(f'{resource}-{i}', resource) for i in range(count)]
                 self.until(lambda: all(marker.exists() for _, marker, _ in tasks))
@@ -2416,7 +2425,7 @@ def editor_write_protection(project):
         peer = isolation._request('light', root, None, None)
         job = isolation._request('player', child, None, None)
         receipt = {}
-        state = dict(jobs=[peer, job])
+        state = dict(jobs=[peer, job], sampled=1)
         with tempfile.TemporaryFile() as lease, mock.patch.object(isolation, '_observe') as observe:
             def check(reason, pressure, duration):
                 observe.return_value = dict(self.quiet, pressure_level=pressure)
@@ -2456,6 +2465,81 @@ def editor_write_protection(project):
             self.assertNotIn('waiting_on', receipt)
             self.assertEqual(observe.call_count, 1)
             self.assertFalse(job['active'])
+
+    def test_measured_lightweight_admission(self):
+        # A cold idle observation is not a license for a full-host burst.
+        # Simulate lease admission on the real queue code without starting 54 processes.
+        # At an idle handoff a younger, cheap request can repeatedly
+        # steal the only start from the first, costlier eligible waiter.
+        older = isolation._request('managed', self.project('older'), None, None)
+        younger = isolation._request('light', self.project('younger'), None, None)
+        queue = {'jobs': [older, younger]}
+        isolation.sample.return_value = dict(self.quiet, cpu_busy_pct=75)
+        with tempfile.TemporaryFile() as lease:
+            for _ in range(3):
+                self.assertEqual(isolation._admit(queue, younger, lease, {}), 'waiting for CPU headroom')
+                self.assertFalse(younger['active'])
+            self.assertIsNone(isolation._admit(queue, older, lease, {}))
+            self.assertEqual(isolation._admit(queue, younger, lease, {}), 'waiting for CPU headroom')
+            queue['jobs'].remove(older)
+            self.assertIsNone(isolation._admit(queue, younger, lease, {}))
+        isolation.sample.reset_mock()
+        isolation.sample.return_value = self.quiet
+        now = 100.
+        state = {'jobs': []}
+        with tempfile.TemporaryFile() as lease, mock.patch.object(isolation.time, 'monotonic') as clock:
+            def admit(job):
+                clock.return_value = now
+                return isolation._admit(state, job, lease, {})
+
+            def request(kind):
+                job = isolation._request(kind, self.project(f'dry-{len(state["jobs"])}'), None, None)
+                state['jobs'].append(job)
+                return job
+
+            self.assertEqual(isolation.host_slot_ceiling(self.host), 54)
+            for name, slots in [('native', 24), ('managed', 18), ('light', 54)]:
+                self.assertEqual(isolation.resource_limit(name, self.host, {}), slots)
+            for _ in range(5):
+                self.assertIsNone(admit(request('native')))
+            for _ in range(5):
+                self.assertIsNone(admit(request('managed')))
+            self.assertIsNone(admit(request('light')))
+            blocked = request('native')
+            self.assertEqual(admit(blocked), 'waiting for CPU headroom')
+            # Repeated queue visits must not advance the ramp, nor bypass
+            # an earlier eligible peer of the same class.
+            later = request('native')
+            self.assertEqual(admit(later), 'earlier request for this class')
+            self.assertEqual(admit(blocked), 'waiting for CPU headroom')
+            self.assertEqual(isolation.sample.call_count, 1)
+            now += 2
+            isolation.sample.return_value = dict(self.quiet, cpu_busy_pct=83)
+            self.assertIsNotNone(admit(blocked))
+            self.assertEqual(sum(j['active'] for j in state['jobs']), 11)
+            isolation.sample.return_value = self.quiet
+            for _ in range(3):
+                now += 2
+                clock.return_value = now
+                isolation._observe(state)
+            self.assertEqual(state['reduction'], 0)
+            self.assertIsNone(admit(blocked))
+            self.assertIsNone(admit(later))
+            for _ in range(41):
+                job = request('light')
+                result = admit(job)
+                if result == 'waiting for CPU headroom':
+                    now += 2
+                    result = admit(job)
+                self.assertIsNone(result)
+            self.assertEqual(sum(j['active'] for j in state['jobs']), 54)
+            extra = request('managed')
+            self.assertEqual(admit(extra), 'host test slot limit')
+            state['jobs'].pop(0)
+            now += 2
+            isolation.sample.return_value = dict(self.quiet, pressure_level=2)
+            self.assertEqual(admit(extra), 'memory pressure')
+            self.assertFalse(extra['active'])
 
     def test_mixed_budget_and_adaptive_feedback(self):
         def fits(rows, extra, host=self.host):
@@ -2522,7 +2606,7 @@ def editor_write_protection(project):
         # Different light providers can take milliseconds or many seconds.
         # Exercise the real admission limit without a live queue or timings.
         # Revisit with changes to completion windows, identity or host limits.
-        for identity, expected in ((None, 4), ('', 4), ('same', 2)):
+        for identity, expected in ((None, 54), ('', 54), ('same', 27)):
             with self.subTest(identity=identity), tempfile.TemporaryFile() as lease:
                 task = isolation._request('light', self.project('running'), None, None)
                 peer = isolation._request('light', self.project('next'), None, None)
@@ -2909,7 +2993,7 @@ with m.slot('native'):
         wide = dict(self.host, cpu_count=32, memory_mib=65536)
         self.assertEqual(calibrate.controls(wide, 'light', [1, 25], 25)['levels'], [1, 25])
         for host, resource, workers, maximum in (
-                (dict(wide, cpu_count=8), 'light', 1, 12),
+                (dict(wide, cpu_count=8), 'light', 1, 24),
                 (dict(wide, memory_mib=4096), 'light', 1, 12),
                 (dict(wide, memory_mib=262144), 'gpu', 2, 4)):
             with self.subTest(resource=resource, host=host):
@@ -2925,7 +3009,7 @@ with m.slot('native'):
         row['stamp'] = isolation.calibration_stamp('light', row)
         profile = dict(version=1, hardware=wide, resources={'light': row})
         self.assertEqual(isolation.validate_profile(profile), profile)
-        for updates, error in ((dict(limit=52), 'host budget'),
+        for updates, error in ((dict(limit=97), 'host budget'),
                                (dict(parallel=[60, 60], parallel_per_min=60), 'repeatable isolation gain')):
             bad = dict(row, **updates)
             bad['stamp'] = isolation.calibration_stamp('light', bad)
@@ -2943,7 +3027,7 @@ with m.slot('native'):
                 for i in range(26)]
         for job in jobs[:24]:
             job['active'] = True
-        state = dict(jobs=[owner, *jobs])
+        state = dict(jobs=[owner, *jobs], sampled=1)
         with tempfile.TemporaryFile() as lease, mock.patch.object(isolation, '_observe') as observe:
             observe.return_value = dict(self.quiet, pressure_level=2)
             self.assertEqual(isolation._admit(state, jobs[24], lease, {}), 'memory pressure')
