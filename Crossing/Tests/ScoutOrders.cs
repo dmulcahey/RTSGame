@@ -10,6 +10,9 @@ namespace Crossing
         internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates(int seat) =>
             opponents[seat]!.ScoutGoalDates();
 
+        internal ((int X,int Y) Point,int Tick,bool Prospect)[] ScoutSurvey(int seat) =>
+            opponents[seat]!.ScoutSurvey();
+
         internal readonly struct ScoutMarchProbe
         {
             internal readonly int Building,Last;
@@ -56,6 +59,9 @@ namespace Crossing
         {
             internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates() =>
                 search.Where(goal=>goal.BuildingId==0).Select(goal=>(goal.Point,goal.Last)).ToArray();
+
+            internal ((int X,int Y) Point,int Tick,bool Prospect)[] ScoutSurvey() =>
+                search.Where(g=>g.BuildingId==0).Select(g=>(g.Point,g.Last,g.Prospect)).ToArray();
 
             internal void CheckScoutPriority(DuelView report,(int X,int Y) older,(int X,int Y) recent)
             {
@@ -345,6 +351,64 @@ namespace Crossing
                 .First(p=>game.OpenProjectStand(Hull.Patrol,p.X,p.Y));
         }
 
+        private static void PrepareDepotRecon(Duel game,int seat,(int Id,(int X,int Y) Stand)[] scouts,
+            (int X,int Y) near,(int X,int Y) far)
+        {
+            var cfg=game.Config;
+            var original=game.ScoutSurvey(seat).Select(g=>g.Point).ToHashSet();
+            var examined=new System.Collections.Generic.HashSet<(int X,int Y)>();
+            int examinedLocal=0;
+            double Distance((int X,int Y) a,(int X,int Y) b)=>Battlefield.Length(a.X-b.X,a.Y-b.Y);
+            bool Competes((int X,int Y) p)=>scouts.Any(s=>
+                Distance(s.Stand,p)<=Math.Max(Distance(s.Stand,near),Distance(s.Stand,far)));
+
+            bool TryObserve(int scout,(int X,int Y) point,bool close)
+            {
+                var report=ShelterPacket(game,seat);
+                var sensor=RidgeAdvance.Observe(report,Actor(game,seat,scout)) ??
+                    throw new InvalidOperationException($"Seat {seat} does not own observing scout {scout}");
+                int limit=close ? cfg.CloseDetect : sensor.Range.Limit;
+                foreach(var stand in SurveyStands(report.Layout,point).TakeWhile(p=>
+                    Math.Max(Math.Abs(p.X-point.X),Math.Abs(p.Y-point.Y))<=limit))
+                {
+                    if(Distance(stand,point)>limit || !game.OpenForStage(scout,stand.X,stand.Y) ||
+                        !new RidgeVision.Source(scout,stand.X,stand.Y,sensor).Covers(report,point.X,point.Y)) continue;
+                    game.StageReach(scout,stand);
+                    return true;
+                }
+                return false;
+            }
+
+            // Only the finite opening list and strictly competing local
+            // survey points matter. Read the live observations after each
+            // cut. A genuine obstruction stays unknown and gains no date.
+            while(true)
+            {
+                var survey=game.ScoutSurvey(seat);
+                var pending=survey.Where(g=>g.Tick==0 && !examined.Contains(g.Point) &&
+                    (original.Contains(g.Point) || Competes(g.Point))).ToArray();
+                if(pending.Length==0) break;
+                int localCount=pending.Count(g=>!original.Contains(g.Point));
+                Require(localCount+examinedLocal<=original.Count,$"Seat {seat} needs {localCount} more survey areas " +
+                    $"before the two depots become competitive; the opening contains {original.Count}");
+                var goal=pending[0];
+                examined.Add(goal.Point);
+                if(!original.Contains(goal.Point)) examinedLocal++;
+                var report=ShelterPacket(game,seat);
+                bool close=goal.Prospect && RidgeConvoy.Fits(report.Layout,Hull.Scout,goal.Point.X,goal.Point.Y);
+                if(!TryObserve(scouts[0].Id,goal.Point,close)) continue;
+                if(close && !TryObserve(scouts[1].Id,goal.Point,true)) continue;
+                game.Step();
+                Until(game,cfg.ThinkTicks,()=>cfg.PlanDue(game.Tick),"Plan after a staged field observation");
+                report=ShelterPacket(game,seat);
+                Require(RidgeVision.Current(report,goal.Point.X,goal.Point.Y),
+                    $"Seat {seat} cannot see the staged survey point {goal.Point}");
+                game.Think(seat);
+            }
+            SurveyPendingScoutDeposits(game,seat);
+            foreach(var scout in scouts) game.StageReach(scout.Id,scout.Stand);
+        }
+
         private static void UseScoutShortcut(Duel d,int seat,int rig,int enemy,int span,int end)
         {
             int sign=end==0 ? -1 : 1,rival=1-seat;
@@ -360,88 +424,102 @@ namespace Crossing
             d.StageReach(rig,Approach(13000));
             int recruited=Own(d,seat,Hull.Scout).Id;
             int eye=d.FleetActor(seat,Hull.Scout,Beyond(5500));
-            int priorTick=d.Tick;
-            var absent=d.CaptureCheckpoint().Restore();
-            int near=d.StageServiceSite(rival,Hull.Depot,Beyond(21500,10000));
-            int far=d.StageServiceSite(rival,Hull.Depot,Beyond(21500,-10000));
-            bool Depot(int id)=>id==near || id==far;
-            d.Step();
-            var disclosed=ShelterPacket(d,seat);
-            var observer=Actor(d,seat,eye);
-            var sight=new RidgeVision.Source(eye,observer.X,observer.Y,RidgeAdvance.Observe(disclosed,observer));
-            Require(disclosed.Units.Where(u=>Depot(u.Id)).Count(u=>sight.Covers(disclosed,u.X,u.Y))==2,
-                "Missing live depot reports from the forward scout");
-            d.StageReach(eye,Approach(1500,2000));
-            Until(d,cfg.ThinkTicks,()=>cfg.PlanDue(d.Tick),"Next plan after withdrawal");
-            var stale=ShelterPacket(d,seat);
-            Require(stale.Layout.Structures.Count(s=>Depot(s.Id))==2 && stale.Units.All(u=>!Depot(u.Id)),
-                $"Seat {seat} missing or live stale reports");
-            absent.StageReach(eye,Approach(1500,2000));
-            Advance(absent,d.Tick-priorTick);
+            var nearLot=Beyond(21500,10000);
+            var farLot=Beyond(21500,-10000);
+            var waiting=Approach(1500,2000);
+            var secondStand=Approach(4500,-2500);
+
+            (int Near,int Far,DuelView Report) RevealAndWithdraw(Duel branch)
+            {
+                branch.StageReach(eye,Beyond(5500));
+                int first=branch.StageServiceSite(rival,Hull.Depot,nearLot);
+                int second=branch.StageServiceSite(rival,Hull.Depot,farLot);
+                branch.Step();
+                var disclosed=ShelterPacket(branch,seat);
+                var observer=Actor(branch,seat,eye);
+                var sight=new RidgeVision.Source(eye,observer.X,observer.Y,RidgeAdvance.Observe(disclosed,observer));
+                Require(disclosed.Units.Where(u=>u.Id==first || u.Id==second)
+                    .Count(u=>sight.Covers(disclosed,u.X,u.Y))==2,"Missing live depot reports from the forward scout");
+                branch.StageReach(eye,waiting);
+                Until(branch,cfg.ThinkTicks,()=>cfg.PlanDue(branch.Tick),"Next plan after withdrawal");
+                var stale=ShelterPacket(branch,seat);
+                Require(stale.Layout.Structures.Count(s=>s.Id==first || s.Id==second)==2 &&
+                    stale.Units.All(u=>u.Id!=first && u.Id!=second),$"Seat {seat} missing or live stale reports");
+                return (first,second,stale);
+            }
+
+            var opening=d.CaptureCheckpoint();
+            var priority=opening.Restore();
+            var (earlyNear,earlyFar,early)=RevealAndWithdraw(priority);
+            var publicDistricts=early.Layout.Homelands.ToArray().Select(early.Layout.Survey.Pad)
+                .Select(p=>early.ProspectArea(p.X,p.Y)).ToHashSet();
+            var earlyMarches=priority.ThinkScoutOrders(seat);
+            Require(earlyMarches.Any(g=>g.Building==0 && g.District && g.Last==0 &&
+                publicDistricts.Contains(g.Goal) && !RidgeVision.Current(early,g.Goal.X,g.Goal.Y)),
+                $"Seat {seat} did not pursue unmapped public ground while two old depot reports were available");
+            var absent=opening.Restore();
+            absent.StageReach(eye,waiting);
+            Advance(absent,priority.Tick-absent.Tick);
             var noReports=ShelterPacket(absent,seat);
-            Require(noReports.Layout.Structures.All(s=>!Depot(s.Id)) &&
-                absent.ThinkScoutOrders(seat).All(g=>!Depot(g.Building)),
+            Require(noReports.Layout.Structures.All(s=>s.Id!=earlyNear && s.Id!=earlyFar) &&
+                absent.ThinkScoutOrders(seat).All(g=>g.Building!=earlyNear && g.Building!=earlyFar),
                 "Absent depots produced a remembered survey objective");
 
-            var selected=d.ThinkScoutOrders(seat);
+            // The same scouts make genuine observations of the nearer
+            // competing fields, before either depot exists or can be seen.
+            Require(d.OpenForStage(recruited,secondStand.Item1,secondStand.Item2),
+                "No supported departure stand for the recruited scout");
+            d.StageReach(recruited,secondStand);
+            PrepareDepotRecon(d,seat,new[]{(recruited,secondStand),(eye,waiting)},nearLot,farLot);
+            var (near,far,stale)=RevealAndWithdraw(d);
+            bool Depot(int id)=>id==near || id==far;
             var remembered=stale.Layout.Structures.Where(s=>Depot(s.Id)).ToArray();
-            var publicDistricts=stale.Layout.Homelands.ToArray().Select(stale.Layout.Survey.Pad)
-                .Select(p=>stale.ProspectArea(p.X,p.Y)).ToHashSet();
-            bool UnknownPublic(Duel.ScoutMarchProbe g)=>g.Building==0 && g.District && g.Last==0 &&
-                publicDistricts.Contains(g.Goal) && !RidgeVision.Current(stale,g.Goal.X,g.Goal.Y);
-            Require(selected.Any(UnknownPublic),
-                $"Seat {seat} did not pursue unmapped public ground while two older depot reports were available; " +
-                string.Join(", ",selected.Select(g=>$"#{g.Building} {g.Goal} (date {g.Last}, district {g.District})")));
-
-            bool BothDepots() => selected.Length==2 && selected.Select(g=>g.Building).OrderBy(id=>id)
-                .SequenceEqual(new[]{near,far}.OrderBy(id=>id)) &&
-                selected.All(g=>remembered.Any(s=>s.Id==g.Building && (s.X,s.Y)==g.Goal));
-            int limit=d.Tick+15*Duel.Rate;
-            while(!BothDepots() && d.Tick<limit && d.Winner<0)
+            var assigned=new System.Collections.Generic.Dictionary<int,Duel.ScoutMarchProbe>();
+            var reacquired=new System.Collections.Generic.HashSet<(int Scout,int Depot)>();
+            bool Reacquired(Duel.ScoutMarchProbe order)=>reacquired.Contains((order.Order.Unit,order.Building));
+            void CollectOrders()
             {
-                d.Step();
-                if(!cfg.PlanDue(d.Tick)) continue;
-                selected=d.ThinkScoutOrders(seat);
+                foreach(var order in d.ThinkScoutOrders(seat))
+                {
+                    if(order.Order.Unit!=recruited && order.Order.Unit!=eye) continue;
+                    if(!Depot(order.Building))
+                    {
+                        if(assigned.TryGetValue(order.Order.Unit,out var prior) && !Reacquired(prior))
+                            assigned.Remove(order.Order.Unit);
+                        continue;
+                    }
+                    Require(remembered.Any(s=>s.Id==order.Building && (s.X,s.Y)==order.Goal),
+                        $"Scout {order.Order.Unit} marched to a depot position absent from its legal report");
+                    if(!assigned.TryGetValue(order.Order.Unit,out var previous) || !Reacquired(previous))
+                        assigned[order.Order.Unit]=order;
+                }
             }
-            Require(BothDepots(),
-                $"Seat {seat} tick {d.Tick} did not assign both remembered depots: " +
-                $"{string.Join(", ",remembered.Select(s=>$"#{s.Id} {s.X}/{s.Y}"))}; selected " +
-                string.Join(", ",selected.Select(g=>$"#{g.Building} {g.Goal} (date {g.Last}, district {g.District}) via {g.Order.X}/{g.Order.Y}")));
-            var a=Actor(d,seat,recruited);
+            CollectOrders();
             var b=Actor(d,seat,eye);
-            bool FollowsReport(Contact scout)
-            {
-                var leg=selected.Single(g=>g.Order.Unit==scout.Id).Order;
-                return leg.Action==Maneuver.March && scout.State==Work.Move &&
-                    (scout.TargetX,scout.TargetY)==(leg.X,leg.Y);
-            }
-            Require(FollowsReport(a) && FollowsReport(b) && (a.TargetX,a.TargetY)!=(b.TargetX,b.TargetY),
-                $"Seat {seat} tick {d.Tick} remembered depot orders {a.TargetX},{a.TargetY} and {b.TargetX},{b.TargetY}");
             int half=map.GapHalf(span),middle=map.SpanX(span);
             bool crossed=false;
-            var reacquired=new System.Collections.Generic.HashSet<int>();
             void ObserveDepots()
             {
                 var report=ShelterPacket(d,seat);
-                foreach(var assignment in selected)
+                foreach(var assignment in assigned.Values)
                 {
-                    if(reacquired.Contains(assignment.Building)) continue;
+                    if(Reacquired(assignment)) continue;
                     var scout=Actor(d,seat,assignment.Order.Unit);
                     var sensor=RidgeAdvance.Observe(report,scout);
-                    if (report.ReportedContact(assignment.Building) is Contact target &&
+                    if(report.ReportedContact(assignment.Building) is Contact target &&
                         (target.X,target.Y)==assignment.Goal &&
                         new RidgeVision.Source(scout.Id,scout.X,scout.Y,sensor).Covers(report,target.X,target.Y))
-                        reacquired.Add(assignment.Building);
+                        reacquired.Add((scout.Id,assignment.Building));
                 }
             }
             int arrived=0;
-            limit=d.Tick+15*Duel.Rate;
+            int limit=d.Tick+15*Duel.Rate;
             while((arrived==0 || reacquired.Count<2) && d.Tick<limit && d.Winner<0)
             {
                 d.Step();
-                d.Think(seat);
                 ObserveDepots();
-                if(arrived!=0) continue;
+                if(cfg.PlanDue(d.Tick)) CollectOrders();
+                if(arrived!=0 || !assigned.ContainsKey(eye)) continue;
                 b=Actor(d,seat,eye);
                 if(Math.Abs(b.X-middle)<half)
                 {
@@ -450,9 +528,11 @@ namespace Crossing
                 }
                 if(crossed && sign*(b.X-middle)<=-half) arrived=d.Tick;
             }
+            Require(assigned.Count==2 && assigned.Values.Select(a=>a.Building).OrderBy(id=>id)
+                .SequenceEqual(new[]{near,far}.OrderBy(id=>id)) && reacquired.Count==2,
+                $"Seat {seat} tick {d.Tick} did not send two scouts to reacquire the two remembered depots: " +
+                string.Join(", ",assigned.Values.Select(a=>$"scout {a.Order.Unit}, depot {a.Building}")));
             Require(arrived!=0,$"Scout {eye} tick {d.Tick} failed to cross surveyed span {span}, {b.State} at {b.X},{b.Y}");
-            Require(reacquired.Count==2,$"Seat {seat} scouts did not both reach sight of their assigned depots: " +
-                string.Join(", ",reacquired));
             // Keep the open deck visible while only its hostile traffic leaves
             // sight. An old sighting must not hold the spotter in service.
             Until(d,cfg.ThinkTicks,()=>cfg.PlanDue(d.Tick),"Next plan after crossing");
