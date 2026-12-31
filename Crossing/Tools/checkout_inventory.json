@@ -767,6 +767,15 @@
       "sight.volley-gap",
       "sight.jammed-scan",
       "sight.contact-transfer"
+    ],
+    "PacketChangeChecks.Run": [
+      "ReportCodecChecks",
+      "DepositProjection",
+      "DelayedBudget.Dense",
+      "DelayedBudget.Sparse",
+      "Production",
+      "QueuedMarch",
+      "Combat"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

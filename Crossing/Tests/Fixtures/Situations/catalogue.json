@@ -34,6 +34,18 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "PACKET_CHANGES.Combat": [
+      "packet-combat"
+    ],
+    "PACKET_CHANGES.DepositProjection": [
+      "packet-deposit-projection"
+    ],
+    "PACKET_CHANGES.Production": [
+      "packet-production"
+    ],
+    "PACKET_CHANGES.QueuedMarch": [
+      "packet-queued-march"
+    ],
     "ROSTER_WIRE.explicit-live-rows": [
       "roster-wire-explicit-live-rows"
     ],

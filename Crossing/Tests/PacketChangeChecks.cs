@@ -196,12 +196,36 @@ namespace Crossing
             throw new InvalidOperationException("mutable wire publication");
         }
 
+        internal sealed record PacketOpeningInputs(int Tick,int? Seed,string Rules);
+        internal sealed record PacketCombatInputs(PacketOpeningInputs Opening,int Gun,int Target,
+            int GunX,int GunY,int TargetX,int TargetY);
+
+        private static PacketOpeningInputs OpeningInputs(Duel game) =>
+            new(game.Tick,game.SourceSeed,game.Config.Digest);
+
+        private static bool AtOpening(Duel game,PacketOpeningInputs inputs,RidgeConfig rules,int tick,bool staged=false) =>
+            game.Tick==tick && inputs.Tick==tick && game.SourceSeed==inputs.Seed &&
+            game.Config.Digest==inputs.Rules && inputs.Rules==rules.Digest &&
+            game.StagedSource==staged && game.AllActiveSeatsReady==(tick!=0);
+
+        internal static (Duel Game,PacketOpeningInputs Inputs) AuthorDepositProjection()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
+                survey:Scenario.Situation.Proposals(RidgeMap.Reference));
+            return (game,OpeningInputs(game));
+        }
+
+        internal static bool AtDepositProjectionCut(Duel game,PacketOpeningInputs inputs) =>
+            game.SeatCount==RidgeCapacity.PairedSeats && !game.Solo &&
+            AtOpening(game,inputs,RidgeConfig.Standard,0);
+
         // Link owns the sparse table. Derive the expected mask and byte
         // order here without using either codec or the production predicate.
         // Exercise both raw and negotiated readers before any new grant.
         internal static void DepositProjection()
         {
-            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
+            var (game,inputs)=Scenario.Situation.Load<PacketOpeningInputs>("packet-deposit-projection");
+            Require(AtDepositProjectionCut(game,inputs),"Wrong opening for the deposit packet");
             var source=game.View(0);
             int count=source.Layout.SiteTotal,home=RidgeLayout.HomeNode(source.HomePad);
             var slots=Enumerable.Range(0,count).ToArray();
@@ -273,12 +297,29 @@ namespace Crossing
             Console.WriteLine("PASS seat deposits, sparse identity, omission, widening, mutation and retained reader");
         }
 
-        private static void Production()
+        private static RidgeConfig ProductionRules()
         {
             int duration=RidgeConfig.IndexOf("Worker.ticks");
             Require(RidgeConfig.Standard.TrySet(duration,RidgeConfig.Setting(duration).Min,out var rules),"worker quote");
-            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true);
+            return rules;
+        }
+
+        internal static (Duel Game,PacketOpeningInputs Inputs) AuthorProduction()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,ProductionRules(),solo:true,
+                survey:Scenario.Situation.Proposals(RidgeMap.Reference));
             Ready(game);
+            return (game,OpeningInputs(game));
+        }
+
+        internal static bool AtProductionCut(Duel game,PacketOpeningInputs inputs) =>
+            game.SeatCount==RidgeCapacity.PairedSeats && game.Solo && AtOpening(game,inputs,ProductionRules(),1);
+
+        private static void Production()
+        {
+            var (game,inputs)=Scenario.Situation.Load<PacketOpeningInputs>("packet-production");
+            Require(AtProductionCut(game,inputs),"Wrong opening before the first training order");
+            var rules=game.Config;
             using var feed=new Feed();
             var opening=feed.Send(game.View(0));
             RejectTrailingByte(feed,opening.Seat);
@@ -350,13 +391,29 @@ namespace Crossing
             Console.WriteLine($"PASS training, cancellation, birth and visibility changes, {feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
         }
 
+        private static RidgeConfig QueuedMarchRules()
+        {
+            Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var rules),"shared sight setup");
+            return rules;
+        }
+
+        internal static (Duel Game,PacketOpeningInputs Inputs) AuthorQueuedMarch()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,QueuedMarchRules(),
+                survey:Scenario.Situation.Proposals(RidgeMap.Reference));
+            Ready(game);
+            return (game,OpeningInputs(game));
+        }
+
+        internal static bool AtQueuedMarchCut(Duel game,PacketOpeningInputs inputs) =>
+            game.SeatCount==RidgeCapacity.PairedSeats && !game.Solo && AtOpening(game,inputs,QueuedMarchRules(),1);
+
         private static void QueuedMarch()
         {
-            // Fog is off. The rival can see the worker, never its queued
-            // route. Keep the owner cuts through an equal-length replacement.
-            Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var rules),"shared sight setup");
-            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules);
-            Ready(game);
+            // The rival sees the worker, never its queued route. Keep the
+            // owner's earlier cuts through an equal-length replacement.
+            var (game,inputs)=Scenario.Situation.Load<PacketOpeningInputs>("packet-queued-march");
+            Require(AtQueuedMarchCut(game,inputs),"Wrong open-sight opening before queued march");
             using var feed=new Feed();
             var opening=feed.Send(game.View(0));
             var worker=opening.Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
@@ -388,31 +445,121 @@ namespace Crossing
             Console.WriteLine("PASS private march queue, held replacement, stop and visible rival");
         }
 
-        internal static void Combat()
+        private const int CombatVictim=1, CombatObserver=0;
+        private static RidgeConfig CombatRules()
         {
-            // Record real eight-seat deployment. The valid authored contact
-            // skips the approach. Orders, flight and loss remain live.
-            const int count=RidgeCapacity.Participants, victim=1, observer=0;
             int hp=RidgeConfig.IndexOf("Patrol.hp"), damage=RidgeConfig.IndexOf("Patrol.damage");
-            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.Setting(hp).Min,out var affordable),
+            Require(MatchFixtures.Rules(RidgeCapacity.Participants).TrySet(hp,RidgeConfig.Setting(hp).Min,out var affordable),
                 "patrol health");
             Require(affordable.TrySet(damage,RidgeConfig.Setting(damage).Max,out var rules),"patrol damage");
-            var roster=new RidgeRoster(MatchFixtures.People(count));
-            var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,rules));
-            using var history=Scenario.Record(game,watch:true);
+            return rules;
+        }
+
+        private static Contact Patrol(Duel game,int seat) =>
+            game.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
+
+        internal static (Duel Game,PacketCombatInputs Inputs) AuthorCombat()
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants));
+            var game=new Duel(new RidgeDeployment(roster,Scenario.Situation.Proposals(RidgeMap.Reference),CombatRules()));
+            _=Scenario.Record(game,MatchRecording.DefaultSnapshotEvery,MatchRecording.DefaultFingerprintEvery,watch:true);
             Ready(game);
-            Require(game.SeatCount==count,"combat roster was reduced");
-            for(int seat=0;seat<count;seat++) game.CheckViewerRows(game.View(seat));
+            Require(game.SeatCount==RidgeCapacity.Participants,"combat roster was reduced");
+            for(int seat=0;seat<game.SeatCount;seat++) game.CheckViewerRows(game.View(seat));
             Replay(game);
 
             int viewer=game.SeatCount-1;
-            Contact Patrol(int seat) => game.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
-            var gun=Patrol(viewer);
-            var target=Patrol(victim);
-            var bystander=Patrol(observer);
+            var gun=Patrol(game,viewer);
+            var target=Patrol(game,CombatVictim);
             Scenario.Order(game,viewer,new Directive(Maneuver.Stance,gun.Id,(int)FirePolicy.Hold));
-            Scenario.Order(game,victim,new Directive(Maneuver.Stance,target.Id,(int)FirePolicy.Hold));
+            Scenario.Order(game,CombatVictim,new Directive(Maneuver.Stance,target.Id,(int)FirePolicy.Hold));
             using(new Scenario.Edit(game)) DuelChecks.StageWatchContact(game,gun,target);
+            var shooter=Patrol(game,viewer);
+            var struck=Patrol(game,CombatVictim);
+            return (game,new PacketCombatInputs(OpeningInputs(game),gun.Id,target.Id,
+                shooter.X,shooter.Y,struck.X,struck.Y));
+        }
+
+        internal static bool AtCombatCut(Duel game,PacketCombatInputs inputs)
+        {
+            int viewer=game.SeatCount-1;
+            return game.SeatCount==RidgeCapacity.Participants && game.CanWatch && !game.Solo &&
+                AtOpening(game,inputs.Opening,CombatRules(),1,staged:true) &&
+                game.View(viewer).ReportedContact(inputs.Gun) is Contact gun && gun.Seat==viewer && gun.Kind==Hull.Patrol &&
+                game.View(CombatVictim).ReportedContact(inputs.Target) is Contact target &&
+                target.Seat==CombatVictim && target.Kind==Hull.Patrol &&
+                gun.Fire==FirePolicy.Hold && target.Fire==FirePolicy.Hold &&
+                (gun.X,gun.Y)==(inputs.GunX,inputs.GunY) && (target.X,target.Y)==(inputs.TargetX,inputs.TargetY) &&
+                Battlefield.Length(gun.X-target.X,gun.Y-target.Y)>game.Scale.Gap(gun.Kind,target.Kind);
+        }
+
+        private const int CombatReadyInputs=RidgeCapacity.Participants,
+            CombatFixtureInput=CombatReadyInputs+2;
+
+        internal static bool AtCombatHistory(RecordedMatch cut)
+        {
+            if(cut.StartTick!=0 || cut.EndTick!=1 || cut.InputCount!=CombatFixtureInput+1 ||
+                !cut.Staged || cut.StagedAtStart || cut.SnapshotEvery!=MatchRecording.DefaultSnapshotEvery ||
+                cut.FingerprintEvery!=MatchRecording.DefaultFingerprintEvery) return false;
+
+            bool Player(int index,int tick,int seat,Directive order)
+            {
+                var item=cut.Input(index);
+                return item.Accepted && item.Origin==InputOrigin.Player && item.Tick==tick &&
+                    item.Seat==seat && item.Order.Same(order);
+            }
+            for(int seat=0;seat<CombatReadyInputs;seat++)
+                if(!Player(seat,0,seat,new Directive(Maneuver.Commit,1))) return false;
+
+            var gun=cut.Input(CombatReadyInputs).Order.Unit;
+            var target=cut.Input(CombatReadyInputs+1).Order.Unit;
+            var edit=cut.Input(CombatFixtureInput);
+            return gun>0 && target>0 && gun!=target &&
+                Player(CombatReadyInputs,1,RidgeCapacity.Participants-1,
+                    new Directive(Maneuver.Stance,gun,(int)FirePolicy.Hold)) &&
+                Player(CombatReadyInputs+1,1,CombatVictim,
+                    new Directive(Maneuver.Stance,target,(int)FirePolicy.Hold)) &&
+                edit.Accepted && edit.Origin==InputOrigin.Fixture && edit.Tick==1 &&
+                edit.Seat==-1 && edit.Data!=null && edit.FixtureIds(out _).IsEmpty;
+        }
+
+        private static void CheckCombatOpening(Duel game,PacketCombatInputs inputs)
+        {
+            using var verification=Scenario.TimingVerification();
+            var prefix=game.Recording!.Capture();
+            Require(AtCombatHistory(prefix) && prefix.Input(CombatReadyInputs).Order.Unit==inputs.Gun &&
+                prefix.Input(CombatReadyInputs+1).Order.Unit==inputs.Target,"Changed combat opening or fixture history");
+            prefix.Verify();
+            // A fork inherits the archive's staged provenance even before
+            // the fixture entry. AtCombatHistory checks the unstaged origin.
+            var openingMark=prefix.Open(game.Tick,CombatReadyInputs);
+            var opening=openingMark.Game;
+            Require(openingMark.Applied==CombatReadyInputs && opening.Tick==inputs.Opening.Tick &&
+                opening.SourceSeed==inputs.Opening.Seed && opening.Config.Digest==inputs.Opening.Rules &&
+                opening.AllActiveSeatsReady && opening.CanWatch && opening.SeatCount==RidgeCapacity.Participants,
+                "Replay lost the ordinary eight-seat deployment");
+            int viewer=opening.SeatCount-1;
+            var gun=opening.View(viewer).ReportedContact(inputs.Gun);
+            var target=opening.View(CombatVictim).ReportedContact(inputs.Target);
+            Require(gun!=null && target!=null && (gun.X,gun.Y)!=(inputs.GunX,inputs.GunY) &&
+                (target.X,target.Y)!=(inputs.TargetX,inputs.TargetY),
+                "Combat fixture did not relocate its two deployed Patrols");
+            for(int seat=0;seat<opening.SeatCount;seat++) opening.CheckViewerRows(opening.View(seat));
+        }
+
+        internal static void Combat()
+        {
+            // Keep the recorded deployment, both Hold orders and the exact
+            // authored encounter. Attack, flight and death still run live.
+            var (game,inputs)=Scenario.Situation.Load<PacketCombatInputs>("packet-combat");
+            Require(AtCombatCut(game,inputs),"Wrong opening before the eight-seat combat encounter");
+            CheckCombatOpening(game,inputs);
+
+            const int victim=CombatVictim, observer=CombatObserver;
+            int viewer=game.SeatCount-1;
+            var gun=game.View(viewer).ReportedContact(inputs.Gun)!;
+            var target=game.View(victim).ReportedContact(inputs.Target)!;
+            var bystander=Patrol(game,observer);
 
             using var feed=new Feed();
             using var struck=new Feed();
@@ -475,40 +622,40 @@ namespace Crossing
         // Exercise the byte codec directly. A much larger independent
         // publication must not subsidize a delta from a small retained base.
         // A dense run can even exceed the length accepted by the decoder.
-        private static void DelayedBudget()
+        private const int BudgetWidth=256;
+        private static void DelayedBudget(int changed)
         {
-            const int width=256;
-            var large=new byte[width*16];
+            var large=new byte[BudgetWidth*16];
             new Random(Epoch).NextBytes(large.AsSpan(0,large.Length/2));
-            foreach(int changed in new[]{width,width/4})
+            using var sender=new ReportChanges();
+            using var body=new MemoryStream();
+            using var packed=new MemoryStream();
+            byte Send(long number,long ack,byte[] bytes)
             {
-                using var sender=new ReportChanges();
-                using var body=new MemoryStream();
-                using var packed=new MemoryStream();
-                byte Send(long number,long ack,byte[] bytes)
-                {
-                    body.SetLength(0);
-                    body.Write(bytes);
-                    return sender.Select(body,packed,Epoch,0,number,ack,true).GetBuffer()[0];
-                }
-                var small=new byte[width];
-                Require(Send(1,0,small)==DuelTransport.Gzip && Send(2,0,large)==DuelTransport.Gzip &&
-                    ReportPolicy.Standard.PatchBudget((int)packed.Length)>width+Split,
-                    "missing independent budget contrast");
-                Array.Fill(small,byte.MaxValue,0,changed);
-                Require(Send(3,1,small)==DuelTransport.Gzip,
-                    $"delayed {changed}-byte run inherited another report's budget");
+                body.SetLength(0);
+                body.Write(bytes);
+                return sender.Select(body,packed,Epoch,0,number,ack,true).GetBuffer()[0];
             }
+            var small=new byte[BudgetWidth];
+            Require(Send(1,0,small)==DuelTransport.Gzip && Send(2,0,large)==DuelTransport.Gzip &&
+                ReportPolicy.Standard.PatchBudget((int)packed.Length)>BudgetWidth+Split,
+                "missing independent budget contrast");
+            Array.Fill(small,byte.MaxValue,0,changed);
+            Require(Send(3,1,small)==DuelTransport.Gzip,
+                $"delayed {changed}-byte run inherited another report's budget");
         }
 
-        internal static void Run()
+        internal static IEnumerable<Checks.Family> Families()
         {
-            NetworkChecks.ReportCodecChecks();
-            DepositProjection();
-            DelayedBudget();
-            Production();
-            QueuedMarch();
-            Combat();
+            yield return Checks.Family.Probe(() => NetworkChecks.ReportCodecChecks(),nameof(NetworkChecks.ReportCodecChecks));
+            yield return Checks.Family.Probe(DepositProjection);
+            yield return Checks.Family.Probe(() => DelayedBudget(BudgetWidth),"DelayedBudget.Dense");
+            yield return Checks.Family.Probe(() => DelayedBudget(BudgetWidth/4),"DelayedBudget.Sparse");
+            yield return Checks.Family.Probe(Production);
+            yield return Checks.Family.Probe(QueuedMarch);
+            yield return Checks.Family.Probe(Combat);
         }
+
+        internal static void Run() => Checks.RunFamilies("PACKET_CHANGES");
     }
 }

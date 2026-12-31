@@ -53,6 +53,19 @@ namespace Crossing
                             if (!DuelChecks.AtTimelineHistory(cut, interval, tick))
                                 throw new InvalidDataException("Changed timeline readiness or checkpoint cadence.");
                         }));
+                recipes.Add("packet-deposit-projection", Define(PacketChangeChecks.AuthorDepositProjection,
+                    "Before projecting private deposits to the observer", PacketChangeChecks.AtDepositProjectionCut));
+                recipes.Add("packet-production", Define(PacketChangeChecks.AuthorProduction,
+                    "Before paying for production", PacketChangeChecks.AtProductionCut));
+                recipes.Add("packet-queued-march", Define(PacketChangeChecks.AuthorQueuedMarch,
+                    "Before the first queued March", PacketChangeChecks.AtQueuedMarchCut));
+                recipes.Add("packet-combat", Define(PacketChangeChecks.AuthorCombat,
+                    "After the two holds and the fixture placement, before attack", PacketChangeChecks.AtCombatCut,
+                    historyInputs:RidgeCapacity.Participants + 3, verifyHistory:(_, cut) =>
+                    {
+                        if (!PacketChangeChecks.AtCombatHistory(cut))
+                            throw new InvalidDataException("Changed deployment, Hold orders or staged Patrol encounter.");
+                    }));
                 foreach (bool compact in new[] { false, true })
                 foreach (bool full in new[] { false, true })
                     recipes.Add($"carrying-throughput-{(compact ? "compact" : "wide")}-{(full ? "full" : "offered")}",

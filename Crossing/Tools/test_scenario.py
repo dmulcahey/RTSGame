@@ -1275,6 +1275,7 @@ class Batches(unittest.TestCase):
             "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
             "TIMELINE": {"DuelChecks.TimelineChecks": ["TimelineCursorChecks", "RetainedKnowledgeChecks"]},
             "COMBAT_ARCHIVE": {"DuelChecks.CombatArchive": ["LiveFlightArchive", "CombatIssues", "VerifyCombatArchiveApproach"]},
+            "PACKET_CHANGES": {"PacketChangeChecks.Run": ["DelayedBudget.Dense", "Combat"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
                             "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }
