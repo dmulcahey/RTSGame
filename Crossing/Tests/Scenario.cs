@@ -379,6 +379,11 @@ namespace Crossing
         {
             var recording = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery,
                 fingerprintEvery ?? HostRecordings.FingerprintEvery, watch, seed);
+            return Register(game, recording, origin);
+        }
+
+        private static MatchRecording Register(Duel game, MatchRecording recording, string origin)
+        {
             if (current.Value is Scenario active)
             {
                 var trace = new Trace(game, recording, origin);
@@ -529,7 +534,7 @@ namespace Crossing
         private Action<int,int>? reportVerification;
         private void VerifyTrace(RecordedMatch history) => VerifyHistory(history, reportVerification);
 
-        private void Finish()
+        private void Finish(bool publish = true)
         {
             if (matches.Count == 0) return;
             string root = output ?? native?.Original ?? Home;
@@ -544,6 +549,7 @@ namespace Crossing
                     var history = trace.Sealed ?? trace.Capture.Capture();
                     if (!ReferenceEquals(history, trace.VerifiedSetup)) VerifyTrace(history);
                     if (history.Staged) staged++;
+                    if (!publish) continue;
                     if (required) HostRecordings.StoreRequired(directory, history);
                     else HostRecordings.Store(directory, history, false);
                 }

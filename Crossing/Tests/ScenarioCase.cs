@@ -60,12 +60,7 @@ namespace Crossing
                 // Stock matches draw hidden geology once at setup. Use public
                 // proposals and synthetic yields through the authority's
                 // validating constructor so this test recipe is reproducible.
-                var rows = Enumerable.Range(0, ground.SiteTotal).Select(id =>
-                {
-                    var at = ground.Site(id);
-                    return (Id: id, at.X, at.Y);
-                }).ToArray();
-                var authority = ground.WithDeposits(rows, host: true, yields: new ushort[rows.Length]);
+                var authority = Scenario.Situation.Proposals(ground);
                 var game = Solo
                     ? new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, true, authority, Draw)
                     : new RidgeWatch(Side.Custodians, rules, authority, Draw).WatchFixture;
@@ -107,7 +102,7 @@ namespace Crossing
             return folder;
         }
 
-        private static void RequireUnlinked(DirectoryInfo folder)
+        internal static void RequireUnlinked(DirectoryInfo folder)
         {
             for (DirectoryInfo? part = folder; part != null; part = part.Parent)
                 if (!part.Exists || (part.Attributes & FileAttributes.ReparsePoint) != 0)

@@ -574,10 +574,10 @@ namespace Crossing
             if(delegated) d.CheckMarchOffers(0,id);
         }
 
-        private static Duel IntentMatch(bool fog = false)
+        private static Duel IntentMatch(bool fog = false, bool solo = true, RidgeMap? ground = null)
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore,
-                RiverSettings(fog), solo:true);
+                RiverSettings(fog), solo:solo, survey:ground);
             Require(game.Apply(0, Ready) && game.Apply(1, Ready) && ReferenceEquals(game.View(0).Layout.Scale,game.Scale),
                 "Tactical orders require a scaled Ridge match");
             return game;
@@ -731,22 +731,42 @@ namespace Crossing
             Console.WriteLine("PASS paused queue, replay, branch, identity, replacement, capacity, Stop and reset");
         }
 
-        internal static void QueuedIntentBoundary()
+        internal sealed record QueuedIntentInputs(int Patrol, int StartX, int FirstX, int SecondX, int Y);
+
+        internal static (Duel Game, QueuedIntentInputs Inputs) AuthorQueuedIntent()
         {
-            var d = IntentMatch();
-            using var capture = Scenario.Record(d, 7, 3);
+            // Both seats need a legal outbound report for the redaction check.
+            var d = IntentMatch(solo:false, ground:Scenario.Situation.Proposals(RidgeMap.Reference));
+            Scenario.Record(d, 7, 3);
             var lane = QueuedIntentLane(d);
             int id = d.StageCrossingActor(0, Hull.Patrol, lane.Start, lane.Y);
             d.Step();
             Require(At(Actor(d, 0, id), (lane.Start, lane.Y)) &&
                 d.View(1).ReportedContact(id)?.Seat == 0, "Queued fixture lost its placed Patrol or guest contact");
+            return (d, new QueuedIntentInputs(id, lane.Start, lane.First, lane.Second, lane.Y));
+        }
+
+        internal static void QueuedIntentBoundary()
+        {
+            var (d, inputs) = Scenario.Situation.Load<QueuedIntentInputs>("queued-intent");
+            CheckQueuedIntent(d, inputs);
+        }
+
+        internal static void CheckQueuedIntent(Duel d, QueuedIntentInputs inputs)
+        {
+            var capture = d.Recording!;
+            int id = inputs.Patrol;
+            var opening = Actor(d, 0, id);
+            Require(d.Tick == 1 && !d.Solo && !d.Paused && opening.Kind == Hull.Patrol &&
+                At(opening, (inputs.StartX, inputs.Y)) && opening.Orders.Length == 0 &&
+                d.View(1).ReportedContact(id)?.Seat == 0, "Queued intent situation changed before the first command");
             Order(d, 0, Maneuver.Stance, id, (int)FirePolicy.Hold);
-            var first = new Directive(Maneuver.March, id, lane.First, lane.Y, flags:Direct | Exact);
-            var repeat = new Directive(Maneuver.March, id, lane.Second, lane.Y, flags:Direct | Append);
-            var last = new Directive(Maneuver.March, id, first.X, lane.Y, flags:Direct | Append);
+            var first = new Directive(Maneuver.March, id, inputs.FirstX, inputs.Y, flags:Direct | Exact);
+            var repeat = new Directive(Maneuver.March, id, inputs.SecondX, inputs.Y, flags:Direct | Append);
+            var last = new Directive(Maneuver.March, id, first.X, inputs.Y, flags:Direct | Append);
             int limit = DirectiveCodec.QueueLimit;
             var expected = Enumerable.Repeat(repeat, limit - 1).Append(last).ToArray();
-            Require(d.Apply(0, first, out var initial), $"Queued fixture approach {lane} was refused: {initial.Reason}");
+            Require(d.Apply(0, first, out var initial), $"Queued fixture approach {inputs} was refused: {initial.Reason}");
             for (int i = 0; i < expected.Length; i++)
                 Require(d.Apply(0, expected[i], out var accepted) && accepted.Stage == RidgeOrderStage.Queued &&
                     accepted.Pending == i + 1, $"Legal queued leg {i + 1} was refused or miscounted");

@@ -1,1 +1,8 @@
-{"version":1,"cases":{}}
+{
+  "cases": {
+    "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
+      "queued-intent"
+    ]
+  },
+  "version": 1
+}

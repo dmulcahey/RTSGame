@@ -153,13 +153,17 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             string subject = a.Word();
                             string output = a.Flag("output") ?? throw new ArgumentException("Specify a new fixture output root.");
                             a.End();
-                            Console.WriteLine(ScenarioCase.PrepareSynthetic(subject, Path.GetFullPath(output)));
+                            Console.WriteLine(Scenario.Situation.Known(subject)
+                                ? Scenario.Situation.Prepare(subject, Path.GetFullPath(output))
+                                : ScenarioCase.PrepareSynthetic(subject, Path.GetFullPath(output)));
                         }
                         else if (action == "verify")
                         {
                             string subject = a.Word();
                             a.End();
-                            ScenarioCase.VerifySynthetic(subject);
+                            if (Scenario.Situation.Known(Path.GetFileName(Path.TrimEndingDirectorySeparator(subject))))
+                                Scenario.Situation.VerifySaved(Path.GetFullPath(subject));
+                            else ScenarioCase.VerifySynthetic(subject);
                             Console.WriteLine("Verified synthetic recipe, recording, companions and assertions.");
                         }
                         else if (action == "checkout")

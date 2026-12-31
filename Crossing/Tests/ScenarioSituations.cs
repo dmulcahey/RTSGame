@@ -14,7 +14,7 @@ namespace Crossing
         // The recipe is test source. One instance owns one private realization
         // at a time, inside a single managed case. Construct another instance
         // for an independent hidden draw. No file or process-global cache.
-        internal sealed class Situation
+        internal sealed partial class Situation
         {
             private readonly string name;
             private readonly Origin origin;
