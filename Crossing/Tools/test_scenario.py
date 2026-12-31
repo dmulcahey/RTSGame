@@ -1238,6 +1238,7 @@ class Batches(unittest.TestCase):
                               "DuelChecks.ShoreAgreement": ["shore.dispatch"],
                               "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
             "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
+            "TIMELINE": {"DuelChecks.TimelineChecks": ["TimelineCursorChecks", "RetainedKnowledgeChecks"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
                             "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }

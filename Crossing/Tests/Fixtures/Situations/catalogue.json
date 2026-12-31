@@ -69,6 +69,18 @@
     ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
+    ],
+    "TIMELINE.RetainedKnowledgeChecks": [
+      "timeline-retained"
+    ],
+    "TIMELINE.SparseCheckpointChecks": [
+      "timeline-sparse"
+    ],
+    "TIMELINE.TimelineCursorChecks": [
+      "timeline-ready"
+    ],
+    "TIMELINE.WindowKnowledgeChecks": [
+      "timeline-ready"
     ]
   },
   "version": 1

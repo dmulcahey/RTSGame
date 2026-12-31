@@ -709,6 +709,12 @@
     ],
     "DuelChecks.StudyWithdrawal": [
       "StudyWithdrawal"
+    ],
+    "DuelChecks.TimelineChecks": [
+      "TimelineCursorChecks",
+      "SparseCheckpointChecks",
+      "RetainedKnowledgeChecks",
+      "WindowKnowledgeChecks"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

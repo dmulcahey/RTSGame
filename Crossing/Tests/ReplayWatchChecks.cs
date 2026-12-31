@@ -139,7 +139,54 @@ namespace Crossing
                 "Historical release detached the wrong actor columns");
         }
 
-        internal static void TimelineChecks() => Scenario.Isolated(() =>
+        internal static void TimelineChecks() => Checks.RunFamilies("TIMELINE");
+
+        internal static Checks.Family[] TimelineFamilies() => new[]
+        {
+            new Checks.Family(nameof(TimelineCursorChecks),TimelineCursorChecks),
+            new Checks.Family(nameof(SparseCheckpointChecks),SparseCheckpointChecks),
+            new Checks.Family(nameof(RetainedKnowledgeChecks),RetainedKnowledgeChecks),
+            new Checks.Family(nameof(WindowKnowledgeChecks),WindowKnowledgeChecks)
+        };
+
+        private const int TimelineSeats=4;
+        internal const int SparseTimelineGap=64;
+        internal sealed record TimelineInputs(int Tick,int SnapshotEvery);
+
+        internal static (Duel Game,TimelineInputs Inputs) AuthorTimeline(int snapshotEvery,int tick)
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(TimelineSeats,teamSize:2,sight:true));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(roster));
+            var game=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count)));
+            Scenario.Record(game,snapshotEvery,1,watch:true);
+            CommitRoster(game);
+            for(int i=game.Tick;i<tick;i++) game.Step();
+            return (game,new TimelineInputs(game.Tick,snapshotEvery));
+        }
+
+        internal static bool AtTimelineCut(Duel game,TimelineInputs inputs,int snapshotEvery,int tick) =>
+            inputs.Tick==tick && inputs.SnapshotEvery==snapshotEvery && game.Tick==tick &&
+            game.CanWatch && !game.StagedSource && game.SeatCount==TimelineSeats && game.AllActiveSeatsReady &&
+            game.Winner==RidgeOutcome.Playing && game.ActiveMask==(1<<TimelineSeats)-1 &&
+            game.CanSeeThrough(0,1) && game.CanSeeThrough(3,2) && !game.CanSeeThrough(0,2);
+
+        internal static bool AtTimelineHistory(RecordedMatch cut,int snapshotEvery,int tick) =>
+            !cut.Staged && cut.StartTick==0 && cut.EndTick==tick && cut.SnapshotEvery==snapshotEvery &&
+            cut.FingerprintEvery==1 && cut.InputCount==TimelineSeats && cut.Marks.Length==tick+1 &&
+            Enumerable.Range(0,TimelineSeats).All(seat =>
+            {
+                var input=cut.Input(seat);
+                return input.Tick==0 && input.Seat==seat && input.Origin==InputOrigin.Player &&
+                    input.Accepted && input.Order.Same(Ready);
+            }) &&
+            Enumerable.Range(0,tick+1).All(i =>
+            {
+                var mark=cut.Marks[i];
+                return mark.Tick==i && mark.Applied==(i==0 ? 0 : TimelineSeats) &&
+                    mark.HasState==(i%snapshotEvery==0);
+            });
+
+        private static void TimelineCursorChecks()
         {
             static bool Reject(Action attempt)
             {
@@ -147,11 +194,10 @@ namespace Crossing
                 catch(ArgumentException) { return true; }
             }
 
-            const int seats=4,last=seats-1;
-            var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
-            using var journal=game.Record(2,1,watch:true);
+            const int seats=TimelineSeats,last=seats-1;
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready");
+            using var journal=game.Recording!;
             var watch=new RidgeWatch(game);
-            CommitRoster(game);
             var prefix=watch.History;
             var opening=watch.Position;
             var early=watch.Observe(last);
@@ -242,21 +288,16 @@ namespace Crossing
             reader.Seek(opening);
             Require(SeatPacket(early).SequenceEqual(SeatPacket(reader.Observe(last))),
                 "Closing the journal invalidated an independent reader");
-            SparseCheckpointChecks();
-            RetainedKnowledgeChecks();
-            WindowKnowledgeChecks();
             Console.WriteLine("PASS timeline operation fences, held readers, seat knowledge, cold seek and byte parity");
-        });
+        }
 
         // A sparse legal history exercises both seek and terrain warm-up.
         // Check retained offsets against the full journal independently.
         private static void SparseCheckpointChecks()
         {
-            const int gap=64,seats=4;
-            var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
-            using var journal=game.Record(gap,1,watch:true);
-            CommitRoster(game);
-            for(int i=game.Tick;i<gap;++i) game.Step();
+            const int gap=SparseTimelineGap,seats=TimelineSeats;
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-sparse");
+            using var journal=game.Recording!;
             var held=journal.Freeze();
             var prior=held.End;
             Require(game.Apply(seats-1,new Directive(Maneuver.Concede)),"Missing same-tick operation");
@@ -334,9 +375,15 @@ namespace Crossing
         private static void RetainedKnowledgeChecks()
         {
             const int middle=4,last=2*middle;
-            var game=MatchFixtures.Create(4,teamSize:2,sight:true);
-            using var journal=game.Record(1,1,watch:true);
-            CommitRoster(game);
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-retained");
+            using var journal=game.Recording!;
+            // Continuation carries the opening facts, not later cache entries.
+            // Let the real reader re-earn the first live checkpoint's knowledge.
+            var ready=journal.Freeze();
+            var restored=ready.Open(ready.End);
+            Require(restored.Applied==TimelineSeats && ready.Knowledge.At(ready.Checkpoints.Span[^1])!=null &&
+                SeatPacket(restored.Observe(0)).SequenceEqual(SeatPacket(game.WatchReport(0))),
+                "Ready checkpoint did not restore its original observation and retention entry");
             for(int i=game.Tick;i<last-1;++i) game.Step();
             var cut=journal.Freeze();
             var expected=SeatPacket(game.WatchReport(0));
@@ -367,9 +414,8 @@ namespace Crossing
 
         private static void WindowKnowledgeChecks()
         {
-            var game=MatchFixtures.Create(4,teamSize:2,sight:true);
-            using var journal=game.Record(2,1,watch:true);
-            CommitRoster(game);
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready");
+            using var journal=game.Recording!;
             game.Step();
             var observed=game.WatchReport(0);
             var ally=observed.Units.First(c=>c.Seat==1);

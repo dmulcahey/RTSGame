@@ -16,11 +16,17 @@ namespace Crossing
             // Authoring and the expensive prefix proof are explicit operations.
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
-                string Boundary, Func<Duel, object, bool> AtBoundary, bool PreserveHistory, Func<RidgeScaleSnapshot>? Scale);
+                string Boundary, Func<Duel, object, bool> AtBoundary, int HistoryInputs,
+                Action<Duel, RecordedMatch>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
-                string boundary, Func<Duel, T, bool> atBoundary, bool history = false, Func<RidgeScaleSnapshot>? scale = null) where T : class =>
-                new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
-                    boundary, (game, values) => atBoundary(game, (T)values), history, scale);
+                string boundary, Func<Duel, T, bool> atBoundary, int historyInputs = 0,
+                Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null) where T : class
+            {
+                if (historyInputs < 0 || (historyInputs > 0) != (verifyHistory != null))
+                    throw new ArgumentException("A recorded prefix needs both its input count and its independent checks.");
+                return new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
+                    boundary, (game, values) => atBoundary(game, (T)values), historyInputs, verifyHistory, scale);
+            }
 
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
             private static Dictionary<string, Recipe> RegisterRecipes()
@@ -36,6 +42,17 @@ namespace Crossing
                     ["private-deposit-activation"] = Define(DuelChecks.AuthorPrivateDepositActivation,
                         "Before testing occupied activation", (d, x) => d.Tick == 2 && d.Solo && d.CheckpointTerrain.HasPrivateDeposits)
                 };
+                foreach (var (id, interval, tick) in new[] {
+                    ("timeline-ready", 2, 1), ("timeline-sparse", DuelChecks.SparseTimelineGap, DuelChecks.SparseTimelineGap),
+                    ("timeline-retained", 1, 1) })
+                    recipes.Add(id, Define(() => DuelChecks.AuthorTimeline(interval, tick),
+                        "After four Ready orders with the complete natural review history",
+                        (game, values) => DuelChecks.AtTimelineCut(game, values, interval, tick),
+                        historyInputs:4, verifyHistory:(_, cut) =>
+                        {
+                            if (!DuelChecks.AtTimelineHistory(cut, interval, tick))
+                                throw new InvalidDataException("Changed timeline readiness or checkpoint cadence.");
+                        }));
                 foreach (bool compact in new[] { false, true })
                 foreach (bool full in new[] { false, true })
                     recipes.Add($"carrying-throughput-{(compact ? "compact" : "wide")}-{(full ? "full" : "offered")}",
@@ -88,7 +105,7 @@ namespace Crossing
                 JsonSerializer.SerializeToUtf8Bytes(values, recipe.Shape, Shapes);
             private static byte[] Expected(Recipe recipe) => Encoding.UTF8.GetBytes(Json(new
             {
-                boundary = recipe.Boundary, applied = recipe.PreserveHistory ? 3 : 0,
+                boundary = recipe.Boundary, applied = recipe.HistoryInputs,
                 inputType = recipe.Shape.Name
             }));
             private static byte[] Source(string id, RecordedMatch cut, byte[] recording, byte[] inputs, byte[] expected) =>
@@ -139,27 +156,29 @@ namespace Crossing
                 if (cut.Staged && cut.StartTick == 0 && cut.InputCount == 0 && cut.Timeline.Knowledge.WindowBytes == 0)
                     throw new InvalidDataException($"Staged opening {id} lacks original seat knowledge.");
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
-                    cut.InputCount != (recipe.PreserveHistory ? 3 : 0))
+                    cut.InputCount != recipe.HistoryInputs)
                     throw new InvalidDataException($"Stale or mismatched situation {id}.");
                 var cursor = cut.Timeline.Open(cut.Timeline.End, openingTerrain);
                 var game = cursor.VerifiedGame;
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
-                if (recipe.PreserveHistory)
-                {
-                    if (!game.CanWatch || cut.SnapshotEvery != game.Config.WeatherTicks ||
-                        cut.FingerprintEvery != MatchRecording.DefaultFingerprintEvery ||
-                        cut.Input(2).Origin != InputOrigin.Fixture || cut.Input(2).Tick != 0 || !cut.Input(2).Accepted)
-                        throw new InvalidDataException("The staged crossing lost its Watch recording or encounter.");
-                    for (int seat = 0; seat < 2; seat++)
-                    {
-                        var ready = cut.Input(seat);
-                        if (ready.Origin != InputOrigin.Player || ready.Tick != 0 || ready.Seat != seat ||
-                            !ready.Accepted || !ready.Order.Same(new Directive(Maneuver.Commit, 1)))
-                            throw new InvalidDataException($"Missing original crossing deployment for seat {seat}.");
-                    }
-                }
+                recipe.VerifyHistory?.Invoke(game,cut);
                 return (game, values, cut);
+            }
+
+            private static void CrossingHistory(Duel game, RecordedMatch cut)
+            {
+                if (!game.CanWatch || cut.SnapshotEvery != game.Config.WeatherTicks ||
+                    cut.FingerprintEvery != MatchRecording.DefaultFingerprintEvery ||
+                    cut.Input(2).Origin != InputOrigin.Fixture || cut.Input(2).Tick != 0 || !cut.Input(2).Accepted)
+                    throw new InvalidDataException("The staged crossing lost its Watch recording or encounter.");
+                for (int seat = 0; seat < 2; seat++)
+                {
+                    var ready = cut.Input(seat);
+                    if (ready.Origin != InputOrigin.Player || ready.Tick != 0 || ready.Seat != seat ||
+                        !ready.Accepted || !ready.Order.Same(new Directive(Maneuver.Commit, 1)))
+                        throw new InvalidDataException($"Missing original crossing deployment for seat {seat}.");
+                }
             }
 
             // The original setup runs only for explicit equivalence checks. Both
@@ -297,7 +316,7 @@ namespace Crossing
                         MatchRecording.DefaultSnapshotEvery, MatchRecording.DefaultFingerprintEvery);
                     var prefix = history.Capture();
                     RecordedMatch cut = prefix;
-                    if (!recipe.PreserveHistory)
+                    if (recipe.VerifyHistory == null)
                     {
                         var isolated = game.CaptureCheckpoint().Restore();
                         isolated.RestoreKnowledge(game.CaptureKnowledge());
