@@ -244,7 +244,7 @@ namespace Crossing
         {
             var cfg=FieldProjectRules();
             var seats=savedSeat is int selected ? new[]{selected} : Enumerable.Range(0,RidgeCapacity.PairedSeats);
-            RidgeMap? freshSurvey=null;
+            RidgeMap? openingTerrain=null;
             foreach(int seat in seats)
             {
                 // Stage completed buildings on surveyed lots. Support, delivery
@@ -257,16 +257,10 @@ namespace Crossing
                     var p=LotPoint(game,seat,builder,Hull.Depot,seat==0?0:-1);
                     return game.StageLandmarkActor(seat,Hull.Depot,p.X,p.Y);
                 }
-                Duel d;
-                if(savedSeat.HasValue)
-                {
-                    var (game,inputs)=Scenario.Situation.Load<FieldProjectInputs>($"field-project-{seat}",startGameplay:false);
-                    Require(AtFieldProjectCut(game,inputs,seat),"Changed field-project opening");
-                    d=game;
-                }
-                else
-                    d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,
-                        freshSurvey??=RidgeMap.Generate(FieldProjectSeed));
+                var (d,inputs)=Scenario.Situation.Load<FieldProjectInputs>($"field-project-{seat}",
+                    startGameplay:false,openingTerrain:openingTerrain);
+                Require(AtFieldProjectCut(d,inputs,seat),"Changed field-project opening");
+                openingTerrain??=d.CheckpointTerrain.DepositGround();
                 using (Scenario.TimedGameplay(d,$"commission-{seat}"))
                 {
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Field readiness");

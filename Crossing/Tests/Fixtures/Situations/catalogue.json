@@ -70,6 +70,10 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "DUEL_MANAGED.FieldProjectChecks": [
+      "field-project-0",
+      "field-project-1"
+    ],
     "DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -226,6 +230,14 @@
     ],
     "RETAKE.RetakeChecks.RETAKE_RACE": [
       "retake-strip-race"
+    ],
+    "RIDGE_FOCUS.DuelChecks.RidgeFocus": [
+      "field-project-0",
+      "field-project-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
+      "field-project-0",
+      "field-project-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -392,6 +404,10 @@
     ],
     "RIDGE_ROLES.mine-worker": [
       "industrial-mine-worker"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
+      "field-project-0",
+      "field-project-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
