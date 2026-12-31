@@ -139,6 +139,48 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "misbound reviewed Shared Route case"):
             checkout.inventory(shared, items)
 
+    def test_dispatch_coverage_keeps_original_routes_and_saved_cases_distinct(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        items = catalogue["inventory"]
+        _, _, _, review = checkout.inventory(catalogue, items)
+        coverage = review["dispatchCoverage"]
+        routes = coverage["routes"]
+        original = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
+        self.assertEqual({root for root, row in routes.items() if row["original"]}, original)
+        self.assertEqual(coverage["originalRoutes"], len(original))
+        self.assertEqual(coverage["supplementalRoutes"], len(routes) - len(original))
+        carrier = routes["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
+        self.assertIn("BOARD_LIBRARY.carrying.loaded-thimble", carrier["cataloguedSelectors"])
+        self.assertTrue(carrier["dynamicInput"])
+        self.assertFalse(carrier["reviewedPredicates"])
+        opening = routes["case:public/SCALE_OPENING/DuelChecks.OpeningDeliveries"]
+        self.assertEqual(opening["admission"], "official-aggregate-held")
+        self.assertTrue(opening["dynamicInput"])
+        self.assertEqual(opening["cataloguedSelectors"], [])
+        self.assertEqual(coverage["execution"], {})
+        self.assertEqual(coverage["serialParallelEquivalence"], "unmeasured")
+        self.assertFalse(review["allDueResolved"])
+        checkout.attach_saved_situations(coverage, {
+            "BOARD_LIBRARY.carrying.loaded-thimble": ("source-faithful",),
+            "BOARD_LIBRARY.unknown": ("unmapped",),
+        })
+        self.assertEqual(carrier["savedSituations"], {
+            "BOARD_LIBRARY.carrying.loaded-thimble": ("source-faithful",),
+        })
+        self.assertEqual(coverage["savedSituationSelectorsWithoutCataloguedBinding"], ["BOARD_LIBRARY.unknown"])
+        self.assertEqual(coverage["execution"], {})
+
+        for fault in ("duplicate", "orphan"):
+            damaged = deepcopy(catalogue)
+            expansions = damaged["managedProbeChildren"]
+            children = expansions["DuelChecks.CarryingChecks"]
+            if fault == "duplicate":
+                children.append(children[0].upper())
+            else:
+                expansions["DuelChecks.MissingOwner"] = [children[0]]
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "catalogued selector|Unbound managed"):
+                checkout.inventory(damaged, items)
+
     def check_contention_evidence(self, catalogue):
         details = (
             "lens=cut near=4.5 far=123.8",
@@ -193,14 +235,15 @@ class Dispatch(unittest.TestCase):
         args = ["suite", provider]
         names = {provider: {"host": False}}
 
-        def verify(folder, selectors, *, duplicate=False):
+        def verify(folder, selectors, *, duplicate=False, worker_width=1):
             run = folder / "suites"
             row = dict(key=provider, args=args, inputs={})
             jobs, completed = [], {}
             for index, selector in enumerate(selectors):
                 key = f"{provider}.{selector}"
                 ticket = checkout.scenario.fingerprint([key, index])
-                jobs.append(dict(key=key, suite=provider, ticket=ticket, command=["--suite-jobs", provider]))
+                jobs.append(dict(key=key, suite=provider, ticket=ticket, command=["--suite-jobs", provider],
+                                 resource="native"))
                 log = run / provider / "parts" / key / "output.log"
                 log.parent.mkdir(parents=True)
                 log.write_text(f"PASS {selector}\nFAMILY {key} passed elapsed_us=12\n"
@@ -213,14 +256,20 @@ class Dispatch(unittest.TestCase):
             outcome = checkout.scenario.joined_family(item, jobs, completed).row
             issued = jobs[:-1] + [jobs[0]] if duplicate else jobs
             receipt = run / "receipt.json"
-            receipt.write_text(json.dumps(dict(complete=True, purpose="local", families={provider: issued},
-                                               results=[outcome])))
+            receipt.write_text(json.dumps(dict(complete=True, purpose="local", jobs=worker_width,
+                                               families={provider: issued}, results=[outcome])))
             (folder / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(receipt))))
             results = {provider: dict(log=outcome["log"])}
-            return checkout.verify_non_suite(folder, results, {}, {}, catalogue)
+            execution = {}
+            non_suite = checkout.verify_non_suite(folder, results, {}, {}, catalogue, managed_execution=execution)
+            self.assertEqual(execution[provider]["workerWidthLimit"], worker_width)
+            self.assertEqual(set(execution[provider]["cases"]), {f"{provider}.{selector}" for selector in selectors})
+            self.assertTrue(all(row == dict(status="passed", resourceClass="native", timing=None)
+                                for row in execution[provider]["cases"].values()))
+            return non_suite
 
         self.assertEqual(verify(self.folder / "action-complete", accepted), {})
-        self.assertEqual(verify(self.folder / "action-reordered", accepted[::-1]), {})
+        self.assertEqual(verify(self.folder / "action-reordered", accepted[::-1], worker_width=2), {})
         for label, selectors, duplicate in (
             ("omitted", accepted[:-1], False),
             ("substituted", accepted[:-1] + ("Unrelated",), False),

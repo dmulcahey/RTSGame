@@ -148,7 +148,9 @@ def inventory(catalogue, providers):
     # Record their exact stable IDs instead of treating a selected parent as proof.
     blocked = {row[0]: "requires a local case route" for row in catalogue["managedRoutes"]
                if row[4] in portable and row[1] not in selected}
-    return selected, held, blocked, reviewed_gameplay(catalogue, admissions)
+    gameplay = reviewed_gameplay(catalogue, admissions)
+    gameplay["dispatchCoverage"] = managed_dispatch_coverage(catalogue, providers, gameplay["reviewedRoots"])
+    return selected, held, blocked, gameplay
 
 
 def verify_dispatch(folder, expected, root, seal):
@@ -261,11 +263,81 @@ def reviewed_gameplay(catalogue, admissions):
                       "Invalid reviewed Contention evidence binding")
     return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(mapped) + len(children) + len(pairs),
                 wholeSelectorOnly=len(whole) - len(pairs), unboundChildren=len(fixed) + len(unbound) - len(children),
+                reviewedRoots=sorted({root for root, _, _ in cases}),
                 heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
                 dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
                 crossRouteOverlapCandidates=sum(bool(ref and ref != key)
                                                for key, _, _, _, _, ref in catalogue["managedRoutes"]),
                 allDueResolved=False)
+
+
+def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
+    """Join tracked selector declarations to their original routes, without counting jobs as gameplay instances."""
+    frozen = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
+    dynamic = {root: reason for root, _, reason in catalogue["dynamicSources"] if root.startswith("case:")}
+    expansions = catalogue["managedProbeChildren"]
+    reviewed = set(reviewed_roots)
+    bindings = {}
+    for provider in {row[1] for row in catalogue["managedRoutes"]}:
+        migrated = [root for root, *_ in catalogue["migratedManagedCases"]
+                    if root.startswith(f"case:public/{provider}/")]
+        if migrated:
+            for (root, _), selector in migrated_case_bindings(catalogue, provider).items():
+                bindings.setdefault(root, []).append(selector)
+    review = catalogue["reviewedGameplayDue"]
+    for root, _, selector in review["childSelectors"]:
+        bindings.setdefault(root, []).append(selector)
+
+    rows, selector_owners, unreviewed = {}, {}, {}
+    expanded_owners = set()
+    for root, provider, owner, _, admission, counterpart in catalogue["managedRoutes"]:
+        selectors = bindings.get(root, [])
+        if provider in scenario.RECORDED_CASE_SUITES:
+            children = expansions.get(owner, [owner])
+            workspace.require(isinstance(children, list) and bool(children)
+                              and all(isinstance(child, str) and bool(child) for child in children),
+                              f"Invalid catalogued case expansion for {root}")
+            selectors = [f"{provider}.{child}" for child in children]
+            if owner in expansions:
+                workspace.require(owner not in children, f"Self-referential case expansion for {root}")
+                expanded_owners.add(owner)
+        for selector in selectors:
+            folded = selector.casefold()
+            workspace.require(len(selector) <= 80 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", selector)
+                              and folded not in selector_owners,
+                              f"Invalid or duplicate catalogued selector for {root}")
+            selector_owners[folded] = root
+        rows[root] = dict(owner=owner, provider=provider, admission=admission,
+                          runner=providers[provider]["provider"], original=root in frozen,
+                          dynamicInput=dynamic.get(root), reviewedPredicates=root in reviewed,
+                          cataloguedSelectors=sorted(selectors))
+        if counterpart and counterpart != root:
+            rows[root]["counterpart"] = counterpart
+        if root in frozen and root not in reviewed:
+            unreviewed.setdefault(owner, []).append(root)
+    workspace.require(expanded_owners == expansions.keys() and dynamic.keys() <= rows.keys()
+                      and bindings.keys() <= rows.keys(),
+                      "Unbound managed case expansion or dynamic input")
+    return dict(originalRoutes=len(frozen), supplementalRoutes=len(rows) - len(frozen),
+                cataloguedSelectors=len(selector_owners), routes=rows,
+                originalRoutesWithoutReviewedPredicates=unreviewed,
+                originalRoutesWithoutCataloguedSelectors=sorted(root for root in frozen
+                                                                if not rows[root]["cataloguedSelectors"]),
+                execution={},
+                serialParallelEquivalence="unmeasured")
+
+
+def attach_saved_situations(coverage, catalogue):
+    by_selector = {selector: route for route in coverage["routes"].values()
+                   for selector in route["cataloguedSelectors"]}
+    unbound = []
+    for selector, inputs in catalogue.items():
+        route = by_selector.get(selector)
+        if route is None:
+            unbound.append(selector)
+        else:
+            route.setdefault("savedSituations", {})[selector] = inputs
+    coverage["savedSituationSelectorsWithoutCataloguedBinding"] = sorted(unbound)
 
 
 def verify_migrated_cases(jobs, catalogue, provider):
@@ -326,7 +398,7 @@ def verify_contention_readback(path, provider, review):
                       reason)
 
 
-def verify_non_suite(folder, results, routes, blocked, catalogue):
+def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None):
     """Only join routes to providers that completed in this invocation."""
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
@@ -361,6 +433,14 @@ def verify_non_suite(folder, results, routes, blocked, catalogue):
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
             scenario.verify_families(path.parent / provider, jobs, outcome)
+            if managed_execution is not None:
+                reused = {job["key"] for job, ticket in zip(jobs, outcome["tickets"], strict=True)
+                          if "reused" in ticket}
+                metrics = {row["CaseId"]: row for row in outcome.get("caseMetrics", ())}
+                managed_execution[provider] = dict(workerWidthLimit=batch["jobs"], cases={
+                    job["key"]: dict(status="reused" if job["key"] in reused else "passed",
+                                     resourceClass=job["resource"], timing=metrics.get(job["key"]))
+                    for job in jobs})
     for root in review["wholeShortDirect"]:
         provider = root.split("/")[1]
         if provider in results:
@@ -480,6 +560,9 @@ def main():
     catalogue = record(root / CATALOGUE)
     discovered = plan(root, ["full"], env)
     portable, held, blocked, gameplay = inventory(catalogue, discovered["inventory"])
+    coverage = gameplay["dispatchCoverage"]
+    attach_saved_situations(coverage, workspace.situation_catalogue(
+        workspace.input_path(root, workspace.SITUATION_CATALOGUE).read_bytes()))
     native = {key for key in portable if discovered["inventory"][key]["provider"] == "native"}
     if not opts.allow_native:
         blocked.update({key: "native-checks runner not selected" for key in native})
@@ -529,7 +612,8 @@ def main():
         folder = opts.run_dir / "checks"
         command(root, *args, "--out", folder, env=env)
         results = verify_dispatch(folder, expected, root, seal)
-        report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked, catalogue)
+        report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked, catalogue,
+                                                    managed_execution=coverage["execution"])
     if opts.editor_role:
         report["editorOutcomes"] = run_editor_roles(root, opts.editor_role, env, opts.run_dir)
     workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during execution")
