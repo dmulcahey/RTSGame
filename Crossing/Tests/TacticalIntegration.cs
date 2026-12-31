@@ -19,6 +19,9 @@ namespace Crossing
             void Check(FieldOp op,bool legal,int target=0,OrderFlags flags=OrderFlags.None)
             {
                 var order=new Directive(Maneuver.Operate,u.Id,(int)op,target,flags:flags);
+                // Finish any visibility work owed by the staged position and
+                // state. A read-only preview cannot settle the writer's input.
+                PrepareKnowledge();
                 grid.Probes=0;
                 var view=RidgeView(seat);
                 var actor=view.Units.Single(c=>c.Id==u.Id);
@@ -27,7 +30,8 @@ namespace Crossing
                 grid.Probes=0;
                 bool accepted=Apply(seat,order);
                 if(grid.Probes!=0 && !(legal && op==FieldOp.Service))
-                    throw new InvalidOperationException($"{kind} {op} surveyed the field in {grid.Probes} probes");
+                    throw new InvalidOperationException($"{kind} {op} target={target} flags={flags} " +
+                        $"state={actor.State} expected={legal} accepted={accepted} surveyed the field in {grid.Probes} probes");
                 var expected=legal ? (op==start ? start : FieldOp.None) : actor.Detail.Mode;
                 if(offered!=legal || accepted!=legal || u.Detail.Mode!=expected || u.Detail.Deployed!=(expected==start))
                     throw new InvalidOperationException($"{kind} {op} target={target} flags={flags} " +
