@@ -157,6 +157,7 @@ namespace Crossing
             var pickup=looseScrap ? (X:x,Y:y) : layout.PickupAt(node,slot);
             bool automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
             var map=PassagePlan(worker,x,y);
+            using var edges=Navigation.Receive(this,map,worker.Kind,traffic);
             FrontierCampus.Survey? report=null;
             // Only search the graph for producers which can beat the best
             // route so far, including the full span of their receiving lanes.

@@ -240,7 +240,30 @@ namespace Crossing
             internal readonly Duel.RouteColumn<Corner> Search=new();
             internal readonly Duel.RouteColumn<Turn> Turns=new();
             internal readonly TurnTiles.Scratch TileScratch=new();
+            private readonly Duel.RouteColumn<ReceivingEdges.Row> receivingRows=new();
+            internal ReceivingEdges? Receiving { get; private set; }
             private int inUse;
+
+            internal ReceivingLease Receive(Duel game,RidgeMap map,Hull kind,List<(int L,int T,int R,int B)>? traffic)
+            {
+                if(traffic is not { Count:>0 }) return default;
+                var layer=map.ConvoyWalls(kind);
+                if(layer.Boxes.Length<=CornerRows.Limit) return default;
+                if(Receiving!=null) throw new InvalidOperationException("A receiver search still owns the edge rows.");
+                receivingRows.Reserve(game,ReceivingEdges.Capacity).Clear();
+                Receiving=new ReceivingEdges(map,layer,traffic,receivingRows);
+                return new ReceivingLease(this);
+            }
+
+            internal readonly struct ReceivingLease : IDisposable
+            {
+                private readonly RouteStorage? owner;
+                internal ReceivingLease(RouteStorage owner) => this.owner=owner;
+                public void Dispose()
+                {
+                    if(owner!=null) owner.Receiving=null;
+                }
+            }
 
             internal readonly ref struct Lease
             {
@@ -256,6 +279,65 @@ namespace Crossing
                     if(owner!=null) System.Threading.Volatile.Write(ref owner.inUse,0);
                 }
             }
+        }
+
+        // One loaded-receiver search can ask the same oversized turning
+        // graph about several different stands. Share exact directed sweeps,
+        // never destinations, partial routes or denials across searches.
+        internal sealed class ReceivingEdges
+        {
+            // 32K exact rows fit under 1 MiB in the existing routing
+            // allocation. A collision merely falls through to Clear.
+            internal const int Capacity=1<<15;
+            internal struct Row
+            {
+                internal (int AX,int AY,int BX,int BY) Edge;
+                internal byte Result;
+            }
+
+            private readonly RidgeMap map;
+            private readonly RidgeMap.ClearanceLayer layer;
+            private readonly List<(int L,int T,int R,int B)> owner;
+            private readonly (int L,int T,int R,int B)[] parked;
+            private readonly Duel.RouteColumn<Row> rows;
+
+            internal ReceivingEdges(RidgeMap map,RidgeMap.ClearanceLayer layer,List<(int L,int T,int R,int B)> owner,
+                Duel.RouteColumn<Row> rows)
+            {
+                this.map=map;
+                this.layer=layer;
+                this.owner=owner;
+                parked=owner.ToArray();
+                this.rows=rows;
+            }
+
+            internal bool Matches(RidgeMap? survey,RidgeMap.ClearanceLayer? land,List<(int L,int T,int R,int B)>? traffic,
+                (int L,int T,int R,int B)[] geometry,WallIndex? index,int hx,int hy)
+            {
+                if(map!=survey || land!=layer || traffic!=owner || owner.Count!=parked.Length ||
+                    geometry!=layer.Boxes || index!=layer.Index || hx!=layer.HalfX || hy!=layer.HalfY) return false;
+                for(int i=0;i<parked.Length;i++)
+                    if(owner[i]!=parked[i]) return false;
+                return true;
+            }
+
+            internal int Slot(double ax,double ay,double bx,double by,out (int AX,int AY,int BX,int BY) edge)
+            {
+                edge=unchecked(((int)ax,(int)ay,(int)bx,(int)by));
+                if(edge.AX!=ax || edge.AY!=ay || edge.BX!=bx || edge.BY!=by) return -1;
+                uint hash=unchecked((uint)edge.AX*0x9E3779B1u ^ (uint)edge.AY*0x85EBCA77u ^
+                    (uint)edge.BX*0xC2B2AE3Du ^ (uint)edge.BY*0x27D4EB2Fu);
+                return (int)((hash ^ (hash>>16))&(Capacity-1));
+            }
+
+            internal byte Read(int slot,(int AX,int AY,int BX,int BY) edge)
+            {
+                ref readonly var row=ref rows.Span[slot];
+                return row.Edge==edge ? row.Result : (byte)0;
+            }
+
+            internal void Remember(int slot,(int AX,int AY,int BX,int BY) edge,bool clear) =>
+                rows.Span[slot]=new Row { Edge=edge,Result=(byte)(clear ? 1 : 2) };
         }
 
         // The caller must dispose after its last span read. Preview-only
@@ -1341,7 +1423,7 @@ namespace Crossing
             (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
             int halfX,int halfY,RidgeSite[]? piers,WallIndex? index,Duel? game,
             Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land,
-            bool primeForward=false,bool whole=false,Hull? convoy=null,bool incomplete=false)
+            bool primeForward=false,bool whole=false,Hull? convoy=null,bool incomplete=false,ReceivingEdges? receiving=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && sea==null ? survey : null;
@@ -1360,6 +1442,9 @@ namespace Crossing
                 parked.CopyTo(combined, walls.Length);
                 walls = combined;
             }
+            receiving??=game?.Navigation.Receiving;
+            if(piers!=null || sea!=null || convoy!=null ||
+                receiving?.Matches(oriented,land,parked,geometry,index,halfX,halfY)!=true) receiving=null;
             // The batch already owns a working stack. Defer any new
             // stack until the exact resolver needs intermediate turns.
             var route=batch?.Working;
@@ -1374,6 +1459,22 @@ namespace Crossing
                 // Clear. Plain and sailing routes have no oriented survey.
                 if (oriented==null && !chart.CutsClear(ax,ay,bx,by,waterX,waterY,sea!=null))
                     return false;
+                if(receiving!=null)
+                {
+                    int slot=receiving.Slot(ax,ay,bx,by,out var edge);
+                    if(slot>=0)
+                    {
+                        byte prior=receiving.Read(slot,edge);
+                        if(prior!=0)
+                        {
+                            RouteWork(true);
+                            return prior==1;
+                        }
+                        bool clear=Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY,index:index);
+                        receiving.Remember(slot,edge,clear);
+                        return clear;
+                    }
+                }
                 if (!Clear(walls,ax,ay,bx,by,survey:oriented,halfX:halfX,halfY:halfY,index:index)) return false;
                 if (piers!=null)
                     foreach (var pier in piers)
@@ -1471,7 +1572,7 @@ namespace Crossing
             // author a denial. Use independent scratch for the complete
             // ordered retry because this lane still owns its columns.
             Leg Retry(double sx,double sy) => Resolve(sx,sy,tx,ty,parked,survey,geometry,sea,halfX,halfY,
-                piers,index,null,null,null,land,whole:true,convoy:convoy,incomplete:incomplete);
+                piers,index,null,null,null,land,whole:true,convoy:convoy,incomplete:incomplete,receiving:receiving);
             double districtBound=double.PositiveInfinity;
             if(cache?.Regional==true)
             {

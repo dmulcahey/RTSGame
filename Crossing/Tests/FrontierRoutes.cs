@@ -87,6 +87,85 @@ namespace Crossing
             int r=Gap(worker,body)+2;
             return scratch.Boxes.Contains((body.MapX-r,body.MapY-r,body.MapX+r,body.MapY+r));
         }
+
+        internal void CheckReceivingEdgeMemo(int carrier,int blocker,int yard,(int X,int Y) firstTurn)
+        {
+            var worker=Find(carrier)!;
+            var parked=Find(blocker)!;
+            var from=(X:worker.MapX,Y:worker.MapY);
+            var map=PassagePlan(worker,from.X,from.Y);
+            using var traffic=new DetourScratch(this);
+            Parked(worker,from.X,from.Y,PositionCandidates(),traffic.Boxes,keepDestination:false);
+            int radius=Gap(worker,parked)+2;
+            int box=traffic.Boxes.IndexOf((parked.MapX-radius,parked.MapY-radius,parked.MapX+radius,parked.MapY+radius));
+            if(box<0 || map.ConvoyWalls(worker.Kind).Boxes.Length<=Battlefield.CornerRows.Limit)
+                throw new InvalidOperationException("Receiving edge control needs an oversized graph and the reported parked body.");
+            // Use a clear part of the existing terrain leg. Another visible
+            // occupant may invalidate its far end even when the saved blocker
+            // itself leaves that entire leg open.
+            var boxes=traffic.Boxes.ToArray();
+            (int X,int Y)? clearPoint=null;
+            for(int i=8;i>0;i--)
+            {
+                var point=(X:from.X+(firstTurn.X-from.X)*i/8,Y:from.Y+(firstTurn.Y-from.Y)*i/8);
+                if(Math.Max(Math.Abs(point.X-from.X),Math.Abs(point.Y-from.Y))<=radius ||
+                    !RidgeConvoy.Clear(map,worker.Kind,from.X,from.Y,point.X,point.Y) ||
+                    !RidgeConvoy.Clear(map,worker.Kind,point.X,point.Y,from.X,from.Y) ||
+                    !Battlefield.Clear(boxes,from.X,from.Y,point.X,point.Y) ||
+                    !Battlefield.Clear(boxes,point.X,point.Y,from.X,from.Y)) continue;
+                clearPoint=point;
+                break;
+            }
+            if(clearPoint is not { } target)
+                throw new InvalidOperationException("Receiving edge control needs an open prefix of the observed terrain leg.");
+
+            int hits=0;
+            var previous=Battlefield.RoutingSample;
+            Battlefield.RoutingSample=hit=>
+            {
+                previous?.Invoke(hit);
+                if(hit) hits++;
+            };
+            try
+            {
+                void Check(RidgeMap board,List<(int L,int T,int R,int B)> parkedBoxes,
+                    (int X,int Y) start,(int X,int Y) end,int expectedHits,bool blocked=false)
+                {
+                    hits=0;
+                    var leg=RidgeConvoy.PlanLeg(this,board,worker.Kind,start.X,start.Y,end.X,end.Y,parkedBoxes);
+                    if(hits!=expectedHits || (blocked ? leg.Resolution!=Battlefield.RouteResolution.Unreachable :
+                        leg.Resolution!=Battlefield.RouteResolution.Found || leg.Direct!=end))
+                        throw new InvalidOperationException($"Receiving edge {start}->{end} reused {hits} instead of " +
+                            $"{expectedHits}; route {leg.Resolution} to {leg.Direct}, blocked control {blocked}.");
+                }
+
+                Check(map,traffic.Boxes,from,target,0);
+                using(Navigation.Receive(this,map,worker.Kind,traffic.Boxes))
+                {
+                    if(Navigation.Receiving==null) throw new InvalidOperationException("Receiving memo was not admitted.");
+                    Check(map,traffic.Boxes,from,target,0);
+                    Check(map,traffic.Boxes,from,target,1);
+                    // Equal geometry from a different traffic owner or a
+                    // changed occupied map must still resolve its own edge.
+                    Check(map,new(traffic.Boxes),from,target,0);
+                    var changedMap=map.WithSites(map.Structures.Where(s=>s.Id!=yard).ToArray(),map.Supports);
+                    if(ReferenceEquals(changedMap,map) || changedMap.SurveyStamp!=map.SurveyStamp)
+                        throw new InvalidOperationException("Expected a different occupied layer on the same survey.");
+                    Check(changedMap,traffic.Boxes,from,target,0);
+
+                    var original=traffic.Boxes[box];
+                    traffic.Boxes[box]=(target.X-radius,target.Y-radius,target.X+radius,target.Y+radius);
+                    Check(map,traffic.Boxes,from,target,0,blocked:true);
+                    traffic.Boxes[box]=original;
+                    Check(map,traffic.Boxes,from,target,1);
+                    Check(map,traffic.Boxes,target,from,0);
+                    Check(map,traffic.Boxes,target,from,1);
+                }
+                if(Navigation.Receiving!=null) throw new InvalidOperationException("Receiving memo escaped its request.");
+                Check(map,traffic.Boxes,from,target,0);
+            }
+            finally { Battlefield.RoutingSample=previous; }
+        }
     }
 
     public static partial class DuelChecks
@@ -431,6 +510,8 @@ namespace Crossing
                     "Parked body and gun did not have the intended disclosure");
                 if(known)
                 {
+                    using(Scenario.TimingVerification())
+                        branch.CheckReceivingEdgeMemo(carrier,blocker,inputs.Yard,physical.Peek());
                     // Prove the chosen depot still offers a swept, covered leg
                     // even when the reported obstruction participates.
                     var alternate=FrontierCampus.Plan(new FrontierCampus.Survey(report),crew.Speed,
