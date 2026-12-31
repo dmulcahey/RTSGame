@@ -49,8 +49,17 @@
     "ROSTER_WIRE.paired-live-128": [
       "roster-wire-paired-live-128"
     ],
+    "ROSTER_WIRE.retired-site-and-clinic": [
+      "roster-wire-retired-site-and-clinic"
+    ],
+    "ROSTER_WIRE.seat-seven-recovery": [
+      "roster-wire-seat-seven-recovery"
+    ],
     "ROSTER_WIRE.site-origin-and-witness": [
       "roster-wire-site-origin-and-witness"
+    ],
+    "ROSTER_WIRE.team-settlement": [
+      "roster-wire-team-settlement"
     ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"

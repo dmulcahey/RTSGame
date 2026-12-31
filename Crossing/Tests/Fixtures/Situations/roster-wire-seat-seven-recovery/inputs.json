@@ -1,0 +1,10 @@
+{
+  "Family": "seat-seven-recovery",
+  "PairedSites": 0,
+  "Seed": 0,
+  "Seats": 8,
+  "Paired": false,
+  "Fog": true,
+  "MobileCapacity": 32767,
+  "SiteCapacity": 4096
+}

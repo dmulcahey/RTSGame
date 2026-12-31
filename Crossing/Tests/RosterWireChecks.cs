@@ -750,11 +750,20 @@ namespace Crossing
         internal sealed record RosterWireInputs(string Family, int PairedSites, int? Seed, int Seats,
             bool Paired, bool Fog, int MobileCapacity, int SiteCapacity);
 
+        private static (int Seats,int TeamSize) RosterWireSettlementRoster(string family) => family switch
+        {
+            "team-settlement" => (4,2),
+            "retired-site-and-clinic" => (4,1),
+            "seat-seven-recovery" => (RidgeCapacity.Participants,1),
+            _ => default,
+        };
+
         private static RidgeCapacityProfile RosterWireFixtureProfile(string family,int pairedSites)
         {
             if (family is "paid-field-production" or "paid-shelter-production")
                 return RidgeCapacity.Resolve(16,2);
-            if (family=="site-origin-and-witness") return RidgeCapacity.Default;
+            if (family=="site-origin-and-witness" || RosterWireSettlementRoster(family).Seats!=0)
+                return RidgeCapacity.Default;
             int sites=pairedSites==0 ? SiteRowExercise(RidgeCapacity.Default.Sites) : pairedSites;
             return RidgeCapacity.Resolve(sites:sites);
         }
@@ -770,6 +779,7 @@ namespace Crossing
             const int count=RidgeCapacity.Participants, opponents=2;
             var scale=RosterWireFixtureScale(family,pairedSites);
             var profile=scale.Profile;
+            var settlement=RosterWireSettlementRoster(family);
             Duel game;
             if (family is "paid-field-production" or "paid-shelter-production")
             {
@@ -779,6 +789,12 @@ namespace Crossing
                 var roster=new RidgeRoster(MatchFixtures.People(3));
                 var board=Scenario.Situation.Proposals(RidgeMap.Reference.WithScale(scale));
                 game=new Duel(new RidgeDeployment(roster,board,profile.Settings(rules)));
+            }
+            else if (settlement.Seats!=0)
+            {
+                var roster=new RidgeRoster(MatchFixtures.People(settlement.Seats,teamSize:settlement.TeamSize));
+                var board=Scenario.Situation.Proposals(RidgeMap.Reference);
+                game=new Duel(new RidgeDeployment(roster,board,MatchFixtures.Rules(settlement.Seats)));
             }
             else
             {
@@ -808,11 +824,25 @@ namespace Crossing
             var profile=RosterWireFixtureProfile(family,pairedSites);
             bool paid=family is "paid-field-production" or "paid-shelter-production";
             bool paired=pairedSites>0 || family=="paired-held-rows";
+            var settlement=RosterWireSettlementRoster(family);
+            if (settlement.Seats!=0)
+            {
+                var rules=MatchFixtures.Rules(settlement.Seats);
+                var roster=new RidgeRoster(MatchFixtures.People(settlement.Seats,teamSize:settlement.TeamSize));
+                if (pairedSites!=0 || game.Solo || game.StagedSource || game.ActiveMask!=roster.All ||
+                    !game.Participants.SameAs(roster) || !game.Config.Equals(rules) || inputs.Seed!=0 ||
+                    !game.CheckpointTerrain.MatchesDraw(0,false,rules.CoverCount))
+                    return false;
+                for (int seat=0;seat<roster.Count;seat++)
+                    if (new Duel.ScenarioPoll(game,seat).OwnCount(Hull.Base)!=1) return false;
+            }
             var view=game.View(0);
             return inputs.Family==family && inputs.PairedSites==pairedSites && game.Tick==1 && game.AllActiveSeatsReady &&
                 game.Winner==RidgeOutcome.Playing && !game.Paused && game.SourceSeed==inputs.Seed &&
-                (paid || inputs.Seed==68231) && game.SeatCount==inputs.Seats && inputs.Paired==paired && view.Paired==paired &&
-                inputs.Seats==(paid ? 3 : paired ? RidgeCapacity.PairedSeats : RidgeCapacity.Participants) &&
+                (paid || settlement.Seats!=0 || inputs.Seed==68231) && game.SeatCount==inputs.Seats &&
+                inputs.Paired==paired && view.Paired==paired &&
+                inputs.Seats==(paid ? 3 : paired ? RidgeCapacity.PairedSeats :
+                    settlement.Seats!=0 ? settlement.Seats : RidgeCapacity.Participants) &&
                 game.Config.Fog==inputs.Fog && inputs.Fog==(family!="explicit-live-rows" && pairedSites==0) &&
                 game.Scale.Profile.Identity==profile.Identity && inputs.MobileCapacity==profile.Mobile &&
                 inputs.SiteCapacity==profile.Sites && view.Residents.Length==0 &&
@@ -931,8 +961,7 @@ namespace Crossing
 
         private static void TeamSettlement()
         {
-            var team=MatchFixtures.Create(4,teamSize:2);
-            CommitRoster(team);
+            var team=LoadRosterWire("team-settlement");
             var concede=new Directive(Maneuver.Concede);
             const int representative=2,teammate=3;
             Require(team.Apply(0,concede) && team.Apply(1,concede) && team.Winner==representative,"Team settlement");
@@ -961,8 +990,7 @@ namespace Crossing
         private static void RetiredSiteAndClinic()
         {
             var concede=new Directive(Maneuver.Concede);
-            var fog=MatchFixtures.Create(4);
-            CommitRoster(fog);
+            var fog=LoadRosterWire("retired-site-and-clinic");
             var old=fog.StageHiddenRows(0,1).Single();
             Require(fog.Apply(old.Seat,concede) && !fog.InPlay(old.Seat) &&
                 fog.View(0).Layout.Structures.Any(s=>s.Id==old.Id && s.Seat==old.Seat),
@@ -1023,8 +1051,7 @@ namespace Crossing
 
         private static void SeatSevenRecovery()
         {
-            var game=MatchFixtures.Create(RidgeCapacity.Participants);
-            CommitRoster(game);
+            var game=LoadRosterWire("seat-seven-recovery");
             int viewer=game.SeatCount-1;
             // Distant homelands need not see one another on tick one.
             // Stage a real witness to one hostile base, keeping the unrelated

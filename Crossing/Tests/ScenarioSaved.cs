@@ -54,7 +54,8 @@ namespace Crossing
                 }
                 foreach (string family in new[] { "paid-field-production", "paid-shelter-production",
                     "site-origin-and-witness", "paired-live-127", "paired-live-128", "paired-held-rows",
-                    "explicit-live-rows", "explicit-mixed-rows" })
+                    "explicit-live-rows", "explicit-mixed-rows", "seat-seven-recovery",
+                    "team-settlement", "retired-site-and-clinic" })
                 {
                     int sites = family switch { "paired-live-127" => 127, "paired-live-128" => 128, _ => 0 };
                     recipes.Add("roster-wire-" + family, Define(() => DuelChecks.AuthorRosterWire(family, sites),

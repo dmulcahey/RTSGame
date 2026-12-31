@@ -1,0 +1,10 @@
+{
+  "Family": "retired-site-and-clinic",
+  "PairedSites": 0,
+  "Seed": 0,
+  "Seats": 4,
+  "Paired": false,
+  "Fog": true,
+  "MobileCapacity": 32767,
+  "SiteCapacity": 4096
+}
