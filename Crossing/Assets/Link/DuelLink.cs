@@ -685,10 +685,17 @@ namespace Crossing
 
         private static void ReadSpans(BinaryReader r,DuelView v,DuelView? previous)
         {
-            v.Passages=new RidgePassage[v.Layout.SpanCount];
+            int count=v.Layout.SpanCount;
+            const int MinimumSpanBytes=6*sizeof(int)+4*sizeof(byte);
+            var source=r.BaseStream;
+            long available=source.CanSeek ? Math.Min(DuelTransport.MaxReport,source.Length-source.Position) : DuelTransport.MaxReport;
+            if((long)count*MinimumSpanBytes>available)
+                throw new InvalidDataException("Truncated or oversized crossing report.");
+            v.Passages=new RidgePassage[count];
             PassageSet mask=default,built=default,cables=default;
-            Span<int> sites=stackalloc int[v.Passages.Length];
-            Span<int> farSites=stackalloc int[v.Passages.Length];
+            using var scratch=new RidgeCapacity.Scratch<int>(v.Layout.DeckSiteCount);
+            var sites=scratch.Items.Slice(0,count);
+            var farSites=scratch.Items.Slice(count);
             for(int i=0;i<v.Passages.Length;i++)
             {
                 int value=sites[i]=r.ReadInt32(), opposite=farSites[i]=r.ReadInt32();

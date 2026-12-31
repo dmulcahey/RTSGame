@@ -418,8 +418,11 @@ namespace Crossing
                 reopened.Verify();
                 var resumed=reopened.Fork(solo.Tick);
                 Same(resumed);
+                var resumedView=resumed.View(0);
+                var packet=SeatPacket(resumedView);
+                CheckShortCrossingReport(resumedView,packet);
                 Require(resumed.SaveState().SequenceEqual(solo.SaveState()) &&
-                    SeatPacket(resumed.View(0)).SequenceEqual(SeatPacket(solo.View(0))),
+                    packet.SequenceEqual(SeatPacket(solo.View(0))),
                     "Stored match changed private host or Solo seat");
             }
             finally { folder.Delete(true); }
@@ -428,6 +431,34 @@ namespace Crossing
             Require(after.Deployment!.Map.SameDeposits(roster.Deployment!.Map) &&
                 after.SaveState().SequenceEqual(roster.SaveState()),"Host deployment regenerated private deposits");
             Console.WriteLine("PASS private deposits, authored yields, held seat, Solo save, paired and roster recovery, seek and mismatch refusal");
+        }
+
+        // Locate the real opening span table independently of unrelated
+        // packet sections. A one-byte short table must fail before row zero.
+        private static void CheckShortCrossingReport(DuelView view,byte[] packet)
+        {
+            using var table=new MemoryStream();
+            using(var writer=new BinaryWriter(table,System.Text.Encoding.UTF8,true))
+            {
+                for(int id=0;id<view.Passages.Length;id++)
+                {
+                    var p=view.Passages[id];
+                    Require(p.Builder==0,"Opening crossing control already under construction");
+                    writer.Write(view.Layout.SpanNearY(id)); writer.Write(view.Layout.SpanFarY(id));
+                    writer.Write(p.Built); writer.Write(p.Cable); writer.Write(p.Seen); writer.Write(p.Open);
+                    writer.Write(p.Health); writer.Write(p.Warning); writer.Write(p.LastSeen); writer.Write(p.Builder);
+                }
+            }
+            var bytes=table.ToArray();
+            int start=packet.AsSpan().IndexOf(bytes);
+            Require(start>0 && bytes.Length>0 && start==packet.AsSpan().LastIndexOf(bytes),
+                "Could not identify the complete opening crossing table");
+            using var input=new MemoryStream(packet,0,start+bytes.Length-1,false);
+            using var reader=new BinaryReader(input);
+            Require(reader.ReadByte()==DuelWire.Playing,"Wrong seat report");
+            try { DuelWire.ReadView(reader,scale:view.Layout.Scale,preparedSurvey:view.Layout.Survey); }
+            catch(InvalidDataException) when(input.Position==start) { return; }
+            throw new InvalidOperationException("Truncated crossing table entered the row decoder");
         }
 
         internal static void SurveyStorageChecks()

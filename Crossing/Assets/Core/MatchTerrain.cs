@@ -205,7 +205,8 @@ namespace Crossing
                         int n = survey.SpanCount;
                         // An unchanged skew span has two distinct surveyed
                         // endpoints even when there is no installed deck array.
-                        Span<int> ends=stackalloc int[survey.DeckSiteCount];
+                        using var scratch=new RidgeCapacity.Scratch<int>(survey.DeckSiteCount);
+                        var ends=scratch.Items;
                         if(deck!=null) deck.AsSpan().CopyTo(ends);
                         else for(int i=0;i<n;i++)
                         {
