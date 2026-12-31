@@ -57,7 +57,7 @@ namespace Crossing
 
         private static void ServiceEventAge()
         {
-            var (live,inputs)=Scenario.Situation.Load<ServiceEventAgeInputs>("service-event-age");
+            var (live,inputs)=Scenario.Situation.Load<ServiceEventAgeInputs>("service-event-age",startGameplay:false);
             int count=live.SeatCount,owner=inputs.Owner;
             int seats=BattleEvent.SeatWindow(live.Config,live.Participants);
             Require(seats==count*(live.Config.Capacity+live.Config.SiteLimit) && seats<=BattleEvent.Limit &&
@@ -65,30 +65,42 @@ namespace Crossing
                 "Event storage did not cover the admitted roster");
             byte[] start=live.SaveState();
             var skipped=Duel.RestoreState(start,live.Scale);
-            var cut=live.WatchReports();
-            var packet=SeatPacket(cut[owner+1]);
             // Neighbouring seats can exchange real shots during deployment.
             static int Repairs(DuelView v) => v.Events.Count(e=>e.Repaired>0);
-            Require(Repairs(cut[0])==1 && cut[owner+1].Events.Single(e=>e.Repaired>0).Repaired==1 &&
-                cut.Skip(1).Take(owner).All(report=>Repairs(report)==0),"Service crossed a private audience");
-            var lens=new RidgeWatch.Lens();
-            long original=cut[owner+1].EffectsThrough;
-            var displayed=lens.Cut(cut[owner+1],owner);
-            Require(displayed.EffectsThrough==cut[owner+1].EventSerial &&
-                cut[owner+1].EffectsThrough==original,"A perspective cut mutated a held publication");
-            for(int age=1;age<=BattleEvent.RetentionTicks;age++)
+            DuelView[] cut;
+            byte[] packet;
+            using(Scenario.TimedGameplay(live,"observed-service-expiry"))
             {
-                live.Step();
-                skipped.Step();
-                int expected=age<BattleEvent.RetentionTicks ? 1 : 0;
-                Require(skipped.ServiceNotices(owner)==(expected,expected,expected),
-                    $"Unread event history depended on a viewer at age {age}");
-                Require(Repairs(live.View(owner))==expected && Repairs(live.WatchReport(owner))==expected &&
-                    Repairs(live.AudienceView())==expected,"Observer history changed at the wrong age");
+                cut=live.WatchReports();
+                packet=SeatPacket(cut[owner+1]);
+                Require(Repairs(cut[0])==1 && cut[owner+1].Events.Single(e=>e.Repaired>0).Repaired==1 &&
+                    cut.Skip(1).Take(owner).All(report=>Repairs(report)==0),"Service crossed a private audience");
+                var lens=new RidgeWatch.Lens();
+                long original=cut[owner+1].EffectsThrough;
+                var displayed=lens.Cut(cut[owner+1],owner);
+                Require(displayed.EffectsThrough==cut[owner+1].EventSerial &&
+                    cut[owner+1].EffectsThrough==original,"A perspective cut mutated a held publication");
+                for(int age=1;age<=BattleEvent.RetentionTicks;age++)
+                {
+                    live.Step();
+                    int expected=age<BattleEvent.RetentionTicks ? 1 : 0;
+                    Require(Repairs(live.View(owner))==expected && Repairs(live.WatchReport(owner))==expected &&
+                        Repairs(live.AudienceView())==expected,"Observer history changed at the wrong age");
+                }
             }
-            Require(skipped.SaveState().SequenceEqual(live.SaveState()) &&
-                packet.SequenceEqual(SeatPacket(cut[owner+1])) && Repairs(cut[0])==1 &&
-                skipped.View(owner).EventSerial==live.View(owner).EventSerial && live.View(owner).EventSerial>=cut[owner+1].EventSerial,"History high-water mark or held cut changed");
+            using(Scenario.TimedGameplay(skipped,"unread-service-expiry"))
+            {
+                for(int age=1;age<=BattleEvent.RetentionTicks;age++)
+                {
+                    skipped.Step();
+                    int expected=age<BattleEvent.RetentionTicks ? 1 : 0;
+                    Require(skipped.ServiceNotices(owner)==(expected,expected,expected),
+                        $"Unread event history depended on a viewer at age {age}");
+                }
+                Require(skipped.SaveState().SequenceEqual(live.SaveState()) &&
+                    packet.SequenceEqual(SeatPacket(cut[owner+1])) && Repairs(cut[0])==1 &&
+                    skipped.View(owner).EventSerial==live.View(owner).EventSerial && live.View(owner).EventSerial>=cut[owner+1].EventSerial,"History high-water mark or held cut changed");
+            }
             Console.WriteLine($"PASS {count} seats, read-independent service expiry and retained cuts");
         }
 
