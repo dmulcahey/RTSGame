@@ -47,6 +47,18 @@ VISUAL = {
     ATLAS+"test_cli.py": (),
     "Tools/"+revisions.LOD_READER: ("Tools/test_lod.py", ATLAS+"inspection/test_lod_views.py"),
 }
+REPLAY_VIEWS = {
+    "Assets/Core/RidgeWatch.cs", "Assets/Client/RidgeReplay.cs", "Assets/Client/RidgeSpectator.cs",
+    "Assets/Client/RidgeLibrary.cs", "Assets/Client/RidgeIssue.cs", "Assets/Client/WatchReplayDiagnostics.cs",
+    ATLAS+"inspection/WatchSequence.cs",
+}
+CHAIN_HOSTS = {"Server/HostRecordings.cs", "Server/HostLibrary.cs", "Assets/Link/DuelSession.cs"}
+CODEC_FORMATS = {
+    "Assets/Core/MatchState.cs", "Assets/Core/MatchDirective.cs", "Assets/Core/ActorState.cs",
+    "Assets/Core/MatchPlayback.cs", "Assets/Core/MatchRecording.cs", "Assets/Core/MatchLibrary.cs",
+    "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs",
+    "Assets/Core/MatchChain.cs", "Server/HostRecordings.cs", "Native/PrivateMatch.c",
+}
 
 
 def repository_key(provider):
@@ -88,10 +100,7 @@ def owner(path):
                 "Assets/Valley/Resources/Valley/RidgeReflections.hlsl",
                 "Assets/Client/RiverMirror.cs", "Assets/Client/RiverTrial.cs"):
         return "water"
-    if path in ("Assets/Core/MatchState.cs", "Assets/Core/MatchDirective.cs", "Assets/Core/ActorState.cs",
-                "Assets/Core/MatchPlayback.cs", "Assets/Core/MatchRecording.cs", "Assets/Core/MatchLibrary.cs",
-                "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs",
-                "Assets/Core/MatchChain.cs", "Server/HostRecordings.cs", "Native/PrivateMatch.c"):
+    if path in REPLAY_VIEWS or path in CHAIN_HOSTS or path in CODEC_FORMATS or path == "Assets/Core/MatchIssue.cs":
         return "codec"
     if path in ("Assets/Core/RidgeAdmin.cs", "Assets/Client/RidgeAdmin.cs", "Assets/Client/Admin.cs",
                 "Tests/LiveScopes.cs"):
@@ -122,7 +131,8 @@ def owner_checks(area, paths):
         required.add("spelling")
     if area in gameplay:
         required.update(("SCENARIOS", "Tools/test_scenario.py"))
-        tags.append("network")
+        if area != "codec" or CODEC_FORMATS.intersection(paths):
+            tags.append("network")
     if area == "formation":
         tags.append("movement")
         required.update(("SCALE", "DRILL_MANAGED"))
@@ -131,10 +141,34 @@ def owner_checks(area, paths):
         required.update(("SIGHT_SHOT", "WATCH_PRESSURE", "RIDGE_ROLES", "RIDGE_MANAGED"))
         required.add("Tools/test_valley_variants.py")
     elif area == "codec":
-        tags.append("memory")
-        required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"))
-        if "Server/HostRecordings.cs" in paths:
-            required.add("Tools/test_multiplayer.py")
+        if CODEC_FORMATS.intersection(paths):
+            tags.append("memory")
+        required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples",
+                         "NETWORK", "SCALE"))
+        if CHAIN_HOSTS.intersection(paths):
+            required.update(("HISTORY_HOST", "ROSTER_SCHEMA", "Tools/test_multiplayer.py"))
+        if REPLAY_VIEWS.intersection(paths):
+            required.update(("TIMELINE", "Tools/test_compile.py", "Tools/test_watch.py",
+                             "Tools/test_watch_stops.py", "Tools/test_stage_smoke.py"))
+            needs.append("Exercise offscreen Watch and library playback through the affected audience and cursor paths.")
+        if {"Assets/Client/WatchReplayDiagnostics.cs", ATLAS+"inspection/WatchSequence.cs"}.intersection(paths):
+            required.add("WATCH_READBACK")
+        if ATLAS+"inspection/WatchSequence.cs" in paths:
+            required.update((ATLAS+"test_cli.py", ATLAS+"evidence/test_revisions.py",
+                             ATLAS+"inspection/test_harness.py", ATLAS+"inspection/test_lod_views.py"))
+        if {"Assets/Core/MatchIssue.cs", "Assets/Client/RidgeIssue.cs", "Assets/Client/RidgeReplay.cs",
+                "Assets/Core/RidgeWatch.cs", ATLAS+"inspection/WatchSequence.cs"}.intersection(paths):
+            needs.append("Exercise affected RidgeIssueTests on their assigned Editor runner and verify exact-view export.")
+        if {"Assets/Core/MatchIssue.cs", "Assets/Core/RidgeWatch.cs"}.intersection(paths):
+            required.update(("DUEL_MANAGED", "SCALE_OPENING", "STANDARD"))
+        if {"Assets/Core/MatchIssue.cs", "Assets/Core/RidgeWatch.cs", "Server/HostLibrary.cs",
+                "Assets/Link/DuelSession.cs"}.intersection(paths):
+            required.add("ARCHIVE_ASYNC")
+        if "Assets/Core/MatchIssue.cs" in paths:
+            required.add("PACKET_CHANGES")
+        if "Assets/Core/RidgeWatch.cs" in paths:
+            required.update(("WATCH_PRESSURE", "ACTOR_COLUMNS", "LEGAL_EXPLORE", "ROSTER_LIFETIME", "RIDGE_ROLES",
+                             "AUDIENCE_PROJECTION", "AUDIENCE_HANDOFFS", "CONTENTION_1", "CONTENTION_6"))
         if "Native/PrivateMatch.c" in paths:
             required.update(("Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_stage_smoke.py", "SCALE"))
     elif area == "admin":

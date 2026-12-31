@@ -90,10 +90,29 @@ class Routing(unittest.TestCase):
         catalogue = json.loads((ROOT / "Crossing/Tools/checkout_inventory.json").read_bytes())["inventory"]
         capabilities = {role: [key for key, row in catalogue.items() if role in row.get("capabilities", ())]
                         for role in ("network", "memory")}
-        common = {"SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"}
+        common = {"SCENARIOS", "SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"}
+        host = {"HISTORY_HOST", "ROSTER_SCHEMA", "Tools/test_multiplayer.py"}
+        playback = {"TIMELINE", "Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_watch_stops.py",
+                    "Tools/test_stage_smoke.py"}
+        atlas_sequence = {"Tools/Atlas/test_cli.py", "Tools/Atlas/evidence/test_revisions.py",
+                          "Tools/Atlas/inspection/test_harness.py", "Tools/Atlas/inspection/test_lod_views.py"}
+        watch_authority = {"WATCH_PRESSURE", "ACTOR_COLUMNS", "LEGAL_EXPLORE", "ROSTER_LIFETIME", "RIDGE_ROLES",
+                           "AUDIENCE_PROJECTION", "AUDIENCE_HANDOFFS", "CONTENTION_1", "CONTENTION_6"}
         recording_paths = {
             "Assets/Core/MatchChain.cs": set(),
-            "Server/HostRecordings.cs": {"Tools/test_multiplayer.py"},
+            "Assets/Core/MatchPlayback.cs": set(),
+            "Assets/Core/MatchIssue.cs": {"DUEL_MANAGED", "SCALE_OPENING", "STANDARD", "PACKET_CHANGES", "ARCHIVE_ASYNC"},
+            "Assets/Core/RidgeWatch.cs": playback | watch_authority | {"DUEL_MANAGED", "SCALE_OPENING", "STANDARD",
+                                                                     "ARCHIVE_ASYNC"},
+            "Server/HostRecordings.cs": host,
+            "Server/HostLibrary.cs": host | {"ARCHIVE_ASYNC"},
+            "Assets/Link/DuelSession.cs": host | {"ARCHIVE_ASYNC"},
+            "Assets/Client/RidgeReplay.cs": playback,
+            "Assets/Client/RidgeSpectator.cs": playback,
+            "Assets/Client/RidgeLibrary.cs": playback,
+            "Assets/Client/RidgeIssue.cs": playback,
+            "Assets/Client/WatchReplayDiagnostics.cs": playback | {"WATCH_READBACK"},
+            "Tools/Atlas/inspection/WatchSequence.cs": playback | {"WATCH_READBACK"} | atlas_sequence,
             "Native/PrivateMatch.c": {"Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_stage_smoke.py"},
         }
         for path, checks_for_path in recording_paths.items():
@@ -102,21 +121,42 @@ class Routing(unittest.TestCase):
                 self.assertEqual(plan["area"], "codec")
                 self.assertFalse(plan["unclassified"])
                 self.assertLessEqual(common | checks_for_path, set(plan["checks"]))
+                self.assertEqual("WATCH_READBACK" in checks_for_path, "WATCH_READBACK" in plan["checks"])
+                self.assertNotIn("SIGHT_SHOT", plan["checks"])
+                if path not in ("Assets/Core/MatchChain.cs", "Assets/Core/MatchPlayback.cs",
+                                "Server/HostRecordings.cs", "Native/PrivateMatch.c"):
+                    self.assertNotIn("ACTIVE_SCALE", plan["checks"])
 
         mixed = affected.selection([*recording_paths, "Tests/SCENARIOS.md"], capabilities, catalogue)
         self.assertEqual(mixed["areas"], ["codec", "guides"])
         self.assertFalse(mixed["unclassified"])
         self.assertEqual(len(mixed["checks"]), len(set(mixed["checks"])))
-        self.assertLessEqual({"NETWORK", "SCALE"}, set(mixed["official"]))
+        self.assertLessEqual({"DUEL_MANAGED", "NETWORK", "SCALE", "SCALE_OPENING", "STANDARD"},
+                             set(mixed["official"]))
+        self.assertTrue(any("RidgeIssueTests" in obligation for obligation in mixed["followup"]))
         managed = affected.authorized_checks(mixed, catalogue, "local", allow_native=False)
         with_native = affected.authorized_checks(mixed, catalogue, "local", allow_native=True)
-        self.assertLessEqual({"SCENARIO_LIMITS", "scenario-examples", "skill-shell"}, set(managed))
+        self.assertLessEqual({"SCENARIO_LIMITS", "scenario-examples", "skill-shell", "WATCH_READBACK",
+                              "ARCHIVE_ASYNC", "PACKET_CHANGES", "Tools/test_watch_stops.py"} |
+                             watch_authority | atlas_sequence,
+                             set(managed))
         self.assertNotIn("CHAIN_HOST", managed)
         self.assertIn("CHAIN_HOST", with_native)
         self.assertFalse(set(mixed["official"]).intersection(with_native))
-        with self.assertRaisesRegex(ValueError, "Missing affected providers:.*CHAIN_HOST"):
-            affected.selection([*recording_paths], capabilities,
-                               {key: row for key, row in catalogue.items() if key != "CHAIN_HOST"})
+        for changed, missing in (("Server/HostLibrary.cs", "CHAIN_HOST"),
+                                 ("Server/HostLibrary.cs", "ARCHIVE_ASYNC"),
+                                 ("Assets/Link/DuelSession.cs", "ARCHIVE_ASYNC"),
+                                 ("Assets/Client/RidgeReplay.cs", "Tools/test_watch_stops.py"),
+                                 ("Assets/Core/MatchIssue.cs", "ARCHIVE_ASYNC"),
+                                 ("Assets/Core/MatchIssue.cs", "PACKET_CHANGES"),
+                                 *(("Assets/Core/RidgeWatch.cs", key)
+                                   for key in sorted(watch_authority | {"ARCHIVE_ASYNC"})),
+                                 *(("Tools/Atlas/inspection/WatchSequence.cs", key)
+                                   for key in sorted(atlas_sequence | {"WATCH_READBACK"}))):
+            with self.subTest(changed=changed, missing=missing):
+                with self.assertRaisesRegex(ValueError, f"Missing affected providers:.*{missing}"):
+                    affected.selection([changed], capabilities,
+                                       {key: row for key, row in catalogue.items() if key != missing})
 
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):
