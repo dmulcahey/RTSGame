@@ -1289,6 +1289,25 @@ namespace Crossing
             static Directive March(int id,bool append=false) =>
                 new Directive(Maneuver.March,id,-81000,2300,flags:OrderFlags.Direct |
                     (append ? OrderFlags.Append : OrderFlags.None));
+            // A 16-bit plan with two orders per mobile needs a final slot
+            // for Resume. The independent byte arithmetic protects the
+            // checkpoint and wire envelopes even at their legal maxima.
+            const long widestRoster=2*32767, widestWireContacts=4L*ushort.MaxValue;
+            const long ordinaryCheckpoint=64*1024*1024, archiveFraming=1024*1024;
+            long BytesPerActor(int count) => sizeof(int)+26L*count;
+            long StateBytes(long walkers,int count) => ordinaryCheckpoint+Math.Max(0,walkers-1000)*BytesPerActor(count);
+            long ArchiveBytes(long walkers,int count) => 2*StateBytes(walkers,count)+archiveFraming;
+            long ReportBytes(long walkers,long contacts,int count) => archiveFraming+4096*contacts+26L*walkers*count;
+            int itinerary=DirectiveCodec.QueueLimit;
+            Require(itinerary>=256 && itinerary<=ushort.MaxValue &&
+                ArchiveBytes(widestRoster,itinerary)<=int.MaxValue &&
+                ArchiveBytes(widestRoster,itinerary+1)>int.MaxValue &&
+                ReportBytes(widestRoster,widestWireContacts,itinerary)<=int.MaxValue &&
+                Duel.StateLimit==StateBytes(RidgeCapacity.Walkers,itinerary) &&
+                RecordedMatch.FileLimit==ArchiveBytes(RidgeCapacity.Walkers,itinerary) &&
+                DuelTransport.MaxReport==ReportBytes(RidgeCapacity.Walkers,RidgeCapacity.Wire.Contacts,itinerary),
+                "A full owner itinerary cannot be represented at the legal roster boundary");
+
             var first=new PlanRow {Orders={March(5),March(6)}};
             var next=new PlanRow {Orders={March(6,true)}};
             var rows=new List<PlanRow> {first,next};

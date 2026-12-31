@@ -767,11 +767,20 @@ namespace Crossing
             var repeat = new Directive(Maneuver.March, id, inputs.SecondX, inputs.Y, flags:Direct | Append);
             var last = new Directive(Maneuver.March, id, first.X, inputs.Y, flags:Direct | Append);
             int limit = DirectiveCodec.QueueLimit;
+            Require(limit>=256, "The actor queue cannot represent the 256th append");
             var expected = Enumerable.Repeat(repeat, limit - 1).Append(last).ToArray();
             Require(d.Apply(0, first, out var initial), $"Queued fixture approach {inputs} was refused: {initial.Reason}");
             for (int i = 0; i < expected.Length; i++)
+            {
                 Require(d.Apply(0, expected[i], out var accepted) && accepted.Stage == RidgeOrderStage.Queued &&
                     accepted.Pending == i + 1, $"Legal queued leg {i + 1} was refused or miscounted");
+                if (i+1 is 255 or 256)
+                {
+                    SeatPacket(d.View(0),out var boundary);
+                    Require(boundary.ReportedContact(id)!.Orders.SequenceEqual(expected.Take(i+1)),
+                        $"Owner report changed the first {i+1} legs");
+                }
+            }
             var before = Actor(d, 0, id);
             Require(before.Orders.SequenceEqual(expected), "Accepted route changed the ordered legs");
             Require(!d.Apply(0, repeat, out var refused) && refused.Stage == RidgeOrderStage.Refused &&

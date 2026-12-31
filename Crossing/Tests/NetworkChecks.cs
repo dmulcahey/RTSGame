@@ -30,13 +30,13 @@ internal static partial class NetworkChecks
         // update here and an old-peer refusal in StalledReader.
         // Keep every arena id separate from the physical packet tag.
         foreach(Arena arena in Enum.GetValues(typeof(Arena)))
-            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL43 packet tag");
-        const uint expected = 0x33344C44u;
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL44 packet tag");
+        const uint expected = 0x34344C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x32344C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x33344C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -1636,7 +1636,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u, 0x33344C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -2082,7 +2082,7 @@ internal static partial class NetworkChecks
         Refuse(()=>Decode(limit+1,0));
     }
 
-    // Match a whole DL43 crossing row in a genuine encoded view. Corrupt
+    // Match a whole DL44 crossing row in a genuine encoded view. Corrupt
     // the peer bytes only, so the writer cannot accidentally mask a reader bug.
     private static void CrossingFrames(DuelView source,int i)
     {
@@ -2092,7 +2092,7 @@ internal static partial class NetworkChecks
         var received=copy.Passages[i];
         Require(copy.Layout.SpanNearY(i)==map.SpanNearY(i) && copy.Layout.SpanFarY(i)==map.SpanFarY(i) &&
             received.Y==p.Y && received.FarY==p.FarY && received.Builder==p.Builder &&
-            received.Total==p.Total && received.Left==p.Left,"DL43 landing or reservation changed");
+            received.Total==p.Total && received.Left==p.Left,"DL44 landing or reservation changed");
         using var bytes=new MemoryStream();
         using var field=new BinaryWriter(bytes);
         field.Write(map.SpanNearY(i)); field.Write(map.SpanFarY(i));

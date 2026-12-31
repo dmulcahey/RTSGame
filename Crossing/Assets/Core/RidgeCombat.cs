@@ -1297,7 +1297,6 @@ namespace Crossing
 
         private void ResolveVolley(Engagements? prepared)
         {
-            int oldestWreck=0;
             var index=candidates?.Ready(this,RidgePhase.Combat)==true ? candidates : null;
             if(prepared!=null ? !prepared.Current(this) :
                 index!=null && !index.FiringInputs.Current(this))
@@ -1320,7 +1319,7 @@ namespace Crossing
             using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
             var eyes = new MapSight(grid,queryStorage.Items);
             int changes=0;
-            int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,ref oldestWreck,out changes) : 0;
+            int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,out changes) : 0;
             for (int i=0;i<count;i++)
             {
                 int slot=index==null ? i : active[i];
@@ -1371,7 +1370,7 @@ namespace Crossing
                     target.Pending+=damage;
                     index?.MarkWounded(targetSlot);
                 }
-                if (lethal) GridSalvage(u.Seat,target,eyes,ref oldestWreck);
+                if (lethal) GridSalvage(u.Seat,target);
                 if (lethal && RidgeStats.Mobile(u.Kind)) RidgeCredit(u);
                 u.Cooldown = u.Period;
                 shots!.Put(i,RidgeShot(u,target,result,lethal,eyes,line));

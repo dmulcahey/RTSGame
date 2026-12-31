@@ -97,7 +97,6 @@ namespace Crossing
             wreckLayer==null ? default : wreckLayer.Index.Boxes;
         internal RidgeMap WithWrecks(IReadOnlyList<Wreck> rows,int exclude=-1)
         {
-            if(rows.Count>RidgeEconomy.WreckLimit) throw new System.IO.InvalidDataException("Too many wrecks.");
             if(rows.Count==0 && wreckLayer==null) return this;
             using var points=new RidgeCapacity.Scratch<(int X,int Y)>(rows.Count);
             var visible=points.Items;
@@ -111,7 +110,6 @@ namespace Crossing
         }
         internal RidgeMap WithWrecks(ReadOnlySpan<(int X,int Y)> visible)
         {
-            if(visible.Length>RidgeEconomy.WreckLimit) throw new System.IO.InvalidDataException("Too many visible wrecks.");
             if(visible.IsEmpty ? wreckLayer==null : wreckLayer!=null && visible.SequenceEqual(wreckLayer.Centres)) return this;
             var projection=visible.IsEmpty ? null : new WreckLayer(this,visible.ToArray());
             return new RidgeMap(this,OpenMask,deckSites,BuiltMask,ClearedMask){wreckLayer=projection};
@@ -120,7 +118,7 @@ namespace Crossing
         private static WreckLayer? TransferWreckLayer(MatchStream io,RidgeMap survey,RidgeMap? source)
         {
             var layer=source?.wreckLayer;
-            int count=io.Count(layer?.Centres.Length??0,RidgeEconomy.WreckLimit);
+            int count=io.FixedRows(layer?.Centres.Length??0,MatchStream.CollectionBudget,2*sizeof(int));
             if(count==0) return null;
             var rows=io.Reading ? new (int X,int Y)[count] : layer!.Centres;
             for(int i=0;i<rows.Length;i++)
@@ -214,7 +212,7 @@ namespace Crossing
         private readonly int[] renewal = new int[RidgeLayout.MaxSites];
         // A hull has one physical identity and one remaining material budget.
         // Each seat sees only the wrecks under its own observation.
-        private readonly List<Wreck> wrecks = new List<Wreck>(RidgeEconomy.WreckLimit);
+        private readonly List<Wreck> wrecks = new List<Wreck>();
         private RidgeMap? wreckPassages;
 
         // Publish once outside the simultaneous volley, never between hits.
@@ -297,9 +295,7 @@ namespace Crossing
                 // A hull must not sink just because its own footprint is
                 // now occupied. Test only the underlying bed and supports.
                 var bed=CurrentPassages.HasWrecks ? CurrentPassages.WithWrecks(Array.Empty<Wreck>()) : CurrentPassages;
-                for (int i = wrecks.Count - 1; i >= 0; --i)
-                    if (bed.Blocked(wrecks[i].X, wrecks[i].Y))
-                    { wrecks.RemoveAt(i); wreckChanged=true; }
+                wreckChanged |= wrecks.RemoveAll(w => bed.Blocked(w.X,w.Y)) != 0;
             }
             BindWrecks();
             wreckPassages=CurrentPassages;
@@ -407,36 +403,17 @@ namespace Crossing
         // Called only at the first lethal crossing in the simultaneous volley.
         // A sold, retrained or evacuated unit cannot create a payout. The basis
         // is the actual alloy quote, unaffected by subsequent price changes.
-        private void GridSalvage(int attackerSeat, Unit target,MapSight eyes,ref int oldest)
+        private void GridSalvage(int attackerSeat, Unit target)
         {
             if (!Hostile(attackerSeat,target.Seat) ||
                 (target.Kind != Hull.Patrol && target.Kind != Hull.Heavy)) return;
-            if (wrecks.Count == RidgeEconomy.WreckLimit)
-            {
-                // An unseen kill must not retire a visible worksite. Recycle
-                // only unobserved equipment, oldest first, or forgo this drop.
-                // Ground observers, terrain and relay sight are fixed until
-                // damage lands. A prefix visible to any active seat remains for
-                // this volley. Test a replacement again at the same index.
-                eyes.Grid?.VolleyOrigins(this);
-                while(oldest<wrecks.Count)
-                {
-                    var w=wrecks[oldest];
-                    bool visible=false;
-                    for(int seat=0;seat<SeatCount;++seat)
-                        if(InPlay(seat) && SeesPoint(seat,w.X,w.Y,eyes))
-                        { visible=true; break; }
-                    if(!visible) break;
-                    ++oldest;
-                }
-                if(oldest==wrecks.Count) return;
-                wrecks.RemoveAt(oldest);
-            }
+            // Sight filters reports only. Work or physical loss retires the
+            // wreck; a new casualty never removes an earlier chassis.
             wreckChanged=true;
             wrecks.Add(new Wreck
             {
                 Id = target.Id, Kind = target.Kind, X = target.MapX, Y = target.MapY,
-                Amount = target.SalvageBasis * Config.SalvagePercent / 100, Reusable = true
+                Amount = checked((int)((long)target.SalvageBasis * Config.SalvagePercent / 100)), Reusable = true
             });
         }
 

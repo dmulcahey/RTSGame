@@ -578,7 +578,8 @@ namespace Crossing
         // Bound packed bytes independently of canonical work. Allow a full hour
         // of worst-case checkpoints at the production cadence in addition to
         // ordinary archive overhead. This is a decoder ceiling, never a timer.
-        internal const int MaximumBytes = checked(2 * Duel.StateLimit);
+        internal const int ArchiveCheckpointCopies = 2;
+        internal const int MaximumBytes = checked(ArchiveCheckpointCopies * Duel.StateLimit);
         internal const int SnapshotReserve = 60 * 60 * Duel.Rate / MatchRecording.DefaultSnapshotEvery;
         internal const long ExpandedLimit = checked(MaximumBytes + (long)Duel.StateLimit * SnapshotReserve);
         internal const int MaximumEntries = MatchStream.CollectionBudget;

@@ -45,7 +45,7 @@ namespace Crossing
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
         internal const int StateFormat = 10;
-        public const int SimulationVersion = 10;
+        public const int SimulationVersion = 11;
 
         // Physical dimensions, fitted bores and launch speed all affect the
         // simulation and must be checked before restoring any gameplay state.
@@ -66,7 +66,7 @@ namespace Crossing
         // Only checkpoints grow. Keep plans, AI records and knowledge bounded.
         private const int BlockMiB = 64;
         internal const int BlockLimit = BlockMiB * 1024 * 1024;
-        private const int IncludedQueues = 1_000;
+        internal const int IncludedQueues = 1_000;
         private const int ExtraQueues = RidgeCapacity.Walkers > IncludedQueues ? RidgeCapacity.Walkers - IncludedQueues : 0;
         internal const int ExtraOrders = checked(ExtraQueues * DirectiveCodec.QueueLimit);
         internal const int StateLimit = checked(BlockLimit + ExtraQueues * sizeof(int) + ExtraOrders * DirectiveCodec.Size);
@@ -506,11 +506,7 @@ namespace Crossing
                 MatchStream.Check(CurrentPassages.ClearedMask==lost,"Saved crowns disagree with feature damage.");
             }
 
-            io.List(wrecks, item => {
-                io.Field(ref item.Id); io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.Amount);
-                io.Field(ref item.Kind); io.Field(ref item.Reusable);
-                return item;
-            }, RidgeEconomy.WreckLimit);
+            TransferWrecks(io);
             ActorState(io);
             if(io.Reading) MatchStream.Check(CurrentPassages.WithWrecks(wrecks)==CurrentPassages,
                 "Saved chassis occupancy differs from the salvage ledger.");
@@ -587,6 +583,27 @@ namespace Crossing
             }
             // Launch links are local to the restored seat and Full cursors.
             FlightState(io);
+        }
+
+        private void TransferWrecks(MatchStream io)
+        {
+            const int rowBytes=5*sizeof(int)+sizeof(byte);
+            int count=io.FixedRows(wrecks.Count,MatchStream.CollectionBudget,rowBytes);
+            var identities=io.Reading && count!=0 ? new HashSet<int>() : null;
+            if(io.Reading) wrecks.Clear();
+            for(int i=0;i<count;i++)
+            {
+                var item=io.Reading ? default : wrecks[i];
+                io.Field(ref item.Id); io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.Amount);
+                io.Field(ref item.Kind); io.Field(ref item.Reusable);
+                if(io.Reading)
+                {
+                    MatchStream.Check(RidgeCapacity.Issued(item.Id,nextId) && identities!.Add(item.Id) &&
+                        layout.Contains(item.X,item.Y) && item.Amount>=0 && (item.Amount!=0 || item.Reusable) &&
+                        (item.Kind is Hull.Patrol or Hull.Heavy), "Invalid saved wreck.");
+                    wrecks.Add(item);
+                }
+            }
         }
 
         private void IndustryState(MatchStream io, int seat)

@@ -22,9 +22,10 @@ namespace Crossing
         internal static readonly int CapabilityBytes = 6 * sizeof(int) + 3 * sizeof(byte) + Physical.Length;
         // The declared output and source are both bounded before allocation.
         // Reserve an envelope for rules, geography, roster and ordered events
-        // in addition to every contact carrying a full legal directive queue.
-        internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Wire.Contacts *
-            (4096 + DirectiveCodec.QueueLimit * DirectiveCodec.Size);
+        // plus a full directive queue for every legal mobile. Additional
+        // report slots for buildings and reserved rows never own a queue.
+        internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Wire.Contacts * 4096 +
+            RidgeCapacity.Walkers * DirectiveCodec.QueueLimit * DirectiveCodec.Size;
         internal const int MaxSiteRows = (MaxReport-sizeof(int))/RidgeCapacity.Wire.SiteBytes;
 
         internal static void WriteCapabilities(BinaryWriter w, bool gzip = false, ReportPolicy? policy = null)

@@ -528,8 +528,8 @@ def flight_trail_span_owners(selector):
     return {}
 
 
-RETAKE_PRESSURE = "RetakeChecks.RETAKE_PRESSURE"
 REVIEWED_RETAKE_OUTCOMES = {
+    "RetakeChecks.RETAKE_PRESSURE": "PASS casualty retention through replay and both reports, malformed reports refused, depletion and deck loss",
     "RetakeChecks.CONTEST_FIRST": "PASS seat 0: private recovery race, interruption, exact payment and second destruction",
     "RetakeChecks.CONTEST_SECOND": "PASS seat 1: private recovery race, interruption, exact payment and second destruction",
     "RetakeChecks.RETAKE_RACE": "PASS stripping prevented assembly and paid eight alloy once after local unloading",
@@ -618,7 +618,7 @@ def reviewed_gameplay(catalogue, admissions):
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
     cases = mapped + fixed + additional + whole
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
-    retake_owners = REVIEWED_RETAKE_OUTCOMES.keys() | {RETAKE_PRESSURE}
+    retake_owners = REVIEWED_RETAKE_OUTCOMES.keys()
     retake_roots = {f"case:public/RETAKE/{owner}" for owner in retake_owners}
     routes = {row[0]: row for row in catalogue["managedRoutes"]}
     workspace.require(retake_roots.isdisjoint(frozen), "Supplemental Retake routes cannot replace frozen routes")
@@ -747,9 +747,6 @@ def reviewed_gameplay(catalogue, admissions):
             workspace.require(kind == (short if name in SHORT_RETAKE_CASES else eligible),
                               f"Reclassified reviewed Retake case for {root}/{name}")
             retake_cases.add(owner)
-            # The current control asserts that a legal 51st wreck vanishes.
-            if owner == RETAKE_PRESSURE:
-                continue
             expected.append((root, name, f"RETAKE.{owner}"))
             continue
         if (root, name) == ORDER_BATCH_IDENTITY:
@@ -1368,12 +1365,10 @@ def verify_reviewed_probe_outcomes(path, selector):
     elif selector in ORDER_BATCH_CASES:
         prefix = ("PASS Active march replacement,", "PASS Pursuit ")
         expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
-    elif selector == f"RETAKE.{RETAKE_PRESSURE}":
-        raise ValueError("Retake pressure still suppresses legal salvage and cannot qualify")
     elif selector.startswith("RETAKE.") and suffix in REVIEWED_RETAKE_OUTCOMES:
         prefix = ("PASS seat ", "PASS stripping prevented assembly", "PASS occupied release",
                   "PASS qualified depot", "PASS paid Heavy recovery", "PASS unfunded recovery",
-                  "PASS recovered Heavy", "PASS visible wreck pool")
+                  "PASS recovered Heavy", "PASS casualty retention", "PASS visible wreck pool")
         expected = (re.escape(REVIEWED_RETAKE_OUTCOMES[suffix]),)
     else:
         return

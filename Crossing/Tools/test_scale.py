@@ -69,9 +69,10 @@ class RosterStorage(unittest.TestCase):
         owners = proof["owners"]
         pending = owners["DirectiveCodec.QueueLimit"]
         self.assertEqual(pending["symbol"], "DirectiveCodec.QueueLimit")
+        self.assertEqual(pending["bound"], 599)
         self.assertIn("Core/Duel.cs", pending["readers"])
         self.assertIn("Link/DuelLink.cs", pending["readers"])
-        bounds = {"Walkers": owners["Walkers"]["bound"]}
+        bounds = {"Walkers": owners["Walkers"]["bound"], "DirectiveCodec.QueueLimit": pending["bound"]}
         readers = {}
         for owner in ("MatchDirective", "Duel", "MatchStream", "DuelLink", "DuelTransport",
                       "RidgeIntentAuthority", "RidgeIntentDesk"):
@@ -83,9 +84,9 @@ class RosterStorage(unittest.TestCase):
         # one reader changed at a time. A matching reference elsewhere
         # must not hide a shortened or unwired consumer.
         for owner, old, changed, reason in (
-            ("DuelLink", ".Write((byte)orders.Length);", ".Write((ushort)orders.Length);", "write width"),
-            ("DuelLink", "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadByte();",
-             "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadUInt16();", "read width"),
+            ("DuelLink", ".Write(checked((ushort)orders.Length));", ".Write(checked((byte)orders.Length));", "write width"),
+            ("DuelLink", "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadUInt16();",
+             "c.Flags=(OrderFlags)r.ReadByte();intcount=r.ReadByte();", "read width"),
             ("DuelLink", "orders.Length>DirectiveCodec.QueueLimit", "orders.Length>=DirectiveCodec.QueueLimit", "writer"),
             ("DuelLink", "count>DirectiveCodec.QueueLimit", "count>=DirectiveCodec.QueueLimit", "reader"),
             ("DuelLink", "count>DirectiveCodec.QueueLimit", "c.Lab.Id>DirectiveCodec.QueueLimit", "reader"),
@@ -109,7 +110,7 @@ class RosterStorage(unittest.TestCase):
         # same effects on the last legal input and its successor.
         wire, desk = (limits.CS[owner] for owner in ("DuelLink", "RidgeIntentDesk"))
         equivalent = {**readers,
-                      wire: readers[wire].replace("(byte)orders.Length", "checked((byte)orders.Length)"),
+                      wire: readers[wire].replace("checked((ushort)orders.Length)", "(ushort)orders.Length"),
                       desk: readers[desk].replace("pending>=DirectiveCodec.QueueLimit",
                                                  "pending>DirectiveCodec.QueueLimit-1")}
         limits.check_pending_orders(equivalent, bounds)
@@ -927,6 +928,44 @@ class ScaleEdits(unittest.TestCase):
                 self.assertEqual(stopped.exception.code, 2)
                 self.assertIn(f"arithmetic can overflow signed Int{width}", error.getvalue())
 
+    def test_wreck_storage_readers(self):
+        cap = self.doc["capacity"]
+        _, proof, _ = limits.inspect(self.root, cap)
+        # The ordinary verifier must follow the actual declaration at each
+        # endpoint. A shorter sink is still wrong when the owner is unchanged.
+        self.assertGreater(proof["historyEntries"], 256)
+        for owner, old, changed, reason in (
+            ("MatchState", "MatchStream.CollectionBudget,rowBytes", "MatchStream.CollectionBudget-1,rowBytes", "wreck count"),
+            ("MatchState", "TransferWrecks(io);", "", "live wreck transfer"),
+            ("MatchState", "5*sizeof(int)+sizeof(byte)", "4*sizeof(int)+sizeof(byte)", "wreck row bytes"),
+            ("RidgeGrid", "MatchStream.CollectionBudget,2*sizeof(int)", "MatchStream.CollectionBudget,sizeof(int)", "wreck row bytes"),
+            ("MatchStream", "count*rowBytes)<=source.Length", "count*rowBytes)<source.Length", "fixed row bytes"),
+            ("DuelLink", "w.Write(count);\n            foreach(var item in view.Wrecks)",
+             "w.Write((byte)count);\n            foreach(var item in view.Wrecks)", "wreck write width"),
+            ("DuelLink", "int count=r.ReadInt32();\n            long available=",
+             "int count=r.ReadByte();\n            long available=", "DuelLink"),
+            ("DuelLink", "CheckWrecks(v);", "", "wreck admission before publication"),
+            ("DuelLink", "!ValidWreckRow(view,wreck)", "false", "wreck row admission"),
+            ("DuelLink", "!ValidWreckRow(view,item)", "false", "wreck row admission"),
+            ("DuelLink", "WreckRowBytes>DuelTransport.MaxReport", "WreckRowBytes>=DuelTransport.MaxReport",
+             "wreck writer bounds"),
+            ("DuelLink", "WreckRowBytes>available", "WreckRowBytes>=available", "wreck reader bounds"),
+            ("DuelLink", "ReadWrecks(r,v,ids);", "", "live wreck report read"),
+            ("DuelLink", "r.BaseStream.Length-r.BaseStream.Position);\n            if(count<0",
+             "r.BaseStream.Length);\n            if(count<0", "DuelLink"),
+        ):
+            with self.subTest(owner=owner, changed=changed):
+                path = self.root / "Crossing/Assets" / limits.CS[owner]
+                original = path.read_text()
+                self.assertEqual(original.count(old), 1)
+                try:
+                    path.write_text(original.replace(old, changed))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        limits.inspect(self.root, cap)
+                finally:
+                    path.write_text(original)
+        limits.inspect(self.root, cap)
+
     def test_private_plan_readers(self):
         cap = self.doc["capacity"]
         for owner, old, changed, reason in (
@@ -967,29 +1006,6 @@ class ScaleEdits(unittest.TestCase):
                 cap = dict(small, **changes)
                 with self.assertRaisesRegex(ValueError, error):
                     limits.inspect(self.root, cap)
-        rules = self.root / "Crossing/Assets/Core/RidgeRules.cs"
-        source = rules.read_text()
-        for value in (255, 256):
-            with self.subTest(wrecks=value):
-                changed, count = re.subn(r"\bWreckLimit\s*=\s*[0-9_]+;", f"WreckLimit = {value};", source)
-                self.assertEqual(count, 1)
-                rules.write_text(changed)
-                if value == 255:
-                    limits.inspect(self.root, current)
-                else:
-                    with self.assertRaisesRegex(ValueError, "wreck count"):
-                        limits.inspect(self.root, current)
-        rules.write_text(source)
-        grid = self.root / "Crossing/Assets/Core/RidgeGrid.cs"
-        source = grid.read_text()
-        for read in ("rows.Count>RidgeEconomy.WreckLimit", "visible.Length>RidgeEconomy.WreckLimit",
-                     "io.Count(layer?.Centres.Length??0,RidgeEconomy.WreckLimit)"):
-            with self.subTest(wreck_projection=read):
-                self.assertEqual(source.count(read), 1)
-                grid.write_text(source.replace(read, read.replace("WreckLimit", "WreckLimit - 1")))
-                with self.assertRaisesRegex(ValueError, "RidgeGrid"):
-                    limits.inspect(self.root, current)
-        grid.write_text(source)
         path = self.root / "Crossing/Assets/Core/RidgeCapacity.cs"
         original = path.read_text()
         for field in ("Mobile", "RenderApertures", "SaveOrders", "WireMobile"):

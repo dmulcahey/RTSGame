@@ -2,11 +2,21 @@
   "Version": 2,
   "Origin": "simulator-generated",
   "Case": "COMBAT_ARCHIVE.LiveFlightArchive",
-  "Sha256": "60dc678ea58ce52a3d74008b2a7823b35427d59fca093b652775ff97e2c54d74",
+  "Sha256": "27d3064c40212ad385e791a729d28b90c24d2e61701f3555d866ecab319b8ab7",
   "StartTick": 0,
   "EndTick": 2220,
   "Inputs": 6,
-  "ExpectedFinalFingerprint": "5ea3eab0b08c650e79d7f1d9b56e75f27beae2465aecb31bdcbbb52bdbeb8968",
+  "OriginalArchive": "joined721second/COMBAT_ARCHIVE.LiveFlightArchive/host-c7a54972714a4752975c325ba6eaf914.rcm",
+  "ExpectedFinalFingerprint": "ACAAA8F286459CB8A685157AE9D0C6CB0DB7C43598782287C04B18D1DB2492C6",
+  "Recipe": {
+    "Owner": "DuelChecks.LegalGuardTransit",
+    "Version": 1,
+    "Seed": 68231,
+    "Seat": null,
+    "Tie": null,
+    "WestGuard": 17,
+    "EastGuard": 16
+  },
   "Orders": [
     {
       "Tick": 0,
@@ -93,16 +103,9 @@
       "Accepted": true
     }
   ],
-  "Recipe": {
-    "Owner": "DuelChecks.LegalGuardTransit",
-    "Version": 1,
-    "Seed": 68231,
-    "WestGuard": 17,
-    "EastGuard": 16
-  },
-  "OriginalArchive": "joined721second/COMBAT_ARCHIVE.LiveFlightArchive/host-c7a54972714a4752975c325ba6eaf914.rcm",
+  "Events": null,
   "Contact": {
-    "Sha256": "178c62bfdacae0a3225089a031183989d0ff2b523d4c8d2b2459747735237fd9",
+    "Sha256": "6d5141675821a3cbcd1042ca1291937255046f2aa10d33e840c3093228738e1b",
     "OriginalArchive": "joined721second/COMBAT_ARCHIVE.LiveFlightArchive/host-5ae007d8bec04ffba01194be5b3deacc.rcm",
     "StartTick": 2220,
     "EndTick": 2228,
@@ -140,47 +143,47 @@
       {
         "Tick": 2220,
         "Applied": 0,
-        "Fingerprint": "5ea3eab0b08c650e79d7f1d9b56e75f27beae2465aecb31bdcbbb52bdbeb8968"
+        "Fingerprint": "ACAAA8F286459CB8A685157AE9D0C6CB0DB7C43598782287C04B18D1DB2492C6"
       },
       {
         "Tick": 2221,
         "Applied": 2,
-        "Fingerprint": "274cf9cc5a5552ca88b7e094e9e8f152f92fa83dff88df7898216025357241a8"
+        "Fingerprint": "5DD52E8B1617D8B89048370A6D4F4F9436BF14CE2D1229DC416DCFBC40BE1B4A"
       },
       {
         "Tick": 2222,
         "Applied": 2,
-        "Fingerprint": "3eff561cae25d1d534df2062cb7939037bd4098f20e3e79f6588a0f145d7db75"
+        "Fingerprint": "2A0AF51B9A6FB6F137EC65E81810241F11D2C7E18C4C924E980F98372B5E6F3B"
       },
       {
         "Tick": 2223,
         "Applied": 2,
-        "Fingerprint": "e714272e74cb624d854b15594ed88617b9555f1e1e1688ed38b9350b7b7f0c15"
+        "Fingerprint": "A954D47282DAB3CC7CA9A7A17E70041C02846F7EB650678D1B761427D527CE26"
       },
       {
         "Tick": 2224,
         "Applied": 2,
-        "Fingerprint": "445e434c649332ee5750f72790d0abc74b35e4572d473882f0b3d2e508694018"
+        "Fingerprint": "C6311FFBE6C0717CE67CEF5C7AC97FF0B907DB256259B8944F4A5FA60B8BD18F"
       },
       {
         "Tick": 2225,
         "Applied": 2,
-        "Fingerprint": "81e04f827550906771c6cc9651b2208edf5e1be8337b22df59f23820286dd58e"
+        "Fingerprint": "2ADFF39CB62552953FB95C82F1929BD1548DCEDC61DA496625EBCCD33B75A650"
       },
       {
         "Tick": 2226,
         "Applied": 2,
-        "Fingerprint": "a61ca9dad7177b6d1ced188daac17dda2a146b51f97248ed61d7dd7ed7d79b0f"
+        "Fingerprint": "357D086AC4C8D6A8231EB83B875DF07081D967DED6B26D9FEF3B031DA5579409"
       },
       {
         "Tick": 2227,
         "Applied": 2,
-        "Fingerprint": "5b1664ada66cb3cfb4964ecaf002e02e8c0720f449bc563f77d5dba9224b7189"
+        "Fingerprint": "87BE773E01DFA6F2A0E4A6E14686837208CF07C36691641D5E872EBC2CC9DE80"
       },
       {
         "Tick": 2228,
         "Applied": 2,
-        "Fingerprint": "79977fb2f54510881c7ee765d111084e926a15ac7738ff041fc8aec685f97a91"
+        "Fingerprint": "22E2B05BF6B2C9D88D7328CB3756A8E2DF99276A07390BBDF81EEEDCEA34135C"
       }
     ]
   }

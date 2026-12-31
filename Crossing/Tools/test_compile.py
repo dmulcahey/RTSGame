@@ -740,7 +740,7 @@ class ServerProcess {{
         self.assertEqual(list(missing()), [])
         with patch.dict(limits.READERS, {"Link/DuelTransport.cs": set()}):
             self.assertEqual(list(missing()), [("Link/DuelTransport.cs",
-                                               ["DirectiveCodec.QueueLimit", "Mobile", "Sites", "Wire.Contacts",
+                                               ["DirectiveCodec.QueueLimit", "Mobile", "Sites", "Walkers", "Wire.Contacts",
                                                 "Wire.Orders", "Wire.SiteBytes"])])
         with patch.dict(limits.READERS, {"Client/RidgeOrders.cs": set()}):
             self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["Walkers"])])

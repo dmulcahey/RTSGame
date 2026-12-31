@@ -32,13 +32,21 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        // Stage only the serializer boundary. Salvage and visibility behavior
-        // belong to gameplay checks. A larger count must fail before transfer.
-        internal void FillSavedWrecks(int count)
+        // Exercise the serializer without simulating the separate strip
+        // delivery. IDs are issued by the normal allocator. Stripped scrap
+        // has no chassis layer, which isolates the ledger in the checkpoint.
+        internal (byte[] Empty,byte[] Full) SavedWreckRows(int count)
         {
-            wrecks.Clear();
-            for(int i=0;i<count;i++)
-                wrecks.Add(new Wreck { Id=i+1, Kind=Hull.Patrol, X=RidgeLayout.OriginX, Y=layout.MainY });
+            var position=layout.Pad(homePads[0]);
+            var fixture=new Wreck[count];
+            for(int i=0;i<fixture.Length;i++)
+                fixture[i]=new Wreck
+                {
+                    Id=AllocateId(1), Kind=Hull.Patrol, X=position.X, Y=position.Y, Amount=1
+                };
+            byte[] empty=SaveState();
+            wrecks.AddRange(fixture);
+            return (empty,SaveState());
         }
 
         // Measure on a private copy so the first worker slot remains clear
@@ -138,20 +146,32 @@ namespace Crossing
             Scenario.Isolated(()=>
             {
                 var game=CapacityGame();
-                byte[] empty=game.SaveState();
-                game.FillSavedWrecks(RidgeEconomy.WreckLimit);
-                byte[] full=game.SaveState();
-                Require(Duel.RestoreState(full).SaveState().SequenceEqual(full),"Lost full salvage list");
-                // Only the wreck list changed. Locate its length from the two
-                // actual checkpoints and forge one extra row without padding.
+                const int count=260;
+                var (empty,full)=game.SavedWreckRows(count);
+                var restored=Duel.RestoreState(full,game.Scale);
+                Require(restored.SaveState().SequenceEqual(full),"Lost the large salvage list");
+                // Only the stripped rows changed. Use the actual checkpoint
+                // to locate the count and verify that corrupt input is refused.
                 int offset=0;
                 while(offset<empty.Length && empty[offset]==full[offset]) ++offset;
-                Require(BinaryPrimitives.ReadInt32LittleEndian(full.AsSpan(offset))==RidgeEconomy.WreckLimit,
+                Require(BinaryPrimitives.ReadInt32LittleEndian(full.AsSpan(offset))==count,
                     "Wrong salvage list length");
-                BinaryPrimitives.WriteInt32LittleEndian(full.AsSpan(offset),RidgeEconomy.WreckLimit+1);
-                RejectRecording(()=>Duel.RestoreState(full),"oversized salvage list in checkpoint");
-                game.FillSavedWrecks(RidgeEconomy.WreckLimit+1);
-                RejectRecording(()=>game.SaveState(),"oversized live salvage list");
+                var badCount=(byte[])full.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(badCount.AsSpan(offset),int.MaxValue);
+                RejectRecording(()=>Duel.RestoreState(badCount),"oversized salvage list in checkpoint");
+                const int rowBytes=5*sizeof(int)+sizeof(byte);
+                int first=offset+sizeof(int), second=first+rowBytes;
+                var duplicate=(byte[])full.Clone();
+                full.AsSpan(first,sizeof(int)).CopyTo(duplicate.AsSpan(second,sizeof(int)));
+                RejectRecording(()=>Duel.RestoreState(duplicate,game.Scale),"duplicate wreck identity in checkpoint");
+
+                int actor=restored.View(0).Units.First(u=>u.Seat==0 && u.Health>0).Id;
+                for(int i=0;i<count;i++)
+                    Require(BinaryPrimitives.ReadInt32LittleEndian(full.AsSpan(first+i*rowBytes))!=actor,
+                        "Live actor already appears in the valid wreck ledger");
+                var collision=(byte[])full.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(collision.AsSpan(first),actor);
+                RejectRecording(()=>Duel.RestoreState(collision,game.Scale),"live actor and wreck share an identity");
             });
             Last(Duel.CheckStateSize,Duel.StateLimit,"oversized state");
             Last(RecordedMatch.CheckBodySize,RecordedMatch.MaximumBytes,"oversized archive body");

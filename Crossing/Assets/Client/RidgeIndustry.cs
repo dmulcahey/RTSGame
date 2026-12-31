@@ -123,7 +123,7 @@ namespace Crossing
             foreach (var w in view.Wrecks)
             {
                 if (w.Amount<=0 && !w.Reusable) continue;
-                if (w.Id==id) return slot<visibleWrecks ? remains[slot]?.Cable : null;
+                if (w.Id==id) return slot<remains.Count ? remains[slot].Cable : null;
                 slot++;
             }
             return null;

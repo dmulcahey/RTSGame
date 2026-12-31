@@ -2,11 +2,21 @@
   "Version": 2,
   "Origin": "simulator-generated",
   "Case": "COMBAT_ARCHIVE.CombatIssues",
-  "Sha256": "659441fc563e30fe4aa19649b630a50bb9b9af0576720f7807faf00a8aff18f9",
+  "Sha256": "539ee9d7aec060326584203672717bc3d440516e649a71b464a47f4ef9c2ae22",
   "StartTick": 0,
   "EndTick": 9346,
   "Inputs": 15,
-  "ExpectedFinalFingerprint": "8235ebd8e5ecb01ae5ab7e6eda8e2151c1ddb567b43cc87d3322c7da2ebbafd9",
+  "OriginalArchive": "joined721second/COMBAT_ARCHIVE.CombatIssues/host-bad23fc1691e4276a1a7d2a20a0b646c.rcm",
+  "ExpectedFinalFingerprint": "CC5CF91AC0A6AB26A3EDAC24BD7F3B3CDBE25769E7FA45AA126D90D2FBF62016",
+  "Recipe": {
+    "Owner": "DuelChecks.CaptureImpact",
+    "Version": 1,
+    "Seed": 68231,
+    "Seat": 0,
+    "Tie": false,
+    "WestGuard": null,
+    "EastGuard": null
+  },
   "Orders": [
     {
       "Tick": 0,
@@ -219,14 +229,6 @@
       "Accepted": true
     }
   ],
-  "Recipe": {
-    "Owner": "DuelChecks.CaptureImpact",
-    "Version": 1,
-    "Seed": 68231,
-    "Seat": 0,
-    "Tie": false
-  },
-  "OriginalArchive": "joined721second/COMBAT_ARCHIVE.CombatIssues/host-bad23fc1691e4276a1a7d2a20a0b646c.rcm",
   "Events": [
     {
       "Tick": 9313,
@@ -276,5 +278,6 @@
       "Repaired": 0,
       "Lethal": false
     }
-  ]
+  ],
+  "Contact": null
 }

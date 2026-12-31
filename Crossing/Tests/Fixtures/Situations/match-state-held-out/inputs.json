@@ -1,7 +1,7 @@
 {
   "Mode": "held-out",
   "Tick": 1063,
-  "Commands": 76,
+  "Commands": 81,
   "Seed": 615,
   "Survey": 14523373884360243974,
   "Draw": 120,
@@ -37,16 +37,16 @@
     {
       "Target": 911,
       "Tick": 911,
-      "Applied": 70,
+      "Applied": 69,
       "End": 974,
-      "EndApplied": 73
+      "EndApplied": 72
     },
     {
       "Target": 1000,
       "Tick": 1000,
-      "Applied": 73,
+      "Applied": 72,
       "End": 1063,
-      "EndApplied": 76
+      "EndApplied": 81
     }
   ]
 }

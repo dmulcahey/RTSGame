@@ -23,8 +23,8 @@ namespace Crossing
             return decoded;
         }
 
-        // Exercise the two full-width owner counts independently of the
-        // byte-sized per-actor order queue. This is a detached codec fixture.
+        // Exercise the two full-width owner roster counts independently of
+        // per-actor orders. This is a detached codec fixture.
         internal static void RosterCounts()
         {
             var fixture=CapacityGame(CapacityRules(("bunks",8),("fog",0)),solo:false);
@@ -281,7 +281,13 @@ namespace Crossing
 
             var bytesTail=Frame(tail);
             int at=packet.AsSpan().IndexOf(bytesTail);
-            Require(at>=0 && bytesTail.Length==DuelWire.OrderBytes,"Expected one fixed-size queue frame");
+            Require(at>=sizeof(ushort) && bytesTail.Length==DuelWire.OrderBytes &&
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(at-sizeof(ushort)))==1,
+                "Expected one fixed-size queue frame with a 16-bit count");
+            var tooMany=packet.ToArray();
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(
+                tooMany.AsSpan(at-sizeof(ushort)),checked((ushort)(DirectiveCodec.QueueLimit+1)));
+            RejectSeat(()=>DecodeSeat(tooMany),"owner queue count over the archive budget");
             foreach(var invalid in new[] {
                 new Directive(tail.Action,worker.Id+1,tail.X,tail.Y,tail.Heading,tail.Flags),
                 new Directive(tail.Action,worker.Id,tail.X,tail.Y,3600,tail.Flags),

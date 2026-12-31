@@ -15,14 +15,14 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL43 decodes the complete surveyed set, including IDs beyond 31.
+    // DL44 uses bounded Int32 wreck rows and a UInt16 pending order count.
     // Seat-private work and the home directory remain separately authorized.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x33344C44;
+        public const uint Version = 0x34344C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         // Reject stale or mixed layouts before reading variable-length fields.
         private const byte RidgeTag = 0xD0 | (byte)Arena.Ridge;
@@ -156,7 +156,7 @@ namespace Crossing
                 throw new InvalidDataException("Occupied or reserved roster exceeds the capacity profile.");
         }
 
-        // DL43 carries a convenience summary of the first active depot in
+        // The wire carries a convenience summary of the first active depot in
         // roster order. A viewer owns only their own paid tickets.
         private static void ObserveStudy(ref Contact? first,ref int active,DuelView v,Contact c)
         {
@@ -356,6 +356,7 @@ namespace Crossing
                 throw new InvalidDataException("Inconsistent private view.");
             CheckHomes(v,null);
             CheckPublishedRoster(v);
+            CheckWrecks(v);
             var known=v.DisclosedSeams();
             if(v.Layout.HasPrivateDeposits || v.Layout.DepositProposal || v.Layout.DisclosedDeposits!=known)
                 throw new InvalidDataException("Unfiltered or incomplete deposit projection.");
@@ -471,7 +472,7 @@ namespace Crossing
             var orders=c.Orders;
             if (orders.Length>DirectiveCodec.QueueLimit) throw new InvalidDataException("Order queue too long.");
             w.Write((byte)c.Flags);
-            w.Write((byte)orders.Length);
+            w.Write(checked((ushort)orders.Length));
             foreach (var d in orders) DirectiveCodec.Write(w,d);
             w.Write(c.GridMode);
             w.Write(c.Lab.Id);
@@ -494,7 +495,7 @@ namespace Crossing
             }
             if (!own) return;
             c.Flags=(OrderFlags)r.ReadByte();
-            int count=r.ReadByte();
+            int count=r.ReadUInt16();
             if(!DirectiveCodec.KnownFlags(c.Flags) || count>DirectiveCodec.QueueLimit ||
                 count!=0 && !RidgeStats.Mobile(c.Kind)) throw new InvalidDataException("Invalid command state.");
             if(count!=0) c.Orders=new Directive[count];
@@ -1087,9 +1088,7 @@ namespace Crossing
             w.Write(v.PowerSupply); w.Write(v.PowerDemand); w.Write(v.PowerUsed);
             w.Write(v.ComputeSupply); w.Write(v.ComputeDemand); w.Write(v.ComputeUsed);
             w.Write((byte)v.GridPriority); w.Write(v.Salvaged);
-            if(v.Wrecks.Length>RidgeEconomy.WreckLimit) throw new InvalidDataException();
-            w.Write((byte)v.Wrecks.Length);
-            foreach(var z in v.Wrecks) { w.Write(z.Id); w.Write(z.X); w.Write(z.Y); w.Write(z.Amount); w.Write((byte)z.Kind); w.Write(z.Reusable); }
+            WriteWrecks(w,v);
             if(!CrewInfo.ValidLosses(v.LostCrew,v.Evacuated)) throw new InvalidDataException("Invalid crew losses.");
             w.Write(v.Evacuated); w.Write(v.LostCrew);
             DuelTransport.WriteRows(w,v,DuelTransport.Section.Detail);
@@ -1102,6 +1101,69 @@ namespace Crossing
                 WriteCrew(w,u.Crew,u.Kind,u.Veteran);
                 w.Write(u.DeckSlot); w.Write(u.Ramp);
             }
+        }
+
+        private const int WreckRowBytes=4*sizeof(int)+2*sizeof(byte);
+
+        private static bool ValidWreckRow(DuelView view,in Wreck item) =>
+            item.Id>0 && item.Id<=view.ActorIdLimit && view.Layout.Contains(item.X,item.Y) &&
+            item.Amount>=0 && (item.Amount!=0 || item.Reusable) && item.Kind is (Hull.Patrol or Hull.Heavy);
+
+        private static void CheckWrecks(DuelView view)
+        {
+            int count=view.Wrecks.Length;
+            if(count>view.ActorIdLimit || (long)count*WreckRowBytes>DuelTransport.MaxReport-sizeof(int))
+                throw new InvalidDataException("Wreck rows exceed the report envelope.");
+            if(count==0) return;
+            var ids=new HashSet<int>();
+            foreach(var wreck in view.Wrecks)
+                if(!ValidWreckRow(view,wreck) || !ids.Add(wreck.Id))
+                    throw new InvalidDataException("Invalid wreck row.");
+            // Check only active identities disclosed by this very packet.
+            // Ownership history and hidden loads cannot deny publication.
+            foreach(var actor in view.Contacts)
+                if(ids.Contains(actor.Id) || actor.Seat==view.Seat && actor.Kind==Hull.Mover &&
+                    ids.Contains(actor.Detail.Load))
+                    throw new InvalidDataException("A reported actor also appears as a wreck.");
+            foreach(var resident in view.Residents)
+                if(ids.Contains(resident.Id))
+                    throw new InvalidDataException("A reported resident also appears as a wreck.");
+        }
+
+        private static void WriteWrecks(BinaryWriter w,DuelView view)
+        {
+            int count=view.Wrecks.Length;
+            w.Write(count);
+            foreach(var item in view.Wrecks)
+            {
+                w.Write(item.Id); w.Write(item.X); w.Write(item.Y); w.Write(item.Amount);
+                w.Write((byte)item.Kind); w.Write(item.Reusable);
+            }
+        }
+
+        private static void ReadWrecks(BinaryReader r,DuelView view,HashSet<int> ids)
+        {
+            int count=r.ReadInt32();
+            long available=DuelTransport.MaxReport-sizeof(int);
+            if(r.BaseStream.CanSeek) available=Math.Min(available,r.BaseStream.Length-r.BaseStream.Position);
+            if(count<0 || count>view.ActorIdLimit || (long)count*WreckRowBytes>available)
+                throw new InvalidDataException("Invalid wreck row count.");
+            if(count==0) return;
+            // Raw socket reports cannot prove their advertised size up front.
+            // Grow only for rows actually read and validated.
+            var rows=new List<Wreck>();
+            for(int i=0;i<count;i++)
+            {
+                var item=new Wreck
+                {
+                    Id=r.ReadInt32(), X=r.ReadInt32(), Y=r.ReadInt32(), Amount=r.ReadInt32(),
+                    Kind=(Hull)r.ReadByte(), Reusable=Flag(r)
+                };
+                if(!ValidWreckRow(view,item) || !ids.Add(item.Id))
+                    throw new InvalidDataException("Invalid wreck row.");
+                rows.Add(item);
+            }
+            view.Wrecks=rows.ToArray();
         }
 
         private static void ReadOperations(BinaryReader r,DuelView v,DuelView? previous,RidgeCapacity.SeatClaims owner,HashSet<int> ids)
@@ -1174,16 +1236,7 @@ namespace Crossing
             v.PowerSupply=Amount(r); v.PowerDemand=Amount(r); v.PowerUsed=Amount(r);
             v.ComputeSupply=Amount(r); v.ComputeDemand=Amount(r); v.ComputeUsed=Amount(r);
             v.GridPriority=r.ReadByte(); v.Salvaged=Amount(r);
-            int scraps=r.ReadByte();
-            if(scraps>RidgeEconomy.WreckLimit) throw new InvalidDataException();
-            if(scraps!=0) v.Wrecks=new Wreck[scraps];
-            for(int i=0;i<scraps;i++)
-            {
-                var w=new Wreck { Id=Amount(r), X=r.ReadInt32(), Y=r.ReadInt32(), Amount=Amount(r), Kind=(Hull)r.ReadByte(), Reusable=Flag(r) };
-                if(w.Id==0 || (w.Amount==0 && !w.Reusable) || (w.Kind!=Hull.Patrol && w.Kind!=Hull.Heavy) || !OnMap(w.X,w.Y) || w.Y<v.Layout.Top) throw new InvalidDataException();
-                for(int j=0;j<i;j++) if(w.Id==v.Wrecks[j].Id) throw new InvalidDataException();
-                v.Wrecks[i]=w;
-            }
+            ReadWrecks(r,v,ids);
             v.Evacuated=r.ReadInt32(); v.LostCrew=r.ReadInt32();
             if(!CrewInfo.ValidLosses(v.LostCrew,v.Evacuated)) throw new InvalidDataException("Invalid crew losses.");
             if(!RidgeGrid.Valid(v.GridPriority) || v.PowerUsed>v.PowerSupply || v.PowerUsed>v.PowerDemand ||

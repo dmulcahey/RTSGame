@@ -50,8 +50,7 @@ namespace Crossing
             // prospective shot. No live actor competes for this location.
             var casualty=RidgeAdd(target.Seat,Hull.Patrol,
                 (goal.X-CurrentPassages.WreckRadius-Scale.Wall(gun.Kind)/2,goal.Y));
-            int oldest=0;
-            GridSalvage(gun.Seat,casualty,default,ref oldest);
+            GridSalvage(gun.Seat,casualty);
             units.Remove(casualty);
             BindWrecks(observationFollows:true);
             if(RidgeConvoy.Fits(CurrentPassages,gun.Kind,goal.X,goal.Y) ||

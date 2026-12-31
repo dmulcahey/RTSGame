@@ -10,10 +10,9 @@ namespace Crossing
         // GridSalvage keeps the fallen unit's id. It does not publish an owner,
         // crew, carried inventory or paint. A freshly discovered frame therefore
         // has stripped metal until a different, witnessed loss replaces it.
-        private readonly Remains?[] remains = new Remains?[RidgeEconomy.WreckLimit];
-        private Dictionary<int, Loss> losses = new(RidgeEconomy.WreckLimit), observed = new(RidgeEconomy.WreckLimit);
+        private readonly List<Remains> remains = new();
+        private Dictionary<int, Loss> losses = new(), observed = new();
         private DuelView? wreckReport;
-        private int visibleWrecks;
 
         internal readonly struct Loss
         {
@@ -64,8 +63,7 @@ namespace Crossing
 
         private void ClearWrecks()
         {
-            for (int i = 0; i < visibleWrecks; i++) remains[i]!.Hide();
-            visibleWrecks = 0;
+            TrimWrecks(0);
             wreckReport = null;
             losses.Clear();
             observed.Clear();
@@ -87,14 +85,19 @@ namespace Crossing
                 if (w.Amount <= 0 && !w.Reusable) continue;
                 if (!losses.TryGetValue(w.Id, out var loss) || !loss.Matches(w))
                     loss = w.Reusable ? Witness(wreckReport, view, w) : default;
-                var site = remains[slot++] ??= new Remains(root, works);
-                observed.Add(w.Id, site.Place(w, loss, ground, view.Layout));
+                if (slot == remains.Count) remains.Add(new Remains(root, works));
+                observed.Add(w.Id, remains[slot++].Place(w, loss, ground, view.Layout));
             }
-            for (int i = slot; i < visibleWrecks; i++) remains[i]!.Hide();
-            visibleWrecks = slot;
+            TrimWrecks(slot);
             (losses, observed) = (observed, losses);
             observed.Clear();
             wreckReport = view;
+        }
+
+        private void TrimWrecks(int count)
+        {
+            for (int i = count; i < remains.Count; i++) remains[i].Retire();
+            remains.RemoveRange(count,remains.Count-count);
         }
 
         // Only an observed Heavy can contribute a shoulder. The compact
@@ -157,6 +160,13 @@ namespace Crossing
             {
                 Show(site, false);
                 surface = null;
+            }
+
+            internal void Retire()
+            {
+                Hide();
+                if (Application.isPlaying) UnityEngine.Object.Destroy(site.gameObject);
+                else UnityEngine.Object.DestroyImmediate(site.gameObject);
             }
 
             private static Vector3 Socket(Transform hull, string key) =>

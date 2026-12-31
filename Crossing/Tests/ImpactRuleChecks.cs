@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 
@@ -74,46 +75,96 @@ namespace Crossing
                 throw new Exception("Launch required the disappeared shooter or changed terms");
         }
 
-        internal void CheckImpactSite(int gun,int damage)
+        internal void CheckImpactBreachStart(int gun,int span)
         {
             var actor=Find(gun)!;
-            if(actor.Cooldown!=actor.Period || damageToSpan[0]!=damage || spanVolley[0]!=0 ||
-                fallAt[0]!=0 || !CurrentPassages.Open(0))
-                throw new Exception($"Breach case fired={actor.Cooldown}/{actor.Period} damage={damageToSpan[0]}/{damage}");
+            int y=TravelFor(actor.Seat).SpanY(span);
+            if(!RidgeBridgePermit.Gun(actor.Kind,actor.Speed,actor.Damage) ||
+                !BreachPresent(actor.Seat,span,y) || !BreachInRange(actor,span,y,LiveFireRange(actor)))
+                throw new InvalidOperationException($"Expected an eligible in-range breach on span {span} of {BoardCode}.");
         }
 
-        internal void WreckPilot(int id)
+        internal void CheckImpactSite(int gun,int span,int damage)
         {
-            using var edit=new Scenario.Edit(this);
-            var victim=Find(id)!;
-            int x=victim.MapX,y=victim.MapY,first=0;
-            if(!RidgeVisible(2,x,y) || RidgeVisible(0,x,y) || RidgeVisible(1,x,y) || RidgeVisible(3,x,y))
-                throw new Exception("Need a third-seat-only witness.");
-            if(victim.Seat!=2 || !Hostile(1,victim.Seat))
-                throw new Exception("The salvaging seat must be hostile to the sole witness.");
-            foreach(int protectedSeat in new[]{0,2,3})
+            var actor=Find(gun)!;
+            if(actor.Cooldown!=actor.Period || damageToSpan[span]!=damage || spanVolley[span]!=0 ||
+                fallAt[span]!=0 || !CurrentPassages.Open(span))
+                throw new Exception($"Breach case span={span} fired={actor.Cooldown}/{actor.Period} damage={damageToSpan[span]}/{damage}");
+        }
+
+        internal int StageImpactWitness()
+        {
+            var map=CurrentPassages;
+            for(int span=0;span<map.PublicCount;span++)
             {
-                GridSalvage(protectedSeat,victim,default,ref first);
-                if(wrecks.Count!=0) throw new Exception("Same, neutral or allied salvage awarded.");
+                if(!map.Open(span)) continue;
+                foreach(int offset in new[]{0,-6000,6000,-12000,12000})
+                {
+                    var point=DuelChecks.ImpactDeckPoint(map,span,offset);
+                    if(OpenProjectStand(Hull.Patrol,point.X,point.Y) &&
+                        Enumerable.Range(0,SeatCount).All(seat=>!RidgeVisible(seat,point.X,point.Y)))
+                        return StageRosterGun(2,point);
+                }
             }
-            for(int i=0;i<RidgeEconomy.WreckLimit;++i)
-                wrecks.Add(new Wreck { Id=id+1+i,Kind=Hull.Patrol,X=x,Y=y,Amount=1,Reusable=true });
-            GridSalvage(1,victim,default,ref first);
-            if(first!=RidgeEconomy.WreckLimit || wrecks.Count!=RidgeEconomy.WreckLimit ||
-                !wrecks.Select(w=>w.Id).SequenceEqual(Enumerable.Range(id+1,RidgeEconomy.WreckLimit)))
-                throw new Exception("A later observer lost a visible worksite.");
-            var point=layout.Cover(0,0);
-            if(Enumerable.Range(0,SeatCount).Any(q=>RidgeVisible(q,point.X,point.Y)))
-                throw new Exception("Unseen control location was visible.");
-            var vacant=wrecks[1];
-            vacant.X=point.X; vacant.Y=point.Y;
-            wrecks[1]=vacant;
-            first=0;
-            GridSalvage(1,victim,default,ref first);
-            if(first!=1 || wrecks.Count!=RidgeEconomy.WreckLimit || wrecks[0].Id!=id+1 ||
-                wrecks.Any(w=>w.Id==id+2) || wrecks.Last().Id!=id)
-                throw new Exception("Wrong hidden site retired.");
-            BindWrecks();
+            throw new InvalidOperationException($"No lawful unobserved witness stand on {BoardCode}.");
+        }
+
+        internal Duel WreckPilot(int id)
+        {
+            using var edit = new Scenario.Edit(this);
+            var witness = Find(id)!;
+            int x = witness.MapX, y = witness.MapY;
+            if (!RidgeVisible(2, x, y) || RidgeVisible(0, x, y) || RidgeVisible(1, x, y) || RidgeVisible(3, x, y))
+                throw new Exception("Need a third-seat-only witness.");
+            if (witness.Seat != 2 || !Hostile(1, witness.Seat))
+                throw new Exception("The salvaging seat must be hostile to the sole witness.");
+
+            var unseen = RestoreState(SaveState(), Scale);
+            unseen.units.Remove(unseen.Find(id)!);
+            unseen.InvalidateDerived();
+            if (Enumerable.Range(0, SeatCount).Any(seat => unseen.RidgeVisible(seat, x, y)))
+                throw new Exception("An observer could still see the hidden control location.");
+
+            int[] Drop(Duel game, bool observed)
+            {
+                // Older casualties remain in their creation order, including
+                // the boundary case where every earlier wreck was visible.
+                const int formerLimit = 50;
+                var ids = new int[formerLimit + 1];
+                for (int i = 0; i < formerLimit; i++)
+                {
+                    var earlier = game.RidgeAdd(2, Hull.Patrol, (x, y));
+                    if(i==0)
+                        foreach(int protectedSeat in new[]{0,2,3})
+                        {
+                            game.GridSalvage(protectedSeat, earlier);
+                            if(game.wrecks.Count!=0) throw new Exception("Same, neutral or allied salvage awarded.");
+                        }
+                    game.GridSalvage(1, earlier);
+                    ids[i] = earlier.Id;
+                    game.units.Remove(earlier);
+                }
+                game.BindWrecks();
+                for(int seat=0;seat<game.SeatCount;seat++)
+                    if(game.View(seat).Wrecks.Length!=(observed && seat==2 ? formerLimit : 0))
+                        throw new Exception("The first 50 casualties were lost or disclosed to another seat.");
+                var victim=game.RidgeAdd(2,Hull.Patrol,(x,y));
+                game.GridSalvage(1, victim);
+                ids[formerLimit] = victim.Id;
+                game.units.Remove(victim);
+                if (!game.wrecks.Select(w => w.Id).SequenceEqual(ids))
+                    throw new Exception("An earlier wreck or the 51st casualty was lost.");
+                game.BindWrecks();
+                return ids;
+            }
+
+            int[] expected = Drop(this, observed: true);
+            if (!Drop(unseen, observed: false).SequenceEqual(expected) || !unseen.wrecks.SequenceEqual(wrecks) ||
+                !View(2).Wrecks.Select(w => w.Id).SequenceEqual(expected) ||
+                new[] { 0, 1, 3 }.Any(seat => View(seat).Wrecks.Length != 0) ||
+                Enumerable.Range(0, SeatCount).Any(seat => unseen.View(seat).Wrecks.Length != 0))
+                throw new Exception("Changing a witness altered physical salvage or exposed a hidden wreck.");
+            return unseen;
         }
     }
 
@@ -128,12 +179,17 @@ namespace Crossing
             Require(start.Participants.Paired && !source.Staged && source.StartTick==0 &&
                 source.Seed==ScenarioRules.DefaultSeed && source.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
                 "Expected a paid paired opening");
-            var board=start.CheckpointSurvey;
+            // The public survey can be identical for two different ore draws.
+            // Re-found the independent match on the exact recorded deposits.
+            var board=start.CheckpointTerrain.DepositGround();
+            Require(board.HasPrivateDeposits && !board.DepositProposal &&
+                board.SameSurvey(start.CheckpointSurvey) && board.SameDeposits(start.CheckpointTerrain),
+                "Paid impact opening lost its authoritative deposits");
             var game=new Duel(Arena.Ridge,start.West,start.East,start.Config,survey:board,
                 deployments:start.StartDraw,guardProjectileSpeed:source.GuardSpeedMmPerSecond);
             using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,
                 start.CanWatch,source.Seed);
-            Require(game.StartDraw==start.StartDraw && game.CheckpointSurvey.SameDeposits(board) &&
+            Require(game.StartDraw==start.StartDraw && game.CheckpointTerrain.SameDeposits(board) &&
                 game.SaveState().AsSpan().SequenceEqual(start.SaveState()),
                 "Paid replay changed its initial development, private deposits or rules");
             var replay=recording.ReplayPlayerPrefix(source,source.EndTick,source.InputCount);
@@ -143,7 +199,7 @@ namespace Crossing
             var end=result.Fork(result.EndTick);
             Require(opening.BoardCode==board.Code && end.BoardCode==board.Code &&
                 opening.CheckpointSurvey.SameSurvey(board) && end.CheckpointSurvey.SameSurvey(board) &&
-                opening.CheckpointSurvey.SameDeposits(board) && end.CheckpointSurvey.SameDeposits(board),
+                opening.CheckpointTerrain.SameDeposits(board) && end.CheckpointTerrain.SameDeposits(board),
                 "Combat replay changed its survey or private deposits");
             Require(!result.Staged && result.InputCount==source.InputCount &&
                 result.EndTick==source.EndTick && opening.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond &&
@@ -333,18 +389,60 @@ namespace Crossing
             return tape;
         }
 
+        private const int ImpactBreachOffset=3500, ImpactFirstContactOffset=6500, ImpactSecondContactOffset=7500;
+
+        internal static (int X,int Y) ImpactDeckPoint(RidgeMap map,int span,int offset)
+        {
+            int x=map.SpanX(span)+offset;
+            return (x,(int)Math.Round(map.SpanYAt(span,x)));
+        }
+
+        private static bool ImpactDeckGeometry(RidgeMap map,int span)
+        {
+            if(!map.PublicSpan(span) || !map.Open(span) || map.SpanNearY(span)!=map.SpanFarY(span))
+                return false;
+            var target=ImpactDeckPoint(map,span,0);
+            if(!RidgeConvoy.Fits(map,Hull.Heavy,target.X,target.Y)) return false;
+            foreach(int offset in new[]{-ImpactSecondContactOffset,-ImpactFirstContactOffset,-ImpactBreachOffset,
+                ImpactBreachOffset,ImpactFirstContactOffset,ImpactSecondContactOffset})
+            {
+                var stand=ImpactDeckPoint(map,span,offset);
+                if(!RidgeConvoy.Fits(map,Hull.Patrol,stand.X,stand.Y) ||
+                    !map.FireLine(stand.X,stand.Y,target.X,target.Y)) return false;
+            }
+            var west=ImpactDeckPoint(map,span,-ImpactBreachOffset);
+            var east=ImpactDeckPoint(map,span,ImpactBreachOffset);
+            return RidgeConvoy.Fits(map,Hull.Heavy,west.X,west.Y) && map.FireLine(west.X,west.Y,east.X,east.Y);
+        }
+
+        private static RidgeMap ImpactSurvey() =>
+            PassageBoard(map=>Enumerable.Range(0,map.PublicCount).Any(span=>ImpactDeckGeometry(map,span)),
+                "open level impact deck");
+
+        private static (Duel Game,RidgeMap Map,int Span) ImpactDeck(RidgeConfig settings)
+        {
+            var game=CrossingMatch(ImpactSurvey(),settings);
+            game.StageScaleDuel();
+            var map=game.View(0).Layout;
+            int span=Enumerable.Range(0,map.PublicCount).First(slot=>ImpactDeckGeometry(map,slot));
+            return (game,map,span);
+        }
+
+        private static int ImpactStation(Duel game,RidgeMap map,int span,int offset,int seat,Hull kind)
+        {
+            var point=ImpactDeckPoint(map,span,offset);
+            return TerrainStand(game,map,seat,kind,point.X,point.Y);
+        }
+
         private static void ImpactSites(RidgeConfig settings,int damage)
         {
-            // Staged span position, accepted order and authoritative damage.
-            // Zero aggregate alone cannot prove the gun fired.
-            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,settings,
-                survey:RidgeMap.Reference,freePlacement:true);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Span readiness");
-            int gun=game.SpanFixture(0,Hull.Patrol,0,-6000);
-            Order(game,0,Maneuver.Breach,gun,0);
+            var (game,map,span)=ImpactDeck(settings);
+            int gun=ImpactStation(game,map,span,-ImpactBreachOffset,0,Hull.Patrol);
+            game.CheckImpactBreachStart(gun,span);
+            Order(game,0,Maneuver.Breach,gun,span);
             game.Step();
-            game.CheckImpactSite(gun,damage);
-            Console.WriteLine($"PASS reference span staged firing and ordered damage={damage}");
+            game.CheckImpactSite(gun,span,damage);
+            Console.WriteLine($"PASS {map.Code} open span={span}, staged firing and ordered damage={damage}");
         }
 
         // The paid capture turns off progression to isolate facing. This
@@ -354,18 +452,20 @@ namespace Crossing
         {
             var config=CapacityRules(("fog",0),("progression",1),("Patrol.damage",1),
                 ("guardVsHeavy",50),("frontalGuard",60));
-            var game=GuardSetup(config);
+            var (game,map,span)=ImpactDeck(config);
             Require(game.Config.Progression && game.AllActiveSeatsReady,"Progression-enabled impact opening");
-            int tank=game.SpanFixture(0,Hull.Heavy,0,0);
-            const int gap=7000; // Equal flight distances on the central span.
-            int first=game.SpanFixture(1,Hull.Patrol,0,zeroFirst ? gap : -gap);
-            int last=game.SpanFixture(1,Hull.Patrol,0,zeroFirst ? -gap : gap);
+            int tank=ImpactStation(game,map,span,0,0,Hull.Heavy);
+            // Opposite hull faces can be reached at different fractional
+            // times even from equal centre distances. Put the intended first
+            // impact closer while keeping both contacts in the same tick.
+            int first=ImpactStation(game,map,span,zeroFirst ? ImpactFirstContactOffset : -ImpactFirstContactOffset,1,Hull.Patrol);
+            int last=ImpactStation(game,map,span,zeroFirst ? -ImpactSecondContactOffset : ImpactSecondContactOffset,1,Hull.Patrol);
             int harmless=zeroFirst ? first : last, lethal=zeroFirst ? last : first;
             game.DamagePost(tank,1);
             var target=Actor(game,0,tank);
             Require(target.Health==1 && Actor(game,1,first).Crew.Credits==0 &&
                 Actor(game,1,last).Crew.Credits==0,"Expected uncredited shooters and one remaining hull point");
-            Order(game,0,Maneuver.Face,tank,target.X+gap,target.Y);
+            Order(game,0,Maneuver.Face,tank,target.X+ImpactFirstContactOffset,target.Y);
             Order(game,1,Maneuver.Attack,first,tank);
             Order(game,1,Maneuver.Attack,last,tank);
             game.Step();
@@ -376,10 +476,12 @@ namespace Crossing
             var b=GuardTrace(report,last,tank);
             var zero=zeroFirst ? a : b;
             var kill=zeroFirst ? b : a;
-            Require(a.Tick==b.Tick && a.Serial<b.Serial &&
+            Require(a.Tick==b.Tick && a.LaunchSerial<b.LaunchSerial && a.Serial<b.Serial &&
                 zero is { Damage:0, Lethal:false, Outcome:RidgeImpactOutcome.ZeroHull } &&
                 kill is { Damage:1, Lethal:true, Outcome:RidgeImpactOutcome.Hull },
-                $"Changed zero and lethal contact order, zeroFirst={zeroFirst}");
+                $"Changed zero and lethal contact order, zeroFirst={zeroFirst}, first " +
+                $"{a.Tick}/{a.Serial}/{a.LaunchSerial}/{a.Damage}/{a.Lethal}/{a.Outcome} at ({a.X},{a.Y}), second " +
+                $"{b.Tick}/{b.Serial}/{b.LaunchSerial}/{b.Damage}/{b.Lethal}/{b.Outcome} at ({b.X},{b.Y})");
             int zeroCredit=Actor(game,1,harmless).Crew.Credits;
             int killCredit=Actor(game,1,lethal).Crew.Credits;
             Require(zeroCredit==0 && killCredit==1 && !game.View(0).Units.Any(u=>u.Id==tank),
@@ -462,6 +564,11 @@ namespace Crossing
                 RidgeImpactResult.Resolve(1,50,50).HullDamage==1 &&
                 RidgeImpactResult.Resolve(1,51,50).HullDamage==1,"Contact, zero or half-up classification");
             Console.WriteLine("PASS copied terms, invalid damage, zero, half-up, protection and shelter");
+            // Resolve independent staged controls before paying for the
+            // four complete marches. The siege still forks the paid cut.
+            var settings=ImpactRules(false);
+            ImpactSites(settings,0);
+            StagedImpacts();
             RecordedMatch? first=null;
             for(int s=0;s<RidgeCapacity.PairedSeats;s++)
             foreach(bool tie in new[]{false,true})
@@ -518,7 +625,7 @@ namespace Crossing
             Console.WriteLine("PASS staged payload after shooter removal and later quote, both banks");
             // Branch before the two paid attack orders to isolate this siege.
             var building=first!.Fork(first.Input(first.InputCount-1).Tick,first.InputCount-2);
-            ImpactSites(building.Config,0);
+            Require(building.Config.Equals(settings),"Staged span damage must use the paid opening rules");
             building.StageSensorReserve();
             var pair=building.StageRosterSiege(1,0);
             Order(building,1,Maneuver.Attack,pair.Gun,pair.Base);
@@ -528,18 +635,23 @@ namespace Crossing
             Require(GuardTrace(building.View(1),pair.Gun,pair.Base).Outcome==RidgeImpactOutcome.ZeroHull &&
                 Actor(building,0,pair.Base).Health==1,"A swept zero was lost or became lethal");
 
+            Console.WriteLine("PASS staged swept zero, 1 HP building survives");
+        }
+
+        private static void StagedImpacts()
+        {
             // Guard hits travel. Exercise the separate prepared, instant
             // branch with a Heavy counter that rounds down against a Guard.
-            var staged=GuardSetup(CapacityRules(("fog",0),("Heavy.damage",1),("heavyVsGuard",20)));
-            int shooter=staged.SpanFixture(0,Hull.Heavy,0,-3500);
-            int target=staged.SpanFixture(1,Hull.Patrol,0,3500);
+            var (staged,duelMap,duelSpan)=ImpactDeck(CapacityRules(("fog",0),("Heavy.damage",1),("heavyVsGuard",20)));
+            int shooter=ImpactStation(staged,duelMap,duelSpan,-ImpactBreachOffset,0,Hull.Heavy);
+            int target=ImpactStation(staged,duelMap,duelSpan,ImpactBreachOffset,1,Hull.Patrol);
             staged.DamagePost(target,1);
             staged.StageSensorReserve();
             Order(staged,0,Maneuver.Attack,shooter,target);
             var stopped=staged.ImpactStep().Hits[shooter];
             Require(stopped.Reused && stopped.Result.Outcome==RidgeImpactOutcome.ZeroHull &&
                 Actor(staged,1,target).Health==1,"A prepared zero was lost or became lethal");
-            Console.WriteLine("PASS staged swept and prepared zero, 1 HP building and Guard survive");
+            Console.WriteLine("PASS staged prepared zero, 1 HP Guard survives");
             ImpactCredit(true);
             ImpactCredit(false);
             var people=MatchFixtures.People(4);
@@ -550,11 +662,53 @@ namespace Crossing
                 people[s]=new RidgeParticipant(s,s==3 ? 2 : v.Team,v.Faction,v.Controller,truce);
             }
             var roster=new RidgeRoster(people);
-            var multi=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(roster.Count)));
+            var multi=new Duel(new RidgeDeployment(roster,ImpactSurvey(),MatchFixtures.Rules(roster.Count)));
             CommitRoster(multi);
-            int observer=multi.StageRosterGun(2,0);
-            multi.WreckPilot(observer);
-            Console.WriteLine("PASS staged full wreck pool preserves third-seat sites and retires hidden only");
+            int observer=multi.StageImpactWitness();
+            var unseen = multi.WreckPilot(observer);
+            for (int seat = 0; seat < multi.SeatCount; seat++)
+            {
+                var seenPacket = ShelterPacket(multi, seat);
+                var hiddenPacket = ShelterPacket(unseen, seat);
+                Require(seenPacket.Wrecks.SequenceEqual(multi.View(seat).Wrecks) &&
+                    seenPacket.Wrecks.Length == (seat == 2 ? 51 : 0) && hiddenPacket.Wrecks.Length == 0 &&
+                    !hiddenPacket.Layout.HasWrecks, "Salvage transport disclosed a hidden wreck or lost a witness row");
+            }
+            var witnessReport = ShelterPacket(multi, 2);
+            var authentic = witnessReport.Wrecks;
+            var forged = authentic.ToArray();
+            Require(witnessReport.ReportedContact(observer) is { Health: > 0 } && forged.All(item=>item.Id!=observer),
+                "Expected a living observer absent from the wreck identities");
+            using var output=new MemoryStream();
+            using var writer=new BinaryWriter(output);
+            void RejectWreck(Wreck item,string reason)
+            {
+                forged[0]=item;
+                witnessReport.Wrecks=forged;
+                RejectRecording(()=>DuelWire.WriteView(writer,witnessReport),reason);
+                Require(output.Length==0,"Invalid wreck published a partial report: "+reason);
+            }
+            var row=authentic[0];
+            row.Id=observer;
+            RejectWreck(row,"wreck ID also belongs to a live actor");
+            row.Id=authentic[1].Id;
+            RejectWreck(row,"duplicate wreck ID");
+            row=authentic[0];
+            row.Amount=-1;
+            RejectWreck(row,"negative wreck material");
+            row.Amount=0;
+            row.Reusable=false;
+            RejectWreck(row,"empty unusable wreck");
+            row=authentic[0];
+            row.Kind=Hull.Base;
+            RejectWreck(row,"unsupported wreck hull");
+            row=authentic[0];
+            row.X=int.MinValue;
+            RejectWreck(row,"wreck outside the survey");
+            witnessReport.Wrecks=authentic;
+            DuelWire.WriteView(writer,witnessReport);
+            Require(output.Length>0,"Corrected wreck rows could not be sent");
+            Console.WriteLine("PASS staged 50/51 identical casualties with and without a witness, private packet disclosure and malformed row refusal");
         }
     }
 }

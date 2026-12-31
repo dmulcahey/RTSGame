@@ -208,7 +208,8 @@ namespace Crossing
         internal const int MarkBytes = 4 * sizeof(int) + HashLength;
         internal static int BodyBytes(int? seed) => 5 * sizeof(int) + 2 + (seed.HasValue ? sizeof(int) : 0);
         private const int Header = 8 * sizeof(int) + sizeof(long);
-        internal const int FileLimit = checked(MaximumBytes + 1024 * 1024);
+        internal const int ArchiveFrameBytes = 1024 * 1024;
+        internal const int FileLimit = checked(MaximumBytes + ArchiveFrameBytes);
 
         // Check every declared length before allocating its destination.
         internal static void CheckBodySize(long size) =>

@@ -54,9 +54,6 @@ namespace Crossing
     // uses its own match configuration for each new purchase and work cycle.
     public static class RidgeEconomy
     {
-        // The salvage ledger retains a fixed number of wrecks, independent of the live crew limit.
-        public const int WreckLimit = 50;
-
         public static int Price(Hull kind) => kind switch
         {
             Hull.Scout => 45, Hull.Worker => 30, Hull.Patrol => 70, Hull.Heavy => 125,

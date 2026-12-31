@@ -183,7 +183,7 @@ namespace Crossing
             return ResolveImpact(round.Launch,victim,line,round.Fringe);
         }
 
-        private int ResolveFlights(CandidateGrid? index,MapSight eyes,ref int oldestWreck,out int changes)
+        private int ResolveFlights(CandidateGrid? index,MapSight eyes,out int changes)
         {
             var ledger=flights!;
             int count=ledger.count;
@@ -256,7 +256,7 @@ namespace Crossing
                         if(index!=null) index.MarkWounded(units.Hot.Rank(victim.Row));
                         if(end.Lethal)
                         {
-                            GridSalvage(round.Seat,victim,eyes,ref oldestWreck);
+                            GridSalvage(round.Seat,victim);
                             if(Config.Progression && Hostile(round.Seat,victim.Seat))
                                 order[credits++].CreditSource=round.Source;
                         }

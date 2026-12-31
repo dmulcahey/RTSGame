@@ -74,6 +74,7 @@ namespace Crossing
             stream.List(houseLifts, actors.Lift);
             actors.CheckPackedActors();
             foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
+            if (stream.Reading) actors.CheckWreckIdentities();
             for (int i = 0; i < cancelledJobs.Length; i++)
             {
                 ref var job = ref cancelledJobs[i];
@@ -420,6 +421,15 @@ namespace Crossing
                 MatchStream.Check(before.ValidOwnedLoad(lot.Kind) && (mover.Detail.Load==0 ||
                     mover.Detail.Load==lot.Id && mover.Detail.Payload==lot.Kind), "Invalid saved lift payload.");
                 return s.Reading ? new HouseLift(mover, lot, before) : lift!;
+            }
+
+            // A destroyed actor can remain linked from a retiring record.
+            // A living actor and salvage must never share an issued ID.
+            internal void CheckWreckIdentities()
+            {
+                foreach (var wreck in game.wrecks)
+                    MatchStream.Check(!seen.TryGetValue(wreck.Id,out var actor) || actor.Health<=0,
+                        "Live actor shares a wreck identity.");
             }
 
             internal void CheckPackedActors()

@@ -26,7 +26,7 @@ CHANNELS = {
     'Queue': 'RidgeConfig',
     'Sites': 'RidgeConfig RidgeGrid DuelTransport',
     'InitialMobile': 'RidgeConfig ScaleOpenings',
-    'Walkers': 'MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
+    'Walkers': 'DuelTransport MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
                'RidgeFlightState RidgeOrders DuelOrders',
     'Contacts': 'DuelTypes RidgeConfig RidgeCandidates',
     'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture RidgeIncidentInput',
@@ -52,6 +52,8 @@ CHANNELS = {
     'Layout.MaxSites': 'MatchTerrain MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
     'DirectiveCodec.QueueLimit': 'Duel DuelLink DuelTransport MatchState MatchStream RidgeIntentAuthority '
                                  'RidgeIntentDesk TransitWireChecks ActiveRosterChecks',
+    'MatchStream.CollectionBudget': 'MatchPlayback MatchState RidgeGrid',
+    'DuelTransport.MaxReport': 'DuelLink ReportChanges TransitWireChecks',
 }
 
 # Include indirect readers in preflight, the digest seal and sparse KitTransfer
@@ -133,7 +135,7 @@ def declarations(values):
     demand(set(CHANNELS) <= values.keys(), 'undeclared reader dimension')
     demand(all(name in CS for names in CHANNELS.values() for name in names.split()), 'unregistered reader')
     return {name: {'bound': size, 'unit': 'bytes per row' if name.endswith('Bytes') else 'slots',
-                   'symbol': name if name.startswith('DirectiveCodec.') else
+                   'symbol': name if name.startswith(('DirectiveCodec.', 'MatchStream.', 'DuelTransport.')) else
                    'Ridge' + name if name.startswith(('Layout.', 'Map.')) else 'RidgeCapacity.' + name,
                    'readers': sorted(CS[key] for key in CHANNELS.get(name, '').split())}
             for name, size in sorted(values.items())}
@@ -148,9 +150,9 @@ ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.m
 SIZE = {key: struct.calcsize('<' + code) for key, code in
         dict(byte='B', ushort='H', int='i', long='q', ulong='Q').items()}
 DIRECTIVE_BYTES = struct.calcsize('<B6iB')
-OWNER_QUEUE_COUNT, READ_OWNER_QUEUE_COUNT = 'byte', 'ReadByte'
+OWNER_QUEUE_COUNT, READ_OWNER_QUEUE_COUNT = 'ushort', 'ReadUInt16'
 UINT16_MAX = (1 << (8 * SIZE['ushort'])) - 1
-PENDING_ORDER_LIMIT = (1 << (8 * SIZE[OWNER_QUEUE_COUNT])) - 1
+INT32_MAX = (1 << (8 * SIZE['int'] - 1)) - 1
 
 
 @lru_cache(maxsize=512)
@@ -255,7 +257,7 @@ def uses(raw):
     source = source_code(raw)
     return (set(CHANNEL.findall(source)) |
             set(re.findall(r'\bRidge(Layout\.MaxSites|Map\.MaxPassages)\b', source)) |
-            set(re.findall(r'\bDirectiveCodec\.QueueLimit\b', source)))
+            set(re.findall(r'\b(?:DirectiveCodec\.QueueLimit|MatchStream\.CollectionBudget|DuelTransport\.MaxReport)\b', source)))
 
 
 def validate_readers(readers):
@@ -714,11 +716,7 @@ def live_readers(readers, values):
     transfer = code('DuelTransport')
     frame = one(transfer, r'MaxSiteRows=([^;]+);', 'DuelTransport')
     amount = values['Wire.SiteBytes']
-    budget = integer(one(transfer, r'constintMaxReport=([^;]+);', 'DuelTransport'),
-                     {'RidgeCapacity.Wire.Contacts': values['Wire.Contacts'],
-                      'DirectiveCodec.QueueLimit': PENDING_ORDER_LIMIT, 'DirectiveCodec.Size': DIRECTIVE_BYTES},
-                     CS['DuelTransport'])
-    demand(0 < budget < 1 << 31, 'DuelTransport report budget exceeds signed lengths')
+    budget = values['DuelTransport.MaxReport']
     max_rows = (budget - SIZE['int']) // amount
     for n in (254, 255, 256, 257, max_rows):
         for available in (n * amount, n * amount - 1):
@@ -733,9 +731,6 @@ def live_readers(readers, values):
     for name in ('MatchTerrain', 'MatchFile'):
         demand('.FixedRows(' in code(name), f'{name} missing fixed-width site bound')
 
-    for name, op in (('RidgeGrid', 2), ('DuelLink', 2)):
-        endpoints(code(name), 'RidgeEconomy.WreckLimit', 255, CS[name], count=op)
-    demand(re.search(r'\.Count\([^;]+,RidgeEconomy\.WreckLimit\);', code('RidgeGrid')), 'RidgeGrid wreck rows')
     lanes = code('RidgeFelling')
     endpoints(lanes, 'MaximumFrameWidth', 1 << 20, 'RidgeFelling wire mm', refuse=False)
     endpoints(lanes, 'scale.MaximumLaneWidth', 54001, 'RidgeFelling directive mm', refuse=False)
@@ -1004,16 +999,53 @@ def check_abi(readers):
            'RidgeAperture shader projection')
 
 
+def queue_and_report_limits(readers, values, orders_per_actor, included, block_bytes):
+    plan = readers[CS['MatchPlan']]
+    encoded = one(plan, r'constintEncodedOrders=([^;]+);', 'MatchPlan')
+    quantity(encoded, {'ushort.MaxValue': UINT16_MAX}, UINT16_MAX, 'MatchPlan encoded orders')
+    maximum_walkers = values['PairedSeats'] * ((UINT16_MAX - 1) // orders_per_actor)
+    demand(0 < included < maximum_walkers, 'invalid included queue count')
+    definition = readers[CS['MatchDirective']]
+    quantity(one(definition, r'constintSize=([^;]+);', 'DirectiveCodec'), {}, DIRECTIVE_BYTES, 'DirectiveCodec')
+    quantity(one(definition, r'constintMaximumWalkers=([^;]+);', 'DirectiveCodec'),
+             {'RidgeCapacity.PairedSeats': values['PairedSeats'], 'PlanRow.EncodedOrders': UINT16_MAX,
+              'PlanRow.OrdersPerActor': orders_per_actor}, maximum_walkers, 'DirectiveCodec encoded walkers')
+    frame, copies = 1 << 20, 2
+    for owner, member, expected in (('MatchFile', 'ArchiveFrameBytes', frame),
+                                    ('MatchPlayback', 'ArchiveCheckpointCopies', copies)):
+        quantity(one(readers[CS[owner]], rf'constint{member}=([^;]+);', owner), {}, expected, owner)
+    slots = maximum_walkers - included
+    room = INT32_MAX - frame - copies * (block_bytes + slots * SIZE['int'])
+    queue_limit = room // (copies * slots * DIRECTIVE_BYTES)
+    demand(0 < queue_limit <= UINT16_MAX, 'checkpoint budget cannot hold an encodable actor queue')
+    archive_limits(maximum_walkers, included, block_bytes, queue_limit, copies, frame)
+    overflow = frame + copies * (block_bytes + slots * (SIZE['int'] + (queue_limit + 1) * DIRECTIVE_BYTES))
+    demand(overflow > INT32_MAX, 'one more order per walker fits the archive')
+    quantity(one(definition, r'constintQueueLimit=([^;]+);', 'DirectiveCodec'),
+             {'int.MaxValue': INT32_MAX, 'MaximumWalkers': maximum_walkers,
+              'RecordedMatch.ArchiveFrameBytes': frame, 'RecordedMatch.ArchiveCheckpointCopies': copies,
+              'Duel.BlockLimit': block_bytes, 'Duel.IncludedQueues': included, 'Size': DIRECTIVE_BYTES},
+             queue_limit, 'DirectiveCodec queue budget')
+    values['DirectiveCodec.QueueLimit'] = queue_limit
+
+    transport = readers[CS['DuelTransport']]
+    report = one(transport, r'constintMaxReport=([^;]+);', CS['DuelTransport'])
+    values['DuelTransport.MaxReport'] = (1 << 20) + values['Wire.Contacts'] * 4096 + (
+        values['Walkers'] * queue_limit * DIRECTIVE_BYTES)
+    for walkers, contacts in ((values['Walkers'], values['Wire.Contacts']), (maximum_walkers, 4 * UINT16_MAX)):
+        expected = (1 << 20) + contacts * 4096 + walkers * queue_limit * DIRECTIVE_BYTES
+        demand(0 < expected <= INT32_MAX, 'DuelTransport report budget exceeds signed lengths')
+        quantity(report, {'RidgeCapacity.Wire.Contacts': contacts, 'RidgeCapacity.Walkers': walkers,
+                          'DirectiveCodec.QueueLimit': queue_limit, 'DirectiveCodec.Size': DIRECTIVE_BYTES},
+                 expected, CS['DuelTransport'])
+    return archive_limits(values['Walkers'], included, block_bytes, queue_limit, copies, frame)
+
+
 def check_pending_orders(readers, values):
     """Check the actor FIFO in authority, owner projection and checkpoints."""
     symbol = 'DirectiveCodec.QueueLimit'
-    limit = PENDING_ORDER_LIMIT
+    limit = values[symbol]
     env = {symbol: limit}
-    definition = readers[CS['MatchDirective']]
-    quantity(one(definition, r'constintSize=([^;]+);', 'DirectiveCodec'), {}, DIRECTIVE_BYTES, 'DirectiveCodec')
-    quantity(one(definition, r'constintQueueLimit=([^;]+);', 'DirectiveCodec'),
-             {OWNER_QUEUE_COUNT + '.MaxValue': limit}, limit, 'DirectiveCodec')
-    values[symbol] = limit
 
     def boundary(body, count, last, legal, where):
         expression = r'(?<![\w.])' + re.escape(count) + r'([<>]=?)(' + re.escape(symbol) + r'\b(?:[-+][0-9_]+)?)'
@@ -1133,6 +1165,77 @@ def check_plan_rows(readers, values):
            path + ' transactional merge budget')
 
 
+def check_wreck_readers(readers, values):
+    collection = values['MatchStream.CollectionBudget']
+    for owner, method, width in (('MatchState', 'TransferWrecks', '<5iB'),
+                                  ('RidgeGrid', 'TransferWreckLayer', '<ii')):
+        path = CS[owner]
+        body = block(readers[path], rf'(?:void|WreckLayer\?){method}\([^()]*\)', path)
+        limit, row = one(body, r'\.FixedRows\([^,;]+,([^,;]+),([^,;]+)\);', path)
+        quantity(limit, {'MatchStream.CollectionBudget': collection}, collection, path + ' wreck count')
+        env = {name: integer(value, {}, path) for name, value in
+               re.findall(r'constint(\w+)=([^;]+);', body)}
+        quantity(row, env, struct.calcsize(width), path + ' wreck row bytes')
+    state = CS['MatchState']
+    transfer = block(readers[state], r'voidMatchState\([^()]*\)', state)
+    demand(re.search(r'TransferWrecks\(\w+\);', transfer), state + ' live wreck transfer')
+    terrain = CS['MatchTerrain']
+    demand(re.search(r'=TransferWreckLayer\(\w+,\w+,\w+\);', readers[terrain]), terrain + ' live wreck projection')
+    stream = CS['MatchStream']
+    signature = r'intFixedRows\(int(\w+),int(\w+),int(\w+)\)'
+    size, bound, width = one(readers[stream], signature, stream)
+    fixed = block(readers[stream], signature, stream)
+    count = one(fixed, rf'int(\w+)=Count\({size},{bound}\);', stream)
+    demand(re.search(rf'checked\(\(long\){count}\*{width}\)<=(\w+)\.Length-\1\.Position', fixed) and
+           f'return{count};' in fixed,
+           stream + ' checks remaining fixed row bytes before allocating')
+
+    path = CS['DuelLink']
+    source = readers[path]
+    row_bytes = struct.calcsize('<4iBB')
+    quantity(one(source, r'constintWreckRowBytes=([^;]+);', path), {}, row_bytes, path + ' wreck row bytes')
+    for operation, arguments in (('Write', 2), ('Read', 3)):
+        live = block(source, rf'void{operation}Operations\([^()]*\)', path)
+        demand(re.search(rf'{operation}Wrecks\(\w+' + r',\w+' * (arguments - 1) + r'\);', live),
+               path + ' live wreck report ' + operation.lower())
+    write = block(source, r'voidWriteWrecks\([^()]*\)', path)
+    count = one(write, r'int(\w+)=\w+\.Wrecks.Length;', path)
+    publish = block(source, r'voidWriteView\([^()]*\)', path)
+    check = block(source, r'voidCheckWrecks\([^()]*\)', path)
+    checked_count = one(check, r'int(\w+)=\w+\.Wrecks.Length;', path)
+    first_byte = re.search(r'\.Write\(', publish)
+    demand(first_byte and re.search(r'CheckWrecks\(\w+\);', publish[:first_byte.start()]),
+           path + ' wreck admission before publication')
+    budget = values['DuelTransport.MaxReport']
+    demand(re.search(r'\.Write\(' + count + r'\);', write), path + ' wreck write width')
+    read = block(source, r'voidReadWrecks\([^()]*\)', path)
+    size = one(read, r'int(\w+)=\w+\.ReadInt32\(\);', path)
+    available, frame = one(read, r'long(\w+)=([^;]+);', path)
+    quantity(frame, {'DuelTransport.MaxReport': budget}, budget - SIZE['int'], path + ' wreck read budget')
+    demand(re.search(rf'if\((\w+)\.BaseStream.CanSeek\){available}=Math.Min\({available},'
+                     r'\1\.BaseStream.Length-\1\.BaseStream.Position\);', read), path + ' wreck read cursor')
+    demand(re.search(rf'{size}<0.*{size}>\w+\.ActorIdLimit', read) and
+           not re.search(r'new(?:List<Wreck>\(\w+\)|Wreck\[)', read), path + ' wreck allocation')
+    demand(re.search(rf'{checked_count}>\w+\.ActorIdLimit', check) and
+           all(re.search(r'!ValidWreckRow\(\w+,\w+\)', body) for body in (check, read)),
+           path + ' wreck row admission')
+    for body, n, where in ((check, checked_count, 'writer'), (read, size, 'reader')):
+        lhs, op, rhs = one(body.replace('sizeof(int)', str(SIZE['int'])),
+                           rf'(\(long\){n}\*WreckRowBytes)([<>]=?)([^);|]+)', path)
+        allocation = 'newList<Wreck>()' if where == 'reader' else 'newHashSet<int>()'
+        demand(allocation in body and body.index(lhs) < body.index(allocation), path + ' wreck bounds before allocation')
+        for report in (budget, 256 * row_bytes + SIZE['int']):
+            budget_max = (report - SIZE['int']) // row_bytes
+            for n_rows in (50, 51, 256, budget_max, budget_max + 1):
+                for present in (n_rows * row_bytes, n_rows * row_bytes - 1):
+                    left = min(present, report - SIZE['int'])
+                    env = {'WreckRowBytes': row_bytes, n: n_rows, available: left,
+                           'DuelTransport.MaxReport': report}
+                    limit = left if where == 'reader' else report - SIZE['int']
+                    quantity(lhs.replace('(long)', '') + op + rhs, env, n_rows * row_bytes > limit,
+                             path + ' wreck ' + where + ' bounds')
+
+
 def check_history(readers, archive, values, reserve):
     def source(owner):
         return readers[CS[owner]]
@@ -1140,8 +1243,9 @@ def check_history(readers, archive, values, reserve):
     # Derive the production envelope again from its actual constant fields.
     # Keep archive_limits independent of those expressions and codec values.
     state = source('MatchState')
-    env = {'RidgeCapacity.Walkers': values['Walkers'], 'DirectiveCodec.QueueLimit': PENDING_ORDER_LIMIT,
-           'DirectiveCodec.Size': DIRECTIVE_BYTES, 'SnapshotReserve': reserve}
+    env = {'RidgeCapacity.Walkers': values['Walkers'], 'DirectiveCodec.QueueLimit': values['DirectiveCodec.QueueLimit'],
+           'DirectiveCodec.Size': DIRECTIVE_BYTES, 'SnapshotReserve': reserve,
+           'ArchiveCheckpointCopies': archive['copies'], 'ArchiveFrameBytes': archive['frame']}
     for owner, field in (('MatchState', 'BlockMiB'), ('MatchState', 'BlockLimit'),
                          ('MatchState', 'IncludedQueues'), ('MatchState', 'ExtraQueues'),
                          ('MatchState', 'ExtraOrders'), ('MatchState', 'StateLimit'),
@@ -1280,17 +1384,16 @@ def trace_graph(original, slots):
     return b''.join(blocks)
 
 
-def archive_limits(walkers, included, block_mib):
+def archive_limits(walkers, included, block, queue_limit, copies, frame):
     # Independent wire arithmetic. The wire check fixes the two bytes and
     # six Int32 fields. Plans and pending actor orders have separate owners.
-    per_queue = SIZE['int'] + PENDING_ORDER_LIMIT * DIRECTIVE_BYTES
-    block = block_mib << 20
+    per_queue = SIZE['int'] + queue_limit * DIRECTIVE_BYTES
     demand(0 < included * per_queue < block, 'included pending queues exhaust the private block')
     state = block + max(0, walkers - included) * per_queue
-    raw = 2 * state
-    compressed = raw + (1 << 20)
-    demand(compressed < 1 << 31, 'compressed match exceeds signed archive lengths')
-    return dict(checkpoint=state, body=raw, compressed=compressed)
+    raw = copies * state
+    compressed = raw + frame
+    demand(compressed <= INT32_MAX, 'compressed match exceeds signed archive lengths')
+    return dict(checkpoint=state, body=raw, compressed=compressed, copies=copies, frame=frame)
 
 
 def inspect(root, capacity):
@@ -1316,8 +1419,6 @@ def inspect(root, capacity):
         return int(values[0])
     seats = number('RidgeCapacity', 'PairedSeats')
     per_actor = number('MatchPlan', 'OrdersPerActor')
-    demand(0 < number('RidgeRules', 'WreckLimit') <= (1 << 8) - 1,
-           'wreck count does not fit the one-byte report field')
     cap = capacity
 
     core = readers[CS['RidgeCapacity']]
@@ -1328,13 +1429,15 @@ def inspect(root, capacity):
     check_admission(core, values)
     deposit_readers(sources, values)
     passage_readers(sources, readers, values)
+    archive = queue_and_report_limits(readers, values, per_actor, number('MatchState', 'IncludedQueues'),
+                                      number('MatchState', 'BlockMiB') << 20)
+    values['MatchStream.CollectionBudget'] = number('MatchStream', 'CollectionBudget')
     live_readers(sources, values)
     check_abi(readers)
     check_pending_orders(readers, values)
     check_plan_rows(readers, values)
+    check_wreck_readers(readers, values)
     check_work(sources, values)
-    archive = archive_limits(seats * cap['mobile'], number('MatchState', 'IncludedQueues'),
-                             number('MatchState', 'BlockMiB'))
     cadence = number('MatchRecording', 'DefaultSnapshotEvery')
     demand(cadence > 0, 'recording cadence must be positive')
     reserve = 60 * 60 * number('Duel', 'Rate') // cadence
@@ -1377,8 +1480,8 @@ def inspect(root, capacity):
     demand(cap['render']['apertures'] >= seats * selectable, 'renderer cannot hold a shared selection')
     burst = max(contacts(cap), contacts(cap['wire']), cap['observerFloor'])
     limits = dict(owners=declarations(values), players=seats, participants=participants, openingMobiles=opening, initialSites=initial_sites,
-                  historyEntries=number('MatchStream', 'CollectionBudget'),
-                  archiveBytes=archive, contacts=contacts(cap), orders=orders, ordersPerActor=per_actor, backlog=burst,
+                  historyEntries=values['MatchStream.CollectionBudget'],
+                  archiveBytes={k: v for k, v in archive.items() if k not in ('copies', 'frame')}, contacts=contacts(cap), orders=orders, ordersPerActor=per_actor, backlog=burst,
                   apertures=cap['render']['apertures'], headless=cap.get('headlessTrial', False))
     if limits['headless']:
         # Render projections stay installed. Their compile-time #error prevents

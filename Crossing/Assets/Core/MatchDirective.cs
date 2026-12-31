@@ -8,7 +8,13 @@ namespace Crossing
     public static class DirectiveCodec
     {
         public const int Size = 1 + 6 * sizeof(int) + 1;
-        public const int QueueLimit = byte.MaxValue;
+        // Two planned orders per mobile and one Resume must fit the shared
+        // unsigned 16-bit command count, even at the widest legal profile.
+        private const int MaximumWalkers=RidgeCapacity.PairedSeats*((PlanRow.EncodedOrders-1)/PlanRow.OrdersPerActor);
+        // Keep a full itinerary per walker representable in the signed file
+        // envelope after reserving ordinary checkpoint and archive framing.
+        public const int QueueLimit=(((int.MaxValue-RecordedMatch.ArchiveFrameBytes)/RecordedMatch.ArchiveCheckpointCopies-
+            Duel.BlockLimit)/(MaximumWalkers-Duel.IncludedQueues)-sizeof(int))/Size;
         private const OrderFlags Known = OrderFlags.Append | OrderFlags.Direct | OrderFlags.Exact |
             OrderFlags.Cautious | OrderFlags.AttackMove | OrderFlags.Reset;
 
@@ -54,8 +60,8 @@ namespace Crossing
             d.Unit == owner && owner > 0 && RidgeStanding.Queueable(d.Action) &&
             (d.Flags & OrderFlags.Append) != 0 && RidgeFrame(d, false);
 
-        // A worker's scrap aliases its entire carried load on both DL43
-        // and the local checkpoint. Recovery never produces rare ore.
+        // The wire report and the local checkpoint record a worker's
+        // recovered scrap as its entire carried load. Recovery never produces rare ore.
         public static bool ValidCargo(Hull kind,int cargo,int material,int scrap) =>
             cargo>=0 && (uint)material<=1 &&
             (scrap==0 || scrap>0 && kind==Hull.Worker && material==0 && scrap==cargo);

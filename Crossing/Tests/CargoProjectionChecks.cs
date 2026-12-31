@@ -110,8 +110,7 @@ namespace Crossing
                 throw new InvalidOperationException($"Fixed salvage needs a clear receiving fan at pad {pad}, north={north}.");
             var worker=game.RidgeAdd(seat,Hull.Worker,pointAtWreck);
             var patrol=game.RidgeAdd(1-seat,Hull.Patrol,wreckPoint);
-            int oldest=0;
-            game.GridSalvage(seat,patrol,default,ref oldest);
+            game.GridSalvage(seat,patrol);
             game.units.Remove(patrol);
             game.BindWrecks();
             if(!AtWreck(game.CurrentPassages,worker,game.wrecks.Single(),false))
@@ -167,7 +166,7 @@ namespace Crossing
 
         // The only staged combat input is the one-hit wreck from RidgeGridChecks.
         // Recovery, ore, settlement, snapshots and seat filtering are production.
-        // Protect the duplicate scrap field on the current DL43 wire separately
+        // Protect the duplicate scrap field on the current DL44 wire separately
         // from the material totals. Revisit the offsets on a protocol change.
         private static void CargoPacket(DuelView report,int id)
         {
@@ -179,7 +178,7 @@ namespace Crossing
             // Non-building worker suffix after Cargo has thirteen Int32 and
             // eight single-byte fields. After Scrap come four flags, an ID and a span.
             var suffix=contact.ToArray().AsSpan()[^64..];
-            Require(DuelWire.Version==0x33344C44 &&
+            Require(DuelWire.Version==0x34344C44 &&
                 BinaryPrimitives.ReadInt32LittleEndian(suffix)==7 &&
                 BinaryPrimitives.ReadInt32LittleEndian(suffix[4..])==0 &&
                 BinaryPrimitives.ReadInt32LittleEndian(operation.ToArray().AsSpan()[^13..])==7,
@@ -198,7 +197,7 @@ namespace Crossing
             Receive();
         }
 
-        // Screen the real archive independently of DL43. Locate the saved
+        // Screen the real archive independently of DL44. Locate the saved
         // marker with a one-field control so both a bad writer and a bad
         // reader are challenged, even if they agree with one another.
         private static void CargoCheckpoint(Duel game,int id)

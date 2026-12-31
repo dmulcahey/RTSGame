@@ -2917,46 +2917,44 @@ namespace Crossing
             if(RidgeVisible(0,vacant.X,vacant.Y) || RidgeVisible(1,vacant.X,vacant.Y) ||
                RidgeVisible(0,east) || RidgeVisible(1,west))
                 throw new InvalidOperationException("Salvage test needs distinct observers and an unseen site");
-            int capacity=RidgeEconomy.WreckLimit;
-            EnterPhase(RidgePhase.Combat);
-            PrepareCandidates(Phase);
-            var grid=candidates!;
-            try
+            // Keep the exact casualties and issuance order. Move an
+            // observer between the two trials, without moving any victim.
+            var witnessed=RestoreState(SaveState(),Scale);
+            var observer=witnessed.Find(west.Id)!;
+            observer.X=vacant.X;
+            observer.Y=vacant.Y;
+            witnessed.InvalidateDerived();
+            if(!witnessed.RidgeVisible(0,vacant.X,vacant.Y))
+                throw new InvalidOperationException("Moved observer cannot see the control point");
+            int[] Drop(Duel game)
             {
-                var rows=new uint[grid.Words];
-                int oldest=0;
-                int Drop(int x,int y)
+                const int casualties=260;
+                var expected=new int[casualties];
+                for(int i=0;i<expected.Length;i++)
                 {
-                    var victim=RidgeAdd(1,Hull.Patrol,(x,y));
-                    units.Remove(victim);
-                    GridSalvage(west.Seat,victim,new MapSight(grid,rows),ref oldest);
-                    return victim.Id;
+                    var point=i%3==0 ? (vacant.X,vacant.Y) : (east.MapX,east.MapY);
+                    var victim=game.RidgeAdd(1,Hull.Patrol,point);
+                    game.GridSalvage(west.Seat,victim);
+                    game.units.Remove(victim);
+                    expected[i]=victim.Id;
                 }
-                // Hidden sites at the head and the last two slots. Adjacent
-                // removals must recheck the item that moved into the gap.
-                for(int i=0;i<capacity;++i)
-                {
-                    var side=(i&1)==0 ? west : east;
-                    if(i==0 || i>=capacity-2) Drop(vacant.X,vacant.Y);
-                    else Drop(side.MapX,side.MapY);
-                }
-                int[] kept=wrecks.Skip(1).Take(capacity-3).Select(w=>w.Id).ToArray();
-                int a=Drop(west.MapX,west.MapY), b=Drop(east.MapX,east.MapY);
-                if(oldest!=capacity-3 || wrecks[oldest].X!=vacant.X)
-                    throw new InvalidOperationException("Wrecks were recycled out of order");
-                int c=Drop(west.MapX,west.MapY);
-                Drop(vacant.X,vacant.Y);
-                grid.Probes=0;
-                Drop(vacant.X,vacant.Y);
-                if(grid.Probes!=0 || oldest!=capacity ||
-                   !wrecks.Select(w=>w.Id).SequenceEqual(kept.Concat(new[]{a,b,c})))
-                    throw new InvalidOperationException("Visible salvage replaced or rescanned");
+                game.BindWrecks();
+                return expected;
             }
-            finally { grid.Probes=-1; EnterPhase(RidgePhase.Idle); }
-            for(int seat=0;seat<SeatCount;++seat)
-                if(!View(seat).Wrecks.Select(w=>w.Id).SequenceEqual(
-                    wrecks.Where(w=>RidgeVisible(seat,w.X,w.Y)).Select(w=>w.Id)))
-                    throw new InvalidOperationException("Salvage report crossed the sight boundary");
+            int[] ids=Drop(this);
+            if(!Drop(witnessed).SequenceEqual(ids) || !wrecks.Select(w=>w.Id).SequenceEqual(ids) ||
+                !witnessed.wrecks.SequenceEqual(wrecks))
+                throw new InvalidOperationException("A changed observer altered physical salvage.");
+            foreach(var game in new[]{this,witnessed})
+                for(int seat=0;seat<SeatCount;++seat)
+                {
+                    var expected=game.wrecks.Where(w=>game.RidgeVisible(seat,w.X,w.Y)).ToArray();
+                    if(!game.View(seat).Wrecks.SequenceEqual(expected))
+                        throw new InvalidOperationException("Salvage report crossed the sight boundary");
+                }
+            if(View(0).Wrecks.Any(w=>w.X==vacant.X && w.Y==vacant.Y) ||
+                !witnessed.View(0).Wrecks.Any(w=>w.X==vacant.X && w.Y==vacant.Y))
+                throw new InvalidOperationException("Visibility control did not change disclosure.");
         }
 
         internal void CheckRankedFire()

@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (448, 0, 678, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (449, 0, 677, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -350,7 +350,7 @@ class Dispatch(unittest.TestCase):
         focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
         supplemental = reviewed["supplemental"]
         self.assertEqual((supplemental["reviewed"], supplemental["exactSelectorAndPredicates"],
-                          supplemental["unboundChildren"]), (14, 13, 1))
+                          supplemental["unboundChildren"]), (14, 14, 0))
         self.assertTrue(supplemental["executionOnly"])
         self.assertNotIn("timingCoverage", supplemental)
         canonical = {row["predicate"]: row for row in reviewed["caseBindings"]
@@ -367,6 +367,7 @@ class Dispatch(unittest.TestCase):
             "RETAKE_SIEGE": "qualified depot did not bypass locked siege technology",
             "RETAKE_HEAVY": "paid Heavy recovery preserved first-contact price and empty magazine",
             "RETAKE_CASH": "unfunded recovery left the hull and balance unchanged",
+            "RETAKE_PRESSURE": "casualty retention through replay and both reports, malformed reports refused, depletion and deck loss",
             "RECOVERY_FIRST": "seat 0: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
             "RECOVERY_SECOND": "seat 1: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
         }
@@ -395,12 +396,14 @@ class Dispatch(unittest.TestCase):
         pressure_selector = "RETAKE.RetakeChecks." + pressure_suffix
         pressure_case, = [row for row in supplemental["caseBindings"] if row["root"] == retake + pressure_suffix]
         self.assertEqual(pressure_case["classification"], "eligible-candidate")
-        self.assertIsNone(pressure_case["selector"])
-        self.assertIsNone(canonical["RetakeChecks/RETAKE_PRESSURE"]["selector"])
-        with self.assertRaisesRegex(ValueError, "pressure still suppresses legal salvage"):
-            verify(pressure_selector, ["PASS visible wreck pool retained unique sites and cleared the severed deck"])
+        self.assertEqual(pressure_case["selector"], pressure_selector)
+        self.assertEqual(canonical["RetakeChecks/RETAKE_PRESSURE"]["selector"], pressure_selector)
+        obsolete = "PASS visible wreck pool retained unique sites and cleared the severed deck"
+        for evidence in ([obsolete], ["PASS " + outcomes[pressure_suffix], obsolete]):
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify(pressure_selector, evidence)
         wrong_binding = deepcopy(catalogue)
-        wrong_binding["reviewedGameplayDue"]["childSelectors"].append(
+        wrong_binding["reviewedGameplayDue"]["childSelectors"].remove(
             [retake + pressure_suffix, pressure_suffix, pressure_selector])
         with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
             checkout.inventory(wrong_binding, items)

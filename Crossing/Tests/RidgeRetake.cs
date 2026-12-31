@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Linq;
 using System.Collections.Generic;
 using System.IO;
@@ -76,7 +77,7 @@ namespace Crossing
         internal static void RetakeChecks()
         {
             foreach (var item in RetakeFamilies()) Scenario.Probe(item.Test, item.Name);
-            Console.WriteLine("PASS both banks: neutral wreck, private competing claims, interrupted assembly, new crew, paid salvage basis, strip exclusion, deployment, heavy checks, bounded pool, deck loss and workshop loss either side of commissioning");
+            Console.WriteLine("PASS both banks: neutral wreck, private competing claims, interrupted assembly, new crew, paid salvage basis, strip exclusion, deployment, heavy checks, casualty retention, depletion, deck loss and workshop loss either side of commissioning");
         }
 
         internal static void RetakeSuite() => Checks.RunFamilies("RETAKE");
@@ -733,50 +734,115 @@ namespace Crossing
 
         internal static void RetakePressure()
         {
-            var d = DeployedMatch(Preset((GridField("fog"), 0)));
-            var map = d.View(0).Layout;
-            int span = RetakeDeck(d, 0, Hull.Patrol, withWorkers: false);
-            var shot = DeckStation(map, span, -RetakeShotDistance);
-            var centre = DeckStation(map, span, 0);
-            int first = 0;
-            var expected = new HashSet<int>();
-            // Repeat a real shot in the same lane, clearing the old attacker
-            // before each new attempt. The wrecks stay visible until the span breaks.
-            for (int i = 0; i < RidgeEconomy.WreckLimit; i++)
+            // Use the original occupied deck and admitted shot. Stacking at
+            // one site is deliberately authored to isolate casualty retention.
+            const int formerLimit = 50, casualties = 260;
+            var ids = new int[casualties];
+            var rules = Preset((GridField("fog"), 0), (GridField("salvagePercent"), 50));
+            Scenario.Isolated(() =>
             {
-                if (i > 0) d.Step();
-                int gun = TerrainStand(d, map, 0, Hull.Heavy, shot.X, shot.Y);
-                // Deliberately stack wrecks from distinct shot casualties
-                // on the same deck; ordinary travel cannot stage this case.
-                int id = d.StageCrossingActor(1, Hull.Patrol, centre.X, centre.Y);
-                if (i == 0) first = id;
-                expected.Add(id);
-                d.DamagePost(id, 1);
-                Order(d, 0, Maneuver.Attack, gun, id);
+                var d = DeployedMatch(rules);
+                var map = d.View(0).Layout;
+                int span = RetakeDeck(d, 0, Hull.Patrol, withWorkers: false);
+                var shot = DeckStation(map, span, -RetakeShotDistance);
+                var centre = DeckStation(map, span, 0);
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    if (i > 0) d.Step();
+                    int gun = TerrainStand(d, map, 0, Hull.Heavy, shot.X, shot.Y);
+                    int victim = ids[i] = d.StageCrossingActor(1, Hull.Patrol, centre.X, centre.Y);
+                    if (i != formerLimit) d.DamagePost(victim, 1);
+                    void Hit()
+                    {
+                        Order(d, 0, Maneuver.Attack, gun, victim);
+                        d.Step();
+                    }
+                    if (i == casualties - 1)
+                    {
+                        using var journal = d.Record(snapshotEvery: 1, fingerprintEvery: 1);
+                        Hit();
+                        var replay = RecordedMatch.Read(journal.Capture().Encode(), d.Scale);
+                        replay.Verify();
+                        var end = replay.Fork(d.Tick, replay.InputCount);
+                        Require(end.SaveState().SequenceEqual(d.SaveState()) &&
+                            end.View(0).Wrecks.Select(w => w.Id).SequenceEqual(ids),
+                            "Casualties changed on replay");
+                    }
+                    else if (i == formerLimit) RetakeCasualty(d, 0, gun, victim);
+                    else Hit();
+                    if (i == formerLimit - 1)
+                        Require(ShelterPacket(d, 0).Wrecks.Select(w => w.Id).SequenceEqual(ids.Take(formerLimit)),
+                            "An original casualty was lost before the former cap");
+                    if (i == formerLimit)
+                        Require(d.View(1).Units.All(c => c.Id != victim) &&
+                            ShelterPacket(d, 0).Wrecks.Select(w => w.Id).SequenceEqual(ids.Take(formerLimit + 1)),
+                            "The 51st casualty survived or its wreck was missing or replaced another");
+                    d.StrikeSite(gun);
+                }
                 d.Step();
-                d.StrikeSite(gun);
+                byte[] packet = SeatPacket(d.View(0), out var west);
+                var sites = west.Wrecks;
+                Require(sites.Select(w => w.Id).SequenceEqual(ids) && sites.All(w => w.Amount == 35 && w.Reusable) &&
+                    ShelterPacket(d, 1).Wrecks.SequenceEqual(sites), "Large salvage report omitted or changed a wreck");
+                var state = d.SaveState();
+                var restored = Duel.RestoreState(state, d.Scale);
+                Require(restored.SaveState().SequenceEqual(state) &&
+                    ShelterPacket(restored, 0).Wrecks.SequenceEqual(sites) &&
+                    ShelterPacket(restored, 1).Wrecks.SequenceEqual(sites), "Large occupied wreck ledger changed on restore");
+                RejectMalformedWreckReports(west.Layout.Survey, packet, sites[0], casualties);
+
+                d.CutObservedSpans(span);
+                d.Step();
+                Require(d.View(0).Wrecks.Length + d.View(1).Wrecks.Length == 0 &&
+                    !Duel.RestoreState(d.SaveState(), d.Scale).View(0).Layout.HasWrecks,
+                    "A wreck remained on a severed deck");
+            }, observeRecording: true);
+
+            var recovery = RecoveryOpening(Preset((GridField("Patrol.alloy"), 5), (GridField("salvagePercent"), 50)));
+            int target = recovery.GridYardTarget();
+            recovery.Step();
+            var opening = recovery.View(0);
+            Require(opening.Wrecks.Single() is { Amount: 2 } wreck && wreck.Id == target,
+                "Missing the small recoverable chassis");
+            int worker = Own(recovery, 0, Hull.Worker).Id;
+            Order(recovery, 0, Maneuver.Recover, worker, target);
+            Until(recovery, recovery.Config.SalvageTicks + 5 * Duel.Rate, () => recovery.View(0).Salvaged != 0, "Depleted salvage did not arrive");
+            var returned = ShelterPacket(recovery, 0);
+            Require(returned.Wrecks.Length == 0 && !returned.Layout.HasWrecks && returned.Salvaged == 2 &&
+                returned.Stock == opening.Stock + 2 && returned.Delivered == 0 &&
+                !recovery.Apply(0, new Directive(Maneuver.Recover, worker, target)),
+                "Depletion left a chassis, duplicated material or retained its target");
+            Console.WriteLine("PASS casualty retention through replay and both reports, malformed reports refused, depletion and deck loss");
+        }
+
+        private static void RejectMalformedWreckReports(RidgeMap survey, byte[] packet, Wreck head, int count)
+        {
+            // Find the count and first row in a valid, independently decoded
+            // report before corrupting either the count or a distinct identity.
+            const int rowBytes = 4 * sizeof(int) + 2 * sizeof(byte);
+            Span<byte> first = stackalloc byte[sizeof(int) + rowBytes];
+            BinaryPrimitives.WriteInt32LittleEndian(first, count);
+            BinaryPrimitives.WriteInt32LittleEndian(first[4..], head.Id);
+            BinaryPrimitives.WriteInt32LittleEndian(first[8..], head.X);
+            BinaryPrimitives.WriteInt32LittleEndian(first[12..], head.Y);
+            BinaryPrimitives.WriteInt32LittleEndian(first[16..], head.Amount);
+            first[20] = (byte)head.Kind;
+            first[21] = 1;
+            int offset = packet.AsSpan().IndexOf(first);
+            Require(offset >= 0 && offset == packet.AsSpan().LastIndexOf(first), "Missing distinct wreck wire control");
+
+            void Decode(byte[] bytes)
+            {
+                using var reader = new BinaryReader(new MemoryStream(bytes, false));
+                Require(reader.ReadByte() == DuelWire.Playing, "Wrong report control");
+                DuelWire.ReadView(reader, scale: survey.Scale, preparedSurvey: survey);
             }
-            d.Step();
-            var saturated = ShelterPacket(d, 0).Wrecks.ToHashSet();
-            Require(saturated.Count == RidgeEconomy.WreckLimit && expected.SetEquals(saturated.Select(w => w.Id)),
-                "Wreck pool was not full of the expected casualties before the overflow shot");
-            int overflowGun = TerrainStand(d, map, 0, Hull.Heavy, shot.X, shot.Y);
-            int overflowVictim = d.StageCrossingActor(1, Hull.Patrol, centre.X, centre.Y);
-            RetakeCasualty(d, 0, overflowGun, overflowVictim);
-            Require(d.View(1).Units.All(c => c.Id != overflowVictim),
-                "Overflow victim survived the lethal shot");
-            d.StrikeSite(overflowGun);
-            var sites = ShelterPacket(d, 0).Wrecks;
-            Require(sites.Length == RidgeEconomy.WreckLimit && sites.Any(w => w.Id == first) &&
-                sites.Select(w => w.Id).Distinct().Count() == sites.Length, "Visible worksite evicted or duplicated");
-            var rivalSites = ShelterPacket(d, 1).Wrecks;
-            Require(sites.All(w => w.Id != overflowVictim) && rivalSites.All(w => w.Id != overflowVictim) &&
-                saturated.SetEquals(sites) && saturated.SetEquals(rivalSites),
-                $"The drop for casualty #{overflowVictim} entered the full visible pool or altered its prior wrecks");
-            d.CutObservedSpans(span);
-            d.Step();
-            Require(d.View(0).Wrecks.Length + d.View(1).Wrecks.Length == 0, "A wreck remained on a severed deck");
-            Console.WriteLine("PASS visible wreck pool retained unique sites and cleared the severed deck");
+            Decode(packet);
+            var badCount = (byte[])packet.Clone();
+            BinaryPrimitives.WriteInt32LittleEndian(badCount.AsSpan(offset), int.MaxValue);
+            RejectRecording(() => Decode(badCount), "oversized wreck report count");
+            BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(offset + sizeof(int) + rowBytes), head.Id);
+            RejectRecording(() => Decode(packet), "duplicate wreck identity in report");
         }
     }
 }

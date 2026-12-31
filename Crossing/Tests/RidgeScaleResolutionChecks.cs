@@ -544,8 +544,7 @@ namespace Crossing
                 Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.SiteRows >= Capacity.Sites*Capacity.Participants &&
                 Capacity.Save.MarkRows >= Capacity.Sites*Capacity.Participants,
                 "Saved plan or roster storage is too small");
-            Require(DirectiveCodec.QueueLimit == byte.MaxValue &&
-                BattleEvent.Backlog == Capacity.Wire.Contacts && BattleEvent.Backlog >= BattleEvent.Limit &&
+            Require(DirectiveCodec.QueueLimit>=256 && BattleEvent.Backlog == Capacity.Wire.Contacts && BattleEvent.Backlog >= BattleEvent.Limit &&
                 Capacity.Wire.Contacts >= Capacity.Contacts && Capacity.Wire.Mobile >= Capacity.Mobile &&
                 Capacity.Wire.Sites >= Capacity.Sites &&
                 DuelTransport.MaxSiteRows >= Capacity.Render.SiteCapacity &&
