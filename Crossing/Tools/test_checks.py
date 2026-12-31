@@ -38,6 +38,16 @@ def track_fixture(project, *paths):
     subprocess.run(["git", "add", "--", *paths], cwd=project, check=True)
 
 
+def managed_fixture(project, binary="bin/Checks.dll"):
+    # Even dispatchers with no saved starts consume the checkout catalogue.
+    catalogue = project / Path(checks.workspace.SITUATION_CATALOGUE).relative_to("Crossing")
+    catalogue.parent.mkdir(parents=True)
+    catalogue.write_text(json.dumps({"version": 1, "cases": {}}))
+    dll = project / binary
+    dll.parent.mkdir(parents=True)
+    return dll
+
+
 def diagnostic_fixture(out, payload=b"assembly"):
     root = out.resolve() / "preflight/Release/diagnostics"
     worker = root / "artifacts/bin/Diagnostics/release/Diagnostics"
@@ -1653,8 +1663,7 @@ while not (Path(root) / other).is_file():
     def test_mixed_local_family_retry_keeps_verified_parts_without_sealing_the_parent(self):
         scenario = checks.scenario
         project = self.root / "project"
-        dll = project / "bin/Checks.dll"
-        dll.parent.mkdir(parents=True)
+        dll = managed_fixture(project)
         for suffix in (".dll", ".deps.json", ".runtimeconfig.json"):
             path = dll.with_suffix(suffix)
             path.write_text(path.name)
@@ -1789,8 +1798,7 @@ while not (Path(root) / other).is_file():
         caught = b"ERROR deliberate refusal caught and verified by the suite\n"
         fatal = b"FAILED actual probe\n"
         project = self.root / "fixture"
-        dll = project / "bin/Checks.dll"
-        dll.parent.mkdir(parents=True)
+        dll = managed_fixture(project)
         binaries = [dll.with_suffix(suffix) for suffix in (".dll", ".deps.json", ".runtimeconfig.json")]
         for path in binaries:
             path.write_text(path.name)
@@ -2514,7 +2522,7 @@ class StageDefaults(unittest.TestCase):
         host = project / "Builds/Host/CrossingServer"
         rules = project / scenario.FIELD_RULES
         caption = project / "Assets/StreamingAssets/Film/dialogue.vtt"
-        dll = project / "Tests/bin/Checks.dll"
+        dll = managed_fixture(project, "Tests/bin/Checks.dll")
         for path in (host, rules, caption, dll, dll.with_suffix(".deps.json"), dll.with_suffix(".runtimeconfig.json")):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(path.name)
@@ -2666,6 +2674,10 @@ class StageDefaults(unittest.TestCase):
                     yield index, completion
                 if (next_item := take()) is not None:
                     pending.append(next_item)
+                elif fault == "after-workers" and index == len(pending) - 1:
+                    changed = item[3].frozen_root / host.relative_to(project)
+                    changed.unlink()
+                    changed.write_text("changed after all workers returned")
 
         self.enterContext(patch.object(scenario.discovery, "suites", side_effect=catalogue))
         self.enterContext(patch.object(scenario.isolation, "slot", side_effect=slot))
@@ -2673,7 +2685,9 @@ class StageDefaults(unittest.TestCase):
         self.enterContext(patch.object(scenario.submissions, "completed", side_effect=completed))
         faults = {"missing": "Missing Stage checks", "duplicate": "Invalid Stage completion",
                   "assertion": "Stage checks failed: NETWORK.Transport", "wrong": "Stage checks failed: NETWORK.Transport",
-                  "changed": "Changed Stage inputs", "bytes": "Runtime changed during preparation",
+                  "changed": "Changed frozen inputs during execution",
+                  "bytes": "Runtime changed during preparation",
+                  "after-workers": "Stage inputs or runtime changed during checks",
                   "killed": "Check worker stopped", "sensor": "full host counters",
                   "packet": "Incomplete or contradictory opening packet outcome",
                   "missing-marker": "Missing or invalid opening evidence",
