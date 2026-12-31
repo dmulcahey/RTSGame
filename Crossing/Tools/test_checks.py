@@ -742,6 +742,9 @@ esac
                 "fixture list suite suite rules rules local-settings local-settings record batch batch replay list "
                 "batch batch run record run run regress batch batch batch --help record record record record "
                 "verify verify verify verify record verify run replay verify verify").split())
+            self.assertIn(f"record --participants 2 --active-roster 256 --ticks 3 --crossfire 1 --output {cases}/active.rcm", calls)
+            self.assertIn(f"record --participants 2 --combined-roster 258 --shares 129,129 --ticks 3 --crossfire 1 --output {cases}/combined.rcm", calls)
+            self.assertIn(f"verify {cases}/combined.rcm --combined-roster 258 --shares 129,129", calls)
             self.assertEqual((work/"routes").read_text().splitlines(), ["--watch-plan", "--find", "checkout-stop"])
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
             self.assertIn("--jobs 1", calls[14])
