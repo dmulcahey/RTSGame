@@ -3387,8 +3387,8 @@
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 57,
-    "shortDirect": 87,
+    "eligibleCandidates": 86,
+    "shortDirect": 89,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
     "unbound": [
@@ -3413,7 +3413,11 @@
       ["case:public/ENGAGEMENT/EngagementChecks.Run", [], ["PointCapacity", "ElevatedVolley", "OrderBatches", "SparseCombat", "PendingVolley", "VolleyRanks", "CombatReaders", "PointDisclosure", "PreparedEngagement"]],
       ["case:public/SIGHT_SHOT/DuelChecks.SightShot", ["SightShot"], []],
       ["case:public/SHELTER_REPORTS/DuelChecks.ShelterReports", ["ShelterReports"], []],
-      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", ["repair-wire"], ["impact-wire", "transit-wire"]]
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", ["repair-wire"], ["impact-wire", "transit-wire"]],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", ["PrivateLanding", "Approaches/seat-0", "Landing/seat-0", "Defended/seat-0", "Priority/seat-0", "Remembered/seat-0", "LegacyRemembered/seat-0", "Approaches/seat-1", "Landing/seat-1", "Defended/seat-1", "Priority/seat-1", "Remembered/seat-1", "LegacyRemembered/seat-1"], ["BlockedLanding/seat-0", "BlockedLanding/seat-1"]],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", ["clinic/seat-0/doctrine-1", "clinic/seat-0/doctrine-2", "clinic/seat-1/doctrine-1", "clinic/seat-1/doctrine-2", "kiln/seat-0/doctrine-1", "kiln/seat-0/doctrine-2", "kiln/seat-1/doctrine-1", "kiln/seat-1/doctrine-2"], []],
+      ["case:public/SCENARIOS/DuelChecks.BayTraffic", ["procession/seat-0", "procession/seat-1", "mover/seat-0", "mover/seat-1"], []],
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", ["normal/seat-0", "normal/seat-1", "fast/seat-0", "fast/seat-1"], []]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
@@ -3546,7 +3550,38 @@
       ["case:public/SHELTER_REPORTS/DuelChecks.ShelterReports", "ShelterReports", "SHELTER_REPORTS.ShelterReports"],
       ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "repair-wire", "COMBAT_WIRE.repair-wire"],
       ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "impact-wire", "COMBAT_WIRE.impact-wire"],
-      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "transit-wire", "COMBAT_WIRE.transit-wire"]
+      ["case:public/COMBAT_WIRE/DuelChecks.CombatWire", "transit-wire", "COMBAT_WIRE.transit-wire"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "PrivateLanding", "RIDGE_ROLES.DuelChecks.ScoutOrders.PrivateLanding"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Approaches/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Landing/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.Landing.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Defended/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.Defended.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Priority/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.Priority.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Remembered/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "LegacyRemembered/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.LegacyRemembered.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "BlockedLanding/seat-0", "RIDGE_ROLES.DuelChecks.ScoutOrders.BlockedLanding.0"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Approaches/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Landing/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.Landing.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Defended/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.Defended.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Priority/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.Priority.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "Remembered/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "LegacyRemembered/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.LegacyRemembered.1"],
+      ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "BlockedLanding/seat-1", "RIDGE_ROLES.DuelChecks.ScoutOrders.BlockedLanding.1"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "clinic/seat-0/doctrine-1", "SCENARIOS.DuelChecks.PowerCut.Clinic.0"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "clinic/seat-0/doctrine-2", "SCENARIOS.DuelChecks.PowerCut.Clinic.0"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "clinic/seat-1/doctrine-1", "SCENARIOS.DuelChecks.PowerCut.Clinic.1"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "clinic/seat-1/doctrine-2", "SCENARIOS.DuelChecks.PowerCut.Clinic.1"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "kiln/seat-0/doctrine-1", "SCENARIOS.DuelChecks.PowerCut.Kiln.0"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "kiln/seat-0/doctrine-2", "SCENARIOS.DuelChecks.PowerCut.Kiln.0"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "kiln/seat-1/doctrine-1", "SCENARIOS.DuelChecks.PowerCut.Kiln.1"],
+      ["case:public/SCENARIOS/DuelChecks.PowerCut", "kiln/seat-1/doctrine-2", "SCENARIOS.DuelChecks.PowerCut.Kiln.1"],
+      ["case:public/SCENARIOS/DuelChecks.BayTraffic", "procession/seat-0", "SCENARIOS.DuelChecks.BayTraffic.Procession.0"],
+      ["case:public/SCENARIOS/DuelChecks.BayTraffic", "procession/seat-1", "SCENARIOS.DuelChecks.BayTraffic.Procession.1"],
+      ["case:public/SCENARIOS/DuelChecks.BayTraffic", "mover/seat-0", "SCENARIOS.DuelChecks.BayTraffic.Mover.0"],
+      ["case:public/SCENARIOS/DuelChecks.BayTraffic", "mover/seat-1", "SCENARIOS.DuelChecks.BayTraffic.Mover.1"],
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "normal/seat-0", "SCENARIOS.DuelChecks.FactionDenial.Normal.0"],
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "normal/seat-1", "SCENARIOS.DuelChecks.FactionDenial.Normal.1"],
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "fast/seat-0", "SCENARIOS.DuelChecks.FactionDenial.Fast.0"],
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "fast/seat-1", "SCENARIOS.DuelChecks.FactionDenial.Fast.1"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

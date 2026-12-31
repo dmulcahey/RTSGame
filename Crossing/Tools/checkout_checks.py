@@ -225,6 +225,38 @@ def migrated_case_bindings(catalogue, provider):
     return cases
 
 
+def reviewed_probe_suffix(owner, predicate, children):
+    """Resolve only original probes and explicit argument dimensions."""
+    if owner == "DuelChecks.ScoutOrders":
+        if predicate == "PrivateLanding":
+            return owner + ".PrivateLanding"
+        match = re.fullmatch(r"(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)/seat-([01])",
+                             predicate)
+        workspace.require(match is not None, f"Unknown reviewed gameplay predicate for {owner}/{predicate}")
+        return f"{owner}.{match[1]}.{match[2]}"
+    axes = {
+        "DuelChecks.PowerCut": r"(clinic|kiln)/seat-([01])/doctrine-[12]",
+        "DuelChecks.BayTraffic": r"(procession|mover)/seat-([01])",
+        "DuelChecks.FactionDenial": r"(normal|fast)/seat-([01])",
+    }
+    if owner in axes:
+        match = re.fullmatch(axes[owner], predicate)
+        workspace.require(match is not None, f"Unknown reviewed gameplay predicate for {owner}/{predicate}")
+        suffix = f"{owner}.{match[1].capitalize()}.{match[2]}"
+        # A reported parent pass is not an independently issued arm.
+        return suffix if children else None
+    if children:
+        suffix = f"{owner}.{predicate.replace('/', '.')}"
+        candidates = {name for name in (predicate, suffix) if name in children}
+        workspace.require(len(candidates) <= 1, f"Ambiguous reviewed gameplay predicate for {owner}/{predicate}")
+        # The untimed aggregate replays the same denial arms as SCENARIOS.
+        # Keep it visible without assigning a second measured admission.
+        if candidates == {"DuelChecks.FactionOpponent.Denial"}:
+            return None
+        return next(iter(candidates), None)
+    return owner if predicate in (owner, owner.rsplit(".", 1)[-1]) else None
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -242,11 +274,21 @@ def reviewed_gameplay(catalogue, admissions):
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
     cases = mapped + fixed + additional + whole
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
-    workspace.require(len({(root, name) for root, name, _ in cases}) == len(cases)
-                      and all(root in frozen and admissions[root] == "ordinary" and name and kind in classes
+    routes = {row[0]: row for row in catalogue["managedRoutes"]}
+    workspace.require(all(root in frozen and admissions[root] == "ordinary" and isinstance(name, str)
+                          and bool(name) and kind in classes
                               for root, name, kind in cases)
                       and not ({root for root, _, _ in whole} & {root for root, _, _ in mapped + fixed + additional}),
                       "Duplicate or misbound original gameplay case")
+    identities = set()
+    for root, name, _ in cases:
+        _, _, owner, _, _, counterpart = routes[root]
+        # A counterpart is an overlap warning. It never substitutes for a
+        # separately verified job or transfers either job's timing.
+        same_owner = isinstance(counterpart, str) and counterpart in routes and routes[counterpart][2] == owner
+        identity = (counterpart if same_owner else root, name.casefold())
+        workspace.require(identity not in identities, "Duplicate or misbound original gameplay case")
+        identities.add(identity)
     counts = {"eligibleCandidates": sum(kind == eligible for _, _, kind in cases),
               "shortDirect": sum(kind == short for _, _, kind in cases)}
     workspace.require(all(type(review[key]) is int and review[key] == total for key, total in counts.items()),
@@ -266,8 +308,18 @@ def reviewed_gameplay(catalogue, admissions):
     roster_providers = {selector.split(".", 1)[0] for selector in REVIEWED_ROSTER_OUTCOMES}
     roster_fixed = [case for case in fixed if case[0].split("/")[1] in roster_providers]
     for root, name, _ in additional + roster_fixed:
-        _, provider, owner = root.split("/", 2)
+        _, provider, owner, _, _, _ = routes[root]
+        if provider not in scenario.RECORDED_CASE_SUITES:
+            continue
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
+            expansion = catalogue["managedProbeChildren"].get(owner, ())
+            suffix = reviewed_probe_suffix(owner, name, expansion)
+            if suffix is not None:
+                if owner in {"DuelChecks.PowerCut", "DuelChecks.BayTraffic", "DuelChecks.FactionDenial"}:
+                    workspace.require(provider == "SCENARIOS", f"Duplicate routed gameplay admission for {root}")
+                workspace.require(root == f"case:public/{provider}/{owner}" and suffix in (expansion or (owner,)),
+                                  f"Unregistered reviewed gameplay selector for {root}/{name}")
+                expected.append((root, name, f"{provider}.{suffix}"))
             continue
         method, _, variant = name.partition("/")
         if provider in roster_providers:
@@ -287,6 +339,18 @@ def reviewed_gameplay(catalogue, admissions):
         expected.append((root, name, f"{provider}.{suffix}"))
     workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == set(expected),
                       "Missing, duplicate or misbound reviewed gameplay case selector")
+    predicates_by_selector = {}
+    for root, predicate, selector in expected:
+        predicates_by_selector.setdefault(selector, []).append((root, predicate))
+    for selector, predicates in predicates_by_selector.items():
+        arm = re.fullmatch(r"[A-Z_]+\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
+        if arm:
+            names = {name for _, name in predicates}
+            workspace.require(len(predicates) == 2 and len({root for root, _ in predicates}) == 1
+                              and names == {f"{arm[1].lower()}/seat-{arm[2]}/doctrine-{branch}" for branch in (1, 2)},
+                              f"Incomplete reviewed doctrine pair for {selector}")
+        else:
+            workspace.require(len(predicates) == 1, f"Duplicate reviewed gameplay selector {selector}")
     bindings.update({(root, name): selector for root, name, selector in expected})
     workspace.require({bindings[(root, name)] for root, name, _ in roster_fixed} == REVIEWED_ROSTER_OUTCOMES.keys(),
                       "A reviewed roster predicate lacks an exact outcome reader")
@@ -340,7 +404,9 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
             workspace.require(isinstance(children, list) and bool(children)
                               and all(isinstance(child, str) and bool(child) for child in children),
                               f"Invalid catalogued case expansion for {root}")
-            selectors = [f"{provider}.{child}" for child in children]
+            compiled = [f"{provider}.{child}" for child in children]
+            workspace.require(set(selectors) <= set(compiled), f"Unregistered reviewed gameplay selector for {root}")
+            selectors = compiled
             if owner in expansions:
                 workspace.require(owner not in children, f"Self-referential case expansion for {root}")
                 expanded_owners.add(owner)
@@ -581,6 +647,67 @@ def verify_reviewed_roster_outcomes(path, selector):
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
 
 
+def verify_reviewed_probe_outcomes(path, selector):
+    suffix = selector.partition(".")[2]
+    scout = re.fullmatch(r"DuelChecks\.ScoutOrders\.(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)\.([01])",
+                         suffix)
+    power = re.fullmatch(r"DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", suffix)
+    bay = re.fullmatch(r"DuelChecks\.BayTraffic\.(Procession|Mover)\.([01])", suffix)
+    denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
+    if suffix == "DuelChecks.ScoutOrders.PrivateLanding":
+        prefix = ("PASS both seats on fresh private ",)
+        expected = ("PASS both seats on fresh private empty, hidden and defended scout crossings",)
+    elif scout:
+        variant, seat = scout.groups()
+        memories = "used a surveyed crossing, reacquired distinct depots and released its spotter"
+        outcomes = {
+            "Approaches": "split public scouting and preserved the out-of-sight observation dates",
+            "Landing": "matched empty and unseen-patrol dispatch before the live crossing",
+            "BlockedLanding": "blocked scout landing retained its unspent stock",
+            "Defended": "paid a legal alternate at the defended crossing",
+            "Priority": "prioritized unobserved public ground over remembered depots",
+            "Remembered": memories,
+            "LegacyRemembered": memories,
+        }
+        prefix = ("PASS seat ",)
+        expected = (re.escape(f"PASS seat {seat} {outcomes[variant]}"),) * (2 if variant == "Approaches" else 1)
+    elif power:
+        facility, seat = power.groups()
+        prefix = ("PASS clinic bank ", "PASS kiln bank ")
+        if facility == "Clinic":
+            expected = tuple(
+                rf"PASS clinic bank {seat} branch {branch} hit [1-9][0-9]*: charge [0-9]+, "
+                rf"treatments after cut {branch - 1}, restored 1 then 2, cost [1-9][0-9]*"
+                for branch in (1, 2))
+        else:
+            expected = tuple(
+                rf"PASS kiln bank {seat} branch {branch} hit [1-9][0-9]*: slots 2/1/2, "
+                rf"job {3 - branch} ran at hot tick [1-9][0-9]*"
+                for branch in (1, 2))
+    elif bay:
+        prefix = ("PASS DuelChecks.BayTraffic.",)
+        expected = (re.escape(f"PASS {suffix} recorded assembly, bay clearance, hold, release, refund "
+                              "and visible equal-range support choice"),)
+    elif denial:
+        prefix = ("PASS denial ", "PASS DuelChecks.FactionDenial.")
+        expected = []
+        for friend in (False, True):
+            label = rf"PASS denial seat={denial[2]} plan=[1-9][0-9]* friend={friend} rate="
+            expected.append(label + rf"10/10 start=[0-9]+ plans=[0-9]+ shots={0 if friend else 3} "
+                            rf"warning={'0' if friend else '[1-9][0-9]*'} open={friend} at [1-9][0-9]*")
+            expected.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
+        expected.append(re.escape(f"PASS {suffix} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"))
+    else:
+        return
+    witnesses = [line for line in path.read_text().splitlines() if line.startswith(prefix)]
+    workspace.require(len(witnesses) == len(expected) and all(
+        re.fullmatch(pattern, line) for line, pattern in zip(witnesses, expected)),
+        f"Missing or changed original probe outcomes for {selector}")
+    if denial:
+        plans = re.findall(r" plan=([0-9]+) ", "\n".join(witnesses))
+        workspace.require(len(plans) == 6 and len(set(plans)) == 1, f"Changed denial planning interval for {selector}")
+
+
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
     cases = reviewed["caseBindings"]
@@ -664,6 +791,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     if "SHARED_ROUTE" in results:
         ticket_providers.add("SHARED_ROUTE")
     review = catalogue["reviewedGameplayDue"]
+    owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
+    reviewed_owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
     if ticket_providers:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
@@ -691,8 +820,17 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             scenario.verify_families(path.parent / provider, jobs, outcome)
             for job in jobs:
                 selector = job["key"]
+                log = path.parent / provider / "parts" / selector / "output.log"
                 if selector in REVIEWED_ROSTER_OUTCOMES:
-                    verify_reviewed_roster_outcomes(path.parent / provider / "parts" / selector / "output.log", selector)
+                    verify_reviewed_roster_outcomes(log, selector)
+                if selector in reviewed_owners and provider in scenario.RECORDED_CASE_SUITES:
+                    owner = reviewed_owners[selector]
+                    suffix = selector.removeprefix(provider + ".")
+                    reported = job.get("owner")
+                    workspace.require(reported == owner or reported is None and
+                                      (suffix == owner or suffix.startswith(owner + ".")),
+                                      f"Changed reviewed probe owner for {selector}")
+                    verify_reviewed_probe_outcomes(log, selector)
             if managed_execution is not None:
                 reused = {job["key"] for job, ticket in zip(jobs, outcome["tickets"], strict=True)
                           if "reused" in ticket}

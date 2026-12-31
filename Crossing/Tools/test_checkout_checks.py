@@ -101,9 +101,9 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (144, 57, 87))
+                         (175, 86, 89))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (144, 0, 0, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (175, 0, 0, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -161,6 +161,7 @@ class Dispatch(unittest.TestCase):
 
         self.check_action_query_ticket_join(catalogue)
         self.check_reviewed_gameplay_bindings(catalogue, items)
+        self.check_reviewed_probe_variants(catalogue, items)
         self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
 
@@ -224,6 +225,73 @@ class Dispatch(unittest.TestCase):
         lost["managedProbeChildren"]["DuelChecks.FieldProjectChecks"].remove("FieldProjectChecks.Seat1")
         with self.assertRaisesRegex(ValueError, "Unregistered reviewed gameplay selector"):
             checkout.inventory(lost, items)
+
+    def check_reviewed_probe_variants(self, catalogue, items):
+        scout = "case:public/RIDGE_ROLES/DuelChecks.ScoutOrders"
+        clinic = "case:public/SCENARIOS/DuelChecks.PowerCut"
+        _, _, _, reviewed = checkout.inventory(catalogue, items)
+        selectors = {(row["root"], row["predicate"]): row["selector"] for row in reviewed["caseBindings"]}
+        variants = ("Remembered", "LegacyRemembered")
+        for variant in variants:
+            self.assertEqual(selectors[scout, f"{variant}/seat-1"], f"RIDGE_ROLES.DuelChecks.ScoutOrders.{variant}.1")
+        for branch in (1, 2):
+            self.assertEqual(selectors[clinic, f"clinic/seat-0/doctrine-{branch}"], "SCENARIOS.DuelChecks.PowerCut.Clinic.0")
+
+        swapped = deepcopy(catalogue)
+        ordinary, legacy = [next(row for row in swapped["reviewedGameplayDue"]["childSelectors"]
+                                 if row[:2] == [scout, f"{variant}/seat-1"]) for variant in variants]
+        ordinary[2], legacy[2] = legacy[2], ordinary[2]
+        with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
+            checkout.inventory(swapped, items)
+
+        missing = deepcopy(catalogue)
+        due = missing["reviewedGameplayDue"]
+        absent = "clinic/seat-0/doctrine-2"
+        next(candidates for root, candidates, _ in due["unbound"] if root == clinic).remove(absent)
+        due["childSelectors"] = [row for row in due["childSelectors"] if row[:2] != [clinic, absent]]
+        due["eligibleCandidates"] -= 1
+        with self.assertRaisesRegex(ValueError, "Incomplete reviewed doctrine pair"):
+            checkout.inventory(missing, items)
+
+        log = self.folder / "probe-variants.log"
+
+        def verify(selector, lines):
+            log.write_text("\n".join(lines) + "\n")
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        memory = "PASS seat 1 used a surveyed crossing, reacquired distinct depots and released its spotter"
+        for variant in variants:
+            selector = selectors[scout, f"{variant}/seat-1"]
+            verify(selector, [memory])
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify(selector, [memory.replace("seat 1", "seat 0")])
+
+        treatment = [f"PASS clinic bank 0 branch {branch} hit 40: charge 0, treatments after cut {branch - 1}, "
+                     "restored 1 then 2, cost 4" for branch in (1, 2)]
+        selector = selectors[clinic, "clinic/seat-0/doctrine-1"]
+        verify(selector, treatment)
+        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+            verify(selector, treatment[:1])
+
+        for mode, plan, due in (("Fast", 15, 4), ("Normal", 60, 1)):
+            denial = f"DuelChecks.FactionDenial.{mode}.1"
+            witnesses = []
+            for friend in (False, True):
+                label = f"PASS denial seat=1 plan={plan} friend={friend} rate="
+                witnesses.append(label + f"10/10 start=61 plans={due} shots={0 if friend else 3} "
+                                 f"warning={0 if friend else 86} open={friend} at 116")
+                witnesses.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
+            summary = f"PASS {denial} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"
+            selector = "SCENARIOS." + denial
+            verify(selector, witnesses + [summary])
+            for changed in ([witnesses[0], witnesses[2], witnesses[1], *witnesses[3:], summary],
+                            [witnesses[0].replace("seat=1", "seat=0"), *witnesses[1:], summary],
+                            witnesses + [summary.replace(f".{mode}.", ".Other.")]):
+                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    verify(selector, changed)
+            mismatched = [witnesses[0], witnesses[1].replace(f"plan={plan}", "plan=45"), *witnesses[2:], summary]
+            with self.assertRaisesRegex(ValueError, "Changed denial planning interval"):
+                verify(selector, mismatched)
 
     def check_reviewed_roster_outcomes(self, catalogue, items):
         combat, lifetime = "ROSTER_COMBAT", "ROSTER_LIFETIME"
@@ -481,10 +549,11 @@ class Dispatch(unittest.TestCase):
         args = ["suite", provider]
         names = {provider: {"host": False}}
 
-        def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None, owner=None, outcome_lines=None):
+        def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None, owner=None,
+                   outcome_lines=None, measured=None):
             run = folder / "suites"
             row = dict(key=provider, args=args, inputs={})
-            jobs, completed = [], {}
+            jobs, completed, metrics = [], {}, {}
             for index, selector in enumerate(selectors):
                 key = f"{provider}.{selector}"
                 ticket = checkout.scenario.fingerprint([key, index])
@@ -495,7 +564,15 @@ class Dispatch(unittest.TestCase):
                 log = run / provider / "parts" / key / "output.log"
                 log.parent.mkdir(parents=True)
                 outcome = selector if outcome_lines is None else outcome_lines[selector]
-                log.write_text(f"PASS {outcome}\nFAMILY {key} passed elapsed_us=12\n"
+                timing = ""
+                if selector == measured:
+                    jobs[-1]["timing"] = True
+                    metrics[key] = dict(Schema=1, CaseId=key, Passed=True, Complete=True, Reason=None,
+                                        WallUs=1_000_002, SetupUs=1, LiveUs=1_000_000, VerifyUs=1,
+                                        SetupTicks=3, LiveTicks=240, HeldSteps=0, ActorRows=1200,
+                                        AcceptedOrders=1, RejectedOrders=0)
+                    timing = checkout.scenario.TIMING_MARKER + " " + json.dumps(metrics[key]) + "\n"
+                log.write_text(f"PASS {outcome}\n{timing}FAMILY {key} passed elapsed_us=12\n"
                                f"STAGE verified {key} {ticket}\n")
                 evidence, _, _ = checkout.scenario.case_log(log)
                 completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
@@ -520,11 +597,21 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(set(execution[provider]["cases"]), {f"{provider}.{selector}" for selector in selectors})
             self.assertEqual(execution[provider]["cases"], {
                 f"{provider}.{selector}": dict(status="reused" if selector == reused else "passed",
-                                               resourceClass="native", timing=None) for selector in selectors})
+                                               resourceClass="native", timing=metrics.get(f"{provider}.{selector}"))
+                for selector in selectors})
             if reused:
                 case, = (row for row in reviewed["caseBindings"] if row["selector"] == f"{provider}.{reused}")
                 self.assertEqual(case["execution"], "reused")
                 self.assertFalse(reviewed["allDueResolved"])
+            if measured:
+                case, = (row for row in reviewed["caseBindings"] if row["selector"] == f"{provider}.{measured}")
+                totals = reviewed["timingCoverage"]
+                if measured == reused:
+                    self.assertEqual(case["timing"], {"disposition": "reused"})
+                    self.assertEqual((totals["reused"], totals["atOrAboveThreshold"], totals["liveTicks"]), (1, 0, 0))
+                else:
+                    self.assertEqual(case["timing"]["disposition"], "at-or-above-threshold")
+                    self.assertEqual((totals["reused"], totals["atOrAboveThreshold"], totals["liveTicks"]), (0, 1, 240))
             return non_suite
 
         self.assertEqual(verify(self.folder / "action-complete", accepted), {})
@@ -550,7 +637,10 @@ class Dispatch(unittest.TestCase):
         due = ("RecordedFieldOrders", "PreparationGraph", "PreparationCancellation", "StandingProducers.Seat0",
                "StandingProducers.Seat1", "IdleDueWork", "PaidDueWork", "FieldSelection", "PartialCasualtyTail",
                "PackedCasualtyTail", "LinkedProducerDeaths", "StaleMembership")
-        self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork", owner="DuelChecks.DueWorkChecks"), {})
+        self.assertEqual(verify(self.folder / "due-measured", due, measured="PaidDueWork",
+                                owner="DuelChecks.DueWorkChecks"), {})
+        self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork", measured="PaidDueWork",
+                                owner="DuelChecks.DueWorkChecks"), {})
         with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
             verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"), owner="DuelChecks.DueWorkChecks")
         provider = "ACTIVE_SEAT_READY"
