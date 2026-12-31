@@ -934,18 +934,14 @@ def stage_openings(receipt, dll, source):
     if reference(receipt, target) != (before, rows):
         raise ValueError("Opening receipt changed during validation")
     folder = receipt.parent / owner["key"] / "parts"
-    controls = set()
-    for job in due:
-        log = folder / job["key"] / "output.log"
-        evidence, _, _ = case_log(log)
-        controls.add(opening_case_proof(log, job, evidence["recorded"]))
-    if len(controls) != 1:
-        raise ValueError("Stage opening controls differ")
+    from checkout_checks import record, verify_opening_partition
+    catalogue = record(PROJECT / "Tools/checkout_inventory.json")
+    proof = verify_opening_partition(catalogue, due, folder)["executedPartition"]
     if (before != digest(receipt) or digest(receipt.parent / "build.json") != scope["build"]
             or siblings(dll) != outputs):
         raise ValueError("Opening receipt or Checks outputs changed during validation")
     print(f"Stage opening evidence {receipt} {before}", flush=True)
-    return controls.pop(), outputs
+    return proof["controlIdentity"], outputs
 
 
 def freeze(source, target, expected, executable=False):

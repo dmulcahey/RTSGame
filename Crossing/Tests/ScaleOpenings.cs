@@ -631,6 +631,11 @@ namespace Crossing
             try { CheckHomeSurvey(survey,label); }
             catch(Exception error) { failures.Add(error); }
             if(failures.Count!=0) throw new AggregateException(failures);
+            // Draw membership comes from the checked survey, independently
+            // of how many jobs the scheduler enumerated or returned.
+            Console.WriteLine($"OPENING SURVEY board={BoardLabel(seed,compact)} draws={survey.PairedDrawCount} " +
+                $"survey={survey.SurveyStamp:X16} scale={survey.Scale.PhysicalRevision} " +
+                $"capacity={survey.Scale.Profile.Identity} rules={RidgeConfig.Standard.Digest}");
         }
 
         // Search all sides of this occupied settlement. For the escrow

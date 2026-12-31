@@ -150,6 +150,7 @@ def inventory(catalogue, providers):
                if row[4] in portable and row[1] not in selected}
     gameplay = reviewed_gameplay(catalogue, admissions)
     gameplay["dispatchCoverage"] = managed_dispatch_coverage(catalogue, providers, gameplay["reviewedRoots"])
+    gameplay["openingCoverage"] = opening_inventory(catalogue, official)
     return selected, held, blocked, gameplay
 
 
@@ -338,6 +339,108 @@ def attach_saved_situations(coverage, catalogue):
         else:
             route.setdefault("savedSituations", {})[selector] = inputs
     coverage["savedSituationSelectorsWithoutCataloguedBinding"] = sorted(unbound)
+
+
+def opening_inventory(catalogue, official):
+    """Keep the existing case templates and assertion groups independent of discovery."""
+    workspace.require(catalogue["openingCaseColumns"] ==
+                      ["originalCaseId", "owners", "baselineReferences", "assertionIds", "parameters"]
+                      and catalogue["openingAssertionColumns"] == ["identity", "role", "source", "requiredOutcome"],
+                      "Unknown opening inventory columns")
+    assertions = set()
+    for identity, role, source, outcome in catalogue["openingAssertions"]:
+        workspace.require(re.fullmatch(r"assert:r55/[a-z0-9-]+/[a-z0-9-]+", identity)
+                          and identity not in assertions and role in {"+", "-", "±", "!", "i", "p"}
+                          and source and outcome, "Invalid or duplicated opening assertion")
+        assertions.add(identity)
+    templates, referenced = {}, set()
+    for identity, owners, source, groups, parameters in catalogue["openingCases"]:
+        workspace.require(identity.startswith("case:r55/") and identity not in templates
+                          and owners and len(owners) == len(set(owners)) and source
+                          and groups and len(groups) == len(set(groups)) and parameters,
+                          "Invalid or duplicated original opening case")
+        bound = set()
+        for group in groups:
+            prefix = "assert:r55/" + group
+            leaves = {key for key in assertions if key == prefix or key.startswith(prefix + "/")}
+            workspace.require(bool(leaves), f"Unbound opening assertion group {group}")
+            bound.update(leaves)
+        referenced.update(bound)
+        held = all(owner.partition(".")[0] in official for owner in owners)
+        templates[identity] = dict(owners=owners, assertions=sorted(bound),
+                                   state="official-held" if held else "instance-coverage-unknown")
+    workspace.require(bool(templates) and referenced == assertions,
+                      "Original opening assertions missing from case templates")
+    return dict(templateCount=len(templates), assertionGroupCount=len(assertions), templates=templates,
+                executedPartition=None, allDueResolved=False)
+
+
+OPENING_AUTHORITY = (r"survey=(?P<survey>[A-F0-9]{16}) scale=(?P<scale>[A-F0-9]{64}) "
+                     r"capacity=(?P<capacity>capacity/[A-Za-z0-9/]+) rules=(?P<rules>[A-F0-9]{8})")
+OPENING_HEADER = re.compile(r"OPENING SURVEY board=(?P<board>[1-9][0-9]*[CW]) draws=(?P<draws>[1-9][0-9]*) "
+                            + OPENING_AUTHORITY)
+OPENING_INSTANCE = re.compile(
+    r'OPENING CASE (?P<case>\S+) requested=(?P<draw>0|[1-9][0-9]*) assigned=(?P<assigned>0|[1-9][0-9]*) '
+    r'(?:substitution=(?P<why>null|"(?:[^"\\]|\\.)*") )?homes=(?P<home>[0-9]+),(?P<opponent>[0-9]+) '
+    + OPENING_AUTHORITY + r" (?:opening=(?P<opening>[A-F0-9]{64})|source=(?P<source>[A-F0-9]{64}) "
+    r"cursor=0/(?P<cursor>0|[1-9][0-9]*))")
+
+
+def verify_opening_partition(catalogue, jobs, parts):
+    """Reconcile a current, independently validated official partition with the frozen templates."""
+    coverage = opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
+    partition = {key: row for key, row in coverage["templates"].items()
+                 if key.startswith(("case:r55/delivery/", "case:r55/opportunity/"))}
+    boards, instances, controls = {}, {}, set()
+    authority_keys = ("survey", "scale", "capacity", "rules")
+    for job in jobs:
+        key, board = job["key"], job["survey"]
+        log = parts / key / "output.log"
+        evidence, _, _ = scenario.case_log(log)
+        controls.add(scenario.opening_case_proof(log, job, evidence["recorded"]))
+        selector = key.removeprefix(job["suite"] + ".OpeningDeliveries.")
+        identity = "case:r55/" + selector.replace(".", "/")
+        workspace.require(identity not in instances, f"Duplicate realized opening {identity}")
+        numeric = re.search(r"/request-([0-9]+)", identity)
+        template = identity if numeric is None else identity.replace(numeric[0], "/request-{d}", 1)
+        workspace.require(template in partition, f"Unknown original opening template for {identity}")
+        records = [line for line in log.read_text().splitlines() if line.startswith(("OPENING SURVEY ", "OPENING CASE "))]
+        is_header = numeric is None
+        parser = OPENING_HEADER if is_header else OPENING_INSTANCE
+        match = parser.fullmatch(records[0]) if len(records) == 1 else None
+        workspace.require(match is not None, f"Missing or invalid opening authority for {identity}")
+        authority = {field: match[field] for field in authority_keys}
+        if is_header:
+            draws = int(match["draws"])
+            workspace.require(match["board"] == board and draws <= len(jobs), f"Invalid opening draw count for {board}")
+            boards[board] = dict(draws=draws, **authority)
+        else:
+            workspace.require(match["case"] == identity and match["draw"] == numeric[1]
+                              and match["home"] != match["opponent"]
+                              and (match["why"] is not None) == bool(match["opening"])
+                              and (not match["opening"] or
+                                   bool(json.loads(match["why"])) == (match["assigned"] != match["draw"])),
+                              f"Changed occupied opening case {identity}")
+        instances[identity] = dict(template=template, board=board, **authority,
+                                   requested=None if is_header else int(match["draw"]),
+                                   assigned=None if is_header else int(match["assigned"]),
+                                   source=None if is_header or not match["source"] else match["source"])
+    required = set()
+    for template in partition:
+        board = template.split("/")[2]
+        workspace.require(board in boards, f"Missing checked draw count for {board}")
+        required.update(template.replace("{d}", str(draw)) for draw in range(boards[board]["draws"]))
+    workspace.require(len(controls) == 1 and required == instances.keys(),
+                      "Missing, extra or inconsistent realized opening cases")
+    for identity, row in instances.items():
+        expected = boards[row["board"]]
+        workspace.require(all(row[key] == expected[key] for key in authority_keys)
+                          and (row["assigned"] is None or row["assigned"] < expected["draws"]),
+                          f"Changed survey, rules or assigned draw for {identity}")
+    for row in instances.values():
+        coverage["templates"][row["template"]]["state"] = "partition-executed"
+    coverage["executedPartition"] = dict(boards=boards, instances=instances, controlIdentity=controls.pop())
+    return coverage
 
 
 def verify_migrated_cases(jobs, catalogue, provider):

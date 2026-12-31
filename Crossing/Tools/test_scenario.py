@@ -1613,53 +1613,59 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "opening pair"):
             scenario.reference(receipt, target)
         suite = "SCALE_OPENING"
-        spec = [
-            ("delivery.68231W.request-0.slot-1", "case:r55/delivery/68231W/request-0/slot-1"),
-            ("opportunity.68231W.header", None),
-            ("opportunity.68231W.request-0.walk", "case:r55/opportunity/68231W/request-0/walk"),
-            ("opportunity.68231W.request-0.journey", "case:r55/opportunity/68231W/request-0/journey"),
-        ]
-        due = [dict(key=f"{suite}.OpeningDeliveries.{name}", suite=suite, openings=True,
-                    resource="managed", survey="68231W", ticket=letter*64, command=["--suite-jobs", suite])
-               for (name, _), letter in zip(spec, "ABCD", strict=True)]
-        partition = self.root / "partitioned"
+        boards = ("68231W", "68231C", "615W", "615C")
+        spec = [("68231W", f"delivery.68231W.request-0.slot-{slot}") for slot in range(1, 6)]
+        spec.extend((board, f"opportunity.{board}.{case}") for board in boards
+                    for case in ("header", "request-0.walk", "request-0.journey"))
 
-        def assembled(jobs, missing=None):
+        def ticket(board, name, ordinal):
+            return dict(key=f"{suite}.OpeningDeliveries.{name}", suite=suite, openings=True,
+                        resource="managed", survey=board, ticket=f"{ordinal:064X}", command=["--suite-jobs", suite])
+
+        due = [ticket(board, name, ordinal) for ordinal, (board, name) in enumerate(spec, 1)]
+        self.assertEqual(len(due), 17)
+        authority = f'survey={"A" * 16} scale={"B" * 64} capacity=capacity/1/128/64/128/64 rules=1A87CBB6'
+
+        def assembled(jobs, missing=None, additional_draw_board=None):
             # Reseal internally consistent receipt evidence. Losing a case,
             # or both its declaration and history, must still refuse reuse.
+            partition = Path(tempfile.mkdtemp(prefix="partitioned-", dir=self.root))
             parts = partition / "parts"
-            parts.mkdir(parents=True, exist_ok=True)
+            parts.mkdir()
             row = dict(key=partition.name, args=["suite", suite], inputs={})
             completed = {}
             for job in jobs:
                 folder = parts / job["key"]
                 log = folder / "output.log"
                 history = folder / "records/simulator/completed/history.rcm"
-                history.parent.mkdir(parents=True, exist_ok=True)
-                history.unlink(missing_ok=True)
-                key, ticket = job["key"], job["ticket"]
+                history.parent.mkdir(parents=True)
+                key, case_ticket, board = job["key"], job["ticket"], job["survey"]
                 name = key.removeprefix(suite + ".")
-                identities = dict(spec)
-                identity = identities[name.removeprefix("OpeningDeliveries.")]
                 payload = f"PASS {name}\nOPENINGS verified {control}\n"
-                if identity:
-                    payload += f"OPENING CASE {identity} requested=0 assigned=0\n"
+                if name.endswith(".header"):
+                    draws = 2 if board == additional_draw_board else 1
+                    payload += f"OPENING SURVEY board={board} draws={draws} {authority}\n"
+                else:
+                    case = name.removeprefix("OpeningDeliveries.")
+                    identity = "case:r55/" + case.replace(".", "/")
+                    draw = case.split(".")[2].removeprefix("request-")
+                    payload += (f"OPENING CASE {identity} requested={draw} assigned=0 homes=0,30 "
+                                f'{authority} source={"E" * 64} cursor=0/0\n')
                     if key != missing:
                         history.write_bytes(identity.encode())
                         payload += f"RECORDED {name} 1 verified, 0 staged\n"
-                log.write_text(payload + f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {ticket}\n")
+                log.write_text(payload + f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {case_ticket}\n")
                 evidence, _, _ = scenario.case_log(log)
-                completed[ticket] = dict(row, **evidence, native=False, status=0,
-                                         output=str(log), ticket=ticket, started=0, ended=1, timing={},
-                                         simulation=scenario.simulation(folder, False, evidence["recorded"]))
-            (partition / "output.log").unlink(missing_ok=True)
+                completed[case_ticket] = dict(row, **evidence, native=False, status=0,
+                                              output=str(log), ticket=case_ticket, started=0, ended=1, timing={},
+                                              simulation=scenario.simulation(folder, False, evidence["recorded"]))
             item = (None, row, self.root, None, {suite: entry(suite)}, {}, row["args"])
             return scenario.joined_family(item, jobs, completed).row
 
         with patch.object(scenario, "harness", return_value="tools"), \
                 patch.object(scenario, "inputs", return_value=current), \
                 patch.object(scenario, "stage_outputs", return_value=outputs) as compiler, \
-                patch.object(scenario, "stage_opening_jobs", return_value=due), \
+                patch.object(scenario, "stage_opening_jobs", return_value=due) as compiler_jobs, \
                 patch.object(scenario, "siblings", return_value=outputs), \
                 patch.object(scenario.projections, "check", return_value=("catalogue", None)), patch("builtins.print"):
             for override in (dict(purpose="local"), dict(releaseSource=None)):
@@ -1688,6 +1694,18 @@ class Batches(unittest.TestCase):
                 seal(complete, families={complete["key"]: changed})
                 with self.assertRaisesRegex(ValueError, "current compiled Stage case partition"):
                     scenario.stage_openings(receipt, dll, current)
+            extra = ticket("615C", "opportunity.615C.request-1.walk", len(due) + 1)
+            for changed in (due[1:], [*due, extra]):
+                compiler_jobs.return_value = changed
+                incomplete = assembled(changed)
+                seal(incomplete, families={incomplete["key"]: changed})
+                with self.assertRaisesRegex(ValueError, "realized opening cases"):
+                    scenario.stage_openings(receipt, dll, current)
+            compiler_jobs.return_value = due
+            incomplete = assembled(due, additional_draw_board="615C")
+            seal(incomplete, families={incomplete["key"]: due})
+            with self.assertRaisesRegex(ValueError, "realized opening cases"):
+                scenario.stage_openings(receipt, dll, current)
             incomplete = assembled(due, missing=due[0]["key"])
             seal(incomplete, families={incomplete["key"]: due})
             with self.assertRaisesRegex(ValueError, "Missing or changed opening replay"):
@@ -1695,7 +1713,7 @@ class Batches(unittest.TestCase):
 
             complete = assembled(due)
             seal(complete, families={complete["key"]: due})
-            history = partition / "parts" / due[0]["key"] / "records/simulator/completed/history.rcm"
+            history = self.root / complete["key"] / "parts" / due[0]["key"] / "records/simulator/completed/history.rcm"
             history.write_text("changed")
             with self.assertRaisesRegex(ValueError, "Changed simulated"):
                 scenario.stage_openings(receipt, dll, current)

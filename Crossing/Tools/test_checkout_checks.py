@@ -181,6 +181,99 @@ class Dispatch(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "catalogued selector|Unbound managed"):
                 checkout.inventory(damaged, items)
 
+    def test_opening_partition_reconciles_realized_draws_with_frozen_templates(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        static = checkout.opening_inventory(catalogue, checkout.scenario.OPENING_SUITES | {"STANDARD"})
+        self.assertEqual((static["templateCount"], static["assertionGroupCount"]), (37, 110))
+        self.assertIsNone(static["executedPartition"])
+        self.assertIn("assert:r55/slip/after-loss", static["templates"][
+            "case:r55/opportunity/615C/request-{d}/walk"]["assertions"])
+        parts = self.folder / "parts"
+        authority = f'survey={"A" * 16} scale={"B" * 64} capacity=capacity/1/128/64/128/64 rules=1A87CBB6'
+        controls = f'OPENINGS verified {"C" * 64}'
+        jobs = []
+
+        def case(name, board, marker, *, occupied):
+            family = "OpeningDeliveries." + name
+            key = "SCALE_OPENING." + family
+            jobs.append(dict(key=key, suite="SCALE_OPENING", survey=board))
+            folder = parts / key
+            folder.mkdir(parents=True)
+            lines = [marker, f"PASS {family}", controls]
+            if occupied:
+                history = folder / "records/simulator/completed/history.rcm"
+                history.parent.mkdir(parents=True)
+                history.write_bytes(key.encode())
+                lines.append(f"RECORDED {family} 1 verified, 0 staged")
+            (folder / "output.log").write_text("\n".join(lines) + "\n")
+
+        def played(board, kind, draw, suffix, *, saved=False):
+            name = f"{kind}.{board}.request-{draw}.{suffix}"
+            identity = "case:r55/" + name.replace(".", "/")
+            # Both unmodified requests and legal substituted draws are preserved.
+            assignment = f'0 substitution="blocked approach"' if draw else '0 substitution=null'
+            if saved:
+                marker = f'OPENING CASE {identity} requested={draw} assigned=0 homes=0,30 {authority} source={"E" * 64} cursor=0/2'
+            else:
+                marker = f'OPENING CASE {identity} requested={draw} assigned={assignment} homes=0,30 {authority} opening={"D" * 64}'
+            case(name, board, marker, occupied=True)
+
+        for board in ("68231W", "68231C", "615W", "615C"):
+            case(f"opportunity.{board}.header", board, f"OPENING SURVEY board={board} draws=2 {authority}",
+                 occupied=False)
+            for draw in range(2):
+                played(board, "opportunity", draw, "walk")
+                played(board, "opportunity", draw, "journey")
+                if board == "68231W":
+                    for slot in range(1, 6):
+                        played(board, "delivery", draw, f"slot-{slot}", saved=draw == 1 and slot == 5)
+
+        def verify(selection=jobs):
+            return checkout.verify_opening_partition(catalogue, selection, parts)
+
+        proof = verify(jobs[::-1])
+        instances = proof["executedPartition"]["instances"]
+        self.assertEqual(len(instances), 30)
+        self.assertEqual(instances["case:r55/delivery/68231W/request-1/slot-5"]["assigned"], 0)
+        self.assertEqual(instances["case:r55/delivery/68231W/request-1/slot-5"]["source"], "E" * 64)
+        self.assertEqual(proof["templates"]["case:r55/profile/68231W/request-{d}"]["state"], "official-held")
+        self.assertEqual(proof["templates"]["case:r55/siting/615C/selected-crossing"]["state"],
+                         "instance-coverage-unknown")
+        self.assertFalse(proof["allDueResolved"])
+        with self.assertRaisesRegex(ValueError, "realized opening cases"):
+            verify(jobs[:-1])
+        with self.assertRaisesRegex(ValueError, "Duplicate realized opening"):
+            verify(jobs + jobs[:1])
+        history = parts / jobs[-1]["key"] / "records/simulator/completed/history.rcm"
+        history.rename(saved := self.folder / "unaligned.rcm")
+        try:
+            with self.assertRaisesRegex(ValueError, "Missing or changed opening replay"):
+                verify()
+        finally:
+            saved.rename(history)
+
+        header = parts / jobs[0]["key"] / "output.log"
+        occupied = parts / jobs[1]["key"] / "output.log"
+        for path, old, new, reason in (
+            (header, "draws=2", "draws=3", "realized opening cases"),
+            (header, "board=68231W", "board=615W", "Invalid opening draw count"),
+            (occupied, "rules=1A87CBB6", "rules=1A87CBB7", "Changed survey, rules"),
+            (occupied, "substitution=null", 'substitution="wrong"', "Changed occupied opening"),
+        ):
+            with self.subTest(field=old):
+                raw = path.read_text()
+                self.assertIn(old, raw)
+                path.write_text(raw.replace(old, new, 1))
+                try:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        verify()
+                finally:
+                    path.write_text(raw)
+        damaged = deepcopy(catalogue)
+        damaged["openingAssertions"].pop()
+        with self.assertRaisesRegex(ValueError, "Unbound opening assertion group"):
+            checkout.opening_inventory(damaged, checkout.scenario.OPENING_SUITES)
+
     def check_contention_evidence(self, catalogue):
         details = (
             "lens=cut near=4.5 far=123.8",
