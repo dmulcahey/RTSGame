@@ -435,11 +435,7 @@ def _volume_uuid(path):
 
 
 def _replaced_system_temp(item, current, pin):
-    """Independent proof for a previous boot without a recorded volume UUID.
-
-    The system recreated its sticky temp directory after the private pin and
-    every recorded use. Never infer this from a device number change alone.
-    """
+    """The Data volume's sticky temp directory postdates every recorded use."""
     if sys.platform != 'darwin' or SYSTEM_TEMP != Path('/private/tmp'):
         return False
     data = Path('/System/Volumes/Data')
@@ -448,8 +444,7 @@ def _replaced_system_temp(item, current, pin):
     return (current.st_uid == 0 and bool(current.st_mode & stat.S_ISVTX)
             and current.st_dev == data.stat().st_dev == pin.st_dev
             and os.path.samestat(current, (data/'private/tmp').stat())
-            and 0 < item['created'] <= pin.st_birthtime < current.st_birthtime
-            and item['created'] <= last < current.st_birthtime)
+            and 0 < item['created'] <= pin.st_birthtime <= last < current.st_birthtime)
 
 
 def _vanished_scratch(root, item, boot):
@@ -480,6 +475,23 @@ def _vanished_scratch(root, item, boot):
                 or type(item['device']) is not int or item['device'] <= 0):
             return False
         changed = item['device'] != current.st_dev
+        if 'pin' not in item:
+            # A completed registration without pin identity can never admit a
+            # reader, refresh or retirement. Its *allocation* can still be
+            # disproved independently by a newer system scratch root. A loose
+            # marker can veto this observation, never establish ownership.
+            if (grouped or item['status'] != 'completed' or item['consumers']
+                    or type(item.get('parent_inode')) is not int or item['parent_inode'] <= 0
+                    or not _scratch_owners_gone(item, boot, require_previous=True)
+                    or not item.get('volume_uuid') or item['volume_uuid'] != _volume_uuid(SYSTEM_TEMP)
+                    or not _absent(parent) or not _absent(_journal(root, item))):
+                return False
+            marker = root/(item['id']+'.pin')
+            with _lock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB, create=False) as handle:
+                info = os.fstat(handle.fileno())
+                return (info.st_size == 0 and _replaced_system_temp(item, current, info)
+                        and os.path.samestat(info, _private(marker))
+                        and os.path.samestat(current, SYSTEM_TEMP.stat()) and _absent(parent))
         with _pin(root, item, fcntl.LOCK_EX) as pin:
             if not _absent(_journal(root, item)) or not _scratch_owners_gone(
                     item, boot, require_previous=changed or grouped):
@@ -1311,6 +1323,12 @@ def _defer(root, item, exc, limits, now):
         # charge a failed maintenance attempt or defer its last-use cleanup.
         if isinstance(exc, _PinBusy) and current['consumers']:
             return dict(path=item['path'], reason=str(exc))
+        # A missing generation cannot authorize a metadata update either.
+        # Preserve the prior result and surface the ownership problem in this run.
+        try:
+            _require_pin(root, current)
+        except ERRORS as pin_error:
+            return dict(path=item['path'], reason=str(pin_error))
         current['attempts'] += 1
         current.update(retry=now + limits['retry_s'], recovery=str(exc))
         _save(root, current)

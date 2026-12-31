@@ -832,6 +832,58 @@ class Ownership(unittest.TestCase):
             self.assertEqual(scratch(), 0)  # Its UUID identifies a different volume.
             self.assertEqual(life._accounted(self.root, self.boot), ([item], []))
 
+    def test_displaced_system_scratch_is_neither_live_space_nor_a_recovered_owner(self):
+        # Earlier held Stage work has no recorded pin identity. A recreated
+        # system temp root disproves current use, never custody or recovery.
+        volume = 'c'*32
+        identity = self.enterContext(mock.patch.object(life, '_volume_uuid', return_value=volume))
+        dest, token = self.temporary_capture()
+        life.release(token, 1)
+        item = self.state(dest)
+        item.pop('pin')
+        life._save(self.root, item)
+        marker = self.root/(item['id']+'.pin')
+        size = item['allocated']
+        self.assertGreater(size, 0)
+        preserved = self.directory/'preserved'
+        dest.parent.rename(preserved)
+        epoch = self.enterContext(mock.patch.object(life, '_replaced_system_temp', return_value=True))
+        def charged():
+            return life.budget(self.directory)['usage']['scratch_bytes']
+        self.assertEqual(charged(), size)
+        self.boot = 'b'*32
+        self.assertEqual(charged(), 0)
+        self.assertEqual(self.state(dest), item)
+        self.assertEqual(item['last_result'], 1)
+        with self.assertRaisesRegex(ValueError, 'registration pin'):
+            life._pin(self.root, item, fcntl.LOCK_SH)
+        epoch.return_value = False
+        self.assertEqual(charged(), size)
+        epoch.return_value = True
+        with life._lock(marker, fcntl.LOCK_SH, create=False):
+            self.assertEqual(charged(), size)
+        for invalid in (dict(pin=None), dict(pin=[0,0]), dict(status='active'),
+                        dict(parent_inode=None), dict(volume_uuid=None), dict(reserve=1)):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(life._vanished_scratch(self.root, dict(item, **invalid), self.boot))
+        journal = life._journal(self.root, item)
+        journal.touch()
+        self.assertEqual(charged(), size)
+        journal.unlink()
+        identity.return_value = None
+        self.assertFalse(life._vanished_scratch(self.root, item, self.boot))
+        identity.return_value = 'd'*32
+        self.assertFalse(life._vanished_scratch(self.root, item, self.boot))
+        identity.return_value = volume
+        marker.rename(self.directory/'original-marker')
+        self.assertEqual(charged(), size)
+        self.assertFalse(marker.exists())
+        (self.directory/'original-marker').rename(marker)
+        self.assertEqual(charged(), 0)
+        dest.parent.mkdir(mode=0o700)
+        self.assertEqual(charged(), size)
+        self.assertEqual(self.state(dest), item)
+
     def test_replaced_system_temp_requires_data_alias_and_previous_pin(self):
         # An arbitrary mount at /private/tmp must never qualify merely because
         # a boot changed. Model the Data volume and its alias without mounting.
@@ -846,7 +898,7 @@ class Ownership(unittest.TestCase):
                 return life._replaced_system_temp(item, current, pin)
         self.assertTrue(replaced())
         for info, field, value in ((alias, 'st_ino', 8), (alias, 'st_dev', 4), (pin, 'st_dev', 4),
-                                   (pin, 'st_birthtime', 30), (current, 'st_birthtime', 20),
+                                   (pin, 'st_birthtime', 21), (pin, 'st_birthtime', 30), (current, 'st_birthtime', 20),
                                    (current, 'st_uid', 501), (current, 'st_mode', stat.S_IFDIR | 0o777)):
             with self.subTest(field=field, value=value), mock.patch.object(info, field, value):
                 self.assertFalse(replaced())
@@ -1054,6 +1106,11 @@ class Ownership(unittest.TestCase):
                 self.assertEqual(pin.exists(), replaced)
                 self.assertEqual(self.state(), item)
                 self.assertTrue(self.dest.is_dir())
+            blocked = life._defer(self.root, item, ValueError('work aborted'),
+                                  life.policy(self.root), self.now)
+            self.assertIn('reason', blocked)
+            self.assertNotIn('retry', blocked)
+            self.assertEqual(self.state(), item)
         pin.unlink()
         original.rename(pin)
         self.assertTrue(life.retire(self.dest, result['owner'])['archive']['verified'])
