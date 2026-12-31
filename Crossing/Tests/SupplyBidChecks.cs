@@ -361,7 +361,7 @@ namespace Crossing
             return FreezeSupplyGeometry(RidgeMap.Generate(615,true));
         }
 
-        private static RidgeMap FreezeSupplyGeometry(RidgeMap survey)
+        internal static RidgeMap FreezeSupplyGeometry(RidgeMap survey)
         {
             var rows=Enumerable.Range(0,survey.SiteTotal).Select(id=>
             {

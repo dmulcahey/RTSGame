@@ -3983,7 +3983,10 @@ internal sealed class SharedRouteChecks
     private void OwnedRoutes()
     {
         var map=Map;
-        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+        // This check compares route storage. Give both searches the same
+        // occupied authority even across processes and fresh invocations.
+        var authority=DuelChecks.FreezeSupplyGeometry(RidgeMap.Reference);
+        var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
         // A cliff or tree sends the march through the terrain solver before
