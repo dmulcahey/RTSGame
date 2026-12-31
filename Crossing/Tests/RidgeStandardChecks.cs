@@ -518,7 +518,7 @@ namespace Crossing
                 }
             }
             var target=deployment.Home(1-seat).Pickup;
-            int tried=0;
+            int tried=0,incomplete=0;
             for(int i=0;i<RidgeSite.ExitCount;i++)
             {
                 var door=RidgeConvoy.Door(home.Site,Hull.Scout,i);
@@ -526,7 +526,9 @@ namespace Crossing
                     crew.Any(n=>Duel.TargetOverlap(Hull.Scout,door.X,door.Y,RidgeHomestead.Role(n),
                             home.Crew[n].X,home.Crew[n].Y,land.Scale))) continue;
                 tried++;
-                var route=RidgeConvoy.Plan(land,Hull.Scout,door.X,door.Y,target.X,target.Y);
+                var leg=RidgeConvoy.PlanLeg(null,land,Hull.Scout,door.X,door.Y,target.X,target.Y);
+                if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete++;
+                var route=leg.AsStack();
                 if(route==null) continue;
                 double length=CheckSurveySegments(land,route,door,target,Hull.Scout,label+" ");
                 Require(land.InHomeland(far,target.X,target.Y),
@@ -557,8 +559,8 @@ namespace Crossing
                 paths++;
                 return length;
             }
-            throw new InvalidOperationException($"{label} {land.Code} no scout route from {tried} exits " +
-                $"at {home.Site.X}/{home.Site.Y} to {target}");
+            throw new InvalidOperationException($"{label} {land.Code} no verified scout route from {tried} fitting exits " +
+                $"at {home.Site.X}/{home.Site.Y} to {target}: {incomplete} Incomplete, {tried-incomplete} Unreachable");
         }
 
         private static void Survey(int count)
