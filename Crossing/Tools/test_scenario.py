@@ -63,7 +63,7 @@ class Batches(unittest.TestCase):
 
     @staticmethod
     def timing_marker(key, **fields):
-        row = dict(Schema=1, CaseId=key, Passed=True, Complete=True, Reason=None, WallUs=12,
+        row = dict(Schema=2, SpanCount=0, CaseId=key, Passed=True, Complete=True, Reason=None, WallUs=12,
                    SetupUs=4, LiveUs=6, VerifyUs=2, SetupTicks=1, LiveTicks=2, HeldSteps=1,
                    ActorRows=6, AcceptedOrders=2, RejectedOrders=1)
         return "SCENARIO_TIMING " + json.dumps(dict(row, **fields)) + "\n"
@@ -792,6 +792,34 @@ class Batches(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scenario.invoke("sealed", args, False, fragment=exact)
             execute.assert_called_once()
+
+    def test_named_span_totals_require_each_measured_transition_once(self):
+        # Two assertions can share a restored world. Reusing the whole case
+        # rate for each one would hide the slow transition.
+        key = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+        report = self.timing_marker(key, SpanCount=2)
+        verdict = f"FAMILY {key} passed elapsed_us=12\n"
+        left = dict(Schema=1, CaseId=key, Name="near-0-Scout", LiveUs=2, LiveTicks=1, HeldSteps=0,
+                    ActorRows=2, AcceptedOrders=1, RejectedOrders=0)
+        right = dict(left, Name="turn-0", LiveUs=4, HeldSteps=1, ActorRows=4, RejectedOrders=1)
+
+        def read(rows, header=report, close=verdict):
+            path = self.root / "output.log"
+            path.write_text(header + "".join("SCENARIO_SPAN " + json.dumps(r) + "\n" for r in rows) + close)
+            return scenario.case_log(path)[0]["caseMetrics"][0]
+
+        valid = read([left, right])
+        self.assertEqual([(s["Name"], s["LiveUs"]) for s in valid["Spans"]], [("near-0-Scout", 2), ("turn-0", 4)])
+        for invalid in ([], [left], [left, right, right], [left, dict(right, Name=left["Name"])],
+                        [left, dict(right, CaseId=key.lower())], [left, dict(right, LiveTicks=True)],
+                        [left, dict(right, LiveUs=6)], [left, dict(right, ActorRows=3)],
+                        [left, dict(right, Name=" ")], [left, dict(right, Name="x" * 129)]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                read(invalid)
+        for header in ("", report + verdict, self.timing_marker(key), self.timing_marker(key, Schema=1)):
+            with self.assertRaises(ValueError):
+                read([left, right], header)
+        self.assertFalse(scenario.same_timing({"caseMetrics": [valid]}, {"caseMetrics": [read([right, left])]}))
 
     def test_silent_family_and_omitted_ticket(self):
         # One Siege branch has no PASS line of its own. The batch runner must

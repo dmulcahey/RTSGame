@@ -74,6 +74,8 @@ namespace Crossing
             private readonly long[] phaseTime = new long[3];
             private readonly HashSet<string> branches = new(StringComparer.Ordinal);
             private readonly Dictionary<Duel, int> measuredWorlds = new(ReferenceEqualityComparer.Instance);
+            private readonly List<TimingSpan> spans = new();
+            private TimingSpan? spanStart;
             private long since, setupTicks, liveTicks, heldSteps, actorRows, acceptedOrders, rejectedOrders;
             private TimingPhase phase;
             private int excluded, fixtureDepth, lastTick;
@@ -100,17 +102,32 @@ namespace Crossing
             private void ChangePhase(TimingPhase next)
             {
                 long now = clock.Elapsed.Ticks;
-                phaseTime[(int)phase] += now - since;
-                since = now;
+                if (now >= since)
+                {
+                    phaseTime[(int)phase] += now - since;
+                    since = now;
+                }
+                else Incomplete("unattributed-live-work");
                 phase = next;
             }
+
+            private static bool BoundedSpanName(string name)
+            {
+                if (name.Length > 128 || string.IsNullOrWhiteSpace(name)) return false;
+                foreach (char value in name)
+                    if (value is < ' ' or > '~') return false;
+                return true;
+            }
+
+            private TimingSpan ReadSpan(string name) => new(1, caseId, name,
+                phaseTime[(int)TimingPhase.Live] / 10, liveTicks, heldSteps, actorRows, acceptedOrders, rejectedOrders);
 
             internal bool Start(Duel game, string? branch)
             {
                 if (!OnOwnerThread()) return false;
                 if (phase != TimingPhase.Setup || excluded != 0 || fixtureDepth != 0 || liveGame != null ||
                     implicitBoundary || (branch == null ? branches.Count != 0 :
-                        string.IsNullOrWhiteSpace(branch) || !branches.Add(branch)))
+                        !BoundedSpanName(branch) || !branches.Add(branch)))
                 {
                     Incomplete("multiple-or-nested-gameplay-boundaries");
                     return false;
@@ -120,6 +137,7 @@ namespace Crossing
                 implicitBoundary = branch == null;
                 liveGame = game;
                 lastTick = game.Tick;
+                if (branch != null) spanStart = ReadSpan(branch);
                 ChangePhase(TimingPhase.Live);
                 return true;
             }
@@ -128,7 +146,7 @@ namespace Crossing
             {
                 if (!OnOwnerThread()) return;
                 if (liveGame == null || implicitBoundary || excluded != 0 || fixtureDepth != 0 ||
-                    liveGame.Tick != lastTick)
+                    liveGame.Tick != lastTick || spanStart is not { } start)
                 {
                     Incomplete("unattributed-live-work");
                     return;
@@ -136,6 +154,26 @@ namespace Crossing
                 measuredWorlds[liveGame] = lastTick;
                 liveGame = null;
                 ChangePhase(TimingPhase.Setup);
+                spanStart = null;
+                var end = ReadSpan(start.Name);
+                if (end.LiveUs < start.LiveUs || end.LiveTicks < start.LiveTicks || end.HeldSteps < start.HeldSteps ||
+                    end.ActorRows < start.ActorRows || end.AcceptedOrders < start.AcceptedOrders ||
+                    end.RejectedOrders < start.RejectedOrders)
+                {
+                    Incomplete("unattributed-live-work");
+                    return;
+                }
+                // Subtract rounded cumulative times so adjacent spans add
+                // up exactly to the case's published live microseconds.
+                spans.Add(end with
+                {
+                    LiveUs = end.LiveUs - start.LiveUs,
+                    LiveTicks = end.LiveTicks - start.LiveTicks,
+                    HeldSteps = end.HeldSteps - start.HeldSteps,
+                    ActorRows = end.ActorRows - start.ActorRows,
+                    AcceptedOrders = end.AcceptedOrders - start.AcceptedOrders,
+                    RejectedOrders = end.RejectedOrders - start.RejectedOrders
+                });
             }
 
             internal (TimingPhase Phase, MatchCursor? Cursor)? EnterVerification(MatchCursor? cursor)
@@ -195,7 +233,7 @@ namespace Crossing
                     else if (advanced == 1) setupTicks++;
                     return;
                 }
-                if (!OwnsLiveWorld(game) || before != lastTick || advanced is < 0 or > 1)
+                if (!OwnsLiveWorld(game) || before != lastTick || advanced is < 0 or > 1 || rows < 0)
                 {
                     Incomplete("unattributed-live-step");
                     return;
@@ -251,18 +289,26 @@ namespace Crossing
                 if (reason == null)
                 {
                     if (!implicitBoundary && branches.Count == 0) reason = "no-gameplay-boundary";
-                    else if (excluded != 0 || fixtureDepth != 0 || (!implicitBoundary && liveGame != null) ||
+                    else if (excluded != 0 || fixtureDepth != 0 || spans.Count != branches.Count ||
+                             (!implicitBoundary && liveGame != null) ||
                              (liveGame != null && liveGame.Tick != lastTick))
                         reason = "unattributed-live-work";
                     else if (liveTicks == 0 || phaseTime[(int)TimingPhase.Live] < 10) reason = "no-measurable-live-ticks";
                 }
-                return new TimingResult(1, caseId, passed, reason == null, reason, since / 10,
+                return new TimingResult(2, caseId, passed, reason == null, reason, reason == null ? spans.Count : 0, since / 10,
                     phaseTime[(int)TimingPhase.Setup] / 10, phaseTime[(int)TimingPhase.Live] / 10,
                     phaseTime[(int)TimingPhase.Verify] / 10, setupTicks, liveTicks, heldSteps,
                     actorRows, acceptedOrders, rejectedOrders);
             }
 
-            internal void Report(bool passed) => Console.WriteLine("SCENARIO_TIMING " + JsonSerializer.Serialize(Read(passed)));
+            internal void Report(bool passed)
+            {
+                var result = Read(passed);
+                Console.WriteLine("SCENARIO_TIMING " + JsonSerializer.Serialize(result));
+                if (!result.Passed || !result.Complete) return;
+                foreach (var span in spans)
+                    Console.WriteLine("SCENARIO_SPAN " + JsonSerializer.Serialize(span));
+            }
 
             public void Dispose() => timingCase.Value = previous;
         }
@@ -270,7 +316,10 @@ namespace Crossing
         // Actor rows are a workload proxy sampled before each committed step.
         // Rates use live wall time, which also includes orders, decisions and assertions.
         internal sealed record TimingResult(int Schema, string CaseId, bool Passed, bool Complete, string? Reason,
-            long WallUs, long SetupUs, long LiveUs, long VerifyUs, long SetupTicks, long LiveTicks,
+            int SpanCount, long WallUs, long SetupUs, long LiveUs, long VerifyUs, long SetupTicks, long LiveTicks,
+            long HeldSteps, long ActorRows, long AcceptedOrders, long RejectedOrders);
+
+        private sealed record TimingSpan(int Schema, string CaseId, string Name, long LiveUs, long LiveTicks,
             long HeldSteps, long ActorRows, long AcceptedOrders, long RejectedOrders);
     }
 }

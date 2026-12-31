@@ -843,7 +843,7 @@ class Dispatch(unittest.TestCase):
                 timing = ""
                 if selector == measured:
                     jobs[-1]["timing"] = True
-                    metrics[key] = dict(Schema=1, CaseId=key, Passed=True, Complete=True, Reason=None,
+                    metrics[key] = dict(Schema=2, SpanCount=0, CaseId=key, Passed=True, Complete=True, Reason=None,
                                         WallUs=1_000_002, SetupUs=1, LiveUs=1_000_000, VerifyUs=1,
                                         SetupTicks=3, LiveTicks=240, HeldSteps=0, ActorRows=1200,
                                         AcceptedOrders=1, RejectedOrders=0)

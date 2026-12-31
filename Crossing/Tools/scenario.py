@@ -1226,7 +1226,10 @@ def primary_failure(line, owner, key):
 TIMING_MARKER = "SCENARIO_TIMING"
 TIMING_PHASES = ("SetupUs", "LiveUs", "VerifyUs")
 TIMING_COUNTS = ("SetupTicks", "LiveTicks", "HeldSteps", "ActorRows", "AcceptedOrders", "RejectedOrders")
-TIMING_FIELDS = {"Schema", "CaseId", "Passed", "Complete", "Reason", "WallUs", *TIMING_PHASES, *TIMING_COUNTS}
+SPAN_MARKER = "SCENARIO_SPAN"
+SPAN_TOTALS = ("LiveUs", *TIMING_COUNTS[1:])
+SPAN_FIELDS = {"Schema", "CaseId", "Name", *SPAN_TOTALS}
+TIMING_FIELDS = {"SpanCount", "Schema", "CaseId", "Passed", "Complete", "Reason", "WallUs", *TIMING_PHASES, *TIMING_COUNTS}
 TIMING_GAPS = {
     "concurrent-or-async-work", "multiple-or-nested-gameplay-boundaries", "fixture-edit-during-gameplay",
     "unattributed-live-step", "unattributed-live-order", "no-gameplay-boundary", "unattributed-live-work",
@@ -1241,6 +1244,27 @@ def timing_evidence(line, metrics, outcomes):
         if match:
             key, outcome = match.groups()
             outcomes.setdefault(key, []).append(outcome == "passed")
+    if line.startswith(SPAN_MARKER):
+        from workspace import unique
+        try:
+            if not line.startswith(SPAN_MARKER + " ") or len(line) > 2048:
+                raise ValueError("Invalid span marker")
+            span = json.loads(line[len(SPAN_MARKER) + 1:], object_pairs_hook=unique)
+            if (not isinstance(span, dict) or span.keys() != SPAN_FIELDS
+                    or type(span["Schema"]) is not int or span["Schema"] != 1
+                    or not isinstance(span["CaseId"], str) or not isinstance(span["Name"], str)
+                    or not re.fullmatch(r"[ -~]{1,128}", span["Name"]) or not span["Name"].strip()
+                    or any(type(span[k]) is not int or not 0 <= span[k] < 1 << 63 for k in SPAN_TOTALS)):
+                raise ValueError("Invalid span fields")
+            parent = metrics.get(span["CaseId"].casefold())
+            if (not parent or not parent["Complete"] or parent["CaseId"] != span["CaseId"]
+                    or outcomes.get(span["CaseId"]) or len(parent.get("Spans", ())) >= parent["SpanCount"]):
+                raise ValueError("Orphan or late gameplay span")
+            # Append only observed records. Never preallocate from a reported count.
+            parent.setdefault("Spans", []).append({k: span[k] for k in ("Name", *SPAN_TOTALS)})
+        except (ValueError, RecursionError) as error:
+            raise ValueError("Malformed scenario timing span") from error
+        return
     if not line.startswith(TIMING_MARKER):
         return
     from workspace import unique
@@ -1250,7 +1274,9 @@ def timing_evidence(line, metrics, outcomes):
             raise ValueError("Invalid marker")
         row = json.loads(line[len(TIMING_MARKER) + 1:], object_pairs_hook=unique)
         if (not isinstance(row, dict) or row.keys() != TIMING_FIELDS
-                or type(row["Schema"]) is not int or row["Schema"] != 1
+                or type(row["Schema"]) is not int or row["Schema"] != 2
+                or type(row["SpanCount"]) is not int or not 0 <= row["SpanCount"] < 1 << 31
+                or row["SpanCount"] and not row["Complete"]
                 or not isinstance(row["CaseId"], str)
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", row["CaseId"])
                 or type(row["Passed"]) is not bool or type(row["Complete"]) is not bool
@@ -1274,6 +1300,11 @@ def timing_evidence(line, metrics, outcomes):
 
 
 def verified_timing(metrics, outcomes):
+    for row in metrics.values():
+        spans = row.get("Spans", ())
+        if (len(spans) != row["SpanCount"] or len({s["Name"] for s in spans}) != len(spans)
+                or spans and any(sum(s[k] for s in spans) != row[k] for k in SPAN_TOTALS)):
+            raise ValueError("Missing, repeated or inconsistent scenario timing span")
     if any(outcomes.get(row["CaseId"]) != [row["Passed"]] for row in metrics.values()):
         raise ValueError("Scenario timing does not match its executable case result")
     return {"caseMetrics": list(metrics.values())} if metrics else {}
