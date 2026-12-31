@@ -1276,6 +1276,7 @@ class Batches(unittest.TestCase):
             "TIMELINE": {"DuelChecks.TimelineChecks": ["TimelineCursorChecks", "RetainedKnowledgeChecks"]},
             "COMBAT_ARCHIVE": {"DuelChecks.CombatArchive": ["LiveFlightArchive", "CombatIssues", "VerifyCombatArchiveApproach"]},
             "PACKET_CHANGES": {"PacketChangeChecks.Run": ["DelayedBudget.Dense", "Combat"]},
+            "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
                             "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }

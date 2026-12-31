@@ -46,6 +46,9 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "ROSTER_LIFETIME.service-event-age": [
+      "service-event-age"
+    ],
     "ROSTER_WIRE.explicit-live-rows": [
       "roster-wire-explicit-live-rows"
     ],

@@ -776,6 +776,11 @@
       "Production",
       "QueuedMarch",
       "Combat"
+    ],
+    "DuelChecks.EventLifetime": [
+      "service-event-age",
+      "bounded-volley",
+      "interrupted-watch"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

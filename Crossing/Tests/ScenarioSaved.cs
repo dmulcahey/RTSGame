@@ -96,6 +96,8 @@ namespace Crossing
                         (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
                         scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
+                recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
+                    "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
                     "Reserve staged before knowledge measurement", DuelChecks.AtIndependentSightCut));
                 recipes.Add("sight-stationary", Define(DuelChecks.AuthorStationarySight,
