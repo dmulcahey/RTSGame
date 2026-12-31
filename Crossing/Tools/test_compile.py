@@ -981,7 +981,8 @@ class ServerProcess {{
                 ("Assets/Core/MatchIssue.cs", "size > RecordedMatch.FileLimit"),
                 ("Assets/Core/MatchLibrary.cs", "buffer.Length <= HeaderLimit"),
                 ("Assets/Core/MatchLibrary.cs", "size <= HeaderLimit"),
-                ("Assets/Core/MatchLibrary.cs", "length <= RecordedMatch.FileLimit"),
+                ("Assets/Core/MatchLibrary.cs", "file.BaseStream.Position == length"),
+                ("Assets/Core/MatchChain.cs", "RecordedMatch.CheckFileSize(frame.Length);"),
                 ("Assets/Core/RidgeWatchWorkload.cs", "size<=RecordedMatch.FileLimit"),
                 ("Server/Program.cs", "size>RecordedMatch.FileLimit"),
                 ("Tests/ScenarioCommand.cs", "? RecordedMatch.FileLimit : Limit"),
@@ -996,6 +997,8 @@ class ServerProcess {{
                 self.assertEqual(original.count(old), 1)
                 if "<=" in old or " > " in old:
                     short = old.replace("<=", "<").replace(" > ", " >= ")
+                elif old.endswith(" == length"):
+                    short = old + " + 1"
                 elif old.startswith("remaining -="):
                     short = old[:-1] + " + 1;"
                 elif old.endswith(");"):

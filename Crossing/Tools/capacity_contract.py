@@ -964,8 +964,12 @@ def check_abi(readers):
                   r'\w+<0\|\|\w+>RidgeCapacity\.MobilePerSeat\(\w+\.SeatCount,\w+\.Layout\.Scale\.Profile,0\)-\w+',
                   r'\(uint\)\w+>BattleEvent\.NetworkLimit'):
         demand(re.search(r'int\w+=\w+\.ReadInt32\(\);if\(' + guard, wire), 'DuelLink int32 bounded count')
-    demand(re.search(r'\.Write\(checked\(\(ushort\)\w+.Length\)\);', wire)
-           and re.search(r'ReadCutRows\([^;{}]+\)\{int\w+=\w+\.ReadUInt16\(\);', wire),
+    # A second UInt16 count (e.g. pending orders) cannot witness a
+    # narrowed clearing count. Check only the live clearing endpoints.
+    cuts_out = block(wire, r'voidWriteCutRows\([^()]*\)', 'DuelLink clearing writer')
+    cuts_in = block(wire, r'RidgeMap\.Cut\[\]ReadCutRows\([^()]*\)', 'DuelLink clearing reader')
+    demand(re.search(r'\.Write\(checked\(\(ushort\)\w+\.Length\)\);', cuts_out)
+           and re.match(r'int\w+=\w+\.ReadUInt16\(\);', cuts_in),
            'DuelLink clearings require unsigned 16-bit lengths')
     check_seat_claims(readers)
     for owner, width in (('WordBits', 64), ('Capacity', 128)):
