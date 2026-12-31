@@ -138,7 +138,12 @@ internal static partial class Checks
                 Reject(suite, cases.Append(Family.Probe(DuelChecks.RetakeChecks)).ToArray());
                 Reject(suite, cases.Select(f => f == second ? f with { Test = first.Test } : f).ToArray());
                 Reject(suite, cases.Select(f => f == first ? f with { Nested = false } : f).ToArray());
-                ValidateFamilies(suite, cases.Reverse().Select((f, i) => f with { Name = $"Equivalent.{i}" }).ToArray());
+                Reject(suite, cases.Select(f => f == first ? f with { Test = second.Test } :
+                    f == second ? f with { Test = first.Test } : f).ToArray());
+                ValidateFamilies(suite, cases.Reverse().ToArray());
+                if (suite == "DUEL_MANAGED" && (CanRecordCase(suite, first.Name) != official ||
+                    CanRecordCase(suite, "RetakeChecks.UNKNOWN")))
+                    throw new InvalidDataException("Wrong admission for a recovery retry.");
             }
             if (suite == "ACTION_QUERY")
             {
@@ -182,7 +187,8 @@ internal static partial class Checks
 
     internal static bool CanRecordCase(string suite, string name) =>
         !string.IsNullOrEmpty(name) && (Resolve(suite).LocalFamilies ||
-            official && OpeningSuite(suite) && DuelChecks.IsOpeningDeliveryFamily(name));
+            official && OpeningSuite(suite) && DuelChecks.IsOpeningDeliveryFamily(name) ||
+            official && suite == "DUEL_MANAGED" && DuelChecks.RetakeFamilies().Any(f => f.Name == name));
 
     // A single-use selection is consumed inside the registered suite,
     // preserving Scenario.Run's real delegate, policy and failure bundle.

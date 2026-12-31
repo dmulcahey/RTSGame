@@ -108,12 +108,20 @@ namespace Crossing
             // labels, including each seat and the official recording scope.
             if (cases.Any(item => item.Test == RetakeChecks || item.Test == RetakeSuite))
                 throw new InvalidDataException("The Retake aggregate cannot also be a scheduled case.");
-            Action[] required = { ContestFirst, ContestSecond, StripRace, RetakeReleaseCapacity,
-                RetakeLockedSiege, RetakePaidHeavy, RetakeUnfunded, RecoveryFirst, RecoverySecond, RetakePressure };
-            foreach (Action body in required)
+            // These names are stable retry keys. Exchanging two bodies must
+            // fail even if discovery still returns a complete set of names.
+            (string Key,Action Body)[] required =
+            {
+                ("CONTEST_FIRST",ContestFirst), ("CONTEST_SECOND",ContestSecond),
+                ("RETAKE_RACE",StripRace), ("RETAKE_CAP",RetakeReleaseCapacity),
+                ("RETAKE_SIEGE",RetakeLockedSiege), ("RETAKE_HEAVY",RetakePaidHeavy),
+                ("RETAKE_CASH",RetakeUnfunded), ("RECOVERY_FIRST",RecoveryFirst),
+                ("RECOVERY_SECOND",RecoverySecond), ("RETAKE_PRESSURE",RetakePressure)
+            };
+            foreach (var (key,body) in required)
             {
                 var matches = cases.Where(item => item.Test == body).ToArray();
-                if (matches.Length != 1 || !matches[0].Nested)
+                if (matches.Length != 1 || !matches[0].Nested || matches[0].Name != "RetakeChecks." + key)
                     throw new InvalidDataException($"Expected one recorded Retake case for {body.Method.Name}.");
             }
         }

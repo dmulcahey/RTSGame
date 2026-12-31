@@ -40,6 +40,33 @@ class Batches(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
+    def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
+        for suite in ("RETAKE", "DUEL_MANAGED"):
+            key = suite + ".RetakeChecks.CONTEST_FIRST"
+            folder = self.root / key
+            completed = folder / "records/simulator/completed"
+            completed.mkdir(parents=True)
+            part = folder / "output.log"
+            job = dict(key=key, ticket="A" * 64)
+            markers = f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {job['ticket']}\n"
+            line = "RECORDED RetakeChecks.CONTEST_FIRST 1 verified, 1 staged\n"
+
+            def read(declaration):
+                part.write_text(declaration + markers)
+                return scenario.family_log(part, job, 0, scenario.digest(part))
+
+            for missing in ("", line):
+                with self.assertRaisesRegex(ValueError, "recovery history"):
+                    read(missing)
+            (completed / "a.rcm").write_bytes(b"control")
+            read(line)
+            for invalid in ("", line * 2, line.replace("FIRST", "SECOND"), line.replace("1 staged", "0 staged")):
+                with self.assertRaisesRegex(ValueError, "recovery history"):
+                    read(invalid)
+            (completed / "b.rcm").write_bytes(b"substitution")
+            with self.assertRaisesRegex(ValueError, "recovery history"):
+                read(line)
+
     def test_fixture_worker_freezes_each_input_and_refuses_links(self):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
         args = ["suite", "SYNTHETIC_INPUT"]
