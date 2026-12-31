@@ -13,6 +13,9 @@ namespace Crossing
         internal ((int X,int Y) Point,int Tick,bool Prospect)[] ScoutSurvey(int seat) =>
             opponents[seat]!.ScoutSurvey();
 
+        internal void ObserveScoutFixture(int seat) =>
+            opponents[seat]!.ObserveScoutFixture(ControllerView(seat).Rules);
+
         internal readonly struct ScoutMarchProbe
         {
             internal readonly int Building,Last;
@@ -62,6 +65,12 @@ namespace Crossing
 
             internal ((int X,int Y) Point,int Tick,bool Prospect)[] ScoutSurvey() =>
                 search.Where(g=>g.BuildingId==0).Select(g=>(g.Point,g.Last,g.Prospect)).ToArray();
+
+            internal void ObserveScoutFixture(DuelView report)
+            {
+                using var plan=new Decision(report,null);
+                Survey(report,plan.Seen,plan);
+            }
 
             internal void CheckScoutPriority(DuelView report,(int X,int Y) older,(int X,int Y) recent)
             {
@@ -396,14 +405,13 @@ namespace Crossing
                 if(!original.Contains(goal.Point)) examinedLocal++;
                 var report=ShelterPacket(game,seat);
                 bool close=goal.Prospect && RidgeConvoy.Fits(report.Layout,Hull.Scout,goal.Point.X,goal.Point.Y);
+                using var placement=new Scenario.Edit(game);
                 if(!TryObserve(scouts[0].Id,goal.Point,close)) continue;
                 if(close && !TryObserve(scouts[1].Id,goal.Point,true)) continue;
-                game.Step();
-                Until(game,cfg.ThinkTicks,()=>cfg.PlanDue(game.Tick),"Plan after a staged field observation");
                 report=ShelterPacket(game,seat);
                 Require(RidgeVision.Current(report,goal.Point.X,goal.Point.Y),
                     $"Seat {seat} cannot see the staged survey point {goal.Point}");
-                game.Think(seat);
+                game.ObserveScoutFixture(seat);
             }
             SurveyPendingScoutDeposits(game,seat);
             foreach(var scout in scouts) game.StageReach(scout.Id,scout.Stand);
@@ -427,7 +435,6 @@ namespace Crossing
             var nearLot=Beyond(21500,10000);
             var farLot=Beyond(21500,-10000);
             var waiting=Approach(1500,2000);
-            var secondStand=Approach(4500,-2500);
 
             (int Near,int Far,DuelView Report) RevealAndWithdraw(Duel branch)
             {
@@ -467,8 +474,26 @@ namespace Crossing
 
             // The same scouts make genuine observations of the nearer
             // competing fields, before either depot exists or can be seen.
-            Require(d.OpenForStage(recruited,secondStand.Item1,secondStand.Item2),
-                "No supported departure stand for the recruited scout");
+            var arrival=ShelterPacket(d,seat);
+            var scout=Actor(d,seat,recruited);
+            var optics=RidgeAdvance.Observe(arrival,scout) ??
+                throw new InvalidOperationException($"Seat {seat} does not own recruited scout {recruited}");
+            int radius=cfg.Sight(Hull.Scout);
+            int gap=map.Scale.Gap(Hull.Scout,Hull.Scout);
+            bool SupportsPair((int X,int Y) point)
+            {
+                double distance=Battlefield.Length(point.X-waiting.Item1,point.Y-waiting.Item2);
+                if(distance<=gap || distance>radius || RidgeBridgePermit.EndOf(map,span,point.X,point.Y)!=end ||
+                    !d.OpenForStage(recruited,point.X,point.Y) ||
+                    !RidgeConvoy.Clear(arrival.Layout,Hull.Scout,point.X,point.Y,waiting.Item1,waiting.Item2)) return false;
+                var source=new RidgeVision.Source(recruited,point.X,point.Y,optics);
+                return !source.Covers(arrival,nearLot.Item1,nearLot.Item2) &&
+                    !source.Covers(arrival,farLot.Item1,farLot.Item2);
+            }
+            var secondStand=SurveyStands(arrival.Layout,waiting).TakeWhile(p=>
+                Math.Max(Math.Abs(p.X-waiting.Item1),Math.Abs(p.Y-waiting.Item2))<=radius)
+                .Where(SupportsPair).Select(p=>((int X,int Y)?)p).FirstOrDefault() ??
+                throw new InvalidOperationException($"No clear and concealed pair of scout stands on {map.Code} span {span}");
             d.StageReach(recruited,secondStand);
             PrepareDepotRecon(d,seat,new[]{(recruited,secondStand),(eye,waiting)},nearLot,farLot);
             var (near,far,stale)=RevealAndWithdraw(d);
