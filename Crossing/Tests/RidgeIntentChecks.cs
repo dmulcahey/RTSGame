@@ -610,7 +610,9 @@ namespace Crossing
             // indexed resume. Compare all authoritative state on each tick.
             Scenario.Isolated(() =>
             {
-                var reference=IntentMatch();
+                var reference=IntentMatch(ground:d.CheckpointTerrain.DepositGround());
+                Require(reference.StartDraw==d.StartDraw && reference.CheckpointTerrain.SameDeposits(d.CheckpointTerrain),
+                    "Intent reference changed the opening or private deposits");
                 reference.CountDueWork(true);
                 Order(reference,0,Maneuver.Stance,actor.Id,(int)FirePolicy.Hold);
                 Require(reference.Apply(0,first) && reference.Apply(0,second) && reference.Apply(0,attack),

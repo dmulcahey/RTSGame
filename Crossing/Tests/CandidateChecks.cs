@@ -3239,7 +3239,9 @@ namespace Crossing
             var cfg=CapacityRules(("fog",1),("startAlloy",2000),("Scout.ticks",30),("Scout.speedMm",3000),
                 ("speedPercent",200),("sightPercent",200),("weatherTicks",0));
             var one=CapacityGame(cfg,false);
-            var two=CapacityGame(cfg,false);
+            var two=CapacityGame(cfg,false,one.CheckpointTerrain.DepositGround());
+            Require(two.StartDraw==one.StartDraw && two.CheckpointTerrain.SameDeposits(one.CheckpointTerrain),
+                "Sensor reference changed the opening or private deposits");
             using var a=one.Record(120,30,watch:true,seed:68231);
             using var b=two.Record(120,30,watch:true,seed:68231);
             using var run=new Duel.SensorRun(two);

@@ -295,6 +295,11 @@ namespace Crossing
             var held=live.View(0);
             var knowledge=live.CaptureKnowledge();
             var opening=live.SaveState();
+            // Independent simulation controls must receive the realized
+            // deposit field. The public seed alone leaves this draw open.
+            var paired=Open(host.DepositGround());
+            Require(paired.StartDraw==live.StartDraw && paired.CheckpointTerrain.SameDeposits(host) &&
+                paired.SaveState().SequenceEqual(opening), "Reusing private terrain changed the opening");
             var loaded=Duel.RestoreState(opening);
             Require(!ReferenceEquals(live.CheckpointSurvey,loaded.CheckpointSurvey),
                 "Cold state restore shared the live survey");
