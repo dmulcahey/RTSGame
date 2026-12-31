@@ -63,7 +63,7 @@ GROUPS = {
     'Core': '''
         RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeDocks RidgeSites RidgeRecruitment
         RidgeScaleSnapshot RidgeSiting RidgeBoard RidgeFelling RidgeLayout RidgeFrontier RidgeCoast
-        RidgeCrossings RidgeCauseways RidgeEngineering
+        RidgeCrossings RidgeCauseways RidgeEngineering RidgeTidalTravel RidgeRelief RidgeShelf
         RidgeGrid RidgeAdvance RidgeAI RidgeAIPlacement RidgeStanding Duel DuelTypes
         RidgeArmyGesture RidgeFormation RidgeWatch RidgeWatchLedger RidgeWatchWorkload
         ActorState OpponentState MatchDirective MatchStream MatchInputs MatchPlayback
@@ -805,19 +805,119 @@ def live_readers(readers, values):
         quantity(count, {'rows': 19}, 19, 'RidgeCollectors property rows')
 
 
-def passage_limit(raw):
-    """Wire zero means no order. Every other byte is an actual slot plus one."""
-    source = source_code(raw)
-    demand(re.findall(r'\bnamespace\s+([\w.]+)', source) == ['Crossing'], 'RidgeMap namespace')
-    owner = block(source, r'\bclass\s+RidgeMap\b', 'RidgeMap')
-    limit = (1 << (8 * SIZE['byte'])) - 1
-    quantity(constants(owner).get('MaxPassages', ''), {'byte.MaxValue': limit}, limit, 'RidgeMap.MaxPassages')
-    return limit
+def passage_limit(sources, readers):
+    """Bound the survey's lattice and landings from the actual physical inputs."""
+    def members(file, name='RidgeMap'):
+        source = source_code(sources[CS[file]])
+        demand(re.findall(r'\bnamespace\s+([\w.]+)', source) == ['Crossing'], file + ' namespace')
+        return constants(block(source, r'\bclass\s+' + name + r'\b', name))
+
+    layout = members('RidgeLayout')
+    world = members('RidgeLayout', 'RidgeLayout')
+    frontier = members('RidgeFrontier')
+    coast = members('RidgeCoast', 'RidgeCoast')
+    crossings = members('RidgeCrossings')
+    env = {}
+    for table, name in (
+            (world, 'HomeDepth'), (world, 'FieldHalfWidth'), (world, 'SouthY'), (world, 'MaxY'),
+            (layout, 'StationStep'), (layout, 'CompactInset'), (layout, 'CatchmentBelts'),
+            (layout, 'OceanSlope'), (layout, 'Divide'),
+            (coast, 'FlankReach'), (layout, 'WidestLand'), (members('RidgeRelief'), 'ReliefPitch'),
+            (frontier, 'BasinDepth'), (frontier, 'BasinEnd'), (crossings, 'CrossingHeadings')):
+        env[name] = integer(table.get(name, ''), env, name)
+        if name == 'FlankReach':
+            env['RidgeCoast.FlankReach'] = env[name]
+
+    pitch, headings = env['ReliefPitch'], env['CrossingHeadings']
+    owner = 'RidgeMap.MaxPassages'
+    demand(pitch > 0 and headings == 3, owner + ' needs the three supported headings and a positive pitch')
+    width, depth = 2 * env['WidestLand'], env['BasinDepth']
+    expected = headings * (width // pitch + 1) * (depth // pitch + 1)
+    quantity(crossings.get('MaxPassages', ''), env, expected, owner)
+    demand(UINT16_MAX < expected and 2 * expected <= INT32_MAX, owner + ' landing storage must fit Int32')
+    layout_source = readers[CS['RidgeLayout']]
+    span, margin = one(layout_source, r'intLandMarginFor\(int(\w+)\)=>([^;]+);', owner)
+    live_margin = one(layout_source, r'intLandMargin=>([^;]+);', owner)
+    demand(live_margin == 'LandMarginFor(Span)', owner + ' must cover the live land margin')
+    for extent in (0, 1, env['CompactInset']):
+        quantity(margin, env | {span: extent}, env['WidestLand'] - extent * env['CatchmentBelts'],
+                 owner + ' land margin')
+
+    near = one(readers[CS['RidgeFrontier']], r'intNorthEnd=>([^;]+);', owner)
+    env['NorthEnd'] = integer(near, env, owner)
+    shelf = readers[CS['RidgeShelf']]
+    top = integer(one(shelf, r'intShelfTop=>([^;]+);', owner), env, owner)
+    bottom = integer(one(shelf, r'intBottom=>([^;]+);', owner), env, owner)
+    demand(bottom - top == depth, owner + ' does not cover the shelf')
+    landing = one(readers[CS['RidgeCrossings']], r'intDeckSiteCount=>([^;]+);', owner)
+    quantity(landing, {'SpanCount': expected}, 2 * expected, owner)
+    check_crossing_sampler(readers[CS['RidgeTidalTravel']], pitch, headings)
+    return expected
+
+
+def check_crossing_sampler(source, pitch, headings):
+    where = 'Crossing survey sampler'
+    body = block(source, r'List<CrossingSite>SurveyNarrows\(\)', where)
+    step, stride = one(body, r'constint(\w+)=([^,;]+),', where)
+    quantity(stride, {'ReliefPitch': pitch}, pitch, where)
+    grid = one(body, r'var(\w+)=ReliefSurface;', where)
+    loops = re.findall(r'for\(int(\w+)=([^;]+);([^;]+);(?:\1\+\+|\+\+\1)\)', body)
+    coordinates, axes = {}, {}
+    for axis in ('Left', 'Top'):
+        reference = f'{grid}.{axis}'
+        matches = [(index, first, condition) for index, first, condition in loops if reference in condition]
+        demand(len(matches) == 1, where + ' must enumerate each lattice axis once')
+        index, first, condition = matches[0]
+        axes[axis] = index, condition
+        quantity(first, {}, 1, where + ' lattice start')
+        declaration = 'int' if axis == 'Left' else '(?:,|;int)'
+        coordinates[axis] = one(body, declaration + r'(\w+)=' + re.escape(reference) + r'\+' + index +
+                                r'\*' + step + r'(?=[,;])', where)
+    x, y, inside = one(body, r'boolInside\(int(\w+),int(\w+)\)=>([^;]+);', where)
+    # Check the actual footprint cuts, independently of loop termination.
+    env = dict(OriginX=3100, LandMargin=9500, ShelfTop=-41000, Bottom=29000, edge=pitch)
+    low_x, high_x = env['OriginX'] - env['LandMargin'] + pitch, env['OriginX'] + env['LandMargin'] - pitch
+    low_y, high_y = env['ShelfTop'] + pitch, env['Bottom'] - pitch
+    tests = inside.split('&&')
+    for xx in (-1, 0, 1):
+        for yy in (-1, 0, 1):
+            for east in (low_x + xx, high_x + xx):
+                for north in (low_y + yy, high_y + yy):
+                    sample = env | {x: east, y: north}
+                    allowed = all(integer(test, sample, where) for test in tests)
+                    demand(allowed == (low_x <= east <= high_x and low_y <= north <= high_y),
+                           where + ' physical envelope')
+    # Verify the last lattice index and the following one at each boundary,
+    # including when neither lies exactly on the physical edge.
+    for axis, start_edge, end_edge in (('Left', low_x, high_x), ('Top', low_y, high_y)):
+        index, condition = axes[axis]
+        for offset in (0, 1, pitch - 1):
+            origin = start_edge - pitch + offset
+            last = (end_edge - origin) // pitch
+            for sample in (1, last - 1, last, last + 1):
+                arguments = env | {f'{grid}.{axis}': origin, index: sample, step: pitch}
+                quantity(condition, arguments, sample <= last, where + ' ' + axis + ' lattice end')
+    # Out-of-envelope points must be skipped before any heading is sampled.
+    gate = r'if\(!Inside\(' + coordinates['Left'] + ',' + coordinates['Top'] + r'\)\|\|[^;]+\)continue;'
+    heading, start, test, lean = one(body, gate +
+        r'for\(int(\w+)=([^;]+);([^;]+);(?:\1\+\+|\+\+\1)\)Reach\(' +
+        coordinates['Left'] + ',' + coordinates['Top'] + r',([^;]+)\);', where)
+    env = {'CrossingHeadings': headings}
+    quantity(start, env, 0, where)
+    for i in range(headings + 1):
+        quantity(test, env | {heading: i}, i < headings, where)
+        if i < headings:
+            quantity(lean, env | {heading: i}, i - headings // 2, where)
+    reach = block(body, r'voidReach\(int\w+,int\w+,int\w+\)', where)
+    demand(len(re.findall(r'Reach\(', body)) == 2 and
+           len(re.findall(r'\bsites\.Add\(', body)) == 1 and
+           re.search(r'\bif\(\w+\.HasValue\)sites\.Add\(\w+\.Value\);', reach),
+           where + ' must contribute at most one reach per sample')
 
 
 def passage_readers(sources, readers, values):
     """Verify storage for every possible surveyed count, independent of balance."""
-    limit = passage_limit(sources[CS['RidgeCrossings']])
+    limit = passage_limit(sources, readers)
     values['Map.MaxPassages'] = values['Outer'] = limit
     env = {'RidgeMap.MaxPassages': limit, 'MaxPassages': limit}
     permit = one(readers[CS['RidgeCapacity']], r'constintOuter=([^;]+);', 'Field permit maximum')
@@ -825,6 +925,11 @@ def passage_readers(sources, readers, values):
     survey = readers[CS['RidgeCauseways']]
     endpoints(block(survey, r'voidInitializeSpans\(\)', 'Crossing survey'),
               'MaxPassages', limit, 'Crossing survey')
+    seating = block(survey, r'boolSeatCrossings\([^{}]+\)', 'Crossing survey seating')
+    stops = re.findall(r'if\(([^;{}]*?)\)\{?(?:return|break;|continue;)', seating)
+    demand(not re.search(r'\b(?:MaxPassages|SpreadSites|Take|GetRange|RemoveRange)\b', seating)
+           and not any(re.search(r'\b(?:publicCount|\w+\.(?:Count|Length))\b', guard) for guard in stops),
+           'Crossing survey seating prunes opportunities by count')
     # One saved word for each nonempty group of 64 IDs, including the
     # partially filled final word. Recheck all boundaries without a map run.
     source = readers[CS['RidgeCrossings']]
@@ -832,7 +937,10 @@ def passage_readers(sources, readers, values):
     words = block(source, r'intWordCount\(int\w+\)', 'PassageSet')
     endpoints(words, 'RidgeMap.MaxPassages', limit, 'PassageSet')
     width = one(words, r'return([^;]+);', 'PassageSet')
-    for n in range(limit + 1):
+    field = one(source, r'constintMaxWords=([^;]+);', 'PassageSet')
+    quantity(field, env, (limit + 63) // 64, 'PassageSet.MaxWords')
+    groups = (1, 2, 3, 4, 5, 8, (limit - 1) // 128, (limit - 1) // 64)
+    for n in {0, limit - 1, limit} | {64 * group + offset for group in groups for offset in (-1, 0, 1)}:
         quantity(width, {slots: n}, (n + 63) // 64, 'PassageSet.WordCount')
     # The transmitted slot and the actual survey length are different
     # domains. A shorter map also has a smaller last legal ID.
@@ -844,7 +952,7 @@ def passage_readers(sources, readers, values):
            'DuelLink signed crossing slot width')
     endpoints(guard, 'RidgeMap.MaxPassages', limit, 'DuelLink')
     test = one(guard, index + r'([<>]=?' + count + r'(?:[-+]\d+)?)', 'DuelLink crossing ID')
-    for n in (0, 1, 32, 64, limit):
+    for n in (0, 1, 32, 64, 255, 256, 257, limit):
         for i in (n - 1, n):
             quantity(index + test, {index: i, count: n}, i >= n, 'DuelLink crossing ID')
     check_deck_uploads(sources, readers, limit)

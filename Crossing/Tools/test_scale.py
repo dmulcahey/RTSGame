@@ -502,7 +502,8 @@ class RosterStorage(unittest.TestCase):
         surveyed_words = ('class MatchStream { PassageSet Read(int slots, PassageSet layer) { '
                           'int width = PassageSet.WordCount(slots); stackalloc ulong[width]; } }')
         surveyed_crossings = ('namespace Crossing { partial class RidgeMap { '
-                              'public const int MaxPassages=byte.MaxValue; private TidalSpan[] spans; '
+                              'const int CrossingHeadings=3; '
+                              'public const int MaxPassages=CrossingHeadings*1148*545; private TidalSpan[] spans; '
                               'public int SpanCount=>Survey.spans.Length; '
                               'void Fit() { stackalloc int[SpanCount]; } } }')
         surveyed_ends = ('class Layers { RidgeMap Survey { get; } void Read() { '

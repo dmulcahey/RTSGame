@@ -1301,6 +1301,13 @@ namespace Crossing.Editor
                 "Spray culling mixed bridge slots or treated a deck as a signal.");
             Reject<ArgumentOutOfRangeException>(()=>new DeckShelter(RidgeMap.MaxPassages+1));
             Reject<ArgumentOutOfRangeException>(()=>new RidgeEffects.CrestSheet(RidgeMap.MaxPassages+1));
+            using(var shelter=new DeckShelter(RidgeMap.MaxPassages))
+            using(var wakes=new RidgeEffects.CrestSheet(RidgeMap.MaxPassages))
+            {
+                Check(shelter.Capacity==checked(RidgeMap.MaxPassages*ValleyCollapse.Sections) &&
+                    wakes.Capacity==checked(RidgeMap.MaxPassages*ValleyCollapse.CrestsPerSpan),
+                    "Presentation cannot address every reported panel or rail.");
+            }
             using(var dry=new DeckShelter(0))
             using(var quiet=new RidgeEffects.CrestSheet(0))
             {
@@ -1956,6 +1963,10 @@ namespace Crossing.Editor
             }
         }
 
+        // Exercise a fifth mask word through both uploaders, independently
+        // of the landscape sampling bound and the device row limit.
+        private const int WideSurveySlots=257;
+
         // Exercise the same point-loaded texture used by the water pass.
         // A shrinking survey and the first row beyond the grant must
         // neither preserve an old viewer's pulse nor alias another slot.
@@ -1967,7 +1978,7 @@ namespace Crossing.Editor
             float count=Shader.GetGlobalFloat(RidgeEffects.WaterCount),lifetime=Shader.GetGlobalFloat(age);
             try
             {
-                foreach(int slots in new[]{RidgeMap.MaxPassages,1})
+                foreach(int slots in new[]{WideSurveySlots,1})
                 {
                     using var waves=new RidgeEffects.CrestSheet(slots);
                     int limit=2*slots;
@@ -2049,7 +2060,7 @@ namespace Crossing.Editor
         {
             var saved=Shader.GetGlobalTexture(DeckShelter.RowsId);
             var bounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
-            var cover=new DeckShelter(RidgeMap.MaxPassages);
+            var cover=new DeckShelter(WideSurveySlots);
             var root=new GameObject("Reported shelter test");
             try
             {
@@ -2074,7 +2085,7 @@ namespace Crossing.Editor
                     ((Texture2D)Shader.GetGlobalTexture(DeckShelter.RowsId)).GetPixel(0,0)==new Color(retry.x,retry.y,retry.z,2),
                     "Unchanged bridge poses failed to republish after an interrupted gather.");
                 cover.Begin();
-                int limit=RidgeMap.MaxPassages*ValleyCollapse.Sections;
+                int limit=WideSurveySlots*ValleyCollapse.Sections;
                 for(int i=0;i<limit;i++) cover.Add(new Vector3(1,2,i),Vector3.right,4);
                 bool rejected=false;
                 try { cover.Add(Vector3.zero,Vector3.right,1); }

@@ -89,40 +89,6 @@ namespace Crossing
             return false;
         }
 
-        // Only an overflow of the encoded slot domain needs a choice.
-        // Seed with the least work (or the installed decks), then spread
-        // offers over the widest unserved intervals. Twice the midpoint
-        // gives an exact squared distance even when a bearing is oblique.
-        private static List<T> SpreadSites<T>(List<T> ranked,Func<T,TidalSpan> span,
-            int available,List<TidalSpan>? installed=null)
-        {
-            if(ranked.Count<=available) return ranked;
-            var chosen=new List<T>(available);
-            var distance=new long[ranked.Count];
-            Array.Fill(distance,long.MaxValue);
-            void Include(TidalSpan a)
-            {
-                for(int i=0;i<distance.Length;i++)
-                {
-                    if(distance[i]<0) continue;
-                    var b=span(ranked[i]);
-                    long dx=(long)a.X+a.TX-b.X-b.TX,dy=(long)a.Y+a.TY-b.Y-b.TY;
-                    distance[i]=Math.Min(distance[i],checked(dx*dx+dy*dy));
-                }
-            }
-            if(installed!=null) foreach(var deck in installed) Include(deck);
-            while(chosen.Count<available)
-            {
-                int next=0;
-                for(int i=1;i<distance.Length;i++)
-                    if(distance[i]>distance[next]) next=i;
-                distance[next]=-1;
-                chosen.Add(ranked[next]);
-                Include(span(ranked[next]));
-            }
-            return chosen;
-        }
-
         // Group the ranked sites by the two real land components. Crossing
         // a curved reach in the other direction does not create a new pair.
         // An unneeded or unworkable installation never rejects a landscape.
@@ -144,25 +110,11 @@ namespace Crossing
             }
             static bool Serviced(CrossingSite site)=>site.West.District>0 && site.East.District>0 &&
                 site.West.Turn && site.East.Turn && site.West.Exit && site.East.Exit;
-            void Seat(List<CrossingSite> ranked)
+            foreach(var site in candidates)
             {
-                foreach(var site in ranked)
-                {
-                    if(publicCount>=MaxPassages) return;
-                    if(!Serviced(site) || linked.Contains(Pair(site)) || !Fits(site.Span)) continue;
-                    if(SeatDeck(site)) linked.Add(Pair(site));
-                }
+                if(!Serviced(site) || linked.Contains(Pair(site)) || !Fits(site.Span)) continue;
+                if(SeatDeck(site)) linked.Add(Pair(site));
             }
-            // More than one combination of ends can serve the same pair.
-            // Only apply the wire bound when distinct links can exceed it.
-            // Keep the other real landings available if grading fails.
-            if(candidates.Count>MaxPassages)
-            {
-                var pairs=new HashSet<(int,int)>();
-                var first=candidates.FindAll(s=>Serviced(s) && pairs.Add(Pair(s)));
-                if(first.Count>MaxPassages) Seat(SpreadSites(first,s=>s.Span,MaxPassages));
-            }
-            Seat(candidates);
             // Coordinate order fixes slot identity after ranking and seating,
             // including when different approaches require different works.
             static int Compare(TidalSpan a,TidalSpan b)=>
@@ -194,7 +146,6 @@ namespace Crossing
                 if(fields.Exists(p=>body.Meets(new BridgeBody(p,BridgeHalfWidth))) || !SupportedPair(deck)) continue;
                 fields.Add(deck);
             }
-            fields=SpreadSites(fields,s=>s,MaxPassages-publicCount,picked);
             fields.Sort(Compare);
             picked.AddRange(fields);
             spans=picked.ToArray();

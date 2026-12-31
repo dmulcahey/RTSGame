@@ -236,10 +236,10 @@ namespace Crossing
 
         public int SupportGrade(int x,int y)=>TidalSupport(x,y,out int height) ? height : Grade(x,y);
 
-        // The survey publishes stable ordered reaches, never placeholders.
-        // The actor packet encodes Span+1 as a byte, reserving zero for
-        // unassigned. This bound is independent of the field permit setting.
-        public const int MaxPassages=byte.MaxValue;
+        // Each surveyed lattice point offers at most one reach per heading.
+        // The full rectangular lattice bounds storage without pruning landings.
+        private const int CrossingHeadings=3;
+        public const int MaxPassages=CrossingHeadings*(2*WidestLand/ReliefPitch+1)*(BasinDepth/ReliefPitch+1);
         private readonly RidgeMap? original;
         public RidgeMap Survey=>original??this;
         private TidalSpan[] spans=Array.Empty<TidalSpan>();

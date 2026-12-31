@@ -80,9 +80,19 @@ namespace Crossing
                 Require(reader.BaseStream.Position==bytes.Length,"Crossing word count disagrees with the survey");
                 return value;
             }
-            const int last=byte.MaxValue;
-            Require(RidgeMap.MaxPassages==last,"Crossing count differs from the seat order width");
-            foreach(int count in new[]{0,1,31,32,33,63,64,65,127,128,129,191,192,193,last})
+            static void CheckEncoding(int count,PassageSet set,byte[] expected)
+            {
+                var encoded=Write(count,set);
+                Require(encoded.SequenceEqual(expected) && Read(count,expected)==set,
+                    $"Lost or aliased crossing in a {count}-slot survey");
+                if(count>0)
+                    RejectRecording(()=>Read(count,encoded[..^1]),"truncated crossing set");
+                if(count%64==0) return;
+                expected[count/8]|=(byte)(1<<(count%8));
+                RejectRecording(()=>Read(count,expected),"crossing padding bit");
+            }
+
+            foreach(int count in new[]{0,1,31,32,33,63,64,65,127,128,129,191,192,193,255,256,257})
             {
                 var expected=new byte[((count+63)/64)*sizeof(ulong)];
                 PassageSet set=default;
@@ -100,7 +110,7 @@ namespace Crossing
                     all.Count==count && !all.Contains(-1) && !all.Contains(count) &&
                     set.IsSubsetOf(all) && set.Fits(count) && all.Except(set).Count==count-wanted.Length,
                     $"Crossing enumeration or prefix disagrees with {count} surveyed slots");
-                foreach(int id in new[]{0,31,32,63,64,127,128,191,192,last-1})
+                foreach(int id in new[]{0,31,32,63,64,127,128,191,192,254,255,256})
                 {
                     if(id>=count) continue;
                     var one=PassageSet.Only(id);
@@ -109,24 +119,26 @@ namespace Crossing
                         without.Count==count-1 && without.With(id)==all && !one.Overlaps(without),
                         $"Crossing {id} changed its neighbour on a {count}-slot survey");
                 }
-                var encoded=Write(count,set);
-                Require(encoded.SequenceEqual(expected) && Read(count,expected)==set,
-                    $"Lost or aliased crossing in a {count}-slot survey");
-                if(count>0)
-                    RejectRecording(()=>Read(count,encoded[..^1]),"truncated crossing set");
-                if(count<last)
-                {
-                    var wider=set.With(count);
-                    Require(!wider.Fits(count) && wider.Fits(count+1) && !set.Contains(count) &&
-                        wider.Without(count)==set,"Crossing edit mutated a prior survey or escaped its width");
-                    RejectRecording(()=>Write(count,wider),"crossing beyond a narrow survey");
-                }
-                if(count%64==0) continue;
-                expected[count/8]|=(byte)(1<<(count%8));
-                RejectRecording(()=>Read(count,expected),"crossing padding bit");
+                var wider=set.With(count);
+                Require(!wider.Fits(count) && wider.Fits(count+1) && !set.Contains(count) &&
+                    wider.Without(count)==set,"Crossing edit mutated a prior survey or escaped its width");
+                RejectRecording(()=>Write(count,wider),"crossing beyond a narrow survey");
+                CheckEncoding(count,set,expected);
             }
-            RejectRecording(()=>Write(last+1,default),"oversized crossing count");
-            RejectRecording(()=>Read(last+1,new byte[4*sizeof(ulong)]),"oversized saved survey");
+
+            // Exercise the geometry limit through a sparse mask and the codec,
+            // without constructing a dense prefix or an oversized world.
+            const int maximum=RidgeMap.MaxPassages,last=maximum-1;
+            var final=PassageSet.Only(last);
+            var expectedMaximum=new byte[((maximum+63)/64)*sizeof(ulong)];
+            expectedMaximum[last/8]=(byte)(1<<(last%8));
+            Require(final.Count==1 && final.Contains(last) && !final.Contains(maximum) &&
+                !final.Fits(last) && final.Without(last).IsEmpty,"Invalid last surveyed crossing");
+            RejectRecording(()=>Write(last,final),"last crossing beyond a shorter survey");
+            CheckEncoding(maximum,final,expectedMaximum);
+            RejectRecording(()=>Write(maximum+1,default),"oversized crossing count");
+            var oversized=new byte[((maximum+64)/64)*sizeof(ulong)];
+            RejectRecording(()=>Read(maximum+1,oversized),"oversized saved survey");
         }
 
         // Exercise the same layer reader as save, seek and checkpoint restore.
@@ -500,6 +512,7 @@ namespace Crossing
         internal static void SurveyStorageChecks()
         {
             CheckPassageWords();
+            NetworkChecks.CrossingOperationBounds();
             PrivateDepositHistory();
         }
 

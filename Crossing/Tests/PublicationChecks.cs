@@ -279,10 +279,15 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             {
                 var survey=RidgeMap.Generate(seed,compact);
-                Require(survey.SameSurvey(RidgeMap.Generate(seed,compact)) &&
-                    !survey.SameSurvey(RidgeMap.Generate(seed,!compact)) &&
-                    survey.Coast!.Seams.Length==RidgeMap.MaxShoreSeams && survey.SpanCount==RidgeMap.MaxPassages,
-                    $"Unstable or incomplete clearing survey {survey.Code}");
+                var repeat=RidgeMap.Generate(seed,compact);
+                Require(survey.SameSurvey(repeat) && !survey.SameSurvey(RidgeMap.Generate(seed,!compact)),
+                    $"Clearing survey identity changed {survey.Code}");
+                // The occupied survey must publish its actual public and field
+                // approaches. The full codec boundary is a separate control.
+                Require(survey.Coast!.Seams.Length==RidgeMap.MaxShoreSeams &&
+                    survey.PublicCount>0 && survey.FieldCount>0 && repeat.PublicCount==survey.PublicCount &&
+                    survey.Spans.ToArray().SequenceEqual(repeat.Spans.ToArray()),
+                    $"Missing or changed clearing approaches {survey.Code}, public {survey.PublicCount}, field {survey.FieldCount}");
                 for(int bank=0;bank<RidgeMap.Banks;bank++) ClearingPublication(survey,bank,seed);
             }
         }

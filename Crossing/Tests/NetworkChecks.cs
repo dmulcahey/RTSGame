@@ -2043,7 +2043,7 @@ internal static partial class NetworkChecks
 
     // The parser validates a signed slot against the receiver's actual survey.
     // Expected bytes below are built independently of the production codec.
-    private static void CrossingOperationBounds()
+    internal static void CrossingOperationBounds()
     {
         static byte[] Field(int id)
         {
@@ -2075,11 +2075,12 @@ internal static partial class NetworkChecks
         Refuse(()=>Encode(0,0));
         Refuse(()=>Decode(0,Field(0)));
         const int limit=RidgeMap.MaxPassages;
-        foreach(int count in new[]{1,32,33,64,65,128,129,limit})
+        foreach(int count in new[]{1,32,33,64,65,128,129,255,256,257,limit})
         {
             Require(Encode(count,count-1).SequenceEqual(Field(count-1)) && Decode(count,Field(count-1))==count-1,
                 $"Last owner crossing failed for {count} slots");
             Refuse(()=>Encode(count,count));
+            Refuse(()=>Decode(count,Field(count)));
             Refuse(()=>Decode(count-1,Field(count-1)));
         }
         Refuse(()=>Encode(limit,-2));

@@ -804,20 +804,37 @@ class ServerProcess {{
         import scale
         cap = scale.decode((self.project / "Rules/RidgeScale.json").read_bytes())["capacity"]
         _, summary, _ = limits.inspect(self.project.parent, cap)
-        self.assertEqual(summary['owners']['Map.MaxPassages']['bound'], (1 << 8) - 1)
-        self.assertEqual(summary['owners']['Outer']['bound'], (1 << 8) - 1)
+        bound = 3 * 1148 * 545
+        self.assertEqual(summary['owners']['Map.MaxPassages']['bound'], bound)
+        self.assertEqual(summary['owners']['Outer']['bound'], bound)
         for source, token, altered, owner in (
-                ('Core/RidgeCrossings.cs', 'MaxPassages=byte.MaxValue', 'MaxPassages=byte.MaxValue-1', 'MaxPassages'),
-                ('Core/RidgeCrossings.cs', 'MaxPassages=byte.MaxValue', 'MaxPassages=byte.MaxValue+1', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', '2*WidestLand/ReliefPitch+1', '2*WidestLand/ReliefPitch', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', 'BasinDepth/ReliefPitch+1', 'BasinDepth/ReliefPitch+2', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', 'CrossingHeadings=3', 'CrossingHeadings=2', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', 'MaxWords=(RidgeMap.MaxPassages+63)/64',
+                 'MaxWords=RidgeMap.MaxPassages/64', 'MaxWords'),
                 ('Core/RidgeCrossings.cs', '(slots+63)/64', '(slots+62)/64', 'WordCount'),
                 ('Core/RidgeCauseways.cs', 'spans.Length>MaxPassages', 'spans.Length>=MaxPassages', 'Crossing survey'),
+                ('Core/RidgeCauseways.cs', 'if(SeatDeck(site)) linked.Add(Pair(site));',
+                 'if(publicCount>=255) return true; if(SeatDeck(site)) linked.Add(Pair(site));', 'Crossing survey'),
+                ('Core/RidgeCauseways.cs', 'fields.Add(deck);',
+                 'if(fields.Count>=255) break; fields.Add(deck);', 'Crossing survey'),
+                ('Core/RidgeLayout.cs', 'WidestLand-span*CatchmentBelts',
+                 'WidestLand+100000-span*CatchmentBelts', 'MaxPassages land margin'),
+                ('Core/RidgeTidalTravel.cs', 'grid.Top+j*step<=Bottom-edge;',
+                 'grid.Top+j*step<=Bottom-edge-5*step;', 'Crossing survey'),
+                ('Core/RidgeTidalTravel.cs', 'heading<CrossingHeadings;', 'heading<=CrossingHeadings;', 'Crossing survey'),
+                ('Core/RidgeTidalTravel.cs', 'x<=OriginX+LandMargin-edge',
+                 'x<=OriginX+LandMargin+edge', 'Crossing survey'),
+                ('Core/RidgeTidalTravel.cs', 'if(!Inside(x,y) || grid.Height',
+                 'if(!Inside(x,y) && grid.Height', 'Crossing survey'),
                 ('Core/RidgeCapacity.cs', 'Outer = RidgeMap.MaxPassages', 'Outer = RidgeMap.MaxPassages-1', 'Outer'),
                 ('Link/DuelLink.cs', 'id>=slots)', 'id>=slots-1)', 'DuelLink'),
-                ('Valley/DeckShelter.cs', 'passages*ValleyCollapse.Sections;', 'passages*ValleyCollapse.Sections-1;', 'DeckShelter'),
-                ('Client/RidgeInfrastructureCues.cs', 'passages*ValleyCollapse.CrestsPerSpan]',
-                 'passages*ValleyCollapse.CrestsPerSpan-1]', 'CrestSheet'),
-                ('Client/RidgeInfrastructureCues.cs', '1,rows.Length,TextureFormat.RGBAFloat',
-                 '1,rows.Length-1,TextureFormat.RGBAFloat', 'CrestSheet'),
+                ('Valley/DeckShelter.cs', 'passages*ValleyCollapse.Sections)', 'passages*ValleyCollapse.Sections-1)', 'DeckShelter'),
+                ('Client/RidgeInfrastructureCues.cs', 'passages*ValleyCollapse.CrestsPerSpan)',
+                 'passages*ValleyCollapse.CrestsPerSpan-1)', 'CrestSheet'),
+                ('Valley/DeckShelter.cs', 'columns,height,TextureFormat.RGBAFloat',
+                 'columns,height-1,TextureFormat.RGBAFloat', 'PassageTextureRows'),
                 ('Valley/Resources/Valley/ValleyRiver.shader', 'k < (int)_RidgeWaterCount;',
                  'k < (int)_RidgeWaterCount-1;', 'River crests'),
                 ('Valley/Resources/Valley/ValleyRiver.shader', '_RidgeWaterHits,int2(0,k)',
@@ -835,8 +852,18 @@ class ServerProcess {{
         # Widths, unlike the names of the inputs, carry contract meaning.
         path = self.project / 'Assets/Core/RidgeCrossings.cs'
         original = path.read_text()
-        path.write_text(re.sub(r'\bslots\b', 'surveyWidth', original))
+        path.write_text(re.sub(r'\bslots\b', 'surveyWidth', original).replace(
+            'CrossingHeadings=3', 'CrossingHeadings=1+2'))
         self.assertNotEqual(path.read_text(), original)
+        for source, old, equivalent in (
+                ('Core/RidgeLayout.cs', 'WidestLand-span*CatchmentBelts',
+                 'WidestLand-(CatchmentBelts*span)'),
+                ('Core/RidgeTidalTravel.cs', 'grid.Top+j*step<=Bottom-edge;',
+                 'j*step+grid.Top<Bottom-edge+1;')):
+            path = self.project / 'Assets' / source
+            original = path.read_text()
+            self.assertEqual(original.count(old), 1)
+            path.write_text(original.replace(old, equivalent))
         self.assertEqual(summary, limits.inspect(self.project.parent, cap)[1])
 
     def test_observation_reader_cannot_drop_the_upper_word(self):

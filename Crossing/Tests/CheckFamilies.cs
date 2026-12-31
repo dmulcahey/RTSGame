@@ -103,6 +103,10 @@ internal static partial class Checks
             families.Any(f => f.Name.Length == 0 || f.Name.Length + suite.Length + 1 > 80 ||
                 f.Name.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '-'))))
             throw new InvalidDataException("Empty, duplicate or invalid family in " + suite);
+        // A suite must dispatch its selected family. Calling the leaf directly
+        // runs the test but leaves selection pending until after the expensive run.
+        if (families.Any(f => f.Test == Resolve(suite).Test))
+            throw new InvalidDataException("Suite bypasses its case dispatcher in " + suite);
         // Check semantic arguments and delegates independently of display
         // names. A renamed case or a new independent test is legitimate.
         if (suite == "DUEL_MANAGED" && (families.Count(f => f.Finish == true) != 1 ||
@@ -178,6 +182,11 @@ internal static partial class Checks
         {
             var cases = Discover(suite);
             Reject(suite, cases.Append(cases[0]).ToArray());
+            if (suite == "ROSTER_COAST" || suite == "ROSTER_FFA")
+            {
+                Reject(suite, new[] { cases.Single() with { Test = Resolve(suite).Test } });
+                ValidateFamilies(suite, new[] { cases.Single() with { Name = "Equivalent" } });
+            }
             if (suite == "DUEL_MANAGED")
             {
                 foreach (bool finish in new[] { false, true })

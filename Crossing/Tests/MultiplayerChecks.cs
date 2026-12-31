@@ -147,7 +147,8 @@ namespace Crossing
             Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map) &&
                 map.AutomaticDistricts && map.AcceptsRoster(count) &&
                 map.Capacity>=count && map.Capacity<=RidgeMap.MaxHomelands && map.Coast!.Seams.Length==RidgeMap.MaxShoreSeams &&
-                map.Coast.Shoals.Length==RidgeMap.MaxWaterShoals && map.SpanCount==RidgeMap.MaxPassages,
+                map.Coast.Shoals.Length==RidgeMap.MaxWaterShoals && map.PublicCount>0 &&
+                map.FieldCount>0 && map.SpanCount<=RidgeMap.MaxPassages,
                 "Missing coastal lobby survey, resource coverage or bridge slots");
             var roster=new RidgeRoster(MatchFixtures.People(count,computers:true));
             var deployment=new RidgeDeployment(roster,map,rules);
@@ -163,7 +164,26 @@ namespace Crossing
                 "Eight independent starts changed the survey or lost resource coverage.");
             Require(RidgeMap.TryBlueprint(ground.Blueprint(),out var printed) &&
                 printed.SameSurvey(ground) && printed.ActivePads==ground.ActivePads &&
-                printed.SiteTotal==ground.SiteTotal,"Public homeland survey changed in its blueprint.");
+                printed.SiteTotal==ground.SiteTotal && printed.PublicCount==ground.PublicCount &&
+                printed.Spans.ToArray().SequenceEqual(ground.Spans.ToArray()),
+                "Public homeland or crossing survey changed in its blueprint.");
+            // This occupied survey exercises real geometry. The storage
+            // checks exercise the last representable slot independently.
+            int crossing=ground.SpanCount-1;
+            var span=ground.Spans[crossing];
+            var settings=rules.ToArray();
+            int permit=GridField("outerLimit");
+            settings[permit]=RidgeMap.MaxPassages;
+            Require(RidgeConfig.TryCreate(settings,out var maximum) &&
+                maximum.OuterLimit==RidgeMap.MaxPassages &&
+                RidgeBridgePermit.Limit(ground,maximum)==ground.FieldCount,
+                "The permit ceiling must admit the full survey without creating extra field sites.");
+            settings[permit]++;
+            Require(!RidgeConfig.TryCreate(settings,out _),"Accepted more permits than the survey can represent.");
+            Require(ground.IsField(crossing) && ground.BridgeCoordinate(crossing,span.Y,span.TY) &&
+                !ground.BridgeCoordinate(ground.SpanCount,span.Y,span.TY) &&
+                !ground.BridgeCoordinate(crossing,int.MinValue,span.TY),
+                $"Invalid last field crossing or missing refusal on {ground.Code} at {crossing}");
             var game=new Duel(deployment);
             using var record=game.Record(2,1,watch:true);
             game.WatchTick();
@@ -176,6 +196,7 @@ namespace Crossing
             var cold=Duel.RestoreState(state);
             Require(playback.Fork(1).CheckpointSurvey.SameSurvey(ground) &&
                 restored.CheckpointSurvey.SameSurvey(ground) && cold.CheckpointSurvey.SameSurvey(ground) &&
+                restored.CheckpointSurvey.Spans[crossing].Equals(span) && cold.CheckpointSurvey.Spans[crossing].Equals(span) &&
                 cold.SaveState().SequenceEqual(state) && restored.SaveState().SequenceEqual(state),
                 "A cold checkpoint or replay seek lost the deployed survey.");
             cold.CheckFounderReferences();
@@ -188,6 +209,11 @@ namespace Crossing
                 Require(view.Layout.SameSurvey(ground) && decoded.Layout.SameSurvey(ground) &&
                     view.HomePad==deployment[i].Pad && ground.AcceptsHome(view.HomePad) &&
                     decoded.HomePad==view.HomePad && decoded.Layout.SameDeposits(view.Layout) &&
+                    decoded.Passages.Length==ground.SpanCount &&
+                    decoded.Passages[crossing].Built==view.Passages[crossing].Built &&
+                    decoded.Passages[crossing].Open==view.Passages[crossing].Open &&
+                    decoded.Layout.BridgeAnchor(crossing,0)==(span.X,span.Y) &&
+                    decoded.Layout.BridgeAnchor(crossing,1)==(span.TX,span.TY) &&
                     view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
                     bytes.SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
                 if(i!=0) continue;
@@ -210,6 +236,7 @@ namespace Crossing
                     catch(InvalidDataException e) when(e.Message=="Invalid disclosed homeland.") { }
                 }
             }
+            Console.WriteLine($"Coastal survey {ground.Code}, {ground.PublicCount} public and {ground.FieldCount} field crossings");
             Console.WriteLine("PASS coastal roster, every private report, cold restore, replay and inactive slot rejection");
         }
 

@@ -237,7 +237,7 @@ namespace Crossing
             {
                 int x=grid.Left+i*step,y=grid.Top+j*step;
                 if(!Inside(x,y) || grid.Height(i,j)>RidgeCoast.Water && (SurveyedDrainage(y) || !RiverWet(x,y)))continue;
-                for(int lean=-1;lean<=1;lean++)Reach(x,y,lean);
+                for(int heading=0;heading<CrossingHeadings;heading++) Reach(x,y,heading-CrossingHeadings/2);
             }
             return sites;
         }
