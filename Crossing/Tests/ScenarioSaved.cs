@@ -308,6 +308,19 @@ namespace Crossing
                     Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
                 }
 
+                internal void Direct(string id, object inputs, Duel game, string mode,
+                    Func<(byte[] Evidence, int Commands)> run, bool validEndReport)
+                {
+                    if (!required.Contains(id) || string.IsNullOrWhiteSpace(mode))
+                        throw new InvalidDataException($"Unexpected direct branch for {id}/{mode}.");
+                    var start = State(game, Details(ResolveRecipe(id), inputs));
+                    var (payload, count) = run();
+                    if (payload == null || payload.Length == 0 || count < 0)
+                        throw new InvalidDataException($"Missing direct outcome for {id}/{mode}.");
+                    Used.Add(id);
+                    Results.Add((id + "/" + mode, start, State(game, payload, validEndReport), count));
+                }
+
                 internal void End(Duel game, MatchRecording recording, RecordedMatch history)
                 {
                     if (!Active.Remove(recording, out var cut)) return;
@@ -331,16 +344,19 @@ namespace Crossing
                 // Keep each channel independent so a redacted packet mismatch
                 // cannot be mistaken for an order or authoritative-state change.
                 internal sealed record Endpoint(string Payload, string World, string Knowledge, string Reports);
-                private static Endpoint State(Duel game, byte[] extra)
+                private static Endpoint State(Duel game, byte[] extra, bool valid = true)
                 {
                     using var bytes = new MemoryStream();
                     using var writer = new BinaryWriter(bytes, Encoding.UTF8, true);
-                    string state = Hash(game.SaveState());
-                    var window = MatchKnowledge.Window(game, MatchRecording.Checkpoint(game, 0));
+                    // The invalid-state tests supply their own ordered row projection.
+                    // Bind knowledge to that projection without forging a playable checkpoint.
+                    string state = valid ? Hash(game.SaveState()) : Hash(extra);
+                    var mark = new MatchMark(game.Tick, 0, Convert.FromHexString(state), null);
+                    var window = MatchKnowledge.Window(game, mark);
                     writer.Write(window.WindowBytes);
                     window.WriteWindow(writer);
                     string knowledge = Hash(bytes.ToArray());
-                    var reports = new string[game.SeatCount];
+                    var reports = new string[valid ? game.SeatCount : 0];
                     for (int seat = 0; seat < reports.Length; seat++)
                     {
                         bytes.SetLength(0);
@@ -386,6 +402,16 @@ namespace Crossing
             internal static void CheckResult(Duel game, MatchRecording source, RecordedMatch history) =>
                 comparison.Value?.End(game, source, history);
 
+            // Forked recordings belong to the originating recipe. Direct controls
+            // exercise the owner without publishing an invalid state to a replay.
+            internal static void CompareDirect<T>(string id, T inputs, Duel game, string mode,
+                Func<(byte[] Evidence, int Commands)> run, bool validEndReport) where T : class
+            {
+                if (comparison.Value is Comparison paired)
+                    paired.Direct(id, inputs, game, mode, run, validEndReport);
+                else run();
+            }
+
             internal static void CompareCase(string key)
             {
                 if (!OwnsRecordingRoot(Home))
@@ -421,7 +447,7 @@ namespace Crossing
             }
 
             internal static (Duel Game, T Inputs) Load<T>(string id, bool startGameplay = true,
-                RidgeMap? openingTerrain = null) where T : class
+                RidgeMap? openingTerrain = null, bool compareRecording = true) where T : class
             {
                 var recipe = ResolveRecipe(id);
                 if (recipe.Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
@@ -447,7 +473,10 @@ namespace Crossing
                 // preserve the same independent plan and deposit checks in replay.
                 if (run?.Author == true && openingTerrain != null && current.Value is Scenario active)
                     active.matches.Single(t => ReferenceEquals(t.Capture, recording)).VerifiedTerrain = openingTerrain;
-                run?.Begin(id, game, values, recording);
+                if (compareRecording)
+                    run?.Begin(id, game, values, recording);
+                else if (run != null && !recipe.AtBoundary(game, values))
+                    throw new InvalidDataException($"Unexpected direct start for {id}.");
                 if (startGameplay) Scenario.StartTimedGameplay(game);
                 return (game, (T)values);
             }

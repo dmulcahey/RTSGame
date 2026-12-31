@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,7 +42,7 @@ namespace Crossing
         // Deliberate transition controls. Use sparse and dense selections,
         // invalid simultaneous jobs and an omitted live member only here.
         // No order may settle by slot or activation order after compaction.
-        internal void CheckFieldSelection()
+        internal void CheckFieldSelection(BinaryWriter witness)
         {
             units.ForSeat(0);
             int n=units.Count;
@@ -49,13 +50,18 @@ namespace Crossing
             bool Matches(bool spans)
             {
                 var rows=dueWork.Field(this,spans);
+                witness.Write(spans);
                 for(int i=0;i<units.Count;i++)
                 {
                     var u=units[i];
-                    if((spans ? u.Span>=0 : u.AimSite>=0 || u.State==Work.Fell) && rows.Next()!=i)
-                        return false;
+                    if(!(spans ? u.Span>=0 : u.AimSite>=0 || u.State==Work.Fell)) continue;
+                    int actual=rows.Next();
+                    witness.Write(actual);
+                    if(actual!=i) return false;
                 }
-                return rows.Next()<0;
+                int end=rows.Next();
+                witness.Write(end);
+                return end<0;
             }
             for(int i=n-1;i>=0;i--)
             {
@@ -83,7 +89,11 @@ namespace Crossing
             selected.Add(missing);
             var frozen=dueWork.Field(this,false);
             first.State=Work.Idle;
-            if(frozen.Next()!=0 || frozen.Next()!=n-1 || frozen.Next()>=0 || !Matches(false))
+            int head=frozen.Next(), tail=frozen.Next(), end=frozen.Next();
+            witness.Write(head);
+            witness.Write(tail);
+            witness.Write(end);
+            if(head!=0 || tail!=n-1 || end>=0 || !Matches(false))
                 throw new InvalidOperationException("Settling a row skipped its successor or kept a cancelled order");
             if(!units.Remove(first) || selected.Count!=0) throw new InvalidOperationException("Held crew retained");
             first.AimSite=0;
@@ -94,9 +104,16 @@ namespace Crossing
             // change any lower rank. Exercise that property across pages.
             var boarding=dueWork.Select(this,RidgePhase.Shelter);
             for(int i=units.Count-1;i>=0;i--)
-                if(units[i].State==Work.Board && (boarding.Previous()!=i || !units.Remove(units[i])))
-                    throw new InvalidOperationException("Wrong reverse boarding priority");
-            if(boarding.Previous()>=0 || units.Count==n) throw new InvalidOperationException("Unexpected arrivals");
+                if(units[i].State==Work.Board)
+                {
+                    int actual=boarding.Previous();
+                    witness.Write(actual);
+                    if(actual!=i || !units.Remove(units[i]))
+                        throw new InvalidOperationException("Wrong reverse boarding priority");
+                }
+            end=boarding.Previous();
+            witness.Write(end);
+            if(end>=0 || units.Count==n) throw new InvalidOperationException("Unexpected arrivals");
             first.Health=0;
             if(units.RetireDead()!=1) throw new InvalidOperationException("Missing retired active rank");
             units.ForSeat(0);
@@ -106,10 +123,39 @@ namespace Crossing
         internal int IntactPasses => dueWork.IntactPasses;
         internal int StrengthBuilds => dueWork.StrengthBuilds;
 
+        // These fields describe the state touched by the direct controls.
+        // Some combinations they leave behind are intentionally not saveable.
+        internal void WriteDueControlState(BinaryWriter writer)
+        {
+            writer.Write(Tick);
+            writer.Write((int)Phase);
+            writer.Write(Winner);
+            writer.Write(dueWork.IntactPasses);
+            writer.Write(dueWork.Rebuilds);
+            writer.Write(dueWork.LastWorkWordEmpty);
+            writer.Write(units.Count);
+            foreach(var unit in units)
+            {
+                writer.Write(unit.Id);
+                writer.Write(unit.Seat);
+                writer.Write((int)unit.Kind);
+                writer.Write(unit.Row);
+                writer.Write(unit.X);
+                writer.Write(unit.Y);
+                writer.Write(unit.Health);
+                writer.Write(unit.BuildTicks);
+                writer.Write((int)unit.State);
+                writer.Write(unit.Span);
+                writer.Write(unit.SpanEnd);
+                writer.Write(unit.AimSite);
+                writer.Write(unit.CheckAt);
+            }
+        }
+
         // Fill the actual packed casualty reader to its contact limit.
         // These deliberately overlapping idle rows never advance the world
         // or enter a recording. They exercise roster storage and settlement.
-        internal void CheckPackedCasualtyRoster()
+        internal void CheckPackedCasualtyRoster(BinaryWriter witness)
         {
             using var edit=new Scenario.Edit(this);
             units.Hot.Reserve(RidgeCapacity.Contacts);
@@ -131,13 +177,13 @@ namespace Crossing
                     rows.Count(u=>RidgeStats.Mobile(u.Kind))!=RidgeCapacity.Mobile)
                     throw new InvalidOperationException("Packed casualty control lost a live site or mobile row");
             }
-            CheckIntactRoster(true);
+            CheckIntactRoster(true,witness);
         }
 
         // Isolated invalid and boundary controls. Move the only qualifying
         // building on a bank to the final packed and ordered slot. Changing
         // only health or completion must invalidate an earlier answer.
-        internal void CheckIntactRoster(bool full)
+        internal void CheckIntactRoster(bool full,BinaryWriter witness)
         {
             int n=units.Count;
             var home=units.First(u=>u.Seat==0 && u.Kind==Hull.Base);
@@ -154,6 +200,10 @@ namespace Crossing
                 int mask=live.Where(u=>u.BuildTicks==0 && RidgeDesigns.Qualifies(u.Kind))
                     .Aggregate(0,(bits,u)=>bits|1<<u.Seat);
                 int survivors=SettleCasualties();
+                witness.Write(survivors);
+                witness.Write(IntactPasses-prior);
+                witness.Write(units.Count);
+                foreach(var unit in units) witness.Write(unit.Id);
                 if(survivors!=mask || !units.SequenceEqual(live) || IntactPasses-prior!=(intact ? 1 : 0))
                     throw new InvalidOperationException("Lost survivor, changed roster order or skipped a death");
             }
@@ -257,11 +307,10 @@ namespace Crossing
         // Removing a crew and returning it changes the ordered position
         // with no change to the population or stable identity. Relabel the
         // stale selection only in the negative control.
-        internal bool WakeAfterReentry(bool stale)
+        internal bool WakeAfterReentry(bool stale,Action<int,Directive> submit)
         {
             var crew=units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
-            if(!Apply(0,new Directive(Maneuver.Duty,crew.Id,(int)Duty.Service)))
-                throw new InvalidOperationException("Could not post the service crew");
+            submit(0,new Directive(Maneuver.Duty,crew.Id,(int)Duty.Service));
             int initial=units.Count, builds=dueWork.Rebuilds;
             void Reenter(RidgePhase phase)
             {
@@ -843,20 +892,20 @@ namespace Crossing
             Console.WriteLine("PASS due work deadlines, cooling, paid spawn and exact replay");
         }
 
-        // The deliberate invalid order and casualty mutations stay in an
-        // isolated fork. Both cases start from the same legal idle roster.
+        // Deliberate invalid orders and casualties stay outside the replay
+        // archive. Compare the actual detached branch and its observations.
         private static void CheckDueRoster(bool fieldSelection)
         {
-            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>("due-idle-roster",startGameplay:false);
+            const string id="due-idle-roster";
+            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>(id,startGameplay:false,compareRecording:false);
             Require(AtDueIdleRosterCut(game,inputs),"Wrong idle roster for the packed-page control");
-            var origin=game.CaptureCheckpoint();
-            Scenario.Isolated(() =>
+            var branch=ForkDueControl(game)();
+            RunDueControl(id,inputs,branch,fieldSelection ? "field-selection" : "partial-tail",(witness,_) =>
             {
-                var branch=origin.Restore();
                 using var reverse=RidgePreparation.Control(2,reverse:true);
-                if(fieldSelection) branch.CheckFieldSelection();
-                else branch.CheckIntactRoster(false);
-            });
+                if(fieldSelection) branch.CheckFieldSelection(witness);
+                else branch.CheckIntactRoster(false,witness);
+            },validEndReport:false);
         }
 
         private static RidgeConfig DueTailRules(bool packed) => packed ?
@@ -874,23 +923,8 @@ namespace Crossing
             AtDueStart(game,inputs,DueTailRules(packed),staged:false) &&
             Own(game,0,Hull.Base).Queued==0 && Own(game,1,Hull.Base).Queued==0;
 
-        private static void PackedCasualtyTail()
+        private static Func<Duel> ForkDueControl(Duel game)
         {
-            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>("due-tail-packed",startGameplay:false);
-            Require(AtDueTailCut(game,inputs,packed:true),"Wrong opening for the packed casualty control");
-            var origin=game.CaptureCheckpoint();
-            Scenario.Isolated(() =>
-            {
-                var full=origin.Restore();
-                full.CheckPackedCasualtyRoster();
-                Console.WriteLine($"PASS full packed casualty field at {RidgeCapacity.Contacts} rows");
-            });
-        }
-
-        private static Func<Duel> DueTailBranches()
-        {
-            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>("due-tail-ready",startGameplay:false);
-            Require(AtDueTailCut(game,inputs,packed:false),"Wrong opening for the due membership control");
             var origin=game.CaptureCheckpoint();
             var knowledge=game.CaptureKnowledge();
             return ()=>
@@ -901,29 +935,104 @@ namespace Crossing
             };
         }
 
+        private static void RunDueControl(string id,DueWorkInputs inputs,Duel game,string mode,
+            Action<BinaryWriter,Action<int,Directive>> run,bool validEndReport)
+        {
+            Scenario.Situation.CompareDirect(id,inputs,game,mode,() =>
+            {
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                var results=new List<RidgeOrderResult>();
+                int commands=0;
+                void Submit(int seat,Directive order)
+                {
+                    int tick=game.Tick;
+                    bool accepted=game.Apply(seat,order);
+                    commands++;
+                    writer.Write(tick);
+                    writer.Write(seat);
+                    DirectiveCodec.Write(writer,order);
+                    writer.Write(accepted);
+                    Require(accepted,$"Due work rejected {order.Action} from seat {seat} at tick {tick}");
+                }
+                void Observe(RidgeOrderResult result) => results.Add(result);
+                game.OrderChanged+=Observe;
+                try
+                {
+                    using var timed=Scenario.TimedGameplay(game,mode);
+                    run(writer,Submit);
+                }
+                finally { game.OrderChanged-=Observe; }
+                writer.Write(results.Count);
+                foreach(var result in results)
+                {
+                    writer.Write(result.Tick);
+                    writer.Write(result.Seat);
+                    writer.Write(result.Unit);
+                    writer.Write((int)result.Stage);
+                    writer.Write((int)result.Reason);
+                    writer.Write(result.Ticket);
+                    writer.Write(result.Alloy);
+                    writer.Write(result.Rare);
+                    writer.Write(result.Actor);
+                    writer.Write(result.Pending);
+                }
+                if(!validEndReport) game.WriteDueControlState(writer);
+                writer.Flush();
+                return (bytes.ToArray(),commands);
+            },validEndReport);
+        }
+
+        private static void PackedCasualtyTail()
+        {
+            const string id="due-tail-packed";
+            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>(id,startGameplay:false,compareRecording:false);
+            Require(AtDueTailCut(game,inputs,packed:true),"Wrong opening for the packed casualty control");
+            var full=ForkDueControl(game)();
+            RunDueControl(id,inputs,full,"packed-tail",(witness,_) => full.CheckPackedCasualtyRoster(witness),
+                validEndReport:false);
+            Console.WriteLine($"PASS full packed casualty field at {RidgeCapacity.Contacts} rows");
+        }
+
+        private const string DueNeutralCut="due-tail-ready";
+
+        private static (Func<Duel> Fork,DueWorkInputs Inputs) DueTailBranches()
+        {
+            var (game,inputs)=Scenario.Situation.Load<DueWorkInputs>(DueNeutralCut,startGameplay:false,compareRecording:false);
+            Require(AtDueTailCut(game,inputs,packed:false),"Wrong opening for the due membership control");
+            return (ForkDueControl(game),inputs);
+        }
+
         private static void LinkedProducerDeaths()
         {
-            var branch=DueTailBranches();
-            Scenario.Isolated(() =>
+            var (fork,inputs)=DueTailBranches();
+            var game=fork();
+            RunDueControl(DueNeutralCut,inputs,game,"linked-producers",(_,submit) =>
             {
-                var game=branch();
                 for(int seat=0;seat<game.SeatCount;seat++)
-                    Order(game,seat,Maneuver.Train,Own(game,seat,Hull.Base).Id,(int)Hull.Worker);
+                    submit(seat,new Directive(Maneuver.Train,Own(game,seat,Hull.Base).Id,(int)Hull.Worker));
                 game.CheckLinkedDeaths();
-                Console.WriteLine("PASS linked producer deaths");
-            });
+            },validEndReport:true);
+            Console.WriteLine("PASS linked producer deaths");
         }
 
         private static void StaleMembership()
         {
-            var branch=DueTailBranches();
-            Scenario.Isolated(() =>
+            var (fork,inputs)=DueTailBranches();
+            bool Wake(bool stale)
             {
-                bool staleWoke=branch().WakeAfterReentry(true);
-                bool currentWoke=branch().WakeAfterReentry(false);
-                Require(!staleWoke && currentWoke,"Stale membership was not detected");
-                Console.WriteLine("PASS stale reentry control");
-            });
+                var game=fork();
+                bool woke=false;
+                RunDueControl(DueNeutralCut,inputs,game,stale ? "stale" : "current",(witness,submit) =>
+                {
+                    woke=game.WakeAfterReentry(stale,submit);
+                    witness.Write(woke);
+                },validEndReport:true);
+                return woke;
+            }
+            bool staleWoke=Wake(true), currentWoke=Wake(false);
+            Require(!staleWoke && currentWoke,"Stale membership was not detected");
+            Console.WriteLine("PASS stale reentry control");
         }
     }
 }
