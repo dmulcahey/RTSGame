@@ -568,10 +568,27 @@ class BatchEditor(unittest.TestCase):
     def test_helper_failure_needs_native_cleanup_even_without_pipeline(self):
         # The import reader uses the same check without a Pipeline server.
         editor = Editor(self.project)
-        editor.log = self.logs / "import.log"
-        event = self.pipeline_startup(editor) + "CodeReloadManager destroyed\n" + self.upm_pipe
-        with self.assertRaisesRegex(ValueError, "uncaught exception"):
-            editor_pipeline.verify_editor_log(event, self.project)
+        editor.log = self.logs / "Cleanup mono" / "import.log"
+        startup, restart = self.pipeline_startup(editor).rsplit("[Pipeline] ", 1)
+        restart = "[Pipeline] " + restart
+        cleanup = "Cleanup mono\n"
+        destroyed = "CodeReloadManager destroyed\n"
+        for name, text in (
+            ("missing cleanup", startup + destroyed),
+            ("shutdown before startup", cleanup + destroyed + startup),
+            ("cleanup before startup", cleanup + startup + destroyed),
+            ("restart after shutdown", startup + cleanup + destroyed + restart),
+            ("repeated cleanup", startup + cleanup + cleanup + destroyed),
+            ("repeated destruction", startup + cleanup + destroyed + destroyed),
+            ("second engine", startup + cleanup + "Initialize engine version: 6000.7.1f1 (abc)\n" +
+             cleanup + destroyed),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "uncaught exception"):
+                editor_pipeline.verify_editor_log(text + self.upm_pipe, self.project, log=editor.log)
+        with patch("sys.stderr", new_callable=io.StringIO) as report:
+            editor_pipeline.verify_editor_log(startup + cleanup + destroyed + self.upm_pipe,
+                                              self.project, log=editor.log)
+            self.assertIn("EPIPE after Editor shutdown", report.getvalue())
 
     def test_pipeline_rejects_incomplete_or_foreign_shutdown(self):
         upm = self.upm_pipe

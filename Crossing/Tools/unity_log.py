@@ -32,7 +32,12 @@ def verify_editor_log(text, project, *, log=None, engine=None):
         failure = (r"\[Unity Package Manager \(Upm\)\]\n" + re.escape(fatal) +
                    r"\n  Error: write EPIPE\n(?:    at [^\n]+\n)*    at [^\n]+ \{\n"
                    r"  errno: -32,\n  code: 'EPIPE',\n  syscall: 'write'\n\}\s*")
-        if (not marker or "Cleanup mono" not in prefix.splitlines() or text.count(fatal) != 1
+        startup = max(i for i, line in enumerate(lines) if line == projects[0] or line.lstrip().startswith(
+            ("Batch mode:", "Initialize engine version:", "[Pipeline] Pipeline started (")))
+        shutdown = prefix.splitlines()
+        if (not marker or len(engines) != 1 or shutdown.count("Cleanup mono") != 1
+                or startup >= shutdown.index("Cleanup mono") or "CodeReloadManager destroyed" in shutdown
+                or text.count(fatal) != 1
                 or not re.search("(?m)^" + failure + r"\Z", event)):
             raise ValueError("Editor log records an uncaught exception. Inspect the affected process.")
         print("Unity Package Manager reported EPIPE after Editor shutdown.", file=sys.stderr)
