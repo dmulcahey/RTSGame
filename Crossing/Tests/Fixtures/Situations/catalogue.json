@@ -459,6 +459,9 @@
     "RIDGE_MANAGED.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
     ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions": [
+      "standing-interactions-guard-sight-0"
+    ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -856,6 +859,9 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions": [
+      "standing-interactions-guard-sight-0"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

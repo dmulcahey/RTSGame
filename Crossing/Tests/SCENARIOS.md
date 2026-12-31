@@ -266,3 +266,11 @@ preparation remains red. Its conversion can be qualified separately only
 when the restored ordinary test reproduces the same actual failure and its
 recorded history is independently equivalent. Do not redraw until a green
 result or mark an actual failure expected to pass.
+
+For generic timeline preparations, the original execution writes the final
+four-file typed fixture directly. No intermediate schema/export is required.
+The converter replaces only qualified preparation variants with the saved
+situation and preserves the assertion suffix; unexecuted variants retain
+their original preparation. For an aggregate that fails before later cuts,
+validate the reached member against its original recorded failure and
+retain the aggregate's ordinary red result. Never redraw to obtain a pass.

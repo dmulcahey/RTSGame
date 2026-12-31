@@ -19,6 +19,7 @@ namespace Crossing
                   fixture capture SUITE.CASE --output DIRECTORY
                   fixture compare SUITE.CASE [SUITE.CASE ...]
                   fixture compare-failure SUITE.CASE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
+                  fixture compare-aggregate-failure SUITE.CASE RECIPE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
@@ -253,12 +254,14 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 }
                             }
                         }
-                        else if (action == "compare-failure")
+                        else if (action is "compare-failure" or "compare-aggregate-failure")
                         {
-                            string key = a.Word(), original = a.Word(), restored = a.Word();
+                            string key = a.Word();
+                            string? member = action == "compare-aggregate-failure" ? a.Word() : null;
+                            string original = a.Word(), restored = a.Word();
                             string oldCut = a.Word(), newCut = a.Word();
                             a.End();
-                            CompareFailureEvidence(key, original, restored, oldCut, newCut);
+                            CompareFailureEvidence(key, original, restored, oldCut, newCut, member);
                         }
                         else if (action == "compare")
                         {
@@ -648,8 +651,9 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
         // This command certifies a red conversion, never a passing test.
         // Both case bundles came from independent actual assertion runs.
         private static void CompareFailureEvidence(string key, string original, string restored,
-            string originalPreparation, string restoredPreparation)
+            string originalPreparation, string restoredPreparation, string? member = null)
         {
+            bool aggregate = member != null;
             original = Path.GetFullPath(original);
             restored = Path.GetFullPath(restored);
             if (Physical(new DirectoryInfo(original)) == Physical(new DirectoryInfo(restored)))
@@ -657,9 +661,13 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             var pieces = key.Split('.', 2);
             using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), Limit));
             if (pieces.Length != 2 || !Checks.CanRecordCase(pieces[0], pieces[1]) ||
-                !catalogue.RootElement.GetProperty("cases").TryGetProperty(key, out var group) || group.GetArrayLength() != 1 ||
-                group[0].GetString() is not string id || !Scenario.Situation.Known(id))
-                throw new InvalidDataException("Expected one registered converted failure case.");
+                !catalogue.RootElement.GetProperty("cases").TryGetProperty(key, out var group) ||
+                !aggregate && group.GetArrayLength() != 1)
+                throw new InvalidDataException("Expected a registered converted failure case.");
+            string? chosen = member ?? group[0].GetString();
+            if (chosen is not string id || !Scenario.Situation.Known(id) ||
+                !group.EnumerateArray().Any(row => row.GetString() == id))
+                throw new InvalidDataException("Invalid converted member of failure case.");
 
             static bool Same(JsonElement a, JsonElement b, string field) =>
                 a.GetProperty(field).GetRawText() == b.GetProperty(field).GetRawText();
@@ -668,7 +676,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             {
                 Private(folder);
                 string[] leaves = { "case.json", "checkpoint.rcm", "failure.json", "history.rcm", "managed.json", "recent.json" };
-                if (!leaves.SequenceEqual(Directory.GetFileSystemEntries(folder).Select(Path.GetFileName)
+                if (!leaves.SequenceEqual(Directory.GetFiles(folder).Select(Path.GetFileName)
                     .OrderBy(name => name, StringComparer.Ordinal)))
                     throw new InvalidDataException("Unsupported, incomplete or divergent failed case bundle.");
                 byte[] input = Read(Path.Combine(folder,"case.json"), Limit);
@@ -677,22 +685,50 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 using var failure = ScenarioScript.Document(Text(Read(Path.Combine(folder,"failure.json"), Limit)));
                 var row = document.RootElement;
                 var fault = failure.RootElement;
+                int count = row.GetProperty("matches").GetInt32();
                 if (row.GetProperty("format").GetInt32() != 2 || row.GetProperty("suite").GetString() != pieces[0] ||
-                    row.GetProperty("family").GetString() != pieces[1] || row.GetProperty("matches").GetInt32() != 1 ||
-                    row.GetProperty("hosts").GetInt32() != 0 || fault.GetProperty("related").GetBoolean() ||
+                    row.GetProperty("family").GetString() != pieces[1] ||
+                    (aggregate ? count < 2 : count != 1) ||
+                    row.GetProperty("hosts").GetInt32() != 0 || fault.GetProperty("related").GetBoolean() != aggregate ||
                     row.GetProperty("reproduce").GetString() != "Tools/scenario.sh suite " + pieces[0] ||
                     pin.RootElement.GetProperty("format").GetInt32() != 1 ||
-                    pin.RootElement.GetProperty("evidence").GetString() != Evidence(folder,1,input,false).Seal)
+                    pin.RootElement.GetProperty("evidence").GetString() != Evidence(folder,count,input,false).Seal)
                     throw new InvalidDataException("Changed pinned failed case ownership.");
+                var related = Directory.GetDirectories(folder).Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+                if (!related.SetEquals(Enumerable.Range(1,count-1).Select(i => "related-" + i)))
+                    throw new InvalidDataException("Unexpected related failure histories.");
+                foreach (string? child in related)
+                {
+                    var dir = Path.Combine(folder,child!);
+                    if (Directory.GetDirectories(dir).Length != 0 ||
+                        !new[] {"checkpoint.rcm","failure.json","history.rcm","recent.json"}.SequenceEqual(
+                            Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(name => name,StringComparer.Ordinal)))
+                        throw new InvalidDataException("Unexpected related failure content.");
+                }
                 foreach (string field in new[] { "expected", "actual", "message" })
                     if (!Same(row,fault,field)) throw new InvalidDataException("Inconsistent actual failure identity.");
                 return (row.Clone(), fault.Clone());
             }
             var a = EvidenceRow(original);
             var b = EvidenceRow(restored);
-            if (a.Case.GetProperty("origin").GetString() == id || b.Case.GetProperty("origin").GetString() != id)
+            if (aggregate)
+            {
+                // Aggregate failures lack a focused source. Require the actual
+                // restored primary match to name the selected converted member
+                // and independently verify that it contains its exact cut.
+                string? name = a.Case.GetProperty("name").GetString();
+                if (a.Case.GetProperty("origin").ValueKind != JsonValueKind.Null ||
+                    b.Case.GetProperty("origin").ValueKind != JsonValueKind.Null || name == null ||
+                    a.Failure.GetProperty("name").GetString() == name + " · " + id ||
+                    a.Failure.GetProperty("name").GetString()?.StartsWith(name + " · ",StringComparison.Ordinal) != true ||
+                    b.Failure.GetProperty("name").GetString() != name + " · " + id ||
+                    a.Failure.GetProperty("failingTick").ValueKind != JsonValueKind.Null ||
+                    b.Failure.GetProperty("failingTick").ValueKind != JsonValueKind.Null)
+                    throw new InvalidDataException("Need the selected original and restored aggregate failure member.");
+            }
+            else if (a.Case.GetProperty("origin").GetString() == id || b.Case.GetProperty("origin").GetString() != id)
                 throw new InvalidDataException("Need original author and actual restored fixture failure.");
-            foreach (string field in new[] { "name", "suite", "family", "controls", "expected", "actual", "message" })
+            foreach (string field in new[] { "name", "suite", "family", "matches", "controls", "expected", "actual", "message" })
                 if (!Same(a.Case,b.Case,field)) throw new InvalidDataException($"Changed failed case {field}.");
             foreach (string field in new[] { "reason", "expected", "actual", "message", "failingTick", "operation",
                 "lastValidOperation", "checkpoint", "checkpointOperation" })
@@ -704,7 +740,8 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             foreach (var property in aRecording.EnumerateObject())
                 if (property.Name != "FingerprintCount" && !Same(aRecording,bRecording,property.Name))
                     throw new InvalidDataException($"Changed failure recording {property.Name}.");
-            int tick = a.Failure.GetProperty("failingTick").GetInt32();
+            int tick = aggregate ? aRecording.GetProperty("EndTick").GetInt32() :
+                a.Failure.GetProperty("failingTick").GetInt32();
             int applied = a.Failure.GetProperty("operation").GetInt32();
             if (a.Failure.GetProperty("lastValidOperation").GetInt32() != applied ||
                 aRecording.GetProperty("EndTick").GetInt32() != tick ||
@@ -718,7 +755,11 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 a.Failure.GetProperty("checkpoint").GetInt32(), a.Failure.GetProperty("checkpointOperation").GetInt32(),
                 aRecording.GetProperty("FingerprintCount").GetInt32(), bRecording.GetProperty("FingerprintCount").GetInt32(),
                 aRecording.GetProperty("FinalFingerprint").GetString() ?? throw new InvalidDataException("Missing failure fingerprint."), checkpoint);
-            Console.WriteLine($"RED_EQUIVALENT {key} tick={tick} operation={applied} extraCutFingerprints={extra}; both gameplay executions remain red.");
+            // The generic capture already wrote final canonical inputs. Prove
+            // that those independently regenerate the same saved prefix once;
+            // do not rerun the original whole assertion-bearing aggregate.
+            if (aggregate) Scenario.Situation.VerifySaved(restoredPreparation);
+            Console.WriteLine($"RED_EQUIVALENT {key}{(aggregate ? "/" + id : "")} tick={tick} operation={applied} extraCutFingerprints={extra}; both gameplay executions remain red.");
         }
 
         private static void Regress(string folder, string? output, bool native)

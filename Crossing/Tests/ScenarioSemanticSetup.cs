@@ -17,6 +17,10 @@ namespace Crossing
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
         [JsonDerivedType(typeof(CharterPreparation), "charter")]
         [JsonDerivedType(typeof(ActorPreparation), "actor")]
+        [JsonDerivedType(typeof(StageReachPreparation), "stage-reach")]
+        [JsonDerivedType(typeof(StrikeSitePreparation), "strike-site")]
+        [JsonDerivedType(typeof(DamagePostPreparation), "damage-post")]
+        [JsonDerivedType(typeof(SetObserverFixturePreparation), "set-observer-fixture")]
         internal abstract record PreparationOperation(int Tick, int InputIndex, string FixtureSha256);
 
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -26,6 +30,22 @@ namespace Crossing
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
         internal sealed record ActorPreparation(int Tick, int InputIndex, string FixtureSha256,
             int Seat, Hull Kind, int X, int Y, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageReachPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int ActorId, int X, int Y) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StrikeSitePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record DamagePostPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id, int Hp) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record SetObserverFixturePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Id, int X, int Y) : PreparationOperation(Tick, InputIndex, FixtureSha256);
 
         // Narrow, test-only adapter for ProjectRoad preparation. All other
         // fixture operations remain unsupported until explicitly represented.
@@ -69,14 +89,14 @@ namespace Crossing
                     operations.Add(operation);
                 }
 
-                internal PreparationOperation[] Finish(Duel game)
+                internal PreparationOperation[] Finish(Duel game, bool terminalFixture = true)
                 {
                     Bind(game);
                     if (!game.Participants.Paired)
                         throw new InvalidDataException("Semantic ProjectRoad preparation requires an ordinary pair.");
                     var current = Recording(game);
                     var result = operations.ToArray();
-                    VerifyFixtureHistory(current.Capture(), result);
+                    VerifyFixtureHistory(current.Capture(), result, terminalFixture:terminalFixture);
                     finished = true;
                     return result;
                 }
@@ -147,9 +167,26 @@ namespace Crossing
                     CompletedFixture(game, point.Recording, point.Tick, point.Cursor), seat, kind, x, y, id));
             }
 
-            internal static void VerifyFixtureHistory(RecordedMatch source, PreparationOperation[] operations,
-                bool sameOutputVersion = true)
+            internal static void RecordGenerated(CapturePoint point, Duel game,
+                Func<int, int, string, PreparationOperation> create)
             {
+                if (!ReferenceEquals(point.Game, game))
+                    throw new InvalidDataException("Changed generated semantic fixture owner.");
+                point.Owner.Add(game, create(point.Tick, point.Cursor,
+                    CompletedFixture(game, point.Recording, point.Tick, point.Cursor)));
+            }
+
+            internal static void VerifyFixtureHistory(RecordedMatch source, PreparationOperation[] operations,
+                bool sameOutputVersion = true, bool terminalFixture = true)
+            {
+                if (!terminalFixture && operations is { Length:0 } && !source.Staged &&
+                    !source.StagedAtStart && source.StartTick == 0)
+                {
+                    for (int i = 0; i < source.InputCount; ++i)
+                        if (source.Input(i).Origin == InputOrigin.Fixture)
+                            throw new InvalidDataException("Missing semantic fixture operations.");
+                    return;
+                }
                 if (operations == null || operations.Length == 0 || source.StagedAtStart ||
                     !source.Staged || source.StartTick != 0)
                     throw new InvalidDataException("Expected an originally ordinary, subsequently staged preparation.");
@@ -173,7 +210,7 @@ namespace Crossing
                 // An unintended suffix command or simulation step is not
                 // preparation and may not sneak into the captured recipe.
                 var last = operations[^1];
-                if (last.InputIndex != source.InputCount - 1 || last.Tick != source.EndTick)
+                if (terminalFixture && (last.InputIndex != source.InputCount - 1 || last.Tick != source.EndTick))
                     throw new InvalidDataException("Semantic preparation includes work after its final fixture cut.");
             }
 
@@ -191,6 +228,14 @@ namespace Crossing
                         return;
                     case ActorPreparation actor when (uint)actor.Seat < (uint)seats &&
                         Enum.IsDefined(actor.Kind) && actor.ActorId > 0:
+                        return;
+                    case StageReachPreparation op when op.ActorId > 0:
+                        return;
+                    case StrikeSitePreparation op when op.Id > 0:
+                        return;
+                    case DamagePostPreparation op when op.Id > 0:
+                        return;
+                    case SetObserverFixturePreparation op when op.Id > 0:
                         return;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");
@@ -219,6 +264,18 @@ namespace Crossing
                         int id = game.StageLandmarkActor(actor.Seat, actor.Kind, actor.X, actor.Y);
                         if (id != actor.ActorId)
                             throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case StageReachPreparation op:
+                        game.StageReach(op.ActorId, (op.X, op.Y));
+                        break;
+                    case StrikeSitePreparation op:
+                        game.StrikeSite(op.Id);
+                        break;
+                    case DamagePostPreparation op:
+                        game.DamagePost(op.Id, op.Hp);
+                        break;
+                    case SetObserverFixturePreparation op:
+                        game.SetObserverFixture(op.Id, (op.X, op.Y));
                         break;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");

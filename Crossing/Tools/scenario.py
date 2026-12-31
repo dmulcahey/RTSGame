@@ -1158,19 +1158,21 @@ def capture_destination(output):
 
 
 def capture_case_inputs(key):
-    """Bind one provisional recipe without requiring its missing fixture."""
+    """Bind all exact provisional cuts owned by one ordinary case."""
     from workspace import SITUATION_CATALOGUE
 
     require_scope("local", {key.partition(".")[0]})
     source = PROJECT / Path(SITUATION_CATALOGUE).relative_to("Crossing")
     seal = digest(source)
     catalogue = situation_catalogue()
-    if key not in catalogue or len(catalogue[key]) != 1:
-        raise ValueError("Expected one registered provisional situation")
-    fixture = source.parent / catalogue[key][0]
-    if fixture.exists() or fixture.is_symlink():
-        raise ValueError("A capture must not replace or redraw an existing fixture")
-    return catalogue[key][0], {source: seal, **{file: digest(file) for file in scenario_sources(catalogue[key])}}
+    if key not in catalogue or not catalogue[key]:
+        raise ValueError("Expected registered provisional situations")
+    recipes = tuple(catalogue[key])
+    for recipe in recipes:
+        fixture = source.parent / recipe
+        if fixture.exists() or fixture.is_symlink():
+            raise ValueError("A capture must not replace or redraw an existing fixture")
+    return recipes, {source: seal, **{file: digest(file) for file in scenario_sources(recipes)}}
 
 
 def capture_inputs(args):
@@ -1195,10 +1197,10 @@ def capture_group_members(keys):
         raise ValueError("Expected distinct registered saved situation cases")
     recipes, members = {}, []
     for key in keys:
-        recipe, runtime = capture_case_inputs(key)
-        if recipe in recipes.values():
+        ids, runtime = capture_case_inputs(key)
+        if {name for group in recipes.values() for name in group}.intersection(ids):
             raise ValueError("A capture group must not draw the same provisional recipe twice")
-        recipes[key] = recipe
+        recipes[key] = ids
         members.append((key, runtime))
     return members, group_union(members), recipes
 
@@ -1245,24 +1247,26 @@ def capture_result(folder, key, *, original):
     return result, assertions
 
 
-def preserve_capture(key, recipe, destination, evidence):
+def preserve_capture(key, recipes, destination, evidence):
     from workspace import SITUATION_FILES, unique
 
     require_case_directory(destination)
-    fixture = destination / recipe
-    require_case_directory(fixture)
-    if ({path.name for path in destination.iterdir()} != {fixture.name}
-            or {path.name for path in fixture.iterdir()} != set(SITUATION_FILES)):
+    if {path.name for path in destination.iterdir()} != set(recipes):
         raise ValueError("Invalid capture candidate membership")
-    for leaf in SITUATION_FILES:
-        require_case_file(fixture / leaf)
-    source = json.loads((fixture / "source.json").read_bytes(), object_pairs_hook=unique)
-    if (source.get("recipe") != fixture.name or source.get("origin") != "simulator-generated"
-            or any(source.get(field) != digest(fixture / leaf).upper()
-                   for field, leaf in (("archiveSha256", "original.rcm"),
-                                       ("inputsSha256", "inputs.json"),
-                                       ("expectedSha256", "expected.json")))):
-        raise ValueError("Changed capture candidate provenance")
+    for recipe in recipes:
+        fixture = destination / recipe
+        require_case_directory(fixture)
+        if {path.name for path in fixture.iterdir()} != set(SITUATION_FILES):
+            raise ValueError("Invalid capture candidate membership")
+        for leaf in SITUATION_FILES:
+            require_case_file(fixture / leaf)
+        source = json.loads((fixture / "source.json").read_bytes(), object_pairs_hook=unique)
+        if (source.get("recipe") != fixture.name or source.get("origin") != "simulator-generated"
+                or any(source.get(field) != digest(fixture / leaf).upper()
+                       for field, leaf in (("archiveSha256", "original.rcm"),
+                                           ("inputsSha256", "inputs.json"),
+                                           ("expectedSha256", "expected.json")))):
+            raise ValueError("Changed capture candidate provenance")
     result = capture_result(evidence, key, original=True)
     retained = destination / "evidence"
     retained.mkdir(mode=0o700)

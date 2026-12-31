@@ -324,8 +324,10 @@ class Batches(unittest.TestCase):
             target = Path(external) / "captured"
             args = ["fixture", "capture", "M.A", "--output", str(target)]
             self.assertEqual(scenario.capture_inputs(args), {catalogue: scenario.digest(catalogue)})
+            self.assertEqual(scenario.capture_case_inputs("M.B"),
+                             (("beta", "gamma"), {catalogue: scenario.digest(catalogue)}))
             for bad in (args[:-1] + ["relative"], args[:-1] + [str(self.root / "output")],
-                        ["fixture", "capture", "M.B", "--output", str(target)]):
+                        ["fixture", "capture", "M.Unknown", "--output", str(target)]):
                 with self.assertRaises(ValueError):
                     scenario.capture_inputs(bad)
             target.mkdir()
@@ -335,6 +337,9 @@ class Batches(unittest.TestCase):
             self.situation_bundle(catalogue, "alpha")
             with self.assertRaisesRegex(ValueError, "replace or redraw"):
                 scenario.capture_inputs(args)
+            self.situation_bundle(catalogue, "gamma")
+            with self.assertRaisesRegex(ValueError, "replace or redraw"):
+                scenario.capture_case_inputs("M.B")
 
     def test_saved_capture_group_exact_membership_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "M.Alias": ["alpha"]})
@@ -344,7 +349,7 @@ class Batches(unittest.TestCase):
             args = ["fixture", "capture", "M.A", "M.B", "--output", str(target)]
             selected, output = scenario.capture_group_inputs(args)
             self.assertEqual(output, target)
-            self.assertEqual(selected[2], {"M.A": "alpha", "M.B": "beta"})
+            self.assertEqual(selected[2], {"M.A": ("alpha",), "M.B": ("beta",)})
             self.assertEqual(selected[1], {catalogue: scenario.digest(catalogue)})
             for key, reason in (("M.A", "distinct"), ("M.Alias", "same provisional"),
                                 ("M.Unknown", "registered provisional"), ("DUEL_MANAGED.X", "Long checks require")):
@@ -396,7 +401,7 @@ class Batches(unittest.TestCase):
                         stdout.write(f"CAPTURED {'M.B' if mode == 'wrong-marker' and key == 'M.A' else key} branches=1 commands=1\n".encode())
                         if key != "M.A" or mode != "false-success":
                             destination.mkdir()
-                            fixture = self.situation_bundle(destination / "catalogue.json", selected[2][key])
+                            fixture = self.situation_bundle(destination / "catalogue.json", selected[2][key][0])
                             (fixture / "source.json").write_text(json.dumps(dict(recipe=fixture.name, origin="simulator-generated",
                                 archiveSha256=scenario.digest(fixture / "original.rcm").upper(),
                                 inputsSha256=scenario.digest(fixture / "inputs.json").upper(),
@@ -459,7 +464,7 @@ class Batches(unittest.TestCase):
             scenario.compare_captured_result(first, restored, "M.A")
 
     def test_single_capture_preserves_actual_verified_history(self):
-        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"]})
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha", "beta"]})
         self.scenario_sources({})
         with tempfile.TemporaryDirectory() as external, patch.object(scenario, "PROJECT", self.root):
             destination = Path(external).resolve() / "captured"
@@ -469,11 +474,12 @@ class Batches(unittest.TestCase):
                 self.assertEqual(command,args)
                 self.assertFalse(destination.exists())
                 destination.mkdir()
-                bundle = self.situation_bundle(destination / "catalogue.json", "alpha")
-                (bundle / "source.json").write_text(json.dumps(dict(recipe="alpha", origin="simulator-generated",
-                    archiveSha256=scenario.digest(bundle / "original.rcm").upper(),
-                    inputsSha256=scenario.digest(bundle / "inputs.json").upper(),
-                    expectedSha256=scenario.digest(bundle / "expected.json").upper())))
+                for recipe in ("alpha", "beta"):
+                    bundle = self.situation_bundle(destination / "catalogue.json", recipe)
+                    (bundle / "source.json").write_text(json.dumps(dict(recipe=recipe, origin="simulator-generated",
+                        archiveSha256=scenario.digest(bundle / "original.rcm").upper(),
+                        inputsSha256=scenario.digest(bundle / "inputs.json").upper(),
+                        expectedSha256=scenario.digest(bundle / "expected.json").upper())))
                 completed = Path(env["CROSSING_CASE_RECORD_DIR"]) / "simulator/completed"
                 completed.mkdir(parents=True)
                 (completed / "full.rcm").write_bytes(b"actual original recording")
@@ -481,6 +487,7 @@ class Batches(unittest.TestCase):
                 return 0
             with patch.object(scenario, "invoke", invoke), patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(scenario.compare_situation(self.root / "Checks.dll",args,runtime),0)
+            self.assertEqual({p.name for p in destination.iterdir()},{"alpha","beta","evidence"})
             self.assertEqual((destination/"evidence/records/simulator/completed/full.rcm").read_bytes(), b"actual original recording")
             self.assertEqual(scenario.capture_result(destination/"evidence","M.A",original=True)[0]["count"],1)
 

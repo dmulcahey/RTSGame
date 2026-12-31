@@ -10,6 +10,15 @@ namespace Crossing
     {
         internal void SetObserverFixture(int id, (int X,int Y) p)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            SetObserverFixtureSemanticCore(id, p);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.SetObserverFixturePreparation(tick, cursor, sha, id, p.X, p.Y));
+        }
+
+        private void SetObserverFixtureSemanticCore(int id, (int X,int Y) p)
+        {
             using var edit = new Scenario.Edit(this);
             var u=Find(id)!;
             if (layout.Blocked(p.X,p.Y)) throw new InvalidOperationException("Fixture point is blocked");
@@ -84,7 +93,9 @@ namespace Crossing
             Require(Actor(d,seat,yard).Queued==0 && d.View(seat).Stock==paid,"second debit on release");
         }
 
-        private static void GuardSight(int seat)
+        internal sealed record GuardSightOutputs(int GuardId, int RivalId, int RivalX, int RivalY, int PostX, int PostY);
+
+        internal static (Duel Game,GuardSightOutputs Outputs) AuthorGuardSight(int seat)
         {
             var d=DeployedMatch();
             var g=Own(d,seat,Hull.Patrol);
@@ -99,6 +110,24 @@ namespace Crossing
                 v.Layout.FireLine(x,y,x+gap,y));
             d.SetObserverFixture(g.Id,post);
             d.SetObserverFixture(rival.Id,(post.X+gap,post.Y));
+            return (d,new GuardSightOutputs(g.Id,rival.Id,rival.X,rival.Y,post.X,post.Y));
+        }
+
+        internal static bool AtGuardSightCut(Duel d,GuardSightOutputs value,int seat) =>
+            d.Tick==0 && d.StagedSource && value.GuardId!=value.RivalId &&
+            Actor(d,seat,value.GuardId) is { Kind:Hull.Patrol } guard && guard.Seat==seat &&
+            (guard.X,guard.Y)==(value.PostX,value.PostY) &&
+            Actor(d,1-seat,value.RivalId) is { Kind:Hull.Patrol } rival && rival.Seat==1-seat &&
+            rival.Y==value.PostY && rival.X==value.PostX+d.View(seat).Layout.Scale.Gap(guard.Kind,rival.Kind);
+
+        private static void GuardSight(int seat)
+        {
+            var (d,values)=seat==0
+                ? Scenario.Situation.LoadTimeline<GuardSightOutputs>("standing-interactions-guard-sight-0")
+                : AuthorGuardSight(seat);
+            var g=new { Id=values.GuardId };
+            var rival=(Id:values.RivalId,X:values.RivalX,Y:values.RivalY);
+            var post=(X:values.PostX,Y:values.PostY);
             d.Step();
             Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
                 "Armed-only guard failed to acquire and strike the rival");

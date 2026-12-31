@@ -17,7 +17,7 @@ namespace Crossing
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
                 string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
-                Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
+                Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale, bool CaptureTimeline = false);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
@@ -106,7 +106,7 @@ namespace Crossing
                     host:true, yields:inputs.Deposits.Select(row => row.YieldCode).ToArray());
             }
 
-            private static Duel AuthorOpening(OpeningInputs inputs)
+            private static Duel CreateOpening(OpeningInputs inputs)
             {
                 if (!RidgeConfig.TryCreate(inputs.Rules, out var rules) ||
                     !Enum.IsDefined(inputs.West) || !Enum.IsDefined(inputs.East) || inputs.West == inputs.East ||
@@ -117,6 +117,12 @@ namespace Crossing
                     throw new InvalidDataException("Invalid requested opening draw.");
                 var game = Scenario.Open(Arena.Ridge, inputs.West, inputs.East, rules, inputs.Solo, survey,
                     deployments:inputs.RequestedDraw, freePlacement:inputs.FreePlacement);
+                return game;
+            }
+
+            private static Duel AuthorOpening(OpeningInputs inputs)
+            {
+                var game = CreateOpening(inputs);
                 foreach (int seat in inputs.ReadySeats)
                     if (!game.Apply(seat, new Directive(Maneuver.Commit, 1)))
                         throw new InvalidDataException("Opening readiness was refused.");
@@ -210,6 +216,71 @@ namespace Crossing
                 var authored = AuthorOpening(inputs);
                 VerifyEquivalent(id, game, authored);
                 Save(Path.GetFullPath(output), JsonSerializer.SerializeToUtf8Bytes(inputs, Shapes));
+            }
+
+            [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+            private sealed record TimelineInputs<T>(OpeningInputs Opening, PreparationTimeline Timeline, T Outputs) where T : class;
+
+            // The temporary author is the exact original prefix. Its first real
+            // execution produces the final canonical recipe; no second draw,
+            // provisional shape, metadata rewrite or family-specific replay.
+            private static Recipe DefineTimeline<T>(string id, string boundary, Func<Duel,T,bool> atBoundary,
+                Func<(Duel Game,T Outputs)>? original = null) where T : class =>
+                Define<TimelineInputs<T>>(() =>
+                {
+                    if (original != null)
+                    {
+                        using var semantic = SemanticSetup.BeginCapture();
+                        var (game, outputs) = original();
+                        if (game.Recording is not MatchRecording recording ||
+                            game.Deployment is not RidgeDeployment deployment || game.Solo)
+                            throw new InvalidDataException("Unsupported original timeline opening.");
+                        var operations = semantic.Finish(game, terminalFixture:false);
+                        var cut = recording.Capture();
+                        var timeline = PreparationTimeline.Capture(cut, operations);
+                        var cursor = cut.Timeline.Open(cut.Timeline.At(0, 0));
+                        var ground = cursor.VerifiedGame.CheckpointTerrain.DepositGround();
+                        if (cut.InputCount < RidgeCapacity.PairedSeats)
+                            throw new InvalidDataException("Missing paired readiness.");
+                        for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
+                        {
+                            var row = cut.Input(seat);
+                            if (row.Origin != InputOrigin.Player || row.Seat != seat || row.Tick != 0 ||
+                                !row.Accepted || !row.Order.Same(new Directive(Maneuver.Commit, 1)))
+                                throw new InvalidDataException("Changed original paired readiness.");
+                        }
+                        cursor.Advance(0, RidgeCapacity.PairedSeats);
+                        var opening = CaptureOpeningInputs(cut, cut.Encode(), ground, cursor.VerifiedGame,
+                            deployment.RequestedDraw);
+                        return (game, new TimelineInputs<T>(opening, timeline, outputs));
+                    }
+                    var inputs = ReadPreparation<TimelineInputs<T>>(id);
+                    if (inputs.Opening == null || inputs.Timeline == null || inputs.Outputs == null || inputs.Opening.Solo)
+                        throw new InvalidDataException("Unsupported preparation timeline.");
+                    var authored = CreateOpening(inputs.Opening);
+                    inputs.Timeline.Replay(authored, SameOutputVersion(inputs.Opening));
+                    if (authored.Deployment is not RidgeDeployment assigned ||
+                        assigned.RequestedDraw != inputs.Opening.RequestedDraw ||
+                        authored.StartDraw != inputs.Opening.AssignedDraw)
+                        throw new InvalidDataException("Changed timeline deployment authority.");
+                    return (authored, inputs);
+                }, boundary,
+                    (game, inputs) => inputs.Opening != null && inputs.Timeline != null && inputs.Outputs != null &&
+                        game.Tick == inputs.Timeline.EndTick && AtOpeningAuthority(game, inputs.Opening) &&
+                        atBoundary(game, inputs.Outputs),
+                    historyCursor:inputs => inputs.Timeline.Applied,
+                    verifyTypedHistory:(game, cut, inputs) =>
+                    {
+                        bool sameOutput = SameOutputVersion(inputs.Opening);
+                        inputs.Timeline.Verify(cut, sameOutput);
+                        if (sameOutput && Hash(cut.Encode()) != inputs.Opening.CapturedArchiveSha256)
+                            throw new InvalidDataException("Changed captured preparation archive.");
+                    }) with { CaptureTimeline = original != null };
+
+            internal static (Duel Game,T Outputs) LoadTimeline<T>(string id) where T : class
+            {
+                var saved = Load<TimelineInputs<T>>(id);
+                return (saved.Game,saved.Inputs.Outputs);
             }
 
             // The original staged ProjectRoad has only scalar identity outputs.
@@ -890,6 +961,8 @@ namespace Crossing
                 recipes.Add("project-road-blocked-landing-check-1", DefineProjectRoadTimeline("project-road-blocked-landing-check-1",1,Hull.Mover));
                 recipes.Add("project-road-relocated-survey-check-0", DefineProjectRoadTimeline("project-road-relocated-survey-check-0",0,Hull.Mover,fog:true));
                 recipes.Add("project-road-relocated-survey-check-1", DefineProjectRoadTimeline("project-road-relocated-survey-check-1",1,Hull.Mover,fog:true));
+                recipes.Add("standing-interactions-guard-sight-0", DefineTimeline<DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-0",
+                    "Placed guard and rival before the first tested step", (game, values) => DuelChecks.AtGuardSightCut(game, values, 0)));
                 return recipes;
             }
 
@@ -1086,7 +1159,7 @@ namespace Crossing
                             recording.InputCount == RidgeCapacity.PairedSeats;
                         bool project = values is DuelChecks.ProjectRoadCaptureInputs road && game.StagedSource &&
                             !game.Solo && road.Applied == recording.InputCount;
-                        if (!Author || Used.Contains(id) || !(ordinary || project))
+                        if (!Author || Used.Contains(id) || !(ordinary || project || ResolveRecipe(id).CaptureTimeline))
                             throw new InvalidDataException("Unsupported original preparation capture.");
                         SavePreparedCut(id, Path.Combine(capture, id), game, values, recording, save:true);
                     }
@@ -1260,12 +1333,14 @@ namespace Crossing
             internal static void CaptureCase(string key, string destination)
             {
                 var selection = SelectCase(key);
-                // Only explicitly supported, single provisional setup shapes
-                // can capture. Unmapped or multi-open cases remain unchanged.
-                if (selection.Ids.Count != 1)
-                    throw new InvalidDataException("Expected one provisional preparation recipe.");
-                var shape = ResolveRecipe(selection.Ids.Single()).Shape;
-                if (shape != typeof(PreparationInputs) && shape != typeof(DuelChecks.ProjectRoadCaptureInputs))
+                // Multiple sites may be captured by their unchanged aggregate
+                // owner. RunCase requires every distinct expected site exactly.
+                if (!selection.Ids.All(id =>
+                {
+                    var recipe = ResolveRecipe(id);
+                    return recipe.Shape == typeof(PreparationInputs) ||
+                        recipe.Shape == typeof(DuelChecks.ProjectRoadCaptureInputs) || recipe.CaptureTimeline;
+                }))
                     throw new InvalidDataException("Unsupported provisional preparation shape.");
                 string final = Path.GetFullPath(destination);
                 if (Directory.Exists(final) || File.Exists(final))

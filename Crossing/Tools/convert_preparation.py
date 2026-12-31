@@ -116,6 +116,91 @@ def convert(source, registry, catalogue, plan):
     return updated, registry, {**catalogue, "cases": dict(sorted(cases_updated.items()))}
 
 
+def timeline_prefix(source, registry, catalogue, plan, retire=False):
+    """Exact shared two-seat prefix extraction. Live-outs are reviewed scalars;
+    no syntax guesses, hidden branch edits, or alternate setup logic."""
+    method, game, predicate = (plan[k] for k in ("method", "game", "predicate"))
+    if not all(IDENTIFIER.fullmatch(v) for v in (method, game, predicate)):
+        raise ValueError("Invalid timeline identifier")
+    prefix = plan["original"]
+    header = f"        private static void {method}(int seat)\n        {{\n"
+    if not prefix.startswith(header) or not prefix.endswith(";\n"):
+        raise ValueError("Expected one exact paired original prefix")
+    recipes, cases, outputs, locals_ = (plan[k] for k in ("recipes", "cases", "outputs", "locals"))
+    if (len(recipes) != 2 or len(set(recipes)) != 2 or not all(RECIPE.fullmatch(r) for r in recipes) or
+            not cases or len(set(cases)) != len(cases) or catalogue["version"] != 1):
+        raise ValueError("Invalid paired recipe membership")
+    names = [field for field, _ in outputs]
+    if (not names or len(set(names)) != len(names) or
+            not all(IDENTIFIER.fullmatch(field) and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", expression)
+                    for field, expression in outputs)):
+        raise ValueError("Only typed scalar property live-outs are supported")
+    used, seen = [], {game, "values"}
+    rebuilt = []
+    for local, fields in locals_:
+        if local in seen or not IDENTIFIER.fullmatch(local) or not fields:
+            raise ValueError("Invalid reconstructed local")
+        seen.add(local)
+        if (len({field for field, _ in fields}) != len(fields) or
+                not all(IDENTIFIER.fullmatch(field) and value in names for field, value in fields)):
+            raise ValueError("Invalid reconstructed scalar")
+        used.extend(value for _, value in fields)
+        if len(fields) == 1:
+            field, value = fields[0]
+            rebuilt.append(f"            var {local}=new {{ {field}=values.{value} }};\n")
+        else:
+            args = ",".join(f"{field}:values.{value}" for field, value in fields)
+            rebuilt.append(f"            var {local}=({args});\n")
+    if len(used) != len(names) or set(used) != set(names):
+        raise ValueError("Every captured scalar must reconstruct one original field")
+    typ, author = method + "Outputs", "Author" + method
+    declaration = f"        internal sealed record {typ}(" + ", ".join("int " + n for n in names) + ");\n\n"
+    setup = (f"        internal static (Duel Game,{typ} Outputs) {author}(int seat)\n        {{\n" +
+             prefix.removeprefix(header) + f"            return ({game},new {typ}(" +
+             ",".join(value for _, value in outputs) + "));\n        }\n\n")
+    wrapper = (header + f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(seat==0\n" +
+               f'                ? "{recipes[0]}" : "{recipes[1]}");\n' + "".join(rebuilt))
+    registrations = []
+    retired_registrations = []
+    for seat, recipe in enumerate(recipes):
+        line = (f'                recipes.Add("{recipe}", DefineTimeline<DuelChecks.{typ}>("{recipe}",\n'
+                f'                    {json.dumps(plan["boundary"])}, (game, values) => DuelChecks.{predicate}(game, values, {seat})')
+        registrations.append(line + f",\n                    original:() => DuelChecks.{author}({seat})));\n")
+        retired_registrations.append(line + "));\n")
+    before_cases = catalogue["cases"]
+    if retire:
+        qualified = plan.get("qualified", recipes)
+        if (not qualified or len(set(qualified)) != len(qualified) or
+                not set(qualified).issubset(recipes)):
+            raise ValueError("Unknown or duplicate qualified site")
+        for r, old, new in zip(recipes, registrations, retired_registrations, strict=True):
+            if {k for k, ids in before_cases.items() if r in ids} != set(cases):
+                raise ValueError("Changed timeline owner membership")
+            registry = one(registry, old, new if r in qualified else "")
+        if len(qualified) == len(recipes):
+            return one(source, setup, ""), registry, catalogue
+        # A red aggregate may stop before a sibling cut. Restore its exact
+        # executable setup; never create, hide or credit an unexecuted case.
+        selected = recipes.index(qualified[0])
+        partial = (header + f"            var ({game},values)=seat=={selected}\n" +
+                   f'                ? Scenario.Situation.LoadTimeline<{typ}>("{qualified[0]}")\n' +
+                   f"                : {author}(seat);\n" + "".join(rebuilt))
+        changed = dict(before_cases)
+        for key in cases:
+            changed[key] = [r for r in changed[key] if r not in recipes or r in qualified]
+        return one(source, wrapper, partial), registry, {**catalogue, "cases": dict(sorted(changed.items()))}
+    if author in source or any(json.dumps(r) in registry for r in recipes):
+        raise ValueError("Conflicting existing timeline recipe")
+    if any(key in before_cases and any(r in before_cases[key] for r in recipes) for key in cases):
+        raise ValueError("Duplicate timeline binding")
+    source = one(source, prefix, declaration + setup + wrapper)
+    registry = one(registry, MARKER, "".join(registrations) + MARKER)
+    changed = dict(before_cases)
+    for key in cases:
+        changed[key] = [*changed.get(key, []), *recipes]
+    return source, registry, {**catalogue, "cases": dict(sorted(changed.items()))}
+
+
 def strict_json(data):
     def unique(pairs):
         result = {}
@@ -134,6 +219,25 @@ def canonical_json(value, *, newline=True):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest().upper()
+
+
+def validate_final_timeline(folder, recipe):
+    """No rewrite: final typed data was captured by the original case."""
+    leaves = {"original.rcm", "inputs.json", "expected.json", "source.json"}
+    if {p.name for p in folder.iterdir()} != leaves or any(not p.is_file() or p.is_symlink() for p in folder.iterdir()):
+        raise ValueError("Incomplete or linked timeline")
+    files = {name: (folder / name).read_bytes() for name in leaves}
+    expected, source, inputs = (strict_json(files[n]) for n in ("expected.json", "source.json", "inputs.json"))
+    if (source.get("recipe") != recipe or source.get("origin") != "simulator-generated" or
+            not str(expected.get("inputType", "")).startswith("TimelineInputs`") or
+            canonical_json(expected).replace(b"`", b"\\u0060") != files["expected.json"] or
+            canonical_json(source) != files["source.json"] or
+            any(source.get(key) != sha256(files[name]) for key, name in
+                (("archiveSha256", "original.rcm"), ("inputsSha256", "inputs.json"), ("expectedSha256", "expected.json"))) or
+            inputs.get("Opening", {}).get("CapturedArchiveSha256") != source["archiveSha256"] or
+            inputs.get("Timeline", {}).get("Applied") != expected.get("applied") or
+            inputs.get("Timeline", {}).get("EndTick") != source.get("EndTick")):
+        raise ValueError("Changed final timeline closure")
 
 
 def finalize_timeline_companions(folder, exported, spec, original, changed):
@@ -392,6 +496,18 @@ def batch(project, plans):
         path = project / "Tests" / source_name
         if path not in original:
             original[path] = changed[path] = path.read_text()
+        if plan.get("timelinePrefix"):
+            retire = plan.get("retireGenericTimeline", False)
+            if retire:
+                for recipe in plan["recipes"]:
+                    folder = catalogue_path.parent / recipe
+                    if recipe in plan.get("qualified", plan["recipes"]):
+                        validate_final_timeline(folder, recipe)
+                    elif folder.exists() or folder.is_symlink():
+                        raise ValueError("Preserve unqualified capture outside checkout before rollback")
+            changed[path], changed[registry_path], catalogue = timeline_prefix(
+                changed[path], changed[registry_path], catalogue, plan, retire=retire)
+            continue
         if plan.get("retireOpening"):
             if not RECIPE.fullmatch(plan["recipe"]):
                 raise ValueError("Invalid retired recipe identifier")
