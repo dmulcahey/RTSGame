@@ -270,7 +270,14 @@ def _digest(value):
     return type(value) is str and re.fullmatch("[a-f0-9]{64}", value)
 
 
-def _private_review(key, version, manifest):
+class _GrantReview(NamedTuple):
+    stamp: str
+    manifest: str
+    terms: str
+    files: dict[str, tuple[str, tuple[bytes, int]]]
+
+
+def _private_review(key, version, manifest=None):
     # The original as-of transcript remains immutable. This current decision
     # pins that exact version to the reviewed game products. Neither one alone
     # can grant a new export. Never enumerate other projects or listings.
@@ -278,7 +285,8 @@ def _private_review(key, version, manifest):
         scope, current = _record(PRIVATE.parent / "Crossing" / (key + ".json"), private=True)
         _check(set(scope) == {"listing", "version", "decision", "reviewer", "rightsSHA256", "productsSHA256"}
                and scope["decision"] == "current" and scope["version"] == version
-               and scope["productsSHA256"] == manifest and _digest(scope["rightsSHA256"])
+               and _digest(scope["productsSHA256"])
+               and (manifest is None or scope["productsSHA256"] == manifest) and _digest(scope["rightsSHA256"])
                and type(scope["reviewer"]) is str and scope["reviewer"].strip()
                and type(scope["listing"]) is str and re.fullmatch(
                    r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", scope["listing"]),
@@ -289,7 +297,8 @@ def _private_review(key, version, manifest):
         reviewed, digest = _record(folder / "rights.json")
         _check(scope["rightsSHA256"] == digest and reviewed["version"] == version
                and records["rights.json"][0] == digest, "Missing or changed private source review")
-        return current, records
+        terms = {k: value for k, value in scope.items() if k != "productsSHA256"}
+        return _GrantReview(current, scope["productsSHA256"], _identity(terms), records)
     except (OSError, ValueError) as error:
         raise ValueError("Missing or changed private source inventory") from error
 
@@ -337,7 +346,7 @@ def _review_origin(root):
     return Path(seal["sourceCheckout"]["path"]), seal["files"][PRODUCT_KEY]
 
 
-def _reviewed_blob(origin):
+def _reviewed_blob(origin, *, include_registry=False):
     """Only reviewed main owns ordinary approval. Never consult the selected HEAD."""
     repo = origin / ".git"
     for path in (origin, repo):
@@ -385,15 +394,20 @@ def _reviewed_blob(origin):
         reviewed = json.loads(data, object_pairs_hook=_unique)
         _check(reviewed["sources"]["Crossing"]["version"] == refs[main],
                "Reset review does not cover this main revision")
-    return hashlib.sha256(data).hexdigest()
+    digest = hashlib.sha256(data).hexdigest()
+    return (json.loads(data, object_pairs_hook=_unique), digest) if include_registry else digest
+
+
+def _trusted_checkout():
+    root = Path(__file__).absolute().parents[3]
+    _check(PRODUCTS == root / PRODUCT_KEY and root.resolve(strict=True) == root,
+           "Foreign product registry")
+    return _review_origin(root)
 
 
 def _reviewed_digest():
     try:
-        root = Path(__file__).absolute().parents[3]
-        _check(PRODUCTS == root / PRODUCT_KEY and root.resolve(strict=True) == root,
-               "Foreign product registry")
-        origin, expected = _review_origin(root)
+        origin, expected = _trusted_checkout()
         approved = _reviewed_blob(origin)
         if expected is not None:
             _check(expected == approved == _record(origin / PRODUCT_KEY)[1],
@@ -401,6 +415,27 @@ def _reviewed_digest():
         return approved
     except (OSError, KeyError, TypeError, UnicodeError, RecursionError, subprocess.SubprocessError) as error:
         raise ValueError("Missing or changed trusted project source") from error
+
+
+def _current_registry():
+    # A changed private backlink may be newer than the immutable workspace.
+    # Establish current authority independently of the private decision and
+    # compare only what was previously admitted for the selected consumer.
+    try:
+        origin, _ = _trusted_checkout()
+        registry, digest = _reviewed_blob(origin, include_registry=True)
+        _check(type(registry) is dict and registry.get("project") == "Crossing"
+               and type(registry.get("schema")) is int and registry["schema"] == 1
+               and all(type(registry.get(k)) is dict for k in ("sources", "protected", "products", "masters")),
+               "Unknown current managed registry")
+        return registry, digest
+    except (OSError, KeyError, TypeError, UnicodeError, RecursionError, subprocess.SubprocessError) as error:
+        raise ValueError("Missing or changed trusted project source") from error
+
+
+def _identity(value):
+    data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(data).hexdigest()
 
 
 class _Project(NamedTuple):
@@ -412,6 +447,9 @@ class _Project(NamedTuple):
     masters: dict[str, str]
     restricted: dict[str, set[str]]
     grants: dict[str, tuple[str, str]]
+    lineage: dict
+    managed_terms: dict
+    source_rows: dict
 
 
 # Reviewed source identities: a versioned set of provider files, a project
@@ -431,7 +469,14 @@ def _scope():
            and all(type(manifest[k]) is dict for k in ("sources", "protected", "products", "masters", "inspection"))
            and manifest["products"], "Unknown or changed reviewed product inventory")
     identity = hashlib.sha256(bytes.fromhex(digest))
-    origins, protected, masters, restricted, grants = set(), {}, {}, {}, {}
+    origins, protected, masters, restricted, grants, lineage = set(), {}, {}, {}, {}, {}
+    terms, source_rows, master_inputs = {}, {}, {}
+
+    def bind(name, table, row_key, row):
+        keys = sorted(key for key in row[1:] if type(key) is str and key in grants)
+        if keys:
+            lineage[name] = [keys, table, row_key, row]
+
     for namespace in ("sources", "protected"):
         for key, row in sorted(manifest[namespace].items()):
             _check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", key) and key not in origins
@@ -439,12 +484,14 @@ def _scope():
                    and type(row["version"]) is str and row["version"].strip() and type(row["terms"]) is str
                    and row["status"] == "current", "Held, revoked or unknown product origin")
             origins.add(key)
+            source_rows[key] = [namespace, row]
             if namespace == "protected":
                 _check(row["terms"] == "Fab Standard License", "Unknown protected origin")
-                receipt, records = _private_review(key, row["version"], digest)
-                grants[key] = (row["version"], receipt)
-                identity.update(bytes.fromhex(receipt))
-                for hash_, anchor in records.values():
+                review = _private_review(key, row["version"], digest)
+                grants[key] = (row["version"], review.stamp)
+                terms[key] = [row["version"], review.terms]
+                identity.update(bytes.fromhex(review.stamp))
+                for hash_, anchor in review.files.values():
                     protected[hash_] = anchor
             else:
                 _check(row["terms"] in SOURCE_VERSIONS and
@@ -462,11 +509,15 @@ def _scope():
                and _digest(contract.get("blend_sha256")) and type(contract.get("inputs")) is dict
                and contract["inputs"], "Missing or changed master contract")
         key = "Crossing/Tools/KitTransfer/" + name
+        blend = key.removesuffix(".json") + ".blend"
         masters[key] = stamp
-        masters[key.removesuffix(".json") + ".blend"] = contract["blend_sha256"]
+        masters[blend] = contract["blend_sha256"]
+        bind(key, "masters", name, row)
+        bind(blend, "masters", name, row)
         for key, h in contract["inputs"].items():
             _check(key not in products, "Ambiguous asset owner")
             products[key] = [h, *row[1:]]
+            master_inputs[key] = name
     used = set()
     for key, row in products.items():
         _check(key.startswith(ASSETS) and key == Path(key).as_posix() and ".." not in Path(key).parts
@@ -474,6 +525,11 @@ def _scope():
                and all(type(source) is str and source in origins for source in row[1:])
                and len(set(row[1:])) == len(row)-1, "Unresolved game asset or source")
         used.update(row[1:])
+        if key in master_inputs:
+            name = master_inputs[key]
+            bind(key, "masters", name, manifest["masters"][name])
+        else:
+            bind(key, "products", key, row)
         _check(row[0] not in protected, "Private source or receipt in product inventory")
         if not key.endswith(".meta") and any(source in manifest["protected"] for source in row[1:]):
             restricted.setdefault(row[0], set()).add(key)
@@ -484,15 +540,19 @@ def _scope():
                and len(pair) >= 2 and pair[0] == products[name][0] and all(map(_digest, pair))
                and len(set(pair)) == len(pair), "Unreviewed diagnostic transformation")
     return _Project(identity.hexdigest(), {k: v[0] for k, v in products.items()},
-                    protected, inspection, digest, masters, restricted, grants)
+                    protected, inspection, digest, masters, restricted, grants, lineage, terms, source_rows)
+
+
+def _check_grants(grants, manifest):
+    # Private approvals and originals remain mutable outside the source lease.
+    # Recheck only those in use before returning a successful decision.
+    for key, (version, receipt) in grants.items():
+        current = _private_review(key, version, manifest)
+        _check(current.stamp == receipt, "Changed private source approval during verification")
 
 
 def _finish(scope):
-    # Private approvals and originals remain mutable outside the source lease.
-    # Recheck only those in use before returning a successful export decision.
-    for key, (version, receipt) in scope.grants.items():
-        current, _ = _private_review(key, version, scope.manifest)
-        _check(current == receipt, "Changed private source approval during export")
+    _check_grants(scope.grants, scope.manifest)
     return scope.identity
 
 
@@ -546,7 +606,7 @@ def _require_products(scope, files, prepared):
     return scope.identity
 
 
-def _inspect(body, target, scope, package):
+def _inspect(body, target, protected, package):
     """Inspect the same bytes used for the digest, without extracting archives."""
     size = len(body)
     if body[:4] == b"PK\x03\x04" or body.find(b"PK\x05\x06", max(0, size-65557)) >= 0:
@@ -560,11 +620,11 @@ def _inspect(body, target, scope, package):
                and not (b"www.fab.com/listings/" in head and b"Quixel" in head),
                "Raw authoring or entitlement data in player")
     if size <= 1024 and body[:7] == b"version":
-        _check(not any(b"oid sha256:" + key.encode() in body[:] for key in scope.protected),
+        _check(not any(b"oid sha256:" + key.encode() in body[:] for key in protected),
                "Private source LFS pointer in export")
     # A common PNG header alone is harmless. Match the entire original or
     # reusable private derivative even when embedded in a larger payload.
-    for expected, (prefix, length) in scope.protected.items():
+    for expected, (prefix, length) in protected.items():
         offset = body.find(prefix)
         while offset >= 0:
             if offset + length <= size:
@@ -574,7 +634,7 @@ def _inspect(body, target, scope, package):
             offset = body.find(prefix, offset + 1)
 
 
-def _verified_file(name, path, scope, *, package=False):
+def _verified_file(name, path, protected, *, package=False):
     _check(isinstance(name, str) and name and name == Path(name).as_posix()
            and ".." not in Path(name).parts and not name.startswith("/") and "\\" not in name,
            "Unsafe export destination")
@@ -584,27 +644,27 @@ def _verified_file(name, path, scope, *, package=False):
            "Private source or receipt in export")
     try:
         with _input(path) as (stream, info):
-            if not info.st_size or not (scope.protected or package):
+            if not info.st_size or not (protected or package):
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             elif package:
                 # Keep large final player data mapped and independently checked.
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as body:
                     digest = hashlib.sha256(body).hexdigest()
-                    _check(digest not in scope.protected, "Private source or receipt in export")
-                    _inspect(body, target, scope, True)
+                    _check(digest not in protected, "Private source or receipt in export")
+                    _inspect(body, target, protected, True)
             else:
                 # Take one immutable snapshot for the full-file and leak tests.
                 data = stream.read(info.st_size + 1)
                 _check(len(data) == info.st_size, "Changed export input size")
                 digest = hashlib.sha256(data).hexdigest()
-                _check(digest not in scope.protected, "Private source or receipt in export")
-                _inspect(data, target, scope, False)
+                _check(digest not in protected, "Private source or receipt in export")
+                _inspect(data, target, protected, False)
     except OSError as error:
         raise ValueError("Unsafe or changed export input") from error
     return digest
 
 
-def _read_inputs(entries, scope):
+def _read_inputs(entries, protected, restricted):
     seen = set()
     for name, path in entries:
         _check(isinstance(name, str) and name.casefold() not in seen, "Duplicate export destination")
@@ -614,20 +674,81 @@ def _read_inputs(entries, scope):
             # pointer.sh builds this after sealing. Inspect the actual binary
             # with the active grants, but never add it to the source manifest.
             _check(path.as_posix().endswith("/" + name), "Wrong generated plugin location")
-            digest = _verified_file(name, path, scope, package=True)
-            _check(digest not in scope.restricted, "Private derivative outside product scope")
+            digest = _verified_file(name, path, protected, package=True)
+            _check(digest not in restricted, "Private derivative outside product scope")
             continue
-        yield name, _verified_file(name, path, scope)
+        yield name, _verified_file(name, path, protected)
 
 
-def checked_inputs(entries):
+def checked_inputs(entries, *, managed_policy=None):
     """Check a source tree once. Accept paths only, never caller-supplied evidence."""
     scope = _scope()
     files = {}
-    for name, digest in _read_inputs(entries, scope):
+    for name, digest in _read_inputs(entries, scope.protected, scope.restricted):
         _product(name, digest, scope)
         files[name] = digest
-    return _finish(scope), files
+    identity = _finish(scope)
+    if managed_policy is not None:
+        _check(not managed_policy, "Expected an empty managed asset policy")
+        sources = {key: scope.source_rows[key] for _, _, _, row in scope.lineage.values() for key in row[1:]}
+        managed_policy.update(version=2, manifest=scope.manifest, lineage=scope.lineage,
+                              grants=scope.managed_terms, sources=sources)
+    return identity, files
+
+
+def checked_managed_inputs(paths, policy):
+    """Recheck consumed files and grants from a lifecycle-authenticated source seal."""
+    files, manifest = policy["files"], policy["manifest"]
+    _check(policy.get("version") == 2 and _digest(manifest) and files.get(PRODUCT_KEY) == manifest,
+           "Changed managed asset approval")
+    entries = tuple(paths)
+    selected, used = {}, set()
+    for name, _ in entries:
+        _check(isinstance(name, str) and _digest(files.get(name)) and
+               (name.startswith(ASSETS) and name != GENERATED_PLUGIN or
+                name.startswith("Crossing/Tools/KitTransfer/Blender/") and name.endswith((".json", ".blend"))),
+               "Unknown managed asset input")
+        entry = policy["lineage"].get(name)
+        if entry is not None:
+            selected[name] = entry
+            used.update(entry[0])
+
+    protected = {}
+    grants, current_backlinks = {}, set()
+    for key in sorted(used):
+        version, terms = policy["grants"][key]
+        current = _private_review(key, version)
+        _check(current.terms == terms, "Changed managed asset grant")
+        grants[key] = (version, current)
+        if current.manifest != manifest:
+            current_backlinks.add(current.manifest)
+        for digest, anchor in current.files.values():
+            protected[digest] = anchor
+    if selected:
+        registry, reviewed = _current_registry()
+        _check(current_backlinks <= {reviewed}, "Unreviewed managed asset grant registry")
+        # An approval bound to the sealed registry still needs live product
+        # and source authority. A later revocation need not rewrite that file.
+        for path, (_, table, name, row) in selected.items():
+            _check(registry[table].get(name) == row and
+                   (table != "masters" or path not in registry["products"]),
+                   "Changed managed asset lineage: " + name)
+            for key in row[1:]:
+                namespace, origin = policy["sources"][key]
+                alternate = "sources" if namespace == "protected" else "protected"
+                _check(registry[namespace].get(key) == origin and key not in registry[alternate],
+                       "Changed managed asset origin: " + key)
+
+    # Read actual bytes through the same link, mutation and leak checks as
+    # export. Exact accepted paths and hashes come from the sealed full scan.
+    verified = {}
+    for name, stamp in _read_inputs(entries, protected, {}):
+        _check(stamp == files[name], "Changed managed asset: " + name)
+        verified[name] = stamp
+    for key, (version, prior) in grants.items():
+        _check(_private_review(key, version).stamp == prior.stamp,
+               "Changed private source approval during verification")
+    return _identity([verified, selected, {key: review.terms for key, (_, review) in grants.items()}]), verified
 
 
 def inspect_kit(entries, seal):
@@ -640,7 +761,7 @@ def inspect_kit(entries, seal):
     _check(seal.get("privateSources") == scope.identity, "Changed private source approval")
     _require_products(scope, seal["files"], prepared=False)
     files = {}
-    for name, stamp in _read_inputs(entries, scope):
+    for name, stamp in _read_inputs(entries, scope.protected, scope.restricted):
         if stamp in scope.restricted:
             _check(name in scope.restricted[stamp], "Private derivative outside product scope")
         files[name] = stamp
@@ -658,7 +779,7 @@ def check_exports(entries, *, package=False):
             _check(not package and path is None, "Unverified export input")
             continue
         _check(path is not None and _digest(digest), "Missing export input")
-        _check(_verified_file(name, path, scope, package=package) == digest, "Changed export input")
+        _check(_verified_file(name, path, scope.protected, package=package) == digest, "Changed export input")
         if not package:
             _product(name, digest, scope)
         elif "streamingassets" in Path(name.casefold()).parts:

@@ -2298,6 +2298,81 @@ class Reuse(unittest.TestCase):
             discover.assert_not_called()
             reuse.assert_not_called()
 
+        project = self.root / "Crossing"
+        project.mkdir()
+        (self.root / checks.workspace.SEAL).touch()
+        managed = dict(provider="managed", recording="Managed", host=False)
+        observed, admission = {"mesh": "input"}, {"reader": "input"}
+        approval = "a"*64
+
+        def prepare_scoped(*, wait, projection_inputs):
+            projection_inputs.update(inputs=observed, admission=admission)
+            return nullcontext((dll, build))
+
+        with (
+            patch.object(checks, "PROJECT", project),
+            patch.object(checks.isolation, "require_counter_access"),
+            patch.object(checks, "require_scope"),
+            patch.object(checks.workspace, "lease", return_value=nullcontext({})),
+            patch.object(checks.workspace_lifecycle, "check_seal"),
+            patch.object(checks.scenario, "prepare", side_effect=prepare_scoped),
+            patch.object(checks.discovery, "suites", return_value=({}, {})),
+            patch.object(checks, "inventory", return_value={key: managed, "HOSTED": dict(managed, host=True)}),
+            patch.object(checks.affected, "managed_inputs", return_value=observed) as observe,
+            patch.object(checks.affected, "verified_managed_source", return_value=("scope", {}, approval)) as verify,
+            patch.object(checks.affected, "verified_source", return_value=("full", {})) as full,
+            patch.object(checks.affected, "dependencies", return_value=deps) as dependencies,
+            patch.object(checks, "dispatch", side_effect=lambda opts, plan: plan),
+        ):
+            scoped = checks.options(["targeted", key])
+            plan = checks._dispatch(scoped)
+            self.assertEqual((plan["sourceScope"], plan["workspace"]), ("managed", "scope"))
+            self.assertEqual(scoped.managed_source, (observed, admission, approval))
+            observe.assert_called_once_with(plan, build, observed)
+            verify.assert_called_once_with(observed, admission)
+            dependencies.assert_called_once_with(plan, {}, build, managed=(approval, observed))
+            full.assert_not_called()
+            mixed = checks._dispatch(checks.options(["targeted", key, "HOSTED"]))
+            self.assertEqual(mixed["workspace"], "full")
+            self.assertNotIn("sourceScope", mixed)
+            full.assert_called_once()
+
+        seal = self.root / checks.workspace.SEAL
+        seal.write_text("owned checkout")
+        stamp = checks.workspace.sha(seal)
+        expected, out = self.root / "plan.json", self.root / "checks"
+        request = dict(invocation=str(out), workspace=stamp, inventory={key: managed})
+        checks.atomic(expected, request)
+        args = ["targeted", key, "--expect", str(expected), "--out", str(out)]
+
+        def replace_seal(**_):
+            seal.write_text("a different checkout")
+            return nullcontext((dll, build))
+
+        with (
+            patch.object(checks, "PROJECT", project),
+            patch.object(checks.isolation, "require_counter_access"),
+            patch.object(checks, "require_scope"),
+            patch.object(checks.scenario, "prepare", return_value=nullcontext((dll, build))) as prepare_checkout,
+            patch.object(checks.discovery, "suites", return_value=({}, {})),
+            patch.object(checks, "inventory", return_value={key: managed}),
+            patch.object(checks.affected, "workspace_id", return_value=stamp) as check_full,
+            patch.object(checks, "dispatch", side_effect=lambda opts, plan: plan) as run_checkout,
+        ):
+            accepted = checks._dispatch(checks.options(args))
+            self.assertEqual((accepted["workspace"], accepted["invocation"]), (stamp, str(out)))
+            self.assertNotIn("sourceScope", accepted)
+            check_full.assert_called_once()
+            run_checkout.reset_mock()
+            prepare_checkout.side_effect = replace_seal
+            with self.assertRaisesRegex(ValueError, "Changed checkout invocation or source"):
+                checks._dispatch(checks.options(args))
+            run_checkout.assert_not_called()
+            prepare_checkout.reset_mock()
+            with self.assertRaisesRegex(ValueError, "Changed checkout invocation or source"):
+                checks._dispatch(checks.options(args))
+            prepare_checkout.assert_not_called()
+
     def test_changed_dependencies_are_scoped_by_consumer(self):
         managed = "SCENARIOS"
         render = "Tools/test_valley_variants.py"
@@ -2310,7 +2385,7 @@ class Reuse(unittest.TestCase):
                      "scorecard": dict(provider="diagnostic"), "NETWORK": dict(provider="native"),
                      "CONTENTION_1": dict(provider="managed", recording="Managed", host=False)}
         plan = dict(inventory=inventory, selected=list(inventory), timeout=30)
-        def keys(change=None, flag="initial", compiler="sdk", runtime="original"):
+        def keys(change=None, flag="initial", compiler="sdk", runtime="original", admission=None):
             files = dict.fromkeys((shader, config, "Crossing/" + render, "Crossing/" + source, "README.md", verifier,
                                    "Crossing/Tools/scenario.py", "Crossing/Native/Plugin.c"), "source")
             if change:
@@ -2321,7 +2396,9 @@ class Reuse(unittest.TestCase):
             with patch.object(checks.scenario, "harness", return_value={}), \
                     patch.object(checks.affected, "environment", return_value=flag), \
                     patch.object(checks.scenario.managed.toolchain, "resolve", return_value={"versions": {}}):
-                return checks.affected.dependencies(plan, dict(files=files, executables=[], privateSources="a"*64), build)
+                selected = plan if admission is None else dict(plan, selected=[managed])
+                return checks.affected.dependencies(
+                    selected, dict(files=files, executables=[], privateSources="a"*64), build, managed=admission)
         previous = keys()
         self.assertEqual(set(previous), {managed, render, "skill-shell"})
         self.assertEqual(previous, keys())
@@ -2339,6 +2416,11 @@ class Reuse(unittest.TestCase):
             self.assertNotEqual(previous[managed]["inputs"], updated[managed]["inputs"])
         self.assertEqual(previous[managed]["inputs"], keys(verifier)[managed]["inputs"])
         self.assertNotEqual(previous[managed]["verifier"], keys(verifier)[managed]["verifier"])
+        physical = {"Crossing/Assets/Valley/Patrol.asset": "mesh"}
+        scoped = ("b"*64, physical)
+        self.assertEqual(keys(admission=scoped), keys(shader, admission=scoped))
+        self.assertNotEqual(keys(admission=scoped), keys(admission=("c"*64, physical)))
+        self.assertNotEqual(keys(admission=scoped), keys(admission=("b"*64, dict.fromkeys(physical, "new mesh"))))
 
     def test_failure_retry_preserves_only_independent_passes_and_original_provenance(self):
         order = ["one.sh", "two.sh"]

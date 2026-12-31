@@ -1292,7 +1292,12 @@ def dispatch(opts, plan):
             raise ValueError("Scenario workflow changed during checks")
         if opts.reuse and affected.reuse(opts.reuse, plan) != plan["reuse"]:
             raise ValueError("Reuse evidence changed during checks")
-        if plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
+        if plan.get("sourceScope") == "managed":
+            observed, admission, approval = opts.managed_source
+            identity, _, current = affected.verified_managed_source(observed, admission, recheck=True)
+            if (identity, current) != (plan["workspace"], approval):
+                raise ValueError("Changed managed workspace or approval during checks")
+        elif plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
             raise ValueError("Changed workspace during affected checks")
         if opts.audit_selection and affected.reference(opts.audit_selection, plan) != plan["baseline"]:
             raise ValueError("Affected run changed during full checks")
@@ -1575,11 +1580,29 @@ def _dispatch(opts):
     for path in [*(opts.pair or ()), opts.worker, opts.expect]:
         if path is not None:
             path.resolve(strict=True)
+    expected_checkout = {}
+    if opts.expect:
+        request = runner.read(opts.expect)
+        if "invocation" in request:
+            if opts.reuse:
+                raise ValueError("Checkout execution requires current assertions and cannot reuse prior results")
+            invocation = str(opts.expect.parent / "checks")
+            sealed = workspace.input_path(PROJECT.parent, workspace.SEAL)
+            if (request["invocation"] != invocation or not opts.plan and str(opts.out) != invocation
+                    or not sealed.is_file() or workspace.sha(sealed) != request.get("workspace")):
+                raise ValueError("Changed checkout invocation or source")
+            if not opts.plan and affected.workspace_id() != request["workspace"]:
+                raise ValueError("Changed checkout invocation or source")
+            expected_checkout = dict(invocation=invocation, workspace=request["workspace"])
+    source = None
     if opts.reuse:
         prior = affected.prior_run(opts.reuse)
-        source = affected.verified_source()
-        if not source:
-            raise ValueError("--reuse requires a verified sealed workspace")
+        if prior[0].get("sourceScope") != "managed":
+            source = affected.verified_source()
+            if not source:
+                raise ValueError("--reuse requires a verified sealed workspace")
+    projection = ({} if opts.profile == "targeted" and opts.purpose == "local" and not opts.expect
+                  and not opts.plan and source is None and (PROJECT.parent / workspace.SEAL).exists() else None)
     local = None
     if opts.profile == "targeted" and opts.selectors and not opts.expect and not opts.changed and not opts.plan:
         local = inventory({})
@@ -1599,10 +1622,19 @@ def _dispatch(opts):
             isolation.require_counter_access("native")
         # MSBuild imports environment properties even when every sealed
         # file is unchanged. Validate with the same SDK path as a fresh run.
-        with scenario.preparation_receipts() as receipts, scenario.prepare(wait=opts.wait) as (dll, build):
+        with ExitStack() as stack:
+            preparation = {}
+            if projection is not None:
+                root = PROJECT.parent
+                seal = stack.enter_context(workspace.lease(root, None, read_only=True))
+                workspace_lifecycle.check_seal(root, seal)
+                projection["source_seal"] = seal
+                preparation["projection_inputs"] = projection
+            receipts = stack.enter_context(scenario.preparation_receipts())
+            dll, build = stack.enter_context(scenario.prepare(wait=opts.wait, **preparation))
             opts.inventory_leases = receipts
             assembly = scenario.digest(dll)
-            previous = retained_inventory(opts, source, prior, local, build, assembly) if opts.reuse and local else None
+            previous = retained_inventory(opts, source, prior, local, build, assembly) if source and local else None
             if previous is not None:
                 items, capabilities = previous["inventory"], previous["capabilities"]
             else:
@@ -1619,36 +1651,39 @@ def _dispatch(opts):
         if opts.profile == "targeted":
             opts.selectors = affected.authorized_checks(
                 plan["affected"], items, opts.purpose, plan["allowNative"])
-        if not opts.plan or opts.audit_selection:
-            plan["workspace"] = affected.workspace_id()
-        if opts.audit_selection:
-            plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
-    if opts.expect:
-        request = runner.read(opts.expect)
-        if "invocation" in request:
-            invocation = str(opts.expect.parent / "checks")
-            sealed = PROJECT.parent / workspace.SEAL
-            if (request["invocation"] != invocation or not opts.plan and str(opts.out) != invocation
-                    or not sealed.is_file() or workspace.sha(sealed) != request.get("workspace")):
-                raise ValueError("Changed checkout invocation or source")
-            plan.update(invocation=invocation, workspace=request["workspace"])
+    plan.update(expected_checkout)
+    if expected_checkout and workspace.sha(sealed) != expected_checkout["workspace"]:
+        raise ValueError("Changed checkout invocation or source")
     if not opts.plan:
         # Recheck expanded tags and the final admitted set. Changed-path plans
         # retain held IDs; explicit scoped requests still fail at the gate.
         require_scope(opts.purpose, plan["selected"])
+    scoped = projection is not None and affected.managed_scope(plan)
+    if scoped:
+        observed = affected.managed_inputs(plan, build, projection.get("inputs"))
+        plan["workspace"], seal, approval = affected.verified_managed_source(observed, projection["admission"])
+        opts.managed_source = observed, projection["admission"], approval
+        plan["sourceScope"] = "managed"
+        plan["dependencies"] = affected.dependencies(plan, seal, build, managed=(approval, observed))
+    elif opts.changed and not expected_checkout and (not opts.plan or opts.audit_selection):
+        plan["workspace"] = affected.workspace_id()
+    if opts.audit_selection:
+        plan["baseline"] = affected.reference(opts.audit_selection, plan)
     if opts.plan or opts.profile != "targeted" or any(
             items[key]["provider"] in ("python", "atlas") for key in plan["selected"]):
         expected = checkout_python_cases(items)
         plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
-    if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
+    if opts.profile == "targeted" and not opts.changed and not expected_checkout and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
-        if not opts.reuse:
-            source = affected.verified_source()
-        if source:
-            plan["workspace"], seal = source
-            plan["dependencies"] = affected.dependencies(plan, seal, build)
+        if not scoped:
+            source = source or affected.verified_source()
+            if source:
+                plan["workspace"], seal = source
+                plan["dependencies"] = affected.dependencies(plan, seal, build)
         if opts.reuse:
+            if not plan.get("workspace"):
+                raise ValueError("--reuse requires a verified sealed workspace")
             plan["reuse"] = affected.reuse(opts.reuse, plan)
     plan["prepare_s"] = round(time.monotonic() - started, 4)
     if opts.plan:

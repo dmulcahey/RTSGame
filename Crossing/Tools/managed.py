@@ -36,7 +36,8 @@ def sdk(project):
     return tools
 
 
-def inputs(project, spec, profile, tools, env=None, artifacts=None, *, restore=False, properties=()):
+def inputs(project, spec, profile, tools, env=None, artifacts=None, *, restore=False, properties=(),
+           projection_inputs=None):
     """Expand globs, imports and defines the same way that compilation does."""
     command = [tools["paths"]["dotnet"], "msbuild", spec, "-nologo",
                "-p:Configuration=" + profile, "-p:NuGetAudit=false", *properties,
@@ -81,15 +82,24 @@ def inputs(project, spec, profile, tools, env=None, artifacts=None, *, restore=F
             files.update(folder.glob(pattern))
     # Validate presentation as well. Only code used by this target belongs in
     # its compiler key, so a cosmetic override need not rebuild the simulation.
-    proof, _ = projections.check(project)
+    readers = {}
+    source_seal = projection_inputs.get("source_seal") if projection_inputs is not None else None
+    observation = {} if projection_inputs is None else dict(observed_readers=readers, source_seal=source_seal)
+    proof, _ = projections.check(project, **observation)
     consumer = "server" if spec.parent.name == "Server" else "tests"
     for output, row in proof["outputs"].items():
         if consumer in row["consumers"] and project.parent / output not in files:
             raise ValueError(f"{spec.stem} is missing its projected dependency {output}")
     for key in ("dotnet", "csc"):
         files.add(Path(tools["paths"][key]))
-    return dict(profile=actual,
-                files={os.path.relpath(p, project): projections.digest(p) for p in sorted(files)})
+    source = dict(profile=actual,
+                  files={os.path.relpath(p, project): projections.digest(p) for p in sorted(files)})
+    if projection_inputs is not None:
+        consumed = {key: row["sha256"] for key, row in proof["outputs"].items()
+                    if consumer in row["consumers"]}
+        projection_inputs.update(inputs=proof["inputs"] | consumed,
+                                 admission=readers | {key: row["sha256"] for key, row in proof["outputs"].items()})
+    return source
 
 
 def host_properties(project):

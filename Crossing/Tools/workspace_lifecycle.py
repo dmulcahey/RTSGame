@@ -1444,6 +1444,10 @@ def check_seal(dest, seal):
                 and item['status'] in ('active', 'ready', 'completed'),
                 'Unverified clone donor')
         _bind(dest, item)
+        # The registered seal and the caller's decoded copy must agree.
+        # A valid lease alone cannot authenticate substituted observations.
+        require(hashlib.sha256(json.dumps(seal, sort_keys=True).encode()).hexdigest() == item['seal'],
+                'Changed workspace seal contents')
         _require_pin(root, item)
 
 

@@ -500,6 +500,44 @@ class WarmInputs(unittest.TestCase):
             self.plan()
             self.assertNotEqual(original, inputs())
 
+        self.assertTrue(affected.managed_scope(plan))
+        for affected_change in (dict(areas=["formation", "sight"], unclassified=[]),
+                                dict(areas=["boundary"], unclassified=["unknown"])):
+            self.assertFalse(affected.managed_scope(dict(plan, affected=affected_change)))
+        mixed = dict(plan, selected=[key, self.key], inventory=plan["inventory"] | self.first["inventory"])
+        self.assertFalse(affected.managed_scope(mixed))
+        self.assertFalse(affected.managed_scope(dict(plan, purpose="official")))
+
+        consumed = self.write("Crossing/Assets/Valley/Patrol.asset", b"mesh")
+        actual = {consumed.relative_to(self.root).as_posix(): workspace.sha(consumed)}
+        admission = {self.registry.relative_to(self.root).as_posix(): workspace.sha(self.registry)}
+        graph_key = "Crossing/Assets/Resources/RidgeTrace.vfx"
+        graph = self.write(graph_key, b"projection-only bytes")
+        graph_observed = {graph_key: workspace.sha(graph)}
+        projection_seal = dict(files=admission | graph_observed, executables=[])
+        bind = affected.scenario.projections.verify_sealed_inputs
+        bind(self.root, projection_seal, admission | graph_observed)
+        with self.assertRaisesRegex(ValueError, "undeclared projection input"):
+            bind(self.root, dict(projection_seal, files=admission), graph_observed)
+        graph.write_bytes(b"changed but still parseable projection")
+        with self.assertRaisesRegex(ValueError, "Changed or undeclared projection input"):
+            bind(self.root, projection_seal, {graph_key: workspace.sha(graph)})
+        graph.write_bytes(b"projection-only bytes")
+        graph.chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "Changed or undeclared projection input"):
+            bind(self.root, projection_seal, graph_observed)
+        with patch.object(affected.scenario.projections, "patrol_inputs", return_value=[consumed]):
+            # Only bytes used by this operation are reread at its boundary.
+            (self.root / self.source.key).unlink()
+            affected.recheck_managed_inputs(actual, admission)
+            self.registry.write_bytes(b"changed checked input")
+            with self.assertRaisesRegex(ValueError, "Changed managed input"):
+                affected.recheck_managed_inputs(actual, admission)
+            self.registry.write_bytes((ROOT / "Crossing/Diagnostics/registry.json").read_bytes())
+            consumed.write_bytes(b"changed mesh")
+            with self.assertRaisesRegex(ValueError, "Changed managed input"):
+                affected.recheck_managed_inputs(actual, admission)
+
     def test_registry_and_selector_changes_cannot_preserve_the_verdict(self):
         registry = checks.coverage_registry
         suite = dict(key="SIGHT_SHOT", host=False, execution="managed", recording="Managed",

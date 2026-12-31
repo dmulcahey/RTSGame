@@ -282,9 +282,12 @@ def source_entries(root, *, staged=None):
         require(before == _entry_state(path.lstat()), f'Input changed during verification: {path}')
 
 
-def _checked_files(root, *, staged=None, private_sources=None):
+def _checked_files(root, *, staged=None, private_sources=None, managed_policy=None):
     with source_entries(root, staged=staged) as (entries, executables):
-        authority, result = source_rights.checked_inputs(entries)
+        if managed_policy is None:
+            authority, result = source_rights.checked_inputs(entries)
+        else:
+            authority, result = source_rights.checked_inputs(entries, managed_policy=managed_policy)
         require(is_digest(authority) and (private_sources is None or authority == private_sources),
                 'Missing or changed private source inventory')
         verify_situation_members(result, lambda: _sealed_catalogue(root, result[SITUATION_CATALOGUE]))
@@ -660,7 +663,12 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
             shutil.copyfile(source, p)
             if before is None:
                 p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
-    actual, executables = _checked_files(stage, private_sources=private_sources)
+    # Derive relevant grant ownership during the existing complete intake.
+    # A public-only workspace has no private claims to partition.
+    registry = expected.get(source_rights.PRODUCT_KEY)
+    managed_policy = ({} if registry and private_sources != hashlib.sha256(bytes.fromhex(registry)).hexdigest()
+                      else None)
+    actual, executables = _checked_files(stage, private_sources=private_sources, managed_policy=managed_policy)
     require(actual == expected, 'Incomplete capture')
     if 'Crossing/Directory.Build.targets' in expected:
         # Run the projection contract of the staged revision. Importing
@@ -684,6 +692,9 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
                 executables=executables)
     require(private_sources == source_rights.inventory_id(), 'Private sources changed during capture')
     seal['privateSources'] = private_sources
+    if managed_policy is not None:
+        require(managed_policy.get('manifest') == registry, 'Missing managed source authority')
+        seal['managedAuthority'] = managed_policy
     with (stage/SEAL).open('x') as f:
         os.fchmod(f.fileno(), 0o600)
         json.dump(seal, f, sort_keys=True)
@@ -743,15 +754,22 @@ def verify_managed_inputs(root, seal, observed):
         if (key.startswith(source_rights.ASSETS) and not key.endswith('.cs')
                 or key.startswith('Crossing/Tools/KitTransfer/Blender/') and key.endswith(('.blend', '.json'))):
             physical[key] = path
-    if physical:
-        manifest = seal['files'].get(source_rights.PRODUCT_KEY)
-        require(is_digest(manifest) and manifest == source_rights._reviewed_digest()
-                == sha(input_path(root, source_rights.PRODUCT_KEY)), 'Changed managed asset approval')
-        public_inventory = hashlib.sha256(bytes.fromhex(manifest)).hexdigest()
-        if seal['privateSources'] != public_inventory:
-            authority, verified = source_rights.checked_inputs(physical.items())
-            require(authority == seal['privateSources'] and verified == {key: observed[key] for key in physical},
-                    'Changed managed asset rights or bytes')
+    if not physical:
+        return hashlib.sha256(b'no managed physical inputs').hexdigest()
+    manifest = seal['files'].get(source_rights.PRODUCT_KEY)
+    # The registered seal authenticates the reviewed product list at capture.
+    # Mutable authority for selected private products is checked below.
+    require(is_digest(manifest) and manifest == sha(input_path(root, source_rights.PRODUCT_KEY)),
+            'Changed managed asset approval')
+    public_inventory = hashlib.sha256(bytes.fromhex(manifest)).hexdigest()
+    if seal['privateSources'] == public_inventory:
+        return public_inventory
+    policy = seal.get('managedAuthority')
+    require(isinstance(policy, dict) and policy.get('manifest') == manifest, 'Missing managed source authority')
+    authority, verified = source_rights.checked_managed_inputs(physical.items(), policy | {'files': seal['files']})
+    require(is_digest(authority) and verified == {key: observed[key] for key in physical},
+            'Changed managed asset rights or bytes')
+    return authority
 
 
 def _committed_stage_imports(root, seal, actual, *, current=False):

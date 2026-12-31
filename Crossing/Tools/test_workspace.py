@@ -171,7 +171,15 @@ class Fixture(unittest.TestCase):
                 mock.patch.object(ws.source_rights, 'checked_inputs',
                                   side_effect=AssertionError('unrelated assets read')):
             observed = {self.key: ws.sha(source), bounds: ws.sha(physical)}
-            ws.verify_managed_inputs(self.dest, seal, observed)
+            identity = ws.verify_managed_inputs(self.dest, seal, observed)
+            self.assertEqual(identity, seal['privateSources'])
+            # A forged dictionary may keep the correct lifecycle id,
+            # workspace inode and owner. Reject it even when the file is intact.
+            forged = seal | {'files': seal['files'] | {bounds: self.h}}
+            with self.assertRaisesRegex(ValueError, 'Changed workspace seal contents'):
+                ws.verify_managed_inputs(self.dest, forged, observed | {bounds: self.h})
+            (self.dest/unrelated).unlink()
+            self.assertEqual(ws.verify_managed_inputs(self.dest, seal, observed), identity)
             registry = self.dest/ws.source_rights.PRODUCT_KEY
             approved_registry = registry.read_bytes()
             registry.write_bytes(approved_registry + b'\n')

@@ -178,6 +178,133 @@ class Intake(unittest.TestCase, Example):
             with self.assertRaisesRegex(ValueError, "provenance"):
                 intake.inventory_id()
 
+    def test_managed_assets_recheck_only_consumed_grants(self):
+        native = self.temp / "native.asset"
+        native.write_bytes(self.permitted)
+        public = self.temp / "public.asset"
+        public.write_bytes(b"independent synthetic geometry")
+        public_key = "Crossing/Assets/Resources/Public.asset"
+        other_key = "Crossing/Assets/Resources/Other.asset"
+        other = self.temp / "other.asset"
+        other.write_bytes(b"other incorporated geometry")
+        master = self.temp / "Blender/Masters/Fixture.json"
+        master.parent.mkdir(parents=True)
+        master_key = "Crossing/Tools/KitTransfer/Blender/Masters/Fixture.json"
+        blend = master.with_suffix(".blend")
+        blend.write_bytes(b"synthetic editable object")
+        projected_key = "Crossing/Assets/Resources/Fixture.asset"
+        projected = self.temp / "projection.asset"
+        projected.write_bytes(b"synthetic native projection")
+        master.write_text(json.dumps(dict(version=1, name="Fixture", blend_sha256=workspace.sha(blend),
+                                          inputs={projected_key: workspace.sha(projected)})))
+        declaration = self.declaration | {
+            "sources": {"public": dict(terms="Crossing", version="1"*40, status="current")},
+            "protected": self.declaration["protected"] | {"other": self.declaration["protected"]["pilot"]},
+            "products": self.declaration["products"] | {
+                public_key: [workspace.sha(public), "public"],
+                other_key: [workspace.sha(other), "other"],
+            },
+            "masters": {"Blender/Masters/Fixture.json": [workspace.sha(master), "pilot"]},
+        }
+        self.project.write_text(json.dumps(declaration))
+        approval = self.approval | {"productsSHA256": workspace.sha(self.project)}
+        self.review.write_text(json.dumps(approval))
+        unrelated = self.review.with_name("other.json")
+        unrelated.write_text(json.dumps(approval))
+        unrelated.chmod(0o600)
+        policy = {}
+        with self.reviewed():
+            admitted, hashes = intake.checked_inputs([
+                (intake.PRODUCT_KEY, self.project), (self.key, native), (public_key, public),
+                (other_key, other), (master_key, master), (master_key.removesuffix(".json") + ".blend", blend),
+                (projected_key, projected),
+            ], managed_policy=policy)
+
+        current = policy | {"files": hashes}
+        consumed = [(self.key, native), (public_key, public), (master_key, master), (projected_key, projected),
+                    (master_key.removesuffix(".json") + ".blend", blend)]
+        self.enterContext(patch.object(intake, "_current_registry",
+                                       return_value=(declaration, approval["productsSHA256"])))
+        first, actual = intake.checked_managed_inputs(consumed, current)
+        self.assertRegex(first, r"^[a-f0-9]{64}$")
+        self.assertEqual(actual, {key: workspace.sha(path) for key, path in consumed})
+        unrelated.unlink()
+        self.assertEqual(intake.checked_managed_inputs(reversed(consumed), current), (first, actual))
+        with self.assertRaisesRegex(ValueError, "private source inventory"):
+            intake.checked_managed_inputs([(other_key, other)], current)
+        with self.assertRaisesRegex(ValueError, "Unknown managed asset"):
+            intake.checked_managed_inputs([("Crossing/Assets/Unlisted.asset", native)], current)
+
+        # A new independently reviewed unrelated product must not invalidate
+        # the sealed reader, even when the current project grant was rebound.
+        other.write_bytes(b"updated unrelated incorporated geometry")
+        revised = declaration | {
+            "products": declaration["products"] | {other_key: [workspace.sha(other), "other"]},
+        }
+        self.project.write_text(json.dumps(revised))
+        backlink = workspace.sha(self.project)
+        rebound = approval | {"productsSHA256": backlink}
+        self.review.write_text(json.dumps(rebound))
+        unrelated.write_text(json.dumps(rebound))
+        unrelated.chmod(0o600)
+        with self.reviewed():
+            self.assertNotEqual(intake.inventory_id(), admitted)
+        unrelated.unlink()
+        with patch.object(intake, "_current_registry", return_value=(revised, backlink)):
+            self.assertEqual(intake.checked_managed_inputs(consumed, current), (first, actual))
+            self.review.write_text(json.dumps(approval))
+            self.assertEqual(intake.checked_managed_inputs(consumed, current), (first, actual))
+            self.review.write_text(json.dumps(rebound | {"productsSHA256": "0"*64}))
+            with self.assertRaisesRegex(ValueError, "Unreviewed managed asset grant registry"):
+                intake.checked_managed_inputs(consumed, current)
+        self.review.write_text(json.dumps(rebound))
+        for changed, error in (
+            ({"products": revised["products"] | {self.key: ["1"*64, "pilot"]}}, "lineage"),
+            ({"products": revised["products"] | {self.key: [workspace.sha(native), "other"]}}, "lineage"),
+            ({"products": {key: row for key, row in revised["products"].items() if key != self.key}}, "lineage"),
+            ({"masters": revised["masters"] | {"Blender/Masters/Fixture.json": ["1"*64, "pilot"]}}, "lineage"),
+            ({"protected": revised["protected"] | {"pilot": revised["protected"]["pilot"] | {"status": "revoked"}}},
+             "origin"),
+        ):
+            updated = revised | changed
+            self.project.write_text(json.dumps(updated))
+            approved = workspace.sha(self.project)
+            for backlink in (approval["productsSHA256"], approved):
+                self.review.write_text(json.dumps(approval | {"productsSHA256": backlink}))
+                with self.subTest(change=changed, renewed=backlink == approved), \
+                        patch.object(intake, "_current_registry", return_value=(updated, approved)), \
+                        self.assertRaisesRegex(ValueError, "Changed managed asset " + error):
+                    intake.checked_managed_inputs(consumed, current)
+        self.review.write_text(json.dumps(approval))
+        native.write_bytes(b"mutated native asset")
+        with self.assertRaisesRegex(ValueError, "Changed managed asset"):
+            intake.checked_managed_inputs(consumed, current)
+        native.write_bytes(self.permitted)
+        mesh = self.mesh.read_bytes()
+        self.mesh.write_bytes(mesh + b"\n")
+        with self.assertRaisesRegex(ValueError, "private source inventory"):
+            intake.checked_managed_inputs(consumed, current)
+        self.mesh.write_bytes(mesh)
+        self.review.write_text(json.dumps(approval | {"reviewer": "different valid reviewer"}))
+        with self.assertRaisesRegex(ValueError, "Changed managed asset grant"):
+            intake.checked_managed_inputs(consumed, current)
+        self.review.write_text(json.dumps(approval))
+        read = intake._verified_file
+
+        def change_grant(*args, **kwargs):
+            stamp = read(*args, **kwargs)
+            self.review.write_text(json.dumps(approval | {"reviewer": "changed during read"}))
+            return stamp
+
+        with patch.object(intake, "_verified_file", side_effect=change_grant), \
+                self.assertRaisesRegex(ValueError, "approval during verification"):
+            intake.checked_managed_inputs(consumed, current)
+        self.review.write_text(json.dumps(approval | {"decision": "revoked"}))
+        with self.assertRaisesRegex(ValueError, "private source inventory"):
+            intake.checked_managed_inputs(consumed, current)
+        self.assertEqual(intake.checked_managed_inputs([(public_key, public)], current)[1],
+                         {public_key: workspace.sha(public)})
+
     def test_undeclared_or_ambiguous_scope(self):
         for change in (dict(sources={"pilot": self.declaration["protected"]["pilot"]}),
                        dict(schema=True), dict(project="another"), dict(products={}),

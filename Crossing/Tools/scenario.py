@@ -308,8 +308,9 @@ def harness():
                      ("runner.py", "batch.py", "discovery.py", "coverage_registry.py", "registry.json"))])
 
 
-def inputs(*, restore=False):
-    return managed.inputs(PROJECT, CHECKS, "Release", managed.sdk(PROJECT), restore=restore)
+def inputs(*, restore=False, projection_inputs=None):
+    options = {} if projection_inputs is None else dict(projection_inputs=projection_inputs)
+    return managed.inputs(PROJECT, CHECKS, "Release", managed.sdk(PROJECT), restore=restore, **options)
 
 
 def siblings(assembly):
@@ -335,7 +336,7 @@ def preparation_receipts():
 
 
 @contextmanager
-def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
+def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT, projection_inputs=None):
     """Keep compilation and catalogue admission inside one managed reservation."""
     start = time.monotonic()
     obj = TESTS / "obj"
@@ -349,7 +350,8 @@ def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if stamp.resolve() != stamp:
             raise ValueError("Expected a local Checks build stamp")
-        source = inputs()
+        options = {} if projection_inputs is None else dict(projection_inputs=projection_inputs)
+        source = inputs(**options)
         dll = Path(source["profile"]["TargetPath"])
         if not dll.is_relative_to(TESTS / "bin") or dll.name != "Checks.dll":
             raise ValueError(f"Unexpected Checks target {dll}")
@@ -363,13 +365,13 @@ def prepare(no_build=False, *, wait=submissions.DEFAULT_WAIT):
         if not reusable:
             if no_build:
                 raise ValueError("Missing or stale dependency, profile or Checks output. Remove --no-build to rebuild.")
-            source = inputs(restore=True)
+            source = inputs(restore=True, **options)
             if Path(source["profile"]["TargetPath"]) != dll:
                 raise ValueError("Checks target changed during restore")
             runner.command(["dotnet", "build", CHECKS, "-c", "Release", "--no-restore", "--disable-build-servers",
                             "-p:NuGetAudit=false", "-t:Rebuild", "-v:q"],
                            cwd=PROJECT, timeout=300, stdout=sys.stderr).check_returncode()
-            if source != inputs():
+            if source != inputs(**options):
                 raise ValueError("Checks sources changed during build")
             old = dict(source=source, outputs=siblings(dll))
             atomic(stamp, old)

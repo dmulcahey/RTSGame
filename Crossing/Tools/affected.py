@@ -336,6 +336,66 @@ def workspace_id():
     return source[0] if source else None
 
 
+def managed_scope(plan):
+    change = plan.get("affected")
+    return (plan["profile"] == "targeted" and plan["purpose"] == "local" and plan["selected"]
+            and (change is None or len(change["areas"]) == 1 and not change["unclassified"])
+            and all(scope(key, plan["inventory"][key]) == "suite" for key in plan["selected"]))
+
+
+def managed_inputs(plan, build, projected):
+    """Collect the current build, projection and runtime witnesses in repository coordinates."""
+    root = PROJECT.parent
+    if not projected:
+        raise ValueError("Missing managed physical projection inputs")
+    observed = dict(projected)
+
+    def add(rows, *, compiler=False):
+        for name, stamp in rows.items():
+            path = Path(os.path.abspath(PROJECT / name))
+            if not path.is_relative_to(root) and compiler:
+                # The evaluated compiler key retains SDK inputs separately.
+                continue
+            key = path.relative_to(root).as_posix()
+            if observed.setdefault(key, stamp) != stamp:
+                raise ValueError(f"Changed managed input during preparation: {key}")
+
+    add(build["source"]["files"], compiler=True)
+    add(scenario.harness())
+    runtime = {path for key in plan["selected"] for path in
+               scenario.runtime_files(["suite", key], plan["inventory"], 0)}
+    runtime.update(PROJECT / key for key in (
+        "Tools/check.sh", ROUTING, "Tools/checks.py", "Tools/workspace.py",
+        "Tools/workspace_lifecycle.py", "Tools/KitTransfer/source_rights.py",
+    ))
+    runtime.add(root / workspace.SITUATION_CATALOGUE)
+    add(scenario.hashes(runtime))
+    return observed
+
+
+def recheck_managed_inputs(observed, admission):
+    root = PROJECT.parent
+    expected = admission | observed
+    current = {key: workspace.sha(workspace.input_path(root, key)) for key in expected}
+    # Patrol inputs are discovered by filename and GUID catalogue. Verify the
+    # same list boundary as well as the checks on the files already present.
+    patrol = {path.relative_to(root).as_posix() for path in scenario.projections.patrol_inputs(PROJECT)}
+    if current != expected or not patrol <= observed.keys():
+        raise ValueError("Changed managed input during checks")
+
+
+def verified_managed_source(observed, admission, *, recheck=False):
+    root = PROJECT.parent
+    with workspace.lease(root, None, read_only=True) as seal:
+        if recheck:
+            recheck_managed_inputs(observed, admission)
+        scenario.projections.verify_sealed_inputs(root, seal, admission)
+        authority = workspace.verify_managed_inputs(root, seal, observed)
+        if not workspace.is_digest(authority):
+            raise ValueError("Missing scoped managed approval identity")
+        return digest(root / workspace.SEAL), seal, authority
+
+
 def reference(folder, plan):
     """Only compare completed dispatches against the same verified inputs."""
     previous = runner.read(folder / "plan.json")
@@ -420,9 +480,9 @@ def compiler_inputs(source):
     return scenario.fingerprint([target.relative_to(PROJECT).as_posix(), profile, files])
 
 
-def dependencies(plan, seal, build):
+def dependencies(plan, seal, build, *, managed=None):
     """Derive actual per-provider keys from the verified seal, never --changed."""
-    if not workspace.is_digest(seal.get("privateSources")):
+    if not workspace.is_digest(seal.get("privateSources")) or (managed and not workspace.is_digest(managed[0])):
         raise ValueError("Missing verified project approval identity")
     policies = plan["inventory"]
     kinds = {k: scope(k, policies[k]) for k in plan["selected"]}
@@ -430,21 +490,25 @@ def dependencies(plan, seal, build):
     executable = set(seal["executables"])
     def group(predicate):
         return scenario.fingerprint({k: [v, k in executable] for k, v in files.items() if predicate(k)})
-    # Test fixtures may themselves start with test_. Only Python test modules
-    # are independent providers. Tools also import the release skill scripts.
-    tools = group(lambda k: k != VERIFIER and k.startswith(("Crossing/Tools/", "Crossing/Diagnostics/",
-                                                           "Crossing/Tests/", "benchmark/", ".agents/skills/"))
-                  and not Path(k).match("test_*.py") and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
-    config = group(lambda k: k.startswith(("Crossing/Packages/", "Crossing/ProjectSettings/",
-                                          "Crossing/Native/", "Crossing/Rules/"))
-                   and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
     # The opaque approval digest binds the protected reviews and the product
     # manifest. Never put a private grant, receipt or path in a check plan.
     # A reseal may change only prose. A byte-identical copy owned by another
     # workspace may not inherit that workspace's retained results.
     binding = [seal.get(k) for k in ("version", "path", "device", "inode", "owner", "lifecycle")]
-    base = [binding, tools, seal["privateSources"], environment(), plan["timeout"], plan.get("purpose"),
-            plan.get("releaseSource")]
+    common = [binding, environment(), plan["timeout"], plan.get("purpose"), plan.get("releaseSource")]
+    if managed:
+        approval, observed = managed
+        base = [*common, approval, {k: [stamp, k in executable] for k, stamp in observed.items()}]
+    else:
+        # Test fixtures may themselves start with test_. Only Python modules
+        # are independent providers. Tools also import the release skill scripts.
+        tools = group(lambda k: k != VERIFIER and k.startswith(("Crossing/Tools/", "Crossing/Diagnostics/",
+                                                               "Crossing/Tests/", "benchmark/", ".agents/skills/"))
+                      and not Path(k).match("test_*.py") and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
+        config = group(lambda k: k.startswith(("Crossing/Packages/", "Crossing/ProjectSettings/",
+                                              "Crossing/Native/", "Crossing/Rules/"))
+                       and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
+        base = [binding, tools, seal["privateSources"], *common[1:]]
     cache, keys = {}, {}
     for key, kind in kinds.items():
         if not kind:
@@ -454,12 +518,15 @@ def dependencies(plan, seal, build):
                 sdk = scenario.managed.toolchain.resolve("scenario", PROJECT)
                 # The frozen runtime includes the app host and JSON runtime
                 # settings even when the managed assembly is unchanged.
-                cache[kind] = [compiler_inputs(build["source"]), build["outputs"], sdk["versions"], scenario.harness()]
+                cache[kind] = [compiler_inputs(build["source"]), build["outputs"], sdk["versions"]]
+                if managed is None:
+                    cache[kind].append(scenario.harness())
             # These selectors take no external seed or fixture arguments:
             # scenario.run_case resets switches, and seeds live in Checks sources.
             args = ["suite", key]
-            required = scenario.runtime_files(args, policies, 0)
-            inputs = [cache[kind], args, scenario.hashes(required), plan.get("capabilities", {})]
+            inputs = [cache[kind], args, plan.get("capabilities", {})]
+            if managed is None:
+                inputs.insert(2, scenario.hashes(scenario.runtime_files(args, policies, 0)))
         elif kind == "syntax":
             if kind not in cache:
                 shell = shutil.which("bash")
@@ -477,7 +544,7 @@ def dependencies(plan, seal, build):
             inputs = [cache[kind], group(lambda _: True) if key == "skill-shell" else None]
             if policies[key]["provider"] == "python":
                 inputs.append(files[repository_key(key)])
-        if kind != "syntax":
+        if kind != "syntax" and managed is None:
             inputs.append(config)
         keys[key] = dict(kind=kind, inputs=scenario.fingerprint([base, key, policies[key], inputs]),
                          verifier=files[VERIFIER])
