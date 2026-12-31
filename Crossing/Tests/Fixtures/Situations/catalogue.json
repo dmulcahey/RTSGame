@@ -175,6 +175,36 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Denial": [
+      "faction-denial-normal-0",
+      "faction-denial-normal-1",
+      "faction-denial-fast-0",
+      "faction-denial-fast-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.BayTraffic.Mover.0": [
+      "bay-traffic-0-mover"
+    ],
+    "RIDGE_ROLES.DuelChecks.BayTraffic.Mover.1": [
+      "bay-traffic-1-mover"
+    ],
+    "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.0": [
+      "bay-traffic-0-procession"
+    ],
+    "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
+      "bay-traffic-1-procession"
+    ],
+    "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.0": [
+      "power-cut-clinic-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.1": [
+      "power-cut-clinic-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.PowerCut.Kiln.0": [
+      "power-cut-kiln-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.PowerCut.Kiln.1": [
+      "power-cut-kiln-1"
+    ],
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.0": [
       "scout-approach-0"
     ],
@@ -324,6 +354,42 @@
     ],
     "SCALE.ScaledCapacityChecks": [
       "capacity-labs"
+    ],
+    "SCENARIOS.DuelChecks.BayTraffic.Mover.0": [
+      "bay-traffic-0-mover"
+    ],
+    "SCENARIOS.DuelChecks.BayTraffic.Mover.1": [
+      "bay-traffic-1-mover"
+    ],
+    "SCENARIOS.DuelChecks.BayTraffic.Procession.0": [
+      "bay-traffic-0-procession"
+    ],
+    "SCENARIOS.DuelChecks.BayTraffic.Procession.1": [
+      "bay-traffic-1-procession"
+    ],
+    "SCENARIOS.DuelChecks.FactionDenial.Fast.0": [
+      "faction-denial-fast-0"
+    ],
+    "SCENARIOS.DuelChecks.FactionDenial.Fast.1": [
+      "faction-denial-fast-1"
+    ],
+    "SCENARIOS.DuelChecks.FactionDenial.Normal.0": [
+      "faction-denial-normal-0"
+    ],
+    "SCENARIOS.DuelChecks.FactionDenial.Normal.1": [
+      "faction-denial-normal-1"
+    ],
+    "SCENARIOS.DuelChecks.PowerCut.Clinic.0": [
+      "power-cut-clinic-0"
+    ],
+    "SCENARIOS.DuelChecks.PowerCut.Clinic.1": [
+      "power-cut-clinic-1"
+    ],
+    "SCENARIOS.DuelChecks.PowerCut.Kiln.0": [
+      "power-cut-kiln-0"
+    ],
+    "SCENARIOS.DuelChecks.PowerCut.Kiln.1": [
+      "power-cut-kiln-1"
     ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"

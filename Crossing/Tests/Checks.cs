@@ -49,7 +49,7 @@ internal static partial class Checks
         DuelChecks.BlockedTurnStandard, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
         DuelChecks.MatchStorageChecks, DuelChecks.StorageInputs, DuelChecks.MatchCapacityChecks,
         DuelChecks.CapacityDecisions, DuelChecks.CapacityTransportEnvelope,
-        DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
+        DuelChecks.RecordedCrossings,
         DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
         ScenarioRecentChecks.Progress, ScenarioRecentChecks.TimingBoundaries,
         DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
@@ -59,6 +59,21 @@ internal static partial class Checks
     // Keep these parameterized delegates stable for validation of both seat
     // branches. They capture only immutable seat numbers, never a live duel.
     private static readonly Family[] ScoutCases = DuelChecks.ScoutOrderFamilies().ToArray();
+
+    private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
+        .Concat(DuelChecks.PowerCutFamilies()).ToArray();
+    private static readonly Family[] DenialCases = DuelChecks.FactionDenialFamilies().ToArray();
+    private static readonly Family[] OpponentCases = DuelChecks.FactionOpponentFamilies().ToArray();
+
+    private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch
+    {
+        "SCENARIOS" => ProjectCases.Concat(DenialCases),
+        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases),
+        "RIDGE_OPENINGS" => OpponentCases,
+        _ => Array.Empty<Family>()
+    };
+
+    private static Action[] OpeningProbes() => new Action[] { DuelChecks.CoastExpedition };
 
     private static Action[] RoleProbes() => new Action[]
     {
@@ -70,9 +85,9 @@ internal static partial class Checks
         DuelChecks.TacticalVolley,
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
         DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
-        DuelChecks.FabricationChecks, DuelChecks.BayTraffic,
+        DuelChecks.FabricationChecks,
         DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
-        DuelChecks.PowerCut, DuelChecks.RaidRecovery
+        DuelChecks.RaidRecovery
     };
 
     private static IEnumerable<Action> RidgeScenarioProbes()
@@ -316,7 +331,8 @@ internal static partial class Checks
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("TRACE_REQUIRED", Policy.ExplicitRecorder, "movement", ScenarioHarnessChecks.RequiredControlRetention),
         new("SYNTHETIC_INPUT", Policy.Managed, "production", DuelChecks.CheckoutFixtures),
-        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), () => ProbeFamilies(ScenarioProbes(), originalTitle:false)),
+        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), () =>
+            ProbeFamilies(ScenarioProbes(), originalTitle:false).Concat(ParameterizedCases("SCENARIOS"))),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),
@@ -328,8 +344,9 @@ internal static partial class Checks
         new("DEPOT_STATE", Policy.Managed, "research grid network interface",
             DuelChecks.DepotStateChecks, DuelChecks.DepotStateFamilies),
         new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid",
-            () => RunFamilies("RIDGE_ROLES"), () => ProbeFamilies(RoleProbes(), originalTitle:true).Concat(ScoutCases)),
-        new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),
+            () => RunFamilies("RIDGE_ROLES"), () => ProbeFamilies(RoleProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_ROLES"))),
+        new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunFamilies("RIDGE_OPENINGS"),
+            () => ProbeFamilies(OpeningProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_OPENINGS"))),
         new("OUTPOST", Policy.Managed, "construction", DuelChecks.OutpostChecks),
         new("BOARD_LIBRARY", Policy.Managed, "coast movement harvest production bridges", BoardLibrary, DuelChecks.BoardLibraryFamilies),
         new("OPPOSED_COAST", Policy.Managed, "coast combat", DuelChecks.OpposedCoast),

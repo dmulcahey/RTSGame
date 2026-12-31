@@ -74,6 +74,13 @@ namespace Crossing
                         Define(() => DuelChecks.AuthorCarryingThroughput(compact, full),
                             "After the first paid Scout release and before the open or parked branch",
                             (d,x) => DuelChecks.AtCarryingThroughputCut(d, x, compact, full)));
+                foreach (bool fast in new[] { false, true })
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"faction-denial-{(fast ? "fast" : "normal")}-{seat}",
+                        Define(() => DuelChecks.AuthorFactionDenial(fast, seat),
+                            "Paid deck and staged spotters before either Watch controller decides",
+                            (d,x) => DuelChecks.AtFactionDenialCut(d, x, fast, seat), historyInputs:8,
+                            verifyHistory:(d,cut) => DuelChecks.VerifyFactionDenialHistory(d, cut, fast, seat)));
                 foreach (int seat in new[] { 0, 1 })
                 {
                     recipes.Add($"field-project-{seat}", Define(() => DuelChecks.AuthorFieldProject(seat),
@@ -81,6 +88,18 @@ namespace Crossing
                         (d, x) => DuelChecks.AtFieldProjectCut(d, x, seat)));
                     recipes.Add($"action-query-courier-{seat}", Define(() => DuelChecks.AuthorCourierQuery(seat),
                         "Ready before buying the courier's ammunition pack", (d,x) => DuelChecks.AtCourierQueryCut(d, x, seat)));
+                    foreach (bool far in new[] { false, true })
+                        recipes.Add($"power-cut-{(far ? "kiln" : "clinic")}-{seat}",
+                            Define(() => DuelChecks.AuthorPowerCut(seat, far),
+                                "Ready with the occupied lot before buying the first doctrine",
+                                (d, x) => DuelChecks.AtPowerCut(d, x, seat, far), historyInputs:4,
+                                verifyHistory:(d, cut) => DuelChecks.VerifyPowerCutHistory(d, cut, seat, far)));
+                    foreach (var kind in new[] { Hull.Procession, Hull.Mover })
+                        recipes.Add($"bay-traffic-{seat}-{(kind == Hull.Procession ? "procession" : "mover")}",
+                            Define(() => DuelChecks.AuthorBayTraffic(seat, kind),
+                                "Commissioned convoy yard before the paid bay ticket",
+                                (d, x) => DuelChecks.AtBayTrafficCut(d, x, seat, kind), historyInputs:4,
+                                verifyHistory:DuelChecks.VerifyBayTrafficHistory));
                     foreach (bool compact in new[] { false, true })
                         recipes.Add($"shore-dispatch-{(compact ? "compact" : "wide")}-{seat}",
                             Define(() => DuelChecks.AuthorShoreDispatch(compact, seat), "Before the selected worker orders a shore lot",
@@ -567,6 +586,13 @@ namespace Crossing
             // exercise the owner without publishing an invalid state to a replay.
             internal static void CompareBranch(string id, Duel game, string mode) =>
                 comparison.Value?.Branch(id, game, mode);
+
+            internal static MatchRecording ContinueBranch(string id, Duel game, RecordedMatch prefix, string mode)
+            {
+                var recording = Register(game, game.Continue(prefix), id, game.CheckpointTerrain);
+                CompareBranch(id, game, mode);
+                return recording;
+            }
 
             internal static void CompareDirect<T>(string id, T inputs, Duel game, string mode,
                 Func<(byte[] Evidence, int Commands)> run, bool validEndReport) where T : class

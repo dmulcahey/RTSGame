@@ -112,6 +112,7 @@ internal static partial class Checks
         {
             "SCENARIOS" => ScenarioProbes(),
             "RIDGE_ROLES" => RoleProbes(),
+            "RIDGE_OPENINGS" => OpeningProbes(),
             "RIDGE_SCENARIOS" => RidgeScenarioProbes(),
             "RIDGE_MANAGED" => RidgeManagedProbes(),
             _ => null
@@ -120,10 +121,10 @@ internal static partial class Checks
         {
             var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
-            int scouts = suite == "RIDGE_ROLES" ? ScoutCases.Length : 0;
-            if (scouts != 0 && ScoutCases.Any(expected => !families.Contains(expected)))
-                throw new InvalidDataException("A Scout branch lost or exchanged its seat or transition.");
-            if (families.Length!=regular.Length+recovery+scouts || regular.Any(probe=>families.Count(f=>
+            var branches = ParameterizedCases(suite).ToArray();
+            if (branches.Any(expected => !families.Contains(expected)))
+                throw new InvalidDataException("A case lost or exchanged its seat, source or transition.");
+            if (families.Length!=regular.Length+recovery+branches.Length || regular.Any(probe=>families.Count(f=>
                 f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}" &&
                 f.ProbeTitle==(suite=="SCENARIOS" ? null : probe.Method.Name))!=1))
                 throw new InvalidDataException("A recorded scenario lost or exchanged its scoped test.");
@@ -192,7 +193,13 @@ internal static partial class Checks
                     .Append(new Family("Added", () => { })).ToArray());
             }
             if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
-            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
+            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_OPENINGS")
+            {
+                var arms = ParameterizedCases(suite).ToArray();
+                Reject(suite, cases.Where(f => f != arms[0]).ToArray());
+                Reject(suite, cases.Select(f => f == arms[0] ? f with { Test = arms[1].Test } : f).ToArray());
+            }
+            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_OPENINGS" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
             {
                 Reject(suite,cases.Skip(1).ToArray());
                 Reject(suite,cases.Select((f,i)=>i==0 ? f with { Test=cases[1].Test } : f).ToArray());

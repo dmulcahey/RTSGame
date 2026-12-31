@@ -146,9 +146,19 @@ def requested_suites(commands):
 
 
 FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
-OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WIRE",
-                                     "SIGHT_SHOT", "SHELTER_REPORTS", "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE", "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES", "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS", "COMBAT_WIRE", "ENGAGEMENT", "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
-RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | {"SCENARIOS", "RETAKE", "RIDGE_ROLES"}
+OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WIRE", "SIGHT_SHOT", "SHELTER_REPORTS",
+                                     "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
+                                     "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
+                                     "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
+                                     "COMBAT_WIRE", "ENGAGEMENT",
+                                     "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
+PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
+GROUPED_PROBES = {
+    "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial"),
+    "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders"),
+    "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
+}
+RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
 
 
 def verify_recorded_cases(jobs, catalogue, provider):
@@ -164,8 +174,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
                 or any(key != prefix + owner for key, owner in routes)):
             raise ValueError("Recorded scenario cases have an invalid original owner")
         parents = routes
-    elif provider in FOCUS_PROBE_SUITES or provider == "RIDGE_ROLES":
-        owners = ("DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders") if provider == "RIDGE_ROLES" else ("DuelChecks.RidgeFocus",)
+    elif provider in FOCUS_PROBE_SUITES or provider in GROUPED_PROBES:
+        owners = GROUPED_PROBES.get(provider, ("DuelChecks.RidgeFocus",))
         parents = [(prefix + owner, owner) for owner in owners]
     else:
         parents = ()
@@ -174,7 +184,9 @@ def verify_recorded_cases(jobs, catalogue, provider):
     child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
-        pattern = (re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if owner == "DuelChecks.ScoutOrders" else child_pattern)
+        scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
+                           "DuelChecks.FactionOpponent")
+        pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
                        or not re.fullmatch(pattern, name)

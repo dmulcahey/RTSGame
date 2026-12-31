@@ -976,6 +976,35 @@
     ],
     "DuelChecks.SightShot": [
       "SightShot"
+    ],
+    "DuelChecks.BayTraffic": [
+      "DuelChecks.BayTraffic.Procession.0",
+      "DuelChecks.BayTraffic.Mover.0",
+      "DuelChecks.BayTraffic.Procession.1",
+      "DuelChecks.BayTraffic.Mover.1"
+    ],
+    "DuelChecks.PowerCut": [
+      "DuelChecks.PowerCut.Clinic.0",
+      "DuelChecks.PowerCut.Kiln.0",
+      "DuelChecks.PowerCut.Clinic.1",
+      "DuelChecks.PowerCut.Kiln.1"
+    ],
+    "DuelChecks.FactionDenial": [
+      "DuelChecks.FactionDenial.Normal.0",
+      "DuelChecks.FactionDenial.Normal.1",
+      "DuelChecks.FactionDenial.Fast.0",
+      "DuelChecks.FactionDenial.Fast.1"
+    ],
+    "DuelChecks.FactionOpponent": [
+      "DuelChecks.FactionOpponent.SurveyDispatch",
+      "DuelChecks.FactionOpponent.FactionResponse",
+      "DuelChecks.FactionOpponent.Denial",
+      "DuelChecks.FactionOpponent.FactionCare",
+      "DuelChecks.FactionOpponent.FactionBlockade",
+      "DuelChecks.FactionOpponent.Opening.FarShore",
+      "DuelChecks.FactionOpponent.Opening.Custodians",
+      "DuelChecks.FactionOpponent.Guided.FarShore",
+      "DuelChecks.FactionOpponent.Guided.Custodians"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

@@ -1,0 +1,12 @@
+{
+  "Seat": 1,
+  "Far": true,
+  "Tick": 30,
+  "X": -1295000,
+  "Y": -651000,
+  "Turn": 0,
+  "DoorX": 0,
+  "DoorY": 0,
+  "Clinic": 0,
+  "Lab": 22
+}

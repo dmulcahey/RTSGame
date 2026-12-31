@@ -26,17 +26,18 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        public static void FactionOpponent()
+        internal static IEnumerable<Checks.Family> FactionOpponentFamilies()
         {
-            SurveyDispatch();
-            FactionResponse();
-            FactionDenial();
-            FactionCare();
-            FactionBlockade();
-            FactionOpening(Side.FarShore);
-            FactionOpening(Side.Custodians);
-            FactionOpening(Side.FarShore,guided:true);
-            FactionOpening(Side.Custodians,guided:true);
+            const string prefix="DuelChecks.FactionOpponent.";
+            yield return Checks.Family.Probe(SurveyDispatch,prefix+"SurveyDispatch");
+            yield return Checks.Family.Probe(FactionResponse,prefix+"FactionResponse");
+            yield return Checks.Family.Probe(RunFactionDenial,prefix+"Denial");
+            yield return Checks.Family.Probe(FactionCare,prefix+"FactionCare");
+            yield return Checks.Family.Probe(FactionBlockade,prefix+"FactionBlockade");
+            foreach (bool guided in new[]{false,true})
+            foreach (var side in new[]{Side.FarShore,Side.Custodians})
+                yield return Checks.Family.Probe(()=>FactionOpening(side,guided),
+                    prefix+(guided ? "Guided." : "Opening.")+side);
         }
 
         private static (int X,int Y) ServiceBay(DuelView v)
@@ -155,7 +156,7 @@ namespace Crossing
         // After spotting, only the two ordinary Watch opponents give orders.
         // Reuse the same private deposit draw across playback rates. A
         // regenerated public survey alone does not reproduce the economy.
-        private static int DenialReach(RidgeMap map,RidgeConfig cfg) =>
+        private static int DenialReach(RidgeMap map,RidgeConfig cfg,Func<int,bool>? admits=null) =>
             FieldSlot(map,i=>{
                 var s=map.Spans[i];
                 if((map.GapHalf(i)+1)/s.Cos>=cfg.Reach(Hull.Heavy) ||
@@ -165,43 +166,141 @@ namespace Crossing
                     var face=CrewStand(map,i,end);
                     if(!RidgeConvoy.Fits(map,Hull.Worker,face.X,face.Y)) return false;
                 }
-                return true;
+                return admits==null || admits(i);
             });
 
-        public static void FactionDenial()
+        private static (int X,int Y) DenialStation(RidgeMap map,int span,int along,int across=0)
         {
-            var normal=RiverSettings();
-            var map=PassageBoard(m=>DenialReach(m,normal)>=0,"crew and gun range").WithPrivateDeposits();
-            int plan=GridField("thinkTicks");
-            Require(normal.TrySet(plan,RidgeConfig.Setting(plan).Min,out var fast),"Faster planning");
-            foreach(var cfg in new[]{normal,fast})
-            for(int seat=0;seat<2;seat++)
+            var deck=map.Deck(span);
+            return ((int)Math.Round((deck.X+(double)deck.TX)/2+deck.Cos*along-deck.Sin*across),
+                (int)Math.Round((deck.Y+(double)deck.TY)/2+deck.Sin*along+deck.Cos*across));
+        }
+
+        private static ((int X,int Y) Left,(int X,int Y) Centre,(int X,int Y) Right)? DenialLanes(
+            RidgeMap map,int span,Func<(int X,int Y),bool>? clear=null)
+        {
+            var centre=DenialStation(map,span,0);
+            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol)+2;
+            bool Fits((int X,int Y) p)=>map.OnFailedSection(span,p.X,p.Y) &&
+                RidgeConvoy.Fits(map,Hull.Patrol,p.X,p.Y) && (clear?.Invoke(p) ?? true);
+            bool Separate((int X,int Y) a,(int X,int Y) b) =>
+                !Duel.TargetOverlap(Hull.Patrol,a.X,a.Y,Hull.Patrol,b.X,b.Y,map.Scale);
+            if(!Fits(centre)) return null;
+            // Prefer the original abreast positions. Where the actual deck is
+            // narrower, stagger opposite lanes inside the same failure section.
+            int step=Math.Max(1,map.Scale.Sweep(Hull.Patrol)/4);
+            var widths=new[]{gap}.Concat(Enumerable.Range(1,(gap-1)/step).Select(i=>gap-i*step));
+            for(int along=0;along<=gap;along=Math.Min(gap,along+step))
             {
-                byte[]? traffic=null;
-                foreach(bool friend in new[]{false,true})
+                foreach(int across in widths)
+                foreach(int direction in along==0 ? new[]{1} : new[]{1,-1})
                 {
-                    byte[]? baseline=null;
-                    foreach(int speed in new[]{10,37,80})
-                    {
-                        var bytes=DenialWatch(map,cfg,seat,friend,speed,out var staged);
-                        traffic??=staged;
-                        baseline??=bytes;
-                        Require(traffic.SequenceEqual(staged) && baseline.SequenceEqual(bytes),
-                            $"Denial setup or Watch replay changed seat={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10");
-                    }
+                    var left=DenialStation(map,span,along*direction,-across);
+                    var right=DenialStation(map,span,-along*direction,across);
+                    if(Fits(left) && Fits(right) && Separate(centre,left) && Separate(centre,right) && Separate(left,right))
+                        return (left,centre,right);
+                }
+                if(along==gap) break;
+            }
+            return null;
+        }
+
+        private static int DenialField(RidgeMap map,RidgeConfig cfg) => DenialReach(map,cfg,i =>
+        {
+            var site=map.Spans[i];
+            var finished=map.WithGround(map.OpenMask.With(i),i,site.Y,map.ClearedMask,farY:site.TY);
+            return DenialLanes(finished,i)!=null;
+        });
+
+        private static readonly Lazy<RidgeMap> DenialAuthority=new(() =>
+        {
+            var normal=DenialRules(false);
+            return Scenario.Situation.Proposals(PassageBoard(m=>DenialReach(m,normal)>=0,"crew and gun range"));
+        });
+
+        internal static IEnumerable<Checks.Family> FactionDenialFamilies()
+        {
+            foreach(bool fast in new[]{false,true})
+            foreach(int seat in new[]{0,1})
+            {
+                string selector=$"DuelChecks.FactionDenial.{(fast ? "Fast" : "Normal")}.{seat}";
+                yield return Checks.Family.Probe(Run,selector);
+                void Run()
+                {
+                    RidgeMap? common=null;
+                    RunDenialCase(fast,seat,timed:true,ref common);
+                    Console.WriteLine($"PASS {selector} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x");
                 }
             }
+        }
+
+        private static void RunFactionDenial()
+        {
+            RidgeMap? common=null;
+            foreach(bool fast in new[]{false,true})
+            for(int seat=0;seat<2;seat++)
+                RunDenialCase(fast,seat,timed:false,ref common);
             Console.WriteLine("PASS paid field deck, continuous AI denial and friendly veto, both seats, Watch 1x/3.7x/8x");
         }
 
-        private static byte[] DenialWatch(RidgeMap map,RidgeConfig cfg,int seat,bool friend,int speed,out byte[] staged)
+        private static void RunDenialCase(bool fast,int seat,bool timed,ref RidgeMap? common)
+        {
+            string key=FactionDenialKey(fast,seat);
+            var authority=DenialAuthority.Value;
+            var (setup,input)=Scenario.Situation.Load<FactionDenialInputs>(key,startGameplay:false,openingTerrain:authority);
+            using var first=setup.Recording!;
+            var terrain=setup.CheckpointTerrain;
+            common??=terrain;
+            Require(authority.SameSurvey(terrain) && authority.SameDeposits(terrain) &&
+                common.SameSurvey(terrain) && common.SameDeposits(terrain),
+                "Denial variants did not share the authoritative survey and private deposits");
+            // Export may add the final fingerprint at a same-tick fixture cursor.
+            // Continue that exact sealed journal at every rate, including 1x.
+            var prefix=first.Capture();
+            byte[]? traffic=null;
+            foreach(bool friend in new[]{false,true})
+            {
+                byte[]? baseline=null;
+                foreach(int speed in new[]{10,37,80})
+                {
+                    string mode=$"{(friend ? "friendly" : "hostile")}-{speed}";
+                    var d=prefix.Timeline.Open(prefix.Timeline.End,terrain).VerifiedGame;
+                    using var sibling=Scenario.Situation.ContinueBranch(key,d,prefix,mode);
+                    var bytes=DenialWatch(d,sibling,input,key,mode,friend,speed,timed,out var staged);
+                    traffic??=staged;
+                    baseline??=bytes;
+                    string label=$"seat={seat} plan={d.Config.ThinkTicks} friend={friend} rate={speed}/10";
+                    Require(traffic.SequenceEqual(staged),$"Denial setup changed {label}");
+                    Require(baseline.SequenceEqual(bytes),$"Denial Watch archive changed {label}");
+                    if(speed!=10) Console.WriteLine($"PASS denial {label} archive matched 10/10");
+                }
+            }
+        }
+
+        internal sealed record FactionDenialInputs(bool Fast,int Seat,int Tick,int Span,int Gun,int Scout,
+            int Left,int Right,int LeftX,int LeftY,int CentreX,int CentreY,int RightX,int RightY);
+
+        private static string FactionDenialKey(bool fast,int seat)=>$"faction-denial-{(fast ? "fast" : "normal")}-{seat}";
+
+        private static RidgeConfig DenialRules(bool fast)
+        {
+            var normal=RiverSettings();
+            if(!fast) return normal;
+            int plan=GridField("thinkTicks");
+            Require(normal.TrySet(plan,RidgeConfig.Setting(plan).Min,out var rules),"Faster planning");
+            return rules;
+        }
+
+        internal static (Duel Game,FactionDenialInputs Inputs) AuthorFactionDenial(bool fast,int seat)
         {
             // Stage observers and defenders around the field crossing chosen on this survey.
-            var watch=new RidgeWatch(Side.FarShore,cfg,map,0){SpeedTenths=speed};
+            var map=DenialAuthority.Value;
+            var cfg=DenialRules(fast);
+            var watch=new RidgeWatch(Side.FarShore,cfg,map,0);
             var d=watch.WatchFixture;
-            using var recording=Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
+            Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
             var v=d.View(seat);
-            int span=DenialReach(v.Layout,cfg);
+            int span=DenialField(v.Layout,cfg);
             Require(span>=0,"No affordable surveyed field deck in range");
             var builder=Own(d,seat,Hull.Worker);
             int end=HomeLanding(v,span);
@@ -217,7 +316,10 @@ namespace Crossing
                 $"Paid deck failed {v.Layout.Code} seat={seat} span={span}, left={live.Passages[span].Left}");
             var terrain=live.Layout;
             int gap=terrain.Scale.Gap(Hull.Patrol,Hull.Patrol)+2;
-            var centre=DeckStation(terrain,span,0);
+            var lanes=DenialLanes(terrain,span,p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y)) ??
+                throw new InvalidOperationException($"Paid deck {terrain.Code} span {span} has no clear three-Patrol setup");
+            var (leftLane,centre,rightLane)=lanes;
+            var traffic=new[]{leftLane,centre,rightLane};
             int Stage(Hull kind,int radius)
             {
                 // Stay clear of the failing material and the working crew.
@@ -225,10 +327,11 @@ namespace Crossing
                 for(int reach=radius;reach>0;reach-=Math.Max(1,terrain.Scale.Service(kind)/2))
                 foreach(int side in new[]{0,1,-1})
                 {
-                    var point=DeckStation(terrain,span,dir*reach,side*terrain.LaneClearance(span)/2);
+                    var point=DenialStation(terrain,span,dir*reach,side*terrain.LaneClearance(span)/2);
                     long dx=point.X-centre.X,dy=point.Y-centre.Y;
                     if(dx*dx+dy*dy>(long)radius*radius || terrain.OnFailedSection(span,point.X,point.Y) ||
                         !terrain.FireLine(point.X,point.Y,centre.X,centre.Y) ||
+                        traffic.Any(p=>Duel.TargetOverlap(Hull.Patrol,p.X,p.Y,kind,point.X,point.Y,terrain.Scale)) ||
                         !d.OpenProjectStand(kind,point.X,point.Y)) continue;
                     return d.FleetActor(seat,kind,point);
                 }
@@ -236,17 +339,106 @@ namespace Crossing
             }
             int gun=Stage(Hull.Heavy,cfg.Reach(Hull.Heavy));
             int scout=Stage(Hull.Scout,cfg.Sight(Hull.Scout)-gap);
-            int Traffic(int owner,int offset)
+            int Traffic(int owner,(int X,int Y) point)
             {
-                var point=DeckStation(terrain,span,0,offset);
                 Require(terrain.OnFailedSection(span,point.X,point.Y) &&
                     d.OpenProjectStand(Hull.Patrol,point.X,point.Y),"Traffic must occupy a distinct supported lane");
                 return d.FleetActor(owner,Hull.Patrol,point);
             }
-            int left=Traffic(1-seat,-gap);
-            int right=Traffic(1-seat,gap);
+            int left=Traffic(1-seat,leftLane);
+            int right=Traffic(1-seat,rightLane);
+            Require(d.OpenProjectStand(Hull.Patrol,centre.X,centre.Y),"No independent friendly control lane");
+            return (d,new FactionDenialInputs(fast,seat,d.Tick,span,gun,scout,left,right,
+                leftLane.X,leftLane.Y,centre.X,centre.Y,rightLane.X,rightLane.Y));
+        }
+
+        internal static bool AtFactionDenialCut(Duel game,FactionDenialInputs input,bool fast,int seat)
+        {
+            if(input.Fast!=fast || input.Seat!=seat || input.Tick!=game.Tick || !game.StagedSource ||
+                !game.CanWatch || game.Solo || !game.AllActiveSeatsReady || !game.Config.Equals(DenialRules(fast)))
+                return false;
+            var view=game.View(seat);
+            var map=view.Layout;
+            int span=input.Span;
+            if(span<map.PublicCount || span>=map.SpanCount || !map.Open(span) ||
+                DenialStation(map,span,0)!=(input.CentreX,input.CentreY) ||
+                !map.OnFailedSection(span,input.CentreX,input.CentreY) ||
+                !game.OpenProjectStand(Hull.Patrol,input.CentreX,input.CentreY) ||
+                !RidgeBridgePermit.Target(view,span))
+                return false;
+            var deck=map.Deck(span);
+            double Across(int x,int y)=>(y-input.CentreY)*deck.Cos-(x-input.CentreX)*deck.Sin;
+            bool Patrol(int id,int x,int y) => view.ReportedContact(id) is Contact actor && actor.Seat==1-seat &&
+                actor.Kind==Hull.Patrol && (actor.X,actor.Y)==(x,y) && map.OnFailedSection(span,x,y) &&
+                RidgeConvoy.Fits(map,Hull.Patrol,x,y);
+            return view.ReportedContact(input.Gun) is { Kind:Hull.Heavy } gun && gun.Seat==seat &&
+                view.ReportedContact(input.Scout) is { Kind:Hull.Scout } scout && scout.Seat==seat &&
+                input.Left!=input.Right && Across(input.LeftX,input.LeftY)<0 && Across(input.RightX,input.RightY)>0 &&
+                !Duel.TargetOverlap(Hull.Patrol,input.LeftX,input.LeftY,Hull.Patrol,input.RightX,input.RightY,map.Scale) &&
+                Patrol(input.Left,input.LeftX,input.LeftY) && Patrol(input.Right,input.RightX,input.RightY);
+        }
+
+        internal static void VerifyFactionDenialHistory(Duel game,RecordedMatch cut,bool fast,int seat)
+        {
+            var cfg=DenialRules(fast);
+            Require(cut.StartTick==0 && cut.EndTick==game.Tick && cut.Staged && !cut.StagedAtStart &&
+                cut.SnapshotEvery==cfg.ThinkTicks && cut.FingerprintEvery==1 && cut.InputCount==8,
+                "Denial lost the original paid deck or staging history");
+            bool Fixture(int index,int tick)
+            {
+                var row=cut.Input(index);
+                return row.Tick==tick && row.Origin==InputOrigin.Fixture && row.Seat==-1 && row.Accepted && row.Data!=null;
+            }
+            Require(Fixture(0,0),"Denial lost its original builder placement");
+            for(int s=0;s<RidgeCapacity.PairedSeats;s++)
+            {
+                var ready=cut.Input(s+1);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==s && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Denial lost its original readiness");
+            }
+            var timeline=cut.Timeline;
+            var cursor=timeline.Open(timeline.At(0,3),game.CheckpointTerrain);
+            var before=cursor.VerifiedGame.View(seat);
+            int span=DenialField(before.Layout,cfg);
+            Require(span>=0 && cursor.VerifiedGame.AllActiveSeatsReady,"Replayed denial has no lawful deck");
+            var builder=Own(cursor.VerifiedGame,seat,Hull.Worker);
+            var site=before.Layout.Spans[span];
+            var permit=cut.Input(3);
+            Require(permit.Origin==InputOrigin.Player && permit.Seat==seat && permit.Tick==0 && permit.Accepted &&
+                permit.Order.Same(RidgeBridgePermit.Place(before.Layout,builder.Id,span,site.Y,site.TY)),
+                "Denial replay lost its actual paid construction order");
+            int ticks=1+cfg.ThinkTicks*((cfg.BridgeTicks(before.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks);
+            Require(ticks==cut.EndTick,"Denial replay changed the paid construction interval");
+            cursor.Advance(ticks,4);
+            var live=cursor.VerifiedGame.View(seat);
+            Require(live.Layout.Open(span) && live.Layout.SpanNearY(span)==site.Y &&
+                live.Layout.SpanFarY(span)==site.TY && live.Stock==before.Stock-cfg.BridgePrice(before.Own,true),
+                "Denial replay changed construction cost, support or endpoints");
+            for(int i=4;i<8;i++) Require(Fixture(i,ticks),"Denial lost an original staged observer or Patrol");
+            cursor.Advance(ticks,cut.InputCount);
+            Require(cursor.VerifiedGame.SaveState().SequenceEqual(game.SaveState()),
+                "Denial replay changed the common pre-traffic authority");
+        }
+
+        private static byte[] DenialWatch(Duel d,MatchRecording recording,FactionDenialInputs input,
+            string key,string mode,bool friend,int speed,bool timed,out byte[] staged)
+        {
+            var cfg=d.Config;
+            var verifiedTerrain=d.CheckpointTerrain;
+            var (seat,span,gun,scout,left,right)=(input.Seat,input.Span,input.Gun,input.Scout,
+                input.Left,input.Right);
+            var centre=(X:input.CentreX,Y:input.CentreY);
+            var watch=new RidgeWatch(d){SpeedTenths=speed};
             staged=d.SaveState();
-            int ally=friend ? Traffic(seat,0) : -1;
+            int ally=-1;
+            if(friend)
+            {
+                var terrain=d.View(seat).Layout;
+                var point=DenialStation(terrain,span,0);
+                Require(terrain.OnFailedSection(span,point.X,point.Y) &&
+                    d.OpenProjectStand(Hull.Patrol,point.X,point.Y),"Traffic must occupy a distinct supported lane");
+                ally=d.FleetActor(seat,Hull.Patrol,point);
+            }
             var before=d.View(seat);
             int first=recording.InputCount;
             Require(RidgeBridgePermit.Target(before,span) && before.Units.Count(u=>u.Id==left || u.Id==right)==2,
@@ -257,56 +449,75 @@ namespace Crossing
             int ticks=1+2*cfg.Period(Hull.Heavy)+cfg.CollapseTicks;
             int perSecond=speed*Duel.Rate;
             long micros=(10000000L*ticks+perSecond-1)/perSecond;
-            for(long t=0;t<micros;t+=20000)
-            {
-                watch.Advance(Math.Min(20000,micros-t));
-                _=watch.Display(watch.Tick%3-1);
-            }
             string label=$"seat={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10";
-            Require(d.Tick==before.Tick+ticks && d.Winner<0,$"Denial {label} stopped at {d.Tick}");
-            var bytes=recording.Capture().Encode();
-            if(speed!=10) return bytes; // All other rates must match this entire archive byte for byte.
-            var archive=RecordedMatch.Read(bytes);
-            archive.Verify();
-            var issued=archive.Inputs.Skip(first).ToArray();
-            var attacks=issued.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
+            string branchName=$"{key}/{mode}";
+            using (timed ? Scenario.TimedGameplay(d,branchName) : default)
+            {
+                for(long t=0;t<micros;t+=20000)
+                {
+                    watch.Advance(Math.Min(20000,micros-t));
+                    _=watch.Display(watch.Tick%3-1);
+                }
+                Require(d.Tick==before.Tick+ticks && d.Winner<0,$"Denial {label} stopped at {d.Tick}");
+            }
+            byte[] bytes;
+            RecordedMatch archive;
             var due=Enumerable.Range(before.Tick,ticks).Where(cfg.AIDue).ToArray();
-            for(int side=0;side<RidgeCapacity.PairedSeats;side++)
-                Require(issued.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
-                    $"Denial {label} controller {side} missed its decision clock");
-            Require(archive.Staged && issued.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
-                attacks.Length==(friend?0:1) && attacks.All(i=>i.Accepted && i.Seat==seat && i.Tick==before.Tick &&
-                    i.Order.Unit==gun && i.Order.X==span),$"Wrong autonomous breach orders {label}");
+            using (Scenario.TimingVerification())
+            {
+                bytes=recording.Capture().Encode();
+                if(speed!=10) return bytes; // All other rates must match this entire archive byte for byte.
+                archive=RecordedMatch.Read(bytes);
+                archive.Verify();
+                var issued=archive.Inputs.Skip(first).ToArray();
+                var attacks=issued.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
+                for(int side=0;side<RidgeCapacity.PairedSeats;side++)
+                    Require(issued.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
+                        $"Denial {label} controller {side} missed its decision clock");
+                Require(archive.Staged && issued.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
+                    attacks.Length==(friend?0:1) && attacks.All(i=>i.Accepted && i.Seat==seat && i.Tick==before.Tick &&
+                        i.Order.Unit==gun && i.Order.X==span),$"Wrong autonomous breach orders {label}");
+            }
 
             // Retain the original one-sided decision and first shot check.
             // A deployed scout keeps the same occupied, visible field
             // crossing only while safe. Stage a legal siege position on
             // one fork. Both commanders see the same traffic on the deck.
+            Duel RestoreDecision()
+            {
+                var timeline=archive.Timeline;
+                return timeline.Open(timeline.At(before.Tick,first),verifiedTerrain).VerifiedGame;
+            }
             if(!friend)
             foreach(bool threatened in new[]{false,true})
             {
-                var sentry=archive.Fork(before.Tick,first);
+                var sentry=RestoreDecision();
                 using var journal=Scenario.Record(sentry);
-                Order(sentry,seat,Maneuver.Operate,scout,(int)FieldOp.Service);
-                int enemy=threatened ? sentry.ReachSiege(scout) : -1;
-                var cut=sentry.View(seat);
-                var eye=Actor(sentry,seat,scout);
-                Require(eye.Detail.Deployed && cut.Passages[span].Seen && cut.Layout.Open(span) &&
-                    cut.Units.Any(u=>u.Id==left) && cut.Units.Any(u=>u.Id==right),"Missing deployed sentry control");
-                if(threatened)
+                Scenario.Situation.CompareBranch(key,sentry,$"{mode}/sentry-{threatened}");
+                using (timed ? Scenario.TimedGameplay(sentry,$"{branchName}/sentry-{threatened}") : default)
                 {
-                    var hostile=cut.Units.Single(c=>c.Id==enemy);
-                    var shot=RidgeTargeting.PointLine(hostile,eye.X,eye.Y);
-                    long reach=cut.Config.Reach(hostile.Kind);
-                    Require(hostile.Kind==Hull.Heavy &&
-                        RidgeConvoy.Fits(cut.Layout,Hull.Heavy,hostile.X,hostile.Y),
-                        "Scout clearance admitted an unsupported Heavy");
-                    Require(cut.Hostile(hostile.Seat) && shot.Square<=reach*reach &&
-                        cut.Layout.FireLine(shot.X,shot.Y,eye.X,eye.Y),"Missing direct hostile fire");
+                    Order(sentry,seat,Maneuver.Operate,scout,(int)FieldOp.Service);
+                    int enemy=threatened ? sentry.ReachSiege(scout) : -1;
+                    var cut=sentry.View(seat);
+                    var eye=Actor(sentry,seat,scout);
+                    Require(eye.Detail.Deployed && cut.Passages[span].Seen && cut.Layout.Open(span) &&
+                        cut.Units.Any(u=>u.Id==left) && cut.Units.Any(u=>u.Id==right),"Missing deployed sentry control");
+                    if(threatened)
+                    {
+                        var hostile=cut.Units.Single(c=>c.Id==enemy);
+                        var shot=RidgeTargeting.PointLine(hostile,eye.X,eye.Y);
+                        long reach=cut.Config.Reach(hostile.Kind);
+                        Require(hostile.Kind==Hull.Heavy &&
+                            RidgeConvoy.Fits(cut.Layout,Hull.Heavy,hostile.X,hostile.Y),
+                            "Scout clearance admitted an unsupported Heavy");
+                        Require(cut.Hostile(hostile.Seat) && shot.Square<=reach*reach &&
+                            cut.Layout.FireLine(shot.X,shot.Y,eye.X,eye.Y),"Missing direct hostile fire");
+                    }
+                    sentry.Think(seat);
+                    Require(Actor(sentry,seat,scout).Detail.Deployed!=threatened,
+                        $"Deployed scout failed danger check {label} threatened={threatened}");
                 }
-                sentry.Think(seat);
-                Require(Actor(sentry,seat,scout).Detail.Deployed!=threatened,
-                    $"Deployed scout failed danger check {label} threatened={threatened}");
+                using var verification=Scenario.TimingVerification();
                 var result=journal.Capture();
                 result.Verify();
                 Require(result.Inputs.Count(i=>i.Origin==InputOrigin.Controller && i.Seat==seat &&
@@ -314,17 +525,21 @@ namespace Crossing
                     i.Order.X==(int)FieldOp.StandDown && i.Accepted)==(threatened ? 1 : 0),
                     "Scout failed to issue the expected stand-down");
             }
-            var solo=archive.Fork(before.Tick,first);
-            solo.Think(seat);
-            Require(Actor(solo,seat,scout).Detail.Deployed && (Actor(solo,seat,gun).State==Work.Breach)!=friend,
-                $"Missing spotter or wrong breach decision {label}");
-            solo.Step();
-            Require((solo.View(seat).Passages[span].Health<before.Passages[span].Health)!=friend,
-                $"First shot disagreed with the controller {label}");
+            var solo=RestoreDecision();
+            using (timed ? Scenario.TimedGameplay(solo,$"{branchName}/first-shot") : default)
+            {
+                solo.Think(seat);
+                Require(Actor(solo,seat,scout).Detail.Deployed && (Actor(solo,seat,gun).State==Work.Breach)!=friend,
+                    $"Missing spotter or wrong breach decision {label}");
+                solo.Step();
+                Require((solo.View(seat).Passages[span].Health<before.Passages[span].Health)!=friend,
+                    $"First shot disagreed with the controller {label}");
+            }
 
             // Fork before both decisions. Run fresh opponents every turn,
             // including the faster plan that falls between salvos.
-            var branch=archive.Fork(before.Tick,first);
+            var branch=RestoreDecision();
+            using var replan=timed ? Scenario.TimedGameplay(branch,$"{branchName}/replan") : default;
             int warning=0,shots=0,health=before.Passages[span].Health;
             for(int turn=before.Tick+1;turn<=d.Tick;turn++)
             {
