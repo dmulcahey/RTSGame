@@ -322,6 +322,7 @@
       "case:public/ACTIVE_ROSTER/DuelChecks.ActiveRosterChecks",
       "case:public/ACTIVE_SCALE/DuelChecks.ActiveScaleChecks",
       "case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest",
+      "case:public/SCENARIOS/Scenario.SituationChecks",
       "case:public/SCENARIOS/MatchSchema.Check",
       "case:public/SCENARIOS/DuelChecks.ActorStateChecks",
       "case:public/SCENARIOS/DuelChecks.RosterChecks",

@@ -286,6 +286,8 @@ class Dispatch(unittest.TestCase):
         original = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
         self.assertEqual({root for root, row in routes.items() if row["original"]}, original)
         self.assertEqual(coverage["originalRoutes"], len(original))
+        self.assertTrue(routes["case:public/SCENARIOS/Scenario.SituationChecks"]["original"],
+                        "The original paid work, fork and shared-grant case was reclassified as supplemental")
         self.assertEqual(coverage["supplementalRoutes"], len(routes) - len(original))
         carrier = routes["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
         self.assertIn("BOARD_LIBRARY.carrying.loaded-thimble", carrier["cataloguedSelectors"])
