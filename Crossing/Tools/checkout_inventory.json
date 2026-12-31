@@ -51,6 +51,24 @@
         "source.json"
       ]
     },
+    "RIDGE_ROLES.DuelChecks.EscortBoundaryConvoy": {
+      "tactical-escort-boundary-convoy": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.EscortBoundaryFirstFog": {
+      "tactical-escort-boundary-first-fog": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.EscortBoundaryFirstOpen": {
+      "tactical-escort-boundary-first-open": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "COMBAT_ARCHIVE.LiveFlightArchive": {
       "combat-archive-live-flight-approach": [
         "contact.rcm",
@@ -657,6 +675,9 @@
       "DuelChecks.TacticalCrests",
       "DuelChecks.TacticalDetours",
       "DuelChecks.TacticalCrossings",
+      "DuelChecks.EscortBoundaryConvoy",
+      "DuelChecks.EscortBoundaryFirstFog",
+      "DuelChecks.EscortBoundaryFirstOpen",
       "DuelChecks.TacticalVolley"
     ],
     "DuelChecks.BoardLibraryChecks": [

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -83,23 +84,32 @@ namespace Crossing
 
         private static int EscortInterval => Math.Max(1, Rate / 5);
 
-        // A delegated haul can wait for its close escort. March, player
-        // targets and a distant, threatened or stalled guard never gate travel.
+        private long EscortReach(Unit guard,Unit worker) =>
+            Config.EscortGap + (guard.Speed + worker.Speed) * EscortInterval / Rate;
+
+        // A delegated haul can wait for its close escort, including a loaded
+        // worker sent along a March leg with the escort still assigned.
         // A closed river crossing can force the same blind bends as a
         // frontier climb. Apply the rendezvous rule on either map.
         private static bool ConvoyLeg(Unit u) => u.Kind == Hull.Worker &&
             u.Duty == Duty.Off && u.Path?.Count > 0 && !u.RouteHeld &&
-            (u.State == Work.Gather || u.State == Work.Return || u.State == Work.Commission);
+            (u.State is Work.Gather or Work.Return or Work.Commission || u.State == Work.Move && u.Cargo > 0);
 
-        // Advance no farther than the next actual corner. A turn can break
-        // contact on the first step even with both centres inside the leash.
-        private static (int X, int Y) EscortPreview(Unit worker, int ticks)
+        private static (int X,int Y) EscortStride(Unit worker)
         {
-            var p = worker.Path!.Peek();
-            double x = p.X - worker.X, y = p.Y - worker.Y;
-            double distance = Math.Sqrt(x*x + y*y), step = (double)worker.Speed * ticks / Rate;
-            return distance <= step ? p :
-                (Round(worker.X + x*step/distance), Round(worker.Y + y*step/distance));
+            var step=new Stride(worker.X,worker.Y,worker.Path!.Peek(),worker.Speed);
+            return (Round(step.X),Round(step.Y));
+        }
+
+        // This is the current leg's approach, not a promise that every
+        // later leg is safe. Recheck the exact next stride after each turn.
+        private static (int X,int Y) EscortPreview(Unit worker,int ticks)
+        {
+            var corner=worker.Path!.Peek();
+            double dx=corner.X-worker.X,dy=corner.Y-worker.Y;
+            double distance=Math.Sqrt(dx*dx+dy*dy),advance=(double)worker.Speed*ticks/Rate;
+            return distance<=advance ? corner :
+                (Round(worker.X+dx*advance/distance),Round(worker.Y+dy*advance/distance));
         }
 
         private bool EscortRegroup(Unit worker)
@@ -110,30 +120,31 @@ namespace Crossing
             {
                 var guard=units.TravelActor(ref link);
                 if (guard.EscortId != worker.Id || guard.Health <= 0 ||
-                    guard.Standby is not (Standby.Ready or Standby.NoLane) ||
-                    guard.Stalled > 0) continue;
-                int x = worker.MapX, y = worker.MapY, gap = Config.EscortGap;
-                long reach = gap + (worker.Speed + guard.Speed) * EscortInterval / Rate;
+                    guard.Standby is not (Standby.Ready or Standby.NoLane or Standby.Stalled)) continue;
+                int x = worker.MapX, y = worker.MapY,sight=FieldSight(guard);
+                long reach = Math.Min(EscortReach(guard,worker),sight);
                 double distance = Distance2(guard, x, y);
-                if (distance > reach*reach || !RidgeSees(guard, x, y, FieldSight(guard))) continue;
-                var step = EscortPreview(worker, 1);
-                // NoLane leaves a live screen without a reachable shoulder.
-                // Let the haul move inside that screen, but never let it
-                // cross the next known blind lip while the guard replans.
+                if (distance > reach*reach || !RidgeSees(guard, x, y,sight)) continue;
+                var step = EscortStride(worker);
                 bool waiting = guard.Standby == Standby.NoLane;
-                bool closing = !waiting && Distance2(guard, step.X, step.Y) < distance;
+                double nextDistance=Distance2(guard,step.X,step.Y);
                 // Yield one stride to a lead screen turning out of the
                 // aisle. Use the same rounding allowance as movement.
-                if (closing && guard.Path?.Count > 0)
+                if (nextDistance<distance && guard.Path?.Count > 0)
                 {
                     long separation = Gap(guard, worker) + 2;
-                    if (Distance2(guard, step.X, step.Y) < separation * separation) return true;
+                    if (nextDistance < separation * separation) return true;
                 }
-                if ((waiting || closing || distance <= (long)gap*gap) &&
-                    TravelFor(guard.Seat).FireLine(guard.MapX, guard.MapY, step.X, step.Y))
-                    continue;
-                // Wake steering immediately. Keep the carrier's existing
-                // state intact and retain the retry cadence for a missing lane.
+                // The configured gap sets the preferred guard position.
+                // A screened turn can briefly use the existing movement
+                // allowance, including when the guard has just stopped.
+                var known=TravelFor(guard.Seat);
+                if (nextDistance <= reach*reach && known.FireLine(guard.MapX,guard.MapY,step.X,step.Y)) continue;
+                // A blocked guard still screens from its actual position.
+                // Recheck the carrier's stride even if the guard's own
+                // movement stalled earlier in this same travel pass.
+                TraceEscort(guard,worker,guard.Stalled>0 ? "carrier holds behind a blocked screen" :
+                    "carrier holds before a blind stride");
                 if (!waiting && !(guard.Path?.Count > 0)) guard.CheckAt = Tick;
                 return true;
             }
@@ -175,79 +186,358 @@ namespace Crossing
             return false;
         }
 
-        // A nearby guard can pivot its sight around a lip without reaching
-        // a full shoulder on the worker-centred ring. Search only its local
-        // swept approaches on the same authorized map, at escort cadence.
-        private bool TryEscortSidestep(Unit guard, Unit worker, RidgeMap plan, (int X,int Y) next,
-            double heading, int interval)
+        private bool ClearsWaitingCarrier(Unit guard,Unit worker,RouteSteps route)
         {
-            TraceEscort(guard,worker,"local search");
-            if (guard.Speed <= 0)
-            { TraceEscort(guard,worker,"local guard speed"); return false; }
-            if (!RidgeConvoy.Clear(plan, worker.Kind, worker.X, worker.Y, next.X, next.Y))
-            { TraceEscort(guard,worker,"local worker sweep"); return false; }
-            int clearance = Gap(guard, worker) + 2;
-            int cadence = Math.Max(1, (guard.Speed * interval + Rate - 1) / Rate);
-            int limit = Math.Max(cadence, clearance);
-            long leash = (long)Config.EscortGap * Config.EscortGap;
-            int wx = worker.MapX, wy = worker.MapY;
-            double stride = (double)guard.Speed / Rate;
-            const int directions = 16;
-            Span<(int X,int Y)> route = stackalloc (int,int)[1];
-            for (int offset = cadence;; offset = Math.Min(limit, offset + cadence))
+            int clearance=Gap(guard,worker)+2;
+            double x=guard.X,y=guard.Y;
+            foreach(var point in route)
             {
-                for (int i = 0; i < directions; i++)
-                {
-                    double angle = heading + i * (2 * Math.PI / directions);
-                    int px = Round(guard.X + offset * Math.Cos(angle));
-                    int py = Round(guard.Y + offset * Math.Sin(angle));
-                    if (RidgeSpan(wx,wy,px,py) > leash)
-                    { TraceEscort(guard,worker,"local leash"); continue; }
-                    if (RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,px,py,clearance))
-                    { TraceEscort(guard,worker,"local guard crosses worker"); continue; }
-                    if (RidgeFleet.Obstructs(px,py,worker.X,worker.Y,next.X,next.Y,clearance))
-                    { TraceEscort(guard,worker,"local worker crosses guard"); continue; }
-                    if (!plan.FireLine(px,py,wx,wy))
-                    { TraceEscort(guard,worker,"local current ray"); continue; }
-                    if (!plan.FireLine(px,py,next.X,next.Y))
-                    { TraceEscort(guard,worker,"local next ray"); continue; }
-                    if (!RidgeConvoy.Clear(plan, guard.Kind, guard.X, guard.Y, px, py))
-                    { TraceEscort(guard,worker,"local guard sweep"); continue; }
-                    if (Assigned(guard, px, py))
-                    { TraceEscort(guard,worker,"local reservation"); continue; }
+                if(RidgeFleet.Obstructs(worker.X,worker.Y,x,y,point.X,point.Y,clearance)) return false;
+                x=point.X;
+                y=point.Y;
+            }
+            return true;
+        }
 
-                    // Keep the carrier in sight at each ordinary guard
-                    // position on the straight approach to this offset.
-                    double dx = px - guard.X, dy = py - guard.Y;
-                    double length = Math.Sqrt(dx*dx + dy*dy);
-                    bool screened = true;
-                    for (double step = stride; step < length; step += stride)
-                    {
-                        if (plan.FireLine(Round(guard.X + dx*step/length),Round(guard.Y + dy*step/length),wx,wy))
-                            continue;
-                        screened = false;
-                        break;
-                    }
-                    if (!screened)
-                    { TraceEscort(guard,worker,"local moving ray"); continue; }
-                    if (!SafeTrip(guard,new RouteSteps((px,py),null,1),guard.MapX,guard.MapY))
-                    { TraceEscort(guard,worker,"local safe trip"); continue; }
-                    route[0] = (px,py);
-                    guard.SetPreparedPath(route);
-                    guard.TargetX = px;
-                    guard.TargetY = py;
-                    guard.State = Work.Move;
-                    guard.Standby = Standby.Ready;
-                    TraceEscort(guard,worker,"local accepted");
-                    return true;
+        private Stack<(int X,int Y)>? GuardApproach(Unit guard,Unit worker,int x,int y,RidgeMap map,bool workerWaits)
+        {
+            var route=FieldRoute(guard,x,y,map);
+            if(!workerWaits || route==null) return route;
+            bool clear=ClearsWaitingCarrier(guard,worker,route);
+            if(clear && guard.Stalled==0) return route;
+
+            using var traffic=new DetourScratch(this);
+            Parked(guard,guard.X,guard.Y,PositionCandidates(),traffic.Boxes,keepDestination:false);
+            if(!clear)
+            {
+                int r=Gap(guard,worker)+2,wx=worker.MapX,wy=worker.MapY;
+                // The planned square is conservative. A route starting
+                // inside it must use a different, physically clear slot.
+                if(Math.Abs(guard.X-wx)<=r && Math.Abs(guard.Y-wy)<=r) return null;
+                traffic.Boxes.Add((wx-r,wy-r,wx+r,wy+r));
+            }
+            if(traffic.Boxes.Count==0) return clear ? route : null;
+            var alternate=RidgeConvoy.Plan(this,map,guard.Kind,guard.X,guard.Y,x,y,traffic.Boxes);
+            return alternate!=null && ClearsWaitingCarrier(guard,worker,alternate) ? alternate : null;
+        }
+
+        private static bool EscortMoveKeepsScreen(Unit guard,Unit worker,RidgeMap map,int gx,int gy)
+        {
+            var next=EscortStride(worker);
+            // If today's guard position cannot see the next carrier stride,
+            // the carrier waits. Otherwise either actor can move first.
+            return map.FireLine(gx,gy,worker.MapX,worker.MapY) &&
+                (!map.FireLine(guard.MapX,guard.MapY,next.X,next.Y) || map.FireLine(gx,gy,next.X,next.Y));
+        }
+
+        // A carrier can wait while the guard takes a screened approach to
+        // its next shoulder. Moving the guard there can take several
+        // strides before the first new ray clears a relief edge.
+        private bool TryNearEscort(Unit guard,Unit worker,RidgeMap map,int sight,int interval,
+            out (int X,int Y)? setup)
+        {
+            setup=null;
+            if(guard.Speed<=0) return false;
+            Span<(int X,int Y)> carrier=stackalloc (int,int)[interval];
+            for(int i=0;i<carrier.Length;i++) carrier[i]=EscortPreview(worker,i+1);
+            long reach=Math.Min(EscortReach(guard,worker),sight);
+            long reach2=reach*reach;
+            int separation=Gap(guard,worker)+2;
+            int wx=worker.MapX,wy=worker.MapY;
+            int gx=guard.MapX,gy=guard.MapY;
+
+            int Covered(int x,int y,ReadOnlySpan<(int X,int Y)> strides)
+            {
+                int beforeX=wx,beforeY=wy,covered=0;
+                foreach(var next in strides)
+                {
+                    if(RidgeSpan(x,y,next.X,next.Y)>reach2 || !map.FireLine(x,y,next.X,next.Y) ||
+                        RidgeFleet.Obstructs(x,y,beforeX,beforeY,next.X,next.Y,separation)) break;
+                    beforeX=next.X;
+                    beforeY=next.Y;
+                    covered++;
                 }
-                if (offset == limit) return false;
+                return covered;
+            }
+
+            int best=Covered(gx,gy,carrier);
+            if(best==interval) return false;
+            (int X,int Y)? goal=null;
+            var turn=worker.Path!.Peek();
+            double tx=turn.X-worker.X,ty=turn.Y-worker.Y;
+            double heading=Math.Atan2(ty,tx),hx=Math.Cos(heading),hy=Math.Sin(heading);
+            int side=(guard.X-worker.X)*hy-(guard.Y-worker.Y)*hx>0 ? -1 : 1;
+            double across=Math.Max(separation,Config.EscortGap-(double)worker.Speed*interval/Rate);
+            double lead=Math.Min(Math.Sqrt(tx*tx+ty*ty),separation);
+            int shoulderX=Round(worker.X+lead*hx-side*across*hy);
+            int shoulderY=Round(worker.Y+lead*hy+side*across*hx);
+            long currentGap=RidgeSpan(gx,gy,wx,wy);
+            bool tighten=currentGap>(long)Config.EscortGap*Config.EscortGap;
+            long setupDistance=tighten ? currentGap : RidgeSpan(gx,gy,shoulderX,shoulderY);
+            double stride=(double)guard.Speed/Rate;
+            double bearing=Math.Atan2(guard.Y-worker.Y,guard.X-worker.X);
+            const int directions=32;
+            for(int distance=1;distance<=interval && best<interval;distance++)
+            for(int direction=0;direction<directions && best<interval;direction++)
+            {
+                int slot=direction%2==0 ? direction/2 : -(direction+1)/2;
+                double angle=bearing+slot*(2*Math.PI/directions);
+                int x=Round(guard.X+distance*stride*Math.Cos(angle));
+                int y=Round(guard.Y+distance*stride*Math.Sin(angle));
+                if((x,y)==(gx,gy) || RidgeSpan(wx,wy,x,y)>reach2) continue;
+                int covered=Covered(x,y,carrier);
+                long setupGap=tighten ? RidgeSpan(x,y,wx,wy) : RidgeSpan(x,y,shoulderX,shoulderY);
+                // Prefer a newly open stride. If no immediate advance is
+                // possible, move toward the turn's shoulder and retry from
+                // there. A still-blind candidate must not take up the exit.
+                if(covered<best || covered==best && (best>0 || setupGap>=setupDistance ||
+                    RidgeFleet.Obstructs(x,y,wx,wy,carrier[0].X,carrier[0].Y,separation))) continue;
+                if(!map.FireLine(x,y,wx,wy) || Assigned(guard,x,y) ||
+                    RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,x,y,separation) ||
+                    !RidgeConvoy.Clear(map,guard.Kind,guard.X,guard.Y,x,y) ||
+                    !SafeTrip(guard,new RouteSteps((x,y),null,1),gx,gy)) continue;
+
+                // Check each actual position on the approach. If the worker
+                // can already take its first stride, either travel order
+                // must preserve the open firing line.
+                double dx=x-guard.X,dy=y-guard.Y;
+                double length=Math.Sqrt(dx*dx+dy*dy);
+                bool screened=true;
+                for(double along=stride;along<length;along+=stride)
+                {
+                    int sx=Round(guard.X+dx*along/length),sy=Round(guard.Y+dy*along/length);
+                    if(EscortMoveKeepsScreen(guard,worker,map,sx,sy)) continue;
+                    screened=false;
+                    break;
+                }
+                if(!screened || !EscortMoveKeepsScreen(guard,worker,map,x,y)) continue;
+                best=covered;
+                setupDistance=setupGap;
+                goal=(x,y);
+            }
+            if(goal is not {} point) return false;
+            if(best==0)
+            {
+                setup=point;
+                return false;
+            }
+            EscortStepTo(guard,point);
+            TraceEscort(guard,worker,"near escort opens the carrier's approach");
+            return true;
+        }
+
+        private static void EscortStepTo(Unit guard,(int X,int Y) point)
+        {
+            guard.SetPreparedPath(stackalloc (int,int)[1] { point });
+            guard.TargetX=point.X;
+            guard.TargetY=point.Y;
+            guard.State=Work.Move;
+            guard.Standby=Standby.Ready;
+        }
+
+        // A route around a physical corner can still reach a blind lip. A
+        // guard-only search cannot open every such approach. Try moving the
+        // pair along a screened local bypass toward the carrier's next turn.
+        private bool TryEscortDetour(Unit guard,Unit worker,RidgeMap map,int sight,int interval)
+        {
+            if(guard.Speed<=0 || worker.Speed<=0) return false;
+            var route=worker.Path!;
+            var carrierMap=PassagePlan(worker.Seat,worker.X,worker.Y);
+            var first=route.Peek();
+            int gx=guard.MapX,gy=guard.MapY,wx=worker.MapX,wy=worker.MapY;
+            long reach=Math.Min(EscortReach(guard,worker),sight),reach2=reach*reach;
+            int gap=Gap(guard,worker)+2;
+            double guardHeading=Math.Atan2(worker.Y-guard.Y,worker.X-guard.X);
+            double spacing=Math.Sqrt(RidgeSpan(gx,gy,wx,wy));
+            // Inside a blind bend, reserve one update of relative motion
+            // around the actual hull clearance. The ordinary formation gap
+            // remains the preferred spacing once the pair can advance.
+            double turnGap=Math.Min(Config.EscortGap,gap+((double)worker.Speed+guard.Speed)*interval/Rate);
+            bool mayRegroup=spacing>Math.Max(gap,turnGap);
+            double closing=Math.Min(guard.Speed,worker.Speed)/(4.0*Rate);
+            double regroupReach=Math.Max(gap,spacing-closing);
+            double regroupReach2=regroupReach*regroupReach;
+            const int directions=32;
+
+            // Short turns inserted by a regroup are a way back to the
+            // route, rather than a new intended direction. Look past local
+            // corners only when the replacement can rejoin the retained leg.
+            int trim=0;
+            var start=(X:wx,Y:wy);
+            var anchor=first;
+            var turns=route.GetEnumerator();
+            turns.MoveNext();
+            while(RidgeSpan(wx,wy,anchor.X,anchor.Y)<=reach2 && turns.MoveNext())
+            {
+                start=anchor;
+                anchor=turns.Current;
+                trim++;
+            }
+            return trim>0 && TryApproach(anchor,start,trim,advance:true) ||
+                TryApproach(first,(wx,wy),0,advance:true) || mayRegroup &&
+                (trim>0 && TryApproach(anchor,start,trim,advance:false) || TryApproach(first,(wx,wy),0,advance:false));
+
+            bool TryApproach((int X,int Y) corner,(int X,int Y) legStart,int replace,bool advance)
+            {
+                double heading=Math.Atan2(corner.Y-worker.Y,corner.X-worker.X);
+                long remaining=RidgeSpan(wx,wy,corner.X,corner.Y);
+                Span<(int X,int Y)> shoulders=stackalloc (int,int)[directions+1];
+                for(int duration=interval;duration>0;duration/=2)
+                {
+                    ((int X,int Y) Bypass,(int X,int Y)? Join,(int X,int Y) Shoulder)? best=null;
+                    double bestSpacing=regroupReach2;
+                    shoulders[0]=(gx,gy);
+                    int count=1;
+                    for(int slot=0;slot<directions;slot++)
+                    {
+                        var point=End(guard,guardHeading,slot,duration);
+                        if(point==(gx,gy) || !RidgeConvoy.Clear(map,guard.Kind,guard.X,guard.Y,point.X,point.Y)) continue;
+                        shoulders[count++]=point;
+                    }
+                    for(int slot=0;slot<directions;slot++)
+                    {
+                        var bypass=End(worker,heading,slot,duration);
+                        bool advances=RidgeSpan(bypass.X,bypass.Y,corner.X,corner.Y)<remaining;
+                        // At the far edge of the screen it can take a lateral
+                        // or backward stride to get both hulls onto the same
+                        // shoulder. Such a move must close the pair's gap.
+                        if(bypass==(wx,wy) || advances!=advance ||
+                            !RidgeConvoy.Clear(carrierMap,worker.Kind,worker.X,worker.Y,bypass.X,bypass.Y)) continue;
+                        (int X,int Y)? rejoin=null;
+                        bool directJoin=(replace==0 || RidgeSpan(bypass.X,bypass.Y,corner.X,corner.Y)<=reach2) &&
+                            RidgeConvoy.Clear(carrierMap,worker.Kind,bypass.X,bypass.Y,corner.X,corner.Y);
+                        if(!directJoin)
+                        {
+                            // A short sidestep needs a local connection to
+                            // the original leg. A new chord to a distant
+                            // turn can cut across a completely different wall.
+                            double dx=(double)corner.X-legStart.X,dy=(double)corner.Y-legStart.Y;
+                            double length=Math.Sqrt(dx*dx+dy*dy);
+                            for(long ticks=interval; ticks*worker.Speed<=reach*Rate; ticks*=2)
+                            {
+                                double travel=(double)worker.Speed*ticks/Rate;
+                                if(travel>=length) break;
+                                var along=(X:Round(legStart.X+dx*travel/length),Y:Round(legStart.Y+dy*travel/length));
+                                if(RidgeSpan(wx,wy,along.X,along.Y)>reach2 ||
+                                    RidgeSpan(bypass.X,bypass.Y,along.X,along.Y)>reach2 ||
+                                    RidgeSpan(along.X,along.Y,corner.X,corner.Y)>=
+                                    RidgeSpan(bypass.X,bypass.Y,corner.X,corner.Y)) continue;
+                                if(RidgeConvoy.Clear(carrierMap,worker.Kind,bypass.X,bypass.Y,along.X,along.Y) &&
+                                   RidgeConvoy.Clear(carrierMap,worker.Kind,along.X,along.Y,corner.X,corner.Y))
+                                {
+                                    rejoin=along;
+                                    break;
+                                }
+                            }
+                            if(rejoin==null)
+                            {
+                                TraceEscort(guard,worker,"bypass cannot physically rejoin the original route");
+                                continue;
+                            }
+                        }
+                        for(int i=0;i<count;i++)
+                        {
+                            var shoulder=shoulders[i];
+                            long candidateSpacing=RidgeSpan(shoulder.X,shoulder.Y,bypass.X,bypass.Y);
+                            if(!advance && candidateSpacing>=bestSpacing) continue;
+                            if(!Ray(shoulder.X,shoulder.Y,bypass.X,bypass.Y)) continue;
+                            if(!ScreenedApproach(bypass,shoulder,duration))
+                            {
+                                TraceEscort(guard,worker,"bypass fails ordered movement proof");
+                                continue;
+                            }
+                            if(Assigned(worker,bypass.X,bypass.Y,guard) ||
+                                !SafeTrip(worker,new RouteSteps(bypass,null,1),wx,wy))
+                            {
+                                TraceEscort(guard,worker,"bypass fails legal carrier trip");
+                                break;
+                            }
+                            if(i>0 && (Assigned(guard,shoulder.X,shoulder.Y,worker) ||
+                                !SafeTrip(guard,new RouteSteps(shoulder,null,1),gx,gy)))
+                            {
+                                TraceEscort(guard,worker,"bypass fails legal guard trip");
+                                continue;
+                            }
+
+                            if(advance)
+                            {
+                                TakeApproach(bypass,rejoin,shoulder,replace);
+                                TraceEscort(guard,worker,"screened bypass approaches the carrier turn");
+                                return true;
+                            }
+                            best=(bypass,rejoin,shoulder);
+                            bestSpacing=candidateSpacing;
+                        }
+                    }
+                    if(best is {} regroup)
+                    {
+                        TakeApproach(regroup.Bypass,regroup.Join,regroup.Shoulder,replace);
+                        TraceEscort(guard,worker,"screened regroup closes the pair's gap");
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            void TakeApproach((int X,int Y) bypass,(int X,int Y)? rejoin,(int X,int Y) shoulder,int replace)
+            {
+                // Retain the original order and its remaining surveyed leg.
+                for(int skipped=0;skipped<replace;skipped++) route.Pop();
+                if(rejoin is {} join) route.Push(join);
+                route.Push(bypass);
+                if(shoulder==(gx,gy)) EscortHold(guard,Standby.Ready);
+                else EscortStepTo(guard,shoulder);
+            }
+
+            (int X,int Y) End(Unit mover,double bearing,int slot,int ticks)
+            {
+                int offset=slot%2==0 ? slot/2 : -(slot+1)/2;
+                double sector=2*Math.PI/directions;
+                double angle=(Math.Round(bearing/sector)+offset)*sector;
+                double length=(double)mover.Speed*ticks/Rate;
+                return (Round(mover.X+length*Math.Cos(angle)),Round(mover.Y+length*Math.Sin(angle)));
+            }
+
+            bool Ray(int x,int y,int tx,int ty) =>
+                RidgeSpan(x,y,tx,ty)<=reach2 && map.FireLine(x,y,tx,ty);
+
+            bool ScreenedApproach((int X,int Y) bypass,(int X,int Y) shoulder,int duration)
+            {
+                var c=new Stride(worker.X,worker.Y,bypass,worker.Speed);
+                // On the opening tick a carrier that travels first may
+                // have to wait for its guard. Validate the delayed path
+                // as well as the one that starts behind the moving guard.
+                bool waits=!Ray(gx,gy,Round(c.X),Round(c.Y));
+                return Walk(bypass,shoulder,waits,false,duration) &&
+                    (!waits || Walk(bypass,shoulder,false,true,duration));
+            }
+
+            bool Walk((int X,int Y) bypass,(int X,int Y) shoulder,bool wait,bool guardFirst,int duration)
+            {
+                double cx=worker.X,cy=worker.Y,sx=guard.X,sy=guard.Y;
+                // Include rounding of both endpoints and a possible first
+                // wait. The next native turn will recheck the original leg.
+                for(int tick=0;tick<=duration+1;tick++)
+                {
+                    var c=new Stride(cx,cy,bypass,wait ? 0 : worker.Speed);
+                    var s=new Stride(sx,sy,shoulder,guard.Speed);
+                    int nx=Round(c.X),ny=Round(c.Y),px=Round(s.X),py=Round(s.Y);
+                    if(!Ray(px,py,Round(cx),Round(cy)) || !Ray(px,py,nx,ny) ||
+                        RidgeFleet.Obstructs(cx,cy,sx,sy,s.X,s.Y,gap) ||
+                        RidgeFleet.Obstructs(s.X,s.Y,cx,cy,c.X,c.Y,gap)) return false;
+                    if(!guardFirst && (!Ray(Round(sx),Round(sy),nx,ny) ||
+                        RidgeFleet.Obstructs(sx,sy,cx,cy,c.X,c.Y,gap) ||
+                        RidgeFleet.Obstructs(c.X,c.Y,sx,sy,s.X,s.Y,gap))) return false;
+                    if(!wait && c.End) return true;
+                    cx=c.X; cy=c.Y; sx=s.X; sy=s.Y;
+                    wait=guardFirst=false;
+                }
+                return false;
             }
         }
 
         private void FollowEscort(Unit guard, Unit target)
         {
-            TraceEscort(guard,target,"follow");
             int x = target.MapX, y = target.MapY;
             int sight = FieldSight(guard);
             // A committed guard can use the friendly roster to catch up.
@@ -255,30 +545,70 @@ namespace Crossing
             bool direct = Committed(guard);
             if (!direct && !RidgeSees(guard, x, y, sight))
             {
-                TraceEscort(guard,target,"follow outside sight");
                 EscortHold(guard, Standby.Unsafe);
                 return;
             }
-            if (guard.CheckAt > Tick)
-            { TraceEscort(guard,target,"follow timer"); return; }
+            bool convoy = ConvoyLeg(target) && !Committed(target);
+            long reach = EscortReach(guard,target);
+            bool close = convoy && Distance2(guard,x,y) <= reach*reach;
+            bool retain = false;
+            RidgeMap? plan = null;
+            if (!direct && close && guard.Path is { Count: >0 } screen)
+            {
+                plan = PassagePlan(guard, guard.X, guard.Y);
+                var g = EscortStride(guard);
+                // Guard locomotion is independent of the carrier's turn in
+                // the travel order. A veto of its next waypoint leaves the
+                // current position and its still-valid screen in place.
+                if (!EscortMoveKeepsScreen(guard,target,plan,g.X,g.Y))
+                {
+                    EscortHold(guard,Standby.Ready);
+                    TraceEscort(guard,target,"guard waits in existing screen");
+                }
+                else
+                {
+                    var a=screen.Peek();
+                    var b=target.Path!.Peek();
+                    long driftX=(long)a.X-b.X-guard.MapX+x,driftY=(long)a.Y-b.Y-guard.MapY+y;
+                    long drift=(guard.Speed+target.Speed)*EscortInterval/Rate+2;
+                    retain=guard.Stalled==0 && driftX*driftX+driftY*driftY<=drift*drift;
+                    if(!retain && guard.CheckAt<=Tick)
+                    {
+                        var next=EscortStride(target);
+                        long screenReach=Math.Min(reach,sight);
+                        long screenReach2=screenReach*screenReach;
+                        // A carrier waiting at a blind bend has no forward
+                        // displacement to match. Keep a still-useful guard
+                        // route to a shoulder that covers the blocked stride.
+                        bool waiting=RidgeSpan(guard.MapX,guard.MapY,next.X,next.Y)>screenReach2 ||
+                            !plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y);
+                        retain=waiting && guard.Stalled==0 && RidgeSpan(guard.TargetX,guard.TargetY,x,y)<=screenReach2 &&
+                            RidgeSpan(guard.TargetX,guard.TargetY,next.X,next.Y)<=screenReach2 &&
+                            plan.FireLine(guard.TargetX,guard.TargetY,x,y) &&
+                            plan.FireLine(guard.TargetX,guard.TargetY,next.X,next.Y) &&
+                            !RidgeFleet.Obstructs(guard.TargetX,guard.TargetY,x,y,next.X,next.Y,Gap(guard,target)+2) &&
+                            ClearsWaitingCarrier(guard,target,screen.GetEnumerator());
+                        if(retain) TraceEscort(guard,target,"keep the guarded approach to the open shoulder");
+                    }
+                }
+            }
+            if (guard.CheckAt > Tick) return;
             int interval = EscortInterval;
             guard.CheckAt = Tick + interval;
             if (!direct && (Threat(guard.Seat, guard.MapX, guard.MapY) || Threat(guard.Seat, x, y)))
             {
-                TraceEscort(guard,target,"follow threat");
                 EscortHold(guard, Standby.Unsafe);
                 return;
             }
             if (guard.Stalled >= Rate / 2)
             {
-                TraceEscort(guard,target,"follow stalled guard");
                 EscortHold(guard, Standby.Stalled);
                 return;
             }
+            if (retain) return;
 
             // Reserve one update of motion inside the configured leash. Use
             // the real mixed-hull gap, including the wider lead clearance.
-            bool convoy = ConvoyLeg(target);
             int stride = (target.Speed * interval + Rate - 1) / Rate;
             int leash = convoy ? Config.EscortGap - stride : Config.EscortGap;
             int radius = Math.Max(Gap(guard, target) + 2, leash - stride);
@@ -299,13 +629,22 @@ namespace Crossing
                     bearing = heading + (vx * dy >= vy * dx ? 1 : -1) * Math.PI / 2;
                 }
             }
-            var plan = PassagePlan(guard, guard.X, guard.Y);
-            var preview = convoy ? EscortPreview(target, interval) : (X:x, Y:y);
-            bool blind = convoy && !plan.FireLine(guard.MapX, guard.MapY, preview.X, preview.Y);
-            if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
-                plan.Clear(guard.X, guard.Y, x, y))
+            plan ??= PassagePlan(guard, guard.X, guard.Y);
+            var preview = convoy ? EscortPreview(target,interval) : (X:x,Y:y);
+            bool blind=convoy && !plan.FireLine(guard.MapX,guard.MapY,preview.X,preview.Y);
+            var nextStride = close ? EscortStride(target) : default;
+            long nextReach=Math.Min(reach,sight);
+            bool currentScreen = close && RidgeSpan(guard.MapX,guard.MapY,nextStride.X,nextStride.Y)<=nextReach*nextReach &&
+                plan.FireLine(guard.MapX,guard.MapY,nextStride.X,nextStride.Y);
+            (int X,int Y)? setup=null;
+            if(!direct && close && (blind || !currentScreen))
             {
-                TraceEscort(guard,target,"follow holds in screen");
+                if(TryNearEscort(guard,target,plan,sight,interval,out setup)) return;
+                if(!currentScreen && TryEscortDetour(guard,target,plan,sight,interval)) return;
+            }
+            if (!ahead && !blind && Distance2(guard, x, y) <= (long)leash * leash &&
+                (convoy ? plan.FireLine(guard.MapX, guard.MapY, x, y) : plan.Clear(guard.X, guard.Y, x, y)))
+            {
                 EscortHold(guard, Standby.Ready);
                 return;
             }
@@ -315,20 +654,6 @@ namespace Crossing
             bool unsafeTrip = false;
             long reach2 = (long)Config.EscortGap * Config.EscortGap;
             bool screening = convoy && Distance2(guard, x, y) <= reach2;
-            if (!direct && screening && blind)
-            {
-                var next = EscortPreview(target, 1);
-                if (plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y))
-                    TraceEscort(guard,target,"local ineligible clear stride");
-                else if (TryEscortSidestep(guard,target,plan,next,heading,interval)) return;
-            }
-            else
-            {
-                if(direct) TraceEscort(guard,target,"local ineligible direct");
-                else if(!screening) TraceEscort(guard,target,convoy ? "local ineligible leash" : "local ineligible convoy");
-                else TraceEscort(guard,target,"local ineligible clear preview");
-            }
-            TraceEscort(guard,target,"ring search");
             const int slots = 16;
             // At a turnaround in a one-wide loading aisle, take point
             // straight ahead, then around a bend before trying either side.
@@ -347,27 +672,26 @@ namespace Crossing
                 {
                     double vx = preview.X - x, vy = preview.Y - y;
                     if (slot == -1 && (!BendPoint(target, offset, out px, out py) ||
-                        RidgeSpan(x,y,px,py) < (long)Gap(guard,target)*Gap(guard,target)))
-                    { TraceEscort(guard,target,"ring bend gap"); continue; }
+                        RidgeSpan(x,y,px,py) < (long)Gap(guard,target)*Gap(guard,target))) continue;
                     if (slot >= 0 && (px-x)*vx + (py-y)*vy > 0 &&
-                        Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy))
-                    { TraceEscort(guard,target,"ring in outgoing lane"); continue; }
-                    if (!plan.FireLine(px,py,preview.X,preview.Y))
-                    { TraceEscort(guard,target,"ring preview ray"); continue; }
+                        Math.Abs((px-x)*vy - (py-y)*vx) < Gap(guard,target)*Math.Sqrt(vx*vx + vy*vy)) continue;
+                    // Screen the carrier now and at the projected bend.
+                    // Clearance is checked on the guard's own route below.
+                    if (!plan.FireLine(px,py,x,y) || !plan.FireLine(px,py,preview.X,preview.Y)) continue;
                 }
-                if (plan.Blocked(px, py)) { TraceEscort(guard,target,"ring blocked point"); continue; }
-                if (Assigned(guard, px, py)) { TraceEscort(guard,target,"ring reservation"); continue; }
-                if (!plan.Clear(px, py, x, y)) { TraceEscort(guard,target,"ring current line"); continue; }
-                if (!direct && !RidgeSees(guard, px, py, sight))
-                { TraceEscort(guard,target,"ring outside guard sight"); continue; }
-                var route = FieldRoute(guard, px, py, plan);
-                if (route == null) { TraceEscort(guard,target,"ring no route"); continue; }
-                if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2))
-                { TraceEscort(guard,target,"ring outside leash"); continue; }
+                if (plan.Blocked(px, py) || Assigned(guard, px, py) || !convoy && !plan.Clear(px, py, x, y) ||
+                    !direct && !RidgeSees(guard, px, py, sight)) continue;
+                var route = GuardApproach(guard,target,px,py,plan,!direct && close && !currentScreen);
+                if (route == null) continue;
+                if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2)) continue;
+                if (!direct && close && route.Count>0)
+                {
+                    var step=new Stride(guard.X,guard.Y,route.Peek(),guard.Speed);
+                    if (!EscortMoveKeepsScreen(guard,target,plan,Round(step.X),Round(step.Y))) continue;
+                }
                 if (!direct && !SafeTrip(guard, route))
                 {
                     unsafeTrip = true;
-                    TraceEscort(guard,target,"ring safe trip");
                     continue;
                 }
                 // An open shoulder can still send the lead patrol
@@ -376,15 +700,30 @@ namespace Crossing
                 {
                     var turn = route.Peek();
                     if (RidgeFleet.Obstructs(target.X, target.Y, guard.X, guard.Y,
-                        turn.X, turn.Y, Gap(guard, target)))
-                    { TraceEscort(guard,target,"ring guard crosses worker"); continue; }
+                        turn.X, turn.Y, Gap(guard, target))) continue;
                 }
                 guard.SetPath(route);
                 guard.TargetX = px;
                 guard.TargetY = py;
                 guard.State = Work.Move;
                 guard.Standby = Standby.Ready;
-                TraceEscort(guard,target,"ring accepted");
+                return;
+            }
+            if(!unsafeTrip && setup is {} shoulder)
+            {
+                EscortStepTo(guard,shoulder);
+                TraceEscort(guard,target,"escort reaches toward the blind turn's shoulder");
+                return;
+            }
+            // Failure to find a farther shoulder is not failure of the
+            // present screen. Keep it if the next carrier step is actually
+            // usable while the guard waits for its ordinary retry cadence.
+            if (!direct && !unsafeTrip && currentScreen &&
+                RidgeConvoy.Clear(plan,target.Kind,target.X,target.Y,nextStride.X,nextStride.Y) &&
+                !RidgeFleet.Obstructs(guard.X,guard.Y,target.X,target.Y,nextStride.X,nextStride.Y,Gap(guard,target)+2))
+            {
+                EscortHold(guard,Standby.Ready);
+                TraceEscort(guard,target,"next stride remains screened");
                 return;
             }
             EscortHold(guard, unsafeTrip ? Standby.Unsafe : Standby.NoLane);

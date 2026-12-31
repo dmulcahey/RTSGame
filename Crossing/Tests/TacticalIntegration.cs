@@ -188,39 +188,170 @@ namespace Crossing
             return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
         }
 
-        private (int Worker,int Guard,SortedDictionary<string,int> Counts)? escortTrace;
+        private (int Worker,int Guard,SortedDictionary<string,int> Counts,List<string>? Decisions)? escortTrace;
 
         partial void TraceEscort(Unit guard,Unit worker,string reason)
         {
             if (escortTrace is not {} trace || trace.Guard!=guard.Id || trace.Worker!=worker.Id) return;
             trace.Counts.TryGetValue(reason,out int count);
             trace.Counts[reason]=count+1;
+            if(reason is "screened bypass approaches the carrier turn" or "screened regroup closes the pair's gap" or
+                "near escort opens the carrier's approach" or "escort reaches toward the blind turn's shoulder")
+                trace.Decisions?.Add(reason);
         }
 
-        internal string VeteranEscortTrace(int workerId,int guardId)
+        internal string VeteranEscortTrace(int workerId,int guardId,int beforeStall,bool followPrefix=false)
         {
-            // Diagnose the failed pair without touching its original match
-            // or rerunning any of the journey that reached this checkpoint.
-            var fork=CaptureCheckpoint().Restore();
-            fork.RestoreKnowledge(CaptureKnowledge());
+            // Seek the existing journal to the last live approach step.
+            // Retain just that cut and its bounded continuation as related
+            // failure evidence; the main match stays on its original cursor.
+            var history=Recording!.Freeze();
+            var fork=history.Open(history.At(beforeStall),CheckpointTerrain).VerifiedGame;
+            using var evidence=Scenario.Record(fork,origin:"escort pre-stall");
             var counts=new SortedDictionary<string,int>(StringComparer.Ordinal);
-            fork.escortTrace=(workerId,guardId,counts);
+            var decisions=followPrefix ? new List<string>() : null;
+            fork.escortTrace=(workerId,guardId,counts,decisions);
             string Describe(Duel game)
             {
                 var worker=game.Find(workerId)!;
                 var guard=game.Find(guardId)!;
-                var next=worker.Path is { Count:>0 } ? EscortPreview(worker,1) : (worker.MapX,worker.MapY);
+                var next=worker.Path is { Count:>0 } ? EscortStride(worker) : (worker.MapX,worker.MapY);
                 var plan=game.PassagePlan(guard,guard.X,guard.Y);
                 bool known=game.TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,next.Item1,next.Item2);
                 bool safe=plan.FireLine(guard.MapX,guard.MapY,next.Item1,next.Item2);
+                string approach="no guard step";
+                if(guard.Path is { Count:>0 } guardRoute)
+                {
+                    var turn=guardRoute.Peek();
+                    var step=new Stride(guard.X,guard.Y,turn,guard.Speed);
+                    var blocker=game.Conflict(guard,step.X,step.Y);
+                    approach=$"guard turn {turn}, body {game.Walkable(guard,step.X,step.Y)}, " +
+                        $"blocker {blocker?.Id}, stationary carrier sweep {game.ClearsWaitingCarrier(guard,worker,guardRoute.GetEnumerator())}";
+                }
                 return $"tick {game.Tick}, retry {guard.CheckAt}, worker {worker.Id} {worker.State}/{worker.Flags} " +
-                    $"speed {worker.Speed} path {worker.Path?.Count}, guard {guard.Id} {guard.Standby}/{guard.Flags} " +
+                    $"speed {worker.Speed} path {worker.Path?.Count} held {worker.RouteHeld}, " +
+                    $"guard {guard.Id} {guard.Standby}/{guard.Flags} path {guard.Path?.Count} " +
+                    $"target ({guard.TargetX},{guard.TargetY}), " +
                     $"speed {guard.Speed} stalled {guard.Stalled}, distance {Math.Sqrt(Distance2(guard,worker.MapX,worker.MapY)):F2} " +
-                    $"gap {game.Config.EscortGap}, next {next} known {known} plan {safe}: {game.CrewStepSample(workerId,guardId)}";
+                    $"gap {game.Config.EscortGap}, next {next} known {known} plan {safe}, {approach}: {game.CrewStepSample(workerId,guardId)}";
             }
-            string before=Describe(fork);
-            for(int tick=0;tick<2*EscortInterval+1 && fork.Winner<0;tick++) fork.Step();
-            return $"before {before}; after {Describe(fork)}; " + string.Join(", ",counts.Select(row=>$"{row.Key}={row.Value}"));
+            string before=Describe(fork),probe="";
+            var prefix=new List<string>();
+            var actor=fork.Find(workerId)!;
+            var patrol=fork.Find(guardId)!;
+            string Turns() => actor.Path is {} route ? $"{route.Count} [{string.Join(", ",route.Take(3))}]" : "no route";
+            string afterTravel="";
+            (int X,int Y) committed=default;
+            void CaptureTravel(RidgePhase phase)
+            {
+                if(phase!=RidgePhase.Escort) return;
+                afterTravel=Turns();
+                committed=(actor.MapX,actor.MapY);
+            }
+            int steps=followPrefix ? Math.Min(2*Rate,Tick-beforeStall) : 2*EscortInterval+1;
+            bool wasMoving=false;
+            if(followPrefix) fork.PhaseChanged+=CaptureTravel;
+            try
+            {
+                for(int tick=0;tick<steps && fork.Winner<0;tick++)
+                {
+                    if(probe.Length==0 && patrol.CheckAt<=fork.Tick+1)
+                        probe=fork.VeteranEscortGates(workerId,guardId);
+                    if(!followPrefix) { fork.Step(); continue; }
+                    string prior=Turns();
+                    var from=(X:actor.MapX,Y:actor.MapY);
+                    var guardTarget=(patrol.TargetX,patrol.TargetY);
+                    afterTravel=prior;
+                    committed=from;
+                    decisions!.Clear();
+                    fork.Step();
+                    string after=Turns();
+                    bool moving=from!=committed;
+                    var target=(patrol.TargetX,patrol.TargetY);
+                    if(prior!=afterTravel || afterTravel!=after || guardTarget!=target || moving!=wasMoving || decisions.Count>0)
+                        prefix.Add($"Escort route tick {fork.Tick} {prior} → travel {afterTravel} → escort {after}, " +
+                            $"carrier delta ({committed.X-from.X},{committed.Y-from.Y}), guard target {guardTarget} → {target}, " +
+                            string.Join(", ",decisions));
+                    wasMoving=moving;
+                }
+            }
+            finally { if(followPrefix) fork.PhaseChanged-=CaptureTravel; }
+            return $"live {Describe(this)}; before {before}; {probe}; after {Describe(fork)}; " +
+                string.Join(", ",counts.Select(row=>$"{row.Key}={row.Value}")) +
+                (prefix.Count==0 ? "" : Environment.NewLine+string.Join(Environment.NewLine,prefix));
+        }
+
+        // Independently sample ordinary one-tick sweeps on the exact map.
+        // Each gate is counted separately to keep a physical dead end, a
+        // blocked ray, and lack of a screened rejoin distinguishable.
+        private string VeteranEscortGates(int workerId,int guardId)
+        {
+            var worker=Find(workerId)!;
+            var guard=Find(guardId)!;
+            if(worker.Path is not { Count:>0 } route) return $"retry {Tick}: carrier has no path";
+            var map=PassagePlan(guard,guard.X,guard.Y);
+            var carrierMap=PassagePlan(worker,worker.X,worker.Y);
+            var corner=route.Peek();
+            var next=new Stride(worker.X,worker.Y,corner,worker.Speed);
+            int nx=Round(next.X),ny=Round(next.Y);
+            long reach=Math.Min(EscortReach(guard,worker),FieldSight(guard));
+            int gap=Gap(guard,worker)+2;
+            int carrierMoves=0,guardMoves=0,guardOnly=0,carrierOnly=0,pairs=0,advances=0,rejoins=0;
+            var guards=Points(guard,map).ToArray();
+            foreach(var s in guards)
+            {
+                if(ClearPair(s.X,s.Y,worker.X,worker.Y) && ClearPair(s.X,s.Y,next.X,next.Y) &&
+                    Sweep(worker.X,worker.Y,guard.X,guard.Y,s.X,s.Y) && Sweep(s.X,s.Y,worker.X,worker.Y,next.X,next.Y)) guardOnly++;
+                guardMoves++;
+            }
+            foreach(var c in Points(worker,carrierMap))
+            {
+                carrierMoves++;
+                bool carrierFirst=ClearPair(guard.X,guard.Y,c.X,c.Y);
+                if(carrierFirst && Sweep(guard.X,guard.Y,worker.X,worker.Y,c.X,c.Y)) carrierOnly++;
+                foreach(var s in guards)
+                {
+                    if(!ClearPair(s.X,s.Y,worker.X,worker.Y) || !ClearPair(s.X,s.Y,c.X,c.Y)) continue;
+                    if(carrierFirst && (!Sweep(guard.X,guard.Y,worker.X,worker.Y,c.X,c.Y) ||
+                        !Sweep(c.X,c.Y,guard.X,guard.Y,s.X,s.Y))) continue;
+                    if(!Sweep(worker.X,worker.Y,guard.X,guard.Y,s.X,s.Y) ||
+                        !Sweep(s.X,s.Y,worker.X,worker.Y,c.X,c.Y)) continue;
+                    pairs++;
+                    if(RidgeSpan(c.X,c.Y,corner.X,corner.Y)>=RidgeSpan(worker.MapX,worker.MapY,corner.X,corner.Y)) continue;
+                    advances++;
+                    var following=new Stride(c.X,c.Y,corner,worker.Speed);
+                    if(ClearPair(s.X,s.Y,following.X,following.Y) &&
+                        RidgeConvoy.Clear(carrierMap,worker.Kind,c.X,c.Y,corner.X,corner.Y)) rejoins++;
+                }
+            }
+            bool visible=map.Visible(guard.MapX,guard.MapY,nx,ny),woods=map.WoodlandSight(guard.MapX,guard.MapY,nx,ny);
+            return $"retry {Tick}, corner {corner}, stride body known/actual " +
+                $"{RidgeConvoy.Clear(carrierMap,worker.Kind,worker.X,worker.Y,next.X,next.Y)}/{Walkable(worker,next.X,next.Y)}, " +
+                $"ray visible/wood/fire {visible}/{woods}/{map.FireLine(guard.MapX,guard.MapY,nx,ny)}, " +
+                $"within reach {RidgeSpan(guard.MapX,guard.MapY,nx,ny)<=reach*reach}, " +
+                $"assigned targets {Assigned(worker,nx,ny,guard)}, threat guard/carrier " +
+                $"{Threat(guard.Seat,guard.MapX,guard.MapY)}/{Threat(worker.Seat,worker.MapX,worker.MapY)}, " +
+                $"legal strides guard/carrier {guardMoves}/{carrierMoves}, screen fixed carrier/guard {guardOnly}/{carrierOnly}, " +
+                $"paired strides {pairs}, forward {advances}, screened rejoin {rejoins}";
+
+            bool ClearPair(double sx,double sy,double cx,double cy) =>
+                RidgeSpan(Round(sx),Round(sy),Round(cx),Round(cy))<=reach*reach &&
+                    map.FireLine(Round(sx),Round(sy),Round(cx),Round(cy));
+
+            bool Sweep(double sx,double sy,double x,double y,double tx,double ty) =>
+                !RidgeFleet.Obstructs(sx,sy,x,y,tx,ty,gap);
+
+            IEnumerable<(int X,int Y)> Points(Unit mover,RidgeMap known)
+            {
+                const int slots=32;
+                for(int slot=0;slot<slots;slot++)
+                {
+                    double angle=slot*(2*Math.PI/slots);
+                    double length=(double)mover.Speed/Rate;
+                    int x=Round(mover.X+length*Math.Cos(angle)),y=Round(mover.Y+length*Math.Sin(angle));
+                    if(RidgeConvoy.Clear(known,mover.Kind,mover.X,mover.Y,x,y) && Walkable(mover,x,y)) yield return (x,y);
+                }
+            }
         }
 
         // Only the starting tick, health and cooldown are staged. Damage,
@@ -283,6 +414,116 @@ namespace Crossing
             {
                 VeteranDetour(seat,true);
                 VeteranDetour(seat,false);
+            }
+        }
+
+        private sealed record EscortBoundary(string Profile,int Seed,int Draw,ulong Survey,bool Fog,int Tick,
+            int Worker,int Guard,int Entry,int Remote,int Stock,Work CarrierWork,
+            (int X,int Y) Carrier,(int X,int Y) Screen,(int X,int Y) Turn,(int X,int Y) Goal);
+
+        internal static void EscortBoundaryConvoy() => CheckEscortBoundary(new("convoy",615,7,0xC98D6399857A3B06UL,
+            true,3975,27,25,7,-1,740,Work.Move,(-30802,-703719),(-28656,-707210),(-30980,-703568),(66819,-605180)));
+
+        internal static void EscortBoundaryFirstFog() => CheckEscortBoundary(new("first-fog",68231,165,0xC707320596B5D5A0UL,
+            true,19608,25,15,2,1,1000,Work.Return,(-382997,-440406),(-380601,-441557),(-383000,-439000),(-1285000,-658300)));
+
+        internal static void EscortBoundaryFirstOpen() => CheckEscortBoundary(new("first-open",68231,165,0xC707320596B5D5A0UL,
+            false,3192,25,15,2,1,1000,Work.Return,(-281494,-376985),(-282844,-380845),(-231000,-371000),(-1280800,-658300)));
+
+        private static void CheckEscortBoundary(EscortBoundary expected)
+        {
+            string id=$"tactical-escort-boundary-{expected.Profile}";
+            var folder=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
+            ScenarioCase.RequireUnlinked(folder);
+            var leaves=folder.GetFileSystemInfos();
+            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
+                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal)
+                    .SequenceEqual(new[]{"original.rcm","source.json"}))
+                throw new InvalidDataException("Incomplete or unlisted escort boundary source.");
+            byte[] bytes=ScenarioFiles.Read(Path.Combine(folder.FullName,"original.rcm"),1<<20);
+            string authority=ScenarioFiles.Json(new
+            {
+                format=1,origin="simulator-generated",recipe=id,seed=expected.Seed,draw=expected.Draw,
+                tick=expected.Tick,archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
+            });
+            if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(folder.FullName,"source.json"),1<<20))!=authority)
+                throw new InvalidDataException("Changed escort boundary source or provenance.");
+            var recorded=RecordedMatch.Read(bytes);
+            Require(recorded.Staged && recorded.Seed==expected.Seed && recorded.StartTick==expected.Tick &&
+                recorded.EndTick==expected.Tick && recorded.InputCount==0,"Expected the exact recorded pre-failure cut");
+            var cursor=recorded.Open(expected.Tick,0);
+            var game=cursor.VerifiedGame;
+            Require(cursor.RestoredTick==expected.Tick && cursor.Applied==0 && game.Config.Fog==expected.Fog &&
+                game.StartDraw==expected.Draw && game.CheckpointTerrain.SurveyStamp==expected.Survey &&
+                game.AllActiveSeatsReady,"Wrong escort boundary authority");
+
+            const int seat=0, cargo=7;
+            var before=game.CrewStepSample(expected.Worker,expected.Guard);
+            string FailureTrace()
+            {
+                bool prefix=expected.Profile=="convoy";
+                int from=prefix ? expected.Tick : Math.Max(expected.Tick,game.Tick-1);
+                return game.VeteranEscortTrace(expected.Worker,expected.Guard,from,followPrefix:prefix);
+            }
+            var first=game.OrderedNorth(expected.Worker);
+            Require((before.X,before.Y)==expected.Carrier && (before.GX,before.GY)==expected.Screen &&
+                first.Length>0 && first[0]==expected.Turn && !game.VeteranScreenedStride(expected.Worker,expected.Guard),
+                $"The recorded {expected.Profile} route or blind next stride changed: {before}, " +
+                $"first turn {(first.Length>0 ? first[0] : default)}");
+            var crew=Actor(game,seat,expected.Guard).Crew;
+            Require(expected.Remote<0 || crew.Rank>0,"The earned veteran is missing from its detour cut");
+            double remaining=Length(expected.Carrier,first);
+            using var evidence=Scenario.Record(game,origin:id);
+            Scenario.StartTimedGameplay(game);
+            for(int elapsed=0;elapsed<=2*Duel.Rate;elapsed++)
+            {
+                if(elapsed>0) game.Step();
+                var sample=game.CrewStepSample(expected.Worker,expected.Guard);
+                var view=game.View(seat);
+                var worker=view.ReportedContact(expected.Worker);
+                var guard=view.ReportedContact(expected.Guard);
+                var ground=game.OccupiedFixtureGround;
+                bool intact=game.Tick==expected.Tick+elapsed && sample.Escort==expected.Worker && sample.InSight && sample.Free &&
+                    sample.Cargo==cargo && sample.Stock==expected.Stock && view.Delivered==0 &&
+                    worker is { Kind:Hull.Worker, HasOwnerFacts:true } && worker.State==expected.CarrierWork &&
+                    !worker.RouteHeld && (worker.TargetX,worker.TargetY)==expected.Goal &&
+                    guard is { Kind:Hull.Patrol, HasOwnerFacts:true } && guard.Crew.Equals(crew) &&
+                    (expected.Remote>=0 ? sample.Status!=Standby.Stalled : sample.Status==Standby.Ready) &&
+                    !ground.Open(expected.Entry) && !view.Layout.Open(expected.Entry) &&
+                    (expected.Remote<0 || ground.Open(expected.Remote)) &&
+                    view.Layout.FireLine(sample.GX,sample.GY,sample.X,sample.Y) &&
+                    ground.FireLine(sample.GX,sample.GY,sample.X,sample.Y);
+                if(!intact)
+                {
+                    Console.Error.WriteLine($"Escort boundary {FailureTrace()}");
+                    Require(false,$"Lost screen, load, crew or route at the recorded {expected.Profile} boundary, tick {game.Tick}: {sample}");
+                }
+            }
+            var after=game.CrewStepSample(expected.Worker,expected.Guard);
+            double progress=remaining-Length((after.X,after.Y),game.OrderedNorth(expected.Worker));
+            if(DistanceSquared(before.X,before.Y,after.X,after.Y)<600L*600 ||
+                (before.GX,before.GY)==(after.GX,after.GY) || progress<=0)
+            {
+                Console.Error.WriteLine($"Escort boundary {FailureTrace()}");
+                Require(false,$"No sustained forward screened progress from {expected.Profile}: " +
+                    $"{before} to {after}, route gain {progress:F1} mm");
+            }
+
+            static long DistanceSquared(int x,int y,int tx,int ty)
+            {
+                long dx=(long)tx-x, dy=(long)ty-y;
+                return checked(dx*dx+dy*dy);
+            }
+
+            static double Length((int X,int Y) start,(int X,int Y)[] points)
+            {
+                double length=0;
+                foreach(var point in points)
+                {
+                    length+=Math.Sqrt(DistanceSquared(start.X,start.Y,point.X,point.Y));
+                    start=point;
+                }
+                return length;
             }
         }
 
@@ -854,7 +1095,7 @@ namespace Crossing
             }
             if (!(arrival>0 && guardCross>0 && loadCross>0 && stalls==0))
             {
-                Console.Error.WriteLine($"Escort boundary {d.VeteranEscortTrace(load,guard)}");
+                Console.Error.WriteLine($"Escort boundary {d.VeteranEscortTrace(load,guard,d.Tick-1)}");
                 throw Scenario.Assertion($"Detour stalled {d.CrewStepSample(load,guard)}",
                     "Both actors cross, deliver and regroup without a stall");
             }
