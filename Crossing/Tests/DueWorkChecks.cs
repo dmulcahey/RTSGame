@@ -642,6 +642,7 @@ namespace Crossing
                     branch.SpanVisits==(scan ? 2*expected : 1) && branch.BoardingVisits==branch.SpanVisits,
                     "Cancellation retained a pending order or bridge payment");
             },"Boarding or engineering changed a recorded result",replayPrefix:true);
+            Console.WriteLine("PASS due field orders: paid approach, shelter, cancellation, refund and exact replay");
         }
 
         internal sealed record DueStandingInputs(DueWorkInputs Start,int Seat,int Home,int Depot,
@@ -768,6 +769,7 @@ namespace Crossing
             var (idle,idleInputs)=Scenario.Situation.Load<DueWorkInputs>("due-idle-roster",startGameplay:false);
             Require(AtDueIdleRosterCut(idle,idleInputs),"Wrong idle workload roster");
             CompareDueWork(idle,Idle,"Idle workload changed its archive");
+            Console.WriteLine("PASS idle due work: scan and indexed visit bounds and exact replay");
         }
 
         // Run the full scan and indexed selector against the identical cut.
@@ -906,6 +908,9 @@ namespace Crossing
                 if(fieldSelection) branch.CheckFieldSelection(witness);
                 else branch.CheckIntactRoster(false,witness);
             },validEndReport:false);
+            Console.WriteLine(fieldSelection
+                ? "PASS due field selection: dense and sparse order, omitted member, reverse boarding and retirement"
+                : "PASS due partial casualty tail: final-slot survivor and retirement");
         }
 
         private static RidgeConfig DueTailRules(bool packed) => packed ?
