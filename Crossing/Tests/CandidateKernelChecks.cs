@@ -478,23 +478,82 @@ namespace Crossing
             AssertRow(1);
             if(!InFireRange(gun,hq)) throw new InvalidOperationException("Missing surface control");
         }
+
+        internal void StageKernelCombatWord(int shooterId,int priorId)
+        {
+            using var edit=new Scenario.Edit(this);
+            var shooter=Find(shooterId)!;
+            var prior=Find(priorId)!;
+            if(units.Hot.Rank(prior.Row)/Kernel.Width!=units.Count/Kernel.Width)
+                throw new InvalidOperationException("The reserve would split the two combat candidates");
+            int gap=Scale.Gap(Hull.Patrol,Hull.Patrol);
+            long earlier=RidgeSpan(shooter.MapX,shooter.MapY,prior.MapX,prior.MapY);
+            var range=LiveFireRange(shooter);
+            // The previous cue narrows the ordered search to the prior
+            // target's distance. Put the alternate inside that square and
+            // keep the original, nearer target first in firing order.
+            foreach(int offset in new[]{gap,-gap})
+            {
+                int x=prior.MapX,y=prior.MapY+offset;
+                var shot=new RidgeShotLine(shooter.MapX,shooter.MapY,x,y);
+                if(shot.Square<=earlier || Math.Abs((long)y-shooter.MapY)>Math.Sqrt(earlier) ||
+                    !range.Contains(Config,CurrentPassages,shot.X,shot.Y,shot) ||
+                    !CurrentPassages.FireLine(shot.X,shot.Y,x,y) ||
+                    !OpenProjectStand(Hull.Patrol,x,y)) continue;
+                RidgeAdd(prior.Seat,Hull.Patrol,(x,y)).Fire=FirePolicy.Hold;
+                CompleteEngagementWord();
+                return;
+            }
+            throw new InvalidOperationException("No legal alternate inside the prior combat search");
+        }
+
+        private void CompleteEngagementWord()
+        {
+            // The central engagement is staged after the sensor reserve.
+            // Complete its final active word with distant held actors so
+            // combat can read full columns without moving or rekeying actors.
+            int pending=(Kernel.Width-units.Count%Kernel.Width)%Kernel.Width;
+            if(pending==0) return;
+            const Hull kind=Hull.Patrol;
+            int gap=Scale.Gap(kind,kind);
+            int isolation=RidgeTactics.MaximumSight(Config,Config.Sight(kind))+
+                Config.Reach(Hull.Heavy)+gap;
+            for(int dx=isolation;dx<layout.Margin-gap && pending>0;dx+=gap)
+            for(int y=layout.Top+gap;y<layout.Bottom-gap && pending>0;y+=gap)
+            {
+                int x=RidgeLayout.OriginX-dx;
+                if(!OpenProjectStand(kind,x,y)) continue;
+                RidgeAdd(0,kind,(x,y)).Fire=FirePolicy.Hold;
+                pending--;
+            }
+            if(pending!=0) throw new InvalidOperationException("No isolated ground to complete the combat word");
+            InvalidateDerived();
+        }
     }
 
     public static partial class DuelChecks
     {
         internal static void CandidateKernelComparison(Kernel.Processor callback)
         {
-            static Duel Open(bool serial,Kernel.Processor? processor=null)
+            // Deployments normally draw independent private deposits. Give
+            // each kernel its own game on one authoritative survey.
+            var roster=new RidgeRoster(MatchFixtures.People(4));
+            var survey=RidgeMap.Reference.ForRoster(roster).WithPrivateDeposits();
+            Duel Open(bool serial,Kernel.Processor? processor=null)
             {
-                var game=MatchFixtures.Create(4);
+                var game=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count)));
                 game.CandidateKernel=new Kernel(processor,serial,true);
                 CommitRoster(game);
-                game.StageEngagementComparison(false);
+                var (shooter,prior)=game.StageEngagementComparison(false);
+                game.StageKernelCombatWord(shooter,prior);
                 return game;
             }
             var reference=Open(true,callback);
             var parallel=Open(false);
             var bound=Open(false,callback);
+            var initial=reference.SaveState();
+            Require(parallel.SaveState().SequenceEqual(initial) && bound.SaveState().SequenceEqual(initial),
+                "Candidate kernels started from different states");
             var allocator=new Duel.GridAllocator();
             using var lease=bound.CheckGridAttachment(allocator);
             for(int i=0;i<2;i++)
@@ -515,6 +574,9 @@ namespace Crossing
             }
             var actual=parallel.CandidateKernel;
             var packed=bound.CandidateKernel;
+            Console.WriteLine($"Live serial {reference.CandidateKernel} {reference.CandidateKernel.BatchTrace()}");
+            Console.WriteLine($"Live host {actual} {actual.BatchTrace()}");
+            Console.WriteLine($"Live callback {packed} {packed.BatchTrace()}");
             Require(!packed.Failed && packed.BurstCombatWords>0 && packed.BurstCombatWords<=packed.CombatWords &&
                 packed.BurstSightWords>0 && packed.BurstSightWords<=packed.SightWords &&
                 actual.BurstWords==0 && reference.CandidateKernel.BurstWords==0,
