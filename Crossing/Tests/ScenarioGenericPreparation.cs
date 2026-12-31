@@ -598,7 +598,26 @@ namespace Crossing
             // later marker locals: this first mechanical projection supports
             // only an empty DTO, with immutable config rebuilt from the Duel.
             [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
-            private sealed record PromotionSelection(string Site,int? Occurrence,string Recipe,int? Tick,int? Applied);
+            internal sealed record PromotionSelection(string Site,int? Occurrence,string Recipe,int? Tick,int? Applied);
+
+            internal static PromotionSelection[] ReadPromotionSelection(Stream stream)
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<PromotionSelection[]>(stream,SelectionOptions) ??
+                        throw new InvalidDataException("Missing compiler-selected observation promotions.");
+                }
+                catch (JsonException error)
+                {
+                    throw new InvalidDataException("Invalid compiler selection.",error);
+                }
+            }
+
+            private static readonly JsonSerializerOptions SelectionOptions = new()
+            {
+                AllowDuplicateProperties=false,
+                UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            };
             private sealed record PromotionRequest(RawMarker Marker,string Id,Recipe Recipe,int Tick,int Applied,
                 JsonElement Outputs,string Destination);
             private sealed record PromotionCandidate(PromotionRequest Request,OpeningInputs Opening,
@@ -735,11 +754,9 @@ namespace Crossing
                 if (pieces.Length!=2 || !Checks.CanRecordCase(pieces[0],pieces[1]))
                     throw new InvalidDataException("Expected the exact original local case owner.");
                 var worlds=ReadRawIndex(directory,records,key,out var lines);
-                using var catalogue=JsonDocument.Parse(Read(Path.Combine("Tests","Fixtures","Situations","catalogue.json"),1<<20));
-                catalogue.RootElement.GetProperty("cases").TryGetProperty(key,out var owners);
+                var owners=CatalogueMembers(key);
                 using var selectionInput=File.OpenRead(selection);
-                var plans=JsonSerializer.Deserialize<PromotionSelection[]>(selectionInput) ??
-                    throw new InvalidDataException("Missing compiler-selected observation promotions.");
+                var plans=ReadPromotionSelection(selectionInput);
                 if (plans.Length==0 || plans.Any(plan => plan==null) ||
                     plans.GroupBy(plan => (plan.Site,plan.Occurrence,plan.Recipe)).Any(group => group.Count()!=1))
                     throw new InvalidDataException("Duplicate or empty compiler promotion selection.");
@@ -760,8 +777,7 @@ namespace Crossing
                     int tick=plan.Tick??marker.Tick,applied=plan.Applied??marker.Applied;
                     if (recipe.TimelineValues==null || plan.Tick.HasValue!=plan.Applied.HasValue ||
                         tick<0 || applied<RidgeCapacity.PairedSeats || tick>marker.Tick || applied>marker.Applied ||
-                        (plan.Recipe!=plan.Site && (recipe.MarkerCapture || owners.ValueKind!=JsonValueKind.Array ||
-                            !owners.EnumerateArray().Any(row => row.GetString()==plan.Recipe))))
+                        (plan.Recipe!=plan.Site && (recipe.MarkerCapture || !owners.Contains(plan.Recipe))))
                         throw new InvalidDataException("Missing exact compiler destination authority.");
                     var shape=recipe.Shape.GetGenericArguments().Single();
                     JsonElement outputs=marker.Outputs;

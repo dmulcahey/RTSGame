@@ -283,11 +283,10 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             while (a.HasWord) ids.Add(a.Word());
                             a.End();
                             var pieces = key.Split('.',2);
-                            using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests","Fixtures","Situations","catalogue.json"),Limit));
+                            var group = Scenario.Situation.CatalogueMembers(key);
                             if (pieces.Length != 2 || !Checks.CanRecordCase(pieces[0],pieces[1]) ||
-                                !catalogue.RootElement.GetProperty("cases").TryGetProperty(key,out var group) ||
                                 ids.Count != ids.Distinct(StringComparer.Ordinal).Count() ||
-                                !ids.All(id => Scenario.Situation.Known(id) && group.EnumerateArray().Any(row => row.GetString() == id)) ||
+                                !ids.All(id => Scenario.Situation.Known(id) && group.Contains(id)) ||
                                 Physical(new DirectoryInfo(Path.GetFullPath(original))) == Physical(new DirectoryInfo(Path.GetFullPath(restored))))
                                 throw new InvalidDataException("Expected distinct captures and exact registered members.");
                             Scenario.Situation.CompareCapturedMembers(key,original,restored,cuts,ids.ToArray(),relocation);
@@ -686,14 +685,12 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             if (Physical(new DirectoryInfo(original)) == Physical(new DirectoryInfo(restored)))
                 throw new InvalidDataException("Need separate actual failure executions.");
             var pieces = key.Split('.', 2);
-            using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), Limit));
+            var group = Scenario.Situation.CatalogueMembers(key);
             if (pieces.Length != 2 || !Checks.CanRecordCase(pieces[0], pieces[1]) ||
-                !catalogue.RootElement.GetProperty("cases").TryGetProperty(key, out var group) ||
-                !aggregate && group.GetArrayLength() != 1)
+                group.Count == 0 || !aggregate && group.Count != 1)
                 throw new InvalidDataException("Expected a registered converted failure case.");
-            string? chosen = member ?? group[0].GetString();
-            if (chosen is not string id || !Scenario.Situation.Known(id) ||
-                !group.EnumerateArray().Any(row => row.GetString() == id))
+            string id = member ?? group.Single();
+            if (!Scenario.Situation.Known(id) || !group.Contains(id))
                 throw new InvalidDataException("Invalid converted member of failure case.");
 
             static bool Same(JsonElement a, JsonElement b, string field) =>

@@ -102,6 +102,41 @@ namespace Crossing
             string root = Path.Combine(Directory.GetCurrentDirectory(), "Tests", "Fixtures", "Scenarios");
             SyntheticScenarioFixtureChecks(Path.Combine(root, ScenarioCase.ClockFixture), Path.Combine(root, ScenarioCase.AdminFixture));
             OccupiedSourceControls(root);
+            SituationSelectionControls();
+        }
+
+        // Use the managed readers directly. A direct comparison or promotion
+        // must not reinterpret a conflicting owner after Python has checked it.
+        private static void SituationSelectionControls()
+        {
+            const string key = "ACTION_QUERY.GatherWhileCarrying.Seat0";
+            const string member = "action-query-courier-0";
+            const string cases = "\"cases\":{\"" + key + "\":[\"" + member + "\"]}";
+            foreach (string json in new[] { "{\"version\":1," + cases + "}", "{ " + cases + ", \"version\": 1 }" })
+                Require(Scenario.Situation.ReadMembers(json,key).SetEquals(new[]{member}), "Changed saved case owner");
+            foreach (string json in new[]
+            {
+                "{\"version\":2," + cases + "}", "{\"version\":1.0," + cases + "}",
+                "{\"version\":true," + cases + "}", "{\"version\":2,\"version\":1," + cases + "}",
+                "{\"version\":1,\"cases\":{}," + cases + "}", "{\"version\":1,\"other\":0," + cases + "}",
+                "{\"version\":1,\"cases\":{\"" + key + "\":[\"other\"],\"" + key + "\":[\"" + member + "\"]}}",
+                "{\"version\":1,\"cases\":{\"" + key + "\":[\"" + member + "\",\"" + member + "\"]}}",
+                "{\"version\":1,\"cases\":{\"" + key + "\":[\"../other\"]}}"
+            }) RejectRecording(()=>Scenario.Situation.ReadMembers(json,key),"ambiguous saved-case input " + json);
+
+            Scenario.Situation.PromotionSelection Selection(string fields)
+            {
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes("[{" + fields + "}]"));
+                return Scenario.Situation.ReadPromotionSelection(stream).Single();
+            }
+            const string site = "\"Site\":\"repeated-site\",\"Occurrence\":0";
+            const string recipe = "\"Recipe\":\"prepared-case\",\"Tick\":null,\"Applied\":null";
+            var expected = new Scenario.Situation.PromotionSelection("repeated-site",0,"prepared-case",null,null);
+            Require(Selection(site + "," + recipe)==expected && Selection(recipe + "," + site)==expected,
+                "Changed compiler marker selection");
+            RejectRecording(()=>Selection("\"Site\":\"other\"," + site + "," + recipe),"duplicate compiler site");
+            RejectRecording(()=>Selection("\"Recipe\":\"other\"," + site + "," + recipe),"duplicate compiler recipe");
+            RejectRecording(()=>Selection("\"AppliedAt\":0," + site + "," + recipe),"unknown compiler cursor");
         }
 
         private static void OccupiedSourceControls(string root)

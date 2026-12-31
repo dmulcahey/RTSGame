@@ -904,21 +904,47 @@ namespace Crossing
                 else run();
             }
 
+            // Compare, failure replay and promotion must resolve the same membership
+            // as the checkout reader, even when the managed entrypoint is called directly.
+            internal static HashSet<string> CatalogueMembers(string key) => ReadMembers(Text(Read(
+                Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), 1 << 20)), key);
+
+            internal static HashSet<string> ReadMembers(string json, string key)
+            {
+                using var catalogue = ScenarioScript.Document(json);
+                var root = catalogue.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2 ||
+                    !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                    !version.TryGetInt32(out var number) || number != 1 ||
+                    !root.TryGetProperty("cases", out var cases) || cases.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Malformed saved situation catalogue.");
+                HashSet<string>? selected = null;
+                foreach (var entry in cases.EnumerateObject())
+                {
+                    if (!entry.Name.Contains('.') || !System.Text.RegularExpressions.Regex.IsMatch(
+                            entry.Name, @"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\z") ||
+                        entry.Value.ValueKind != JsonValueKind.Array || entry.Value.GetArrayLength() == 0)
+                        throw new InvalidDataException("Invalid saved case binding.");
+                    var ids = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var element in entry.Value.EnumerateArray())
+                        if (element.ValueKind != JsonValueKind.String || element.GetString() is not string id ||
+                            id.Length > 64 || !System.Text.RegularExpressions.Regex.IsMatch(
+                                id, @"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z") || !ids.Add(id))
+                            throw new InvalidDataException("Invalid saved case membership.");
+                    if (entry.NameEquals(key)) selected = ids;
+                }
+                return selected ?? new HashSet<string>(StringComparer.Ordinal);
+            }
+
             private static (string Suite, string Name, HashSet<string> Ids) SelectCase(string key)
             {
                 if (!OwnsRecordingRoot(Home))
                     throw new InvalidOperationException("Use a case-owned recording directory.");
                 var pieces = key.Split('.', 2);
-                using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests", "Fixtures", "Situations", "catalogue.json"), 1 << 20));
+                var ids = CatalogueMembers(key);
                 if (comparison.Value != null || pieces.Length != 2 || !Checks.CanRecordCase(pieces[0], pieces[1]) ||
-                    catalogue.RootElement.GetProperty("version").GetInt32() != 1 ||
-                    !catalogue.RootElement.GetProperty("cases").TryGetProperty(key, out var group))
+                    ids.Count == 0 || !ids.All(Known))
                     throw new InvalidDataException($"Unknown local saved case {key}.");
-                var ids = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var element in group.EnumerateArray())
-                    if (element.GetString() is not string id || !Known(id) || !ids.Add(id))
-                        throw new InvalidDataException("Invalid saved case membership.");
-                if (ids.Count == 0) throw new InvalidDataException("Empty saved case.");
                 return (pieces[0], pieces[1], ids);
             }
 

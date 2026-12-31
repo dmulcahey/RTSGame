@@ -357,14 +357,47 @@ namespace Crossing
         {
             string folder=CombatFixtureFolder(fixture);
             ScenarioCase.RequireUnlinked(new DirectoryInfo(Path.GetFullPath(folder)));
-            var source=JsonSerializer.Deserialize<CombatArchiveSource>(
-                ScenarioFiles.Read(Path.Combine(folder,"source.json"),1<<20)) ??
+            return DecodeCombatArchiveSource(ScenarioFiles.Text(
+                ScenarioFiles.Read(Path.Combine(folder,"source.json"),1<<20)),test,inputs);
+        }
+
+        private static CombatArchiveSource DecodeCombatArchiveSource(string json,string test,int inputs)
+        {
+            using var document=ScenarioScript.Document(json);
+            var source=document.RootElement.Deserialize<CombatArchiveSource>() ??
                 throw new InvalidDataException("Missing original combat archive source.");
             Require(source.Version==2 && source.Origin=="simulator-generated" && source.Case=="COMBAT_ARCHIVE."+test &&
                 source.Recipe.Version==1 && source.Recipe.Seed==ScenarioRules.DefaultSeed && source.OriginalArchive.Length>0 &&
                 source.Inputs==inputs && source.Orders?.Length==inputs && source.StartTick==0,
                 "Invalid synthetic combat archive recipe.");
             return source;
+        }
+
+        private static void CheckCombatArchiveSource(string fixture,string test,int inputs,CombatArchiveSource expected)
+        {
+            string path=Path.Combine(CombatFixtureFolder(fixture),"source.json");
+            string json=ScenarioFiles.Text(ScenarioFiles.Read(path,1<<20));
+            using var document=ScenarioScript.Document(json);
+            var root=document.RootElement;
+            string original=root.GetRawText();
+            string recipe=root.GetProperty(nameof(CombatArchiveSource.Recipe)).GetRawText();
+            string duplicateRecipe=original.Replace(recipe,"{\"Seed\":0,"+recipe[1..],StringComparison.Ordinal);
+            Require(duplicateRecipe!=original,"The duplicate recipe control did not change the companion.");
+            RejectRecording(()=>DecodeCombatArchiveSource("{\"Version\":0,"+original[1..],test,inputs),
+                "a conflicting duplicate combat archive version");
+            RejectRecording(()=>DecodeCombatArchiveSource(duplicateRecipe,test,inputs),
+                "a conflicting duplicate combat archive recipe seed");
+
+            using var reordered=new MemoryStream();
+            using(var writer=new Utf8JsonWriter(reordered))
+            {
+                writer.WriteStartObject();
+                foreach(var property in root.EnumerateObject().Reverse()) property.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+            var actual=DecodeCombatArchiveSource(ScenarioFiles.Text(reordered.ToArray()),test,inputs);
+            Require(JsonSerializer.SerializeToUtf8Bytes(actual).SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(expected)),
+                "Reordered combat archive companion changed its typed identity.");
         }
 
         private static (RecordedMatch Tape,CombatArchiveSource Source) CombatArchiveInput(string fixture,string test,int inputs)
@@ -483,7 +516,10 @@ namespace Crossing
         // A mismatched simulation word alone invalidates an issue note.
         private static void CombatIssues(string folder)
         {
-            var (impact,evidence)=CombatArchiveInput("combat-archive-issues",nameof(CombatIssues),15);
+            const string fixture="combat-archive-issues";
+            const int inputs=15;
+            var (impact,evidence)=CombatArchiveInput(fixture,nameof(CombatIssues),inputs);
+            CheckCombatArchiveSource(fixture,nameof(CombatIssues),inputs,evidence);
             Require(evidence.Recipe.Owner=="DuelChecks.CaptureImpact" && evidence.Recipe.Seat==0 && evidence.Recipe.Tie==false &&
                 impact.Inputs.Count(i=>i.Seat==0 && i.Order.Action==Maneuver.Train &&
                 i.Order.X==(int)Hull.Heavy)==1 && impact.Inputs.Count(i=>i.Seat==1 &&
