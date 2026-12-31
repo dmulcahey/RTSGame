@@ -96,6 +96,9 @@ namespace Crossing
                         (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
                         scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
+                recipes.Add("capacity-labs", Define(DuelChecks.AuthorCapacityLabs,
+                    "Four idle depots before the first competing research orders", DuelChecks.AtCapacityLabsCut,
+                    historyInputs:3, verifyHistory:DuelChecks.VerifyCapacityLabsHistory));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,

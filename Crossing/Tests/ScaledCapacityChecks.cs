@@ -678,18 +678,62 @@ namespace Crossing
             Refuse(tools,3,"Invalid saved research producers.");
         }
 
-        internal static void CapacityLabs()
-        {
-            var c = CapacityRules(("startAlloy", 2000), ("startRare", 500), ("fog", 0),
+        private const int CapacityLabsSeed=68231,CapacityLabsSnapshot=10,CapacityLabsFingerprint=5;
+        internal sealed record CapacityLabsInputs(int[] Labs);
+
+        private static RidgeConfig CapacityLabRules() =>
+            CapacityRules(("startAlloy", 2000), ("startRare", 500), ("fog", 0),
                 ("baseCompute", 8), ("basePower", 8), ("doctrine.ticks", 30), ("fit.ticks", 30),
                 ("fit.alloy", 100), ("fit.rare", 15),
                 ("siege.ticks", 30), ("network.ticks", 30), ("doctrine.requiredAlloy", 0),
                 ("doctrine.requiredRare", 0), ("fit.requiredAlloy", 0), ("fit.requiredRare", 0),
                 ("siege.requiredAlloy", 0), ("siege.requiredRare", 0), ("network.requiredAlloy", 0), ("network.requiredRare", 0));
-            var d = CapacityGame(c);
-            using var history = Scenario.Record(d, 10, 5, seed:68231);
-            CapacityStart(d);
-            int[] labs = d.CapacityFixture(0, Hull.Depot, 4);
+
+        internal static (Duel Game,CapacityLabsInputs Inputs) AuthorCapacityLabs()
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(CapacityLabsSeed));
+            var game=CapacityGame(CapacityLabRules(),survey:survey);
+            Scenario.Record(game,CapacityLabsSnapshot,CapacityLabsFingerprint,seed:CapacityLabsSeed);
+            CapacityStart(game);
+            return (game,new CapacityLabsInputs(game.CapacityFixture(0,Hull.Depot,4)));
+        }
+
+        internal static bool AtCapacityLabsCut(Duel game,CapacityLabsInputs inputs)
+        {
+            if(game.Tick!=1 || !game.Solo || !game.Participants.Paired || !game.AllActiveSeatsReady ||
+                !game.StagedSource || game.SourceSeed!=CapacityLabsSeed || !game.Config.Equals(CapacityLabRules()) ||
+                inputs.Labs is not {Length:4} || inputs.Labs.Distinct().Count()!=inputs.Labs.Length)
+                return false;
+            var live=game.View(0);
+            return live.Doctrine==0 && live.Research==0 && live.Stock==2000 && live.Rare==500 &&
+                inputs.Labs.All(id=>live.ReportedContact(id) is
+                    {Seat:0,Kind:Hull.Depot,BuildTicks:0,GridMode:RidgeGrid.Normal,Lab:{Id:0}});
+        }
+
+        internal static void VerifyCapacityLabsHistory(Duel game,RecordedMatch cut)
+        {
+            if(cut.StartTick!=0 || cut.EndTick!=game.Tick || !cut.Staged || cut.Seed!=CapacityLabsSeed ||
+                cut.SnapshotEvery!=CapacityLabsSnapshot || cut.FingerprintEvery!=CapacityLabsFingerprint ||
+                cut.InputCount!=Capacity.PairedSeats+1)
+                throw new InvalidDataException("Changed depot study recording origin or cadence.");
+            for(int seat=0;seat<Capacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                if(ready.Tick!=0 || ready.Seat!=seat || ready.Origin!=InputOrigin.Player ||
+                    !ready.Accepted || !ready.Order.Same(Ready))
+                    throw new InvalidDataException("Missing original depot study readiness order.");
+            }
+            var depots=cut.Input(Capacity.PairedSeats);
+            if(depots.Tick!=game.Tick || depots.Seat!=-1 || depots.Origin!=InputOrigin.Fixture || !depots.Accepted)
+                throw new InvalidDataException("Missing original depot study staging.");
+        }
+
+        internal static void CapacityLabs()
+        {
+            var (d,inputs)=Scenario.Situation.Load<CapacityLabsInputs>("capacity-labs");
+            using var history=d.Recording!;
+            var c=d.Config;
+            int[] labs=inputs.Labs;
             bool Start(int index,int project) => d.Apply(0,new Directive(Maneuver.Research,labs[index],project));
             Require(Start(0, 1) && !Start(1, 2), "Competing doctrines admitted");
             Advance(d, c.ProjectTicks(1));

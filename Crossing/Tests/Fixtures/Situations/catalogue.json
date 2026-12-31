@@ -28,6 +28,9 @@
       "shore-dispatch-compact-0",
       "shore-dispatch-compact-1"
     ],
+    "DEPOT_STATE.CapacityLabs": [
+      "capacity-labs"
+    ],
     "DEPOT_STATE.FieldProjectChecks.Seat0": [
       "field-project-0"
     ],
@@ -81,6 +84,9 @@
     ],
     "ROSTER_WIRE.team-settlement": [
       "roster-wire-team-settlement"
+    ],
+    "SCALE.ScaledCapacityChecks": [
+      "capacity-labs"
     ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
