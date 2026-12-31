@@ -19,13 +19,15 @@ namespace Crossing
                 string Boundary, Func<Duel, object, bool> AtBoundary, int HistoryInputs,
                 Action<Duel, RecordedMatch>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
-                string boundary, Func<Duel, T, bool> atBoundary, int historyInputs = 0,
+                string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null) where T : class
             {
-                if (historyInputs < 0 || (historyInputs > 0) != (verifyHistory != null))
+                // An initial shot or a held simulation step can be a required
+                // prefix even when no commands were submitted.
+                if (historyInputs < 0 || historyInputs.HasValue != (verifyHistory != null))
                     throw new ArgumentException("A recorded prefix needs both its input count and its independent checks.");
                 return new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
-                    boundary, (game, values) => atBoundary(game, (T)values), historyInputs, verifyHistory, scale);
+                    boundary, (game, values) => atBoundary(game, (T)values), historyInputs ?? 0, verifyHistory, scale);
             }
 
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
@@ -99,6 +101,18 @@ namespace Crossing
                 recipes.Add("capacity-labs", Define(DuelChecks.AuthorCapacityLabs,
                     "Four idle depots before the first competing research orders", DuelChecks.AtCapacityLabsCut,
                     historyInputs:3, verifyHistory:DuelChecks.VerifyCapacityLabsHistory));
+                recipes.Add("cargo-projection-solo", Define(() => DuelChecks.AuthorCargoProjection(true),
+                    "Solo after the first wreck, before cargo orders",
+                    (d, x) => x.Solo && DuelChecks.AtCargoProjectionCut(d, x),
+                    historyInputs:0, verifyHistory:DuelChecks.VerifyCargoHistory));
+                recipes.Add("cargo-projection-guests", Define(() => DuelChecks.AuthorCargoProjection(false),
+                    "Paired after the first wreck, before guest transfers",
+                    (d, x) => !x.Solo && DuelChecks.AtCargoProjectionCut(d, x),
+                    historyInputs:0, verifyHistory:DuelChecks.VerifyCargoHistory));
+                foreach (int sample in Enumerable.Range(0, DuelChecks.FixedSalvageCount))
+                    recipes.Add($"cargo-projection-fixed-{sample}", Define(() => DuelChecks.AuthorFixedSalvage(sample),
+                        "Before ordering the worker to recover the wreck",
+                        (d, x) => x.Sample == sample && DuelChecks.AtFixedSalvageCut(d, x)));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,

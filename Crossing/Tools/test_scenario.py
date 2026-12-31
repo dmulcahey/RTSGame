@@ -1277,6 +1277,7 @@ class Batches(unittest.TestCase):
             "COMBAT_ARCHIVE": {"DuelChecks.CombatArchive": ["LiveFlightArchive", "CombatIssues", "VerifyCombatArchiveApproach"]},
             "PACKET_CHANGES": {"PacketChangeChecks.Run": ["DelayedBudget.Dense", "Combat"]},
             "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
+            "CARGO_PROJECTION": {"DuelChecks.CargoProjection": ["FixedSalvage.0", "SoloStandingSalvage"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
                             "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }

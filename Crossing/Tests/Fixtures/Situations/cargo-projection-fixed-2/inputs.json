@@ -1,0 +1,12 @@
+{
+  "Sample": 2,
+  "Seat": 1,
+  "Known": true,
+  "HomeOpen": false,
+  "Blocked": false,
+  "Pad": 0,
+  "Alternate": 1,
+  "Worker": 14,
+  "Wreck": 3,
+  "Receiver": 2
+}

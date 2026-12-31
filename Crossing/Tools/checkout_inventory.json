@@ -781,6 +781,16 @@
       "service-event-age",
       "bounded-volley",
       "interrupted-watch"
+    ],
+    "DuelChecks.CargoProjection": [
+      "FixedSalvage.0",
+      "FixedSalvage.1",
+      "FixedSalvage.2",
+      "FixedSalvage.3",
+      "FixedSalvage.4",
+      "SoloProjectionSettlement",
+      "CargoGuests",
+      "SoloStandingSalvage"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

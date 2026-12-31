@@ -28,6 +28,30 @@
       "shore-dispatch-compact-0",
       "shore-dispatch-compact-1"
     ],
+    "CARGO_PROJECTION.CargoGuests": [
+      "cargo-projection-guests"
+    ],
+    "CARGO_PROJECTION.FixedSalvage.0": [
+      "cargo-projection-fixed-0"
+    ],
+    "CARGO_PROJECTION.FixedSalvage.1": [
+      "cargo-projection-fixed-1"
+    ],
+    "CARGO_PROJECTION.FixedSalvage.2": [
+      "cargo-projection-fixed-2"
+    ],
+    "CARGO_PROJECTION.FixedSalvage.3": [
+      "cargo-projection-fixed-3"
+    ],
+    "CARGO_PROJECTION.FixedSalvage.4": [
+      "cargo-projection-fixed-4"
+    ],
+    "CARGO_PROJECTION.SoloProjectionSettlement": [
+      "cargo-projection-solo"
+    ],
+    "CARGO_PROJECTION.SoloStandingSalvage": [
+      "cargo-projection-solo"
+    ],
     "DEPOT_STATE.CapacityLabs": [
       "capacity-labs"
     ],
