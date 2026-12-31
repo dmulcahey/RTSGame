@@ -88,15 +88,33 @@ namespace Crossing
 
         internal static (int X,int Y) ReachableExit(RidgeMap map,Hull kind,double x,double y)
         {
-            foreach(int i in Enumerable.Range(0,map.PublicCount).Where(map.Open).OrderBy(i=>
-                Math.Abs(x-map.SpanX(i))+Math.Abs(y-map.SpanY(i))))
+            var open=Enumerable.Range(0,map.PublicCount).Where(map.Open).OrderBy(i=>
+                Math.Abs(x-map.SpanX(i))+Math.Abs(y-map.SpanY(i))).ToArray();
+            int attempts=0,incomplete=0,reachable=0;
+            // The worker portal may sit too close to a lip for another hull.
+            // Also price its supported exit beyond that landing. A different
+            // open deck can be the physical way to reach the same objective.
+            foreach(int advance in new[]{0,map.Scale.Gap(kind,kind)})
+            foreach(int i in open)
             foreach(int end in new[]{0,1})
             {
                 var target=map.Approach(i,end);
-                var path=RidgeConvoy.Plan(map,kind,x,y,target.X,target.Y);
-                if(path is {Count:>1} && Duel.CrossesDeck(map,i,x,y,path)) return target;
+                if(advance!=0)
+                {
+                    int tx=target.X+(end==0 ? -advance : advance);
+                    target=(tx,(int)Math.Round(map.SpanYAt(i,tx)));
+                    if(!RidgeConvoy.Fits(map,kind,target.X,target.Y)) continue;
+                }
+                var leg=RidgeConvoy.PlanLeg(null,map,kind,x,y,target.X,target.Y);
+                attempts++;
+                if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete++;
+                var path=leg.AsStack();
+                if(path==null) continue;
+                reachable++;
+                if(path.Count>1 && open.Any(deck=>Duel.CrossesDeck(map,deck,x,y,path))) return target;
             }
-            throw new InvalidOperationException($"No reachable {kind} crossing from {(x,y)} on {map.Code}");
+            throw new InvalidOperationException($"No {kind} crossing witness from {(x,y)} on {map.Code}: "+
+                $"{open.Length} open, {reachable}/{attempts} reached, {incomplete} incomplete");
         }
     }
 

@@ -50,26 +50,45 @@ namespace Crossing
             int wall=basis.Wall(Hull.Worker);
             var wide=basis.With(new RidgeScaleEdit(worker.Key,width:3*wall));
             Require(wide.Wall(Hull.Worker)>wall+1,"Edited profile did not widen the passage test");
-            // Reuse the same reader across rebuilds so an unchanged
-            // coordinate cannot mask a missing profile or passage key.
+            // Use the same dry lane and deck for all three profiles. Centreline
+            // coordinates alone cannot identify an open deck on an offset river.
+            var roomy=survey.WithScale(wide);
+            int spacing=wide.Gap(Hull.Worker,Hull.Worker);
+            (int Span,int Goal,int Edge,int Y,int Start) Lane()
+            {
+                foreach(int id in SurveyedTrip.StraightLanes(roomy,Hull.Worker))
+                {
+                    var a=roomy.Approach(id,0);
+                    var b=roomy.Approach(id,1);
+                    int start=a.X-spacing;
+                    if(!RidgeConvoy.Clear(roomy,Hull.Worker,start,a.Y,a.X,a.Y)) continue;
+                    // The east target remains on land when the deck closes.
+                    // The second goal is one millimetre clear of a tower for
+                    // the original hull alone, not a difference in terrain.
+                    for(int edge=b.X+2*wall;edge<OriginX+roomy.LandMargin;edge+=RidgeMap.ReliefPitch)
+                    {
+                        if(!RidgeConvoy.Clear(roomy,Hull.Worker,b.X,b.Y,edge,b.Y)) break;
+                        int tower=edge+wall+wide.Site(Hull.Tower).HalfX+1;
+                        if(roomy.Fits(new RidgeSite(0,0,Hull.Tower,tower,b.Y,scale:wide)))
+                            return (id,b.X,edge,b.Y,start);
+                    }
+                }
+                throw new InvalidOperationException($"No shared worker and tower clearance lane on {survey.Code}");
+            }
+            var (span,x,edge,y,start)=Lane();
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var profile in new[]{basis,wide,basis})
             {
                 var game=CapacityGame(CapacityRules(("fog",1)),survey:survey.WithScale(profile));
                 CapacityStart(game);
-                // The outer survey margin is now sea. Keep one dry test edge
-                // fixed across the three profiles, one millimetre clear of a tower.
-                int y=survey.SpanY(0);
-                int x=OriginX+Bank,edge=x+2*wall;
                 game.StageScaleActor(0,Hull.Tower,(edge+wall+profile.Site(Hull.Tower).HalfX+1,y));
-                var start=survey.Approach(0,0);
-                int first=game.StageScaleActor(0,Hull.Worker,start);
-                int second=game.StageScaleActor(0,Hull.Worker,(start.X+wide.Gap(Hull.Worker,Hull.Worker),start.Y));
+                int first=game.StageScaleActor(0,Hull.Worker,(start,y));
+                int second=game.StageScaleActor(0,Hull.Worker,(start+spacing,y));
                 var map=game.View(0).Layout;
                 Require(endpoint.Fits(map,Hull.Worker,edge,y,out bool warm)==(profile==basis) && !warm &&
                     endpoint.Fits(map,Hull.Worker,edge,y,out warm)==(profile==basis) && warm,
-                    "Changed profile reused an endpoint or bypassed a warm answer");
-                game.CheckMarchSurface(first,second,x,y,edge,profile==basis);
+                    $"Changed profile reused an endpoint or bypassed a warm answer at {edge},{y} wall={profile.Wall(Hull.Worker)}");
+                game.CheckMarchSurface(first,second,map.SpanX(span),x,y,edge,profile==basis);
             }
         }
 
@@ -1577,7 +1596,7 @@ namespace Crossing
             finally { game.EndPreparedMarch(); }
         }
 
-        internal void CheckMarchSurface(int first,int second,int x,int y,int edge,bool fits)
+        internal void CheckMarchSurface(int first,int second,int deck,int x,int y,int edge,bool fits)
         {
             var saved=reports[0];
             var authority=HostRoute(0);
@@ -1586,7 +1605,7 @@ namespace Crossing
             var closed=cut.WithDisclosedDeposits(open.DisclosedDeposits);
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var map in new[]{open,closed,open})
-                Require(endpoint.Fits(map,Hull.Worker,OriginX,y,out bool warm)==(map==open) && !warm,
+                Require(endpoint.Fits(map,Hull.Worker,deck,y,out bool warm)==(map==open) && !warm,
                     "Changed crossing reused another deck's endpoint");
             var pair=new[]{first,second};
             void Check(RidgeMap layer,int goal,bool accepted,bool restored=false)
