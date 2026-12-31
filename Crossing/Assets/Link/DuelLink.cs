@@ -595,7 +595,11 @@ namespace Crossing
                 if(RidgeFabrication.Product(u.Kind)!=default &&
                     (u.Queued!=(u.Bay==0 ? 0 : 1) ||
                      u.Fabricated!=RidgeFabrication.Stage(u.QueueTotal,u.QueueTicks))) throw new InvalidDataException();
-                if(u.Queued==0) continue;
+                if(u.Queued==0)
+                {
+                    if(u.QueueTicks!=0) throw new InvalidDataException("Training countdown without a ticket.");
+                    continue;
+                }
                 if(!RidgeEconomy.Trainer(u.Kind)) throw new InvalidDataException();
                 u.DeployTicks=r.ReadInt32();
                 u.Jobs=new Job[u.Queued];
@@ -609,8 +613,9 @@ namespace Crossing
                 }
                 var h=u.Jobs[0];
                 if(h.Kind!=u.Next || h.Duration!=u.QueueTotal || h.Alloy!=u.PaidAlloy ||
-                    h.Rare!=u.PaidRare || u.DeployTicks<0 || u.DeployTicks>h.DeployTicks ||
-                    u.QueueTicks>0 && u.DeployTicks>0) throw new InvalidDataException();
+                    h.Rare!=u.PaidRare || !Duel.TrainingClockFits(u.QueueTicks,u.DeployTicks,
+                        h.Duration,h.DeployTicks,h.Returning))
+                    throw new InvalidDataException("Invalid reported training ticket or countdown.");
             }
         }
 

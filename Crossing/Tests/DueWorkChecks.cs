@@ -19,6 +19,10 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // For a disposable adverse checkpoint only. No rule can assign a
+        // match timestamp to an existing paid ticket's countdown.
+        internal void CorruptTrainingClock(int producer,int remaining) => Find(producer)!.QueueTicks=remaining;
+
         internal int WorkVisits, StandingVisits, FarVisits;
         internal int TerrainVisits, SpanVisits, BoardingVisits;
         partial void DueVisit(RidgePhase phase)
@@ -891,7 +895,54 @@ namespace Crossing
             }
 
             CompareDueWork(active,Run,"Ordered work changed an input or fingerprint");
+            CheckPaidTrainingClock(active.CaptureCheckpoint().Restore());
             Console.WriteLine("PASS due work deadlines, cooling, paid spawn and exact replay");
+        }
+
+        private static void CheckPaidTrainingClock(Duel game)
+        {
+            const int seat=0;
+            int hq=Own(game,seat,Hull.Base).Id;
+            int stock=game.View(seat).Stock;
+            Order(game,seat,Maneuver.Train,hq,(int)Hull.Worker);
+            var ticket=Actor(game,seat,hq).Jobs.Single();
+            Require(ticket.Alloy>0 && game.View(seat).Stock==stock-ticket.Alloy,
+                "Countdown control needs a real paid ticket");
+            var terrain=game.CheckpointTerrain.DepositGround();
+            void CheckAccepted(int remaining)
+            {
+                var checkpoint=Duel.RestoreState(game.SaveState(),game.Scale,terrain);
+                SeatPacket(game.View(seat),out var report);
+                var saved=Actor(checkpoint,seat,hq);
+                var received=report.ReportedContact(hq);
+                Require(saved.QueueTicks==remaining && saved.Jobs.Single().Equals(ticket) &&
+                    received!=null && received.QueueTicks==remaining && received.Jobs.Single().Equals(ticket),
+                    "Legal paid countdown changed across checkpoint or report");
+            }
+            CheckAccepted(ticket.Duration);
+            game.Step();
+            CheckAccepted(ticket.Duration-1);
+            Require(game.Tick>ticket.Duration+1,"Match clock did not exceed the countdown bound");
+
+            void CheckRejected(int wrong)
+            {
+                game.CorruptTrainingClock(hq,wrong);
+                byte[] checkpoint=game.SaveState();
+                using var packet=new MemoryStream();
+                using(var writer=new BinaryWriter(packet,System.Text.Encoding.UTF8,leaveOpen:true))
+                    DuelWire.WriteView(writer,game.View(seat));
+                packet.Position=0;
+                using var reader=new BinaryReader(packet);
+                Require(reader.ReadByte()==DuelWire.Playing,"Missing paid countdown report");
+                RejectRecording(()=>Duel.RestoreState(checkpoint,game.Scale,terrain),$"saved training countdown {wrong}");
+                RejectRecording(()=>DuelWire.ReadView(reader,scale:game.Scale),$"reported training countdown {wrong}");
+            }
+            CheckRejected(ticket.Duration+1);
+            CheckRejected(game.Tick);
+            game.CorruptTrainingClock(hq,ticket.Duration-1);
+            Order(game,seat,Maneuver.CancelJob,hq,ticket.Id);
+            Require(Actor(game,seat,hq) is { Queued:0, QueueTicks:0 },"Cancellation kept a head or its countdown");
+            CheckRejected(1);
         }
 
         // Deliberate invalid orders and casualties stay outside the replay

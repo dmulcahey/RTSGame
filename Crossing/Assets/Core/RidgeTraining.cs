@@ -109,6 +109,12 @@ namespace Crossing
             producer.State = Work.Train;
         }
 
+        // These are the head ticket's remaining phase durations, never a
+        // position on the match clock. Zero in both phases can await exit.
+        internal static bool TrainingClockFits(int work,int deploy,int duration,int deployDuration,bool returning) =>
+            work>=0 && work<=duration && deploy>=0 && deploy<=deployDuration &&
+            (work==0 || deploy==0) && (!returning || (work | deploy)==0);
+
         // Observe existing transitions without a second ledger, gameplay ID
         // or serialized state. This server-side stream includes both seats and
         // must never be forwarded to an opponent.

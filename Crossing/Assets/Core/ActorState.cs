@@ -185,6 +185,13 @@ namespace Crossing
                         "Roster exceeds the match storage limit.");
                 }
                 u!.Training.Transfer(s,ticket,room);
+                if(s.Reading)
+                {
+                    var head=u.Training.Count==0 ? null : u.Training.Peek();
+                    MatchStream.Check(TrainingClockFits(u.QueueTicks,u.DeployTicks,
+                        head?.Duration ?? 0,head?.DeployTicks ?? 0,head?.Returning ?? false),
+                        "Invalid saved training countdown.");
+                }
                 if(field) claims[seat].Paid=checked(claims[seat].Paid+u.Training.Count);
                 int previous=0;
                 foreach (var order in u.Training)
@@ -330,7 +337,7 @@ namespace Crossing
                 byte bay = s.Byte(order?.Bay ?? 0);
                 var stats = s.Rules(order?.Stats);
                 bool returning = s.Flag(order?.Returning ?? false);
-                MatchStream.Check(id > 0 && duration >= 0 && alloy >= 0 && rare >= 0 && deploy >= 0 &&
+                MatchStream.Check(id > 0 && duration > 0 && alloy >= 0 && rare >= 0 && deploy >= 0 &&
                     bay == (RidgeDesigns.Landmark(kind) ? RidgeFabrication.Assembly : 0) &&
                     (!returning || donor != null), "Invalid training ticket.");
                 MatchStream.Check(donor==null || (alloy | rare)==0,"Invalid saved refit ticket.");

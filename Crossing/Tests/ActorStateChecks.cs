@@ -137,6 +137,29 @@ namespace Crossing
         internal void CheckRestoredPackedOrigin(int mover,int lot) =>
             CheckRestoredActorOrigin(houseLifts.Single(lift=>lift.Mover.Id==mover && lift.Lot.Id==lot).Lot);
 
+        internal void CheckSavedPackedTrainingClocks(int mover,int lot)
+        {
+            var site=houseLifts.Single(lift=>lift.Mover.Id==mover && lift.Lot.Id==lot).Lot;
+            var ground=CheckpointTerrain.DepositGround();
+            if(site.Training.Count!=0 || site.QueueTicks!=0 || site.DeployTicks!=0)
+                throw new InvalidOperationException("Packed site control must start without work or a paid ticket.");
+            try
+            {
+                foreach(var (work,deploy) in new[]{(1,0),(0,1)})
+                {
+                    site.QueueTicks=work;
+                    site.DeployTicks=deploy;
+                    RejectSavedActorState(SaveState(),"Invalid saved training countdown.",
+                        $"packed site training countdown ({work}, {deploy})",ground:ground);
+                }
+            }
+            finally
+            {
+                site.QueueTicks=0;
+                site.DeployTicks=0;
+            }
+        }
+
         private static byte[] SavedWords(params int[] words)
         {
             var bytes=new byte[words.Length*sizeof(int)];
@@ -790,6 +813,7 @@ namespace Crossing
             var packed=road.CaptureCheckpoint().Restore();
             Require(Actor(packed,0,mover).Detail.Load==lot && packed.View(0).Units.All(u=>u.Id!=lot),
                 "Saved packed workshop lost the distinction between field and detached actors");
+            packed.CheckSavedPackedTrainingClocks(mover,lot);
             // A rejected detour through the solid origin crane must preserve
             // the loaded route. Budget travel and actual lowering separately.
             var origin = Actor(road, 0, near);
