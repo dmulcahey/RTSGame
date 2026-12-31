@@ -1475,7 +1475,9 @@ namespace Crossing
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             var commit=new Directive(Maneuver.Commit,1);
             Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
-            const int core=OriginX-92000,y=0,start=core-13000,local=core+13000;
+            var ground=game.TravelFor(1);
+            var (core,y)=SharedRouteChecks.CourseCenter(ground);
+            int start=core-13000,local=core+13000;
             var (source,map)=game.StageRouteCut(1,core,y,closed:true);
             // An organic inlet can leave an unbridged mainland crossing.
             // Use a surveyed detached island, verified independently by
@@ -1485,13 +1487,19 @@ namespace Crossing
             {
                 // Select by the survey and footprint alone. The land labels,
                 // order decisions and work counters are checked independently.
+                Require(map.TryRegion(start,y,out var mainland) && map.TryRegion(local,y,out var nearRegion) &&
+                    mainland.Equals(nearRegion),"Missing a common dry region for the local detours");
                 foreach(var island in map.Coast.Islands)
                 {
                     int x=(island.L+island.R)/2,centre=(island.T+island.B)/2;
-                    if(x!=local && RidgeConvoy.Clear(map,Hull.Worker,x,centre,x,centre+farGoals-1))
+                    // A labelled island rectangle may join the mainland. Use
+                    // the survey's dry districts to select a separate one.
+                    // Coast.Disconnected and the order results are tested below.
+                    if(x!=local && map.TryRegion(x,centre,out var remoteRegion) && !mainland.Equals(remoteRegion) &&
+                        RidgeConvoy.Clear(map,Hull.Worker,x,centre,x,centre+farGoals-1))
                         return (x,centre);
                 }
-                throw new InvalidOperationException("Missing supported island goals for closed march");
+                throw new InvalidOperationException($"Missing supported detached island goals on {map.Code}");
             }
             var (remote,remoteY)=IslandGoals();
             int nodes=game.MarchGraphSize(1,local,y);
@@ -1967,7 +1975,7 @@ internal sealed class SharedRouteChecks
 
     // Keep the complete course on the reference survey. Find physical
     // support in world space without consulting a route or graph result.
-    private static (int X,int Y) CourseCenter(RidgeMap map)
+    internal static (int X,int Y) CourseCenter(RidgeMap map,Func<int,int,bool>? supports=null)
     {
         const int halfMarch=13000,slalomDepth=4600;
         // The threshold and invalidation fixtures count the turns of their
@@ -2001,6 +2009,7 @@ internal sealed class SharedRouteChecks
                 slaloms++;
                 if(!Supported(x,y-northBypass,x,y+southBypass,128,0)) continue;
                 if(natural.Any(p=>Math.Abs(p.X-x)<CourseHalfSpan && Math.Abs(p.Y-y)<CourseHalfSpan)) continue;
+                if(supports!=null && !supports(x,y)) continue;
                 return (x,y);
             }
         }
@@ -4147,11 +4156,27 @@ internal sealed class SharedRouteChecks
     private void ChangingTraffic()
     {
         var map=Map;
-        const int half=500;
+        const int half=500,leg=6000,width=2000,shortReach=10000,reach=2<<RidgeTileRanges.Shift;
+        // The narrow centre strip used by the slalom is insufficient for
+        // this queue. Certify a real swept bypass around both ends before
+        // comparing the local and full searches, without pricing either.
+        bool Approaches(int cx,int cy)
+        {
+            int turn=width+Battlefield.CornerPad;
+            foreach(int dy in new[]{-shortReach,shortReach,-reach,reach})
+            {
+                int ty=cy+dy+Math.Sign(dy)*Battlefield.CornerPad;
+                if(!RidgeConvoy.Clear(map,Hull.Worker,cx-leg,cy,cx-turn,ty) ||
+                    !RidgeConvoy.Clear(map,Hull.Worker,cx-turn,ty,cx+turn,ty) ||
+                    !RidgeConvoy.Clear(map,Hull.Worker,cx+turn,ty,cx+leg,cy)) return false;
+            }
+            return true;
+        }
+        var (X,Y)=CourseCenter(map,Approaches);
         var site=new RidgeSite(1,0,Hull.Base,X,Y,half,half);
         var board=map.WithSites(new[]{site});
         int r=board.Scale.Wall(Hull.Worker);
-        int start=X-6000,goal=X+6000;
+        int start=X-leg,goal=X+leg;
         var layer=board.ConvoyWalls(Hull.Worker);
         var corner=site.RouteCorner(r,r,-1,-1);
         var pair=site.RouteTangents(r,r,-1,-1);
@@ -4189,7 +4214,7 @@ internal sealed class SharedRouteChecks
         // any static order has needed this layer. Force a turn outside the
         // direct ellipse. Compare with a cold unrestricted search, including
         // its tie order, then close the exit and reopen it on the same list.
-        var queue=new List<Box>{(X-2000,Y-10000,X+2000,Y+10000)};
+        var queue=new List<Box>{(X-width,Y-shortReach,X+width,Y+shortReach)};
         Path? Around(Duel? owner) => RidgeConvoy.Plan(owner,board,Hull.Worker,start,Y,goal,Y,queue);
         var passes=new List<(bool Local,int Count)>();
         Battlefield.PassSample=(local,count)=>passes.Add((local,count));
@@ -4202,9 +4227,8 @@ internal sealed class SharedRouteChecks
             // A queue two survey tiles deep on either side forces travel
             // beyond a full district. Get the unrestricted answer before
             // publishing static turns, independently of the match retry.
-            const int reach=2<<RidgeTileRanges.Shift;
             var shortQueue=queue[0];
-            Box longQueue=(X-2000,Y-reach,X+2000,Y+reach);
+            Box longQueue=(X-width,Y-reach,X+width,Y+reach);
             queue[0]=longQueue;
             passes.Clear();
             var far=Around(null);
