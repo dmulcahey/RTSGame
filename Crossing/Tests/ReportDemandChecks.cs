@@ -230,7 +230,10 @@ internal static partial class NetworkChecks
         Require(!orders.TryRead(out _),"Invalid Stop decision published the earlier valid March refusal");
 
         var stopped=new RidgeOrderResult(current.Tick,current.Seat,scout,RidgeOrderStage.Accepted);
-        orders.Publish(new[]{result,(stopSequence,stopped)},current);
+        Reject(()=>orders.Publish(new[]{result,(stopSequence,stopped),(sequence,stopped)},current),
+            "changed retry after two undecided outcomes");
+        Require(!orders.TryRead(out _),"A changed in-batch retry partially published the batch");
+        orders.Publish(new[]{result,(stopSequence,stopped),result},current);
         Require(orders.TryRead(out var receipt) && receipt.Decision && receipt.Sequence==sequence &&
             receipt.Order.Equals(march) && receipt.Result.Reason==RidgeReason.SearchIncomplete,
             "Search refusal did not settle the matching March after the invalid batch");
@@ -238,6 +241,33 @@ internal static partial class NetworkChecks
             stopReceipt.Order.Equals(stop) && stopReceipt.Result.Stage==RidgeOrderStage.Accepted &&
             stopReceipt.Result.Reason==RidgeReason.None && !orders.TryRead(out _) && !orders.Retry(sequence) &&
             !orders.Retry(stopSequence),"Ordinary reply did not settle the original Stop exactly once");
+
+        long next=orders.Enqueue(stop);
+        Require(orders.Dequeue().Order.Equals(stop),"Retry control lost the next submitted Stop");
+        Reject(()=>orders.Publish(new[]{(next,stopped),(sequence,stopped)},current),
+            "changed retry for a published sequence");
+        Require(!orders.TryRead(out _),"A changed retry published an unrelated new decision");
+        orders.Publish(new[]{result,(next,stopped),result},current);
+        Require(orders.TryRead(out var only) && only.Sequence==next && !orders.TryRead(out _),
+            "Identical retries changed the order or count of new decisions");
+
+        var batch=new (long Sequence,RidgeOrderResult Result)[1];
+        for (int i=3;i<DuelOrders.Window;i++)
+        {
+            batch[0]=(orders.Enqueue(stop),stopped);
+            orders.Dequeue();
+            orders.Publish(batch,current);
+            Require(orders.TryRead(out _),"Retry-window control lost a decision");
+        }
+        orders.Publish(new[]{result},current);
+        Require(!orders.TryRead(out _),"Oldest retained retry published a second decision");
+        next=orders.Enqueue(stop);
+        orders.Dequeue();
+        Reject(()=>orders.Publish(new[]{(next,stopped),result},current),"expired retry");
+        Require(!orders.TryRead(out _),"Expired retry partially published a batch");
+        orders.Publish(new[]{(next,stopped)},current);
+        Require(orders.TryRead(out var final) && final.Sequence==next && !orders.TryRead(out _),
+            "Expired retry advanced or blocked the next decision");
     }
 
     private static DuelView? Offer(DuelHost.ViewWriter writer, Duel game, int seat,

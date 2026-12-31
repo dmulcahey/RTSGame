@@ -60,6 +60,7 @@ namespace Crossing
             }
         }
         private readonly RetryWindow<(Directive Order,long Enqueued)> waiting=new();
+        private readonly RetryWindow<RidgeOrderResult> settled=new();
         private long received;
         private int unreadDecisions;
         internal long Submitted { get; private set; }
@@ -142,19 +143,48 @@ namespace Crossing
         {
             long through = received;
             int additions = 0;
-            foreach (var (sequence, result) in batch)
+            int[]? firstDecisions = null;
+            for (int i = 0; i < batch.Length; i++)
             {
+                var (sequence, result) = batch[i];
                 if (result.Seat != view.Seat || result.Tick < 0 || result.Tick > view.Tick || sequence < 0)
                     throw new InvalidDataException();
                 if (sequence > 0)
                 {
-                    if (sequence <= through) continue;
+                    if (sequence <= through)
+                    {
+                        if (through - sequence >= Window) throw new InvalidDataException();
+                        if (sequence <= received)
+                        {
+                            if (!result.Equals(settled[sequence])) throw new InvalidDataException();
+                            continue;
+                        }
+                        // Only an in-batch retry needs the first occurrence
+                        // of each new decision before committing the batch.
+                        if (firstDecisions == null)
+                        {
+                            firstDecisions = new int[Math.Min(batch.Length, Window)];
+                            long firstThrough = received;
+                            for (int j = 0; j < i; j++)
+                            {
+                                long original = batch[j].Sequence;
+                                if (original <= firstThrough) continue;
+                                firstDecisions[(int)(original - received - 1)] = j;
+                                firstThrough = original;
+                            }
+                        }
+                        int first = firstDecisions[(int)(sequence - received - 1)];
+                        if (!result.Equals(batch[first].Result)) throw new InvalidDataException();
+                        continue;
+                    }
                     if (sequence != through + 1 || sequence > Submitted)
                         throw new InvalidDataException();
                     var order=waiting[sequence].Order;
                     if (result.Unit != order.Unit ||
                         result.Reason == RidgeReason.SearchIncomplete && order.Action != Maneuver.March)
                         throw new InvalidDataException();
+                    if (firstDecisions != null)
+                        firstDecisions[(int)(sequence - received - 1)] = i;
                     through = sequence;
                 }
                 additions++;
@@ -167,6 +197,7 @@ namespace Crossing
                 {
                     var input = waiting[sequence];
                     receipts.Enqueue(new OrderReceipt(sequence, input.Order, input.Enqueued, result));
+                    settled[sequence] = result;
                     unreadDecisions++;
                     received = sequence;
                 }
