@@ -3145,12 +3145,13 @@ namespace Crossing
         internal void CheckPreparedTreadStride(int patrol,(int X,int Y) start,(int X,int Y) goal)
         {
             var setup=CaptureCheckpoint().Restore();
-            setup.StageReach(patrol,start);
             int otherLegs=CandidateGrid.MinRoster-1;
             if(setup.StageMarchingLines(otherLegs,dense:false)!=otherLegs)
                 throw new InvalidOperationException("Missing legal supporting marches for the tread proposal.");
-            var actor=setup.Find(patrol)!;
-            var ground=setup.CurrentPassages;
+            var blocked=setup.CaptureCheckpoint().Restore();
+            blocked.StageReach(patrol,start);
+            var actor=blocked.Find(patrol)!;
+            var ground=blocked.CurrentPassages;
             if(ground.TidalSupport(start.X,start.Y,out _) || !ground.TidalSupport(goal.X,goal.Y,out int tread) ||
                 tread-ground.SupportGrade(start.X,start.Y)<=RidgeMap.CliffRise)
                 throw new InvalidOperationException("Lost the unsupported tread transition for prepared travel.");
@@ -3162,29 +3163,56 @@ namespace Crossing
             actor.TargetY=goal.Y;
             actor.SetPath(new());
             actor.Path!.Push(goal);
-            var cut=setup.CaptureCheckpoint();
-            var prepared=cut.Restore();
-            var ordered=cut.Restore();
-            ordered.UseCandidateScans(true,true);
-
-            int measured=0;
-            var batch=prepared.marchBatch??=new MarchBatch();
-            prepared.CheckOrderBatch(false,block=>
-            {
-                if(batch.RefusedTreadStride(block,patrol,goal) is bool refused)
-                    Interlocked.Exchange(ref measured,refused ? 1 : -1);
-            });
-            ordered.CheckOrderBatch(false,_=>{});
-            var moved=prepared.Find(patrol)!;
-            if(measured!=1 || prepared.CurrentPassages.TidalSupport(moved.MapX,moved.MapY,out _) ||
-                !prepared.SaveState().SequenceEqual(ordered.SaveState()))
-                throw new InvalidOperationException("Prepared travel did not refuse the raised deck stride like the ordered scan.");
+            Compare(blocked,goal,allowed:false);
             Console.WriteLine("PASS prepared Patrol stride refused the raised deck side and matched ordered travel");
+
+            var reached=setup.Find(patrol)!;
+            var deckMap=setup.CurrentPassages;
+            var onDeck=(X:reached.MapX,Y:reached.MapY);
+            int length=reached.Speed/(2*Rate);
+            foreach(ref readonly var deck in deckMap.TidalSpans)
+            {
+                if(!deck.Contains(onDeck.X,onDeck.Y)) continue;
+                int dx=(int)Math.Round(deck.Cos*length),dy=(int)Math.Round(deck.Sin*length);
+                foreach(int sign in new[]{-1,1})
+                {
+                    var next=(X:onDeck.X+sign*dx,Y:onDeck.Y+sign*dy);
+                    if(next==onDeck || !deck.Contains(next.X,next.Y) ||
+                        !RidgeConvoy.Clear(deckMap,reached.Kind,reached.X,reached.Y,next.X,next.Y)) continue;
+                    Scenario.Order(setup,reached.Seat,new Directive(Maneuver.March,patrol,next.X,next.Y,
+                        flags:OrderFlags.Direct|OrderFlags.Exact));
+                    Compare(setup,next,allowed:true);
+                    Console.WriteLine("PASS prepared and ordered Patrol strides advanced along the occupied tread");
+                    return;
+                }
+            }
+            throw new InvalidOperationException("No supported longitudinal stride from the reached deck position.");
+
+            void Compare(Duel branch,(int X,int Y) target,bool allowed)
+            {
+                var cut=branch.CaptureCheckpoint();
+                var prepared=cut.Restore();
+                var ordered=cut.Restore();
+                ordered.UseCandidateScans(true,true);
+                int measured=0;
+                var batch=prepared.marchBatch??=new MarchBatch();
+                prepared.CheckOrderBatch(false,block=>
+                {
+                    if(batch.ExpectedTreadStride(block,patrol,target,allowed) is bool correct)
+                        Interlocked.Exchange(ref measured,correct ? 1 : -1);
+                });
+                ordered.CheckOrderBatch(false,_=>{});
+                var moved=prepared.Find(patrol)!;
+                bool onTread=prepared.CurrentPassages.TidalSupport(moved.MapX,moved.MapY,out _);
+                if(measured!=1 || onTread!=allowed || allowed && (moved.MapX,moved.MapY)!=target ||
+                    !prepared.SaveState().SequenceEqual(ordered.SaveState()))
+                    throw new InvalidOperationException($"Prepared tread stride disagreed with the ordered scan (allowed={allowed}).");
+            }
         }
 
         private sealed partial class MarchBatch
         {
-            internal bool? RefusedTreadStride(int block,int patrol,(int X,int Y) goal)
+            internal bool? ExpectedTreadStride(int block,int patrol,(int X,int Y) goal,bool allowed)
             {
                 int first=block*CandidateGrid.MinRoster;
                 int end=Math.Min(first+CandidateGrid.MinRoster,legs.Count);
@@ -3192,7 +3220,8 @@ namespace Crossing
                 {
                     if(legs.Rows[i].Id!=patrol) continue;
                     var (step,proof)=steps.Span[i];
-                    return step.Distance>.001 && step.End && (step.X,step.Y)==goal && !proof.Ground && !proof.Clear;
+                    return step.Distance>.001 && step.End && (step.X,step.Y)==goal &&
+                        proof.Clear==allowed && (allowed || !proof.Ground);
                 }
                 return null;
             }
