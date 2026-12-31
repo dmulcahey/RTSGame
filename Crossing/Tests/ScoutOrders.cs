@@ -1,8 +1,10 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -280,7 +282,77 @@ namespace Crossing
             int direction=RidgeBridgePermit.EndOf(map,span,hq.X,hq.Y)==0 ? -1 : 1;
             int first=FieldDeckActor(d,seat,Hull.Scout,span,direction*3500);
             int second=FieldDeckActor(d,seat,Hull.Scout,span,direction*6000);
-            return (d,new ScoutReconInputs(seat,span,first,second,d.Tick));
+            // Ready and the deck edits have their own trace. The recon case
+            // starts after those edits with an independent, empty input cursor.
+            var isolated=d.CaptureCheckpoint().Restore();
+            isolated.RestoreKnowledge(d.CaptureKnowledge());
+            return (Scenario.Staged(isolated),new ScoutReconInputs(seat,span,first,second,d.Tick));
+        }
+
+        // Only the binding to the replay changes when the same geology is
+        // authored under a new simulation. The recorded deposit draw is input.
+        private static JsonElement ScoutDepositAuthority(Duel game,int seat)
+        {
+            string recipe=$"scout-approach-{seat}";
+            var origin=Scenario.Situation.DepositSurvey(RidgeMap.Reference,recipe,
+                $"RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.{seat}",out var evidence);
+            if(!evidence.TryGetProperty("Source",out var source) || source.ValueKind!=JsonValueKind.String ||
+                source.GetString()!=$"Tests/Fixtures/Situations/{recipe}/original.rcm" ||
+                !origin.SameDeposits(game.TestPhysicalDeposits))
+                throw new InvalidDataException($"Recorded private survey disagrees with {recipe}.");
+            return evidence;
+        }
+
+        private static bool ScoutHistoryBinding(string name) => name is "HistorySha256" or "CheckpointSha256";
+
+        internal static byte[] RebindScoutDepositHistory(Duel game,RecordedMatch cut,int seat)
+        {
+            var evidence=ScoutDepositAuthority(game,seat);
+            if(!evidence.TryGetProperty("HistorySha256",out var history) || history.ValueKind!=JsonValueKind.String ||
+                !evidence.TryGetProperty("CheckpointSha256",out var checkpoint) || checkpoint.ValueKind!=JsonValueKind.String)
+                throw new InvalidDataException($"Missing scout approach {seat} history binding.");
+            using var bytes=new MemoryStream();
+            using(var writer=new Utf8JsonWriter(bytes,new JsonWriterOptions { Indented=true }))
+            {
+                writer.WriteStartObject();
+                foreach(var property in evidence.EnumerateObject())
+                {
+                    if(property.NameEquals("HistorySha256"))
+                        writer.WriteString(property.Name,ScenarioFiles.Hash(cut.Encode()).ToLowerInvariant());
+                    else if(property.NameEquals("CheckpointSha256"))
+                        writer.WriteString(property.Name,cut.FinalFingerprint.ToLowerInvariant());
+                    else property.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+            bytes.WriteByte((byte)'\n');
+            return bytes.ToArray();
+        }
+
+        internal static void VerifyScoutDepositHistory(Duel game,RecordedMatch cut,int seat,byte[]? candidate=null)
+        {
+            var tracked=ScoutDepositAuthority(game,seat);
+            using var companion=candidate==null ? null : JsonDocument.Parse(candidate);
+            var evidence=companion?.RootElement ?? tracked;
+            if(companion!=null)
+            {
+                var original=tracked.EnumerateObject().Where(p=>!ScoutHistoryBinding(p.Name))
+                    .ToDictionary(p=>p.Name,p=>JsonSerializer.Serialize(p.Value),StringComparer.Ordinal);
+                if(evidence.ValueKind!=JsonValueKind.Object)
+                    throw new InvalidDataException($"Malformed scout approach {seat} geology companion.");
+                var fields=new HashSet<string>(StringComparer.Ordinal);
+                foreach(var property in evidence.EnumerateObject())
+                    if(!fields.Add(property.Name) || !ScoutHistoryBinding(property.Name) &&
+                        (!original.Remove(property.Name,out string? expected) ||
+                            JsonSerializer.Serialize(property.Value)!=expected))
+                        throw new InvalidDataException($"Changed scout approach {seat} geology companion.");
+                if(original.Count!=0)
+                    throw new InvalidDataException($"Incomplete scout approach {seat} geology companion.");
+            }
+            bool Matches(string key,string expected) => evidence.TryGetProperty(key,out var field) &&
+                field.ValueKind==JsonValueKind.String && string.Equals(field.GetString(),expected,StringComparison.OrdinalIgnoreCase);
+            if(!Matches("HistorySha256",ScenarioFiles.Hash(cut.Encode())) || !Matches("CheckpointSha256",cut.FinalFingerprint))
+                throw new InvalidDataException($"Recorded private survey disagrees with scout-approach-{seat}.");
         }
 
         internal static bool AtScoutReconCut(Duel d,ScoutReconInputs inputs)

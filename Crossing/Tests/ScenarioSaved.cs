@@ -149,8 +149,7 @@ namespace Crossing
                     recipes.Add($"scout-approach-{seat}", Define(() => DuelChecks.AuthorScoutRecon(seat),
                         "After original bridge deployment and stock survey before the first scout decision",
                         (d, x) => x.Seat == seat && DuelChecks.AtScoutReconCut(d, x), historyInputs:0,
-                        verifyHistory:(d, cut) => VerifyDepositHistory(d, cut, $"scout-approach-{seat}",
-                            $"RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.{seat}")));
+                        verifyHistory:(d, cut) => DuelChecks.VerifyScoutDepositHistory(d, cut, seat)));
                     recipes.Add($"scout-legacy-{seat}", Define(() => DuelChecks.AuthorScoutLegacy(seat),
                         "Dated depot memory after surveying only the original nearby goals",
                         (d, x) => x.Seat == seat && d.Tick == x.Tick));
@@ -627,24 +626,6 @@ namespace Crossing
                     yields: source.Rows.Select(p => p.YieldCode).ToArray());
             }
 
-            // Bind the recipe's private rows to the verified authority. A valid
-            // sibling draw can share the public survey and a fresh row checksum.
-            private static void VerifyDepositHistory(Duel game, RecordedMatch cut, string group, string owner)
-            {
-                // The rows belong to the pre-deployment survey. Ready then grades the occupied ground.
-                var origin = DepositSurvey(RidgeMap.Reference, group, owner, out var evidence);
-                bool Matches(string key, string expected) =>
-                    evidence.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String &&
-                    string.Equals(item.GetString(), expected, StringComparison.OrdinalIgnoreCase);
-                if (!evidence.TryGetProperty("Source", out var source) ||
-                    source.ValueKind != JsonValueKind.String ||
-                    source.GetString() != $"Tests/Fixtures/Situations/{group}/original.rcm" ||
-                    !Matches("HistorySha256", Hash(cut.Encode())) ||
-                    !Matches("CheckpointSha256", cut.FinalFingerprint) ||
-                    !origin.SameDeposits(game.TestPhysicalDeposits))
-                    throw new InvalidDataException($"Recorded private survey disagrees with {group}.");
-            }
-
             internal static bool Known(string id) => Recipes.ContainsKey(id);
             private static Recipe ResolveRecipe(string id) => Recipes.TryGetValue(id, out var recipe) ?
                 recipe : throw new InvalidDataException($"Unknown saved situation {id}.");
@@ -672,9 +653,9 @@ namespace Crossing
             }
 
             private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes, byte[]? ReplayedDigest) ReadSaved(string id, string directory,
-                byte[]? original = null, byte[]? authored = null, RidgeMap? openingTerrain = null)
+                byte[]? original = null, byte[]? authored = null, RidgeMap? openingTerrain = null, byte[]? geology = null)
             {
-                try { return Decode(id, directory, original, authored, openingTerrain); }
+                try { return Decode(id, directory, original, authored, openingTerrain, geology); }
                 catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
                 {
                     throw new InvalidDataException($"Missing or malformed saved situation {id}.", error);
@@ -682,7 +663,7 @@ namespace Crossing
             }
 
             private static (Duel Game, object Values, RecordedMatch Cut, byte[] Bytes, byte[]? ReplayedDigest) Decode(string id, string directory,
-                byte[]? original, byte[]? authored, RidgeMap? prior)
+                byte[]? original, byte[]? authored, RidgeMap? prior, byte[]? geology)
             {
                 var recipe = ResolveRecipe(id);
                 var folder = new DirectoryInfo(Path.GetFullPath(directory));
@@ -723,7 +704,10 @@ namespace Crossing
                 var game = cursor.VerifiedGame;
                 if (cursor.Applied != cut.InputCount || game.Tick != cut.EndTick || !recipe.AtBoundary(game, values))
                     throw new InvalidDataException($"Wrong situation boundary for {id}: {recipe.Boundary}.");
-                recipe.VerifyHistory?.Invoke(game,cut);
+                if (geology == null) recipe.VerifyHistory?.Invoke(game,cut);
+                else if (original != null && values is DuelChecks.ScoutReconInputs recon)
+                    DuelChecks.VerifyScoutDepositHistory(game, cut, recon.Seat, geology);
+                else throw new InvalidDataException("Unexpected geology companion.");
                 // A late checkpoint can restore the right result without proving the prefix.
                 // Reuse only an opening-to-end replay of every input and verification mark.
                 byte[]? replayed = cursor.LoadedMark == 0 && cursor.VerifiedMarks == cut.FingerprintCount
@@ -1001,9 +985,16 @@ namespace Crossing
                     }
                     // During preparation this exact recorder supplies immutable ground.
                     // Verifying an existing fixture still reconstructs its terrain cold.
+                    byte[]? geology = save && values is DuelChecks.ScoutReconInputs recon
+                        ? DuelChecks.RebindScoutDepositHistory(game, cut, recon.Seat) : null;
                     var restored = ReadSaved(id, directory, bytes, inputs,
-                        openingTerrain: save ? game.CheckpointTerrain.DepositGround() : null);
+                        // Custom profiles construct their own scale snapshot. Verify those cuts
+                        // cold, without lending them terrain owned by the author's instance.
+                        openingTerrain: save && recipe.Scale == null ? game.CheckpointTerrain.DepositGround() : null,
+                        geology: geology);
                     VerifyEquivalent(id, game, restored.Game);
+                    if (geology != null)
+                        Save(Path.Combine(Path.GetDirectoryName(directory)!, "deposits.json"), geology);
                     if (!save && values is DuelChecks.QueuedIntentInputs queue)
                     {
                         // Exercise the complete original stream and the rebased stream.
