@@ -3,8 +3,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from generate_preparation_markers import active_routes, generate, marker_rows, select_roots
+from generate_preparation_markers import active_routes, generate, main, marker_rows, select_roots
 from preparation_source import digest
 
 
@@ -105,6 +106,37 @@ class Markers(unittest.TestCase):
         duplicate["graphNodes"].append(duplicate["graphNodes"][0])
         with self.assertRaises(ValueError):
             select_roots(duplicate, {}, set())
+
+        catalogue = self.root / "Crossing/Tools/checkout_inventory.json"
+        catalogue.parent.mkdir()
+        tracked = Path(__file__).with_name(catalogue.name).read_text(encoding="utf-8")
+        catalogue.write_text(tracked, encoding="utf-8")
+        source = self.root / "facts.json"
+        empty = {"schema": 1, "compilerErrors": 0, "graphNodes": [], "graphEdges": [], "earlyFrontiers": []}
+
+        def run(label):
+            output = self.root / label
+            with patch("sys.argv", ["markers", str(self.root), str(source), str(output)]):
+                main()
+            return {path.name: path.read_bytes() for path in output.iterdir()}
+
+        valid = json.dumps(empty)
+        source.write_text(valid, encoding="utf-8")
+        normal = run("valid")
+        source.write_text(json.dumps(empty, sort_keys=True, indent=2), encoding="utf-8")
+        self.assertEqual(run("reordered"), normal)
+        source.write_text(valid.replace('"compilerErrors": 0', '"compilerErrors": 1, "compilerErrors": 0', 1),
+                          encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+            run("ambiguous-facts")
+        source.write_text(valid, encoding="utf-8")
+        catalogue.write_text(tracked.replace('"managedRoutes":', '"managedRoutes": [], "managedRoutes":', 1),
+                             encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+            run("ambiguous-catalogue")
+        self.assertFalse((self.root / "ambiguous-facts").exists())
+        self.assertFalse((self.root / "ambiguous-catalogue").exists())
+        self.assertEqual((self.root / self.path).read_text(), self.source)
 
 
 if __name__ == "__main__":

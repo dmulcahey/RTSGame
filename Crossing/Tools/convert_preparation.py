@@ -307,7 +307,7 @@ def main():
     parser.add_argument("--apply", action="store_true", help="write the reviewed changes (default: show diff)")
     args = parser.parse_args()
     project = Path(__file__).resolve().parent.parent
-    plan = json.loads(args.plan.read_text())
+    plan = strict_json(args.plan.read_bytes())
     before, after = batch(project, plan if isinstance(plan, list) else [plan])
     if args.apply:
         # All validation succeeds before a single change. Recheck the same

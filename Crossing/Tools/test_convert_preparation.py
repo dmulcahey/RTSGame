@@ -1,8 +1,12 @@
 import unittest
+from contextlib import redirect_stdout
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import convert_preparation
 from convert_preparation import batch, compiler_timeline
 
 
@@ -42,6 +46,39 @@ class CompilerTimelinePreparation(unittest.TestCase):
         self.assertNotIn("AuthorCheck",retired)
         self.assertNotIn("AuthorCheck",changed)
         self.assertEqual(same,catalogue)
+
+        with TemporaryDirectory() as temp:
+            project = Path(temp)
+            paths = {
+                project / "Tests/Cases.cs": self.source,
+                project / "Tests/ScenarioSaved.cs": self.registry,
+                project / "Tests/Fixtures/Situations/catalogue.json": json.dumps(self.catalogue),
+            }
+            for path, contents in paths.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents)
+            plan = {**self.plan, "source": "Cases.cs",
+                    "sourceSha256": hashlib.sha256(self.source.encode()).hexdigest()}
+            plan_file = project / "plan.json"
+            launcher = project / "Tools/convert_preparation.py"
+            output = []
+            with patch.object(convert_preparation, "__file__", str(launcher)):
+                for contents in (json.dumps(plan), json.dumps(plan, indent=2, sort_keys=True)):
+                    plan_file.write_text(contents)
+                    with patch("sys.argv", [str(launcher), str(plan_file)]), redirect_stdout(StringIO()) as diff:
+                        convert_preparation.main()
+                    output.append(diff.getvalue())
+                self.assertEqual(output[0], output[1])
+                self.assertIn('test-check-0', output[0])
+                valid = json.dumps(plan)
+                for ambiguous in (valid.replace('"source":', '"source": "Other.cs", "source":', 1),
+                                  valid.replace('"recipe":', '"recipe": "another-case", "recipe":', 1)):
+                    self.assertNotEqual(valid, ambiguous)
+                    plan_file.write_text(ambiguous)
+                    with patch("sys.argv", [str(launcher), str(plan_file), "--apply"]):
+                        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+                            convert_preparation.main()
+                    self.assertEqual({path: path.read_text() for path in paths}, paths)
 
     def test_partial_compiler_retirement_keeps_unexecuted_original(self):
         source, registry, catalogue = compiler_timeline(self.source,self.registry,self.catalogue,self.plan)

@@ -17,6 +17,30 @@ static bool IsSimple(ITypeSymbol type) => type.SpecialType is SpecialType.System
     type is INamedTypeSymbol named && named.IsTupleType && named.TupleElements.All(e => IsSimple(e.Type));
 if(args.Length is <1 or >2) throw new ArgumentException("usage: Discovery <Crossing repository root>");
 var root=Path.GetFullPath(args[0]); var tests=Path.Combine(root,"Crossing","Tests");
+// Reject ambiguous operation identities before parsing a world or emitting facts.
+JsonDocument document;
+try
+{
+    document=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root,"Crossing","Tools","preparation_operations.json")),
+        new JsonDocumentOptions { AllowDuplicateProperties=false });
+}
+catch(JsonException error)
+{
+    Console.Error.WriteLine($"Invalid preparation catalogue: {error.Message}");
+    Environment.ExitCode=1;
+    return;
+}
+using var catalogue=document;
+var contract=catalogue.RootElement;
+if(contract.ValueKind!=JsonValueKind.Object || contract.EnumerateObject().Count()!=2 ||
+   !contract.TryGetProperty("schema",out var schema) || schema.ValueKind!=JsonValueKind.Number ||
+   !schema.TryGetInt32(out var version) || version!=1 ||
+   !contract.TryGetProperty("operations",out var entries) || entries.ValueKind!=JsonValueKind.Array)
+{
+    Console.Error.WriteLine("Unknown preparation catalogue schema.");
+    Environment.ExitCode=1;
+    return;
+}
 var sources = new SortedSet<string>(Directory.EnumerateFiles(tests,"*.cs"), StringComparer.Ordinal);
 foreach(var attr in XDocument.Load(Path.Combine(tests,"CheckSources.props")).Descendants("Compile").Attributes("Include"))
 {
@@ -43,8 +67,7 @@ if(errors.Length!=0){foreach(var e in errors.Take(12)) Console.Error.WriteLine(e
 // The runtime generated switches and compiler admission use one typed
 // operation catalogue. A name without its exact resolved signature is
 // never accepted, and a nullable delegate is admitted only as literal null.
-using var catalogue=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"Crossing","Tools","preparation_operations.json")));
-var operations=catalogue.RootElement.GetProperty("operations").EnumerateArray().ToDictionary(r=>r.GetProperty("helper").GetString()!,StringComparer.Ordinal);
+var operations=entries.EnumerateArray().ToDictionary(r=>r.GetProperty("helper").GetString()!,StringComparer.Ordinal);
 bool SupportedMethod(IMethodSymbol? method)
 {
     if(method==null || method.ContainingType.ToDisplayString()!="Crossing.Duel" ||

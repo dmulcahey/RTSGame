@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from checkout_checks import compiler_partition_suffix
-from generate_preparation_partitions import discover, dispatcher_source, emit, verify_partition_code
+from generate_preparation_partitions import discover, dispatcher_source, emit, main, verify_partition_code
 from preparation_source import digest
 
 
@@ -125,9 +126,42 @@ class Partitions(unittest.TestCase):
 
     def test_fixture_transfer_never_inferred(self):
         p = self.root / "Crossing/Tests/Fixtures/Situations/catalogue.json"
-        p.write_text(json.dumps({"cases":{"RIDGE_SCENARIOS."+self.parent:["old-fixture"]}}))
+        existing = json.dumps({"cases":{"RIDGE_SCENARIOS."+self.parent:["old-fixture"]}})
+        p.write_text(existing)
         with self.assertRaises(ValueError):
             emit(self.root, self.facts, self.inventory, [self.plan()])
+
+        source = self.root / "facts.json"
+        catalogue = self.root / "Crossing/Tools/checkout_inventory.json"
+        original_catalogue = catalogue.read_text()
+
+        def run(label):
+            output = self.root / label
+            with patch("sys.argv", ["partitions", str(self.root), str(source), str(output),
+                                    "--owner", self.root_id, self.parent]):
+                main()
+            return {path.name: path.read_bytes() for path in output.iterdir()}
+
+        valid = json.dumps(self.facts)
+        p.write_text('{"cases":{}}\n')
+        source.write_text(valid)
+        baseline = run("valid")
+        source.write_text(json.dumps(self.facts, sort_keys=True, indent=2))
+        self.assertEqual(run("reordered"), baseline)
+        source.write_text(valid.replace('"compilerErrors": 0', '"compilerErrors": 1, "compilerErrors": 0', 1))
+        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+            run("ambiguous-facts")
+        source.write_text(valid)
+        catalogue.write_text(original_catalogue.replace('"managedRoutes":', '"managedRoutes": [], "managedRoutes":', 1))
+        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+            run("ambiguous-catalogue")
+        catalogue.write_text(original_catalogue)
+        p.write_text(existing[:-1] + ',"cases":{}}')
+        with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
+            run("ambiguous-fixture-membership")
+        self.assertFalse(any((self.root / name).exists() for name in (
+            "ambiguous-facts", "ambiguous-catalogue", "ambiguous-fixture-membership")))
+        self.assertEqual((self.root / self.path).read_text(), self.source)
 
 
 if __name__ == "__main__":

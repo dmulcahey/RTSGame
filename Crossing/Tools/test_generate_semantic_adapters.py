@@ -35,6 +35,22 @@ class Tests(unittest.TestCase):
             self.assertIn("Crossing/Tests/ScenarioPreparationOperationCatalogue.g.cs",stale)
     def test_bad_signature(self):
         base=json.loads(CATALOG.read_text())
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"catalog.json"
+            equivalent=json.dumps(base,sort_keys=True)
+            path.write_text(equivalent,encoding="utf-8")
+            self.assertEqual(load(path),OPS)
+            for version in (True,1.0,"1",2):
+                path.write_text(json.dumps(dict(base,schema=version)),encoding="utf-8")
+                with self.assertRaisesRegex(ValueError,"Unknown catalogue schema"):
+                    load(path)
+            ambiguous=(equivalent.replace('"schema": 1','"schema": 2, "schema": 1',1),
+                       equivalent.replace('"returnType":','"returnType": "object", "returnType":',1))
+            for content in ambiguous:
+                self.assertNotEqual(content,equivalent)
+                path.write_text(content,encoding="utf-8")
+                with self.assertRaisesRegex(ValueError,"Duplicate preparation JSON field"):
+                    load(path)
         for kind in ("duplicate","field","parameter","result","codec","unknown"):
             with self.subTest(kind=kind),tempfile.TemporaryDirectory() as temp:
                 data=copy.deepcopy(base); row=data["operations"][0]

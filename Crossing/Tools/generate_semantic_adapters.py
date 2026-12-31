@@ -8,7 +8,8 @@ from pathlib import Path
 from difflib import unified_diff
 from hashlib import sha256
 from collections import defaultdict
-import argparse,json,re,sys
+import argparse,re,sys
+from convert_preparation import strict_json
 IDENT=re.compile(r'[A-Za-z_]\w*\Z')
 TYPES={'int','bool','int[]','Hull','global::Crossing.Hull','PreparationShoreSite','PreparationWoodlandFace?'}
 RULES={'seat','enum','positive','nonnegative','one-or-two','ids','nonempty-ids','length-of','nonnull'}
@@ -18,8 +19,11 @@ def once(s,a,b):
  if s.count(a)!=1:raise ValueError('Nonunique exact source anchor: '+a[:70])
  return s.replace(a,b,1)
 def load(path):
- doc=json.loads(path.read_text());ops=doc['operations']
- if doc['schema']!=1 or set(doc)!={'schema','operations'}:raise ValueError('Unknown catalogue schema')
+ doc=strict_json(path.read_text(encoding='utf-8'))
+ if (not isinstance(doc,dict) or set(doc)!={'schema','operations'} or
+     type(doc['schema']) is not int or doc['schema']!=1 or not isinstance(doc['operations'],list)):
+  raise ValueError('Unknown catalogue schema')
+ ops=doc['operations']
  for key in ('helper','record','tag'):
   if len({r[key] for r in ops})!=len(ops):raise ValueError('Repeated operation identity')
  for r in ops:

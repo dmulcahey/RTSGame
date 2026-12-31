@@ -15,6 +15,7 @@ import re
 
 from preparation_source import close, digest, mask_source
 from checkout_checks import compiler_partition_parent, compiler_partition_suffix
+from convert_preparation import strict_json
 
 IDENT = re.compile(r"[A-Za-z_]\w*\Z")
 LITERAL = re.compile(r"(?:true|false|-?\d+|[A-Za-z_]\w*\.[A-Za-z_]\w*)\Z")
@@ -297,7 +298,7 @@ def emit(root: Path, facts: dict[str, Any], inventory: dict[str, Any], plans: li
             or len({(r[0].split("/")[1], r[2]) for r in rows}) != len(rows)
             or len({g["parentSelector"] for g in groups}) != len(groups)):
         raise ValueError("Duplicate partition ownership or executable selector")
-    existing = json.loads((root / "Crossing/Tests/Fixtures/Situations/catalogue.json").read_text())["cases"]
+    existing = strict_json((root / "Crossing/Tests/Fixtures/Situations/catalogue.json").read_bytes())["cases"]
     if any(key.endswith("." + g["parentSelector"]) for g in groups for key in existing):
         raise ValueError("Existing aggregate fixture membership requires separately qualified transfer")
     if inventory["reviewedGameplayDue"].get("compilerPartitions"):
@@ -339,7 +340,7 @@ def emit(root: Path, facts: dict[str, Any], inventory: dict[str, Any], plans: li
     appended = entries.rstrip("\n") if inventory["reviewedGameplayDue"]["childSelectors"] else entries.rstrip(",\n") + "\n    "
     after = one(after, anchor, '    "compilerPartitions": [\n' + partition_rows + '\n    ],\n' + anchor + "\n" + appended)
     # Verify exact semantic inventory change, not merely successful text edits.
-    expected = json.loads(before)
+    expected = strict_json(before)
     for group in groups:
         children = expected["managedProbeChildren"][group["owner"]]
         index = children.index(group["parentSelector"])
@@ -347,7 +348,7 @@ def emit(root: Path, facts: dict[str, Any], inventory: dict[str, Any], plans: li
     expected["reviewedGameplayDue"]["compilerPartitions"] = [list(row) for row in rows]
     expected["reviewedGameplayDue"]["childSelectors"][:0] = [
         [r, p, r.split("/")[1] + "." + s] for r, p, s, _ in rows]
-    if json.loads(after) != expected:
+    if strict_json(after) != expected:
         raise ValueError("Unexpected inventory metadata change")
     verify_partition_code(expected, code)
     changes[inventory_path] = before, after
@@ -365,8 +366,8 @@ def main() -> None:
     parser.add_argument("--owner", action="append", nargs=2, metavar=("ROOT", "PARENT"), required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    facts = json.loads(args.facts.read_text())
-    inventory = json.loads((args.root / "Crossing/Tools/checkout_inventory.json").read_text())
+    facts = strict_json(args.facts.read_bytes())
+    inventory = strict_json((args.root / "Crossing/Tools/checkout_inventory.json").read_bytes())
     plans = [discover(args.root, facts, inventory, rid, parent)
              for rid, parent in args.owner]
     outputs = {"source.patch": emit(args.root, facts, inventory, plans),

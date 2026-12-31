@@ -15,6 +15,7 @@ from typing import Any
 import json
 import re
 
+from convert_preparation import strict_json
 from preparation_source import digest
 
 IDENT = re.compile(r"[A-Za-z_]\w*\Z")
@@ -273,8 +274,8 @@ def main() -> None:
     import checkout_checks
     import scenario
 
-    facts = json.loads(args.facts.read_text())
-    inventory = json.loads((args.root / "Crossing/Tools/checkout_inventory.json").read_text())
+    facts = strict_json(args.facts.read_bytes())
+    inventory = strict_json((args.root / "Crossing/Tools/checkout_inventory.json").read_bytes())
     partitioned = {(provider, owner) for _, provider, owner, *_ in inventory["managedRoutes"]
                    if provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)}
     routes = active_routes(inventory, set(scenario.RECORDED_CASE_SUITES), partitioned)
