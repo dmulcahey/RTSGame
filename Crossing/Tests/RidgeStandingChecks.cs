@@ -779,7 +779,7 @@ namespace Crossing
             }
         }
 
-        internal static void VerifyStandingDefenceHistory(Duel d,RecordedMatch cut) =>
+        internal static void VerifyPairedReadyHistory(Duel d,RecordedMatch cut) =>
             VerifyStandingReadyHistory(d,cut,2,staged:false);
 
         internal static void VerifyStandingFixtureHistory(Duel d,RecordedMatch cut)
@@ -830,11 +830,8 @@ namespace Crossing
             yield return Checks.Family.Probe(CheckStandingServiceReserve,prefix+"ServiceReserveOverride");
         }
 
-        internal static Duel AuthorStandingServiceMatch() =>
-            CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Reference),RidgeConfig.Standard);
-
         private static Duel StandingServiceMatch() =>
-            Scenario.Situation.LoadPreparation("standing-service-opening");
+            Scenario.Situation.LoadOpening("standing-service-opening");
 
         private static void CheckStandingServiceSight(int seat)
         {

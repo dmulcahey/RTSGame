@@ -12,6 +12,22 @@ Check schema, origin, decoded content and the rights and data allowlist automati
 
 Run ordinary tests with checkout-relative inputs and declared tools. A current assertion determines the result. A prior run, private archive or installed game cannot be a prerequisite. Keep routine outputs in the run directory and retain only needed diagnoses. Genuine historical playback and official qualification keep their own authorization.
 
+## Convert repeated preparation mechanically
+
+Run the conversion in an isolated development checkout, not against active test inputs. Discover candidates from the reviewed inventory rather than counting aliases or inferring coverage:
+
+```bash
+Tools/python.sh -B Tools/scan_preparation_candidates.py --output "$run/candidates.json"
+Tools/python.sh -B Tools/convert_preparation.py "$run/plan.json"
+Tools/python.sh -B Tools/convert_preparation.py "$run/plan.json" --apply
+```
+
+The scan is a discovery aid, not a proof. A conversion plan names the exact Tests source file, method and unchanged source span (`source`, `method`, `original`); the stable `recipe`, all executable `cases` including local aliases, an independent `boundary` and `predicate`, and the original `historyInputs` and `verifyHistory` when needed. `mode: "factory"` extracts a shared expression-bodied Duel factory; `mode: "prefix"` also requires `game`, the single initialized Duel local. A JSON array applies a batch after all source/registry/catalogue anchors validate. Inspect the dry-run diff; preserve every original assertion. Reject ambiguous live-out values, coupled cases, and behavior under test in the preparation.
+
+For an ordinary paired free-placement opening ending at the two Ready orders, capture the original setup once with `fixture prepare RECIPE --output "$run/original"`. Put only the verified four companions under `Tests/Fixtures/Situations/RECIPE/` in the isolated checkout. `fixture opening-input RECIPE --draw ORIGINAL_DRAW --output "$run/opening.json"` reconstructs the captured opening using its actual rule, survey, deposit and roster inputs, verifies the world and all seat reports, and exports versioned data. Supply the actual original *requested* draw, not the assigned fallback. Do not redraw to obtain a passing test.
+
+Then add `retireOpening: true` and `openingInput` (the absolute exported file) to the same reviewed plan. The converter checks the exact captured archive and removes the provisional setup author, not the assertions. Regenerate all four companions with `fixture prepare RECIPE --output "$run/regenerated"`; verify the regenerated bundle and use `fixture compare SUITE.CASE [SUITE.CASE ...]` for the original assertion-bearing cases. Groups use fresh independent runtime processes under one ordinary scheduler reservation. Keep the original capture evidence until equivalent results, ordinary dispatcher execution, and a rejection control pass; commit only the complete verified replacement. A changed recording format alone does not invalidate an independently supported data recipe; changed rule or survey semantics require requalification. Semantic staged edits, custom terrain, multiple opening worlds, and unsupported typed live-outs need their own qualified recipe and cannot be retired by this simple path.
+
 ## Check a clean checkout
 
 Start at the root of an isolated Apple silicon checkout. Supply a direct `.git` directory, local objects, no remotes, no hidden index entries and only the exact candidate’s tracked files. During the reset, the [rights reader](../Tools/KitTransfer/source_rights.py) requires the approved `refs/heads/main` and, when that base predates the product registry, `refs/crossing/reviewed-products`. Missing reviewed inputs block the run. Never assign those refs to the candidate to satisfy a check.

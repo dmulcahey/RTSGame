@@ -13,7 +13,8 @@ namespace Crossing
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
                   fixture prepare RECIPE [RECIPE ...] --output DIRECTORY
-                  fixture compare SUITE.CASE
+                  fixture opening-input RECIPE --draw N --output FILE
+                  fixture compare SUITE.CASE [SUITE.CASE ...]
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
@@ -196,6 +197,15 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 Scenario.Situation.VerifySaved(Path.GetFullPath(subject));
                             else ScenarioCase.VerifySynthetic(subject);
                             Console.WriteLine("Verified synthetic recipe, recording, companions and assertions.");
+                        }
+                        else if (action == "opening-input")
+                        {
+                            string subject = a.Word();
+                            int draw = a.Number("draw", -1);
+                            string output = a.Flag("output") ?? throw new ArgumentException("Specify a new opening input file.");
+                            a.End();
+                            if(draw < 0) throw new ArgumentException("Specify the original requested draw.");
+                            Scenario.Situation.ExportOpeningInputs(subject, draw, output);
                         }
                         else if (action == "compare")
                         {

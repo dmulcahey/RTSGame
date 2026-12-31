@@ -317,6 +317,92 @@ class Batches(unittest.TestCase):
                     private.chmod(0o600)
                     private.write_bytes(b"changed inside worker")
 
+    def test_saved_comparison_group_exact_union_and_refusals(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["alpha", "beta"], "N.C": ["unused"]})
+        alpha = self.situation_bundle(catalogue, "alpha")
+        beta = self.situation_bundle(catalogue, "beta")
+        self.situation_bundle(catalogue, "unused")
+        self.scenario_sources({})
+        args = ["fixture", "compare", "M.A", "M.B"]
+        with patch.object(scenario, "PROJECT", self.root):
+            members, union = scenario.comparison_group_inputs(args)
+            self.assertEqual([key for key, _ in members], ["M.A", "M.B"])
+            self.assertEqual(set(union), {catalogue, *alpha.iterdir(), *beta.iterdir()})
+            self.assertEqual(set(members[0][1]), {catalogue, *alpha.iterdir()})
+            for bad, reason in ((args + ["M.A"], "distinct"),
+                                (args[:-1] + ["M.Missing"], "Unknown saved situation"),
+                                (args[:-1] + ["DUEL_MANAGED.X"], "Long checks require")):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
+                    scenario.comparison_group_inputs(bad)
+        with patch.object(scenario, "comparison_inputs", side_effect=[{catalogue: "first"}, {catalogue: "changed"}]):
+            with self.assertRaisesRegex(ValueError, "Changed shared"):
+                scenario.comparison_group_inputs(args)
+
+    def test_saved_comparison_group_fresh_owned_workers_and_fail_closed(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"]})
+        alpha = self.situation_bundle(catalogue, "alpha")
+        beta = self.situation_bundle(catalogue, "beta")
+        self.scenario_sources({})
+        dll = self.root / "Tests/bin/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        for suffix in (".dll", ".deps.json", ".runtimeconfig.json"):
+            dll.with_suffix(suffix).write_bytes(suffix.encode())
+        compile_input = self.root / "compile-source.cs"
+        compile_input.write_text("source")
+        args = ["fixture", "compare", "M.A", "M.B"]
+        with patch.object(scenario, "PROJECT", self.root), patch.object(tempfile, "tempdir", str(self.root)):
+            build = dict(outputs=scenario.siblings(dll), source={"files": {compile_input.name: scenario.digest(compile_input)}})
+            selected = scenario.comparison_group_inputs(args)
+            for mode in ("pass", "child-failure", "false-success", "changed-input", "pressure", "unowned"):
+                with self.subTest(mode=mode), patch.object(scenario, "inputs", return_value=build["source"]):
+                    calls, leases, runtimes, recordings = [], [], [], []
+                    def slot(resource, wait, project=None):
+                        record = {"result": 0} if mode != "unowned" else {}
+                        leases.append((resource, project, record))
+                        return nullcontext(record)
+                    def invoke(assembly, command, host, *, project, env, stdout, stderr):
+                        key = command[-1]
+                        calls.append(key)
+                        runtimes.append(project)
+                        recordings.append(Path(env["CROSSING_CASE_RECORD_DIR"]))
+                        self.assertEqual(env["CROSSING_CASE_RECORD_DIR"], env["CROSSING_RECORD_DIR"])
+                        self.assertTrue(project.is_relative_to(leases[0][1]))
+                        self.assertTrue(assembly.is_relative_to(leases[0][1] / "sealed"))
+                        self.assertFalse(host)
+                        first = key == "M.A"
+                        self.assertEqual((project / alpha.relative_to(self.root)).exists(), first)
+                        self.assertEqual((project / beta.relative_to(self.root)).exists(), not first)
+                        self.assertEqual((project / catalogue.relative_to(self.root)).read_bytes(), catalogue.read_bytes())
+                        if mode == "changed-input":
+                            compile_input.write_text("different")
+                            return 2
+                        if mode != "false-success":
+                            stdout.write(f"EQUIVALENT {key} branches=1 commands=1\n".encode())
+                        return 2 if mode == "child-failure" else 0
+                    pressure = [None, SystemExit("memory pressure")] if mode == "pressure" else [None, None]
+                    with (patch.object(scenario.isolation, "slot", slot), patch.object(scenario.isolation, "owned", return_value="native"),
+                          patch.object(scenario, "_check_menu_pressure", side_effect=pressure), patch.object(scenario, "invoke", invoke),
+                          patch("sys.stdout", new_callable=io.StringIO), redirect_stderr(io.StringIO())):
+                        if mode in ("changed-input", "unowned", "pressure"):
+                            fault = SystemExit if mode == "pressure" else ValueError
+                            message = {"changed-input": "inputs or executable changed", "unowned": "fresh native reservation",
+                                       "pressure": "memory pressure"}[mode]
+                            with self.assertRaisesRegex(fault, message):
+                                scenario.compare_situation_group(dll, build, selected)
+                        else:
+                            self.assertEqual(scenario.compare_situation_group(dll, build, selected),
+                                             {"pass": 0, "child-failure": 2, "false-success": 1}[mode])
+                    self.assertEqual(calls, ["M.A", "M.B"] if mode == "pass" else [] if mode == "unowned" else ["M.A"])
+                    self.assertEqual([x[0] for x in leases], ["native", "managed"] if mode == "pass" else ["native"])
+                    self.assertEqual(len(set(runtimes)), len(runtimes))
+                    self.assertEqual(len(set(recordings)), len(recordings))
+                    if mode == "pass":
+                        self.assertEqual(leases[0][2]["result"], 0)
+                        self.assertTrue(all(not record.exists() for record in recordings))
+                    elif mode not in ("unowned", "pressure"):
+                        self.assertTrue(recordings[-1].is_dir())
+                    compile_input.write_text("source")
+
     def test_saved_situation_refuses_invalid_catalogue_and_required_files(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"]})
         good = catalogue.read_bytes()

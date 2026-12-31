@@ -389,7 +389,7 @@ def case_uses_host(args, names, fragment=None):
     return host_for(args, names) and (fragment is None or fragment["resource"] == "native")
 
 
-def _check_menu_pressure():
+def _check_menu_pressure(resource="managed", label="Menu replay"):
     # A repeated CPU tick is still warming. Keep _observe's sensor history,
     # sampling delay and five-second deadline across retries on this lease.
     state = {}
@@ -397,14 +397,14 @@ def _check_menu_pressure():
         latest = isolation._observe(state, full=True)
         sample = state["sensor"] if latest is None else latest
         if sample["degraded"]:
-            raise SystemExit("Menu replay requires full host counters after preparation")
+            raise SystemExit(f"{label} requires full host counters after preparation")
         if latest is not None:
-            if reason := isolation._pressure(latest, "managed", ()):
-                raise SystemExit(f"Menu replay refused: {reason}")
+            if reason := isolation._pressure(latest, resource, ()):
+                raise SystemExit(f"{label} refused: {reason}")
             return
         # Memory pressure is already meaningful without a CPU interval.
         if sample["pressure_level"] != 1 or not isolation.MIN_AVAILABLE_PCT < sample["memory_free_pct"] <= 100:
-            raise SystemExit("Menu replay refused: memory pressure")
+            raise SystemExit(f"{label} refused: memory pressure")
 
 
 def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
@@ -1135,6 +1135,99 @@ def comparison_inputs(args):
             **{file: digest(file) for file in scenario_sources(catalogue[key])}}
 
 
+def comparison_group_inputs(args):
+    if args[:2] != ["fixture", "compare"] or len(args) < 4 or len(set(args[2:])) != len(args[2:]):
+        raise ValueError("Expected distinct registered saved situation cases")
+    members = [(key, comparison_inputs(["fixture", "compare", key])) for key in args[2:]]
+    union = {}
+    for _, runtime in members:
+        for path, expected in runtime.items():
+            if union.setdefault(path, expected) != expected:
+                raise ValueError("Changed shared saved situation input")
+    return members, union
+
+
+def compare_situation_group(dll, build, selected):
+    members, union = selected
+    args = ["fixture", "compare", *(key for key, _ in members)]
+    # One functional reservation, serial fresh child processes. No exclusive
+    # measurement and no reusable mutable project, home or recording directory.
+    with tempfile.TemporaryDirectory(prefix="crossing-comparison-group-") as temporary:
+        root = Path(temporary).resolve()
+        frozen = root / "sealed"
+        for name, expected in build["outputs"].items():
+            freeze(PROJECT / name, frozen / name, expected)
+        assembly = frozen / dll.relative_to(PROJECT)
+        for path, expected in union.items():
+            freeze(path, frozen / path.relative_to(PROJECT), expected)
+
+        def verify_frozen():
+            if (comparison_group_inputs(args) != selected
+                    or any(digest(frozen / path.relative_to(PROJECT)) != expected for path, expected in union.items())
+                    or any(digest(frozen / name) != expected for name, expected in build["outputs"].items())
+                    or siblings(dll) != build["outputs"]
+                    or any(projections.digest(PROJECT / name) != expected for name, expected in build["source"]["files"].items())):
+                raise ValueError("Saved comparison group inputs or executable changed")
+
+        with isolation.slot("native", submissions.DEFAULT_WAIT, project=root) as lease:
+            if not lease or isolation.owned("native", root) != "native":
+                raise ValueError("Saved comparison group requires a fresh native reservation")
+            lease["scenario"] = fingerprint([key for key, _ in members])
+            try:
+                for index, (key, runtime) in enumerate(members):
+                    evidence = None
+                    complete = False
+                    try:
+                        _check_menu_pressure("native", "Saved comparison group")
+                        evidence = Path(tempfile.mkdtemp(prefix="crossing-comparison-")).resolve()
+                        records = evidence / "records"
+                        records.mkdir(mode=0o700)
+                        log = evidence / "output.log"
+                        with log.open("xb") as output, case_process(records, runtime, frozen_root=frozen,
+                                                                      runtime_parent=root) as (project, env):
+                            status = invoke(assembly, ["fixture", "compare", key], False, project=project,
+                                            env=env, stdout=output, stderr=subprocess.STDOUT)
+                        exact = re.compile(r"EQUIVALENT " + re.escape(key) + r" branches=([1-9]\d*) commands=(\d+)")
+                        matches, unexpected = 0, False
+                        with log.open(errors="replace") as recorded:
+                            for line in recorded:
+                                print(line, end="", flush=True)
+                                if line.startswith("EQUIVALENT "):
+                                    if exact.fullmatch(line.rstrip("\r\n")):
+                                        matches += 1
+                                    else:
+                                        unexpected = True
+                        if status or matches != 1 or unexpected:
+                            lease["result"] = status or 1
+                            print(f"Comparison group stopped on {key}; {len(members)-index-1} unrun case(s)", file=sys.stderr)
+                            return lease["result"]
+                        complete = True
+                    except BaseException:
+                        print(f"Comparison group failed to settle {key}; {len(members)-index-1} later unrun case(s)", file=sys.stderr)
+                        raise
+                    finally:
+                        if evidence is not None:
+                            if complete:
+                                shutil.rmtree(evidence)
+                            else:
+                                print(f"Preserved comparison failure in {evidence}", file=sys.stderr)
+            finally:
+                # Check exact inputs even when a case fails, a pressure check
+                # blocks the next child, or execution is interrupted.
+                active = sys.exception()
+                try:
+                    verify_frozen()
+                except (OSError, ValueError) as error:
+                    if active is None:
+                        raise
+                    active.add_note(str(error))
+            lease["result"] = 0
+        with isolation.slot("managed", submissions.DEFAULT_WAIT):
+            if inputs() != build["source"] or siblings(dll) != build["outputs"]:
+                raise ValueError("Saved comparison build changed")
+        return 0
+
+
 def compare_situation(dll, args, runtime):
     # Never inherit a rotating recorder or let caller cwd select the test.
     records = Path(tempfile.mkdtemp(prefix="crossing-comparison-")).resolve()
@@ -1519,13 +1612,13 @@ def changed_case_input(previous, current):
 
 
 @contextmanager
-def case_process(records, runtime, *, frozen_root=None):
+def case_process(records, runtime, *, frozen_root=None, runtime_parent=None):
     # Working roots and any native helper remain private to their owner.
     env = case_environment()
     env["CROSSING_RECORD_DIR"] = str(records)
     env["CROSSING_CASE_RECORD_DIR"] = str(records)
     env["CROSSING_TEST_RECENT"] = "1"
-    with tempfile.TemporaryDirectory(prefix="crossing-case-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="crossing-case-", dir=runtime_parent) as temporary:
         project = Path(temporary).resolve()
         env.update(dict.fromkeys(("HOME", "DOTNET_CLI_HOME", "TMPDIR", "TEMP", "TMP",
                                   "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), str(project)))
@@ -2754,18 +2847,21 @@ def main(argv):
               "Long suites and their automatic reruns require --purpose official on sealed release inputs.")
         return 0
     require_scope(opts.purpose, requested_suites([argv]))
-    comparison = comparison_inputs(argv) if argv[:2] == ["fixture", "compare"] else None
-    if comparison is not None and (opts.purpose != "local" or menu_digest is not None):
+    compare = argv[:2] == ["fixture", "compare"]
+    group = comparison_group_inputs(argv) if compare and len(argv) > 3 else None
+    comparison = comparison_inputs(argv) if compare and group is None else None
+    if compare and (opts.purpose != "local" or menu_digest is not None):
         raise ValueError("Saved case comparisons are local checks only")
     with isolation.producer("scenario", PROJECT) as owner, release_source(opts.purpose):
-        if argv[0] == "suite" or comparison is not None:
+        if argv[0] == "suite" or compare:
             isolation.require_counter_access("native")
         if menu_digest is not None and not isolation._inherited():
             code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)
         else:
-            with prepare() as (dll, _):
+            with prepare() as (dll, build):
                 names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-            code = (compare_situation(dll, argv, comparison) if comparison is not None else
+            code = (compare_situation_group(dll, build, group) if group is not None else
+                    compare_situation(dll, argv, comparison) if comparison is not None else
                     invoke(dll, argv, host_for(argv, names), purpose=opts.purpose))
         owner["result"] = code if code >= 0 else 128-code
         return owner["result"]

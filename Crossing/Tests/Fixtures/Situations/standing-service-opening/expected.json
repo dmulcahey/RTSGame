@@ -1,5 +1,5 @@
 {
   "boundary": "Standard paired standing service opening after both Ready commands",
   "applied": 2,
-  "inputType": "PreparationInputs"
+  "inputType": "OpeningInputs"
 }

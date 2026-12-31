@@ -46,6 +46,159 @@ namespace Crossing
             internal static Duel LoadPreparation(string id, bool startGameplay = true) =>
                 Load<PreparationInputs>(id, startGameplay).Game;
 
+            // The original capture owns its realized private authority. An
+            // ordinary paired opening can be regenerated from data alone;
+            // no case-specific gameplay setup or opaque staged edits are needed.
+            private sealed record OpeningInputs(int Format, int Simulation, int State, int RulesVersion,
+                int MapVersion, string CapturedArchiveSha256, string Survey, int? Seed, bool Compact,
+                int CoverCount, string Blueprint, int[] Rules, Side West, Side East, bool Solo,
+                int RequestedDraw, int AssignedDraw, bool FreePlacement, StoredDeposit[] Deposits, int[] ReadySeats);
+
+            private static Recipe DefineOpening(string id, string boundary, Func<Duel, bool> atBoundary) =>
+                Define(() =>
+                {
+                    var inputs = ReadOpening(id);
+                    return (AuthorOpening(inputs), inputs);
+                }, boundary,
+                    (game, inputs) => atBoundary(game) && AtOpening(game, inputs),
+                    historyInputs:RidgeCapacity.PairedSeats, verifyHistory:DuelChecks.VerifyPairedReadyHistory);
+
+            private static OpeningInputs ReadOpening(string id)
+            {
+                var folder = new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests", "Fixtures", "Situations", id)));
+                ScenarioCase.RequireUnlinked(folder);
+                var file = new FileInfo(Path.Combine(folder.FullName, "inputs.json"));
+                if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new InvalidDataException("Linked opening recipe.");
+                return JsonSerializer.Deserialize<OpeningInputs>(Read(file.FullName, 1 << 20), Shapes) ??
+                    throw new InvalidDataException($"Missing opening recipe {id}.");
+            }
+
+            internal static Duel LoadOpening(string id) => Load<OpeningInputs>(id).Game;
+
+            // Simulation and State describe the captured archive, not the
+            // independent declarative recipe. A changed output codec can
+            // regenerate the same validated inputs through production.
+            private static bool CurrentOpening(OpeningInputs inputs) =>
+                inputs.Format == 1 && inputs.Simulation > 0 && inputs.State > 0 &&
+                inputs.RulesVersion == RidgeConfig.Version && inputs.MapVersion == RidgeMap.Version &&
+                inputs.CapturedArchiveSha256 is { Length:64 } && inputs.CapturedArchiveSha256.All(Uri.IsHexDigit);
+
+            private static RidgeMap OpeningSurvey(OpeningInputs inputs)
+            {
+                if (!CurrentOpening(inputs)) throw new InvalidDataException("Stale opening recipe.");
+                var survey = inputs.Survey switch
+                {
+                    "reference" => RidgeMap.Reference,
+                    "generated" when inputs.Seed is int seed => RidgeMap.Generate(seed, inputs.Compact, inputs.CoverCount),
+                    _ => throw new InvalidDataException("Unsupported opening survey.")
+                };
+                if (survey.Blueprint() != inputs.Blueprint || survey.SourceSeed != inputs.Seed ||
+                    survey.CoverCount != inputs.CoverCount || (survey.Span != 0) != inputs.Compact ||
+                    inputs.Deposits == null || inputs.Deposits.Length != survey.SiteTotal ||
+                    inputs.Deposits.Any(row => row == null))
+                    throw new InvalidDataException("Changed opening authority.");
+                return survey.WithDeposits(inputs.Deposits.Select(row => (row.Id,row.X,row.Y)).ToArray(),
+                    host:true, yields:inputs.Deposits.Select(row => row.YieldCode).ToArray());
+            }
+
+            private static Duel AuthorOpening(OpeningInputs inputs)
+            {
+                if (!RidgeConfig.TryCreate(inputs.Rules, out var rules) ||
+                    !Enum.IsDefined(inputs.West) || !Enum.IsDefined(inputs.East) || inputs.West == inputs.East ||
+                    inputs.ReadySeats == null || !inputs.ReadySeats.SequenceEqual(new[] { 0, 1 }))
+                    throw new InvalidDataException("Invalid paired opening recipe.");
+                var survey = OpeningSurvey(inputs);
+                if ((uint)inputs.RequestedDraw >= survey.PairedDrawCount)
+                    throw new InvalidDataException("Invalid requested opening draw.");
+                var game = Scenario.Open(Arena.Ridge, inputs.West, inputs.East, rules, inputs.Solo, survey,
+                    deployments:inputs.RequestedDraw, freePlacement:inputs.FreePlacement);
+                foreach (int seat in inputs.ReadySeats)
+                    if (!game.Apply(seat, new Directive(Maneuver.Commit, 1)))
+                        throw new InvalidDataException("Opening readiness was refused.");
+                if (game.Deployment is not RidgeDeployment deployment ||
+                    deployment.RequestedDraw != inputs.RequestedDraw || game.StartDraw != inputs.AssignedDraw)
+                    throw new InvalidDataException("Changed assigned or requested opening draw.");
+                return game;
+            }
+
+            private static bool AtOpening(Duel game, OpeningInputs inputs)
+            {
+                var terrain = game.CheckpointTerrain;
+                if (!CurrentOpening(inputs) || game.Tick != 0 || game.StagedSource || !game.AllActiveSeatsReady ||
+                    !RidgeConfig.TryCreate(inputs.Rules, out var rules) || !game.Config.Equals(rules) ||
+                    !Enum.IsDefined(inputs.West) || !Enum.IsDefined(inputs.East) || inputs.West == inputs.East ||
+                    !game.Participants.SameAs(RidgeRoster.Pair(inputs.West, inputs.East, inputs.Solo)) ||
+                    terrain.FreePlacement != inputs.FreePlacement || terrain.Blueprint() != inputs.Blueprint ||
+                    game.SourceSeed != inputs.Seed || terrain.CoverCount != inputs.CoverCount ||
+                    (terrain.Span != 0) != inputs.Compact || (uint)inputs.RequestedDraw >= terrain.PairedDrawCount ||
+                    game.StartDraw != inputs.AssignedDraw ||
+                    inputs.Survey is not ("reference" or "generated") || !terrain.HasPrivateDeposits ||
+                    inputs.Deposits == null || inputs.Deposits.Length != terrain.SiteTotal ||
+                    inputs.ReadySeats == null || !inputs.ReadySeats.SequenceEqual(new[] { 0, 1 }))
+                    return false;
+                // The production decoder has already validated every row.
+                // Compare the declared data without another terrain construction.
+                for (int i = 0; i < terrain.SiteTotal; i++)
+                {
+                    var row = inputs.Deposits[i];
+                    var site = terrain.Site(i);
+                    if (row == null || row.Id != i || row.X != site.X || row.Y != site.Y ||
+                        row.YieldCode != terrain.DepositYield(i)) return false;
+                }
+                return true;
+            }
+
+            // Migrate an already verified original synthetic recording. Its
+            // opening terrain and ready commands are the input, not a new draw.
+            // The requested draw is explicit original author data, not guessed
+            // from the archive's assigned pad.
+            internal static void ExportOpeningInputs(string id, int requestedDraw, string output)
+            {
+                if (!Known(id)) throw new InvalidDataException("Unknown opening recipe.");
+                string directory = Path.Combine("Tests", "Fixtures", "Situations", id);
+                var folder = new DirectoryInfo(Path.GetFullPath(directory));
+                ScenarioCase.RequireUnlinked(folder);
+                var leaves = new[] { "expected.json", "inputs.json", "original.rcm", "source.json" };
+                var files = folder.GetFileSystemInfos();
+                if (files.Any(f => (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) ||
+                    !leaves.SequenceEqual(files.Select(f => f.Name).OrderBy(n => n, StringComparer.Ordinal)))
+                    throw new InvalidDataException("Incomplete original opening recipe.");
+                byte[] Leaf(string name, int limit = 1 << 20) => Read(Path.Combine(directory, name), limit);
+                var bytes = Leaf("original.rcm", RecordedMatch.FileLimit);
+                var cut = RecordedMatch.Read(bytes, RidgeScale.Default, out var terrain);
+                if (!Leaf("source.json").SequenceEqual(Source(id, cut, bytes, Leaf("inputs.json"), Leaf("expected.json"))))
+                    throw new InvalidDataException("Changed original opening companion or archive.");
+                if (cut.StartTick != 0 || cut.EndTick != 0 || cut.Staged)
+                    throw new InvalidDataException("Original recording is not an ordinary zero-tick opening.");
+                var cursor = cut.Timeline.Open(cut.Timeline.At(0, 0), terrain);
+                // The cold paired reader can defer terrain reconstruction.
+                // The production cursor restores the exact opening authority
+                // before consuming either recorded readiness command.
+                var ground = cursor.VerifiedGame.CheckpointTerrain.DepositGround();
+                cursor.Advance(0, cut.InputCount);
+                var game = cursor.VerifiedGame;
+                DuelChecks.VerifyPairedReadyHistory(game, cut);
+                if (!game.Participants.Paired || game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
+                    !game.AllActiveSeatsReady || !ground.HasPrivateDeposits ||
+                    !ground.SameSurvey(game.CheckpointTerrain) || !ground.SameDeposits(game.CheckpointTerrain))
+                    throw new InvalidDataException("Unsupported recorded opening.");
+                string survey = ground.SameSurvey(RidgeMap.Reference) ? "reference" : "generated";
+                var rows = Enumerable.Range(0, ground.SiteTotal).Select(i =>
+                {
+                    var site = ground.Site(i);
+                    return new StoredDeposit(i, site.X, site.Y, ground.DepositYield(i));
+                }).ToArray();
+                var inputs = new OpeningInputs(1, Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version,
+                    RidgeMap.Version, Hash(bytes), survey, cut.Seed, ground.Span != 0, ground.CoverCount,
+                    ground.Blueprint(), game.Config.ToArray(), game.Participants[0].Faction, game.Participants[1].Faction,
+                    game.Solo, requestedDraw, game.StartDraw, game.CheckpointTerrain.FreePlacement, rows, new[] { 0, 1 });
+                // Prove this data reconstructs the exact old cut before writing.
+                var authored = AuthorOpening(inputs);
+                VerifyEquivalent(id, game, authored);
+                Save(Path.GetFullPath(output), JsonSerializer.SerializeToUtf8Bytes(inputs, Shapes));
+            }
+
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
             private static Dictionary<string, Recipe> RegisterRecipes()
             {
@@ -192,7 +345,7 @@ namespace Crossing
                             historyInputs:3, verifyHistory:DuelChecks.VerifyStandingFixtureHistory));
                 recipes.Add("standing-defence", Define(DuelChecks.AuthorStandingDefence,
                     "Standing defence before the first threat",
-                    DuelChecks.AtStandingDefenceCut, historyInputs:2, verifyHistory:DuelChecks.VerifyStandingDefenceHistory));
+                    DuelChecks.AtStandingDefenceCut, historyInputs:2, verifyHistory:DuelChecks.VerifyPairedReadyHistory));
                 recipes.Add("standing-unknown-carrier", Define(DuelChecks.AuthorStandingUnknownCarrier,
                     "Commissioned kiln before carrier disclosure",
                     DuelChecks.AtStandingUnknownCarrierCut, historyInputs:3, verifyHistory:DuelChecks.VerifyStandingCarrierHistory));
@@ -586,11 +739,11 @@ namespace Crossing
                             (d,x) => DuelChecks.AtTerminalVolleyCut(d,x,seat,mode),
                             historyInputs:mode=="simultaneous" ? 3 : 5,
                             verifyHistory:(d,cut) => DuelChecks.VerifyTerminalVolleyHistory(d,cut,seat,mode)));
-                recipes.Add("standing-service-opening", DefinePreparation(DuelChecks.AuthorStandingServiceMatch,
+                recipes.Add("standing-service-opening", DefineOpening("standing-service-opening",
                     "Standard paired standing service opening after both Ready commands",
                     d => d.Tick==0 && !d.StagedSource && !d.Solo && d.AllActiveSeatsReady &&
                         d.Config.Equals(RidgeConfig.Standard) && d.SourceSeed==RidgeMap.Reference.SourceSeed &&
-                        d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)), historyInputs:2, verifyHistory:DuelChecks.VerifyStandingDefenceHistory));
+                        d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false))));
                 return recipes;
             }
 
