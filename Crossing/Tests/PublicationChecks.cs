@@ -320,62 +320,217 @@ namespace Crossing
             int seat=1-bank;
             var cfg=CapacityRules(("fellTicks",6),("weatherTicks",0),("speedPercent",200),
                 ("Worker.speedMm",1500),("startingWorkers",1),("startingGuards",0),("sightPercent",70));
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
+            // Check routes and play on the same private mineral placement.
+            var authority=survey.WithPrivateDeposits();
+            var (requested,draw,id,body,edge,near,far)=SelectStart();
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,authority,deployments:requested);
             int hand=Own(d,bank,Hull.Worker).Id, observer=Own(d,seat,Hull.Worker).Id;
-            var ownStart=d.View(bank);
-            var otherStart=d.View(seat);
-            (int Id,int X,int Y,int Face) SelectStand()
-            {
-                // Prefer a shared approach, rather than assuming the last
-                // stand can be reached from both ends of a large survey.
-                var a=Actor(d,bank,hand);
-                var b=Actor(d,seat,observer);
-                long Reach(int i)
-                {
-                    var point=CuttingBody(survey,RidgeFeature.Grove(bank,i));
-                    long Dist(Contact u)=>Math.Abs(u.X-point.X)+Math.Abs(u.Y-point.Y);
-                    return Math.Max(Dist(a),Dist(b));
-                }
-                foreach(int i in Enumerable.Range(0,survey.GroveCount).OrderBy(Reach))
-                {
-                    int feature=RidgeFeature.Grove(bank,i);
-                    var body=CuttingBody(survey,feature);
-                    int face=body.Y+body.Depth;
-                    var map=ownStart.Layout;
-                    if(!RidgeConvoy.Fits(map,Hull.Worker,body.X,face+2100) ||
-                        !RidgeConvoy.Fits(otherStart.Layout,Hull.Worker,body.X,face+6500) ||
-                        !RidgeConvoy.Clear(map,Hull.Worker,body.X,face+RidgeSite.Access,body.X,face+20000) ||
-                        !RidgeConvoy.Clear(otherStart.Layout,Hull.Worker,body.X,face+5500,body.X,face+20000) ||
-                        !map.FireLine(body.X,face+5500,body.X,face+1) ||
-                        map.WithClearings(1UL<<feature).Blocked(body.X,body.Y) ||
-                        Duel.FieldRoute(a.X,a.Y,body.X,face+RidgeSite.Access,map)==null ||
-                        Duel.FieldRoute(b.X,b.Y,body.X,face+5500,otherStart.Layout)==null) continue;
-                    return (feature,body.X,body.Y,face);
-                }
-                throw new InvalidOperationException($"No exposed clearing and retreat on {survey.Code} bank {bank}");
-            }
-            var g=SelectStand();
-            int id=g.Id;
-            (int X,int Y) Outside(int distance)=>(g.X,g.Face+distance);
-            var edge=Outside(RidgeSite.Access);
-            var near=Outside(5500);
-            var far=Outside(20000);
+            var label=$"{survey.Code} draw {draw} (requested {requested}) seat {bank} grove {id} worker {hand} at {edge}, observer {observer} at {near}/{far}";
+            using var record=Scenario.Record(d,120,30,watch:true,seed:seed);
             CapacityStart(d);
-            var label=$"{survey.Code} bank {bank} grove {id} worker {hand} observer {observer}";
+            Require(d.AllActiveSeatsReady && d.StartDraw==draw,$"Clearing changed the selected pair {label}");
+
+            (int Requested,int Draw,int Id,(int X,int Y) Body,(int X,int Y) Work,(int X,int Y) Near,(int X,int Y) Far) SelectStart()
+            {
+                var ground=survey.ForDeployment();
+                var pads=survey.Homelands.ToArray();
+                var homes=pads.ToDictionary(pad=>pad,pad=>survey.Pad(pad));
+                var sight=RidgeAdvance.Observe(cfg,0,Side.FarShore,Hull.Worker,0,linked:false).Range;
+                var bearings=new[]{(1,0),(2,1),(1,1),(1,2),(0,1),(-1,2),(-1,1),(-2,1),
+                    (-1,0),(-2,-1),(-1,-1),(-1,-2),(0,-1),(1,-2),(1,-1),(2,-1)};
+                var witnesses=new Dictionary<(int Draw,int Id),(long Score,(int X,int Y) Body,
+                    (int X,int Y) Work,(int X,int Y) Near,(int X,int Y) Far)>();
+
+                bool Access(int pad,(int X,int Y) point)=>ground.MainlandAccess(pad,point.X,point.Y);
+                static long Distance((int X,int Y) a,(int X,int Y) b)
+                {
+                    long dx=(long)a.X-b.X,dy=(long)a.Y-b.Y;
+                    return dx*dx+dy*dy;
+                }
+                IEnumerable<(int X,int Y)> Ring((int X,int Y) center,int distance)
+                {
+                    foreach(var (x,y) in bearings)
+                    {
+                        double factor=distance/Math.Sqrt(x*x+y*y);
+                        yield return (center.X+(int)Math.Round(x*factor),center.Y+(int)Math.Round(y*factor));
+                    }
+                }
+                bool Sees(RidgeMap map,(int X,int Y) from,(int X,int Y) point) =>
+                    sight.Contains(map,from.X,from.Y,point.X,point.Y,Distance(from,point)) &&
+                    map.FireLine(from.X,from.Y,point.X,point.Y);
+                bool CanWork(RidgeMap map,int feature,(int X,int Y) work)
+                {
+                    var lip=RidgeFeature.Point(map,feature,work.X,work.Y);
+                    return Distance(work,lip)<=(long)RidgeSite.Access*RidgeSite.Access &&
+                        RidgeConvoy.Fits(map,Hull.Worker,work.X,work.Y) &&
+                        map.Clear(work.X,work.Y,lip.X,lip.Y) && map.FireLine(work.X,work.Y,lip.X,lip.Y);
+                }
+                bool CanObserve(RidgeMap map,int feature,(int X,int Y) work,(int X,int Y) point) =>
+                    RidgeConvoy.Fits(map,Hull.Worker,point.X,point.Y) && Sees(map,point,work) &&
+                    Sees(map,point,RidgeFeature.Point(map,feature,point.X,point.Y));
+                bool CanRetreat(RidgeMap map,int feature,(int X,int Y) work,(int X,int Y) close,(int X,int Y) away) =>
+                    Distance(away,work)>(long)sight.Limit*sight.Limit &&
+                    Distance(away,RidgeFeature.Point(map,feature,away.X,away.Y))>(long)sight.Limit*sight.Limit &&
+                    RidgeConvoy.Clear(map,Hull.Worker,close.X,close.Y,away.X,away.Y) &&
+                    RidgeConvoy.Clear(map,Hull.Worker,away.X,away.Y,close.X,close.Y);
+
+                var first=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,authority);
+                CapacityStart(first);
+                Require(first.AllActiveSeatsReady,$"Default draw failed to commit on {survey.Code}");
+                int defaultDraw=first.StartDraw;
+                int DeckEntries(DuelView view,int opposite,out int links)
+                {
+                    links=0;
+                    int entries=0;
+                    var portals=view.Layout.ConvoyWalls(Hull.Worker).Portals;
+                    if(portals==null) return entries;
+                    foreach(var direction in portals.Forward.ToArray().Concat(portals.Reverse.ToArray()))
+                    {
+                        var entry=direction.From.Turn;
+                        var exit=direction.To.Turn;
+                        if(!Access(view.HomePad,entry) ||
+                            direction.Check(view.Layout,Hull.Worker)!=RidgeMap.LandPassage.Clear) continue;
+                        entries++;
+                        if(Access(opposite,exit)) links++;
+                    }
+                    return entries;
+                }
+                var firstOwner=first.View(bank);
+                var firstRival=first.View(seat);
+                int ownEntries=DeckEntries(firstOwner,firstRival.HomePad,out int ownLinks);
+                int rivalEntries=DeckEntries(firstRival,firstOwner.HomePad,out int rivalLinks);
+                Console.WriteLine($"Clearing traversal control {survey.Code} seat {bank}: requested draw 0, assigned draw {defaultDraw}, " +
+                    $"homes {firstOwner.HomePad}/{firstRival.HomePad}, decks {firstOwner.Layout.OpenMask.Count}, " +
+                    $"local checked entries {ownEntries}/{rivalEntries}, one-hop district links {ownLinks}/{rivalLinks}.");
+
+                for(int feature=RidgeFeature.Fixed;feature<RidgeFeature.WoodLimit;feature++)
+                {
+                    if(!RidgeFeature.Exists(ground,feature)) continue;
+                    foreach(var lip in ground.GroveLips(feature))
+                    {
+                        int mx=(lip.L+lip.R)/2,my=(lip.T+lip.B)/2;
+                        foreach(int side in new[]{-1,1})
+                        {
+                            int dx=lip.L==lip.R ? side : 0,dy=dx==0 ? side : 0;
+                            (int X,int Y) inside=(mx-dx,my-dy);
+                            if(!RidgeFeature.WoodlotContains(ground,feature,inside.X,inside.Y)) continue;
+                            (int X,int Y) work=(inside.X+RidgeSite.Access*dx,inside.Y+RidgeSite.Access*dy);
+                            if(!CanWork(ground,feature,work)) continue;
+                            var workHomes=pads.Where(pad=>Access(pad,work)).ToArray();
+                            if(workHomes.Length==0) continue;
+                            var points=Ring(work,sight.Radius/3).Concat(Ring(work,2*sight.Radius/3))
+                                .Concat(Ring(work,9*sight.Radius/10));
+                            foreach(var point in points)
+                            {
+                                if(!CanObserve(ground,feature,work,point)) continue;
+                                var watchHomes=pads.Where(pad=>Access(pad,point)).ToArray();
+                                foreach(int workerPad in workHomes)
+                                foreach(int observerPad in watchHomes)
+                                {
+                                    var a=homes[workerPad]; var b=homes[observerPad];
+                                    if(workerPad==observerPad || !RidgeDeployment.Separated(ground,cfg,a.X,a.Y,b.X,b.Y)) continue;
+                                    int start=bank==0 ? RidgeDeployment.PairedDraw(survey,workerPad,observerPad) :
+                                        RidgeDeployment.PairedDraw(survey,observerPad,workerPad);
+                                    long score=Distance(a,work)+Distance(b,point);
+                                    var key=(start,feature);
+                                    if(witnesses.TryGetValue(key,out var old) && old.Score<=score) continue;
+                                    foreach(var away in Ring(work,sight.Limit+2*RidgeSite.Access).OrderBy(p=>Distance(point,p)))
+                                    {
+                                        if(!CanRetreat(ground,feature,work,point,away)) continue;
+                                        witnesses[key]=(score,inside,work,point,away);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Console.WriteLine($"Clearing surveyed witnesses {survey.Code} seat {bank}: " +
+                    $"{witnesses.Count} grove/draw pairs across {witnesses.Keys.Select(k=>k.Draw).Distinct().Count()} draws.");
+                var outcomes=new Dictionary<Battlefield.RouteResolution,int>();
+                int geometryRejected=0,drawRejected=0;
+                foreach(var choices in witnesses.GroupBy(p=>p.Key.Draw).OrderBy(g=>g.Key!=defaultDraw)
+                    .ThenBy(g=>g.Min(p=>p.Value.Score)))
+                {
+                    int start=choices.Key;
+                    Duel game;
+                    try
+                    {
+                        game=start==defaultDraw ? first :
+                            new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,authority,deployments:start);
+                    }
+                    catch(ArgumentException error) when(RidgeMap.IsUnavailable(error))
+                    {
+                        drawRejected++;
+                        continue;
+                    }
+                    if(start!=defaultDraw) CapacityStart(game);
+                    if(!game.AllActiveSeatsReady || game.StartDraw!=start)
+                    {
+                        drawRejected++;
+                        continue;
+                    }
+                    var map=game.View(bank).Layout;
+                    var rival=game.View(seat);
+                    var cutter=Own(game,bank,Hull.Worker);
+                    var watcher=Own(game,seat,Hull.Worker);
+                    foreach(var entry in choices.OrderBy(p=>p.Value.Score))
+                    {
+                        int feature=entry.Key.Id;
+                        var (_,inside,work,point,away)=entry.Value;
+                        if(!CanWork(map,feature,work) || !CanObserve(rival.Layout,feature,work,point) ||
+                            !CanRetreat(rival.Layout,feature,work,point,away) ||
+                            map.WithClearings(1UL<<feature).Blocked(inside.X,inside.Y) ||
+                            StationaryObservation(rival,watcher.Id,feature,work))
+                        {
+                            geometryRejected++;
+                            continue;
+                        }
+                        if(Reachable(map,cutter,work) && Reachable(rival.Layout,watcher,point))
+                            return (start==defaultDraw ? 0 : start,start,feature,inside,work,point,away);
+                    }
+                }
+                throw new InvalidOperationException($"No clearing witness on {survey.Code} seat {bank}: " +
+                    $"draw refusals {drawRejected}, occupied geometry refusals {geometryRejected}, " +
+                    string.Join(", ",outcomes.OrderBy(p=>p.Key).Select(p=>$"{p.Key}={p.Value}")));
+
+                bool Reachable(RidgeMap map,Contact actor,(int X,int Y) to)
+                {
+                    var status=RidgeConvoy.PlanLeg(null,map,actor.Kind,actor.X,actor.Y,to.X,to.Y).Resolution;
+                    outcomes.TryGetValue(status,out int count);
+                    outcomes[status]=count+1;
+                    return status==Battlefield.RouteResolution.Found;
+                }
+
+                bool StationaryObservation(DuelView observerView,int movingObserver,int feature,(int X,int Y) work)
+                {
+                    var map=observerView.Layout;
+                    foreach(var actor in observerView.Units)
+                    {
+                        if(actor.Id==movingObserver || RidgeAdvance.Observe(observerView,actor) is not {} sensor) continue;
+                        var origin=(actor.X,actor.Y);
+                        var lip=RidgeFeature.Point(map,feature,actor.X,actor.Y);
+                        if(sensor.Range.Contains(map,actor.X,actor.Y,lip.X,lip.Y,Distance(origin,lip)) &&
+                            map.FireLine(actor.X,actor.Y,lip.X,lip.Y) ||
+                            sensor.Range.Contains(map,actor.X,actor.Y,work.X,work.Y,Distance(origin,work)) &&
+                            map.FireLine(actor.X,actor.Y,work.X,work.Y)) return true;
+                    }
+                    return false;
+                }
+            }
             var stops=new List<(string Name,int Tick,int Applied,bool Cut,byte[] Owner,byte[] Rival,string Hash)>();
             void Ground(DuelView view,bool seen,bool open,string at)
             {
                 Require(view.Layout.Code==survey.Code && view.Features[id].Seen==seen &&
                     view.Features[id].Health==(open?0:cfg.TreeHealth) &&
-                    view.Layout.ClearedMask==(open?1UL<<id:0) && view.Layout.Blocked(g.X,g.Y)!=open,
+                    view.Layout.ClearedMask==(open?1UL<<id:0) && view.Layout.Blocked(body.X,body.Y)!=open,
                     $"Grove publication {label} at {at}, tick {view.Tick}");
             }
-            // Start the paired replay at first contact, after both live
-            // marches. Every later order, including the hidden cut, is recorded.
+            // Both starts and the marches are live orders in the archive.
+            Console.WriteLine($"Clearing rendezvous {label}");
             March(d,bank,hand,edge);
             March(d,seat,observer,near);
             Arrive(near);
-            using var record=Scenario.Record(d,120,30,watch:true,seed:seed);
             var ownerStream=new SeatReceiver();
             var rivalStream=new SeatReceiver();
             void Stop(string name,bool contact,bool cut)
@@ -409,6 +564,8 @@ namespace Crossing
                     SeatPacket(quiet.View(seat)).SequenceEqual(stops[^1].Rival),
                     $"Hidden cut leaked {label} at {name}");
             }
+            var offer=RidgeFelling.Preview(d.View(bank),hand,id);
+            Require(offer.Allowed && (offer.X,offer.Y)==edge,$"Worker cannot fell from the selected face {label}");
             Order(d,bank,Maneuver.ClearSite,hand,id);
             Hidden("ordered",false);
             Advance(d,cfg.FellTicks-1);
@@ -435,9 +592,18 @@ namespace Crossing
 
             var bytes=record.Capture().Encode();
             var history=RecordedMatch.Decode(bytes,d.Scale,cfg);
-            Require(!history.Staged && history.Seed==seed &&
-                history.Fork(history.StartTick,0).View(0).Layout.SameSurvey(survey) &&
+            var initial=history.Fork(history.StartTick,0);
+            Require(!history.Staged && history.Seed==seed && history.StartTick==0 &&
+                initial.StartDraw==draw && initial.View(0).Layout.SameSurvey(survey) &&
+                initial.CheckpointTerrain.SameDeposits(authority) &&
                 history.FinalFingerprint==stops[^1].Hash,$"Played history {label}");
+            for(int founder=0;founder<d.SeatCount;founder++)
+            {
+                var commit=history.Input(founder);
+                Require(commit.Tick==0 && commit.Seat==founder && commit.Accepted &&
+                    commit.Origin==InputOrigin.Player && commit.Order.Action==Maneuver.Commit,
+                    $"Missing recorded founding for seat {founder}, {label}");
+            }
             history.Verify();
             var watch=new RidgeWatch(history);
             CheckWatchAudiences(watch,d.SeatCount,true);
