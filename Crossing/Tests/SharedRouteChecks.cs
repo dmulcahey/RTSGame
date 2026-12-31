@@ -1440,17 +1440,30 @@ namespace Crossing
         // Staged observation cut for the real movement, guide and cache
         // controls. Only the fixed sites are staged. All walls, terrain,
         // clearances, turn order and route prices are produced by the game.
-        internal void StageRouteCutReport(int seat,RidgeMap map)=>reports[seat]=map;
-        internal RidgeMap StageRouteCut(int seat,int x,int y,int halfDepth=1400)
+        // The host persists the complete resource layer. Only the derived
+        // seat view is admissible as an oracle for a player's route.
+        internal RidgeMap StageRouteSource(int seat)=>HostRoute(seat);
+        internal RidgeMap StageRouteCutReport(int seat,RidgeMap source)
         {
-            var current=TravelFor(seat);
+            if(!layout.SameSurvey(source) || !layout.SameDeposits(source))
+                throw new InvalidOperationException("Route staging requires the original host survey and deposits.");
+            reports[seat]=source;
+            RefreshTravelDeposits(seat);
+            return TravelFor(seat);
+        }
+        internal (RidgeMap Source,RidgeMap Route) StageRouteCut(int seat,int x,int y,int halfDepth=1400,
+            bool closed=false)
+        {
+            var current=HostRoute(seat);
             var sites=current.Structures.ToList();
             void Add(int px,int py,int width,int height)=>
                 sites.Add(new RidgeSite(-sites.Count-1,seat,Hull.Base,px,py,width,height));
             for(int i=-2;i<=2;i++)
                 foreach(int side in new[]{-1,1}) Add(x+i*4000,y+side*6500,500,500);
             Add(x,y,800,halfDepth);
-            return reports[seat]=current.WithSites(sites,current.Supports);
+            var source=current.WithSites(sites,current.Supports);
+            if(closed) source=source.WithPassages(default);
+            return (source,StageRouteCutReport(seat,source));
         }
 
         // Staged closed report. Disconnected orders still owe individual
@@ -1463,8 +1476,7 @@ namespace Crossing
             var commit=new Directive(Maneuver.Commit,1);
             Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
             const int core=OriginX-92000,y=0,start=core-13000,local=core+13000;
-            var map=game.StageRouteCut(1,core,y).WithPassages(default);
-            game.reports[1]=map;
+            var (source,map)=game.StageRouteCut(1,core,y,closed:true);
             // An organic inlet can leave an unbridged mainland crossing.
             // Use a surveyed detached island, verified independently by
             // the coast's land labels and the worker's actual clearance.
@@ -1509,7 +1521,7 @@ namespace Crossing
                 Order(local,i%nearGoals,(size-1-i/nearGoals)*nearGoals+i%nearGoals)).ToArray();
             var far=Enumerable.Range(0,RidgeFormation.RegionalMinimum).Select(i=>Order(remote,i%farGoals,i)).ToArray();
             var mixed=far.Concat(near).ToArray();
-            game.reports[1]=map;
+            map=game.StageRouteCutReport(1,source);
             var original=game.PreparedMarchWork;
             // Stop at actual admission. Fail on stalled integration and
             // bound retries by the number of turns in this staged graph.
@@ -1557,8 +1569,10 @@ namespace Crossing
         internal void CheckMarchSurface(int first,int second,int x,int y,int edge,bool fits)
         {
             var saved=reports[0];
+            var authority=HostRoute(0);
             var open=TravelFor(0);
-            var closed=open.WithPassages(default);
+            var cut=authority.WithPassages(default);
+            var closed=cut.WithDisclosedDeposits(open.DisclosedDeposits);
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var map in new[]{open,closed,open})
                 Require(endpoint.Fits(map,Hull.Worker,OriginX,y,out bool warm)==(map==open) && !warm,
@@ -1566,7 +1580,8 @@ namespace Crossing
             var pair=new[]{first,second};
             void Check(RidgeMap layer,int goal,bool accepted,bool restored=false)
             {
-                reports[0]=layer;
+                var route=StageRouteCutReport(0,layer==closed ? cut : authority);
+                Require(route.SameDeposits(layer),"March staging disclosed unobserved deposits");
                 var orders=pair.Select(id=>new Directive(Maneuver.March,id,goal,y,flags:OrderFlags.Direct)).ToArray();
                 var expected=pair.Select(id=>FieldRoute(Find(id)!,goal,y,layer)).ToArray();
                 Require(expected.All(path=>(path!=null)==accepted),$"Unexpected exact route at {goal}, openings {layer.OpenMask}, wall {Scale.Wall(Hull.Worker)}");
@@ -1613,7 +1628,7 @@ namespace Crossing
                 Check(open,x,true,restored:true);
                 Check(open,edge,fits);
             }
-            finally { reports[0]=saved; }
+            finally { reports[0]=saved; RefreshTravelDeposits(0); }
         }
 
         internal void CheckRouteLease(Directive[] orders)
@@ -1628,16 +1643,16 @@ namespace Crossing
             var first=orders[0];
             var u=Find(first.Unit)!;
             var old=reports[0];
-            var map=TravelFor(0);
+            var map=HostRoute(0);
             var site=new RidgeSite(u.Id,0,Hull.Tower,(first.X+u.MapX)/2,first.Y,scale:map.Scale);
             var changed=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
             try
             {
-                reports[0]=changed;
+                StageRouteCutReport(0,changed);
                 using var held=new Battlefield.RouteStorage.Lease(Navigation);
                 RequireOwnedRoute(()=>BeginPreparedMarch(0,orders),"Prepared march");
             }
-            finally { reports[0]=old; }
+            finally { reports[0]=old; RefreshTravelDeposits(0); }
             BeginPreparedMarch(0,orders);
             try
             {
@@ -1648,7 +1663,7 @@ namespace Crossing
                 long stale=PreparedMarchWork.Stale;
                 try
                 {
-                    reports[0]=changed;
+                    StageRouteCutReport(0,changed);
                     var priorPath=FieldRoute(u,first.X,first.Y,map);
                     var expected=FieldRoute(u,first.X,first.Y,changed);
                     Require(priorPath!=null && (expected==null || !expected.SequenceEqual(priorPath)),
@@ -1657,7 +1672,7 @@ namespace Crossing
                         (expected==null || u.Path!.SequenceEqual(expected)),
                         "New obstruction admitted an old turn range");
                 }
-                finally { reports[0]=old; }
+                finally { reports[0]=old; RefreshTravelDeposits(0); }
                 var b=Find(orders[1].Unit)!;
                 ulong prior=b.Generation;
                 Require(units.Remove(b),"Could not detach march actor");
@@ -3380,7 +3395,7 @@ internal sealed class SharedRouteChecks
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Regional march admission");
         int start=X-13000,y=Y,edge=X,goal=X+13000;
-        var board=game.StageRouteCut(1,X,y);
+        var (cutSource,board)=game.StageRouteCut(1,X,y);
         FieldLifetime(board,goal,y);
         if(Environment.ProcessorCount<=1 || game.CandidateKernel.Serial) return;
         int nodes=game.MarchGraphSize(1,goal,y);
@@ -3401,7 +3416,7 @@ internal sealed class SharedRouteChecks
             paths[i]=Duel.FieldRoute(start,y+i,goal,y,board) ?? throw new Exception("Missing regional detour");
         }
         var batch=game.Navigation.Marches;
-        game.StageRouteCutReport(1,board);
+        board=game.StageRouteCutReport(1,cutSource);
         using var workers=RidgePreparation.Control(2);
         var allocator=new Duel.GridAllocator();
         using(game.OwnActorColumns(allocator))
@@ -3573,7 +3588,7 @@ internal sealed class SharedRouteChecks
         // adjacent sites in each row. The shallower obstruction admits
         // a near-straight landmark approach on the seated map, giving
         // neither of these adjacent goals a useful extra bound.
-        var board=game.StageRouteCut(1,X,y,halfDepth:3000);
+        var (cutSource,board)=game.StageRouteCut(1,X,y,halfDepth:3000);
         ForwardCertificates(board,start,target,y);
         InterruptedIntegration(board,start,target,y);
         int nodes=game.MarchGraphSize(1,target,y);
@@ -3611,7 +3626,7 @@ internal sealed class SharedRouteChecks
             if(i>0) independent+=Battlefield.ForwardRows-before;
             Require((expected[i]!=null)==(i<moving),"Map edge failed to distinguish a blocked march");
         }
-        game.StageRouteCutReport(1,board);
+        board=game.StageRouteCutReport(1,cutSource);
         nodes=game.MarchGraphSize(1,target,y);
         (long Turns,long NoPath)? reference=null;
         long? singleScans=null,sharedScans=null;
@@ -3975,7 +3990,15 @@ internal sealed class SharedRouteChecks
         }
         var lane=DeliveryLane();
         int worker=game.StageScaleActor(1,Hull.Worker,(lane.Start,cy));
-        var cut=game.StageRouteCut(1,lane.Centre,cy);
+        var (hostCut,cut)=game.StageRouteCut(1,lane.Centre,cy);
+        try
+        {
+            game.StageRouteCutReport(1,cut);
+            throw new InvalidOperationException("An observed deposit layer replaced the host route");
+        }
+        catch(InvalidOperationException e) when(e.Message=="Route staging requires the original host survey and deposits.") { }
+        Require(game.StageRouteSource(1)==hostCut && game.TestTravelDeposits(1)==cut,
+            "Refusing a filtered layer mutated the owned route");
         Require(RidgeConvoy.Fits(cut,Hull.Worker,lane.Start,cy) && RidgeConvoy.Fits(cut,Hull.Worker,lane.Goal,cy) &&
             !RidgeConvoy.Clear(cut,Hull.Worker,lane.Start,cy,lane.Goal,cy),"Delivery cut must force a legal detour");
         Require(game.Navigation.Search.Span.IsEmpty,"Match search columns in use before the first march");

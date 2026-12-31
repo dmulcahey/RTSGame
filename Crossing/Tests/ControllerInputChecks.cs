@@ -817,11 +817,12 @@ namespace Crossing
         // adjacent cache and challenge the prepared answer on another cut.
         private static void ScoutDirectClearance(Duel game,Directive[] scouts,(int X,int Y) target)
         {
-            var open=game.View(0).Layout;
+            var source=game.StageRouteSource(0);
+            var open=game.TestTravelDeposits(0);
             var (x,y)=target;
             const Hull kind=Hull.Scout;
             var tower=new RidgeSite(0,0,Hull.Tower,x,y,scale:open.Scale);
-            var blocked=open.WithSites(open.Structures.Append(tower).ToArray(),open.Supports);
+            var blocked=source.WithSites(source.Structures.Append(tower).ToArray(),source.Supports);
             Require(RidgeConvoy.Fits(open,kind,x,y) && !RidgeConvoy.Fits(blocked,kind,x,y),
                 "Staged tower did not change scout clearance");
             var orders=scouts.Select(r=>new Directive(Maneuver.March,r.Unit,x,y)).ToArray();
@@ -841,7 +842,7 @@ namespace Crossing
                 Require(!game.Apply(0,orders[1]) && game.PreparedMarchWork.PreparedFits==first.PreparedFits &&
                     game.PreparedMarchWork.EndpointTests==first.EndpointTests+1 &&
                     game.PreparedMarchWork.Used==first.Used,"Changed report reused a clear scout destination");
-                game.StageRouteCutReport(0,open);
+                game.StageRouteCutReport(0,source);
                 var intervening=game.PreparedMarchWork;
                 Require(game.Apply(0,orders[1]) && game.PreparedMarchWork.PreparedFits==first.PreparedFits+1 &&
                     game.PreparedMarchWork.EndpointTests==intervening.EndpointTests &&
@@ -849,7 +850,7 @@ namespace Crossing
                     orders.All(o=>game.DeliveredTurns(o.Unit).SequenceEqual(new[]{target})),
                     "Interrupted direct scout commands failed to share point clearance or changed turns");
             }
-            finally { game.StageRouteCutReport(0,open); game.EndPreparedMarch(); }
+            finally { game.StageRouteCutReport(0,source); game.EndPreparedMarch(); }
             foreach(var order in orders) Order(game,0,Maneuver.Stop,order.Unit);
         }
 
