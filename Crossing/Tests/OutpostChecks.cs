@@ -19,6 +19,7 @@ namespace Crossing
             // berths, as proved on 68231 by the opening checks.
             // Vary playback speed on a single occupied survey, including
             // private positions and reserves, for every normal/fast pair.
+            var bank=Scenario.Situation.Proposals(board);
             board=board.WithPrivateDeposits();
             var compact=RidgeMap.Generate(68231,true).WithPrivateDeposits();
             static void TimedBerth(RidgeMap chart,int seat)
@@ -35,7 +36,7 @@ namespace Crossing
                 var doors=OutpostDoors(board,seat,10);
                 foreach(int speed in new[]{37,80})
                     Require(OutpostDoors(board,seat,speed).SequenceEqual(doors),"Playback altered a paid release");
-                OutpostBank(board,seat);
+                OutpostBank(bank,seat);
                 TimedBerth(compact,seat);
                 if(seat==0) TimedBerth(RidgeMap.Generate(615,false).WithPrivateDeposits(),seat);
             }
@@ -48,10 +49,82 @@ namespace Crossing
                 Enumerable.Range(0,RidgeSite.Faces).Any(i=>site.Approach(i)==pt);
         }
 
+        private static ((int X,int Y) Approach,(int X,int Y) Flank) OutpostRaidApproach(
+            Duel game,int seat,int guard,Contact depot,int outward)
+        {
+            var map=game.IndustrialOccupiedTerrain;
+            var traffic=game.View(seat).Units.Where(c=>c.Seat==seat)
+                .Concat(game.View(1-seat).Units.Where(c=>c.Seat==1-seat))
+                .Where(c=>c.Id!=guard && c.Health>0 && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind))
+                .ToArray();
+            var target=(depot.X,depot.Y);
+            int stride=map.Scale.Gap(Hull.Patrol,Hull.Worker)/2;
+            for(int offset=0;offset<=RidgeSite.Access*3;offset+=stride)
+            foreach(int across in new[]{0,-stride,stride})
+            {
+                int x=depot.X-(8100+offset)*outward;
+                var approach=(X:x,Y:depot.Y-7100+across);
+                var flank=(X:x,Y:depot.Y-3785+across);
+                if(!game.OpenForStage(guard,approach.X,approach.Y) || !game.OpenForStage(guard,flank.X,flank.Y) ||
+                    !RidgeConvoy.Clear(map,Hull.Patrol,approach.X,approach.Y,flank.X,flank.Y) ||
+                    traffic.Any(c=>RidgeFleet.Obstructs(c.X,c.Y,approach.X,approach.Y,flank.X,flank.Y,
+                        map.Scale.Gap(Hull.Patrol,c.Kind))) ||
+                    !game.TacticalProbeShot(1-seat,flank,Hull.Depot,target)) continue;
+                var shot=RidgeBody.Point(flank.X,flank.Y).To(RidgeBody.From(depot));
+                if(traffic.Any(c=>RidgeFleet.Obstructs(c.X,c.Y,shot.X,shot.Y,shot.TX,shot.TY,
+                    Math.Max(map.Scale.Wall(c.Kind),RidgeBody.Bound(c.Kind,map.Scale))))) continue;
+                return (approach,flank);
+            }
+            throw new InvalidOperationException($"No clear raider approach and shot to depot {depot.Id} on {map.Code}");
+        }
+
+        private static void ClearOutpostReceiptShot(Duel game,int seat,int builder,int guard,
+            Contact depot,int carrier)
+        {
+            var crew=Actor(game,seat,builder);
+            var gun=Actor(game,1-seat,guard);
+            var field=game.IndustrialOccupiedTerrain;
+            int gap=field.Scale.Gap(Hull.Worker,Hull.Worker);
+            int stride=(Actor(game,seat,carrier).Speed+Rate-1)/Rate;
+            // A shot timed to the receipt can launch several strides before
+            // the face. Clear that approach envelope for every usable face.
+            int clearance=gap+stride*(RidgeFlightPath.LongestLife+1);
+            var faces=ReceivingPoints(new RidgeSite(depot)).Where(p=>
+                RidgeConvoy.Fits(field,Hull.Worker,p.X,p.Y) && field.Visible(p.X,p.Y,depot.X,depot.Y)).ToArray();
+            Require(faces.Length>0,"No usable receiving face for the outpost raid");
+            bool ClearShot(int x,int y) => !faces.Any(p=>RidgeFleet.Obstructs(x,y,gun.X,gun.Y,p.X,p.Y,clearance));
+            if(ClearShot(crew.X,crew.Y)) return;
+
+            var view=game.View(seat);
+            var traffic=view.Units.Where(c=>c.Seat==seat)
+                .Concat(game.View(1-seat).Units.Where(c=>c.Seat==1-seat))
+                .Where(c=>c.Id!=builder && c.Health>0 && RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind))
+                .ToArray();
+            const int bearings=8;
+            for(int distance=2*gap;distance<=4*gap;distance+=gap)
+            for(int bearing=0;bearing<bearings;bearing++)
+            {
+                var direction=RidgeHeading.At(bearing*RidgeHeading.Turn/bearings);
+                int x=crew.X+(int)Math.Round(distance*direction.Cos),y=crew.Y+(int)Math.Round(distance*direction.Sin);
+                if(!ClearShot(x,y) ||
+                    !game.OpenForStage(builder,x,y) || !RidgeConvoy.Clear(field,Hull.Worker,crew.X,crew.Y,x,y) ||
+                    !RidgeConvoy.Clear(view.Layout,Hull.Worker,crew.X,crew.Y,x,y) ||
+                    traffic.Any(c=>RidgeFleet.Obstructs(c.X,c.Y,crew.X,crew.Y,x,y,field.Scale.Gap(Hull.Worker,c.Kind))))
+                    continue;
+                var destination=(X:x,Y:y);
+                Scenario.Order(game,seat,new Directive(Maneuver.March,builder,x,y,flags:OrderFlags.Direct|OrderFlags.Exact));
+                Until(game,OrderedTravelTicks(game,seat,builder,destination)+Duel.Rate,
+                    ()=>At(Actor(game,seat,builder),destination),"Builder did not clear the outpost receipt shot");
+                return;
+            }
+            throw new InvalidOperationException($"No clear waiting position for builder {builder} on {field.Code}");
+        }
+
         // Replay the actual approach up to the requested boundary on a
         // restored control. The Guard fires from a fitted muzzle and the ray
         // may meet another body first. Only the live impact can decide the job.
-        private static void OutpostVolley(Duel game,int shooter,int guard,int target,int remaining)
+        private static void OutpostVolley(Duel game,int shooter,int guard,int target,int remaining,
+            Duel.RecordingCheckpoint? checkpoint=null)
         {
             int due=game.Tick+remaining;
             Require(remaining>=2,"No launch interval before the terminal step");
@@ -62,7 +135,7 @@ namespace Crossing
                 Require(match.View(shooter).Events.Any(e=>e.Tick==match.Tick && e.Source==guard &&
                     e.Phase==RidgeEventPhase.Launch),$"Guard {guard} did not fire at {target} on {match.Tick}");
             }
-            var control=Scenario.Staged(game.CaptureCheckpoint().Restore());
+            var control=Scenario.Staged((checkpoint??game.CaptureCheckpoint()).Restore());
             Advance(control,remaining-2);
             Launch(control);
             int fired=control.Tick;
@@ -78,7 +151,7 @@ namespace Crossing
                 $"Guard shot reached {target} before the final work tick");
         }
 
-        internal static void OutpostBank(RidgeMap board,int seat)
+        private static void OutpostBank(RidgeMap board,int seat)
         {
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1800),(GridField("startRare"),300),
@@ -105,10 +178,13 @@ namespace Crossing
             }
             DuelView V()=>d.View(seat);
             var start=V();
-            var workers=start.Units.Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
+            var workers=start.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             int carrier=workers[0], builder=workers[1], guard=Own(d,rival,Hull.Patrol).Id;
-            Order(d,rival,Maneuver.Stance,guard,(int)FirePolicy.Hold);
-            Order(d,seat,Maneuver.Stance,Own(d,seat,Hull.Patrol).Id,(int)FirePolicy.Hold);
+            // Only the explicit raids below should start combat. Deposits
+            // can be surveyed within either starting HQ's fire envelope.
+            foreach(int owner in new[]{seat,rival})
+            foreach(var armed in d.View(owner).Units.Where(c=>c.Seat==owner && RidgeStanding.Armed(c.Kind)))
+                Order(d,owner,Maneuver.Stance,armed.Id,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,seat,Maneuver.Gather,carrier,HomeNode(start.HomePad));
             Until(d,2000,()=>V().Delivered>0,"Missing first delivery");
@@ -122,16 +198,28 @@ namespace Crossing
             var observer=Actor(d,seat,builder);
             // Adjacent rare and unchosen starting deposits also occupy
             // land. Survey the district before reserving both sites.
-            var inland=Enumerable.Range(0,board.DrySites).Where(i=>!board.CoastNode(i) &&
-                board.DepositClass(i).Seat==seat && board.Active(config,i));
+            var occupied=d.ResourceFixtureMap;
+            var inland=Enumerable.Range(0,occupied.DrySites).Where(i=>!occupied.CoastNode(i) &&
+                occupied.DepositClass(i).Seat==seat && occupied.Active(config,i));
             foreach(int id in inland)
             {
                 if(V().Remaining[id]>=0) continue;
-                var stand=Enumerable.Range(0,SlotCount).Select(i=>board.PickupAt(id,i))
-                    .First(p=>d.OpenForStage(observer.Id,p.X,p.Y));
+                // An open pickup position alone does not guarantee a close
+                // sight line to the deposit in the occupied landscape.
+                var stand=d.IndustrialSurveyStand(observer.Id,id);
                 d.StageReach(observer.Id,stand);
                 d.Step();
-                Require(V().Observed(id) && V().Remaining[id]>0,"No witnessed outpost ore");
+                var report=V();
+                bool observed=report.Observed(id), disclosed=report.Layout.TrySite(id,out var site);
+                int amount=report.Remaining[id], date=report.SurveyTick(id);
+                var expected=occupied.Site(id);
+                var witness=report.ReportedContact(observer.Id);
+                string position=witness==null ? "absent" : $"{(witness.X,witness.Y)}";
+                Require(observed && amount>0 && date==d.Tick && disclosed && site==expected,
+                    $"No witnessed outpost ore {id} on {occupied.Code}, draw {d.StartDraw}, seat {seat}, " +
+                    $"game tick {d.Tick}, report tick {report.Tick}, observed {observed}, amount {amount}, " +
+                    $"survey tick {date}, disclosed {disclosed}, player site {site}, host site {expected}, " +
+                    $"host amount {d.SeamStock(id)}, worker {observer.Id} at {position}, requested stand {stand}");
             }
             d.StageReach(observer.Id,(observer.X,observer.Y));
             d.Step();
@@ -143,7 +231,7 @@ namespace Crossing
             {
                 int pitch=RidgeMap.ReliefPitch;
                 var map=ground.Layout;
-                var seams=Enumerable.Range(0,board.DrySites)
+                var seams=Enumerable.Range(0,map.DrySites)
                     .Where(n=>!map.CoastNode(n) && map.TrySite(n,out var ore) && ore.Seat==seat &&
                         ore.Type!=0 && !IsRare(ore.Type) && ground.Remaining[n]>0)
                     .OrderBy(n=>n!=Mine(seat));
@@ -194,44 +282,50 @@ namespace Crossing
 
             // Travel from the homeland to an outlying seam can exceed
             // the old local budget. Measure the actual assigned turns.
-            int Leg(int worker)
+            int Leg(int worker,Duel? branch=null)
             {
-                var order=Actor(d,seat,worker);
-                return OrderedTravelTicks(d,seat,worker,(order.TargetX,order.TargetY));
+                var game=branch??d;
+                var order=Actor(game,seat,worker);
+                return OrderedTravelTicks(game,seat,worker,(order.TargetX,order.TargetY));
             }
-            void Load()
+            int BeginLoad()
             {
                 // The later collection is a deliberate run through a
                 // known gun's reach. Never rely on an automatic safe route.
                 Scenario.Order(d,seat,new Directive(Maneuver.Gather,carrier,node,flags:OrderFlags.Direct));
-                Until(d,Leg(carrier)+5000,()=>d.CrewStepSample(carrier,lead).Cargo>0,"Remote pickup stalled");
+                return Leg(carrier)+5000;
+            }
+            void Load()
+            {
+                Until(d,BeginLoad(),()=>d.CrewStepSample(carrier,lead).Cargo>0,"Remote pickup stalled");
                 var c=Actor(d,seat,carrier);
                 Require(c.Cargo==config.Load(false) && c.State==Work.Return,"Wrong remote load");
             }
-            (int ticks,int mm) Deliver(Contact receiver)
+            (int ticks,int mm) Deliver(Contact receiver,Duel? branch=null)
             {
-                var before=V();
-                var cargo=Actor(d,seat,carrier);
-                Require(AtFace(receiver,(cargo.TargetX,cargo.TargetY)), $"Wrong receiver {receiver.Id} at {d.Tick}: expected {receiver.X},{receiver.Y} for worker {cargo.X},{cargo.Y} bound for {cargo.TargetX},{cargo.TargetY}");
+                var game=branch??d;
+                var before=game.View(seat);
+                var cargo=Actor(game,seat,carrier);
+                Require(AtFace(receiver,(cargo.TargetX,cargo.TargetY)), $"Wrong receiver {receiver.Id} at {game.Tick}: expected {receiver.X},{receiver.Y} for worker {cargo.X},{cargo.Y} bound for {cargo.TargetX},{cargo.TargetY}");
                 double distance=0;
-                var last=d.CrewStepSample(carrier,lead);
-                Until(d,Leg(carrier)+5000,()=>
+                var last=game.CrewStepSample(carrier,lead);
+                Until(game,Leg(carrier,game)+5000,()=>
                 {
-                    var next=d.CrewStepSample(carrier,lead);
+                    var next=game.CrewStepSample(carrier,lead);
                     long dx=next.X-last.X,dy=next.Y-last.Y;
                     distance+=Math.Sqrt(dx*dx+dy*dy);
                     last=next;
                     return next.Cargo==0;
                 },"Loaded worker never paid");
-                var receipt=ShelterPacket(d,seat);
-                var empty=Actor(d,seat,carrier);
+                var receipt=ShelterPacket(game,seat);
+                var empty=Actor(game,seat,carrier);
                 int rack=start.Own==Side.Custodians ? Math.Min(config.WorksRelease,before.HomeWorks.Rack) : 0;
                 int cents=(cargo.Cargo+rack)*config.RecoveryRate(false)+before.AlloyFraction;
                 Require(AtFace(receiver,(empty.X,empty.Y)) && receipt.Stock==before.Stock+cents/100 &&
                     receipt.Delivered==before.Delivered+cents/100 && receipt.AlloyFraction==cents%100 &&
                     receipt.HomeWorks.Rack==before.HomeWorks.Rack-rack, "Wrong delivery, fraction or reserve");
-                Order(d,seat,Maneuver.Stop,carrier);
-                return (d.Tick-before.Tick,(int)Math.Round(distance));
+                Order(game,seat,Maneuver.Stop,carrier);
+                return (game.Tick-before.Tick,(int)Math.Round(distance));
             }
 
             Load();
@@ -324,10 +418,7 @@ namespace Crossing
             // Stage the raider outside the occupied service frontage.
             // The march and both attacks use the actual clearance and sight.
             var target=Actor(d,seat,post);
-            var approach=(X:primary.X-8100*outward,Y:primary.Y-7100);
-            var flank=(X:approach.X,Y:primary.Y-3785);
-            Require(RidgeConvoy.Clear(V().Layout,Hull.Patrol,approach.X,approach.Y,flank.X,flank.Y) &&
-                V().Layout.FireLine(flank.X,flank.Y,target.X,target.Y),"Outpost flank obstructed");
+            var (approach,flank)=OutpostRaidApproach(d,seat,guard,target,outward);
             d.StageReach(guard,approach);
             d.Step();
             Scenario.Order(d,rival,new Directive(Maneuver.March,guard,flank.X,flank.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
@@ -336,19 +427,27 @@ namespace Crossing
                 var gun=d.CrewStepSample(guard,lead);
                 return (gun.X,gun.Y)==flank;
             },$"Guard did not reach the outpost at {flank}");
-            Load();
-            var depart=Actor(d,seat,carrier);
-            Require(AtFace(Actor(d,seat,post),(depart.TargetX,depart.TargetY)),"Worker did not choose the primary");
-            // A lethal shot at the exact deployment tick suppresses the spawn.
+            // Start the paid ticket during real extraction. The cargo needs
+            // one movement tick after pickup before the lethal deployment tick.
+            const int pickupLead=2;
+            int trainTicks=d.Config.Duration(Hull.Scout)+d.Config.DeployTicks;
+            int pickupTicks=trainTicks-pickupLead;
+            Until(d,BeginLoad(),()=>d.HarvestSample(carrier).WorkTicks==pickupTicks,
+                "No live pickup countdown for the timed raid");
+            var pickup=Actor(d,seat,carrier);
+            Require(pickup.Cargo==0 && pickup.State==Work.Gather && pickup.NodeId==node,
+                "Timed raid did not start from an unpaid extraction");
             int beforeTraining=V().Stock;
             Order(d,seat,Maneuver.Train,post,(int)Hull.Scout);
             var doomed=Actor(d,seat,post).Jobs.Single();
-            OutpostVolley(d,rival,guard,post,doomed.Duration+doomed.DeployTicks);
+            Require(doomed.Duration+doomed.DeployTicks==trainTicks,"Timed raid training quote changed");
+            OutpostVolley(d,rival,guard,post,trainTicks);
             var due=Actor(d,seat,post);
             Require(due.QueueTicks+due.DeployTicks==1 && due.Jobs.Single().Id==doomed.Id,
                 "Scout not due on the next tick");
             var moving=Actor(d,seat,carrier);
-            Require(!At(moving,(depart.X,depart.Y)) && moving.Cargo==depart.Cargo,"Lost in-transit load");
+            Require(!At(moving,(pickup.X,pickup.Y)) && moving.Cargo==config.Load(false) && moving.State==Work.Return &&
+                AtFace(due,(moving.TargetX,moving.TargetY)),"Lost in-transit load or primary receiving face");
             var loaded=V();
             d.Step();
             var loss=ShelterPacket(d,seat);
@@ -376,8 +475,14 @@ namespace Crossing
             // The same worker, pickup, receiving face and finite seam. Wait
             // until a single legal movement step reaches the face. A live shot
             // must terminate there before the credit, preserving the prior fractional credit.
-            int returnTicks=0;
-            (int X,int Y) destination=default, beforeArrival=default;
+            ClearOutpostReceiptShot(d,seat,builder,guard,successorPost,carrier);
+            (int X,int Y) destination=default;
+            (int Ticks,Contact Carrier) LastStep(Duel game)
+            {
+                int begin=game.Tick;
+                Until(game,Leg(carrier,game)+Rate,()=>game.HarvestArrival(carrier),"Never approached the rebuilt depot");
+                return (game.Tick-begin+1,Actor(game,seat,carrier));
+            }
             foreach(bool fire in new[]{false,true})
             {
                 int initial=V().Remaining[node];
@@ -387,23 +492,24 @@ namespace Crossing
                 Require(AtFace(successorPost,face),"Rebuilt receiver unavailable");
                 if(!fire)
                 {
-                    int begin=d.Tick;
-                    Until(d,Leg(carrier)+Rate,()=>
-                    {
-                        var w=d.CrewStepSample(carrier,lead);
-                        long dx=face.TargetX-w.X,dy=face.TargetY-w.Y;
-                        return (dx*dx+dy*dy)*Rate*Rate<=(long)arrival.Speed*arrival.Speed;
-                    },"Never approached the rebuilt depot");
-                    returnTicks=d.Tick-begin+1;
                     destination=face;
-                    var approaching=Actor(d,seat,carrier);
-                    beforeArrival=(approaching.X,approaching.Y);
+                    LastStep(d);
                 }
                 else
                 {
                     Require(face==destination,"Paired return did not use the same loading face");
-                    OutpostVolley(d,rival,guard,carrier,returnTicks);
-                    Require(At(Actor(d,seat,carrier),beforeArrival),"Raid changed the last step before delivery");
+                    // Measure the second trip from its own loaded state. Its
+                    // outbound start can differ from the first trip's start.
+                    var loadedCut=d.CaptureCheckpoint();
+                    var paidControl=Scenario.Staged(loadedCut.Restore());
+                    var (returnTicks,beforeArrival)=LastStep(paidControl);
+                    Require(AtFace(successorPost,(beforeArrival.TargetX,beforeArrival.TargetY)) &&
+                        (beforeArrival.TargetX,beforeArrival.TargetY)==face && Deliver(successorPost,paidControl).ticks==1,
+                        "Matched control did not pay at the same face on the next tick");
+                    OutpostVolley(d,rival,guard,carrier,returnTicks,loadedCut);
+                    var threatened=Actor(d,seat,carrier);
+                    Require(At(threatened,(beforeArrival.X,beforeArrival.Y)) &&
+                        (threatened.TargetX,threatened.TargetY)==face,"Raid changed the last step before delivery");
                 }
                 var last=V();
                 Require(last.Remaining[node]==initial-arrival.Cargo && Actor(d,seat,carrier).Cargo==arrival.Cargo &&
