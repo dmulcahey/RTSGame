@@ -16,24 +16,7 @@ namespace Crossing
         private static Duel OpenPaidBoardingCut(int tick)
         {
             string id=$"ferry-boarding-{tick}";
-            var folder=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
-            ScenarioCase.RequireUnlinked(folder);
-            var leaves=folder.GetFileSystemInfos();
-            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
-                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal)
-                    .SequenceEqual(new[]{"original.rcm","source.json"}))
-                throw new InvalidDataException("Incomplete or unlisted paid boarding boundary source.");
-            var bytes=ScenarioFiles.Read(Path.Combine(folder.FullName,"original.rcm"),1<<20);
-            string authority=ScenarioFiles.Json(new
-            {
-                format=1,origin="simulator-generated",recipe=id,seed=615,draw=120,tick,
-                archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
-            });
-            if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(folder.FullName,"source.json"),1<<20))!=authority)
-                throw new InvalidDataException("Changed boarding boundary source or provenance.");
-            var cut=RecordedMatch.Read(bytes);
-            Require(!cut.Staged && cut.Seed==615 && cut.StartTick==tick && cut.EndTick==tick && cut.InputCount==0,
-                "Expected the exact played boarding cursor without a pending input");
+            var cut=ScenarioCase.OpenOccupied(id,615,tick,false,draw:120);
             var cursor=cut.Open(tick,0);
             var game=cursor.VerifiedGame;
             var own=game.View(BoardingSeat);

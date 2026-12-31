@@ -8,6 +8,73 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Registered simulator inputs only. The test assembly owns the recipe.
+        // Physical scale, rules, survey, mutable world and each seat's knowledge
+        // pass through the real readers. No file or simulation header is imported.
+        internal sealed record OccupiedRows(int Format,int State,int Rules,int Map,string Recipe,
+            int Seed,int Tick,bool Staged,int SnapshotEvery,int FingerprintEvery,
+            int WorldBytes,byte[] World,int ObservationBytes,byte[] Observations);
+
+        private static Duel SituationWorld(MatchStream io,Duel? game)
+        {
+            var scale=RidgeScale.Default;
+            io.Scale=scale;
+            io.Physical(scale);
+            int speed=TransitProfile(io,scale,game?.GuardSpeedMmPerSecond??0);
+            return TransferWorld(io,game,scale,Arena.Ridge,speed,null);
+        }
+
+        private static MatchMark SituationOpening(int tick,byte[] world) =>
+            new MatchMark(tick,0,System.Security.Cryptography.SHA256.HashData(world),null);
+
+        internal OccupiedRows OccupiedInput(string id,int snapshotEvery,int fingerprintEvery)
+        {
+            RequireAuthority();
+            using var world=new MemoryStream();
+            using(var writer=new BinaryWriter(world,System.Text.Encoding.UTF8,true))
+                SituationWorld(new MatchStream(writer),this);
+            byte[] state=world.ToArray();
+            using var known=new MemoryStream();
+            using(var writer=new BinaryWriter(known,System.Text.Encoding.UTF8,true))
+                WindowFacts(new MatchStream(writer),SituationOpening(Tick,state));
+            return new OccupiedRows(1,StateFormat,RidgeConfig.Version,RidgeMap.Version,id,
+                SourceSeed ?? throw new InvalidDataException("Missing situation seed."),Tick,StagedSource,
+                snapshotEvery,fingerprintEvery,state.Length,Pack(state),checked((int)known.Length),Pack(known.ToArray()));
+
+            static byte[] Pack(byte[] values)
+            {
+                using var compressed=new MemoryStream();
+                using(var encoder=new System.IO.Compression.DeflateStream(compressed,
+                    System.IO.Compression.CompressionLevel.Optimal,leaveOpen:true))
+                    encoder.Write(values,0,values.Length);
+                return compressed.ToArray();
+            }
+        }
+
+        internal static Duel OccupiedStart(OccupiedRows rows,string id,int seed,int tick,bool staged)
+        {
+            MatchStream.Check(rows.Format==1 && rows.State==StateFormat &&
+                rows.Rules==RidgeConfig.Version && rows.Map==RidgeMap.Version &&
+                rows.Recipe==id && rows.Seed==seed && rows.Staged==staged && rows.Tick==tick &&
+                rows.SnapshotEvery>0 && rows.FingerprintEvery>0 &&
+                rows.WorldBytes is >0 and <=BlockLimit && rows.ObservationBytes is >0 and <=BlockLimit &&
+                rows.World is {Length:>0} && rows.Observations is {Length:>0},
+                "Wrong occupied situation version, origin or cursor.");
+            var state=RecordedMatch.ExpandCheckpoint(rows.World,rows.WorldBytes);
+            using var world=new BinaryReader(new MemoryStream(state,false));
+            var game=SituationWorld(new MatchStream(world),null);
+            MatchStream.Check(world.BaseStream.Position==world.BaseStream.Length &&
+                game.Tick==tick && (game.SourceSeed==null || game.SourceSeed==seed),"Incorrect occupied situation world.");
+            var disclosures=RecordedMatch.ExpandCheckpoint(rows.Observations,rows.ObservationBytes);
+            using var known=new BinaryReader(new MemoryStream(disclosures,false));
+            game.WindowFacts(new MatchStream(known),SituationOpening(tick,state));
+            MatchStream.Check(known.BaseStream.Position==known.BaseStream.Length,
+                "Extra occupied situation observations.");
+            game.stagedSource=staged;
+            game.recordedSeed=seed;
+            return game;
+        }
+
         // Fixture edits cannot certify the origin of a bare byte restore.
         internal void MarkStagedFixture(int? seed=null)
         {

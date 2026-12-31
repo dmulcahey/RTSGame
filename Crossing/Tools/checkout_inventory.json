@@ -61,6 +61,14 @@
       ]
     },
     "SYNTHETIC_INPUT": {
+      "shared-approach-assigned": [
+        "original.rcm",
+        "source.json"
+      ],
+      "shared-approach-reversed": [
+        "original.rcm",
+        "source.json"
+      ],
       "solo-admin": [
         "original.json",
         "original.rcm",
@@ -3676,7 +3684,7 @@
   },
   "sourceBasis": "f62c7ddb742f600ad759b0ce300b2d15beb67086",
   "checkoutRecordingInputs": {
-    "scenario-examples/paired": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/watch-clock/source.json": "c886d06d61f0ec961d595ab72471fb2addcf1767c10c8c78acd350bfd8128cc6", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.rcm": "6ccea3f1d76c047a7846b3b427a2499a60605d940e685417ce69737ab88ab4e0", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.json": "bd9ba3bb237951f43e4c1fec6d2c83431062d5e27ba4a2024e115aec2f882b4f", "Crossing/Tests/Fixtures/Scenarios/watch-clock/wrong.json": "59400540646b42e2de55a8545500a2843c4f2776a81d693cc42790b20c39e721"}},
+    "scenario-examples/paired": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/watch-clock/source.json": "3006cd5c3322671bafede91d204ecd6f9ed2c8313e69979ac3df42862456fae2", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.rcm": "e9ddf32cede1ee38a3a488e7155f648af8f8dadcea539db1e26f17a7c39d40fd", "Crossing/Tests/Fixtures/Scenarios/watch-clock/original.json": "bd9ba3bb237951f43e4c1fec6d2c83431062d5e27ba4a2024e115aec2f882b4f", "Crossing/Tests/Fixtures/Scenarios/watch-clock/wrong.json": "59400540646b42e2de55a8545500a2843c4f2776a81d693cc42790b20c39e721"}},
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {

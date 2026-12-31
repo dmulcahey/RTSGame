@@ -363,6 +363,14 @@ namespace Crossing
         private static Duel Transfer(MatchStream io, Duel? source, RidgeScaleSnapshot scale, RidgeMap? survey=null)
         {
             Header(io,source,scale,out var arena,out int speed);
+            return TransferWorld(io,source,scale,arena,speed,survey);
+        }
+
+        // Both current checkpoint restoration and the simulator's authored
+        // situations construct the world through the same validated rows.
+        private static Duel TransferWorld(MatchStream io,Duel? source,RidgeScaleSnapshot scale,
+            Arena arena,int speed,RidgeMap? survey)
+        {
             var rules = Setup(io, source, out var roster, out var starts, out bool solo);
             var layers = new RidgeMap.Layers(io, source?.layout, scale, roster, survey);
             MatchStream.Check(layers.Survey.AcceptsRoster(roster.Count),"Incompatible roster and survey.");

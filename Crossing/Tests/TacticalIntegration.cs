@@ -494,24 +494,7 @@ namespace Crossing
         private static void CheckEscortBoundary(EscortBoundary expected)
         {
             string id=$"tactical-escort-boundary-{expected.Profile}";
-            var folder=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
-            ScenarioCase.RequireUnlinked(folder);
-            var leaves=folder.GetFileSystemInfos();
-            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
-                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal)
-                    .SequenceEqual(new[]{"original.rcm","source.json"}))
-                throw new InvalidDataException("Incomplete or unlisted escort boundary source.");
-            byte[] bytes=ScenarioFiles.Read(Path.Combine(folder.FullName,"original.rcm"),1<<20);
-            string authority=ScenarioFiles.Json(new
-            {
-                format=1,origin="simulator-generated",recipe=id,seed=expected.Seed,draw=expected.Draw,
-                tick=expected.Tick,archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
-            });
-            if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(folder.FullName,"source.json"),1<<20))!=authority)
-                throw new InvalidDataException("Changed escort boundary source or provenance.");
-            var recorded=RecordedMatch.Read(bytes);
-            Require(recorded.Staged && recorded.Seed==expected.Seed && recorded.StartTick==expected.Tick &&
-                recorded.EndTick==expected.Tick && recorded.InputCount==0,"Expected the exact recorded pre-failure cut");
+            var recorded=ScenarioCase.OpenOccupied(id,expected.Seed,expected.Tick,true,draw:expected.Draw);
             var cursor=recorded.Open(expected.Tick,0);
             var game=cursor.VerifiedGame;
             Require(cursor.RestoredTick==expected.Tick && cursor.Applied==0 && game.Config.Fog==expected.Fog &&

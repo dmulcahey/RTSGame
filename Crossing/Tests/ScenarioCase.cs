@@ -88,8 +88,97 @@ namespace Crossing
             }
         }
 
+
+        // These occupied cuts were recorded before subsequent gameplay changes.
+        // Their recipes own the exact survey, work in progress and per-seat facts.
+        // Re-running today's controller up to the same tick is not equivalent.
+        private sealed record OccupiedSource(int format,string origin,string recipe,int seed,int tick,
+            int? draw,string? parent,int? applied,string archiveSha256,Duel.OccupiedRows rows);
+
+        private static bool Occupied(string id) => id is
+            "ferry-boarding-15006" or
+            "ferry-boarding-9606" or
+            "shared-approach-assigned" or
+            "shared-approach-reversed" or
+            "shared-opening-haul" or
+            "shared-return-bend" or
+            "tactical-escort-boundary-convoy" or
+            "tactical-escort-boundary-first-fog" or
+            "tactical-escort-boundary-first-open" or
+            "tactical-escort-boundary-unsafe";
+
+        private static OccupiedSource ReadSource(DirectoryInfo folder)
+        {
+            RequireUnlinked(folder);
+            var input=new FileInfo(Path.Combine(folder.FullName,Source));
+            if(!input.Exists || (input.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new InvalidDataException("Missing or linked occupied source.");
+            var bytes=Read(input.FullName,ScriptLimit);
+            var item=JsonSerializer.Deserialize<OccupiedSource>(bytes);
+            if(item==null || item.rows==null || item.format!=2 || item.origin!="simulator-generated" ||
+                !Occupied(folder.Name) || item.recipe!=folder.Name || item.rows.Recipe!=item.recipe ||
+                item.seed!=item.rows.Seed || item.tick!=item.rows.Tick ||
+                (item.draw.HasValue ? item.draw<0 || item.parent!=null || item.applied!=null :
+                    string.IsNullOrEmpty(item.parent) || !(item.applied>0)) ||
+                item.archiveSha256 is not {Length:64} || Text(bytes)!=Json(item))
+                throw new InvalidDataException("Unrecognized occupied situation source.");
+            return item;
+        }
+
+        private static byte[] Recreate(OccupiedSource item)
+        {
+            var r=item.rows;
+            var game=Duel.OccupiedStart(r,item.recipe,item.seed,item.tick,r.Staged);
+            if(item.draw.HasValue && game.StartDraw!=item.draw.Value)
+                throw new InvalidDataException("Wrong occupied situation draw.");
+            using var recorder=game.Record(r.SnapshotEvery,r.FingerprintEvery,seed:item.seed);
+            return recorder.Capture().Encode();
+        }
+
+        private static string PrepareOccupied(string id,string? output)
+        {
+            var item=ReadSource(new DirectoryInfo(Path.Combine("Tests","Fixtures","Scenarios",id)));
+            byte[] bytes=Recreate(item);
+            item=item with {archiveSha256=Hash(bytes).ToLowerInvariant()};
+            string folder=DirectoryFor(Path.Combine(NewFolder("fixture-candidates",output),id));
+            Save(Path.Combine(folder,Archive),bytes);
+            Save(Path.Combine(folder,Source),Encoding.UTF8.GetBytes(Json(item)));
+            VerifySynthetic(folder);
+            return folder;
+        }
+
+        internal static RecordedMatch OpenOccupied(string id,int seed,int tick,bool staged,
+            int? draw=null,string? parent=null,int? applied=null)
+        {
+            var folder=new DirectoryInfo(Path.Combine("Tests","Fixtures","Scenarios",id));
+            var item=ReadSource(folder);
+            if(item.seed!=seed || item.tick!=tick || item.draw!=draw || item.parent!=parent ||
+                item.applied!=applied || item.rows.Staged!=staged)
+                throw new InvalidDataException("Changed occupied situation, perspective or parent cursor.");
+            return DecodeOccupied(folder,item);
+        }
+
+        private static RecordedMatch DecodeOccupied(DirectoryInfo folder,OccupiedSource item,bool recreate=false)
+        {
+            var leaves=folder.GetFileSystemInfos();
+            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
+                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal).SequenceEqual(new[]{Archive,Source}))
+                throw new InvalidDataException("Incomplete or unlisted occupied situation source.");
+            var bytes=Read(Path.Combine(folder.FullName,Archive),ScriptLimit);
+            if(Hash(bytes).ToLowerInvariant()!=item.archiveSha256 ||
+                (recreate && !bytes.AsSpan().SequenceEqual(Recreate(item))))
+                throw new InvalidDataException("Occupied situation does not reproduce its recording.");
+            var cut=RecordedMatch.Read(bytes);
+            if(cut.SnapshotEvery!=item.rows.SnapshotEvery || cut.FingerprintEvery!=item.rows.FingerprintEvery ||
+                cut.Staged!=item.rows.Staged || cut.Seed!=item.seed || cut.StartTick!=item.tick ||
+                cut.EndTick!=item.tick || cut.InputCount!=0)
+                throw new InvalidDataException("Expected the exact recorded zero-command boundary.");
+            return cut;
+        }
+
         internal static string PrepareSynthetic(string id, string? output = null)
         {
+            if(Occupied(id)) return PrepareOccupied(id,output);
             if (id is "combat-archive-issues" or "combat-archive-live-flight-approach")
                 return DuelChecks.PrepareCombatArchive(id, output ?? throw new ArgumentException("Specify a new combat output root."));
             var recipe = SyntheticRecipe.Find(id);
@@ -160,6 +249,19 @@ namespace Crossing
         // and staging. A checksum declared by the candidate is insufficient.
         internal static void VerifySynthetic(string folder)
         {
+            var input=new DirectoryInfo(Path.GetFullPath(folder));
+            if(Occupied(input.Name))
+            {
+                // A submitted recording and its submitted recipe agreeing with
+                // one another cannot establish the origin of either. Check the
+                // reviewed checkout input before constructing any world.
+                var declared=ReadSource(input);
+                var verified=ReadSource(new DirectoryInfo(Path.Combine("Tests","Fixtures","Scenarios",input.Name)));
+                if(Json(declared)!=Json(verified with {archiveSha256=declared.archiveSha256}))
+                    throw new InvalidDataException("Substituted occupied situation recipe.");
+                DecodeOccupied(input,declared,true).Verify();
+                return;
+            }
             var (recipe, archive, _, _) = ReadSynthetic(folder);
             // Refuse unexpected compressed bytes before decoding arbitrary
             // state. Exact reproduction also catches opaque payload changes.

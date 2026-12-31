@@ -101,6 +101,42 @@ namespace Crossing
         {
             string root = Path.Combine(Directory.GetCurrentDirectory(), "Tests", "Fixtures", "Scenarios");
             SyntheticScenarioFixtureChecks(Path.Combine(root, ScenarioCase.ClockFixture), Path.Combine(root, ScenarioCase.AdminFixture));
+            OccupiedSourceControls(root);
+        }
+
+        private static void OccupiedSourceControls(string root)
+        {
+            const string assigned="shared-approach-assigned", reversed="shared-approach-reversed";
+            var area=Directory.CreateTempSubdirectory("crossing-cut-admission-");
+            try
+            {
+                var bundle=Directory.CreateDirectory(Path.Combine(PhysicalFolder(area),assigned)).FullName;
+                var input=Path.Combine(bundle,"source.json");
+                var archive=Path.Combine(bundle,"original.rcm");
+                void Reject(string reason)
+                {
+                    try { ScenarioCase.VerifySynthetic(bundle); }
+                    catch(InvalidDataException error) when(error.Message.Contains(reason,StringComparison.Ordinal)) { return; }
+                    throw new InvalidOperationException("Missed occupied fixture refusal: "+reason);
+                }
+
+                // Same tick, survey and command count. Substitute the entire
+                // opposite arrangement, including a matching archive digest.
+                File.WriteAllBytes(archive,Read(Path.Combine(root,reversed,"original.rcm")));
+                string other=File.ReadAllText(Path.Combine(root,reversed,"source.json"));
+                File.WriteAllText(input,other.Replace(reversed,assigned).Replace("SharedReversed","SharedAssigned"));
+                Reject("Substituted occupied situation recipe");
+                File.Delete(input);
+                File.CreateSymbolicLink(input,Path.Combine(root,assigned,"source.json"));
+                Reject("linked occupied source");
+                File.Delete(input);
+                File.WriteAllBytes(input,Read(Path.Combine(root,assigned,"source.json")));
+                Reject("does not reproduce");
+                File.WriteAllBytes(archive,Read(Path.Combine(root,assigned,"original.rcm")));
+                ScenarioCase.VerifySynthetic(bundle);
+            }
+            finally { area.Delete(true); }
+            Console.WriteLine("PASS occupied source regenerated, linked and mutually substituted inputs rejected");
         }
 
         private static void SyntheticScenarioFixtureChecks(string clock, string admin)

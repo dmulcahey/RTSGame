@@ -995,25 +995,7 @@ namespace Crossing
         private static Duel OpenSharedHaulBoundary(string id,int tick,int applied,
             string parent="ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned")
         {
-            var dir=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
-            ScenarioCase.RequireUnlinked(dir);
-            var leaves=dir.GetFileSystemInfos();
-            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
-                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal)
-                    .SequenceEqual(new[]{"original.rcm","source.json"}))
-                throw new InvalidDataException("Incomplete or unlisted shared opening boundary source.");
-            byte[] bytes=ScenarioFiles.Read(Path.Combine(dir.FullName,"original.rcm"),1<<20);
-            var expected=ScenarioFiles.Json(new
-            {
-                format=1,origin="simulator-generated",recipe=id,seed=68231,tick,
-                parent,applied,
-                archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
-            });
-            if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(dir.FullName,"source.json"),1<<20))!=expected)
-                throw new InvalidDataException("Changed shared opening boundary source.");
-            var cut=RecordedMatch.Read(bytes);
-            Require(!cut.Staged && cut.Seed==68231 && cut.StartTick==tick && cut.EndTick==tick && cut.InputCount==0,
-                "Shared opening boundary must be a pure single-cursor cut");
+            var cut=ScenarioCase.OpenOccupied(id,68231,tick,false,parent:parent,applied:applied);
             return cut.Open(tick,0).VerifiedGame;
         }
 
