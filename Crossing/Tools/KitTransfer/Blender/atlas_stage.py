@@ -85,9 +85,11 @@ def load_stage_code(path):
 
 
 def run_stage(path, source, root, asset, lod, inputs):
+    prior_path = sys.path.copy()
     token = _inputs.set(inputs)
-    sys.path.insert(0, str(path.parent))
     try:
+        sys.path.insert(0, str(path.parent))
         _load(path, source)['stage'](root, asset, lod)
     finally:
+        sys.path[:] = prior_path
         _inputs.reset(token)

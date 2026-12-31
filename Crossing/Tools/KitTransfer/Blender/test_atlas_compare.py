@@ -11,7 +11,7 @@ from types import ModuleType
 import unittest
 from unittest.mock import patch
 from atlas_compare import ROOT, fit, options
-from atlas_stage import comparison_catalogue, checked_source, run_stage
+from atlas_stage import comparison_catalogue, checked_source, load_stage_code, run_stage
 
 
 class ComparisonLevels(unittest.TestCase):
@@ -84,14 +84,27 @@ class HeavyStageInputs(unittest.TestCase):
             source = checked_source(stage, inputs)
             original = policy.read_bytes()
             with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()):
+                previous = sys.path.copy()
+                # A later import in the same interpreter must not see an earlier stage's directory.
+                probe = b"import sys\ndef stage(root, asset, lod): root.append(sys.path[0])"
+                entries = []
+                run_stage(root/"probe.py", probe, entries, "probe", 0, inputs)
+                self.assertEqual(entries, [str(root)])
+                self.assertEqual(sys.path, previous)
+                with self.assertRaisesRegex(ValueError, "reviewed Atlas case"):
+                    load_stage_code(policy)
                 for asset in ("CU-N14", "FS-N12"):
                     with self.subTest(asset=asset):
                         policy.write_bytes(original + b"raise AssertionError('changed catalogue executed')\n")
                         with self.assertRaisesRegex(ValueError, "Missing or changed Atlas stage"):
                             run_stage(stage, source, root, asset, 0, inputs)
+                        self.assertEqual(sys.path, previous)
                         policy.write_bytes(original)
                         with self.assertRaisesRegex(RuntimeError, re.escape(str(root))):
                             run_stage(stage, source, root, asset, 0, inputs)
+                        self.assertEqual(sys.path, previous)
+                        with self.assertRaisesRegex(ValueError, "reviewed Atlas case"):
+                            load_stage_code(policy)
 
 
 class Registration(unittest.TestCase):
