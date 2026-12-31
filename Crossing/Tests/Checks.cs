@@ -52,7 +52,7 @@ internal static partial class Checks
         DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
         DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
         DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
-        Scenario.SituationChecks, DuelChecks.PendingGestureChecks
+        Scenario.SituationChecks, DuelChecks.PendingGestureChecks, DuelChecks.QueuedIntentBoundary
     };
 
     private static Action[] RoleProbes() => new Action[]

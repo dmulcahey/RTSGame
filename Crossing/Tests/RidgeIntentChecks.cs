@@ -712,6 +712,58 @@ namespace Crossing
             Console.WriteLine("PASS paused queue, replay, branch, identity, replacement, capacity, Stop and reset");
         }
 
+        internal static void QueuedIntentBoundary()
+        {
+            var d = IntentMatch();
+            using var capture = Scenario.Record(d, 7, 3);
+            int id = d.SpanFixture(0, Hull.Patrol, 0, -7600);
+            int y = d.View(0).Layout.MainY;
+            d.Step();
+            Order(d, 0, Maneuver.Stance, id, (int)FirePolicy.Hold);
+            var first = new Directive(Maneuver.March, id, OriginX - 5900, y, flags:Direct | Exact);
+            var repeat = new Directive(Maneuver.March, id, OriginX - 3500, y, flags:Direct | Append);
+            var last = new Directive(Maneuver.March, id, first.X, y, flags:Direct | Append);
+            int limit = DirectiveCodec.QueueLimit;
+            var expected = Enumerable.Repeat(repeat, limit - 1).Append(last).ToArray();
+            Require(d.Apply(0, first), "Initial route was refused");
+            for (int i = 0; i < expected.Length; i++)
+                Require(d.Apply(0, expected[i], out var accepted) && accepted.Stage == RidgeOrderStage.Queued &&
+                    accepted.Pending == i + 1, $"Legal queued leg {i + 1} was refused or miscounted");
+            var before = Actor(d, 0, id);
+            Require(before.Orders.SequenceEqual(expected), "Accepted route changed the ordered legs");
+            Require(!d.Apply(0, repeat, out var refused) && refused.Stage == RidgeOrderStage.Refused &&
+                refused.Reason == RidgeReason.QueueFull, "First over-budget append was not explicitly refused");
+            var after = Actor(d, 0, id);
+            Require(after.Orders.SequenceEqual(expected) && after.State == before.State && after.Fire == before.Fire &&
+                after.Flags == before.Flags && after.TargetX == before.TargetX && after.TargetY == before.TargetY,
+                "Refused append changed the active route, queued legs or fire policy");
+
+            SeatPacket(d.View(0), out var owner);
+            SeatPacket(d.View(1), out var guest);
+            var own = owner.ReportedContact(id);
+            var other = guest.ReportedContact(id);
+            Require(own != null && own.Orders.SequenceEqual(expected) && own.Flags == before.Flags &&
+                other != null && other.Orders.Length == 0 && other.Flags == OrderFlags.None,
+                "Seat packets lost an accepted leg or disclosed the private route");
+
+            var checkpoint = d.SaveState();
+            var recorded = RecordedMatch.Read(capture.Capture().Encode());
+            recorded.Verify();
+            foreach (var copy in new[] { Duel.RestoreState(checkpoint, d.Scale), recorded.Fork(d.Tick) })
+            {
+                Require(copy.SaveState().SequenceEqual(checkpoint) && Actor(copy, 0, id).Orders.SequenceEqual(expected),
+                    "Restore or replay changed the route at capacity");
+                Until(copy, limit + Rate * 20, () => Actor(copy, 0, id).Orders.Length == 0,
+                    "Activate the distinct last queued leg");
+                var active = Actor(copy, 0, id);
+                Require(At(active, (repeat.X, repeat.Y)) && active.TargetX == last.X && active.TargetY == last.Y,
+                    "The final leg did not activate after the preceding waypoint");
+                Until(copy, Rate * 20, () => At(Actor(copy, 0, id), (last.X, last.Y)),
+                    "Reach the distinct last queued waypoint");
+            }
+            Console.WriteLine($"PASS queued intent through {limit} legs, refusal, seat reports, restore and replay");
+        }
+
         private static void MovementIntent()
         {
             var d = IntentMatch();

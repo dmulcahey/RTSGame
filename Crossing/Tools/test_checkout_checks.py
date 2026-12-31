@@ -61,7 +61,8 @@ class Dispatch(unittest.TestCase):
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_ROLES": ("DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
                             "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery"),
-            "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks", "DuelChecks.RecordingChecks"),
+            "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks",
+                          "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
