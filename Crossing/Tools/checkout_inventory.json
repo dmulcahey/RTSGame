@@ -1545,7 +1545,7 @@
     ["tool:public/scenarios/ScenarioCommand/help", "Crossing/Tests/ScenarioCommand.cs", "Tests/ScenarioCommand.cs:14-61", "ordinary", {"provider": "scenario-examples", "witness": "Compiled Checks scenario help"}],
     ["tool:public/scenarios/ScenarioCommand/list", "Crossing/Tests/ScenarioCommand.cs", "Checks.Suites", "ordinary", {"provider": "scenario-examples", "witness": "Tools/scenario.sh list"}],
     ["tool:public/scenarios/ScenarioCommand/list-json", "Crossing/Tests/ScenarioCommand.cs", "Checks.Suites", "ordinary", {"provider": "scenario-examples", "witness": "Tools/scenario.sh list --json"}],
-    ["tool:public/scenarios/ScenarioCommand/suite", "Crossing/Tests/ScenarioCommand.cs", "Checks.Suite", "ordinary", {"provider": "scenario-examples", "witness": "Tools/scenario.sh suite BOARD_LIBRARY"}],
+    ["tool:public/scenarios/ScenarioCommand/suite", "Crossing/Tests/ScenarioCommand.cs", "Checks.Suite", "ordinary", {"provider": "scenario-examples", "witness": "Tools/scenario.sh suite WATCH_READBACK plus an unknown suite refusal"}],
     ["tool:public/scenarios/ScenarioCommand/rules", "Crossing/Tests/ScenarioCommand.cs", "ScenarioRules.Describe", "ordinary", {"provider": "scenario-examples", "witness": "rules --rules FILE"}],
     ["tool:public/scenarios/ScenarioCommand/rules-export", "Crossing/Tests/ScenarioCommand.cs", "ScenarioRules.Describe", "ordinary", {"provider": "scenario-examples", "witness": "rules --key capacity --output FILE"}],
     ["tool:public/scenarios/ScenarioCommand/local-settings", "Crossing/Tests/ScenarioCommand.cs", "ScenarioLocalSettings.Print", "ordinary", {"provider": "scenario-examples", "witness": "local-settings with and without --batch 1 --file FILE"}],

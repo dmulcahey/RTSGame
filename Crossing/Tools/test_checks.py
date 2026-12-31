@@ -618,9 +618,21 @@ set -eu
 [[ "$1" == -B ]]
 if [[ "$2" == - ]]; then
   cat >/dev/null
+  if [[ "$3" == "$TMPDIR/examples" ]]; then
+    printf '%064d' 1 > "$TMPDIR/examples/game.sha256"
+  fi
   exit 0
 fi
-[[ "$2" == "$PWD/Tools/positions.py" && "$4" == --import-issue ]]
+[[ "$2" == "$PWD/Tools/positions.py" ]]
+if [[ "$4" != --import-issue ]]; then
+  [[ "$3" == "$TMPDIR/examples/position.json" ]]
+  if [[ "$4" == --find && "$5" == 'not in this index' ]]; then
+    echo 'Unknown, repeated or unmatched position'
+    exit 1
+  fi
+  echo "$4" >> "$TMPDIR/routes"
+  exit 0
+fi
 printf '%s\n' "${3##*/}" >> "$TMPDIR/position-trace"
 case "${3##*/}" in
   PositionIssue) exit 0;;
@@ -655,6 +667,16 @@ case "$1" in
     cp "$BUNDLES/watch-clock/original.json" "$cases/clock.json"
     cp "$BUNDLES/solo-admin/original.json" "$cases/admin.json"
     cp "$BUNDLES/watch-clock/wrong.json" "$cases/wrong.json";;
+  --help) echo 'batch --out NEW_FOLDER';;
+  verify)
+    if [[ "$2" == "$cases/game.rcm" ]]; then
+      if [[ "$CROSSING_MENU_REPLAY_SHA256" == "$(printf '%064d' 0)" ]]; then
+        echo 'Changed menu recording before replay'
+        exit 1
+      fi
+      [[ "$CROSSING_MENU_REPLAY_SHA256" == "$(printf '%064d' 1)" ]]
+      cat "$cases/branches/history/output.log"
+    fi;;
   record) printf 'history' > "${!#}";;
   run)
     if [[ "${!#}" == "$cases/first" ]]; then
@@ -665,7 +687,8 @@ case "$1" in
   batch)
     if [[ "${!#}" == branches ]]; then
       [[ "$PWD" == "$cases" && -s game.rcm && -s branches.json ]]
-      mkdir -p branches/at-89
+      mkdir -p branches/at-89 branches/history
+      echo '{}' > branches/history/output.log
       echo '{}' > branches/at-89/output.log
     elif [[ "${!#}" == children ]]; then
       [[ "$PWD" == "$cases" && -s children.json && -s branches/at-89/output.log ]]
@@ -679,7 +702,9 @@ case "$1" in
       echo seal > "${!#}/receipt.sha256"
     elif [[ "$*" == *"plan.json"* || "$2" == "--retry" ]]; then
       attempt=failed
-      if [[ "$2" == "--retry" ]]; then attempt=retry; fi
+      if [[ "$2" == "--retry" ]]; then
+        if [[ "$4" == --first ]]; then attempt=retry; else attempt=retry-all; fi
+      fi
       trap 'printf "%s %s\n" "$attempt" "$?" >> "$TMPDIR/batches"' EXIT
       if [[ "$fault" == "$attempt-success" ]]; then exit 0; fi
       if [[ "$fault" == interrupt ]]; then exit 130; fi
@@ -715,7 +740,9 @@ esac
                              ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
                 "fixture list suite suite rules rules local-settings local-settings record batch batch replay list "
-                "batch batch run record run run regress batch batch").split())
+                "batch batch run record run run regress batch batch batch --help record record record record "
+                "verify verify verify verify record verify run replay verify verify").split())
+            self.assertEqual((work/"routes").read_text().splitlines(), ["--watch-plan", "--find", "checkout-stop"])
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
             self.assertIn("--jobs 1", calls[14])
             self.assertEqual(calls[13], "batch --no-build --plan comparison.json --out batch")
@@ -728,8 +755,9 @@ esac
                 {"key": "at-89", "args": ["replay", "game.rcm", "--at", "89"]},
             ])
             self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[18])
-            self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
-            self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1"])
+            self.assertEqual(calls[21], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
+            self.assertEqual(calls[22], f"batch --retry {cases}/failed/receipt.json --out {cases}/retry-all")
+            self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1", "retry-all 1"])
             rows = json.loads((cases / "branches.json").read_text())
             self.assertEqual([r["key"] for r in rows], ["history", "at-89", "west-window", "control", "fresh"])
             self.assertEqual([r["args"][-1] for r in rows[-2:]], ["recorded", "both"])
@@ -756,7 +784,8 @@ esac
         self.assertEqual(run("recreated").returncode, 0)
         self.assertTrue((self.root / "recreated/examples/again/receipt.sha256").is_file())
         for fault in ("good", "interrupt", "duplicate", "failed-success", "failed-unsealed", "failed-missing",
-                      "retry-success", "retry-unsealed", "retry-missing"):
+                      "retry-success", "retry-unsealed", "retry-missing",
+                      "retry-all-success", "retry-all-unsealed", "retry-all-missing"):
             with self.subTest(fault=fault):
                 work = self.root / fault
                 cases = work / "examples"
@@ -773,16 +802,17 @@ esac
                     self.assertFalse((work / "batches").exists())
                     continue
                 expected = {"interrupt": ["failed 130"], "failed-success": ["failed 0"],
-                            "retry-success": ["failed 1", "retry 0"]}
+                            "retry-success": ["failed 1", "retry 0"],
+                            "retry-all-success": ["failed 1", "retry 1", "retry-all 0"]}
                 self.assertTrue((work / "batches").is_file(), result.stdout)
                 self.assertEqual((work / "batches").read_text().splitlines(),
-                                 expected.get(fault, ["failed 1", "retry 1"]))
+                                 expected.get(fault, ["failed 1", "retry 1", "retry-all 1"]))
                 if fault not in expected:
-                    for attempt in ("failed", "retry"):
+                    for attempt in ("failed", "retry", "retry-all"):
                         batch = cases / attempt
                         self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
                         self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
-        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 22)
+        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 38)
 
     def example_comparison(self, history, point, name, prior=None, *, variant=None,
                            layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",
