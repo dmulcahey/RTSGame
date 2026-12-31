@@ -233,15 +233,16 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(len(mapped) == len(bindings) and {(root, name) for root, name, _ in mapped} == bindings.keys(),
                       "Missing, duplicate or misbound reviewed gameplay selector")
     fixed = [(root, name, kind) for root, name, _, kind, outcome in catalogue["fixedManagedCases"] if outcome]
-    unbound = [(root, name, kind) for root, candidates, direct in review["unbound"]
-               for kind, names in ((eligible, candidates), (short, direct)) for name in names]
+    # The original review lists these predicates independently of the later dispatcher bindings.
+    additional = [(root, name, kind) for root, candidates, direct in review["unbound"]
+                  for kind, names in ((eligible, candidates), (short, direct)) for name in names]
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
-    cases = mapped + fixed + unbound + whole
+    cases = mapped + fixed + additional + whole
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
     workspace.require(len({(root, name) for root, name, _ in cases}) == len(cases)
                       and all(root in frozen and admissions[root] == "ordinary" and name and kind in classes
                               for root, name, kind in cases)
-                      and not ({root for root, _, _ in whole} & {root for root, _, _ in mapped + fixed + unbound}),
+                      and not ({root for root, _, _ in whole} & {root for root, _, _ in mapped + fixed + additional}),
                       "Duplicate or misbound original gameplay case")
     counts = {"eligibleCandidates": sum(kind == eligible for _, _, kind in cases),
               "shortDirect": sum(kind == short for _, _, kind in cases)}
@@ -249,9 +250,40 @@ def reviewed_gameplay(catalogue, admissions):
                       "Missing or reclassified reviewed gameplay case")
     route = "case:public/SHARED_ROUTE/SharedRouteChecks.Run"
     children = review["childSelectors"]
-    expected = {(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route}
-    workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == expected,
+    shared = [(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route]
+    supplied_shared = [tuple(row) for row in children if row[0] == route]
+    workspace.require(len(supplied_shared) == len(shared) and set(supplied_shared) == set(shared),
                       "Missing, duplicate or misbound reviewed Shared Route case")
+    # FixedSalvage's numbered selectors follow the order of the original five occupied samples.
+    salvage = ("0-F-F-F", "0-T-F-F", "1-T-F-F", "1-T-F-T", "1-F-T-F")
+    expected = list(shared)
+    roster = {"FieldRelations/Dislodge": "FieldRelations.Dislodge", "FieldRelations/Sweep": "FieldRelations.Sweep",
+              "RosterRelations/matched-scan-indexed": "RosterRelations", "RosterTruce/withdrawal": "RosterTruce.Withdrawal",
+              "RosterTruce/hq-loss": "RosterTruce.HqLoss", "RosterTruce/pending-shot": "RosterTruce.PendingShot"}
+    roster_fixed = [case for case in fixed if case[0].split("/")[1] in {"ROSTER_COMBAT", "ROSTER_LIFETIME"}]
+    for root, name, _ in additional + roster_fixed:
+        _, provider, owner = root.split("/", 2)
+        if provider not in scenario.OWNER_BOUND_CASE_SUITES:
+            continue
+        method, _, variant = name.partition("/")
+        suffix = roster.get(name, name) if provider == "ROSTER_COMBAT" else method
+        if provider == "TIMELINE" or method == "FieldProject":
+            suffix += "Checks"
+        if method == "FixedSalvage":
+            workspace.require(variant in salvage, f"Unknown original salvage sample {name}")
+            suffix += f".{salvage.index(variant)}"
+        elif variant and provider != "ROSTER_COMBAT":
+            seat = re.fullmatch(r"seat-([01])", variant)
+            workspace.require(seat is not None, f"Unknown reviewed seat variant {name}")
+            suffix += f".Seat{seat[1]}"
+        workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
+                          f"Unregistered reviewed gameplay selector for {root}/{name}")
+        expected.append((root, name, f"{provider}.{suffix}"))
+    workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == set(expected),
+                      "Missing, duplicate or misbound reviewed gameplay case selector")
+    bindings.update({(root, name): selector for root, name, selector in expected})
+    workspace.require({bindings[(root, name)] for root, name, _ in roster_fixed} == REVIEWED_ROSTER_OUTCOMES.keys(),
+                      "A reviewed roster predicate lacks an exact outcome reader")
     contention = review["contentionReadback"]
     pairs = [re.fullmatch(r"case:public/CONTENTION_([1-9][0-9]*)/DuelChecks\.Contention_\1", root)
              for root, _, _ in whole]
@@ -262,8 +294,12 @@ def reviewed_gameplay(catalogue, admissions):
                       and all(type(pair) is int and str(pair) in pair_ids
                               for pair in contention["shiftedPairs"]),
                       "Invalid reviewed Contention evidence binding")
-    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(mapped) + len(children) + len(pairs),
-                wholeSelectorOnly=len(whole) - len(pairs), unboundChildren=len(fixed) + len(unbound) - len(children),
+    bindings.update({(root, name): root.split("/")[1] for (root, name, _), match in zip(whole, pairs, strict=True) if match})
+    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(bindings),
+                wholeSelectorOnly=len(whole) - len(pairs), unboundChildren=len(cases) - len(bindings),
+                caseBindings=[dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
+                                   execution="not-selected" if (root, name) in bindings else "unbound")
+                              for root, name, kind in cases],
                 reviewedRoots=sorted({root for root, _, _ in cases}),
                 heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
                 dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
@@ -501,7 +537,31 @@ def verify_contention_readback(path, provider, review):
                       reason)
 
 
-def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None):
+REVIEWED_ROSTER_OUTCOMES = {
+    "ROSTER_COMBAT.FieldRelations.Dislodge": (r"PASS Dislodge relations, controller authority, changed target and replay",),
+    "ROSTER_COMBAT.FieldRelations.Sweep": (r"PASS Sweep relations, controller authority, changed target and replay",),
+    "ROSTER_COMBAT.EscortRelations": (r"PASS escort cues distinguish hostile, neutral and allied weapons",),
+    "ROSTER_COMBAT.RosterFocus": (r"PASS explicit hostile target, actual impact and private source redaction",),
+    "ROSTER_COMBAT.RosterRelations": (r"PASS allies and neutral protected from target selection, indexed=False",
+                                     r"PASS allies and neutral protected from target selection, indexed=True"),
+    "ROSTER_COMBAT.RosterCrossfire": (r"PASS allied attack refused and live crossfire intercepted by the ally",),
+    "ROSTER_COMBAT.RosterTruce.Withdrawal": (r"PASS private truce, last hostile withdrawal, neutral draw and replay seek",),
+    "ROSTER_COMBAT.RosterTruce.HqLoss": (r"PASS last hostile HQ, (?:0|[1-9][0-9]*) defending shots and neutral draw",),
+    "ROSTER_COMBAT.RosterTruce.PendingShot": (r"PASS final live shot, neutral draw and private packets across restore",),
+    "ROSTER_COMBAT.RosterElimination": (r"PASS elimination revokes commands while surviving opponents exchange fire",),
+    "ROSTER_COMBAT.RosterMutualDestruction": (r"PASS simultaneous lethal impacts settle as a draw",),
+    "ROSTER_LIFETIME.service-event-age": (r"PASS 8 seats, read-independent service expiry and retained cuts",),
+}
+
+
+def verify_reviewed_roster_outcomes(path, selector):
+    patterns = REVIEWED_ROSTER_OUTCOMES[selector]
+    lines = path.read_text().splitlines()
+    observed = [i for line in lines for i, pattern in enumerate(patterns) if re.fullmatch(pattern, line)]
+    workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
+
+
+def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
@@ -525,7 +585,7 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             elif provider == "ACTION_QUERY":
                 verify_migrated_cases(jobs, catalogue, provider)
             elif provider == "SHARED_ROUTE":
-                expected = {selector for _, _, selector in review["childSelectors"]}
+                expected = {selector for _, _, selector in review["childSelectors"] if selector.startswith(provider + ".")}
                 workspace.require(expected <= {job["key"] for job in jobs} and
                                   all(job["suite"] == provider for job in jobs),
                                   "Compiled Shared Route cases omit or substitute a reviewed case")
@@ -536,6 +596,10 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
             scenario.verify_families(path.parent / provider, jobs, outcome)
+            for job in jobs:
+                selector = job["key"]
+                if selector in REVIEWED_ROSTER_OUTCOMES:
+                    verify_reviewed_roster_outcomes(path.parent / provider / "parts" / selector / "output.log", selector)
             if managed_execution is not None:
                 reused = {job["key"] for job, ticket in zip(jobs, outcome["tickets"], strict=True)
                           if "reused" in ticket}
@@ -544,10 +608,21 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     job["key"]: dict(status="reused" if job["key"] in reused else "passed",
                                      resourceClass=job["resource"], timing=metrics.get(job["key"]))
                     for job in jobs})
+    verified_whole = set()
     for root in review["wholeShortDirect"]:
         provider = root.split("/")[1]
         if provider in results:
             verify_contention_readback(Path(results[provider]["evidence"]), provider, review["contentionReadback"])
+            verified_whole.add(provider)
+    if reviewed is not None:
+        for case in reviewed["caseBindings"]:
+            selector = case["selector"]
+            if selector in verified_whole:
+                case["execution"] = "passed"
+            elif selector and managed_execution is not None:
+                provider = case["root"].split("/")[1]
+                if provider in managed_execution:
+                    case["execution"] = managed_execution[provider]["cases"][selector]["status"]
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
                     "passed" if row["provider"] in results else "not-selected")
@@ -716,7 +791,7 @@ def main():
         command(root, *args, "--out", folder, env=env)
         results = verify_dispatch(folder, expected, root, seal)
         report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked, catalogue,
-                                                    managed_execution=coverage["execution"])
+                                                    managed_execution=coverage["execution"], reviewed=gameplay)
     if opts.editor_role:
         report["editorOutcomes"] = run_editor_roles(root, opts.editor_role, env, opts.run_dir)
     workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during execution")
@@ -729,7 +804,9 @@ def main():
                                       total=editor_roles[role]["leaves"], passed=editor_roles[role]["leaves"])
                                   for role in editor_roles)
                           and list(results) == portable
-                          and all(value in {"passed", "held"} for value in report["nonSuiteOutcomes"].values()),
+                          and all(value in {"passed", "held"} for value in report["nonSuiteOutcomes"].values())
+                          and all(row["status"] == "passed" for provider in coverage["execution"].values()
+                                  for row in provider["cases"].values()),
                           "Portable aggregate is incomplete")
     scenario.atomic(report_path, report)
     if opts.mode == "affected":

@@ -58,7 +58,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (79, 34, 45))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (20, 0, 59, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (63, 0, 16, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -108,6 +108,7 @@ class Dispatch(unittest.TestCase):
 
         self.check_action_query_ticket_join(catalogue)
         self.check_reviewed_gameplay_bindings(catalogue, items)
+        self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
 
     def check_reviewed_gameplay_bindings(self, catalogue, items):
@@ -138,6 +139,63 @@ class Dispatch(unittest.TestCase):
         shared["reviewedGameplayDue"]["childSelectors"][0][2] = "SHARED_ROUTE.BerthOrders"
         with self.assertRaisesRegex(ValueError, "misbound reviewed Shared Route case"):
             checkout.inventory(shared, items)
+
+        def cargo(rows):
+            return [i for i, (root, predicate, _) in enumerate(rows)
+                    if root == "case:public/CARGO_PROJECTION/DuelChecks.CargoProjection"
+                    and predicate in {"FixedSalvage/0-F-F-F", "FixedSalvage/0-T-F-F"}]
+
+        for fault in ("missing", "duplicate", "swapped"):
+            bad = deepcopy(catalogue)
+            children = bad["reviewedGameplayDue"]["childSelectors"]
+            first, second = cargo(children)
+            if fault == "missing":
+                children.pop(first)
+            elif fault == "duplicate":
+                children[second] = children[first]
+            else:
+                children[first][2], children[second][2] = children[second][2], children[first][2]
+            with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector"):
+                checkout.inventory(bad, items)
+
+        lost = deepcopy(catalogue)
+        lost["managedProbeChildren"]["DuelChecks.FieldProjectChecks"].remove("FieldProjectChecks.Seat1")
+        with self.assertRaisesRegex(ValueError, "Unregistered reviewed gameplay selector"):
+            checkout.inventory(lost, items)
+
+    def check_reviewed_roster_outcomes(self, catalogue, items):
+        combat, lifetime = "ROSTER_COMBAT", "ROSTER_LIFETIME"
+        witnesses = {
+            (combat, "FieldRelations.Dislodge"): ("Dislodge relations, controller authority, changed target and replay",),
+            (combat, "FieldRelations.Sweep"): ("Sweep relations, controller authority, changed target and replay",),
+            (combat, "EscortRelations"): ("escort cues distinguish hostile, neutral and allied weapons",),
+            (combat, "RosterFocus"): ("explicit hostile target, actual impact and private source redaction",),
+            (combat, "RosterRelations"): ("allies and neutral protected from target selection, indexed=False",
+                                         "allies and neutral protected from target selection, indexed=True"),
+            (combat, "RosterCrossfire"): ("allied attack refused and live crossfire intercepted by the ally",),
+            (combat, "RosterTruce.Withdrawal"): ("private truce, last hostile withdrawal, neutral draw and replay seek",),
+            (combat, "RosterTruce.HqLoss"): ("last hostile HQ, 0 defending shots and neutral draw",),
+            (combat, "RosterTruce.PendingShot"): ("final live shot, neutral draw and private packets across restore",),
+            (combat, "RosterElimination"): ("elimination revokes commands while surviving opponents exchange fire",),
+            (combat, "RosterMutualDestruction"): ("simultaneous lethal impacts settle as a draw",),
+            (lifetime, "service-event-age"): ("8 seats, read-independent service expiry and retained cuts",),
+        }
+        selectors = {f"{provider}.{suffix}" for provider, suffix in witnesses}
+        _, _, _, reviewed = checkout.inventory(catalogue, items)
+        self.assertEqual({row["selector"] for row in reviewed["caseBindings"]
+                          if row["root"].split("/")[1] in {combat, lifetime}}, selectors)
+        log = self.folder / "roster-outcomes.log"
+        for (provider, suffix), outcomes in witnesses.items():
+            selector = f"{provider}.{suffix}"
+            lines = tuple(f"PASS {outcome}\n" for outcome in outcomes)
+            def verify(rows):
+                log.write_text("PASS generic family completion\n" + "".join(rows))
+                checkout.verify_reviewed_roster_outcomes(log, selector)
+
+            verify(lines)
+            for damaged in (lines[:-1], lines + lines[-1:], lines[:-1] + ("PASS another roster case\n",)):
+                with self.assertRaisesRegex(ValueError, "original roster outcomes"):
+                    verify(damaged)
 
     def test_dispatch_coverage_keeps_original_routes_and_saved_cases_distinct(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -328,7 +386,7 @@ class Dispatch(unittest.TestCase):
         args = ["suite", provider]
         names = {provider: {"host": False}}
 
-        def verify(folder, selectors, *, duplicate=False, worker_width=1):
+        def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None):
             run = folder / "suites"
             row = dict(key=provider, args=args, inputs={})
             jobs, completed = [], {}
@@ -337,6 +395,8 @@ class Dispatch(unittest.TestCase):
                 ticket = checkout.scenario.fingerprint([key, index])
                 jobs.append(dict(key=key, suite=provider, ticket=ticket, command=["--suite-jobs", provider],
                                  resource="native"))
+                if provider == "DUE_WORK":
+                    jobs[-1]["owner"] = "DuelChecks.DueWorkChecks"
                 log = run / provider / "parts" / key / "output.log"
                 log.parent.mkdir(parents=True)
                 log.write_text(f"PASS {selector}\nFAMILY {key} passed elapsed_us=12\n"
@@ -345,6 +405,8 @@ class Dispatch(unittest.TestCase):
                 completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
                                          started=0, ended=1, timing={},
                                          simulation=checkout.scenario.simulation(log.parent, False, []))
+                if selector == reused:
+                    completed[ticket]["reused"] = str(self.folder / "previous" / "receipt.json")
             item = (None, row, run, None, names, {}, args)
             outcome = checkout.scenario.joined_family(item, jobs, completed).row
             issued = jobs[:-1] + [jobs[0]] if duplicate else jobs
@@ -354,11 +416,19 @@ class Dispatch(unittest.TestCase):
             (folder / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(receipt))))
             results = {provider: dict(log=outcome["log"])}
             execution = {}
-            non_suite = checkout.verify_non_suite(folder, results, {}, {}, catalogue, managed_execution=execution)
+            admissions = {row[0]: row[4] for row in catalogue["managedRoutes"]}
+            reviewed = checkout.reviewed_gameplay(catalogue, admissions)
+            non_suite = checkout.verify_non_suite(folder, results, {}, {}, catalogue, managed_execution=execution,
+                                                 reviewed=reviewed)
             self.assertEqual(execution[provider]["workerWidthLimit"], worker_width)
             self.assertEqual(set(execution[provider]["cases"]), {f"{provider}.{selector}" for selector in selectors})
-            self.assertTrue(all(row == dict(status="passed", resourceClass="native", timing=None)
-                                for row in execution[provider]["cases"].values()))
+            self.assertEqual(execution[provider]["cases"], {
+                f"{provider}.{selector}": dict(status="reused" if selector == reused else "passed",
+                                               resourceClass="native", timing=None) for selector in selectors})
+            if reused:
+                case, = (row for row in reviewed["caseBindings"] if row["selector"] == f"{provider}.{reused}")
+                self.assertEqual(case["execution"], "reused")
+                self.assertFalse(reviewed["allDueResolved"])
             return non_suite
 
         self.assertEqual(verify(self.folder / "action-complete", accepted), {})
@@ -378,6 +448,15 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(verify(self.folder / "shared-complete", shared[::-1]), {})
         with self.assertRaisesRegex(ValueError, "Shared Route cases omit or substitute"):
             verify(self.folder / "shared-omitted", shared[1:])
+        provider = "DUE_WORK"
+        args = ["suite", provider]
+        names = {provider: {"host": False}}
+        due = ("RecordedFieldOrders", "PreparationGraph", "PreparationCancellation", "StandingProducers.Seat0",
+               "StandingProducers.Seat1", "IdleDueWork", "PaidDueWork", "FieldSelection", "PartialCasualtyTail",
+               "PackedCasualtyTail", "LinkedProducerDeaths", "StaleMembership")
+        self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork"), {})
+        with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+            verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"))
 
     def test_missing_seal_or_different_invocation(self):
         for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):
