@@ -760,12 +760,28 @@ namespace Crossing
             int budget=400000*Duel.Rate/speed;
             long detour=Approach(0)+Approach(1)+(long)Math.Ceiling(map.Deck(remote).Length);
             long outbound=budget+detour*Duel.Rate/speed;
+            var previous=d.CrewStepSample(load,guard);
             for(int tick=0;tick<outbound;tick++)
             {
                 d.Step();
                 var p=d.CrewStepSample(load,guard);
-                Require((p.Cargo==7 ? p.Stock==cfg.StartAlloy : p.Cargo==0 && p.Stock==cfg.StartAlloy+7)
-                    && p.Escort==load && p.Free && p.InSight,$"Load or screen lost {d.Tick} {p}");
+                if(!((p.Cargo==7 ? p.Stock==cfg.StartAlloy : p.Cargo==0 && p.Stock==cfg.StartAlloy+7)
+                    && p.Escort==load && p.Free && p.InSight))
+                {
+                    var physical=d.OccupiedFixtureGround;
+                    var known=d.View(bank).Layout;
+                    bool CarrierStep(RidgeMap ground)=>ground.FireLine(previous.GX,previous.GY,p.X,p.Y);
+                    bool GuardStep(RidgeMap ground)=>ground.FireLine(p.GX,p.GY,previous.X,previous.Y);
+                    bool Both(RidgeMap ground)=>ground.FireLine(p.GX,p.GY,p.X,p.Y);
+                    var route=d.OrderedNorth(load);
+                    throw Scenario.Assertion($"Load or screen lost on {physical.Code} seat {bank} fog={fog}, tick {d.Tick}: " +
+                        $"previous {previous}, current {p}; physical rays carrier {CarrierStep(physical)}, " +
+                        $"guard {GuardStep(physical)}, both {Both(physical)}; known rays carrier {CarrierStep(known)}, " +
+                        $"guard {GuardStep(known)}, both {Both(known)}; main {entry} open={known.Open(entry)}, " +
+                        $"detour {remote} open={known.Open(remote)}, remaining waypoints {route.Length}, next {(route.Length>0 ? route[0] : default)}",
+                        "Keep the intact load or credit it once, and keep the same free escort in sight");
+                }
+                previous=p;
                 if(p.Status==Standby.Stalled) stalls++;
                 if(loadCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,remote,p.X,p.Y))
                     loadCross=d.Tick;
