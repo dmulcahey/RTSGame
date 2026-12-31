@@ -173,16 +173,44 @@ namespace Crossing
             Console.WriteLine("PASS formation installs the sole accepted march and leaves unavailable actors and reservations untouched");
         }
 
-        // The courier fixture stages a gun and a clear work face only. Buy
-        // the pack through service and challenge both command entry points
-        // while the courier is still travelling, so Append would really queue.
+        internal sealed record CourierQueryInputs(int Seat,int Courier,int Gun,int Node);
+
+        internal static (Duel Game,CourierQueryInputs Inputs) AuthorCourierQuery(int seat)
+        {
+            // Match the established CourierBoard terms and use a sealed
+            // survey authority so reauthoring reproduces both seat views.
+            var rules=Preset((GridField("startAlloy"),10),(GridField("packCost"),8),
+                (GridField("packTicks"),6),(GridField("magazine"),4));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:false,survey:survey);
+            Scenario.Record(game);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Courier deployment readiness");
+            int worker=Own(game,seat,Hull.Worker).Id, gun=game.EmptyGun(seat);
+            game.StageCourier(worker,gun);
+            int node=RidgeLayout.HomeNode(game.View(seat).HomePad);
+            return (game,new CourierQueryInputs(seat,worker,gun,node));
+        }
+
+        internal static bool AtCourierQueryCut(Duel game,CourierQueryInputs inputs,int seat)
+        {
+            if(inputs.Seat!=seat || game.Tick!=0 || game.Solo || game.Paused || !game.AllActiveSeatsReady) return false;
+            var view=game.View(seat);
+            return view.Paired && view.Stock==10 && game.Config.PackCost==8 && game.Config.PackTicks==6 &&
+                game.Config.Magazine==4 && inputs.Node==RidgeLayout.HomeNode(view.HomePad) &&
+                view.ReportedContact(inputs.Courier) is { Kind:Hull.Worker, AmmoPack:0, ResupplyId:0 } worker &&
+                worker.Seat==seat &&
+                view.ReportedContact(inputs.Gun) is { Kind:Hull.Heavy, Rounds:0 } gun && gun.Seat==seat;
+        }
+
+        // Buy the pack through live service and challenge both order entry
+        // points while the courier is still travelling, so Append can queue.
         private static void GatherWhileCarrying(int seat)
         {
-            // Both seats must be legitimate player-packet recipients.
-            var source=CourierBoard(seat,out int courier,out int gun,solo:false);
+            var (source,inputs)=Scenario.Situation.Load<CourierQueryInputs>($"action-query-courier-{seat}");
+            Require(AtCourierQueryCut(source,inputs,seat),"Changed unpaid courier situation");
+            int courier=inputs.Courier, gun=inputs.Gun, node=inputs.Node;
             var start=source.View(seat);
             var empty=start.ReportedContact(courier)!;
-            int node=RidgeLayout.HomeNode(start.HomePad);
             Require(RidgeStanding.WorkerGatherEligibility(start,empty,node)=="","Ordinary worker refused");
             Order(source,seat,Maneuver.Resupply,courier,gun);
             Advance(source,source.Config.PackTicks);
@@ -211,6 +239,7 @@ namespace Crossing
             var loaded=report.ReportedContact(courier)!;
             var other=report.Units.First(c=>c.Seat==seat && c.Id!=courier && c.Kind==Hull.Worker);
             Require(loaded.ResupplyId==gun && loaded.AmmoPack==game.Config.Magazine &&
+                report.Stock==start.Stock-game.Config.PackCost &&
                 other.AmmoPack==0 && report.Remaining[node]>0,"Missing live courier or worker control");
             var prior=SeatPacket(report,out var wire);
             void CheckCut(DuelView cut)

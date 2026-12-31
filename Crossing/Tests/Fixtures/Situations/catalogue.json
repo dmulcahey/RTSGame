@@ -1,5 +1,11 @@
 {
   "cases": {
+    "ACTION_QUERY.GatherWhileCarrying.Seat0": [
+      "action-query-courier-0"
+    ],
+    "ACTION_QUERY.GatherWhileCarrying.Seat1": [
+      "action-query-courier-1"
+    ],
     "BOARD_LIBRARY.carrying.loaded-thimble": [
       "same-bank-freight"
     ],

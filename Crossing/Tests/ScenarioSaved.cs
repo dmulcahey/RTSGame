@@ -38,6 +38,8 @@ namespace Crossing
                 };
                 foreach (int seat in new[] { 0, 1 })
                 {
+                    recipes.Add($"action-query-courier-{seat}", Define(() => DuelChecks.AuthorCourierQuery(seat),
+                        "Ready before buying the courier's ammunition pack", (d,x) => DuelChecks.AtCourierQueryCut(d, x, seat)));
                     foreach (bool compact in new[] { false, true })
                         recipes.Add($"shore-dispatch-{(compact ? "compact" : "wide")}-{seat}",
                             Define(() => DuelChecks.AuthorShoreDispatch(compact, seat), "Before the selected worker orders a shore lot",
