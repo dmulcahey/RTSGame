@@ -2406,10 +2406,13 @@ internal sealed class SharedRouteChecks
         Require(tiles.Ranges.IsEmpty && tiles.Ids.IsEmpty,"Out-of-map corner aliased a valid tile");
         graph.Corners.Span[limit-1]=turns[2];
         graph.PrepareTiles(null,board,parallel:true);
-        var ranges=tiles.Ranges;
-        var ids=tiles.Ids;
+        // Preview spans borrow a thread-local cache slot. Opening a new
+        // match can evict it. Keep the independently checked reference
+        // stable through initialization, native binding and later reuse.
+        var ranges=tiles.Ranges.ToArray();
+        var ids=tiles.Ids.ToArray();
         Require(ranges.Length>1 && ranges[0].First==0 && ranges[^1].First==limit-1 &&
-            ids.Length==limit-1 && ids.ToArray().OrderBy(i=>i).Select(i=>(int)i).SequenceEqual(Enumerable.Range(1,limit-1)),
+            ids.Length==limit-1 && ids.OrderBy(i=>i).Select(i=>(int)i).SequenceEqual(Enumerable.Range(1,limit-1)),
             "A terminal offset, duplicate turn or last graph position was lost");
         for(int i=0;i<ranges.Length-1;i++)
         {
@@ -2494,10 +2497,18 @@ internal sealed class SharedRouteChecks
         {
             row.Corners.Reserve(game,limit,limit);
             int issued=allocator.Issued;
+            void CheckPrefix(string phase)
+            {
+                Require(live.Ranges.ToArray().SequenceEqual(ranges),$"{phase} changed the tile ranges");
+                Require(live.Ids.SequenceEqual(ids),$"{phase} changed the ordered tile IDs");
+            }
+            CheckPrefix("Managed preparation");
             live.Bind(game,board,limit);
+            Require(allocator.Issued==issued+2,"First native bind must reserve both tile columns");
+            CheckPrefix("First native bind");
             live.Bind(game,board,limit);
-            Require(allocator.Issued==issued+2 && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
-                live.Ids.SequenceEqual(ids),"Native bind rebuilt, grew or lost the initialized prefix");
+            Require(allocator.Issued==issued+2,"Repeated native bind grew the tile columns");
+            CheckPrefix("Repeated native bind");
 
             // Bind the lane without tiles, then rebuild under the writer.
             // A short selection mask must be rejected before dispatch.
@@ -2548,7 +2559,7 @@ internal sealed class SharedRouteChecks
             Require(!live.Ready,"Rejected turn range installed a directory");
             publication.Publish(row.Corners.Span.Slice(0,limit));
             publication.Publish(row.Corners.Span.Slice(0,limit));
-            Require(live.Ids.SequenceEqual(ids) && live.Ranges.ToArray().SequenceEqual(ranges.ToArray()) &&
+            Require(live.Ids.SequenceEqual(ids) && live.Ranges.ToArray().SequenceEqual(ranges) &&
                 allocator.Issued==issued,"Publication changed the directory or grew worker storage");
             CheckSelection(true);
             // The integration scratch aliases the next forward search only
@@ -2581,7 +2592,7 @@ internal sealed class SharedRouteChecks
             lane.Field.Reset();
             CheckSelection(true);
             Require(allocator.Issued==issued && live.Ids.SequenceEqual(ids) &&
-                live.Ranges.ToArray().SequenceEqual(ranges.ToArray()),"Evicted tile slot grew or retained stale scratch");
+                live.Ranges.ToArray().SequenceEqual(ranges),"Evicted tile slot grew or retained stale scratch");
         }
         Require(allocator.Live==0,"Tile columns survived the match lease");
         try
