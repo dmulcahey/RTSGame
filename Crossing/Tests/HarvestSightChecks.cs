@@ -182,13 +182,22 @@ namespace Crossing
             var id=fog ? "harvest-sight-fog" : "harvest-sight-open";
             var (observed,inputs)=Scenario.Situation.Load<HarvestSightGatherInputs>(id,startGameplay:false);
             Require(inputs.Fog==fog,"Gather sight cut changed fog");
-            var opening=observed.Recording!.Capture().Timeline;
-            var fast=opening.Open(opening.End,observed.CheckpointTerrain).VerifiedGame;
-            fast.RestoreKnowledge(observed.CaptureKnowledge());
-            Require(observed.ResourceFixtureMap.SameDeposits(fast.ResourceFixtureMap),
+            // Publication counts belong to the live observer, not the serialized
+            // knowledge window. Both arms must enter by the same path.
+            var (fast,second)=Scenario.Situation.Load<HarvestSightGatherInputs>(id,startGameplay:false,
+                openingTerrain:observed.CheckpointTerrain,compareRecording:false);
+            Require(second==inputs && observed.ResourceFixtureMap.SameDeposits(fast.ResourceFixtureMap),
                 "Observer control received a different private deposit draw");
-            var fastReaders=Enumerable.Range(0,fast.SeatCount).Select(_=>new SeatReceiver()).ToArray();
-            var observedReaders=Enumerable.Range(0,observed.SeatCount).Select(_=>new SeatReceiver()).ToArray();
+            for(int viewer=0;viewer<observed.SeatCount;viewer++)
+                Require(observed.KnowledgeUpdates(viewer)==fast.KnowledgeUpdates(viewer),
+                    "Gather branches did not start with matching publication counts");
+            // Keep an independent cold packet reader in the fog control. Open
+            // sight models a local receiver which already verified the survey.
+            var preparedSurvey=fog ? null : observed.CheckpointSurvey;
+            var fastReaders=Enumerable.Range(0,fast.SeatCount).Select(_=>new SeatReceiver(preparedSurvey)).ToArray();
+            var observedReaders=Enumerable.Range(0,observed.SeatCount).Select(_=>new SeatReceiver(preparedSurvey)).ToArray();
+            if(preparedSurvey!=null)
+                observedReaders[0].RejectWrongSurvey(observed.View(0));
             static byte[][] Packets(Duel game,SeatReceiver[] readers) =>
                 readers.Select((reader,seat)=>reader.ReadSnapshot(game.View(seat))).ToArray();
             void Compare(Duel game,byte[] state,byte[][] expected)
@@ -254,8 +263,9 @@ namespace Crossing
                     long prior=fast.KnowledgeUpdates(0);
                     fast.Step();
                     for(int viewer=0;viewer<fast.SeatCount;viewer++)
-                        Require(!fast.HasSightGap(viewer) && fast.KnowledgeUpdates(viewer)==prior+1,
-                            "A tick failed to commit exactly once for each unobserved seat");
+                        Require(!fast.HasSightGap(viewer) && fast.KnowledgeUpdates(viewer)==prior+1 &&
+                            fast.KnowledgeUpdates(viewer)==observed.KnowledgeUpdates(viewer),
+                            "Continuous and omitted reports must commit exactly once to the same publication count");
                 }
                 using var verification=Scenario.TimingVerification();
                 var witness=preStep.Restore();

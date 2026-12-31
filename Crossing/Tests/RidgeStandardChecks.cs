@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -79,12 +80,17 @@ namespace Crossing
             return bytes;
         }
 
-        // Give each ordered seat stream its own receiver. A first packet can
-        // use the independently decoded public survey. Only subsequent
-        // packets of this stream may use its prior private report.
+        // Give each ordered seat stream its own receiver. The first packet
+        // may reuse prepared public ground. Only later packets may use this
+        // receiver's prior private report.
         private sealed class SeatReceiver
         {
+            private readonly RidgeMap? preparedSurvey;
             private DuelView? previous;
+
+            internal SeatReceiver(RidgeMap? preparedSurvey = null) =>
+                this.preparedSurvey = preparedSurvey?.Survey;
+
             // A local snapshot retains its recent event tail. The host sends
             // only unread events. Exercise that stream, but compare *all* the
             // original snapshot bytes, including the retained prefix.
@@ -105,9 +111,34 @@ namespace Crossing
             }
 
             internal byte[] Read(DuelView v) => Read(v,out _);
-            internal byte[] Read(DuelView v,out DuelView x)
+            internal byte[] Read(DuelView v,out DuelView x) => Read(v,out x,corruptSurveyStamp:false);
+
+            internal void RejectWrongSurvey(DuelView v)
             {
-                var bytes=previous==null ? SeatPacket(v,out x) : SeatPacket(v,out x,previous);
+                Require(preparedSurvey!=null && previous==null,"Expected a prepared first-packet reader.");
+                try { Read(v,out _,corruptSurveyStamp:true); }
+                catch(InvalidDataException error) when(error.Message=="Changed public survey geometry.")
+                {
+                    Require(previous==null,"A rejected survey installed a private report.");
+                    return;
+                }
+                throw new InvalidOperationException("A prepared receiver accepted changed public survey geometry.");
+            }
+
+            private byte[] Read(DuelView v,out DuelView x,bool corruptSurveyStamp)
+            {
+                byte[] bytes;
+                if(previous!=null) bytes=SeatPacket(v,out x,previous);
+                else if(preparedSurvey==null) bytes=SeatPacket(v,out x);
+                else
+                {
+                    bytes=SeatPacket(v,out x,preparedSurvey:preparedSurvey,corruptSurveyStamp:corruptSurveyStamp);
+                    Require(ReferenceEquals(x.Layout.Survey,preparedSurvey) &&
+                        preparedSurvey.DepositProposal && !preparedSurvey.HasPrivateDeposits &&
+                        !ReferenceEquals(x.Layout,v.Layout) && !x.Layout.HasPrivateDeposits &&
+                        x.Seat==v.Seat && x.Layout.SameDeposits(v.Layout),
+                        "A prepared receiver changed survey or reused private state.");
+                }
                 Require(previous==null || ReferenceEquals(x.Layout.Survey,previous.Layout.Survey),
                     "Seat receiver rebuilt an unchanged survey.");
                 previous=x;
@@ -116,10 +147,19 @@ namespace Crossing
         }
 
         private static byte[] SeatPacket(DuelView v,out DuelView x,DuelView? previous=null,
-            RidgeMap? preparedSurvey=null)
+            RidgeMap? preparedSurvey=null,bool corruptSurveyStamp=false)
         {
             using var bytes=new MemoryStream();
             using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true)) DuelWire.WriteView(writer,v);
+            if(corruptSurveyStamp)
+            {
+                var packet=bytes.GetBuffer().AsSpan(0,checked((int)bytes.Length));
+                Span<byte> stamp=stackalloc byte[sizeof(ulong)];
+                BinaryPrimitives.WriteUInt64LittleEndian(stamp,v.Layout.Survey.SurveyStamp);
+                int offset=packet.IndexOf(stamp);
+                Require(offset>0 && offset==packet.LastIndexOf(stamp),"Missing or ambiguous public survey stamp.");
+                packet[offset+sizeof(ulong)-1]^=0x80;
+            }
             bytes.Position=0;
             using var r=new BinaryReader(bytes);
             Require(r.ReadByte()==DuelWire.Playing,"survey wire type");
