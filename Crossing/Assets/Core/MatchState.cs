@@ -166,6 +166,7 @@ namespace Crossing
         {
             private readonly byte[] state;
             private readonly RidgeScaleSnapshot scale;
+            private readonly RidgeMap terrain;
             private readonly bool staged;
             private readonly int? seed;
             internal ReadOnlySpan<byte> State => state;
@@ -178,9 +179,12 @@ namespace Crossing
                 seed=source.Recording?.SourceSeed ?? source.SourceSeed;
                 scale=source.Scale;
                 state=source.SaveState();
+                // Retain the survey and private deposit rows, without pinning
+                // the occupied terrain, passage changes or wrecks.
+                terrain=source.CheckpointTerrain.DepositGround();
             }
 
-            internal Duel Restore() => state!=null ? RestoreState(state,scale,state.Length,staged,seed) :
+            internal Duel Restore() => state!=null ? RestoreState(state,scale,state.Length,staged,seed,terrain) :
                 throw new InvalidOperationException("Missing recording checkpoint.");
         }
 

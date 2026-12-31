@@ -295,6 +295,8 @@ namespace Crossing
             var knowledge=live.CaptureKnowledge();
             var opening=live.SaveState();
             var loaded=Duel.RestoreState(opening);
+            Require(!ReferenceEquals(live.CheckpointSurvey,loaded.CheckpointSurvey),
+                "Cold state restore shared the live survey");
             CheckSurveyRestore(live.CheckpointSurvey,loaded.CheckpointSurvey);
             CheckCrossingHistory(loaded);
             int header=Duel.DepositHeader(opening,live.Scale);
@@ -331,7 +333,23 @@ namespace Crossing
                 "different legal pair at a later checkpoint");
             RejectRecording(()=>Duel.RestoreState(switched,live.Scale),
                 "changed assignment with original occupied pads");
-            var restored=live.CaptureCheckpoint().Restore();
+            var checkpoint=live.CaptureCheckpoint();
+            var restored=checkpoint.Restore();
+            var sibling=checkpoint.Restore();
+            Require(ReferenceEquals(live.CheckpointSurvey,restored.CheckpointSurvey) &&
+                ReferenceEquals(restored.CheckpointSurvey,sibling.CheckpointSurvey) &&
+                !ReferenceEquals(restored.CheckpointTerrain,sibling.CheckpointTerrain) &&
+                opening.SequenceEqual(sibling.SaveState()),
+                "Checkpoint lost the shared survey or reused an occupied layer");
+            var wrongTerrain=RidgeMap.Generate(68231,compact:true).WithPrivateDeposits();
+            Require(!host.SameSurvey(wrongTerrain),"Wrong checkpoint terrain control matched the source");
+            var mark=new MatchMark(live.Tick,0,MatchRecording.Fingerprint(opening),opening);
+            try
+            {
+                Duel.RestoreState(mark,live.Scale,wrongTerrain);
+                throw new InvalidOperationException("A different survey entered the warm checkpoint reader");
+            }
+            catch(InvalidDataException error) when(error.Message=="Deployment survey changed during replay.") { }
             void Same(Duel game)
             {
                 var map=game.CheckpointTerrain;
@@ -343,6 +361,18 @@ namespace Crossing
             restored.RestoreKnowledge(knowledge);
             Require(opening.SequenceEqual(restored.SaveState()) && live.SameFixture(restored),
                 "Restored private checkpoint drifted");
+            var heldPacket=SeatPacket(restored.View(0));
+            Require(sibling.Apply(0,Ready) && sibling.Apply(1,Ready),"Independent checkpoint fork could not deploy");
+            var siblingView=sibling.View(0);
+            int homeNode=RidgeLayout.HomeNode(siblingView.HomePad);
+            Require(siblingView.Units.Any(worker=>worker.Seat==0 && worker.Kind==Hull.Worker &&
+                sibling.Apply(0,new Directive(Maneuver.Gather,worker.Id,homeNode))),
+                "Independent checkpoint fork could not order a legal mining approach");
+            sibling.Step();
+            Require(sibling.Tick==live.Tick+1 && !opening.SequenceEqual(sibling.SaveState()) &&
+                opening.SequenceEqual(restored.SaveState()) && opening.SequenceEqual(live.SaveState()) &&
+                heldPacket.SequenceEqual(SeatPacket(restored.View(0))),
+                "A live checkpoint fork changed its source or sibling observations");
             // Founding a match is an argument check on the survey supplied to
             // deployment. A failure later in the simulation is not this refusal.
             void RejectSeatMap(RidgeMap report)
