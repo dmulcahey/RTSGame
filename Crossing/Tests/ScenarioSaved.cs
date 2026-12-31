@@ -361,6 +361,9 @@ namespace Crossing
                         "Ready firing positions before the first tactical command",
                         (d, x) => DuelChecks.AtTacticalTargetBoundaryCut(d, x, bank, kind, mode, margin),
                         historyInputs: historyInputs, verifyHistory: DuelChecks.VerifyTacticalTargetBoundaryHistory));
+                recipes.Add("engagement-order-batches-pursuit", Define(DuelChecks.AuthorOrderBatchesPursuit,
+                    "Verified crossfire opening after all tick-1 inputs and before the first live step",
+                    DuelChecks.AtOrderBatchesPursuitCut));
                 recipes.Add("engagement-order-batches", Define(DuelChecks.AuthorOrderBatches,
                     "Staged AI crossfire through launch, casualty and reacquisition with both opening cursors",
                     DuelChecks.AtOrderBatchesCut, historyInputs:413, verifyHistory:DuelChecks.VerifyOrderBatchesHistory));

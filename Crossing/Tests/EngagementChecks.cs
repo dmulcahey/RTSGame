@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 
 namespace Crossing
@@ -151,6 +152,24 @@ namespace Crossing
             }
         }
 
+        internal void InspectPreparedPursuit()
+        {
+            var lines=focusLines??=new FocusLines();
+            EnterPhase(RidgePhase.Pursuit);
+            try
+            {
+                lines.Prepare(this);
+                lines.CheckRay(this);
+            }
+            finally
+            {
+                // CheckRay deliberately invalidates the projection. Never
+                // lend that projection to a subsequent pursuit or volley.
+                lines.Release();
+                EnterPhase(RidgePhase.Idle);
+            }
+        }
+
         internal void CheckOrderBatch(bool directed,Action<int> after,bool inspect=false)
         {
             var legs=marchBatch??=new MarchBatch();
@@ -249,14 +268,19 @@ namespace Crossing
         // Stage one word of returning actors on the recorded crossfire cut.
         // FocusLines reserves one ray per possible attacker. An exact-size
         // replacement on every return would allocate once per new peak.
-        internal byte[] CheckFocusGrowth()
+        internal void CheckFocusGrowth(Action<Func<(byte[] Evidence,int Commands)>> compare)
         {
             var allocator=new VolleyAllocator();
-            using var bytes=new MemoryStream();
-            using var evidence=new BinaryWriter(bytes);
             using(var lease=OwnActorColumns(allocator))
-            using(var edit=new Scenario.Edit(this))
+                compare(Exercise);
+            if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
+
+            (byte[] Evidence,int Commands) Exercise()
             {
+                using var bytes=new MemoryStream();
+                using var evidence=new BinaryWriter(bytes);
+                using var edit=new Scenario.Edit(this);
+                int issued=allocator.IssuedLists;
                 var returning=units.TakeLast(RidgeCandidateKernel.Width).ToArray();
                 foreach(var actor in returning.Reverse())
                     if(!units.Remove(actor)) throw new Exception("Missing staged attacker.");
@@ -278,18 +302,32 @@ namespace Crossing
                             if(units[slot].AttackId>0 && orders[at++].Slot!=slot)
                                 throw new Exception("Returning actor changed pursuit order.");
                         if(at==0 || at!=orders.Length) throw new Exception("Stale pursuit prefix.");
+                        evidence.Write(units.Count);
+                        evidence.Write(orders.Length);
+                        foreach(var order in orders)
+                        {
+                            evidence.Write(order.Slot);
+                            evidence.Write(order.Target);
+                            evidence.Write(order.Shot.HasValue);
+                            if(order.Shot is RidgeShotLine ray)
+                            {
+                                evidence.Write(ray.X);
+                                evidence.Write(ray.Y);
+                                evidence.Write(ray.TX);
+                                evidence.Write(ray.TY);
+                            }
+                        }
                         lines.Release();
                     }
                 }
                 finally { lines.Release(); EnterPhase(RidgePhase.Idle); }
-                Console.WriteLine($"Staged focus growth rows={initial}..{units.Count} listAllocations={allocator.IssuedLists}");
-                if(allocator.IssuedLists!=2) throw new Exception("Expected one initial list and one growth.");
-                WriteEngagementOutcome(evidence);
-                WriteEngagementAuthority(evidence,SaveState());
+                int allocations=allocator.IssuedLists-issued;
+                Console.WriteLine($"Staged focus growth rows={initial}..{units.Count} listAllocations={allocations}");
+                if(allocations!=2) throw new Exception("Expected one initial list and one growth.");
+                evidence.Write(allocations);
+                evidence.Flush();
+                return (bytes.ToArray(),0);
             }
-            if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
-            evidence.Flush();
-            return bytes.ToArray();
         }
 
         private void CheckVolleyGrowth(Duel reference,BinaryWriter evidence)
@@ -2346,10 +2384,13 @@ namespace Crossing
         }
 
         private const string OrderBatchesRecipe="engagement-order-batches";
+        private const string OrderBatchesPursuitRecipe="engagement-order-batches-pursuit";
         private const int OrderBatchSeats=RidgeCapacity.Participants;
         private const int OrderBatchMobiles=2*RidgeCandidateKernel.Width*OrderBatchSeats;
         internal sealed record OrderBatchesInputs(int Start,int End,int OpeningApplied,int Entries,
             ulong Survey,string FinalFingerprint);
+        internal sealed record OrderBatchesPursuitInputs(int Seed,int Tick,int Applied,ulong Survey,
+            string SourceSha256,string StateFingerprint,string KnowledgeSha256);
 
         internal static (Duel Game,OrderBatchesInputs Inputs) AuthorOrderBatches()
         {
@@ -2396,101 +2437,231 @@ namespace Crossing
                 throw new InvalidDataException("Order batch journal lost the staged opening or controller-only crossfire.");
         }
 
-        private static void OrderBatches()
+        internal static (Duel Game,OrderBatchesPursuitInputs Inputs) AuthorOrderBatchesPursuit()
         {
-            // The same archive gives independent cuts before the opening
-            // orders (moving ranks) and after them (many directed volleys).
-            var (root,inputs)=Scenario.Situation.Load<OrderBatchesInputs>(OrderBatchesRecipe,
-                startGameplay:false,compareRecording:false);
-            var source=root.Recording!.Capture();
-            VerifyOrderBatchesHistory(root,source);
-            Require(source.InputCount==inputs.Entries && source.Position(source.StartTick)==inputs.OpeningApplied &&
-                source.FinalFingerprint==inputs.FinalFingerprint,"Changed order-batch journal cursor");
-            CheckCrossfire(source);
-            foreach(bool directed in new[]{false,true})
+            var (source,bytes,terrain)=Scenario.Situation.ReadHostInput(OrderBatchesRecipe);
+            int tick=source.StartTick,applied=source.Position(tick);
+            Require(source.Seed is int && tick==1 && applied>0 && applied==source.InputCount,
+                "Pursuit requires the complete opening orders before the first live step");
+            var cursor=source.Timeline.Open(source.Timeline.At(tick,applied),terrain.DepositGround());
+            var game=cursor.VerifiedGame;
+            Require(game.Tick==tick && cursor.Applied==applied,"Wrong pursuit pre-step cursor");
+            var fingerprint=MatchRecording.Fingerprint(game);
+            return (game,new OrderBatchesPursuitInputs(source.Seed!.Value,tick,applied,
+                game.CheckpointTerrain.SurveyStamp,ScenarioFiles.Hash(bytes),Convert.ToHexString(fingerprint),
+                OrderBatchKnowledge(game,fingerprint)));
+        }
+
+        private static string OrderBatchKnowledge(Duel game,byte[] fingerprint)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            var mark=new MatchMark(game.Tick,0,fingerprint,null);
+            MatchKnowledge.Window(game,mark).WriteWindow(writer);
+            writer.Flush();
+            return ScenarioFiles.Hash(bytes.ToArray());
+        }
+
+        internal static bool AtOrderBatchesPursuitCut(Duel game,OrderBatchesPursuitInputs inputs)
+        {
+            if(game.Tick!=1 || game.Tick!=inputs.Tick || inputs.Applied<=0 || game.SourceSeed!=inputs.Seed ||
+                !game.StagedSource || !game.CanWatch || !game.AllActiveSeatsReady ||
+                game.SeatCount!=OrderBatchSeats || game.ActorMembership.Field!=OrderBatchMobiles+OrderBatchSeats ||
+                game.CheckpointTerrain.SurveyStamp!=inputs.Survey) return false;
+            string source=Path.Combine("Tests","Fixtures","Situations",OrderBatchesRecipe);
+            if(ScenarioFiles.Hash(ScenarioFiles.Read(Path.Combine(source,"original.rcm")))!=inputs.SourceSha256) return false;
+            var opening=JsonSerializer.Deserialize<OrderBatchesInputs>(
+                ScenarioFiles.Read(Path.Combine(source,"inputs.json"),1<<20));
+            if(opening==null || opening.Start!=inputs.Tick || opening.OpeningApplied!=inputs.Applied ||
+                opening.Entries!=inputs.Applied || opening.Survey!=inputs.Survey) return false;
+            var fingerprint=MatchRecording.Fingerprint(game);
+            return Convert.ToHexString(fingerprint)==inputs.StateFingerprint &&
+                OrderBatchKnowledge(game,fingerprint)==inputs.KnowledgeSha256;
+        }
+
+        private sealed class OrderBatchCut
+        {
+            internal readonly bool Directed;
+            private readonly string recipe;
+            private readonly object inputs;
+            private readonly Duel.RecordingCheckpoint world;
+            private readonly Duel.KnowledgeSnapshot knowledge;
+
+            internal OrderBatchCut(bool directed)
             {
-                var opening=source.Fork(inputs.Start,directed ? inputs.OpeningApplied : 0);
-                var world=opening.CaptureCheckpoint();
-                var knowledge=opening.CaptureKnowledge();
-                string group=directed ? "pursuit" : "travel";
-                Duel Cut()
-                {
-                    var game=world.Restore();
-                    game.RestoreKnowledge(knowledge);
-                    return game;
-                }
-                void Observe(Duel game,string mode,Action run) =>
-                    Scenario.Situation.CompareDirect(OrderBatchesRecipe,inputs,game,$"{group}-{mode}",()=>
-                    {
-                        game.ObserveEngagementCase(run,out var evidence,out int commands);
-                        return (evidence,commands);
-                    },validEndReport:true);
+                Directed=directed;
                 if(directed)
                 {
-                    var growth=Cut();
-                    Scenario.Situation.CompareDirect(OrderBatchesRecipe,inputs,growth,"pursuit-growth",()=>
-                        (growth.CheckFocusGrowth(),0),validEndReport:true);
+                    recipe=OrderBatchesPursuitRecipe;
+                    var (game,preStep)=Scenario.Situation.Load<OrderBatchesPursuitInputs>(recipe,
+                        startGameplay:false,compareRecording:false);
+                    // Bind both recordings to this case. The travel probe verifies the
+                    // full journal. Here compare the private views and knowledge at its
+                    // exact post-order cursor against the independently saved pre-step.
+                    var journalInputs=JsonSerializer.Deserialize<OrderBatchesInputs>(ScenarioFiles.Read(
+                        Path.Combine("Tests","Fixtures","Situations",OrderBatchesRecipe,"inputs.json"),1<<20))
+                        ?? throw new InvalidDataException("Missing order-batch opening");
+                    Scenario.Situation.CompareDirect(OrderBatchesRecipe,journalInputs,game,"post-order",()=>
+                    {
+                        Require(journalInputs.Start==game.Tick && journalInputs.Entries==preStep.Applied &&
+                            journalInputs.OpeningApplied==preStep.Applied && journalInputs.Survey==game.CheckpointTerrain.SurveyStamp,
+                            "Pursuit does not follow the verified order-batch opening");
+                        return (Convert.FromHexString(preStep.SourceSha256),0);
+                    },validEndReport:true);
+                    inputs=preStep;
+                    world=game.CaptureCheckpoint();
+                    knowledge=game.CaptureKnowledge();
+                    Console.WriteLine($"Order batches restored pursuit at tick {preStep.Tick} after {preStep.Applied} inputs");
+                    return;
                 }
-                var inspection=Cut();
-                Observe(inspection,"inspect",()=>inspection.CheckOrderBatch(directed,_=>{},inspect:true));
-                var game=Cut();
-                var reference=Cut();
-                reference.UseCandidateScans(true,true);
-                Observe(reference,"ordered-scan",()=>Observe(game,"injected-faults",()=>
-                {
-                    var snapshot=game.SaveState();
-                    foreach(bool fatal in new[]{false,true})
-                    {
-                        RejectPreparation(fault=>game.CheckOrderBatch(directed,fault),fatal);
-                        Require(snapshot.SequenceEqual(game.SaveState()),"Rejected proposal changed authority.");
-                    }
-                    int writes=0;
-                    using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true))
-                        game.CheckOrderBatch(directed,block=>
-                        {
-                            if(block==0 && Interlocked.Increment(ref writes)==1)
-                                throw new InvalidOperationException("Recover a partially written order block.");
-                        });
-                    reference.CheckOrderBatch(directed,_=>{});
-                    Require(writes==2 && game.SaveState().SequenceEqual(reference.SaveState()),
-                        "Retry changed rotating movement or pursuit.");
-                }));
-
-                var single=Cut();
-                var parallel=Cut();
-                reference=Cut();
-                reference.UseCandidateScans(true,true);
-                var storage=new Duel.GridAllocator();
-                using(var lease=parallel.OwnActorColumns(storage))
-                {
-                    Observe(single,"single-step",()=>
-                    {
-                        using var timing=Scenario.TimedGameplay(single,$"{group}-single");
-                        using var preparation=RidgePreparation.Control(1);
-                        if(directed) single.CheckVolleyLease();
-                        else single.Step();
-                    });
-                    Observe(parallel,"parallel-step",()=>
-                    {
-                        using var timing=Scenario.TimedGameplay(parallel,$"{group}-parallel");
-                        using var preparation=RidgePreparation.Control(Environment.ProcessorCount,reverse:true);
-                        parallel.Step();
-                    });
-                    Observe(reference,"reference-step",()=>
-                    {
-                        using var timing=Scenario.TimedGameplay(reference,$"{group}-reference");
-                        reference.Step();
-                    });
-                    var expected=reference.SaveState();
-                    Require(single.SaveState().SequenceEqual(expected) && parallel.SaveState().SequenceEqual(expected),
-                        "Joined movement, focus, damage or casualty order changed.");
-                    for(int seat=0;seat<OrderBatchSeats;seat++)
-                        Require(SeatPacket(parallel.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
-                            $"Ordered hit disclosure changed for {seat}");
-                }
-                Require(storage.Live==0,"Order preparation retained native columns.");
+                recipe=OrderBatchesRecipe;
+                var (root,history)=Scenario.Situation.Load<OrderBatchesInputs>(recipe,
+                    startGameplay:false,compareRecording:false);
+                Console.WriteLine($"Order batches loaded verified journal at tick {root.Tick}");
+                inputs=history;
+                var source=root.Recording!.Capture();
+                VerifyOrderBatchesHistory(root,source);
+                Require(source.InputCount==history.Entries && source.Position(source.StartTick)==history.OpeningApplied &&
+                    source.FinalFingerprint==history.FinalFingerprint,"Changed order-batch journal cursor");
+                var ground=root.CheckpointTerrain.DepositGround();
+                CheckCrossfire(source,ground);
+                Console.WriteLine("Order batches verified the full crossfire");
+                var opening=source.Timeline.Open(source.Timeline.At(history.Start,0),ground);
+                Require(opening.Tick==history.Start && opening.Applied==0,"Wrong order-batch travel fork");
+                world=opening.VerifiedGame.CaptureCheckpoint();
+                knowledge=opening.VerifiedGame.CaptureKnowledge();
+                Console.WriteLine($"Order batches restored travel at tick {history.Start} before any inputs");
             }
-            Console.WriteLine("PASS Active march, focus, replacement, fault recovery, reversed blocks and private damage");
+
+            internal Duel Fork()
+            {
+                var game=world.Restore();
+                game.RestoreKnowledge(knowledge);
+                return game;
+            }
+
+            internal void Compare(Duel game,string mode,Func<(byte[] Evidence,int Commands)> run) =>
+                Scenario.Situation.CompareDirect(recipe,inputs,game,mode,run,validEndReport:true);
+
+            internal void Observe(Duel game,string mode,Action run) =>
+                Compare(game,mode,()=>
+                {
+                    // These probes call ordered phases directly. They issue no
+                    // commands. Compare already checks the actual authority,
+                    // legal knowledge and every private report at both ends.
+                    run();
+                    return (BitConverter.GetBytes(game.Tick),0);
+                });
+        }
+
+        private static void OrderBatchesTravel()
+        {
+            var cut=new OrderBatchCut(false);
+            CheckOrderBatchInspection(cut);
+            Console.WriteLine("Order batches travel inspection verified");
+            CheckOrderBatchRetry(cut);
+            Console.WriteLine("Order batches travel rejection and retry verified");
+            CheckOrderBatchStep(cut);
+            Console.WriteLine("PASS Active march replacement, fault recovery, reversed blocks and private reports");
+        }
+
+        private static void OrderBatchesGrowth()
+        {
+            var cut=new OrderBatchCut(true);
+            var growth=cut.Fork();
+            growth.CheckFocusGrowth(run=>cut.Compare(growth,"pursuit-growth",run));
+            Console.WriteLine("PASS Pursuit growth preserved ordered rays and released its storage");
+        }
+
+        private static void OrderBatchesPursuitInspection()
+        {
+            CheckOrderBatchInspection(new OrderBatchCut(true));
+            Console.WriteLine("PASS Pursuit inspection rejected expired and displaced rays");
+        }
+
+        private static void OrderBatchesPursuitRetry()
+        {
+            CheckOrderBatchRetry(new OrderBatchCut(true));
+            Console.WriteLine("PASS Pursuit faults preserved authority and the reversed retry matched the ordered scan");
+        }
+
+        private static void OrderBatchesPursuitStep()
+        {
+            CheckOrderBatchStep(new OrderBatchCut(true));
+            Console.WriteLine("PASS Pursuit handoff, joined combat and all private seat reports");
+        }
+
+        private static void CheckOrderBatchInspection(OrderBatchCut cut)
+        {
+            var game=cut.Fork();
+            cut.Observe(game,"inspect",()=>
+            {
+                if(cut.Directed) game.InspectPreparedPursuit();
+                else game.CheckOrderBatch(false,_=>{},inspect:true);
+            });
+        }
+
+        private static void CheckOrderBatchRetry(OrderBatchCut cut)
+        {
+            var game=cut.Fork();
+            var reference=cut.Fork();
+            reference.UseCandidateScans(true,true);
+            cut.Observe(reference,"ordered-scan",()=>cut.Observe(game,"injected-faults",()=>
+            {
+                var snapshot=game.SaveState();
+                foreach(bool fatal in new[]{false,true})
+                {
+                    RejectPreparation(fault=>game.CheckOrderBatch(cut.Directed,fault),fatal);
+                    Require(snapshot.SequenceEqual(game.SaveState()),"Rejected proposal changed authority.");
+                }
+                int writes=0;
+                using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true))
+                    game.CheckOrderBatch(cut.Directed,block=>
+                    {
+                        if(block==0 && Interlocked.Increment(ref writes)==1)
+                            throw new InvalidOperationException("Recover a partially written order block.");
+                    },inspect:cut.Directed);
+                reference.CheckOrderBatch(cut.Directed,_=>{});
+                Require(writes==2 && game.SaveState().SequenceEqual(reference.SaveState()),
+                    "Retry changed rotating movement or pursuit.");
+            }));
+        }
+
+        private static void CheckOrderBatchStep(OrderBatchCut cut)
+        {
+            var single=cut.Fork();
+            var parallel=cut.Fork();
+            var reference=cut.Fork();
+            reference.UseCandidateScans(true,true);
+            var storage=new Duel.GridAllocator();
+            using(var lease=parallel.OwnActorColumns(storage))
+            {
+                cut.Observe(single,"single-step",()=>
+                {
+                    using var timing=Scenario.TimedGameplay(single,"single-step");
+                    using var preparation=RidgePreparation.Control(1);
+                    if(cut.Directed) single.CheckVolleyLease();
+                    else single.Step();
+                });
+                cut.Observe(parallel,"parallel-step",()=>
+                {
+                    using var timing=Scenario.TimedGameplay(parallel,"parallel-step");
+                    using var preparation=RidgePreparation.Control(Environment.ProcessorCount,reverse:true);
+                    parallel.Step();
+                });
+                cut.Observe(reference,"reference-step",()=>
+                {
+                    using var timing=Scenario.TimedGameplay(reference,"reference-step");
+                    reference.Step();
+                });
+                var expected=reference.SaveState();
+                Require(single.SaveState().SequenceEqual(expected) && parallel.SaveState().SequenceEqual(expected),
+                    "Joined movement, focus, damage or casualty order changed.");
+                for(int seat=0;seat<OrderBatchSeats;seat++)
+                    Require(SeatPacket(parallel.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
+                        $"Ordered hit disclosure changed for {seat}");
+            }
+            Require(storage.Live==0,"Order preparation retained native columns.");
         }
 
         private static void PendingVolleys()
@@ -2819,7 +2990,11 @@ namespace Crossing
         {
             yield return new("PointCapacity",PointCapacity);
             yield return new("ElevatedVolley",CheckElevatedVolley);
-            yield return new("OrderBatches",OrderBatches);
+            yield return new(nameof(OrderBatchesTravel),OrderBatchesTravel);
+            yield return new(nameof(OrderBatchesGrowth),OrderBatchesGrowth);
+            yield return new(nameof(OrderBatchesPursuitInspection),OrderBatchesPursuitInspection);
+            yield return new(nameof(OrderBatchesPursuitRetry),OrderBatchesPursuitRetry);
+            yield return new(nameof(OrderBatchesPursuitStep),OrderBatchesPursuitStep);
             yield return new("SparseCombat",SparseCombat);
             yield return new("PendingVolley",PendingVolleys);
             yield return new("VolleyRanks",VolleyRanks);

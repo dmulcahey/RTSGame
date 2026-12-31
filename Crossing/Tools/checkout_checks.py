@@ -292,6 +292,22 @@ for bank, seat in (("FIRST", 0), ("SECOND", 1)):
             f"PASS recovered Heavy on seat {seat}, interrupted={interrupted}, one debit, no ammunition, delayed hit")
 
 
+ORDER_BATCH_IDENTITY = ("case:public/ENGAGEMENT/EngagementChecks.Run", "OrderBatches")
+# The original obligation has two three-world steps and three direct checks.
+ORDER_BATCH_CASES = {
+    "ENGAGEMENT.OrderBatchesTravel":
+        (3, "PASS Active march replacement, fault recovery, reversed blocks and private reports"),
+    "ENGAGEMENT.OrderBatchesGrowth":
+        (0, "PASS Pursuit growth preserved ordered rays and released its storage"),
+    "ENGAGEMENT.OrderBatchesPursuitInspection":
+        (0, "PASS Pursuit inspection rejected expired and displaced rays"),
+    "ENGAGEMENT.OrderBatchesPursuitRetry":
+        (0, "PASS Pursuit faults preserved authority and the reversed retry matched the ordered scan"),
+    "ENGAGEMENT.OrderBatchesPursuitStep":
+        (3, "PASS Pursuit handoff, joined combat and all private seat reports"),
+}
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -363,6 +379,13 @@ def reviewed_gameplay(catalogue, admissions):
                 continue
             expected.append((root, name, f"RETAKE.{owner}"))
             continue
+        if (root, name) == ORDER_BATCH_IDENTITY:
+            expansion = catalogue["managedProbeChildren"].get(owner, ())
+            registered = [f"{provider}.{suffix}" for suffix in expansion]
+            workspace.require(name not in expansion and all(registered.count(selector) == 1 for selector in ORDER_BATCH_CASES),
+                              "Missing, duplicated or retired order batch probe expansion")
+            expected.extend((root, name, selector) for selector in ORDER_BATCH_CASES)
+            continue
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
             expansion = catalogue["managedProbeChildren"].get(owner, ())
             suffix = reviewed_probe_suffix(owner, name, expansion)
@@ -393,9 +416,10 @@ def reviewed_gameplay(catalogue, admissions):
                       "Missing reviewed Retake case")
     workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == set(expected),
                       "Missing, duplicate or misbound reviewed gameplay case selector")
-    predicates_by_selector = {}
+    predicates_by_selector, selectors_by_predicate = {}, {}
     for root, predicate, selector in expected:
         predicates_by_selector.setdefault(selector, []).append((root, predicate))
+        selectors_by_predicate.setdefault((root, predicate), []).append(selector)
     for selector, predicates in predicates_by_selector.items():
         arm = re.fullmatch(r"[A-Z_]+\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
         if arm:
@@ -405,7 +429,8 @@ def reviewed_gameplay(catalogue, admissions):
                               f"Incomplete reviewed doctrine pair for {selector}")
         else:
             workspace.require(len(predicates) == 1, f"Duplicate reviewed gameplay selector {selector}")
-    bindings.update({(root, name): selector for root, name, selector in expected})
+    bindings.update({key: selectors[0] for key, selectors in selectors_by_predicate.items() if len(selectors) == 1})
+    multiple = {key: selectors for key, selectors in selectors_by_predicate.items() if len(selectors) > 1}
     workspace.require({bindings[(root, name)] for root, name, _ in roster_fixed} == REVIEWED_ROSTER_OUTCOMES.keys(),
                       "A reviewed roster predicate lacks an exact outcome reader")
     contention = review["contentionReadback"]
@@ -419,12 +444,14 @@ def reviewed_gameplay(catalogue, admissions):
                               for pair in contention["shiftedPairs"]),
                       "Invalid reviewed Contention evidence binding")
     bindings.update({(root, name): root.split("/")[1] for (root, name, _), match in zip(whole, pairs, strict=True) if match})
+    bound = bindings.keys() | multiple.keys()
 
     def report(group):
         case_bindings = [dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
-                              execution="not-selected" if (root, name) in bindings else "unbound")
+                              execution="not-selected" if (root, name) in bound else "unbound",
+                              **({"selectors": multiple[(root, name)]} if (root, name) in multiple else {}))
                          for root, name, kind in group]
-        exact = sum((root, name) in bindings for root, name, _ in group)
+        exact = sum((root, name) in bound for root, name, _ in group)
         return dict(reviewed=len(group), exactSelectorAndPredicates=exact, unboundChildren=len(group) - exact,
                     caseBindings=case_bindings, reviewedRoots=sorted({root for root, _, _ in group}),
                     allDueResolved=False)
@@ -774,6 +801,9 @@ def verify_reviewed_probe_outcomes(path, selector):
                             rf"warning={'0' if friend else '[1-9][0-9]*'} open={friend} at [1-9][0-9]*")
             expected.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
         expected.append(re.escape(f"PASS {suffix} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"))
+    elif selector in ORDER_BATCH_CASES:
+        prefix = ("PASS Active march replacement,", "PASS Pursuit ")
+        expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
     elif selector == f"RETAKE.{RETAKE_PRESSURE}":
         raise ValueError("Retake pressure still suppresses legal salvage and cannot qualify")
     elif selector.startswith("RETAKE.") and suffix in REVIEWED_RETAKE_OUTCOMES:
@@ -792,12 +822,43 @@ def verify_reviewed_probe_outcomes(path, selector):
         workspace.require(len(plans) == 6 and len(set(plans)) == 1, f"Changed denial planning interval for {selector}")
 
 
+def order_batch_timing(outcomes):
+    setup_ticks = live_ticks = live_us = 0
+    meets = True
+    for selector, (required_ticks, _) in ORDER_BATCH_CASES.items():
+        result = outcomes.get(selector)
+        failure = dict(selector=selector)
+        if result is None:
+            return dict(disposition="no-current-evidence", **failure)
+        if result["status"] != "passed":
+            return dict(disposition="reused" if result["status"] == "reused" else "unsuccessful", **failure)
+        row = result.get("timing")
+        if row is None:
+            return dict(disposition="missing-timing", **failure)
+        if row.get("CaseId") != selector or row.get("Passed") is not True:
+            return dict(disposition="unmatched-timing", **failure)
+        wanted_reason = None if required_ticks else "no-gameplay-boundary"
+        if row.get("Complete") is not bool(required_ticks) or row.get("Reason") != wanted_reason:
+            return dict(disposition="incomplete-timing", reason=row.get("Reason"), **failure)
+        if (any(type(row.get(key)) is not int for key in ("SetupTicks", "LiveTicks", "LiveUs"))
+                or row["SetupTicks"] < 0 or row["LiveTicks"] != required_ticks
+                or (row["LiveUs"] <= 0 if required_ticks else row["LiveUs"] != 0)):
+            return dict(disposition="invalid-timing", **failure)
+        setup_ticks += row["SetupTicks"]
+        live_ticks += required_ticks
+        live_us += row["LiveUs"]
+        meets &= required_ticks * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * row["LiveUs"]
+    return dict(disposition="at-or-above-threshold" if meets else "below-threshold",
+                setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
+
+
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
     cases = reviewed["caseBindings"]
     workspace.require(len({(case["root"], case["predicate"]) for case in cases}) == len(cases),
                       "Duplicate original gameplay case in timing report")
-    selectors = Counter(case["selector"].casefold() for case in cases if case["selector"])
+    selectors = Counter(selector.casefold() for case in cases
+                        for selector in case.get("selectors", (case["selector"],)) if selector)
     totals = dict(ticksPerSecond=GAMEPLAY_TICKS_PER_SECOND, eligibleCases=0, covered=0, unresolved=0,
                   fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
                   shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0)
@@ -810,7 +871,21 @@ def account_gameplay_timing(reviewed, managed_execution):
             continue
         totals["eligibleCases" if eligible else "shortDirectCases"] += 1
         provider = case["root"].split("/")[1]
-        result = managed_execution.get(provider, {}).get("cases", {}).get(selector)
+        outcomes = managed_execution.get(provider, {}).get("cases", {})
+        if "selectors" in case:
+            members = case["selectors"]
+            workspace.require((case["root"], case["predicate"]) == ORDER_BATCH_IDENTITY and short_direct
+                              and selector is None and len(members) == len(ORDER_BATCH_CASES)
+                              and set(members) == ORDER_BATCH_CASES.keys(),
+                              "Invalid order batch timing selectors")
+            timing = (order_batch_timing(outcomes) if all(selectors[member.casefold()] == 1 for member in members)
+                      else dict(disposition="shared-selector"))
+            case["timing"] = timing
+            disposition = timing["disposition"]
+            totals["shortDirectCovered"] += disposition in {"at-or-above-threshold", "below-threshold"}
+            totals["shortDirectAtOrAboveThreshold"] += disposition == "at-or-above-threshold"
+            continue
+        result = outcomes.get(selector)
         if not selector or not (selector.startswith(provider + ".") or short_direct and selector == provider):
             disposition = "unbound"
         elif selectors[selector.casefold()] != 1:
@@ -933,13 +1008,20 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
         reports = (reviewed, reviewed["supplemental"]) if "supplemental" in reviewed else (reviewed,)
         for case in (case for report in reports for case in report["caseBindings"]):
             selector = case["selector"]
-            case["execution"] = "not-selected" if selector else "unbound"
+            members = case.get("selectors", ())
+            case["execution"] = "not-selected" if selector or members else "unbound"
             if selector in verified_whole:
                 case["execution"] = "passed"
-            elif selector and managed_execution is not None:
+            elif (selector or members) and managed_execution is not None:
                 provider = case["root"].split("/")[1]
                 if provider in managed_execution:
-                    case["execution"] = managed_execution[provider]["cases"][selector]["status"]
+                    outcomes = managed_execution[provider]["cases"]
+                    if members:
+                        states = {outcomes.get(member, {}).get("status") for member in members}
+                        case["execution"] = ("passed" if states == {"passed"} else
+                                             "reused" if "reused" in states else "incomplete")
+                    else:
+                        case["execution"] = outcomes[selector]["status"]
         for report in reports:
             account_gameplay_timing(report, managed_execution or {})
     return {route: ("held" if "held" in row else

@@ -458,6 +458,92 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "original roster outcomes"):
                 checkout.verify_reviewed_roster_outcomes(log, f"{provider}.{left}")
 
+    def test_order_batches_requires_all_five_tickets_for_one_reviewed_case(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {row[0]: row[4] for row in catalogue["managedRoutes"]}
+        owner = "EngagementChecks.Run"
+        root = "case:public/ENGAGEMENT/" + owner
+        selectors = [f"ENGAGEMENT.OrderBatches{suffix}" for suffix in (
+            "Travel", "Growth", "PursuitInspection", "PursuitRetry", "PursuitStep")]
+        reviewed = checkout.reviewed_gameplay(catalogue, admissions)
+        obligation, = (case for case in reviewed["caseBindings"]
+                       if case["root"] == root and case["predicate"] == "OrderBatches")
+        self.assertIsNone(obligation["selector"])
+        self.assertEqual(set(obligation["selectors"]), set(selectors))
+        self.assertEqual(obligation["classification"], "short-direct")
+        self.assertFalse(reviewed["allDueResolved"])
+
+        log = self.folder / "order-batch-outcome.log"
+        witnesses = (
+            "PASS Active march replacement, fault recovery, reversed blocks and private reports",
+            "PASS Pursuit growth preserved ordered rays and released its storage",
+            "PASS Pursuit inspection rejected expired and displaced rays",
+            "PASS Pursuit faults preserved authority and the reversed retry matched the ordered scan",
+            "PASS Pursuit handoff, joined combat and all private seat reports",
+        )
+        for index, (selector, witness) in enumerate(zip(selectors, witnesses, strict=True)):
+            log.write_text("PASS family execution\n" + witness + "\n")
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+            for invalid in ((), (witness, witness), (witnesses[(index + 1) % len(witnesses)],)):
+                log.write_text("\n".join(("PASS family execution", *invalid)) + "\n")
+                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        for fault in ("missing", "duplicate", "swapped", "missing-probe", "retired-probe"):
+            damaged = deepcopy(catalogue)
+            bindings = damaged["reviewedGameplayDue"]["childSelectors"]
+            first, second = [bindings.index([root, "OrderBatches", selector]) for selector in selectors[:2]]
+            if fault == "missing":
+                bindings.pop(first)
+            elif fault == "duplicate":
+                bindings[second] = bindings[first]
+            elif fault == "swapped":
+                bindings[second][2] = "ENGAGEMENT.PointCapacity"
+            elif fault == "missing-probe":
+                damaged["managedProbeChildren"][owner].remove("OrderBatchesTravel")
+            else:
+                damaged["managedProbeChildren"][owner].append("OrderBatches")
+            with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector|order batch probe expansion"):
+                checkout.reviewed_gameplay(damaged, admissions)
+
+        outcomes = {}
+        for index, selector in enumerate(selectors):
+            live = index in (0, 4)
+            outcomes[selector] = dict(status="passed", timing=dict(
+                CaseId=selector, Passed=True, Complete=live, Reason=None if live else "no-gameplay-boundary",
+                SetupTicks=2, LiveTicks=3 if live else 0, LiveUs=12_500 if live else 0))
+
+        def report(results):
+            ready = dict(caseBindings=[deepcopy(obligation)], allDueResolved=False)
+            checkout.account_gameplay_timing(ready, {"ENGAGEMENT": dict(cases=results)})
+            totals = ready["timingCoverage"]
+            self.assertEqual(totals["shortDirectCases"], 1)
+            self.assertIsNone(totals["strictMajorityVerified"])
+            return ready["caseBindings"][0]["timing"], totals
+
+        timing, totals = report(dict(reversed(tuple(outcomes.items()))))
+        self.assertEqual(timing, dict(disposition="at-or-above-threshold", setupTicks=10, liveTicks=6, liveUs=25_000))
+        self.assertEqual((totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (1, 1))
+        for fault, disposition in (("missing", "no-current-evidence"), ("reused", "reused"),
+                                   ("swapped", "unmatched-timing"), ("fake-ticks", "invalid-timing"),
+                                   ("slow", "below-threshold")):
+            damaged = deepcopy(outcomes)
+            if fault == "missing":
+                damaged.pop(selectors[2])
+            elif fault == "reused":
+                damaged[selectors[3]]["status"] = "reused"
+            elif fault == "swapped":
+                damaged[selectors[0]]["timing"], damaged[selectors[4]]["timing"] = (
+                    damaged[selectors[4]]["timing"], damaged[selectors[0]]["timing"])
+            elif fault == "fake-ticks":
+                damaged[selectors[1]]["timing"]["LiveTicks"] = 3
+            else:
+                damaged[selectors[0]]["timing"]["LiveUs"] = 1
+                damaged[selectors[4]]["timing"]["LiveUs"] = 12_501
+            timing, totals = report(damaged)
+            self.assertEqual(timing["disposition"], disposition)
+            self.assertEqual(totals["allAtOrAboveThreshold"], 0)
+
     def test_dispatch_coverage_keeps_original_routes_and_saved_cases_distinct(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = catalogue["inventory"]
