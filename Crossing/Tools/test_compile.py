@@ -821,6 +821,10 @@ class ServerProcess {{
                  'if(fields.Count>=255) break; fields.Add(deck);', 'Crossing survey'),
                 ('Core/RidgeLayout.cs', 'WidestLand-span*CatchmentBelts',
                  'WidestLand+100000-span*CatchmentBelts', 'MaxPassages land margin'),
+                ('Core/RidgeTidalTravel.cs', 'edge=BridgeHalfWidth+2*step',
+                 'edge=0-(BridgeHalfWidth+2*step)', 'Crossing survey sampler.*crossing apron'),
+                ('Core/RidgeTidalTravel.cs', 'int dy=lean*step;',
+                 'if(sites.Count>=255)return; int dy=lean*step;', 'Crossing survey sampler.*only add'),
                 ('Core/RidgeTidalTravel.cs', 'grid.Top+j*step<=Bottom-edge;',
                  'grid.Top+j*step<=Bottom-edge-5*step;', 'Crossing survey'),
                 ('Core/RidgeTidalTravel.cs', 'heading<CrossingHeadings;', 'heading<=CrossingHeadings;', 'Crossing survey'),
@@ -858,12 +862,16 @@ class ServerProcess {{
         for source, old, equivalent in (
                 ('Core/RidgeLayout.cs', 'WidestLand-span*CatchmentBelts',
                  'WidestLand-(CatchmentBelts*span)'),
+                ('Core/RidgeTidalTravel.cs', 'edge=BridgeHalfWidth+2*step',
+                 'edge=step*2+BridgeHalfWidth'),
                 ('Core/RidgeTidalTravel.cs', 'grid.Top+j*step<=Bottom-edge;',
                  'j*step+grid.Top<Bottom-edge+1;')):
             path = self.project / 'Assets' / source
             original = path.read_text()
             self.assertEqual(original.count(old), 1)
             path.write_text(original.replace(old, equivalent))
+        sampler = self.project / 'Assets/Core/RidgeTidalTravel.cs'
+        sampler.write_text(re.sub(r'\bsites\b', 'reaches', sampler.read_text()))
         self.assertEqual(summary, limits.inspect(self.project.parent, cap)[1])
 
     def test_observation_reader_cannot_drop_the_upper_word(self):

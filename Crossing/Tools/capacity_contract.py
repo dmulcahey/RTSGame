@@ -63,7 +63,7 @@ GROUPS = {
     'Core': '''
         RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeDocks RidgeSites RidgeRecruitment
         RidgeScaleSnapshot RidgeSiting RidgeBoard RidgeFelling RidgeLayout RidgeFrontier RidgeCoast
-        RidgeCrossings RidgeCauseways RidgeEngineering RidgeTidalTravel RidgeRelief RidgeShelf
+        RidgeCrossings RidgeCauseways RidgeBridgeGround RidgeEngineering RidgeTidalTravel RidgeRelief RidgeShelf
         RidgeGrid RidgeAdvance RidgeAI RidgeAIPlacement RidgeStanding Duel DuelTypes
         RidgeArmyGesture RidgeFormation RidgeWatch RidgeWatchLedger RidgeWatchWorkload
         ActorState OpponentState MatchDirective MatchStream MatchInputs MatchPlayback
@@ -823,7 +823,8 @@ def passage_limit(sources, readers):
             (layout, 'StationStep'), (layout, 'CompactInset'), (layout, 'CatchmentBelts'),
             (layout, 'OceanSlope'), (layout, 'Divide'),
             (coast, 'FlankReach'), (layout, 'WidestLand'), (members('RidgeRelief'), 'ReliefPitch'),
-            (frontier, 'BasinDepth'), (frontier, 'BasinEnd'), (crossings, 'CrossingHeadings')):
+            (frontier, 'BasinDepth'), (frontier, 'BasinEnd'), (crossings, 'CrossingHeadings'),
+            (members('RidgeBridgeGround'), 'BridgeHalfWidth')):
         env[name] = integer(table.get(name, ''), env, name)
         if name == 'FlankReach':
             env['RidgeCoast.FlankReach'] = env[name]
@@ -851,14 +852,16 @@ def passage_limit(sources, readers):
     demand(bottom - top == depth, owner + ' does not cover the shelf')
     landing = one(readers[CS['RidgeCrossings']], r'intDeckSiteCount=>([^;]+);', owner)
     quantity(landing, {'SpanCount': expected}, 2 * expected, owner)
-    check_crossing_sampler(readers[CS['RidgeTidalTravel']], pitch, headings)
+    check_crossing_sampler(readers[CS['RidgeTidalTravel']], pitch, headings, env['BridgeHalfWidth'])
     return expected
 
 
-def check_crossing_sampler(source, pitch, headings):
+def check_crossing_sampler(source, pitch, headings, bridge_half_width):
     where = 'Crossing survey sampler'
     body = block(source, r'List<CrossingSite>SurveyNarrows\(\)', where)
-    step, stride = one(body, r'constint(\w+)=([^,;]+),', where)
+    declarations = one(body, r'constint([^;]+);', where)
+    locals_ = dict(field.split('=', 1) for field in declarations.split(','))
+    step, stride = declarations.split(',', 1)[0].split('=', 1)
     quantity(stride, {'ReliefPitch': pitch}, pitch, where)
     grid = one(body, r'var(\w+)=ReliefSurface;', where)
     loops = re.findall(r'for\(int(\w+)=([^;]+);([^;]+);(?:\1\+\+|\+\+\1)\)', body)
@@ -874,10 +877,19 @@ def check_crossing_sampler(source, pitch, headings):
         coordinates[axis] = one(body, declaration + r'(\w+)=' + re.escape(reference) + r'\+' + index +
                                 r'\*' + step + r'(?=[,;])', where)
     x, y, inside = one(body, r'boolInside\(int(\w+),int(\w+)\)=>([^;]+);', where)
-    # Check the actual footprint cuts, independently of loop termination.
-    env = dict(OriginX=3100, LandMargin=9500, ShelfTop=-41000, Bottom=29000, edge=pitch)
-    low_x, high_x = env['OriginX'] - env['LandMargin'] + pitch, env['OriginX'] + env['LandMargin'] - pitch
-    low_y, high_y = env['ShelfTop'] + pitch, env['Bottom'] - pitch
+    apron_names = locals_.keys() & set(re.findall(r'\b\w+\b', inside))
+    demand(len(apron_names) == 1 and bridge_half_width > 0, where + ' needs a physical crossing apron')
+    apron_name, = apron_names
+    for half_width, spacing in ((bridge_half_width, pitch), (bridge_half_width + 13, pitch + 7)):
+        apron_inputs = {step: spacing, 'ReliefPitch': spacing,
+                        'BridgeHalfWidth': half_width, 'RidgeMap.BridgeHalfWidth': half_width}
+        quantity(locals_[apron_name], apron_inputs, half_width + 2 * spacing, where + ' crossing apron')
+    # Use the verified apron on nonempty rectangles, including off-grid edges.
+    apron = bridge_half_width + 2 * pitch
+    env = dict(OriginX=3100, LandMargin=apron + 9500, ShelfTop=-41000, Bottom=29000 + 2 * apron)
+    env[apron_name] = apron
+    low_x, high_x = env['OriginX'] - env['LandMargin'] + apron, env['OriginX'] + env['LandMargin'] - apron
+    low_y, high_y = env['ShelfTop'] + apron, env['Bottom'] - apron
     tests = inside.split('&&')
     for xx in (-1, 0, 1):
         for yy in (-1, 0, 1):
@@ -909,10 +921,18 @@ def check_crossing_sampler(source, pitch, headings):
         if i < headings:
             quantity(lean, env | {heading: i}, i - headings // 2, where)
     reach = block(body, r'voidReach\(int\w+,int\w+,int\w+\)', where)
+    collection = one(body, r'var(\w+)=newSystem\.Collections\.Generic\.List<CrossingSite>\(\);', where)
+    name = re.escape(collection)
+    append = r'\bif\((\w+)\.HasValue\)' + name + r'\.Add\(\1\.Value\);'
     demand(len(re.findall(r'Reach\(', body)) == 2 and
-           len(re.findall(r'\bsites\.Add\(', body)) == 1 and
-           re.search(r'\bif\(\w+\.HasValue\)sites\.Add\(\w+\.Value\);', reach),
+           len(re.findall(append, reach)) == 1,
            where + ' must contribute at most one reach per sample')
+    # The sampler owns this collection. A nested cutoff or alias can prune
+    # legitimate approaches even when seating itself never reads the count.
+    remaining = re.sub(r'var' + name + r'=newSystem\.Collections\.Generic\.List<CrossingSite>\(\);|' +
+                       r'return' + name + r';|' + append, '', body)
+    demand(not re.search(r'\b' + name + r'\b', remaining),
+           where + ' may only add surveyed reaches or return them')
 
 
 def passage_readers(sources, readers, values):
