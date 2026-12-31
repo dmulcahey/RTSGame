@@ -25,6 +25,7 @@ namespace Crossing
             remaining=CollectionBudget;
             pending=0;
             profiles.Clear();
+            profileIds?.Clear();
         }
         internal bool Reading => input != null;
         internal bool Exhausted => input!.BaseStream.Position==input.BaseStream.Length;
@@ -275,20 +276,32 @@ namespace Crossing
             return path;
         }
 
+        private static readonly int ProfilePayloadBytes=checked(RidgeConfig.Count*sizeof(int));
+        private static readonly int ProfileRowBytes=checked(sizeof(byte)+sizeof(int)+ProfilePayloadBytes);
         private readonly List<RidgeConfig> profiles = new();
+        private Dictionary<RidgeConfig,int>? profileIds;
+
         internal RidgeConfig? Rules(RidgeConfig? rules)
         {
             if (!Flag(rules != null)) return null;
-            int id = Reading ? 0 : profiles.IndexOf(rules!);
-            id = Number(id < 0 ? profiles.Count : id);
+            if (!Reading) profileIds??=new Dictionary<RidgeConfig,int>();
+            int id = Number(!Reading && profileIds!.TryGetValue(rules!,out int known) ? known : profiles.Count);
             if (id >= 0 && id < profiles.Count) return profiles[id];
-            Check(id == profiles.Count && id < 4096, "Invalid rules reference.");
-            if(!Reading)
+            Check(id == profiles.Count, "Invalid rules reference.");
+
+            // Setup, clock, actor definitions and paid tickets supply the
+            // available slots. Every new ID consumes a full row in this
+            // checkpoint; references and absent values consume no ID.
+            Check(id < Duel.StateLimit/ProfileRowBytes, "Match rules exceed the checkpoint byte budget.");
+            if(input==null)
             {
                 for(int i=0;i<RidgeConfig.Count;i++) Number(rules![i]);
+                profileIds!.Add(rules!,id);
             }
             else
             {
+                var source=input.BaseStream;
+                Check(!source.CanSeek || ProfilePayloadBytes<=source.Length-source.Position, "Truncated rules in match data.");
                 var values=new int[RidgeConfig.Count];
                 Fixed(values);
                 Check(RidgeConfig.TryCreate(values, out var imported), "Invalid match rules.");

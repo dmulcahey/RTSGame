@@ -25,6 +25,7 @@ namespace Crossing
 
         internal static void MatchProfileChecks()
         {
+            MatchRulesProfiles();
             ProfileGangway();
             var baseline = RidgeScale.Default;
             var profile = RidgeCapacity.Resolve(80,45);
@@ -208,6 +209,112 @@ namespace Crossing
             }
             Console.WriteLine($"PASS current match profile {physical.PhysicalRevision}, {profile.Identity}, " +
                 $"rules {game.Config.Digest}, tick 1/{held}–{held+1}, ticket {paid.Ticket}, physical and format rejection");
+        }
+
+        internal static void MatchRulesProfiles()
+        {
+            const int definitions=4097;
+            int hp=GridField("Worker.hp"), speed=GridField("Worker.speedMm");
+            var health=RidgeConfig.Setting(hp);
+            var pace=RidgeConfig.Setting(speed);
+            int healthChoices=(health.Max-health.Min)/health.Step+1;
+            Require(RidgeScope.Supported(hp) && RidgeScope.Supported(speed) &&
+                healthChoices*((pace.Max-pace.Min)/pace.Step+1)>=definitions,
+                "Worker settings do not cover the historical profile boundary.");
+
+            (int Hp,int Speed) Values(int id) =>
+                (health.Min+id%healthChoices*health.Step,pace.Min+id/healthChoices*pace.Step);
+
+            RidgeConfig Profile(int id)
+            {
+                var (hits,motion)=Values(id);
+                var fields=RidgeConfig.Standard.ToArray();
+                fields[hp]=hits;
+                fields[speed]=motion;
+                Require(RidgeConfig.TryCreate(fields,out var profile),"Rejected valid worker rules.");
+                return profile;
+            }
+
+            const int referenceBytes=sizeof(byte)+sizeof(int);
+            int profileBytes=referenceBytes+RidgeConfig.Count*sizeof(int);
+            byte[] Encode()
+            {
+                using var bytes=new MemoryStream();
+                using var output=new BinaryWriter(bytes);
+                var writer=new MatchStream(output);
+                for(int id=0;id<definitions;id++)
+                    writer.Rules(Profile(id));
+                Require(bytes.Position==(long)definitions*profileBytes,"Wrong rules definition width or count.");
+                writer.Rules(Profile(definitions-1));
+                writer.Rules(Profile(0));
+                writer.Rules(null);
+                Require(bytes.Position==(long)definitions*profileBytes+2*referenceBytes+sizeof(byte),
+                    "Equal rules were emitted as definitions or null consumed an ID.");
+                writer.ResetRecord();
+                writer.Rules(Profile(definitions-1));
+                Require(bytes.Position==(long)(definitions+1)*profileBytes+2*referenceBytes+sizeof(byte),
+                    "Previous record supplied a rules ID.");
+                return bytes.ToArray();
+            }
+
+            var encoded=Encode();
+            using(var bytes=new MemoryStream(encoded,false))
+            using(var input=new BinaryReader(bytes))
+            {
+                var reader=new MatchStream(input);
+                RidgeConfig? first=null,last=null;
+                for(int id=0;id<definitions;id++)
+                {
+                    var profile=reader.Rules(null);
+                    var (hits,motion)=Values(id);
+                    Require(profile!=null && profile[hp]==hits && profile[speed]==motion,
+                        "Worker rules changed at definition "+id);
+                    if(id==0) first=profile;
+                    last=profile;
+                }
+                Require(ReferenceEquals(last,reader.Rules(null)) && ReferenceEquals(first,reader.Rules(null)) &&
+                    reader.Rules(null)==null,"Rules reference did not preserve its definition.");
+                reader.ResetRecord();
+                var reset=reader.Rules(null);
+                Require(reset!=null && reset.Equals(last) && !ReferenceEquals(reset,last) && reader.Exhausted,
+                    "Rules definition escaped its record.");
+            }
+
+            var damaged=encoded.AsSpan(0,profileBytes).ToArray();
+            void Reject(byte[] data,string label)
+            {
+                using var input=new BinaryReader(new MemoryStream(data,false));
+                RejectRecording(()=>new MatchStream(input).Rules(null),label);
+            }
+            foreach(int invalidId in new[]{-1,1,int.MaxValue})
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(1),invalidId);
+                Reject(damaged,"nonsequential rules ID "+invalidId);
+            }
+            Reject(encoded.AsSpan(0,profileBytes-1).ToArray(),"new rules exceeding remaining payload bytes");
+            BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(1),0);
+            BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(referenceBytes+hp*sizeof(int)),int.MaxValue);
+            Reject(damaged,"invalid worker HP in a complete rules definition");
+
+            var game=StorageGame();
+            OpenStorageGame(game);
+            var worker=Own(game,0,Hull.Worker);
+            var (targetHp,targetSpeed)=Values(definitions-1);
+            if(targetHp==game.Config[hp]) targetHp=health.Min;
+            if(targetSpeed==game.Config[speed]) targetSpeed=pace.Min;
+            ChangeActor(game,worker.Id,"Worker.hp",targetHp);
+            ChangeActor(game,worker.Id,"Worker.speedMm",targetSpeed);
+            var saved=game.SaveState();
+            int revision=game.ConfigRevision;
+            Require(!game.Apply(0,new Directive(Maneuver.TuneActor,worker.Id,RidgeScope.Pack(hp,health.Max),revision-1)) &&
+                game.ConfigRevision==revision && game.SaveState().SequenceEqual(saved),
+                "Refused personal edit mutated the checkpoint.");
+            var restored=Duel.RestoreState(saved);
+            var actor=Actor(restored,0,worker.Id);
+            Require(restored.ConfigRevision==revision && restored.Config.Equals(game.Config) &&
+                actor.Maximum==targetHp && actor.Speed==targetSpeed && restored.SaveState().SequenceEqual(saved),
+                "Owner checkpoint lost its accepted personal rules.");
+            Console.WriteLine("PASS 4,095/4,096/4,097 worker rules, value interning, record reset, malformed input and Solo restore");
         }
 
         // These controls have a valid digest. Only the format declaration is
