@@ -101,9 +101,9 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (1138, 645, 493))
+                         (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (217, 0, 921, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (229, 0, 898, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
@@ -200,13 +200,16 @@ class Dispatch(unittest.TestCase):
 
         self.check_action_query_ticket_join(catalogue)
         self.check_reviewed_gameplay_bindings(catalogue, items)
+        self.check_reviewed_nested_aliases(catalogue, items, reviewed)
         self.check_reviewed_probe_variants(catalogue, items)
         self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
 
     def check_reviewed_gameplay_bindings(self, catalogue, items):
         missing = deepcopy(catalogue)
-        missing["reviewedGameplayDue"]["unbound"][0][1].pop()
+        due = missing["reviewedGameplayDue"]
+        next(eligible for root, eligible, _ in due["unbound"]
+             if root == "case:public/RIDGE_ROLES/DuelChecks.RaidRecovery").remove("RaidBank/FarShore/seat-0")
         with self.assertRaisesRegex(ValueError, "Missing or reclassified reviewed gameplay case"):
             checkout.inventory(missing, items)
 
@@ -337,11 +340,16 @@ class Dispatch(unittest.TestCase):
                 verify(selector, mismatched)
 
         retake = "case:public/RETAKE/RetakeChecks."
+        focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
         supplemental = reviewed["supplemental"]
         self.assertEqual((supplemental["reviewed"], supplemental["exactSelectorAndPredicates"],
                           supplemental["unboundChildren"]), (14, 13, 1))
-        self.assertEqual((supplemental["timingCoverage"]["eligibleCases"],
-                          supplemental["timingCoverage"]["shortDirectCases"]), (10, 4))
+        self.assertTrue(supplemental["executionOnly"])
+        self.assertNotIn("timingCoverage", supplemental)
+        canonical = {row["predicate"]: row for row in reviewed["caseBindings"]
+                     if row["root"] == focus and row.get("executionRoot", "").startswith(retake)}
+        self.assertEqual((sum(row["classification"] == "eligible-candidate" for row in canonical.values()),
+                          sum(row["classification"] == "short-direct" for row in canonical.values())), (10, 4))
         self.assertFalse(set(reviewed["reviewedRoots"]) & set(supplemental["reviewedRoots"]))
         selectors = {(row["root"], row["predicate"]): row["selector"] for row in supplemental["caseBindings"]}
         outcomes = {
@@ -362,6 +370,8 @@ class Dispatch(unittest.TestCase):
         for suffix, outcome in outcomes.items():
             selector = selectors[retake + suffix, suffix]
             self.assertEqual(selector, f"RETAKE.RetakeChecks.{suffix}")
+            original = canonical[("LastRefit/" if suffix.startswith("REFIT_") else "RetakeChecks/") + suffix]
+            self.assertEqual((original["executionRoot"], original["selector"]), (retake + suffix, selector))
             line = "PASS " + outcome
             verify(selector, [line])
             wrong = next("PASS " + value for name, value in outcomes.items()
@@ -379,6 +389,7 @@ class Dispatch(unittest.TestCase):
         pressure_case, = [row for row in supplemental["caseBindings"] if row["root"] == retake + pressure_suffix]
         self.assertEqual(pressure_case["classification"], "eligible-candidate")
         self.assertIsNone(pressure_case["selector"])
+        self.assertIsNone(canonical["RetakeChecks/RETAKE_PRESSURE"]["selector"])
         with self.assertRaisesRegex(ValueError, "pressure still suppresses legal salvage"):
             verify(pressure_selector, ["PASS visible wreck pool retained unique sites and cleared the severed deck"])
         wrong_binding = deepcopy(catalogue)
@@ -393,14 +404,58 @@ class Dispatch(unittest.TestCase):
             checkout.inventory(lost_pressure, items)
         promoted = deepcopy(catalogue)
         promoted["originalManagedAdmissions"]["ordinary"].append(retake + pressure_suffix)
-        with self.assertRaisesRegex(ValueError, "Supplemental Retake cases entered the original denominator"):
+        with self.assertRaisesRegex(ValueError, "Supplemental Retake routes cannot replace frozen routes"):
             checkout.inventory(promoted, items)
+        double = deepcopy(catalogue)
+        due = double["reviewedGameplayDue"]
+        next(eligible for root, eligible, _ in due["unbound"] if root == focus).append("RetakeChecks/CONTEST_FIRST")
+        due["eligibleCandidates"] += 1
+        with self.assertRaisesRegex(ValueError, "Duplicate or missing frozen Retake predicate"):
+            checkout.inventory(double, items)
         swapped = deepcopy(catalogue)
         first, second = [next(row for row in swapped["reviewedGameplayDue"]["childSelectors"]
                               if row[0] == retake + branch) for branch in ("RECOVERY_FIRST", "RECOVERY_SECOND")]
         first[2], second[2] = second[2], first[2]
         with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
             checkout.inventory(swapped, items)
+
+        selector = selectors[retake + "CONTEST_FIRST", "CONTEST_FIRST"]
+        timing = dict(CaseId=selector, Passed=True, Complete=True, SetupTicks=5, LiveTicks=3, LiveUs=12_500)
+        # Both views contain the case identity, but only one consumes timing,
+        # and the claimed Focus verdict cannot stand in for the Retake result.
+        for provider, expected in (("RIDGE_SCENARIOS", 0), ("RETAKE", 1)):
+            checkout.account_gameplay_timing(reviewed, {provider: {"cases": {
+                selector: dict(status="passed", timing=timing)}}})
+            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], expected)
+            self.assertNotIn("timingCoverage", supplemental)
+
+    def check_reviewed_nested_aliases(self, catalogue, items, reviewed):
+        focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+        endings = "case:public/RIDGE_ROLES/DuelChecks.Endings"
+        alias = [focus, "TerminalVolley/work-build-minus-1/seat-0", endings, "TerminalVolley/seat-0/one-short"]
+        self.assertIn(alias, reviewed["aliases"])
+        self.assertEqual(len({tuple(row[:2]) for row in reviewed["aliases"]}), 25)
+        self.assertEqual({tuple(row[2:]) for row in reviewed["aliases"] if row[:2] == [focus, "DuelChecks.LastWatch"]},
+                         {(endings, "LastWatch/dawn"), (endings, "LastWatch/clear")})
+        bindings = {(row["root"], row["predicate"]) for row in reviewed["caseBindings"]}
+        self.assertNotIn(tuple(alias[:2]), bindings)
+        self.assertIn(tuple(alias[2:]), bindings)
+        for fault in ("missing", "wrong branch", "duplicate", "missing destination"):
+            with self.subTest(fault=fault):
+                damaged = deepcopy(catalogue)
+                due = damaged["reviewedGameplayDue"]
+                row = next(row for row in due["aliases"] if row == alias)
+                if fault == "missing":
+                    due["aliases"].remove(row)
+                elif fault == "wrong branch":
+                    row[3] = "TerminalVolley/seat-0/complete"
+                elif fault == "duplicate":
+                    due["aliases"].append(row.copy())
+                else:
+                    next(short for root, _, short in due["unbound"] if root == endings).remove(alias[3])
+                    due["shortDirect"] -= 1
+                with self.assertRaisesRegex(ValueError, "gameplay alias"):
+                    checkout.inventory(damaged, items)
 
     def check_reviewed_roster_outcomes(self, catalogue, items):
         combat, lifetime = "ROSTER_COMBAT", "ROSTER_LIFETIME"
