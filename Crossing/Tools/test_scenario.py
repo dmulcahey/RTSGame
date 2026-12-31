@@ -37,7 +37,8 @@ class Batches(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tmp.name).resolve() / "Crossing"
+        self.root.mkdir()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
     def situation_catalogue(self, project, cases):
@@ -330,7 +331,17 @@ class Batches(unittest.TestCase):
                         ["fixture", "capture", "M.Unknown", "--output", str(target)]):
                 with self.assertRaises(ValueError):
                     scenario.capture_inputs(bad)
+            sibling=self.root.parent/"benchmark"
+            sibling.mkdir()
+            for path in (sibling/"new",sibling):
+                with self.assertRaisesRegex(ValueError,"outside"):
+                    scenario.capture_inputs(args[:-1]+[str(path)])
+                with self.assertRaisesRegex(ValueError,"outside"):
+                    scenario.capture_destination(path,resume=True)
+            with self.assertRaisesRegex(ValueError,"outside"):
+                scenario.main(["fixture","fork-marker","alpha",str(target),"--output",str(sibling/"cut.rcm")])
             target.mkdir()
+            scenario.capture_destination(target.resolve(),resume=True)
             with self.assertRaisesRegex(ValueError, "fresh"):
                 scenario.capture_inputs(args)
             target.rmdir()
@@ -471,25 +482,35 @@ class Batches(unittest.TestCase):
         log=evidence/"output.log"
         text=("RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
               "MARKER_STATUS alpha accepted\nMARKER_STATUS beta unreached\nMARKER_ASSERTION_CURSOR alpha 1\n"
-              "CAPTURE_MARKERS M.A observed=1 rejected=0 unreached=1\n")
-        log.write_text(text)
+              "CAPTURE_MARKERS M.A observed=1 rejected=0 unreached=1")
+        def capture():
+            return text+f" index={scenario.digest(index).upper()} assertions={scenario.digest(sequence).upper()}\n"
+        recorded=capture()
+        log.write_text(recorded)
         row=scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
         self.assertTrue(row["complete"]);self.assertFalse(row["originalRed"])
         self.assertEqual(row["markers"],{"alpha":"accepted","beta":"unreached"})
         self.assertEqual(row["assertionCursors"],{"alpha":1})
         self.assertEqual(row["assertionCount"],1)
-        log.write_text(text.replace("CURSOR alpha 1","CURSOR alpha 2"))
+        for path,before,after in ((index,b'"Seat": 0',b'"Seat": 1'),(sequence,b'"x"',b'"y"')):
+            original=path.read_bytes()
+            self.assertIn(before,original)
+            path.write_bytes(original.replace(before,after))
+            with self.assertRaisesRegex(ValueError,"changed observation"):
+                scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
+            path.write_bytes(original)
+        log.write_text(recorded.replace("CURSOR alpha 1","CURSOR alpha 2"))
         with self.assertRaisesRegex(ValueError,"sequence or cursor"):
             scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
-        log.write_text(text.replace("passed","failed"))
+        log.write_text(recorded.replace("passed","failed"))
         self.assertTrue(scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,2)["originalRed"])
         with self.assertRaisesRegex(ValueError,"failure was hidden"):
             scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
-        log.write_text(text.replace("MARKER_STATUS beta unreached","MARKER_STATUS alpha accepted"))
+        log.write_text(recorded.replace("MARKER_STATUS beta unreached","MARKER_STATUS alpha accepted"))
         with self.assertRaisesRegex(ValueError,"duplicate"):
             scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
-        log.write_text(text.replace("alpha accepted","alpha@0 accepted").replace("CURSOR alpha 1","CURSOR alpha@0 1"))
         raw[0]["Markers"][0]["Occurrence"]=0;index.write_text(json.dumps(raw))
+        log.write_text(capture().replace("alpha accepted","alpha@0 accepted").replace("CURSOR alpha 1","CURSOR alpha@0 1"))
         groups={"fixed":["beta"],"occurrences":["alpha"]}
         occurrence=scenario.marker_observations("M.A",groups,folder,evidence,0)
         self.assertEqual(occurrence["assertionCursors"],{"alpha@0":1})
@@ -497,7 +518,7 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"occurrence marker sequence"):
             scenario.marker_observations("M.A",groups,folder,evidence,0)
         raw[0]["Markers"][0]["Occurrence"]=None;index.write_text(json.dumps(raw))
-        log.write_text(text);history.write_bytes(b"changed")
+        log.write_text(recorded);history.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError,"provenance"):
             scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
 
@@ -520,8 +541,17 @@ class Batches(unittest.TestCase):
             index=raw/"markers.json";index.write_text(json.dumps([dict(Archive="simulator/completed/full.rcm",
                 ArchiveSha256=scenario.digest(original/"records/simulator/completed/full.rcm").upper(),Simulation=11,StateVersion=10,
                 ScaleRevision="revision",RequestedDraw=0,Operations=[],Markers=[point])]))
+            sequence=original/"records/preparation-assertions/marker-observation-sequence.json"
+            text=text.rstrip()+f" index={scenario.digest(index).upper()} assertions={scenario.digest(sequence).upper()}\n"
+            log.write_text(text)
             cut=self.situation_bundle(cuts/"catalogue.json","alpha")
-            (cut/"source.json").write_text(json.dumps(dict(recipe="alpha",archiveSha256=scenario.digest(cut/"original.rcm").upper(),EndTick=0)))
+            archive=scenario.digest(cut/"original.rcm").upper()
+            meta=dict(recipe="alpha",archiveSha256=archive,EndTick=0,FinalFingerprint=point["State"])
+            data=dict(Opening=dict(RequestedDraw=0,CapturedArchiveSha256=archive),
+                      Timeline=dict(EndTick=0,Applied=2),Outputs={})
+            (cut/"inputs.json").write_text(json.dumps(data))
+            (cut/"expected.json").write_text(json.dumps(dict(applied=2)))
+            (cut/"source.json").write_text(json.dumps(meta))
             installed=catalogue.parent/"alpha";installed.mkdir()
             for leaf in cut.iterdir(): (installed/leaf.name).write_bytes(leaf.read_bytes())
             manifest=root/"manifest.json";manifest.write_text(json.dumps([dict(case="M.A",original=str(original),
@@ -532,6 +562,23 @@ class Batches(unittest.TestCase):
             self.assertEqual([row[0] for row in rows],["M.A"]);self.assertIn(index,witnesses)
             self.assertEqual(rows[0][4],original)
             self.assertNotIn("CAPTURED",text)
+            # Operation 3 can be in the very same tick and have the very
+            # same assertion cursor as 2. It is still a different cut.
+            for later in (dict(Applied=3),dict(State="4"*64),dict(Outputs={"Crew":6})):
+                with self.assertRaisesRegex(ValueError,"endpoint"):
+                    scenario.check_observed_cut(dict(point,**later),dict(RequestedDraw=0),meta,data,dict(applied=2),False)
+            scenario.check_observed_cut(dict(point,Applied=3),dict(RequestedDraw=0),meta,data,dict(applied=2),True)
+            for cursor in (2,1):
+                with self.assertRaisesRegex(ValueError,"strictly earlier"):
+                    scenario.check_observed_cut(dict(point,Applied=cursor),dict(RequestedDraw=0),meta,data,dict(applied=2),True)
+            with self.assertRaisesRegex(ValueError,"authority"):
+                scenario.check_observed_cut(point,dict(RequestedDraw=1),meta,data,dict(applied=2),False)
+            complete=manifest.read_bytes()
+            missing=json.loads(complete);missing[0]["markerIndex"]=None
+            manifest.write_text(json.dumps(missing))
+            with self.assertRaisesRegex(ValueError,"observation index"):
+                scenario.observed_qualification_inputs(args)
+            manifest.write_bytes(complete)
             raw_trace=(original/"records/preparation-assertions/marker-observation-sequence.json").read_bytes()
             self.assertEqual(json.loads(scenario.observed_assertion_projections(raw_trace,bounds["M.A"])["alpha"]),trace[1:])
             with self.assertRaisesRegex(ValueError,"projection bounds"):

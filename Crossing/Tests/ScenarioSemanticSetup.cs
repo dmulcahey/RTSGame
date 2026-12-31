@@ -36,6 +36,7 @@ namespace Crossing
                 private readonly List<PreparationOperation> operations = new();
                 private readonly Dictionary<Duel,List<PreparationOperation>>? observed;
                 private readonly Dictionary<Duel,string> unsupported = new();
+                private readonly Dictionary<Duel,int> restoredDraws = new();
                 internal bool Multiple => observed != null;
                 internal bool OwningThread => thread == Environment.CurrentManagedThreadId;
                 internal CaptureScope(bool multiple)
@@ -76,7 +77,7 @@ namespace Crossing
                     }
                 }
 
-                internal void Seed(Duel game,PreparationOperation[] prefix)
+                internal void Seed(Duel game,int requestedDraw,PreparationOperation[] prefix)
                 {
                     if (!Multiple || observed!.ContainsKey(game))
                         throw new InvalidDataException("Duplicate semantic observation source.");
@@ -84,7 +85,13 @@ namespace Crossing
                     var existing=Recording(game).Capture();
                     VerifyFixtureHistory(existing,prefix);
                     observed[game].AddRange(prefix);
+                    // A restored match need not retain a live deployment owner.
+                    // The requested draw came from this game's verified opening.
+                    restoredDraws.Add(game,requestedDraw);
                 }
+
+                internal int? RequestedDraw(Duel game) =>
+                    restoredDraws.TryGetValue(game,out int draw) ? draw : game.Deployment?.RequestedDraw;
 
                 // Preserve only actual semantic operations captured from this
                 // original world. Promotion validates the selected prefix;

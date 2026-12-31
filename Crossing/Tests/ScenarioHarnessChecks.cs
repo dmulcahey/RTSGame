@@ -593,10 +593,10 @@ namespace Crossing
             using var assertions=Scenario.Situation.PreparationAssertions(recipe);
             var recording=d.Recording ?? throw new InvalidDataException("Missing framework control recorder.");
             var original=recording.Capture();
-            Require(original.Staged && !original.StagedAtStart && d.AllActiveSeatsReady,
-                "Framework preparation lost original deployment or staged edit.");
             if (Scenario.Situation.WantsPreparationMarker("framework-before-admission"))
                 Scenario.Situation.MarkPreparation("framework-before-admission",d,values);
+            Require(original.Staged && !original.StagedAtStart && d.AllActiveSeatsReady,
+                "Framework preparation lost original deployment or staged edit.");
             Scenario.Order(d,0,new Directive(Maneuver.Shelter,values.Crew,values.Hq));
             for (int step=0;step<2;++step)
             {

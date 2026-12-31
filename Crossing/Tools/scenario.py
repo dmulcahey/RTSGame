@@ -1170,10 +1170,15 @@ def comparison_inputs(args):
             **{file: digest(file) for file in scenario_sources(catalogue[key])}}
 
 
-def capture_destination(output):
-    if (not output.is_absolute() or output.exists() or output.is_symlink()
-            or PROJECT in output.resolve().parents or output.resolve() == PROJECT):
-        raise ValueError("Use a fresh capture directory outside the source checkout")
+def capture_destination(output, *, resume=False):
+    # Raw observations and partial proofs belong to the run, never a
+    # sibling source directory. Only the verified installer writes recipes.
+    if not output.is_absolute() or output.resolve().is_relative_to(PROJECT.parent):
+        raise ValueError("Keep capture output outside the source checkout")
+    if output.exists() and resume:
+        require_case_directory(output)
+    elif output.exists() or output.is_symlink():
+        raise ValueError("Use a fresh capture destination")
 
 
 def capture_case_inputs(key):
@@ -1455,9 +1460,14 @@ def marker_observations(key,group,destination,evidence,status):
             if line.startswith("RECORDED "):recorded.append(line)
     counts={name:sum(value==name for value in observations.values()) for name in ("accepted","rejected","unreached")}
     summary=f"CAPTURE_MARKERS {key} observed={counts['accepted']} rejected={counts['rejected']} unreached={counts['unreached']}"
+    trace=evidence/"records/preparation-assertions/marker-observation-sequence.json"
+    index=destination/"markers.json"
+    require_case_file(trace);require_case_file(index)
+    trace_bytes,index_bytes=trace.read_bytes(),index.read_bytes()
+    summary+=f" index={hashlib.sha256(index_bytes).hexdigest().upper()} assertions={hashlib.sha256(trace_bytes).hexdigest().upper()}"
     match=re.fullmatch(r"FAMILY "+re.escape(key)+r" (passed|failed) elapsed_us=\d+",family[0]) if len(family)==1 else None
     if not fixed<=observations.keys() or totals!=[summary] or match is None:
-        raise ValueError("Missing exact original case or marker status")
+        raise ValueError("Missing exact original case or marker status, or changed observation evidence")
     for site in occurrences:
         ordinals=sorted(int(key.rsplit("@",1)[1]) for key in observations if key.startswith(site+"@"))
         if site in observations:
@@ -1465,9 +1475,7 @@ def marker_observations(key,group,destination,evidence,status):
                 raise ValueError("Invalid unreached occurrence marker")
         elif not ordinals or ordinals!=list(range(len(ordinals))):
             raise ValueError("Missing or ambiguous occurrence marker sequence")
-    trace=evidence/"records/preparation-assertions/marker-observation-sequence.json"
-    require_case_file(trace)
-    assertions=json.loads(trace.read_bytes(),object_pairs_hook=unique)
+    assertions=json.loads(trace_bytes,object_pairs_hook=unique)
     if (not isinstance(assertions,list) or any(not isinstance(row,dict)
             or not all(isinstance(row.get(field),str) and row[field] for field in ("File","Member"))
             or type(row.get("Line")) is not int or row["Line"]<=0 or type(row.get("Passed")) is not bool
@@ -1478,11 +1486,9 @@ def marker_observations(key,group,destination,evidence,status):
     ordinary=match[1]=="failed"
     if ordinary and not status:
         raise ValueError("Original marker case failure was hidden")
-    index=destination/"markers.json"
-    require_case_file(index)
     if {path.name for path in destination.iterdir()}!={"markers.json"}:
         raise ValueError("Unexpected marker capture output")
-    worlds=json.loads(index.read_bytes(),object_pairs_hook=unique)
+    worlds=json.loads(index_bytes,object_pairs_hook=unique)
     accepted={id for id,outcome in observations.items() if outcome=="accepted"}
     seen=set();archives=set()
     def sha(value):
@@ -1697,6 +1703,25 @@ def observed_assertion_projections(raw,bounds):
     return projected
 
 
+def check_observed_cut(marker, world, meta, data, declared, earlier):
+    """Two orders in one tick can bracket the assertion being qualified."""
+    timeline=data["Timeline"]
+    endpoint=(timeline["EndTick"],timeline["Applied"])
+    observed=(marker["Tick"],marker["Applied"])
+    opening=data["Opening"]
+    if (any(type(n) is not int or n<0 for n in endpoint) or
+            type(declared["applied"]) is not int or declared["applied"]!=endpoint[1] or
+            meta["EndTick"]!=endpoint[0] or opening["CapturedArchiveSha256"]!=meta["archiveSha256"] or
+            type(world["RequestedDraw"]) is not int or opening["RequestedDraw"]!=world["RequestedDraw"]):
+        raise ValueError("Promoted marker authority or timeline changed")
+    if earlier:
+        if endpoint==observed or any(a>b for a,b in zip(endpoint,observed)) or data["Outputs"]!={}:
+            raise ValueError("Expected a strictly earlier cut without later locals")
+    elif (endpoint!=observed or meta["FinalFingerprint"]!=marker["State"] or
+          json.dumps(data["Outputs"],sort_keys=True)!=json.dumps(marker["Outputs"],sort_keys=True)):
+        raise ValueError("Promoted marker endpoint or live-outs changed")
+
+
 def observed_qualification_inputs(args):
     """Qualify exact retained marker observations, without inventing a capture result."""
     from workspace import unique,SITUATION_FILES,SITUATION_CATALOGUE
@@ -1705,8 +1730,7 @@ def observed_qualification_inputs(args):
     manifest,output=Path(args[2]),Path(args[-1])
     if not manifest.is_absolute():raise ValueError("Use absolute observation manifest")
     require_case_directory(manifest.parent);require_case_file(manifest)
-    if output.exists():require_case_directory(output)
-    else:capture_destination(output)
+    capture_destination(output,resume=True)
     plan=json.loads(manifest.read_bytes(),object_pairs_hook=unique)
     if not isinstance(plan,list) or not plan:raise ValueError("Expected observation qualification cases")
     rows=[];keys=set();ids=set();projections_by_case={};witnesses={manifest:digest(manifest)}
@@ -1732,26 +1756,20 @@ def observed_qualification_inputs(args):
         actual,drills=case_histories(original)
         if drills or not actual:raise ValueError("Missing actual original histories")
         for p in actual:pin(p)
-        if row["markerIndex"] is not None:
-            index=Path(row["markerIndex"]);pin(index)
-            parsed=marker_observations(key,row["group"],index.parent,original,0)
-            if parsed["originalRed"]:raise ValueError("Expected actual green original observation")
-            worlds=json.loads(index.read_bytes(),object_pairs_hook=unique)
-            point_rows={(m["Id"] if m["Occurrence"] is None else f'{m["Id"]}@{m["Occurrence"]}'):m for w in worlds for m in w["Markers"]}
-            marker_cursors=parsed["assertionCursors"]
-        else:
-            # Earlier same-version materialized marker capture, not a reconstructed result.
-            lines=log.read_text(errors="replace").splitlines()
-            marker_cursors={}
-            for line in lines:
-                if line.startswith("MARKER_ASSERTION_CURSOR "):
-                    _,token,cursor=line.split()
-                    if token in marker_cursors or f"MARKER_STATUS {token} accepted" not in lines:
-                        raise ValueError("Ambiguous original fixed marker status")
-                    marker_cursors[token]=int(cursor)
-            if [l for l in lines if l.startswith("CAPTURE_MARKERS ")]!=[f"CAPTURE_MARKERS {key} observed={len(marker_cursors)} rejected=0 unreached=0"]:
-                raise ValueError("Missing exact original fixed marker verdict")
-            point_rows=None
+        # A summary without the original index cannot establish which
+        # world, operation or typed locals an assertion slice came from.
+        if not isinstance(row["markerIndex"],str):
+            raise ValueError("Missing original observation index")
+        index=Path(row["markerIndex"])
+        if index.name!="markers.json" or not index.is_absolute():
+            raise ValueError("Expected the original marker index file")
+        pin(index)
+        parsed=marker_observations(key,row["group"],index.parent,original,0)
+        if parsed["originalRed"]:raise ValueError("Expected actual green original observation")
+        worlds=json.loads(index.read_bytes(),object_pairs_hook=unique)
+        point_rows={(m["Id"] if m["Occurrence"] is None else f'{m["Id"]}@{m["Occurrence"]}'):(m,w)
+                    for w in worlds for m in w["Markers"]}
+        marker_cursors=parsed["assertionCursors"]
         recipes=[]
         for item in row["markers"]:
             if set(item)!={"recipe","token","start","end","earlier"}:raise ValueError("Unknown observed marker binding field")
@@ -1759,7 +1777,7 @@ def observed_qualification_inputs(args):
             if (recipe in ids or recipe not in catalogue[key] or token not in marker_cursors
                     or type(start) is not int or type(end) is not int or not 0<=start<end<=len(assertions)
                     or type(earlier) is not bool or not earlier and start!=marker_cursors[token]
-                    or earlier and (point_rows is None or token not in point_rows or start>=marker_cursors[token])):
+                    or earlier and start>=marker_cursors[token]):
                 raise ValueError("Substituted marker, owner or assertion slice")
             ids.add(recipe);recipes.append(recipe)
             projections_by_case.setdefault(key,{})[recipe]=(start,end)
@@ -1773,8 +1791,10 @@ def observed_qualification_inputs(args):
             meta=json.loads((original_cut/"source.json").read_bytes(),object_pairs_hook=unique)
             if meta["recipe"]!=recipe or meta["archiveSha256"]!=digest(original_cut/"original.rcm").upper():
                 raise ValueError("Promoted marker fixture identity changed")
-            if point_rows is not None and not earlier and meta["EndTick"]!=point_rows[token]["Tick"]:
-                raise ValueError("Promoted marker endpoint changed")
+            marker,world=point_rows[token]
+            data=json.loads((original_cut/"inputs.json").read_bytes(),object_pairs_hook=unique)
+            declared=json.loads((original_cut/"expected.json").read_bytes(),object_pairs_hook=unique)
+            check_observed_cut(marker,world,meta,data,declared,earlier)
         if not recipes or set(recipes)!=set(catalogue[key]):raise ValueError("Incomplete exact restored marker owner binding")
         runtime={source:digest(source),**{p:digest(p) for p in situation_files({key:recipes})},
                  **{p:digest(p) for p in scenario_sources(catalogue[key])}}
@@ -1853,7 +1873,7 @@ def convert_batch(dll,build,selected,output):
 def finish_captured(dll,build,selected,original,restored,capture_status,resume=False):
     """Partition actual retained original outcomes; never repeat an author."""
     from workspace import SITUATION_FILES,SITUATIONS,unique
-    if not resume:capture_destination(restored)
+    capture_destination(restored,resume=resume)
     require_case_directory(original)
     catalogue=situation_catalogue()
     target_root=PROJECT/Path(SITUATIONS).relative_to("Crossing")
@@ -1928,10 +1948,7 @@ def finish_captured_inputs(args):
     original,output=Path(args[2]),Path(args[-1])
     require_case_directory(original)
     if not original.is_absolute():raise ValueError("Use an absolute original capture root")
-    if output.exists():require_case_directory(output)
-    else:capture_destination(output)
-    if not output.is_absolute() or PROJECT in output.resolve().parents or output.resolve()==PROJECT:
-        raise ValueError("Use a private conversion output outside the checkout")
+    capture_destination(output,resume=True)
     keys=args[3:-2];catalogue=situation_catalogue()
     if len({key.casefold() for key in keys})!=len(keys) or any(key not in catalogue for key in keys):
         raise ValueError("Expected distinct exact retained conversion cases")
@@ -2086,11 +2103,9 @@ def qualification_worker(item):
 
 
 def qualify_captured_group(dll,build,selected,output,relocation=None,*,resume=False,observed_witnesses=None,observed_projections=None):
-    if output.exists():
-        if not resume:raise ValueError("Use a fresh qualification output")
-        require_case_directory(output)
-    else:
-        capture_destination(output);output.mkdir(mode=0o700)
+    capture_destination(output,resume=resume)
+    if not output.exists():
+        output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="crossing-qualification-") as temp:
         frozen=Path(temp).resolve()/"sealed"
         for name,sha in build["outputs"].items(): freeze(PROJECT/name,frozen/name,sha)
@@ -3948,6 +3963,13 @@ def main(argv):
               "Long suites and their automatic reruns require --purpose official on sealed release inputs.")
         return 0
     require_scope(opts.purpose, requested_suites([argv]))
+    if (argv[:1]==["fixture"] and len(argv)>1 and argv[1] in
+            {"prepare","capture-markers","fork-marker","promote-marker","promote-observations"}
+            and "--output" in argv):
+        pos=argv.index("--output")
+        if pos+1>=len(argv) or argv.count("--output")!=1:
+            raise ValueError("Use one explicit fixture output")
+        capture_destination(Path(argv[pos+1]))
     compare = argv[:2] == ["fixture", "compare"]
     capture = argv[:2] == ["fixture", "capture"]
     qualify = argv[:2] in (["fixture", "qualify-captured"],["fixture", "qualify-retired"])

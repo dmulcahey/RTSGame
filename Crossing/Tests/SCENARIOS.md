@@ -14,12 +14,12 @@ Run ordinary tests with checkout-relative inputs and declared tools. A current a
 
 ## Choose and maintain a saved preparation
 
-Start a gameplay test from a saved preparation when reaching its actual assertion requires a costly repeatable opening. The ordinary test restores that exact situation and executes the behavior being tested through the current game code; its independent assertions determine success. Keep inexpensive pure logic, schemas and validation checks direct. Exercise fresh generation, fresh AI decisions, network peers, playback behavior, visual controls and performance through the paths those claims actually require. A recorded decision cannot prove that a fresh AI chooses it.
+Use a saved preparation for every new or existing gameplay case with costly, repeatable setup that can be separated from the behavior under test. The ordinary test restores the exact situation, executes the behavior through current game code and evaluates independent assertions. Keep inexpensive pure logic, schemas and validation checks direct. Exercise fresh generation, fresh AI decisions, networking, save/load, replay, rendering and performance through the live paths those claims require.
 
 ### Create or convert a case
 
-1. Use the existing game, Admin or simulator to reach a legal state. Label deliberate test staging. For an existing procedural case, take the cut before the behavior under test, using the compiler-discovered owning case, exact source boundary and typed live-out values. Preserve every independent assertion and the original draw. Do not hand-build another desired world merely to make a failing test pass.
-2. Register the exact preparation and owning case in the saved-situation catalogue. From an isolated `Crossing` checkout with the declared toolchain, run the original and restored case with the scheduled launcher. Use fresh absolute output paths outside the checkout. Test a representative case after changing capture or runner interfaces before submitting a larger independent cohort.
+1. Reach a legal state through the [production game, Admin or simulator](#declare-the-behavior-you-want-to-test). Label deliberate test staging. For an existing case, use [compiler discovery](../Tools/PreparationDiscovery/README.md) to identify the exact independent owner, source boundary and typed live-out values before the behavior under test. Preserve every independent assertion and the original draw.
+2. Register the exact preparation and owning case in the saved-situation catalogue. Run the original and restored case with the scheduled launcher from `Crossing` in an owned, writable [disposable checkout](../Tools/dependencies/README.md#use-a-disposable-workspace). Use fresh absolute output paths outside the checkout. Test a representative case after changing capture or runner interfaces before submitting a larger independent cohort.
 
    ```bash
    Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output "$run_root/conversion"
@@ -27,13 +27,13 @@ Start a gameplay test from a saved preparation when reaching its actual assertio
 
    Use the exact independent case IDs, not repeated aliases. This captures the actual original execution, installs its exact generated preparation companions and executes the restored case and deterministic comparator. Inspect the per-case original, restored and proof outcomes. A red original with a matching restored failure is a qualified **red** conversion, not a passing regression. A cut not reached, missing evidence or an infrastructure failure must remain unqualified. Preserve the original failure and fix gameplay separately; do not redraw for a pass.
 
-3. Retire the procedural setup only when its replacement is proved for every affected case and variant. Remove unused author code, duplicate bindings and fallback paths in the same change. Keep an original path only while an unresolved case genuinely requires it. Run the affected ordinary tests against the retired implementation, from checkout inputs rather than private conversion evidence.
+3. Retire the procedural setup only when its replacement is proved for every affected case and variant. Remove unused author code, duplicate bindings and fallback paths in the same change. Keep an original path only while an unresolved case genuinely requires it. After removing superseded setup, run the affected ordinary tests from the tracked inputs in a [clean checkout](#check-a-clean-checkout).
 
 ### Keep preparations current
 
 A saved situation contains `original.rcm`, `inputs.json`, `expected.json` and `source.json`. Commit the exact four companions, case-to-recipe binding, typed recipe and affected tests together. Inputs describe the original opening, semantic operations and typed values; the recording retains the verified boundary. Preserve the independent gameplay assertions in the test body; a matching fixture boundary is not a gameplay result.
 
-Use the registered recipe to rebuild an affected preparation on the current simulation, state, terrain and rules, then verify it before replacing tracked inputs:
+When production signatures change, refresh the typed operations against [current compiler facts](../Tools/PreparationDiscovery/README.md) before rebuilding. Use the registered recipe to rebuild against current simulation, state, terrain and rules. Verify the result before replacing tracked inputs.
 
 ```bash
 Tools/scenario.sh fixture prepare RECIPE --output "$run_root/recreated"
@@ -44,7 +44,7 @@ Use the exact prepared bundle directory printed by the first command as `BUNDLE`
 
 ### Recover or inspect a conversion
 
-When a case has multiple possible boundaries or repeats part of its setup, observe the actual original execution instead of rewriting each arm. For registered marker sites, use a private JSON manifest of exact owning cases, for example:
+Capture one raw observation archive per world from the actual original execution. Reuse it for each applicable marker selection. Preserve the draw and leave unsupported or unreached cuts unresolved. Use a private JSON manifest of exact owning cases and registered markers.
 
 ```json
 {"SUITE.CASE":{"fixed":["named-marker"],"occurrences":["repeated-site"]}}
@@ -91,6 +91,8 @@ Tools/scenario.sh fixture finish-captured ORIGINAL_ROOT SUITE.CASE [SUITE.CASE .
 For either qualification, rerun the same command with the same exact prior output directory to resume an interruption. The launcher verifies the case, build, inputs and retained ordinary evidence before continuing an unfinished proof; it does not rerun a completed, unchanged ordinary execution. Preserve incomplete or unpinned results as unresolved rather than redraw silently. Use fresh directories for independent attempts. Keep actual run logs, private operational recovery state and proof output outside Git unless an artifact is explicitly needed as a tracked test input. Ordinary tests depend only on checkout fixtures and the current test code.
 
 ### Completion
+
+When qualifying the workflow, fork the exact marker and an earlier cursor in the same history, promote a retained marker, and resume an interrupted batch in the same output directory. Substitute a different case or marker selector against the retained evidence and require refusal before accepting a result.
 
 Reconcile every due gameplay predicate with its ordinary executable case, fixtures, current assertion result and any unresolved conversion. Count a matched red, blocked case and unexecuted cut separately from passing results. Measure equivalent end-to-end work, including preparation, compilation, queueing, execution and retries; record ordinary test speed separately. A larger fixture count, a saved marker or a green comparator alone does not establish the required coverage or speedup.
 

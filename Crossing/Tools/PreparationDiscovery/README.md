@@ -8,16 +8,23 @@ implementation. There is no separate lexical conversion inventory.
 
 ## Use from a checkout
 
-With the same .NET SDK used by the Checks project, from the repository root:
+Use the [declared scenario toolchain](../dependencies/README.md#resolve-one-operation) in an owned disposable checkout. Run from its repository root and keep discovery output in private scratch.
 
 ```sh
 root="$(pwd)"
 out="$(mktemp -d)"
-dotnet build Crossing/Tools/PreparationDiscovery/Discovery.csproj -c Release --nologo
-dotnet Crossing/Tools/PreparationDiscovery/bin/Release/net11.0/Discovery.dll "$root" > "$out/facts.json"
-python3 Crossing/Tools/generate_semantic_adapters.py "$root" Crossing/Tools/preparation_operations.json --check
-python3 Crossing/Tools/generate_preparation_markers.py "$root" "$out/facts.json" "$out/early"
-python3 Crossing/Tools/generate_preparation_markers.py "$root" "$out/facts.json" "$out/early" --check
+project_python=./Crossing/Tools/python.sh
+scenario_sdk="$("$project_python" Crossing/Tools/toolchain.py scenario --path dotnet)"
+run_discovery() {
+  "$project_python" -B benchmark/isolation.py --resource managed --project "$root" --wait 60 --timeout 180 -- \
+    env DOTNET_CLI_HOME="$out/dotnet" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false "$@"
+}
+run_discovery "$scenario_sdk" build Crossing/Tools/PreparationDiscovery/Discovery.csproj \
+  -c Release --nologo --disable-build-servers --source "$out" --output "$out/compiler"
+run_discovery "$scenario_sdk" "$out/compiler/Discovery.dll" "$root" > "$out/facts.json"
+"$project_python" Crossing/Tools/generate_semantic_adapters.py "$root" Crossing/Tools/preparation_operations.json --check
+"$project_python" Crossing/Tools/generate_preparation_markers.py "$root" "$out/facts.json" "$out/early"
+"$project_python" Crossing/Tools/generate_preparation_markers.py "$root" "$out/facts.json" "$out/early" --check
 git apply --check "$out/early/source.patch"
 ```
 
@@ -32,12 +39,10 @@ parameterized bindings remain unqualified. Aggregate observation may be routed
 through a directly registered leaf without claiming the aggregate or any
 individual predicate passed.
 
-After authorizing the generated source changes, use the ordinary scenario
-runner's marker-observation and capture/restore qualification commands (see
-`Crossing/Tools/scenario.sh` help). The original assertions must execute; a
-marker is not a converted test. Regenerate an ordinary scenario from the
-actual supported preparation journal and verify the original and restored
-complete histories before retiring the authoring prefix. The generic
+Review the generated source changes, then follow the
+[saved preparation workflow](../../Tests/SCENARIOS.md#choose-and-maintain-a-saved-preparation).
+Rebuild typed operations when production signatures change. Verify the original
+and restored histories and assertions before retiring the setup. The generic
 `convert_preparation.py PLAN.json` previews reviewed exact compiler source
 transformations; its inherited helper module is the same conversion path for
 caller-owned worlds. Neither script grants independent fixture qualification.
@@ -50,9 +55,9 @@ checks the complete ordered original predicate membership. For example, a
 dry-run of the currently registered FieldDecisions aggregate is:
 
 ```sh
-python3 Crossing/Tools/generate_preparation_partitions.py "$root" "$out/facts.json" "$out/partition" \
+"$project_python" Crossing/Tools/generate_preparation_partitions.py "$root" "$out/facts.json" "$out/partition" \
   --owner case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus DuelChecks.FieldDecisions
-python3 Crossing/Tools/generate_preparation_partitions.py "$root" "$out/facts.json" "$out/partition" \
+"$project_python" Crossing/Tools/generate_preparation_partitions.py "$root" "$out/facts.json" "$out/partition" \
   --owner case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus DuelChecks.FieldDecisions --check
 git apply --check "$out/partition/source.patch"
 ```
@@ -85,8 +90,8 @@ For a new matched trial, build the previous and current compiler separately
 against the same SDK. Run both against the same immutable source checkout:
 
 ```sh
-/usr/bin/time -p dotnet "$previous_dll" "$source_checkout" > "$out/previous.json"
-/usr/bin/time -p dotnet "$current_dll" "$source_checkout" > "$out/current.json"
+/usr/bin/time -p "$scenario_sdk" "$previous_dll" "$source_checkout" > "$out/previous.json"
+/usr/bin/time -p "$scenario_sdk" "$current_dll" "$source_checkout" > "$out/current.json"
 cmp "$out/previous.json" "$out/current.json"
 ```
 

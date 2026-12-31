@@ -366,7 +366,7 @@ namespace Crossing
                             Array.Empty<PreparationOperation>();
                         var marks=rows.Select(row => row.Marker).ToArray();
                         worlds.Add(new ObservedWorld(relative,archiveHash,Duel.SimulationVersion,history.StateVersion,
-                            history.Scale.PhysicalRevision,game.Deployment?.RequestedDraw,operations,marks));
+                            history.Scale.PhysicalRevision,SemanticSetup.Observation?.RequestedDraw(game),operations,marks));
                         foreach (var row in marks)
                         {
                             Status[row.Key]="accepted";
@@ -429,9 +429,12 @@ namespace Crossing
                     markerCapture.Value=null;
                     // The index points to the ordinary retained history files
                     // inside the case-owned recording root. No archive copy.
+                    string indexHash="missing",assertionHash="missing";
                     try
                     {
-                        Write(pending,"markers.json",run.Results());
+                        var index=System.Text.Encoding.UTF8.GetBytes(Json(run.Results()));
+                        Save(Path.Combine(pending,"markers.json"),index);
+                        indexHash=Hash(index);
                         Directory.Move(pending,final);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -444,7 +447,9 @@ namespace Crossing
                     try
                     {
                         string trace=DirectoryFor(Path.Combine(Home,"preparation-assertions"));
-                        Write(trace,"marker-observation-sequence.json",run.Assertions);
+                        var assertions=System.Text.Encoding.UTF8.GetBytes(Json(run.Assertions));
+                        Save(Path.Combine(trace,"marker-observation-sequence.json"),assertions);
+                        assertionHash=Hash(assertions);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                     {
@@ -459,7 +464,7 @@ namespace Crossing
                             Console.WriteLine($"MARKER_ASSERTION_CURSOR {row.Key} {cursor}");
                     }
                     int Count(string value) => run.Status.Values.Count(item => item==value);
-                    Console.WriteLine($"CAPTURE_MARKERS {key} observed={Count("accepted")} rejected={Count("rejected")} unreached={Count("unreached")}");
+                    Console.WriteLine($"CAPTURE_MARKERS {key} observed={Count("accepted")} rejected={Count("rejected")} unreached={Count("unreached")} index={indexHash} assertions={assertionHash}");
                 }
             }
 
@@ -479,15 +484,34 @@ namespace Crossing
                     throw new InvalidDataException("Actual live marker differs from production replay.");
             }
 
-            private static ObservedWorld[] ReadRawIndex(string directory)
+            // The game state cannot authenticate the test's typed locals or
+            // assertion sequence. Bind both to the original worker's result.
+            private static ObservedWorld[] ReadRawIndex(string directory,string records,string? owner,out string[] lines)
             {
                 var folder=new DirectoryInfo(Path.GetFullPath(directory));
                 ScenarioCase.RequireUnlinked(folder);
                 string index=Path.Combine(folder.FullName,"markers.json");
                 if ((File.GetAttributes(index)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
                     throw new InvalidDataException("Linked marker index.");
-                using var input=File.OpenRead(index);
-                var worlds=JsonSerializer.Deserialize<ObservedWorld[]>(input) ??
+                var raw=Read(index);
+                var home=new DirectoryInfo(Path.GetFullPath(records));
+                var trace=new DirectoryInfo(Path.Combine(home.FullName,"preparation-assertions"));
+                ScenarioCase.RequireUnlinked(trace);
+                string sequence=Path.Combine(trace.FullName,"marker-observation-sequence.json");
+                string log=Path.Combine(home.Parent!.FullName,"output.log");
+                foreach (var path in new[]{sequence,log})
+                    if ((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+                        throw new InvalidDataException("Linked marker evidence.");
+                lines=File.ReadLines(log).Where(line => line.StartsWith("CAPTURE_MARKERS ",StringComparison.Ordinal) ||
+                    line.StartsWith("FAMILY ",StringComparison.Ordinal) || line.StartsWith("MARKER_STATUS ",StringComparison.Ordinal)).ToArray();
+                var reports=lines.Where(line => line.StartsWith("CAPTURE_MARKERS ",StringComparison.Ordinal)).ToArray();
+                var fields=reports.Length==1 ? reports[0].Split(' ') : Array.Empty<string>();
+                if (fields.Length!=7 || owner!=null && fields[1]!=owner ||
+                    lines.Count(line => line.StartsWith("FAMILY "+fields[1]+" ",StringComparison.Ordinal))!=1)
+                    throw new InvalidDataException("Substituted marker case evidence.");
+                if (fields[5]!="index="+Hash(raw) || fields[6]!="assertions="+Hash(Read(sequence)))
+                    throw new InvalidDataException("Changed original marker index or assertion sequence.");
+                var worlds=JsonSerializer.Deserialize<ObservedWorld[]>(raw) ??
                     throw new InvalidDataException("Missing observation index.");
                 if (worlds.Any(world => world==null || world.Markers==null || world.Operations==null ||
                     world.Markers.Any(marker => marker==null)) ||
@@ -532,7 +556,7 @@ namespace Crossing
             private static (ObservedWorld World,RawMarker Marker,RecordedMatch History,object Outputs)
                 ReadRawMarker(string id,string directory,string records,int? occurrence = null)
             {
-                var row=ReadRawIndex(directory).SelectMany(world => world.Markers.Select(marker => (World:world,Marker:marker)))
+                var row=ReadRawIndex(directory,records,null,out _).SelectMany(world => world.Markers.Select(marker => (World:world,Marker:marker)))
                     .SingleOrDefault(row => row.Marker.Id==id && row.Marker.Occurrence==occurrence);
                 if (row.Marker==null) throw new InvalidDataException("Missing exact actual observation.");
                 return (row.World,row.Marker,ReadObservedWorld(row.World,records),RawOutputs(row.Marker));
@@ -710,11 +734,7 @@ namespace Crossing
                 var pieces=key.Split('.',2);
                 if (pieces.Length!=2 || !Checks.CanRecordCase(pieces[0],pieces[1]))
                     throw new InvalidDataException("Expected the exact original local case owner.");
-                string originalLog=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(records))!,"output.log");
-                string[] lines=File.ReadAllLines(originalLog);
-                if (lines.Count(line => line.StartsWith("CAPTURE_MARKERS "+key+" ",StringComparison.Ordinal))!=1 ||
-                    lines.Count(line => line.StartsWith("FAMILY "+key+" ",StringComparison.Ordinal))!=1)
-                    throw new InvalidDataException("Substituted marker case evidence.");
+                var worlds=ReadRawIndex(directory,records,key,out var lines);
                 using var catalogue=JsonDocument.Parse(Read(Path.Combine("Tests","Fixtures","Situations","catalogue.json"),1<<20));
                 catalogue.RootElement.GetProperty("cases").TryGetProperty(key,out var owners);
                 using var selectionInput=File.OpenRead(selection);
@@ -725,7 +745,6 @@ namespace Crossing
                     throw new InvalidDataException("Duplicate or empty compiler promotion selection.");
                 string root=Path.GetFullPath(destination);
                 if (Directory.Exists(root) || File.Exists(root)) throw new IOException("Use a fresh promotion output.");
-                var worlds=ReadRawIndex(directory);
                 var groups=new Dictionary<ObservedWorld,List<PromotionRequest>>();
                 foreach (var plan in plans)
                 {
@@ -861,7 +880,8 @@ namespace Crossing
                 // world inherits that exact verified semantic journal.
                 if (SemanticSetup.Observation is SemanticSetup.CaptureScope observer &&
                     comparison.Value?.ShouldAuthor(id) != true)
-                    observer.Seed(saved.Game,saved.Inputs.Timeline.Steps.OfType<FixturePreparation>()
+                    observer.Seed(saved.Game,saved.Inputs.Opening.RequestedDraw,
+                        saved.Inputs.Timeline.Steps.OfType<FixturePreparation>()
                         .Select(step => step.Operation).ToArray());
                 return (saved.Game,saved.Inputs.Outputs);
             }
