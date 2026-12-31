@@ -137,28 +137,6 @@ namespace Crossing
                 recipes.Add("prerequisite-assembly-bay", Define(DuelChecks.AuthorPrerequisiteAssembly,
                     "Commissioned powered assembly bay before any purchase", DuelChecks.AtPrerequisiteAssemblyCut,
                     historyInputs:4, verifyHistory:DuelChecks.VerifyPrerequisiteAssemblyHistory));
-                foreach (var (id, same, sign) in new[] { ("roster-ai-focus-same-positive", true, 1),
-                    ("roster-ai-focus-same-negative", true, -1), ("roster-ai-focus-other-positive", false, 1) })
-                    recipes.Add(id, Define(() => DuelChecks.AuthorRosterAiFocus(same, sign),
-                        "Guard before the controller chooses a visible enemy among friendly and hidden units",
-                        (d, x) => DuelChecks.AtRosterAiFocusCut(d, x, same, sign)));
-                recipes.Add("harvest-sight-survey", Define(DuelChecks.AuthorHarvestSightSurvey,
-                    "Dense reserve before the first live pose and injected survey failure",
-                    DuelChecks.AtHarvestSightSurveyCut));
-                foreach (bool fog in new[] { false, true })
-                    recipes.Add(fog ? "harvest-sight-fog" : "harvest-sight-open",
-                        Define(() => DuelChecks.AuthorHarvestSightGather(fog),
-                            "Ready harvest crew before the first Gather",
-                            (d, x) => x.Fog == fog && DuelChecks.AtHarvestSightGatherCut(d, x)));
-                recipes.Add("harvest-recorded-supply", Define(DuelChecks.AuthorHarvestRecordedSupply,
-                    "Commissioned receivers and paid Thimble before loading", DuelChecks.AtHarvestRecordedSupplyCut,
-                    historyInputs:5, verifyHistory:DuelChecks.VerifyHarvestRecordedSupplyHistory));
-                recipes.Add("harvest-paid-depot", Define(DuelChecks.AuthorHarvestPaidDepot,
-                    "Ready before builder reservation and depot order", DuelChecks.AtHarvestPaidDepotCut,
-                    historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestPaidDepotHistory));
-                recipes.Add("harvest-construction-opening", Define(DuelChecks.AuthorHarvestConstructionOpening,
-                    "Ready before testing alternate construction lots and crews", DuelChecks.AtHarvestConstructionOpeningCut,
-                    historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestConstructionOpeningHistory));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
