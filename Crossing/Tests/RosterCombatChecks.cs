@@ -310,15 +310,18 @@ namespace Crossing
         {
             const int owner=0,ally=1,neutral=2,rival=3;
             bool civic=operation==FieldOp.Dislodge;
-            var (pair,control)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgePaired : SweepPaired);
+            var (pair,control)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgePaired : SweepPaired,startGameplay:false);
             int blocker=pair.CivicFixture(1,Hull.Worker,control.DoorX,control.DoorY);
-            CivicAction(pair,owner,control.Operator,operation,blocker);
-            Advance(pair,civic ? pair.Config.CaptureTicks : 1);
-            Require(civic ? Actor(pair,1,blocker).State==Work.Move :
-                pair.View(owner).Events.Any(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0),
-                $"Ordinary hostile {operation} failed");
+            using(Scenario.TimedGameplay(pair,"paired-hostile"))
+            {
+                CivicAction(pair,owner,control.Operator,operation,blocker);
+                Advance(pair,civic ? pair.Config.CaptureTicks : 1);
+                Require(civic ? Actor(pair,1,blocker).State==Work.Move :
+                    pair.View(owner).Events.Any(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0),
+                    $"Ordinary hostile {operation} failed");
+            }
 
-            var (game,field)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgeRoster : SweepRoster);
+            var (game,field)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgeRoster : SweepRoster,startGameplay:false);
             int operatorId=field.Operator;
             // Replay the live issued order and its unauthorized counterpart.
             // Isolated refusal controls share the same pre-target snapshot.
@@ -347,22 +350,42 @@ namespace Crossing
                     Require(RidgeActions.Need(spectator,spectator.ReportedContact(operatorId)!,order)!="",
                         "The all-seat observer could order an operation");
                 }
-                Require(!d.Apply(ally,order,out var denied) && denied.Stage==RidgeOrderStage.Refused &&
-                    denied.Reason==RidgeReason.Unavailable && denied.Actor==0 && before.SequenceEqual(d.SaveState()),
-                    "A tactical grant permitted a field operation or disclosed private state");
-                bool accepted=d.Apply(owner,order,out var result);
-                Require((why=="")==legal && authority==why && offered==legal && accepted==legal &&
-                    (result.Stage==RidgeOrderStage.Accepted)==legal &&
-                    (legal || result.Stage==RidgeOrderStage.Refused && before.SequenceEqual(d.SaveState())),
-                    $"{operation} vs seat {seat}, preview '{why}', live '{authority}', listed {offered}, host {result.Stage}");
-                if(trace==null) continue;
-                CheckFieldCompletion(d,trace,view,order,before,ally);
+                string branch=$"field-admission-seat-{seat}";
+                (byte[] Evidence,int Commands) Admit()
+                {
+                    using var timing=Scenario.TimedGameplay(d,branch);
+                    Require(!d.Apply(ally,order,out var denied) && denied.Stage==RidgeOrderStage.Refused &&
+                        denied.Reason==RidgeReason.Unavailable && denied.Actor==0 && before.SequenceEqual(d.SaveState()),
+                        "A tactical grant permitted a field operation or disclosed private state");
+                    bool accepted=d.Apply(owner,order,out var result);
+                    Require((why=="")==legal && authority==why && offered==legal && accepted==legal &&
+                        (result.Stage==RidgeOrderStage.Accepted)==legal &&
+                        (legal || result.Stage==RidgeOrderStage.Refused && before.SequenceEqual(d.SaveState())),
+                        $"{operation} vs seat {seat}, preview '{why}', live '{authority}', listed {offered}, host {result.Stage}");
+                    return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        why,authority,offered,accepted,Denied=FieldReceipt(denied),Result=FieldReceipt(result)
+                    }),2);
+                }
+                if(trace==null)
+                    Scenario.Situation.CompareDirect(field.Id,field,d,branch,Admit,validEndReport:true);
+                else
+                {
+                    Admit();
+                    CheckFieldCompletion(d,trace,view,order,before,ally,field);
+                }
             }
             Console.WriteLine($"PASS {operation} relations, controller authority, changed target and replay");
         }
 
+        private static object FieldReceipt(RidgeOrderResult result) => new
+        {
+            result.Tick,result.Seat,result.Unit,result.Stage,result.Reason,result.Ticket,
+            result.Alloy,result.Rare,result.Actor,result.Pending
+        };
+
         private static void CheckFieldCompletion(Duel d,MatchRecording trace,DuelView view,
-            Directive order,byte[] before,int ally)
+            Directive order,byte[] before,int ally,RosterCombatInputs field)
         {
             int owner=view.Seat,operatorId=order.Unit,id=order.Y;
             var actor=view.ReportedContact(operatorId)!;
@@ -376,35 +399,69 @@ namespace Crossing
             int hidden=Own(cut,rival,Hull.Base).Id;
             var absent=new Directive(Maneuver.Operate,operatorId,(int)operation,hidden);
             var missing=new Directive(Maneuver.Operate,operatorId,(int)operation,int.MaxValue);
-            Require(view.ReportedContact(hidden)==null && RidgeActions.Need(view,actor,absent)==
-                RidgeActions.Need(view,actor,missing) && !cut.Apply(owner,absent,out var left) &&
-                !cut.Apply(owner,missing,out var right) && left.Equals(right),
-                "A hidden and nonexistent target returned different information");
-            Require(cut.Apply(rival,new Directive(Maneuver.Concede)) && !cut.InPlay(rival) &&
-                !cut.Apply(owner,order) && !cut.Apply(rival,order),"Stale target accepted after withdrawal");
+            Scenario.Situation.CompareDirect(field.Id,field,cut,"hidden-and-stale-target",() =>
+            {
+                using var timed=Scenario.TimedGameplay(cut,"hidden-and-stale-target");
+                string hiddenNeed=RidgeActions.Need(view,actor,absent), missingNeed=RidgeActions.Need(view,actor,missing);
+                RidgeOrderResult left=default,right=default,surrender=default,oldOwner=default,oldRival=default;
+                Require(view.ReportedContact(hidden)==null && hiddenNeed==missingNeed &&
+                    !cut.Apply(owner,absent,out left) && !cut.Apply(owner,missing,out right) && left.Equals(right),
+                    "A hidden and nonexistent target returned different information");
+                Require(cut.Apply(rival,new Directive(Maneuver.Concede),out surrender) && !cut.InPlay(rival) &&
+                    !cut.Apply(owner,order,out oldOwner) && !cut.Apply(rival,order,out oldRival),
+                    "Stale target accepted after withdrawal");
+                return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    hiddenNeed,missingNeed,Hidden=FieldReceipt(left),Missing=FieldReceipt(right),
+                    Surrender=FieldReceipt(surrender),OldOwner=FieldReceipt(oldOwner),OldRival=FieldReceipt(oldRival)
+                }),5);
+            },validEndReport:true);
             var withdrawn=Duel.RestoreState(before);
             var march=new Directive(Maneuver.March,operatorId,actor.X,actor.Y);
-            Require(withdrawn.Apply(ally,march) && withdrawn.Apply(ally,new Directive(Maneuver.Concede)) &&
-                !withdrawn.Controls(ally,owner) && !withdrawn.Apply(ally,march) &&
-                !withdrawn.Apply(ally,order),"A revoked controller retained authority");
+            Scenario.Situation.CompareDirect(field.Id,field,withdrawn,"controller-withdrawal",() =>
+            {
+                using var timed=Scenario.TimedGameplay(withdrawn,"controller-withdrawal");
+                RidgeOrderResult first=default,surrender=default,staleMarch=default,staleOperation=default;
+                Require(withdrawn.Apply(ally,march,out first) &&
+                    withdrawn.Apply(ally,new Directive(Maneuver.Concede),out surrender) &&
+                    !withdrawn.Controls(ally,owner) && !withdrawn.Apply(ally,march,out staleMarch) &&
+                    !withdrawn.Apply(ally,order,out staleOperation),"A revoked controller retained authority");
+                return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    March=FieldReceipt(first),Surrender=FieldReceipt(surrender),
+                    StaleMarch=FieldReceipt(staleMarch),StaleOperation=FieldReceipt(staleOperation)
+                }),4);
+            },validEndReport:true);
 
-            if(civic) Advance(d,d.Config.CaptureTicks-1);
+            if(civic)
+                using(Scenario.TimedGameplay(d,"field-pending"))
+                    Advance(d,d.Config.CaptureTicks-1);
             var changed=trace.Capture().Fork(d.Tick);
-            changed.StageFieldTruce(owner,rival);
-            changed.Step();
-            var truce=changed.View(owner);
-            Require(!truce.Hostile(rival) && truce.ReportedContact(id) is Contact intact &&
-                intact.Seat==rival && intact.Health==target.Health && (intact.X,intact.Y)==(target.X,target.Y) &&
-                truce.Stock==view.Stock && truce.Events.All(e=>e.Source!=operatorId) &&
-                (!civic || truce.ReportedContact(operatorId)!.Detail.Mode==FieldOp.None),
-                $"{operation} completed against a newly neutral target");
-            d.Step();
-            var after=d.View(owner);
-            Require(civic ? after.ReportedContact(id)==null &&
-                after.Units.Any(c=>c.Seat==owner && c.Crew.Lineage==id && c.Id!=id) &&
-                after.Stock==view.Stock-RidgeGrid.CaptureCost(view.Config.Price(Hull.Worker),view.Config)
-                : after.Events.Any(e=>e.Source==operatorId && e.Target==id && e.Damage>0),
-                $"{operation} did not affect a legal enemy");
+            Scenario.Situation.CompareDirect(field.Id,field,changed,"newly-neutral",() =>
+            {
+                changed.StageFieldTruce(owner,rival);
+                using var timed=Scenario.TimedGameplay(changed,"newly-neutral");
+                int tick=changed.Tick;
+                changed.Step();
+                var truce=changed.View(owner);
+                Require(!truce.Hostile(rival) && truce.ReportedContact(id) is Contact intact &&
+                    intact.Seat==rival && intact.Health==target.Health && (intact.X,intact.Y)==(target.X,target.Y) &&
+                    truce.Stock==view.Stock && truce.Events.All(e=>e.Source!=operatorId) &&
+                    (!civic || truce.ReportedContact(operatorId)!.Detail.Mode==FieldOp.None),
+                    $"{operation} completed against a newly neutral target");
+                return (BitConverter.GetBytes(changed.Tick-tick),0);
+            },validEndReport:true);
+            using(Scenario.TimedGameplay(d,"field-completion"))
+            {
+                d.Step();
+                var after=d.View(owner);
+                Require(civic ? after.ReportedContact(id)==null &&
+                    after.Units.Any(c=>c.Seat==owner && c.Crew.Lineage==id && c.Id!=id) &&
+                    after.Stock==view.Stock-RidgeGrid.CaptureCost(view.Config.Price(Hull.Worker),view.Config)
+                    : after.Events.Any(e=>e.Source==operatorId && e.Target==id && e.Damage>0),
+                    $"{operation} did not affect a legal enemy");
+            }
+            using var verification=Scenario.TimingVerification();
             var replay=RecordedMatch.Read(trace.Capture().Encode());
             replay.Verify();
             Require(d.SaveState().SequenceEqual(replay.Fork(d.Tick).SaveState()),
@@ -589,26 +646,39 @@ namespace Crossing
         {
             // Deliberately stage a Guard in range. The last enemy withdraws
             // while its round is still live. The hit must precede settlement.
-            var (pending,input)=Scenario.Situation.Load<RosterCombatInputs>(PendingShot);
+            var (pending,input)=Scenario.Situation.Load<RosterCombatInputs>(PendingShot,startGameplay:false);
             var concede=new Directive(Maneuver.Concede);
             int gun=input.Operator,victim=input.Target;
             int hp=Actor(pending,1,victim).Health;
-            Order(pending,2,Maneuver.Attack,gun,victim);
-            pending.Step();
-            Require(pending.Apply(2,concede) && pending.Winner==RidgeOutcome.Playing &&
-                pending.GuardRoundsForCheck()==1,"A withdrawal cancelled an outstanding shot");
-            CheckResult(pending);
-            RejectRecording(()=>Duel.RestoreState(pending.CorruptResult(RidgeOutcome.Draw,dead:true)),
-                "impasse before final impact");
+            using(Scenario.TimedGameplay(pending,"launch-and-withdrawal"))
+            {
+                Order(pending,2,Maneuver.Attack,gun,victim);
+                pending.Step();
+                Require(pending.Apply(2,concede) && pending.Winner==RidgeOutcome.Playing &&
+                    pending.GuardRoundsForCheck()==1,"A withdrawal cancelled an outstanding shot");
+            }
+            using(Scenario.TimingVerification())
+            {
+                CheckResult(pending);
+                RejectRecording(()=>Duel.RestoreState(pending.CorruptResult(RidgeOutcome.Draw,dead:true)),
+                    "impasse before final impact");
+            }
             var restored=Duel.RestoreState(pending.SaveState());
-            FinishGuard(pending,1);
-            FinishGuard(restored,1);
+            using(Scenario.TimedGameplay(pending,"original-impact"))
+                FinishGuard(pending,1);
+            Scenario.Situation.CompareDirect(PendingShot,input,restored,"restored-impact",() =>
+            {
+                using var timed=Scenario.TimedGameplay(restored,"restored-impact");
+                int tick=restored.Tick;
+                FinishGuard(restored,1);
+                return (BitConverter.GetBytes(restored.Tick-tick),0);
+            },validEndReport:true);
             Require(pending.Winner==RidgeOutcome.Draw && pending.View(1).DeadPosition,
                 "The survivors did not draw after the retired Guard's round finished");
             Require(Actor(pending,1,victim).Health<hp,"The retired Guard's last round missed its intended hull");
             Require(pending.SaveState().SequenceEqual(restored.SaveState()),
                 "The final shot or the subsequent draw changed across restore");
-            CheckResult(pending);
+            using(Scenario.TimingVerification()) CheckResult(pending);
             Console.WriteLine("PASS final live shot, neutral draw and private packets across restore");
         }
 
@@ -730,7 +800,9 @@ namespace Crossing
         private static void RosterRelations(bool indexed)
         {
             const int shooter=0, ally=1, neutral=2, enemy=3;
-            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(indexed ? RelationsIndexed : RelationsScan);
+            string recipe=indexed ? RelationsIndexed : RelationsScan;
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(recipe,startGameplay:false);
+            using var timed=Scenario.TimedGameplay(game,recipe);
             int gun=input.Operator,target=input.Target,friend=input.Alternative,bystander=input.Other;
             var view=game.View(shooter);
             var source=view.Units.Single(c=>c.Id==gun);
