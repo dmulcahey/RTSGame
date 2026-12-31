@@ -99,11 +99,18 @@ class Fixture(unittest.TestCase):
             '.agents/skills/crossing-release/SKILL.md', 'Crossing/ProjectSettings/ProjectVersion.txt',
             'benchmark/isolation.py',
         }
+        bundle = 'Crossing/Tests/Fixtures/Situations/queued-intent/'
+        catalogue = 'Crossing/Tests/Fixtures/Situations/catalogue.json'
+        situation = {bundle+'source.json', bundle+'original.rcm', bundle+'inputs.json', bundle+'expected.json'}
+        examples = {'Crossing/Tests/Fixtures/Scenarios/watch-clock/original.rcm',
+                    'Crossing/Tests/Fixtures/PositionIssue/match.rcm'}
+        expected.update(situation | examples | {catalogue})
         withheld = {'.agents/private.md', '.github/workflows/other.yml', 'design/private.md'}
         for key in expected | withheld:
             file = checkout/key
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(key)
+        (checkout/catalogue).write_text('{"version":1,"cases":{"SCENARIOS.DuelChecks.QueuedIntentBoundary":["queued-intent"]}}')
         revision = self.commit(git)
         (checkout/'Crossing'/'untracked.txt').write_text('local')
         # Product lineage has its own tests. Check the actual export and seal
@@ -120,6 +127,24 @@ class Fixture(unittest.TestCase):
             cold.mkdir()
             with mock.patch.object(ws, '_checkout_candidates', return_value=set()):
                 self.assertEqual(ws.export(cold, revision), approved)
+            for kind, key in (('Unlisted recording', 'Crossing/Tests/capture.rcm'),
+                              ('Unexpected saved situation', bundle+'extra.json'),
+                              ('Unexpected saved situation', bundle+'nested/original.rcm'),
+                              ('Incomplete or unlisted', bundle.replace('queued-intent/', 'wrong-id/')+'source.json')):
+                with self.subTest(key=key):
+                    file = checkout/key
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text('unlisted data')
+                    invalid = self.commit(git)
+                    with self.assertRaisesRegex(ValueError, kind):
+                        ws.export(cold, invalid)
+                    file.unlink()
+            expected_json = checkout/(bundle+'expected.json')
+            expected_json.unlink()
+            invalid = self.commit(git)
+            with self.assertRaisesRegex(ValueError, 'Incomplete or unlisted'):
+                ws.export(cold, invalid)
+            expected_json.write_text(bundle+'expected.json')
             workflow = checkout/'.github/workflows/crossing-checkout.yml'
             workflow.unlink()
             workflow.symlink_to('other.yml')

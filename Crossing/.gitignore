@@ -7,9 +7,16 @@
 /MemoryCaptures/
 /Recordings/
 # Keep disposable output private. Required simulator fixtures belong to their reviewed cases.
-*.rcm
-!/Tests/Fixtures/Scenarios/*/*.rcm
+*.[rR][cC][mM]
+!/Tests/Fixtures/Scenarios/*/original.rcm
 !/Tests/Fixtures/PositionIssue/match.rcm
+/Tests/Fixtures/Situations/**
+!/Tests/Fixtures/Situations/catalogue.json
+!/Tests/Fixtures/Situations/*/
+!/Tests/Fixtures/Situations/*/source.json
+!/Tests/Fixtures/Situations/*/original.rcm
+!/Tests/Fixtures/Situations/*/inputs.json
+!/Tests/Fixtures/Situations/*/expected.json
 *.sln*
 /*.csproj
 bin/

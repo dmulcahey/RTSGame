@@ -40,6 +40,22 @@ class Batches(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
+    def situation_catalogue(self, project, cases):
+        root = project / "Tests/Fixtures/Situations"
+        root.mkdir(parents=True, exist_ok=True)
+        catalogue = root / "catalogue.json"
+        catalogue.write_text(json.dumps(dict(version=1, cases=cases)))
+        return catalogue
+
+    def situation_bundle(self, catalogue, name):
+        from workspace import SITUATION_FILES
+
+        root = catalogue.parent / name
+        root.mkdir()
+        for leaf in SITUATION_FILES:
+            (root / leaf).write_bytes((name + "/" + leaf).encode())
+        return root
+
     def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
         for suite in ("RETAKE", "DUEL_MANAGED", "RIDGE_MANAGED", "RIDGE_SCENARIOS"):
             key = suite + ".RetakeChecks.CONTEST_FIRST"
@@ -71,6 +87,7 @@ class Batches(unittest.TestCase):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
         args = ["suite", "SYNTHETIC_INPUT"]
         fixtures = self.root / "Tests/Fixtures/Scenarios"
+        self.situation_catalogue(self.root, {})
         with patch.object(scenario, "PROJECT", self.root):
             with self.assertRaisesRegex(ValueError, "case directory"):
                 list(scenario.runtime_files(args, names, False))
@@ -89,6 +106,68 @@ class Batches(unittest.TestCase):
             expected[-1].symlink_to(expected[0])
             with self.assertRaisesRegex(ValueError, "linked"):
                 list(scenario.runtime_files(args, names, False))
+
+    def test_saved_situation_scope_and_frozen_companions(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "N.C": ["unused"]})
+        first = self.situation_bundle(catalogue, "alpha")
+        other = self.situation_bundle(catalogue, "beta")
+        args = ["suite", "M"]
+        job = dict(key="M.A", suite="M", resource="native")
+        with patch.object(scenario, "PROJECT", self.root):
+            selected = list(scenario.runtime_files(args, self.names, False, job))
+            self.assertEqual(set(selected), set(first.iterdir()))
+            self.assertEqual(set(scenario.runtime_files(args, self.names, False)),
+                             set(first.iterdir()) | set(other.iterdir()))
+            pinned = {path: scenario.digest(path) for path in selected}
+            with scenario.case_process(self.root / "records", pinned) as (worker, _):
+                owned = worker / first.relative_to(self.root)
+                self.assertEqual(sorted(p.name for p in owned.iterdir()), sorted(p.name for p in first.iterdir()))
+                self.assertFalse((worker / other.relative_to(self.root)).exists())
+                self.assertFalse((worker / catalogue.relative_to(self.root)).exists())
+                for path in selected:
+                    copy = owned / path.name
+                    self.assertEqual(scenario.digest(copy), pinned[path])
+                    self.assertFalse(copy.stat().st_mode & 0o222)
+            expected = first / "expected.json"
+            expected.write_bytes(b"changed expectation")
+            with self.assertRaisesRegex(ValueError, "Runtime changed during preparation"):
+                with scenario.case_process(self.root / "records", pinned):
+                    self.fail("stale fixture reached the worker")
+            with self.assertRaisesRegex(ValueError, "Changed frozen inputs"):
+                with scenario.case_process(self.root / "records", {expected: scenario.digest(expected)}) as (worker, _):
+                    private = worker / expected.relative_to(self.root)
+                    private.chmod(0o600)
+                    private.write_bytes(b"changed inside worker")
+
+    def test_saved_situation_refuses_invalid_catalogue_and_required_files(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"]})
+        good = catalogue.read_bytes()
+        with patch.object(scenario, "PROJECT", self.root):
+            def files():
+                return list(scenario.runtime_files(["suite", "M"], self.names, False))
+
+            for bad in (b'{"version":true,"cases":{}}',
+                        b'{"version":1,"cases":{"M.A":["../alpha"]}}',
+                        b'{"version":1,"cases":{"M.A":["alpha","alpha"]}}',
+                        b'{"version":1,"cases":{"M.A":["alpha"],"M.A":["beta"]}}',
+                        b'{"version":1,"cases":{"M.A":["alpha"],"M.a":["alpha"]}}'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    catalogue.write_bytes(bad)
+                    files()
+            catalogue.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing case evidence file: catalogue.json"):
+                files()
+            catalogue.write_bytes(good)
+            with self.assertRaisesRegex(ValueError, "case directory"):
+                files()
+            bundle = self.situation_bundle(catalogue, "alpha")
+            companion = bundle / "inputs.json"
+            companion.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing case evidence file: inputs.json"):
+                files()
+            companion.symlink_to(bundle / "expected.json")
+            with self.assertRaisesRegex(ValueError, "linked"):
+                files()
 
     def plan(self, *keys, **opts):
         defaults = dict(keys=list(keys), plan=None, compare=None, retry=None, first=False, allow_native=0)
@@ -868,14 +947,20 @@ class Batches(unittest.TestCase):
         names = {"M": dict(entry("M"), localFamilies=True, recording="Managed")}
         jobs = [dict(key=f"M.{letter}", suite="M", resource="native", ticket=letter * 64,
                      command=["--suite-jobs", "M"], openings=False) for letter in "ABC"]
+        catalogue = self.situation_catalogue(project, {"M.A": ["alpha"], "M.B": ["beta"]})
+        alpha = self.situation_bundle(catalogue, "alpha")
+        self.situation_bundle(catalogue, "beta")
         cleaned, invoked = [], []
         mode = ""
 
-        def run(dll, args, native, *rest, env, stdout, fragment, purpose, **kwargs):
+        def run(dll, args, native, *rest, env, stdout, fragment, purpose, project, **kwargs):
             self.assertEqual((purpose, native), ("local", False))
             key = fragment["key"]
             invoked.append(key)
-            if mode in ("failed", "failed-stale", "failed-log", "failed-build") and key == "M.B":
+            fixtures = project / "Tests/Fixtures/Situations"
+            expected = {"M.A": ["alpha"], "M.B": ["beta"], "M.C": []}[key]
+            self.assertEqual(sorted(p.name for p in fixtures.iterdir()) if fixtures.exists() else [], expected)
+            if mode in ("failed", "failed-stale", "failed-log", "failed-build", "failed-input") and key == "M.B":
                 stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
                 return 3
             folder = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
@@ -898,14 +983,15 @@ class Batches(unittest.TestCase):
             finally:
                 cleaned.append(mode)
 
-        def batch(name, retry=None, *, changed=False):
+        def batch(name, retry=None, *, changed=False, compare=None):
             nonlocal mode
             mode = name
             invoked.clear()
             out = self.root / name
             outputs = {target: scenario.digest(dll)}
             args = ["--out", str(out), "--no-build", "--jobs", "3", "--timeout", "1", "--wait", "0",
-                    *(["--retry", str(retry)] if retry else ["M"])]
+                    *(["--retry", str(retry)] if retry else
+                      ["--compare", str(compare), "M"] if compare else ["M"])]
             harness = {"verifier": "changed" if changed else "baseline"}
             build = dict(source=source, outputs=outputs, builds=0)
             with patch.object(scenario, "PROJECT", project), patch.object(scenario, "invoke", run), \
@@ -931,6 +1017,7 @@ class Batches(unittest.TestCase):
                                          ("failed-stale", "resume-stale", ["M.A", "M.B"]),
                                          ("failed-log", "resume-log", ["M.B", "M.C"]),
                                          ("failed-build", "resume-build", ["M.A", "M.B", "M.C"]),
+                                         ("failed-input", "resume-input", ["M.A", "M.B"]),
                                          ("lost", "resume-lost", ["M.B", "M.C"])):
             with self.subTest(initial=initial):
                 receipt = self.root / initial / "receipt.json"
@@ -950,6 +1037,8 @@ class Batches(unittest.TestCase):
                     (receipt.parent / "M/parts/M.A/records/simulator/completed/history.rcm").write_bytes(b"changed")
                 if initial == "failed-log":
                     (receipt.parent / "M/parts/M.C/output.log").write_bytes(b"changed")
+                if initial == "failed-input":
+                    (alpha / "expected.json").write_bytes(b"new expectation")
                 status, result = batch(retry, receipt, changed=initial == "failed-build")
                 self.assertEqual(status, 0)
                 self.assertEqual(invoked, expected)
@@ -958,6 +1047,17 @@ class Batches(unittest.TestCase):
                 self.assertEqual(["reused" in t for t in row["tickets"]], [job["key"] not in expected for job in jobs])
                 self.assertTrue(all(t.get("reused", scenario.digest(receipt)) == scenario.digest(receipt)
                                     for t in row["tickets"]))
+
+        (alpha / "expected.json").write_bytes(b"alpha/expected.json")
+        self.situation_catalogue(project, {"M.RemovedCase": ["alpha"], "M.B": ["beta"]})
+        with self.assertRaisesRegex(ValueError, "catalogue differs from compiled cases"):
+            batch("removed-case")
+        self.assertEqual(invoked, [])
+        self.situation_catalogue(project, {"M.C": ["alpha"], "M.B": ["beta"]})
+        with self.assertRaisesRegex(ValueError, "Changed batch workload or saved situation inputs"):
+            batch("compare-changed-membership", compare=control)
+        self.assertEqual(invoked, [])
+        self.situation_catalogue(project, {"M.A": ["alpha"], "M.B": ["beta"]})
 
         with self.assertRaisesRegex(ValueError, "Unexpected check family completion"):
             batch("duplicate")
@@ -1902,6 +2002,7 @@ class Batches(unittest.TestCase):
 
     def test_batch_admission_before_runtime_setup(self):
         with patch.object(scenario, "TESTS", self.root), patch.object(scenario.managed, "sdk"), \
+                patch.object(scenario.isolation, "require_counter_access"), \
                 patch.object(scenario.isolation, "slot", side_effect=InterruptedError) as slot:
             out = self.root / "refused"
             with patch("sys.stderr"), self.assertRaises(SystemExit):

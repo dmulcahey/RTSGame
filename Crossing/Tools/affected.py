@@ -55,7 +55,7 @@ def repository_key(provider):
 
 def owner(path):
     # Exact routes precede shared-boundary checks.
-    if path.startswith("Tests/Fixtures/Scenarios/"):
+    if path.startswith(("Tests/Fixtures/Scenarios/", workspace.SITUATIONS.removeprefix("Crossing/"))):
         return "synthetic"
     if path.startswith("Tests/Fixtures/PositionIssue/") or path == "Tests/PositionIssueFixture.cs":
         return "position issue"

@@ -63,6 +63,10 @@ DEFAULT_RETENTION = 'disposable'
 ROOTS = ('Crossing', 'benchmark', '.agents/skills')
 ROOT_GUIDES = ('AGENTS.md', 'README.md')
 CHECKOUT_FILES = (*ROOT_GUIDES, '.gitignore', '.github/workflows/crossing-checkout.yml')
+SITUATIONS = 'Crossing/Tests/Fixtures/Situations/'
+SITUATION_CATALOGUE = SITUATIONS + 'catalogue.json'
+SITUATION_FILES = ('source.json', 'original.rcm', 'inputs.json', 'expected.json')
+SITUATION_ID = re.compile(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
 GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/Temp',
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
@@ -157,11 +161,58 @@ def excluded(key):
 
 def controlled(key):
     relative(key)
+    require(key != SITUATIONS.rstrip('/'), f'Expected a saved situation directory: {key}')
+    if key.startswith(SITUATIONS):
+        parts = key.removeprefix(SITUATIONS).split('/')
+        require(key == SITUATION_CATALOGUE or
+                (len(parts) == 2 and situation_id(parts[0]) and parts[1] in SITUATION_FILES),
+                f'Unexpected saved situation input: {key}')
+    elif key.lower().endswith('.rcm'):
+        require(key == 'Crossing/Tests/Fixtures/PositionIssue/match.rcm' or
+                re.fullmatch(r'Crossing/Tests/Fixtures/Scenarios/[^/]+/original\.rcm', key),
+                f'Unlisted recording input: {key}')
     require(key in CHECKOUT_FILES or (
                 key.startswith(tuple(p + '/' for p in ROOTS)) and not excluded(key)
                 and not key.startswith(PLUGIN + '/') and '__pycache__' not in key.casefold().split('/')
                 and not any(x.startswith('.') and x not in ('.agents', '.gitignore') for x in key.split('/'))),
             f'Outside staged source roots: {key}')
+
+
+def situation_id(value):
+    return isinstance(value, str) and len(value) <= 64 and SITUATION_ID.fullmatch(value) is not None
+
+
+def situation_catalogue(raw):
+    """Read the one versioned catalogue used by checkout and scenario selection."""
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and data.keys() == {'version', 'cases'}
+            and type(data['version']) is int and data['version'] == 1
+            and isinstance(data['cases'], dict), 'Malformed saved situation catalogue')
+    for case, ids in data['cases'].items():
+        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', case) and '.' in case
+                and isinstance(ids, list) and ids and all(situation_id(key) for key in ids)
+                and len(ids) == len(set(ids)), f'Invalid saved situation binding: {case}')
+    return {case: tuple(ids) for case, ids in data['cases'].items()}
+
+
+def verify_situation_members(keys, read_catalogue):
+    inputs = {key for key in keys if key.startswith(SITUATIONS)}
+    if not inputs:
+        return
+    require(SITUATION_CATALOGUE in inputs, 'Missing saved situation catalogue')
+    cases = situation_catalogue(read_catalogue())
+    expected = {SITUATION_CATALOGUE}
+    expected.update(f'{SITUATIONS}{key}/{leaf}'
+                    for ids in cases.values() for key in ids for leaf in SITUATION_FILES)
+    require(inputs == expected, 'Incomplete or unlisted saved situation inputs: '
+            f'missing {sorted(expected - inputs)[:3]}, extra {sorted(inputs - expected)[:3]}')
+
+
+def _sealed_catalogue(root, expected):
+    require(root is not None, 'Missing base directory for saved situation verification')
+    contents = input_path(root, SITUATION_CATALOGUE).read_bytes()
+    require(hashlib.sha256(contents).hexdigest() == expected, 'Changed saved situation catalogue')
+    return contents
 
 
 def _entry_state(info):
@@ -234,6 +285,7 @@ def _checked_files(root, *, staged=None, private_sources=None):
         authority, result = source_rights.checked_inputs(entries)
         require(is_digest(authority) and (private_sources is None or authority == private_sources),
                 'Missing or changed private source inventory')
+        verify_situation_members(result, lambda: _sealed_catalogue(root, result[SITUATION_CATALOGUE]))
     return result, sorted(executables)
 
 
@@ -256,7 +308,7 @@ def validate_assets(manifest):
                         f'Orphan Unity metadata {path}')
 
 
-def source_plan(paths, take, initial, *, report=None):
+def source_plan(paths, take, initial, *, base=None, report=None):
     """Resolve all changes and hashes before copying anything from the working tree."""
     result, observed, steps, pending = dict(initial), {}, [], []
     def observe(p, contents=None):
@@ -343,7 +395,16 @@ def source_plan(paths, take, initial, *, report=None):
                       changed=changed, invalidated_checks='all' if changed or not ready else 'none')
         if not ready:
             return [], {}, observed
+    def planned_catalogue():
+        if SITUATION_CATALOGUE not in writers:
+            return _sealed_catalogue(base, result[SITUATION_CATALOGUE])
+        source = writers[SITUATION_CATALOGUE][3]
+        contents = source.read_bytes()
+        require(observe(source, contents) == result[SITUATION_CATALOGUE], 'Changed saved situation catalogue')
+        return contents
+
     validate_assets(result)
+    verify_situation_members(result, planned_catalogue)
     return steps, result, observed
 
 
@@ -489,6 +550,7 @@ def export(folder, revision):
         mode, kind, oid = head.split()
         require(mode in ('100644', '100755') and kind == 'blob', f'Unsupported git entry {key}')
         tree[key] = (mode, oid)
+    verify_situation_members(tree, lambda: git('cat-file', 'blob', tree[SITUATION_CATALOGUE][1]))
     candidates = _checkout_candidates(folder, tree)
     api = ctypes.CDLL(None, use_errno=True) if candidates else None
     with subprocess.Popen(['git', '-C', ROOT, 'archive', revision, '--', *exports],
@@ -582,7 +644,7 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
         initial = export(stage, commit)
     else:
         initial, copy = clone_source(stage, commit, clone_from, clone_owner)
-    steps, expected, observed = source_plan(overlays, take, initial)
+    steps, expected, observed = source_plan(overlays, take, initial, base=stage)
     require(source_rights.require_products(expected, prepared=True) == private_sources, "Changed project approval")
     for key, source, before, h in steps:
         p = input_path(stage, key)
@@ -1377,7 +1439,7 @@ def main(argv=None):
             result = verify(dest, seal)
             result['base_verified'] = result.pop('verified')
             result['base'] = sha(dest/SEAL)
-            _, _, observed = source_plan(args.overlay, args.take, seal['files'], report=result)
+            _, _, observed = source_plan(args.overlay, args.take, seal['files'], base=dest, report=result)
             unchanged(observed)
             return result
         if args.action == 'verify':
