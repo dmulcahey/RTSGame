@@ -12,7 +12,7 @@ namespace Crossing
     internal static class ScenarioCommand
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
-                  fixture prepare RECIPE --output DIRECTORY
+                  fixture prepare RECIPE [RECIPE ...] --output DIRECTORY
                   fixture compare SUITE.CASE
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
@@ -83,6 +83,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                     if (++i >= args.Length || !flags.TryAdd(term, args[i])) throw new ArgumentException("Missing or repeated " + term);
                 }
             }
+            internal bool HasWord => words.Count != 0;
             internal string Word() => words.Count != 0 ? words.Dequeue() : throw new ArgumentException(Usage);
             internal string? Flag(string key) => flags.Remove("--" + key, out var result) ? result : null;
             internal int Number(string key, int fallback, int max = int.MaxValue)
@@ -173,12 +174,19 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                         string action = a.Word();
                         if (action == "prepare")
                         {
-                            string subject = a.Word();
+                            var subjects = new List<string> { a.Word() };
+                            while (a.HasWord) subjects.Add(a.Word());
                             string output = a.Flag("output") ?? throw new ArgumentException("Specify a new fixture output root.");
                             a.End();
-                            Console.WriteLine(Scenario.Situation.Known(subject)
-                                ? Scenario.Situation.Prepare(subject, Path.GetFullPath(output))
-                                : ScenarioCase.PrepareSynthetic(subject, Path.GetFullPath(output)));
+                            // Validate all names before the first write. Each author still owns
+                            // its recorder, state and output directory and checks its own cut.
+                            if (subjects.Count != subjects.Distinct(StringComparer.Ordinal).Count() ||
+                                subjects.Count > 1 && !subjects.All(Scenario.Situation.Known))
+                                throw new ArgumentException("Expected distinct registered saved-situation recipes.");
+                            foreach (string subject in subjects)
+                                Console.WriteLine(Scenario.Situation.Known(subject)
+                                    ? Scenario.Situation.Prepare(subject, Path.GetFullPath(output))
+                                    : ScenarioCase.PrepareSynthetic(subject, Path.GetFullPath(output)));
                         }
                         else if (action == "verify")
                         {

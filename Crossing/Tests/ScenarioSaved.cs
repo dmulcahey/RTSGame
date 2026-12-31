@@ -806,7 +806,10 @@ namespace Crossing
                         Write("expected.json", expected);
                         Write("source.json", Source(id, cut, bytes, inputs, expected));
                     }
-                    var restored = ReadSaved(id, directory, bytes, inputs);
+                    // During preparation this exact recorder supplies immutable ground.
+                    // Verifying an existing fixture still reconstructs its terrain cold.
+                    var restored = ReadSaved(id, directory, bytes, inputs,
+                        openingTerrain: save ? game.CheckpointTerrain.DepositGround() : null);
                     VerifyEquivalent(id, game, restored.Game);
                     if (!save && values is DuelChecks.QueuedIntentInputs queue)
                     {
