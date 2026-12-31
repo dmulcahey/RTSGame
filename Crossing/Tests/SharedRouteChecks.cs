@@ -1265,8 +1265,13 @@ namespace Crossing
                 }
                 Require(units.Remove(replacement),"Missing ramp crew");
                 var room=new Quarters(ship);
-                room.Guests.Add(new Guest(replacement)); quarters.Add(room);
+                var guest=new Guest(replacement);
+                room.Guests.Add(guest); quarters.Add(room);
+                // A stowed worker's task clock is independent of its ramp position.
                 replacement.WorkTicks=1;
+                grid.Build(this,RidgePhase.Travel,n-1);
+                Require(grid.Passengers==0,"Stowed crew entered the movement grid");
+                guest.RampMm=1;
                 grid.Build(this,RidgePhase.Travel,n-1);
                 using(var ramp=new TravelBlockers(this))
                 {
