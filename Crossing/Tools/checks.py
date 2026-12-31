@@ -658,7 +658,7 @@ def admit_examples(cases, assembly):
     verify_example_catalogue(cases)
 
 
-def verify_examples(cases):
+def verify_examples(cases, *, complete=False):
     """A replay with the wrong audience or a failed launch cannot satisfy the exercise."""
     verify_example_catalogue(cases)
     sampled = runner.read(cases / "sampled.json")
@@ -702,6 +702,218 @@ def verify_examples(cases):
             raise ValueError(f"Changed wrong-tick build or failure in {name}")
         original = identity
         prior = dict(path=str(receipt), sha256=digest, mode="retry-first")
+
+    if complete:
+        verify_example_commands(cases)
+
+
+def example_json(cases, name):
+    return json.loads(workspace.input_path(cases, name).read_bytes(), object_pairs_hook=workspace.unique)
+
+
+def example_digest(cases, name):
+    path = workspace.input_path(cases, name)
+    workspace.require(path.stat().st_size > 0, f"Empty scenario example evidence: {name}")
+    return workspace.sha(path)
+
+
+def example_log(cases, name, expected):
+    log = workspace.input_path(cases, name).read_text()
+    workspace.require(sum(expected in line for line in log.splitlines()) == 1,
+                      f"Missing or substituted scenario example output: {name}")
+
+
+def verify_example_commands(cases):
+    """Independently read the ordinary command evidence from this examples invocation."""
+    for name, expected in (
+        ("help.txt", "batch --out NEW_FOLDER"),
+        ("suite.log", "PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown"),
+        ("invalid-suite.log", "Unknown scenario suite"),
+        ("refuse-produced-watch.log", "Changed menu recording before replay"),
+        ("refuse-produced-solo.log", "Changed menu recording before replay"),
+        ("refuse-menu.log", "Changed menu recording before replay"),
+        ("missing-position.log", "Unknown, repeated or unmatched position"),
+        ("refuse-issue-steps.log", "Scenario opening disagrees with the issue"),
+        ("refuse-issue-command.log", "Changed issue command history"),
+    ):
+        example_log(cases, name, expected)
+
+    history = cases / "game.rcm"
+    branch_args = {
+        "history": ["verify", str(history)],
+        "at-89": ["replay", str(history), "--at", "89"],
+        "west-window": ["replay", str(history), "--work-from", "87", "--at", "89", "--seat", "0"],
+    }
+    children = {}
+    for name, policy in (("control", "recorded"), ("fresh", "both")):
+        branch_args[name] = ["fork", str(history), "--at", "89", "--ticks", "90", "--ai", policy]
+        children[name] = ["verify", str(cases / "branches" / name / "history.rcm")]
+
+    def batch(name, expected, *, status=0):
+        path = workspace.input_path(cases, f"{name}/receipt.json")
+        report = example_json(cases, f"{name}/receipt.json")
+        stamp, rows = scenario.reference(path, report["target"])
+        workspace.require(report["purpose"] == "local" and report["builds"] == 0
+                          and [(row["key"], row["args"], row["status"]) for row in rows]
+                          == [(key, args, status) for key, args in expected.items()],
+                          f"Changed scenario example batch: {name}")
+        return report, stamp, {row["key"]: row for row in rows}
+
+    branches, _, branch_rows = batch("branches", branch_args)
+    child_report, _, child_rows = batch("children", children)
+    for name in children:
+        result = example_json(cases, f"children/{name}/output.log")
+        workspace.require(child_rows[name]["log"] == branch_rows[name]["log"]
+                          and example_digest(cases, f"branches/{name}/history.rcm") in child_rows[name]["inputs"].values()
+                          and (result["StartTick"], result["EndTick"]) == (89, 179),
+                          f"Scenario example fork changed its recorded continuation: {name}")
+    workspace.require(branches["assembly"] == child_report["assembly"]
+                      and child_rows["control"]["log"] != child_rows["fresh"]["log"]
+                      and example_json(cases, "menu-replay.json") == example_json(cases, "branches/history/output.log"),
+                      "Scenario example replay changed its prepared inputs or policy")
+
+    wrong = {"wrong-tick": ["run", str(cases / "wrong.json"), str(history)]}
+    origin, stamp, failed = batch("failed", wrong, status=2)
+    retry, _, repeated = batch("retry-all", wrong, status=2)
+    failed_row, repeated_row = failed["wrong-tick"], repeated["wrong-tick"]
+    workspace.require(retry["prior"] == dict(path=str(cases / "failed/receipt.json"), sha256=stamp, mode="retry-all")
+                      and retry["assembly"] == origin["assembly"]
+                      and repeated_row["inputs"] == failed_row["inputs"]
+                      and repeated_row["error"] == failed_row["error"]
+                      and example_assertions(cases / "retry-all/receipt.json", repeated_row)
+                      == ((), [failed_row["error"]]),
+                      "Scenario example retry-all changed the intended wrong-tick assertion")
+    verify_example_recordings(cases)
+    verify_example_positions(cases)
+
+
+def verify_example_recordings(cases):
+    capacity = example_json(cases, "capacity.json")
+    rules = example_json(cases, "rules.json")
+    settings = example_json(cases, "effective.json")
+    values = {row["key"]: row["value"] for row in settings["fields"]}
+    workspace.require([row["key"] for row in capacity["fields"]] == ["capacity"]
+                      and [row for row in rules["fields"] if row["key"] == "capacity"] == capacity["fields"]
+                      and rules["digest"] == capacity["digest"]
+                      and f'capacity={capacity["fields"][0]["value"]}' in
+                      workspace.input_path(cases, "control.txt").read_text().splitlines()
+                      and example_json(cases, "device.json")["batch"] is False and settings["batch"] is True
+                      and (values["qualityFloor"], values["previewMs"]) == (90, 1200),
+                      "Scenario example rules export or local settings differ")
+    for name, end, solo, staged in (("produced-watch", 300, False, False),
+                                    ("produced-solo", 3, True, False), ("staged", 15, False, True)):
+        result = example_json(cases, f"{name}.json")
+        workspace.require((result["StartTick"], result["EndTick"]) == (0, end)
+                          and result["Solo"] is solo and result["Staged"] is staged
+                          and result == example_json(cases, f"verify-{name}.json")
+                          and (staged or result["rules"] == rules["digest"]),
+                          f"Scenario example recording changed its mode, rules or cursor: {name}")
+        if not staged:
+            workspace.require(workspace.input_path(cases, f"{name}.sha256").read_text()
+                              == example_digest(cases, f"{name}.rcm"),
+                              f"Scenario example verified recording bytes changed: {name}")
+    for name, mode, population in (("active", "fresh-ai", 256), ("combined", "combined-roster", 256),
+                                    ("movement", None, 100), ("renewal", "renewal-fresh-ai", 256)):
+        reference = example_json(cases, f"{name}.rcm.json")
+        result = example_json(cases, f"verify-{name}.json")
+        archive = example_digest(cases, f"{name}.rcm")
+        workspace.require(example_json(cases, f"{name}.json")["Staged"] is True
+                          and reference["sourceSha256"] == result["sourceSha256"] == archive
+                          and (reference["seats"], reference["active"]) == (2, population)
+                          and (result["verification"] == mode
+                               and result["referenceSha256"] == example_digest(cases, f"{name}.rcm.json") if mode else
+                               result == reference and result["kind"] == "movement"),
+                          f"Scenario example roster replay changed workload or companion: {name}")
+        if name in {"active", "combined"}:
+            workspace.require(result["opening"] == 258 and result["endTick"] - result["startTick"] == 3,
+                              f"Scenario example crossfire workload changed: {name}")
+        if name == "renewal":
+            workspace.require(reference["kind"] == "renewal" and reference["endTick"] - reference["startTick"] == 160,
+                              "Scenario example renewal workload changed")
+
+    prior = None
+    for name, script, source, count, first, last in (
+        ("first", "clock.json", "game.rcm", 3, 89, 91),
+        ("check", "clock.json", "game.rcm", 3, 89, 91),
+        ("repeat", "clock.json", "game.rcm", 3, 89, 91),
+        ("edited", "admin.json", "solo.rcm", 6, 0, 2),
+        ("staged-proof", "staged-subjects.json", "staged.rcm", 3, 15, 15),
+    ):
+        runs = tuple((cases / name / "regressions").glob("run-*"))
+        workspace.require(len(runs) == 1, f"Missing or duplicate scenario example run: {name}")
+        run = runs[0]
+        baseline = example_json(run, "baseline.json")
+        workspace.require((baseline["assertions"], baseline["first"], baseline["last"]) == (count, first, last)
+                          and baseline["script"].lower() == example_digest(run, "original.json") == example_digest(cases, script)
+                          and baseline["recording"].lower() == example_digest(run, "original.rcm") == example_digest(cases, source)
+                          and baseline["history"].lower() == example_digest(run, "history.rcm"),
+                          f"Scenario example run changed inputs or output: {name}")
+        if name == "first":
+            prior = baseline
+        if name in {"check", "repeat"}:
+            # The printed replay command names this attempt's output bundle.
+            workspace.require(example_json(run, "prior.json") == prior
+                              and {key: value for key, value in baseline.items() if key != "replay"}
+                              == {key: value for key, value in prior.items() if key != "replay"},
+                              f"Scenario example run failed its original clock regression: {name}")
+
+
+def verify_example_positions(cases):
+    history = example_digest(cases, "game.rcm")
+    stop = example_json(cases, "seat-stop.json")
+    cursor = stop["cursor"]
+    workspace.require((stop["Tick"], cursor["tick"], cursor["pov"], cursor["sourceSha256"]) == (89, 89, 0, history)
+                      and stop["Applied"] == cursor["applied"] and stop["original"]["Staged"] is False
+                      and stop["fingerprint"] == example_json(cases, "branches/at-89/output.log")["fingerprint"],
+                      "Scenario example seat stop changed its history, readback or viewer")
+    plan = example_json(cases, "watch-plan.json")
+    sequence = example_json(cases, "sequence.json")
+    expected_plan = [dict(key="checkout-stop", replay=str(cases / "game.rcm"), sequence=str(cases / "sequence.json"))]
+    expected_shots = [dict(name="stop", action="seek", camera="home", cursor=stop)]
+    workspace.require(plan["expected"] == ["checkout-stop"] and plan["cases"] == expected_plan
+                      and sequence["expected"] == ["stop"] and sequence["shots"] == expected_shots,
+                      "Scenario example Watch plan omitted or substituted the recorded seat stop")
+    fixture = PROJECT / "Tests/Fixtures/PositionIssue"
+    for name, key, source, seat, tick, batch in (
+        ("verified-position", "checkout-stop", history, 0, 89, "position-proof"),
+        ("extracted-position", "checkout-stop", history, 0, 89, None),
+        ("position-issue", "issue", example_digest(fixture, "match.rcm"), 0, 3, "position-issue-import"),
+    ):
+        result = example_json(cases, f"{name}.json")
+        row, = result["positions"]
+        cursor = row["cursor"]
+        index = "position-issue-import/index.json" if key == "issue" else "position.json"
+        workspace.require((row["key"], cursor["sourceSha256"], cursor["pov"], cursor["tick"]) == (key, source, seat, tick),
+                          f"Scenario example position changed its replay, seat or tick: {name}")
+        workspace.require(result["indexSha256"] == example_digest(cases, index),
+                          f"Scenario example position used a different index: {name}")
+        if key == "issue":
+            note = example_json(fixture, "issue.json")
+            subject = cursor["actors"]["subject"]
+            workspace.require(row["staged"] is False and row["original"]["Solo"] is True
+                              and cursor["applied"] == note["applied"] == row["original"]["InputCount"]
+                              and subject["id"] == note["inspected"] and subject["seat"] == seat
+                              and row["authority"] == note["finalFingerprint"]
+                              and result["stepsRun"] is False and result["flight"]["frames"] == 0,
+                              "Scenario example issue import changed its synthetic capture or inspected subject")
+        if batch:
+            path = f"{batch}/batch/receipt.json"
+            expected = dict(batch=str(cases / path), sha256=example_digest(cases, path))
+            workspace.require(result["verifiedReplay"] == expected,
+                              f"Scenario example position is missing its verified batch: {name}")
+            _, rows = scenario.reference(cases / path, example_json(cases, path)["target"])
+            outcomes = [(f"verify.{key}", "verify"), (key, "replay")]
+            if key == "issue":
+                outcomes.append((f"report.{key}", "run"))
+            workspace.require([(row["key"], row["args"][0]) for row in rows] == outcomes
+                              and all(row["status"] == 0 and source in row["inputs"].values() for row in rows),
+                              f"Scenario example position did not verify its replay: {name}")
+        else:
+            replay = result["verifiedReplay"]
+            full = replay["full"]["outputs"]
+            workspace.require(full == replay["extracted"]["outputs"]
+                              and (full["from"], full["tick"], full["seat"]) == (87, tick, seat),
+                              "Scenario example extraction changed the replay interval")
 
 
 def deferred(opts, out, checks, results, proof=None):
@@ -871,7 +1083,7 @@ def execute(check, *, schedule=None, settled=None):
                         stream.write(b"ERROR: Python provider did not report completed assertions.\n")
                         code = 1
                 if check.name == "scenario-examples" and not code:
-                    verify_examples(work / "examples")
+                    verify_examples(work / "examples", complete=True)
                 if receipt is not None:
                     receipt["result"] = code
         except subprocess.TimeoutExpired:

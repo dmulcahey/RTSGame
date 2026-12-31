@@ -630,6 +630,8 @@ if [[ "$2" == - ]]; then
   cat >/dev/null
   if [[ "$3" == "$TMPDIR/examples" ]]; then
     printf '%064d' 1 > "$TMPDIR/examples/game.sha256"
+    printf '%064d' 2 > "$TMPDIR/examples/produced-watch.sha256"
+    printf '%064d' 3 > "$TMPDIR/examples/produced-solo.sha256"
   fi
   exit 0
 fi
@@ -686,6 +688,14 @@ case "$1" in
       fi
       [[ "$CROSSING_MENU_REPLAY_SHA256" == "$(printf '%064d' 1)" ]]
       cat "$cases/branches/history/output.log"
+    elif [[ "$2" == "$cases/produced-watch.rcm" || "$2" == "$cases/produced-solo.rcm" ]]; then
+      expected=2
+      if [[ "$2" == "$cases/produced-solo.rcm" ]]; then expected=3; fi
+      printf '%s %s\n' "${2##*/}" "$CROSSING_MENU_REPLAY_SHA256" >> "$TMPDIR/archive-trace"
+      if [[ "$CROSSING_MENU_REPLAY_SHA256" != "$(printf '%064d' "$expected")" ]]; then
+        echo 'Changed menu recording before replay'
+        exit 1
+      fi
     fi;;
   record) printf 'history' > "${!#}";;
   run)
@@ -746,12 +756,19 @@ esac
             work = self.root / fault
             cases = work / "examples"
             calls = (work / "trace").read_text().splitlines()
+            if fault == "good":
+                completed_trace = calls
             self.assertEqual((work / "position-trace").read_text().splitlines(),
                              ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
                 "fixture list list suite suite rules rules local-settings local-settings record batch batch replay "
                 "batch batch run record run run regress batch batch batch --help record record record record "
-                "verify verify verify verify record verify run replay verify verify").split())
+                "verify verify verify verify record verify run replay verify verify verify verify verify verify").split())
+            self.assertEqual((work / "archive-trace").read_text().splitlines(), [
+                f"produced-{mode}.rcm {digest:064d}"
+                for mode, digest in (("watch", 2), ("watch", 3), ("solo", 3), ("solo", 2))])
+            self.assertIn(f"record --seed 68231 --starts 7 --ticks 300 --rules {cases}/control.txt "
+                          f"--output {cases}/produced-watch.rcm", calls)
             self.assertIn(f"record --participants 2 --active-roster 256 --ticks 3 --crossfire 1 --output {cases}/active.rcm", calls)
             self.assertIn(f"record --participants 2 --combined-roster 258 --shares 129,129 --ticks 3 --crossfire 1 --output {cases}/combined.rcm", calls)
             self.assertIn(f"verify {cases}/combined.rcm --combined-roster 258 --shares 129,129", calls)
@@ -825,7 +842,7 @@ esac
                         batch = cases / attempt
                         self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
                         self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
-        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 38)
+        self.assertEqual((self.root / "good/trace").read_text().splitlines(), completed_trace)
 
     def example_comparison(self, history, point, name, prior=None, *, variant=None,
                            layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",

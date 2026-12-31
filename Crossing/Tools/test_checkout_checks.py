@@ -1084,6 +1084,35 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checkout execution"):
                 self.verify()
 
+    def test_route_verdict_needs_this_invocations_witnesses(self):
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        providers = {"scenario-examples", "SAVE_HOST"}
+        routes = {key: binding for key, _, _, _, binding in catalogue["nonSuiteRoutes"]
+                  if binding.get("provider") in providers}
+        offered = {"status": 0, "evidence": str(self.log)}
+        self.log.write_text("successful process\n")
+        def joined(provider):
+            return checkout.verify_non_suite(self.folder, {provider: offered}, routes, {}, catalogue)
+
+        # Exercise the real reader against this invocation, including
+        # denial when the outer result and its log still look successful.
+        with self.assertRaises((ValueError, OSError)):
+            joined("scenario-examples")
+        with self.assertRaisesRegex(ValueError, "scenario example output"):
+            joined("SAVE_HOST")
+        witness = ("PASS held private save, terminal replay and developer capture, exact readbacks, "
+                   "shared deadline, late refusal, full disk and EOF\n")
+        self.log.write_text(witness)
+        self.assertEqual(joined("SAVE_HOST"), {
+            key: "passed" if binding["provider"] == "SAVE_HOST" else "not-selected"
+            for key, binding in routes.items()})
+        self.log.write_text(witness * 2)
+        with self.assertRaisesRegex(ValueError, "scenario example output"):
+            joined("SAVE_HOST")
+        offered["evidence"] = str(self.root / "old" / self.log.name)
+        with self.assertRaisesRegex(ValueError, "Foreign scenario"):
+            joined("scenario-examples")
+
     def test_exact_current_python_result(self):
         self.outcomes()
         self.assertEqual(list(self.verify()), [self.key])

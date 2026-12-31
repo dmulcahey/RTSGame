@@ -42,9 +42,9 @@ grep -Fq 'Unknown scenario suite' "$cases/invalid-suite.log"
 "$scenario" local-settings > "$cases/device.json"
 printf '%s\n' 'qualityFloor=90' 'previewMs=1200' > "$cases/local.txt"
 "$scenario" local-settings --batch 1 --file "$cases/local.txt" > "$cases/effective.json"
-# Exercise the current producer and its codec round trip through one periodic
-# checkpoint. The subsequent forks use the longer, exact checkout input.
-"$scenario" record --seed 68231 --starts 7 --ticks 60 --rules "$cases/control.txt" --output "$cases/produced-watch.rcm" > "$cases/produced-watch.json"
+# Preserve the original production capture across periodic checkpoints.
+# Subsequent forks use the exact checkout input.
+"$scenario" record --seed 68231 --starts 7 --ticks 300 --rules "$cases/control.txt" --output "$cases/produced-watch.rcm" > "$cases/produced-watch.json"
 (
   cd "$cases"
   cat > branches.json <<'JSON'
@@ -253,7 +253,7 @@ check(all_retry["prior"] == dict(path=str(original_path), sha256=sha(original_pa
       row["error"] == original_row["error"] and "view.Tick expected eq 90, actual 89" in row["error"],
       "Retry-all changed the intended failed assertion or input")
 check(read("produced-solo")["Solo"] is True and read("produced-solo")["EndTick"] == 3 and
-      read("produced-watch")["Solo"] is False and read("produced-watch")["EndTick"] == 60,
+      read("produced-watch")["Solo"] is False and read("produced-watch")["EndTick"] == 300,
       "Record and Solo reached the wrong route or cursor")
 for name, mode, population in (("active", "fresh-ai", 258), ("combined", "combined-roster", 258),
                                ("movement", None, None), ("renewal", "renewal-fresh-ai", None)):
@@ -284,7 +284,18 @@ item = dict(key="checkout-stop", purpose="Checkout seat replay", workload="Ticks
             receipt=sequence.name, receiptSha256=sha(sequence), shot="stop")
 (root / "position.json").write_text(json.dumps(dict(version=1, positions=[item])))
 (root / "game.sha256").write_text(sha(root / "game.rcm"))
+for name in ("produced-watch", "produced-solo"):
+    (root / (name + ".sha256")).write_text(sha(root / (name + ".rcm")))
 PY
+for name in produced-watch produced-solo; do
+  other=produced-watch
+  if [[ "$name" == "$other" ]]; then other=produced-solo; fi
+  CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/$name.sha256")" \
+    "$scenario" verify "$cases/$name.rcm" > "$cases/verify-$name.json"
+  if CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/$other.sha256")" \
+       "$scenario" verify "$cases/$name.rcm" > "$cases/refuse-$name.log" 2>&1; then exit 1; fi
+  grep -Fq 'Changed menu recording before replay' "$cases/refuse-$name.log"
+done
 CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/game.sha256")" \
   "$scenario" verify "$cases/game.rcm" > "$cases/menu-replay.json"
 cmp -s "$cases/branches/history/output.log" "$cases/menu-replay.json"

@@ -1551,6 +1551,18 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
         managed_execution.clear()
+    # A passing process and a matching log do not establish that the
+    # command outputs attached to this invocation are still complete.
+    if "scenario-examples" in results:
+        log = Path(results["scenario-examples"]["evidence"])
+        workspace.require(log.parent == folder, "Foreign scenario examples invocation")
+        checks.verify_examples(log.with_suffix("") / "examples", complete=True)
+    if "SAVE_HOST" in results:
+        log = Path(results["SAVE_HOST"]["evidence"])
+        workspace.require(log.is_relative_to(folder), "Foreign save-host invocation")
+        checks.example_log(folder, str(log.relative_to(folder)),
+                           "PASS held private save, terminal replay and developer capture, exact readbacks, "
+                           "shared deadline, late refusal, full disk and EOF")
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
