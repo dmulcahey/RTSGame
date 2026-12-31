@@ -858,9 +858,30 @@ namespace Crossing
             var playback=new RidgeWatch(match);
             playback.Seek(game.Tick,record.InputCount);
             CheckWatchAudiences(playback,count,true);
+            RidgeMap? publicSurvey=null;
             for(int i=0;i<count;i++)
-                Require(SeatPacket(watch.Observe(i)).SequenceEqual(SeatPacket(playback.Observe(i))),
-                    "Replay selected another private audience");
+            {
+                var live=watch.Observe(i);
+                var replayed=playback.Observe(i);
+                var packet=SeatPacket(live,out var liveSeat,preparedSurvey:publicSurvey);
+                if(publicSurvey==null)
+                {
+                    publicSurvey=liveSeat.Layout.Survey;
+                    Require(!ReferenceEquals(publicSurvey,live.Layout.Survey) &&
+                        publicSurvey.DepositProposal && !publicSurvey.HasPrivateDeposits,
+                        "The first roster packet did not independently decode public geography");
+                }
+                var replayPacket=SeatPacket(replayed,out var replaySeat,preparedSurvey:publicSurvey);
+                Require(liveSeat.Seat==i && replaySeat.Seat==i &&
+                    ReferenceEquals(liveSeat.Layout.Survey,publicSurvey) &&
+                    ReferenceEquals(replaySeat.Layout.Survey,publicSurvey) &&
+                    !ReferenceEquals(liveSeat.Layout,replaySeat.Layout) &&
+                    !liveSeat.Layout.HasPrivateDeposits && !replaySeat.Layout.HasPrivateDeposits &&
+                    liveSeat.Layout.SameDeposits(live.Layout) && replaySeat.Layout.SameDeposits(replayed.Layout) &&
+                    packet.SequenceEqual(replayPacket),"Replay selected another private audience");
+                game.CheckViewerRows(liveSeat);
+                game.CheckViewerRows(replaySeat);
+            }
             playback.Seek(0,0);
             CheckWatchAudiences(playback,count,true);
             Require(playback.Observe(count-1).Units.All(c=>c.Seat==count-1),"Seek leaked a future observation");
