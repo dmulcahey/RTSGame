@@ -230,6 +230,20 @@ def migrated_case_bindings(catalogue, provider):
 
 def reviewed_probe_suffix(owner, predicate, children):
     """Resolve only original probes and explicit argument dimensions."""
+    if owner == "DuelChecks.ActorStateChecks":
+        # Evacuation and the second paid-ticket assertion share one running
+        # game. Only the first owns the measured execution.
+        match predicate:
+            case "SavedActorCapacityChecks/board-home": branch = "Bunks"
+            case "SavedActorCapacityChecks/ferry-ramp-and-loss": branch = "Ferry"
+            case "SavedActorAdmissionChecks/shelter-evacuate": branch = "LandAdmission"
+            case "SavedActorAdmissionChecks/paid-ticket-private": return None
+            case "SavedActorAdmissionChecks/retuned-refund": branch = "RetunedRefund"
+            case "SavedActorAdmissionChecks/refit-return": branch = "Refit"
+            case "packed-workshop": branch = "Freight"
+            case "SnapshotFields": branch = "SnapshotFields"
+            case _: raise ValueError(f"Unknown reviewed actor-state predicate {predicate}")
+        return f"{owner}.{branch}"
     if owner == "DuelChecks.ScoutOrders":
         if predicate == "PrivateLanding":
             return owner + ".PrivateLanding"

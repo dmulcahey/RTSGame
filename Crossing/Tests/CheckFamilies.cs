@@ -165,6 +165,13 @@ internal static partial class Checks
                 Reject(suite, cases.Where(c => c != open).ToArray());
                 Reject(suite, cases.Select(c => c == open ? c with { Test = blocked.Test } : c).ToArray());
             }
+            if (suite == "SCENARIOS")
+            {
+                var bunks = cases.Single(c => c.Name == "DuelChecks.ActorStateChecks.Bunks");
+                var ferry = cases.Single(c => c.Name == "DuelChecks.ActorStateChecks.Ferry");
+                Reject(suite, cases.Where(c => c != bunks).ToArray());
+                Reject(suite, cases.Select(c => c == bunks ? c with { Test = ferry.Test } : c).ToArray());
+            }
             if (suite == "RIDGE_ROLES")
             {
                 var near = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.0");

@@ -348,6 +348,14 @@ namespace Crossing
                                 (d, x) => DuelChecks.AtTacticalSweepCut(d, x, bank, kind), historyInputs: 4,
                                 verifyHistory: DuelChecks.VerifyTacticalTargetHistory));
                 }
+                recipes.Add("actor-state-bunks", Define(DuelChecks.AuthorActorStateBunks,
+                    "Full inland HQ before exact capacity and smaller-rule refusal", DuelChecks.AtActorStateBunksCut));
+                recipes.Add("actor-state-ferry", Define(DuelChecks.AuthorActorStateFerry,
+                    "Legal Heavy on the ferry ramp before invalid-capacity refusal and live sinking", DuelChecks.AtActorStateFerryCut));
+                recipes.Add("actor-state-land-admission", Define(DuelChecks.AuthorActorStateLandAdmission,
+                    "Loaded Worker sheltered before hostile reference refusals, evacuation and a paid HQ ticket", DuelChecks.AtActorStateLandAdmissionCut));
+                recipes.Add("actor-state-snapshot-fields", Define(DuelChecks.AuthorSnapshotFieldState,
+                    "Paid Heavy released before Stop, facing and private reserve changes", DuelChecks.AtSnapshotFieldCut));
                 recipes.Add("engagement-order-batches", Define(DuelChecks.AuthorOrderBatches,
                     "Staged AI crossfire through launch, casualty and reacquisition with both opening cursors",
                     DuelChecks.AtOrderBatchesCut, historyInputs:413, verifyHistory:DuelChecks.VerifyOrderBatchesHistory));

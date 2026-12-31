@@ -695,6 +695,16 @@
       "DuelChecks.RidgeRepairs",
       "DuelChecks.CheckAllDoctrines"
     ],
+    "DuelChecks.ActorStateChecks": [
+      "DuelChecks.ActorStateChecks.Codec",
+      "DuelChecks.ActorStateChecks.Bunks",
+      "DuelChecks.ActorStateChecks.Ferry",
+      "DuelChecks.ActorStateChecks.LandAdmission",
+      "DuelChecks.ActorStateChecks.RetunedRefund",
+      "DuelChecks.ActorStateChecks.Refit",
+      "DuelChecks.ActorStateChecks.Freight",
+      "DuelChecks.ActorStateChecks.SnapshotFields"
+    ],
     "DuelChecks.TacticalIntegration": [
       "DuelChecks.TacticalTargets",
       "DuelChecks.TacticalTargets.Broadside.0",
@@ -3537,6 +3547,13 @@
       ["case:public/SCENARIO_LIMITS/DuelChecks.ScenarioLimits", [], ["play-continues-after-detach"]]
     ],
     "childSelectors": [
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorCapacityChecks/board-home", "SCENARIOS.DuelChecks.ActorStateChecks.Bunks"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorCapacityChecks/ferry-ramp-and-loss", "SCENARIOS.DuelChecks.ActorStateChecks.Ferry"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/shelter-evacuate", "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "packed-workshop", "SCENARIOS.DuelChecks.ActorStateChecks.Freight"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SnapshotFields", "SCENARIOS.DuelChecks.ActorStateChecks.SnapshotFields"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/retuned-refund", "SCENARIOS.DuelChecks.ActorStateChecks.RetunedRefund"],
+      ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/refit-return", "SCENARIOS.DuelChecks.ActorStateChecks.Refit"],
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "MovementProfiles", "SHARED_ROUTE.MovementProfiles"],
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "ShoreRain", "SHARED_ROUTE.ShoreRain"],

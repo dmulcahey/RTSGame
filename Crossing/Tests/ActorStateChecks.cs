@@ -131,9 +131,11 @@ namespace Crossing
         }
 
         private void RejectSavedActorState(byte[] bytes,string expected,string subject,
-            List<string>? unexpectedlyAccepted=null)
+            List<string>? unexpectedlyAccepted=null,RidgeMap? ground=null)
         {
-            try { _=RestoreState(bytes,Scale); }
+            // Only the immutable origin is shared. The reader checks the
+            // recorded origin and rebuilds every actor and occupied layer.
+            try { _=RestoreState(bytes,Scale,ground); }
             catch(InvalidDataException error) when(error.Message==expected) { return; }
             if(unexpectedlyAccepted!=null) { unexpectedlyAccepted.Add(subject); return; }
             throw new InvalidOperationException($"Restored an invalid saved {subject}.");
@@ -159,7 +161,7 @@ namespace Crossing
                 throw new InvalidOperationException("Wrong saved setup marker.");
             BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(setup+key*sizeof(int)),smaller[key]);
             BinaryPrimitives.WriteInt32LittleEndian(digest,smaller.Hash);
-            RejectSavedActorState(state,expected,setting,unexpectedlyAccepted);
+            RejectSavedActorState(state,expected,setting,unexpectedlyAccepted,valid.CheckpointTerrain.DepositGround());
         }
 
         private static int SavedHealth(byte[] state,int position,Unit actor)
@@ -177,10 +179,11 @@ namespace Crossing
             if(truck.Id!=id) throw new InvalidOperationException("Wrong retained carrier.");
             if(Find(id)!=null || truck.Health>0 || truck.Crew?.Info.Members!=0 || !truck.Detail.Returning)
                 throw new InvalidOperationException("Wrong reverse lift casualty state.");
+            var ground=CheckpointTerrain.DepositGround();
             int offset=SavedActorOffset(state,truck,0,state.Length);
             var revived=state.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(revived.AsSpan(SavedHealth(state,offset,truck)),1);
-            RejectSavedActorState(revived,"Invalid retired lift carrier.","revived lift carrier");
+            RejectSavedActorState(revived,"Invalid retired lift carrier.","revived lift carrier",ground:ground);
 
             // The one live site is referenced after the retired truck row.
             // Duplicate both references, keeping the exact paid work and
@@ -196,7 +199,7 @@ namespace Crossing
             var duplicate=state.AsSpan(0,tail).ToArray().Concat(SavedWords(-id)).Concat(state.AsSpan(site,tail-site).ToArray())
                 .Concat(state.AsSpan(tail).ToArray()).ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(duplicate.AsSpan(count),2);
-            RejectSavedActorState(duplicate,"Duplicate lift carrier.","duplicate carrier");
+            RejectSavedActorState(duplicate,"Duplicate lift carrier.","duplicate carrier",ground:ground);
 
             // Reuse an already retired ID for a distinct, complete second
             // definition. Both trucks would now own the same live yard.
@@ -205,7 +208,7 @@ namespace Crossing
                 .Concat(state.AsSpan(tail).ToArray()).ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(shared.AsSpan(count),2);
             BinaryPrimitives.WriteInt32LittleEndian(shared.AsSpan(tail),other);
-            RejectSavedActorState(shared,"Duplicate lift site.","duplicate lifted site");
+            RejectSavedActorState(shared,"Duplicate lift site.","duplicate lifted site",ground:ground);
 
             // A valid yard starts online. Both handoff and reversal restore
             // this original detail, so an offline or busy image strands it.
@@ -215,18 +218,19 @@ namespace Crossing
             if(before.Offline || state[offline]!=0)
                 throw new InvalidOperationException("Expected an available original yard.");
             invalidOrigin[offline]=1;
+            // Keep an original cold load of the changed lift origin.
             RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","offline origin");
             foreach(var mode in new[]{FieldOp.Pack,FieldOp.Service})
             {
                 invalidOrigin=state.ToArray();
                 BinaryPrimitives.WriteInt32LittleEndian(invalidOrigin.AsSpan(detail),(int)mode);
-                RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","busy origin");
+                RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","busy origin",ground:ground);
             }
 
             var accepted=new List<string>();
             var orphan=state.AsSpan(0,offset).ToArray().Concat(state.AsSpan(tail).ToArray()).ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(orphan.AsSpan(count),0);
-            RejectSavedActorState(orphan,"Packing actor has no saved lift.","unclaimed yard",accepted);
+            RejectSavedActorState(orphan,"Packing actor has no saved lift.","unclaimed yard",accepted,ground);
 
             // Identity and seat still agree when the wrong operation is named.
             byte[] WrongLink(Unit actor,int index,int value)
@@ -241,8 +245,8 @@ namespace Crossing
             if(LiftCrane(truck.Seat,far) is not Unit remote || AtHook(lift.Lot,remote))
                 throw new InvalidOperationException("Expected a live crane beyond hook reach.");
             RejectSavedActorState(WrongLink(truck,5,far),"Invalid lift origin crane.","remote origin crane",accepted);
-            RejectSavedActorState(WrongLink(truck,1,other),"Invalid packing relationship.","swapped mover target",accepted);
-            RejectSavedActorState(WrongLink(lift.Lot,5,other),"Invalid packing relationship.","swapped yard partner",accepted);
+            RejectSavedActorState(WrongLink(truck,1,other),"Invalid packing relationship.","swapped mover target",accepted,ground);
+            RejectSavedActorState(WrongLink(lift.Lot,5,other),"Invalid packing relationship.","swapped yard partner",accepted,ground);
 
             // Move the original living site from the roster to the lift.
             // Its identity, type, partner and complete operation all survive.
@@ -258,7 +262,7 @@ namespace Crossing
             var detached=state.AsSpan(0,begin).ToArray().Concat(state.AsSpan(end,site-end).ToArray())
                 .Concat(row).Concat(state.AsSpan(site+sizeof(int)).ToArray()).ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(detached.AsSpan(actorTable),units.Count-1);
-            RejectSavedActorState(detached,"Invalid packing relationship.","detached active yard",accepted);
+            RejectSavedActorState(detached,"Invalid packing relationship.","detached active yard",accepted,ground);
             if(accepted.Count!=0) throw new InvalidOperationException("Restored "+string.Join(", ",accepted));
         }
 
@@ -273,6 +277,7 @@ namespace Crossing
             if(!job.Returning || job.Kind!=Hull.Worker || job.Alloy!=0 || job.Rare!=0 ||
                 donor.Kind!=Hull.Patrol || donorRow!=ticket+6*sizeof(int)+sizeof(byte))
                 throw new InvalidOperationException("Wrong returning refit control.");
+            var ground=CheckpointTerrain.DepositGround();
 
             foreach(var (offset,value,subject) in new[]
             {
@@ -286,13 +291,14 @@ namespace Crossing
             {
                 var changed=state.ToArray();
                 BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(offset),value);
-                RejectSavedActorState(changed,"Invalid saved refit ticket.",subject,unexpectedlyAccepted);
+                RejectSavedActorState(changed,"Invalid saved refit ticket.",subject,unexpectedlyAccepted,ground);
             }
         }
 
         internal void CheckShelterPhaseBytes(int hostId,Action settle)
         {
             var host=Find(hostId)!;
+            var ground=CheckpointTerrain.DepositGround();
             byte[]? beforeRetirement=null, afterRetirement=null;
             void Observe(RidgePhase phase)
             {
@@ -307,8 +313,8 @@ namespace Crossing
             finally { PhaseChanged-=Observe; }
             if(beforeRetirement==null || afterRetirement==null)
                 throw new InvalidOperationException("Missing diagnostic shelter casualty boundaries.");
-            RejectSavedActorState(beforeRetirement,"Invalid saved shelter host.","unsettled field casualty");
-            RejectSavedActorState(afterRetirement,"Invalid crew summary.","unsettled retired casualty");
+            RejectSavedActorState(beforeRetirement,"Invalid saved shelter host.","unsettled field casualty",ground:ground);
+            RejectSavedActorState(afterRetirement,"Invalid crew summary.","unsettled retired casualty",ground:ground);
         }
 
         internal void CheckSavedRoomAdmission(int hostId,int guestId,int bystanderId,List<string> unexpectedlyAccepted)
@@ -320,6 +326,7 @@ namespace Crossing
                 guest.Kind!=Hull.Worker || quarters.Count!=1) throw new InvalidOperationException("Wrong shelter control.");
 
             byte[] state=SaveState();
+            var ground=CheckpointTerrain.DepositGround();
             // The first 64 bytes precede any profile reference in the row.
             int actorTable=SavedPart(state,ActorBytes().AsSpan(0,64));
             if(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(actorTable))!=units.Count)
@@ -335,17 +342,17 @@ namespace Crossing
             {
                 var invalid=state.ToArray();
                 BinaryPrimitives.WriteInt32LittleEndian(invalid.AsSpan(health),value);
-                RejectSavedActorState(invalid,"Invalid saved shelter guest.","passenger health "+value,unexpectedlyAccepted);
+                RejectSavedActorState(invalid,"Invalid saved shelter guest.","passenger health "+value,unexpectedlyAccepted,ground);
             }
 
             var wrongGuest=state.ToArray();
             // Both are supported mobile hulls on Far Shore and have the same crew complement.
             BinaryPrimitives.WriteInt32LittleEndian(wrongGuest.AsSpan(guestRow+2*sizeof(int)),(int)Hull.Thimble);
-            RejectSavedActorState(wrongGuest,"Invalid saved shelter guest.","passenger type");
+            RejectSavedActorState(wrongGuest,"Invalid saved shelter guest.","passenger type",ground:ground);
 
             var wrongHost=state.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(wrongHost.AsSpan(reference),-bystanderId);
-            RejectSavedActorState(wrongHost,"Invalid saved shelter host.","deployed host type");
+            RejectSavedActorState(wrongHost,"Invalid saved shelter host.","deployed host type",ground:ground);
 
             // Move the same complete, living HQ definition out of the roster
             // and into the room. Identity, seat, role and passenger all agree.
@@ -359,7 +366,7 @@ namespace Crossing
                 .Concat(state.AsSpan(begin,end-begin).ToArray()).Concat(state.AsSpan(reference+sizeof(int)).ToArray())
                 .ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(detached.AsSpan(actorTable),units.Count-1);
-            RejectSavedActorState(detached,"Invalid saved shelter host.","detached HQ identity");
+            RejectSavedActorState(detached,"Invalid saved shelter host.","detached HQ identity",ground:ground);
 
             var valid=RestoreState(state,Scale);
             if(valid.Find(hostId)?.Room?.Guests.Single().Crew.Id!=guestId || valid.Find(guestId)!=null ||
@@ -373,6 +380,7 @@ namespace Crossing
             if(producer.Kind!=Hull.Base || sides[producer.Seat]!=Side.Custodians || job.Kind!=Hull.Worker ||
                 job.Alloy<=0 || job.Donor!=null) throw new InvalidOperationException("Wrong paid job control.");
             byte[] state=SaveState();
+            var ground=CheckpointTerrain.DepositGround();
             int kind=SavedPart(state,SavedWords(job.Id,(int)job.Kind,job.Duration,job.Alloy,job.Rare,job.DeployTicks))+sizeof(int);
             foreach(var hull in new[]{Hull.Ferry,Hull.Thimble})
             {
@@ -380,9 +388,9 @@ namespace Crossing
                 // Thimble fits an HQ but is specific to Far Shore.
                 var changed=state.ToArray();
                 BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(kind),(int)hull);
-                RejectSavedActorState(changed,"Invalid saved training producer or hull.",$"HQ training ticket for {hull}");
+                RejectSavedActorState(changed,"Invalid saved training producer or hull.",$"HQ training ticket for {hull}",ground:ground);
             }
-            return RestoreState(state,Scale);
+            return RestoreState(state,Scale,ground);
         }
 
         internal void CheckRoomLifetime()
@@ -435,10 +443,22 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private static (Duel Game,int Ferry,ShoreSite Beach) SavedActorCapacityChecks(List<string> unexpectedlyAccepted)
+        internal sealed record ActorStateBunksInputs(int Home,int Worker,int Patrol);
+        internal sealed record ActorStateFerryInputs(int Ferry,int Heavy,int ExitX,int ExitY);
+        internal sealed record ActorStateLandAdmissionInputs(int Home,int Worker,int Bystander);
+
+        private static Duel OpenActorState(RidgeConfig? config=null)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Deployment readiness");
+            return game;
+        }
+
+        internal static (Duel Game,ActorStateBunksInputs Inputs) AuthorActorStateBunks()
         {
             const int capacity=2;
-            var d=DeployedMatch(Preset((GridField("bunks"),capacity)));
+            var d=OpenActorState(Preset((GridField("bunks"),capacity)));
             int home=Own(d,0,Hull.Base).Id;
             Order(d,0,Maneuver.HoldPost,home,1);
             foreach(var (kind,count) in new[]{(Hull.Worker,1),(Hull.Patrol,2)})
@@ -448,33 +468,97 @@ namespace Crossing
                 Order(d,0,Maneuver.Shelter,actor,home);
                 Until(d,Rate*4,()=>d.View(0).Residents.Length==count,"Full inland shelter");
             }
-            d.CheckSavedRoomCapacity(home,"bunks",capacity,capacity,"Invalid collection size in match data.",
-                unexpectedlyAccepted);
+            var guests=d.View(0).Residents;
+            return (d,new ActorStateBunksInputs(home,guests.Single(r=>r.Kind==Hull.Worker).Id,
+                guests.Single(r=>r.Kind==Hull.Patrol).Id));
+        }
 
-            var chart=RidgeMap.Generate(68231,false);
-            d=PortTrial(chart,0,capacity);
+        internal static bool AtActorStateBunksCut(Duel game,ActorStateBunksInputs inputs)
+        {
+            var view=game.View(0);
+            return game.AllActiveSeatsReady && !game.Solo && !game.Paused && game.Config.Bunks==2 &&
+                view.ReportedContact(inputs.Home) is { Seat:0,Kind:Hull.Base,HoldPost:true } &&
+                view.Residents.Length==2 &&
+                view.Residents.Any(r=>r.Id==inputs.Worker && r.Host==inputs.Home && r.Kind==Hull.Worker && !r.Leaving) &&
+                view.Residents.Any(r=>r.Id==inputs.Patrol && r.Host==inputs.Home && r.Kind==Hull.Patrol && !r.Leaving);
+        }
+
+        private static void CheckActorBunks()
+        {
+            var (game,inputs)=Scenario.Situation.Load<ActorStateBunksInputs>("actor-state-bunks",startGameplay:false);
+            var unexpectedlyAccepted=new List<string>();
+            game.CheckSavedRoomCapacity(inputs.Home,"bunks",2,2,"Invalid collection size in match data.",unexpectedlyAccepted);
+            RequireMalformedRefusals(unexpectedlyAccepted);
+        }
+
+        internal static (Duel Game,ActorStateFerryInputs Inputs) AuthorActorStateFerry()
+        {
+            var chart=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false));
+            var d=PortTrial(chart,0,2);
             var beach=FleetLanding(d.View(0).Layout,0);
             int ferry=d.FleetActor(0,Hull.Ferry,beach.LandingBerth);
             int heavy=d.FleetActor(0,Hull.Heavy,beach.Landing);
             Order(d,0,Maneuver.Shelter,heavy,ferry);
             Until(d,350,()=>d.View(0).Residents.Any(r=>r.Id==heavy && r.Ramp>0),"Heavy on the ferry ramp");
-            d.CheckSavedRoomCapacity(ferry,"ferryCapacity",capacity,1,"Saved ferry exceeds its rated load.",
-                unexpectedlyAccepted);
-            return (d,ferry,beach);
+            return (d,new ActorStateFerryInputs(ferry,heavy,beach.Exit.X,beach.Exit.Y));
         }
 
-        internal static void SavedActorAdmissionChecks()
+        internal static bool AtActorStateFerryCut(Duel game,ActorStateFerryInputs inputs)
         {
-            var unexpectedlyAccepted=new List<string>();
-            var (ferryGame,ferry,beach)=SavedActorCapacityChecks(unexpectedlyAccepted);
+            var view=game.View(0);
+            return game.SourceSeed==68231 && game.AllActiveSeatsReady && !game.Solo && !game.Paused &&
+                game.Config.FerryCapacity==2 && view.Layout.Coast.Navigable(inputs.ExitX,inputs.ExitY) &&
+                view.ReportedContact(inputs.Ferry) is { Seat:0,Kind:Hull.Ferry } && view.Residents.Length==1 &&
+                view.Residents.Any(r=>r.Id==inputs.Heavy && r.Host==inputs.Ferry && r.Kind==Hull.Heavy && r.Ramp>0 && !r.Leaving);
+        }
 
-            var d = DeployedMatch();
+        private static void CheckActorFerry()
+        {
+            var (ferryGame,inputs)=Scenario.Situation.Load<ActorStateFerryInputs>("actor-state-ferry",startGameplay:false);
+            int ferry=inputs.Ferry;
+            var unexpectedlyAccepted=new List<string>();
+            ferryGame.CheckSavedRoomCapacity(ferry,"ferryCapacity",2,1,"Saved ferry exceeds its rated load.",unexpectedlyAccepted);
+            RequireMalformedRefusals(unexpectedlyAccepted);
+            ferryGame.DamagePost(ferry,1);
+            int gun=ferryGame.FleetActor(1,Hull.Cutter,(inputs.ExitX,inputs.ExitY));
+            using var gameplay=Scenario.TimedGameplay(ferryGame,"lethal-impact");
+            Order(ferryGame,1,Maneuver.Attack,gun,ferry);
+            ferryGame.CheckShelterPhaseBytes(ferry,()=>Until(ferryGame,5,()=>ferryGame.View(0).LostCrew==1,
+                "Occupied ferry casualty"));
+            var sunk=ferryGame.CaptureCheckpoint().Restore();
+            Require(sunk.View(0).LostCrew==1 && sunk.View(0).Residents.Length==0 &&
+                sunk.View(0).Units.All(u=>u.Id!=ferry),"Settled ferry restored a destroyed host or its rider.");
+        }
+
+        internal static (Duel Game,ActorStateLandAdmissionInputs Inputs) AuthorActorStateLandAdmission()
+        {
+            var d = OpenActorState();
             int home = Own(d, 0, Hull.Base).Id, worker = Own(d, 0, Hull.Worker).Id;
             d.StageDoor(home, worker, loaded: true);
             Order(d, 0, Maneuver.HoldPost, home, 1);
             Order(d, 0, Maneuver.Shelter, worker, home);
             Until(d, Rate * 4, () => d.View(0).Residents.Length == 1, "Actor snapshot admission");
-            d.CheckSavedRoomAdmission(home,worker,Own(d,0,Hull.Patrol).Id,unexpectedlyAccepted);
+            return (d,new ActorStateLandAdmissionInputs(home,worker,Own(d,0,Hull.Patrol).Id));
+        }
+
+        internal static bool AtActorStateLandAdmissionCut(Duel game,ActorStateLandAdmissionInputs inputs)
+        {
+            var view=game.View(0);
+            return game.AllActiveSeatsReady && !game.Solo && !game.Paused &&
+                view.ReportedContact(inputs.Home) is { Seat:0,Kind:Hull.Base,HoldPost:true } &&
+                view.ReportedContact(inputs.Bystander) is { Seat:0,Kind:Hull.Patrol } && view.Residents.Length==1 &&
+                view.Residents.Any(r=>r.Id==inputs.Worker && r.Host==inputs.Home && r.Kind==Hull.Worker && !r.Leaving) &&
+                game.View(1).Units.All(u=>u.Kind!=Hull.Base || u.Seat!=1 || u.Jobs.Length==0);
+        }
+
+        private static void CheckActorLandAdmission()
+        {
+            var (d,inputs)=Scenario.Situation.Load<ActorStateLandAdmissionInputs>("actor-state-land-admission",startGameplay:false);
+            var (home,worker,_)=inputs;
+            var unexpectedlyAccepted=new List<string>();
+            d.CheckSavedRoomAdmission(home,worker,inputs.Bystander,unexpectedlyAccepted);
+            RequireMalformedRefusals(unexpectedlyAccepted);
+            using var gameplay=Scenario.TimedGameplay(d,"evacuation-and-paid-ticket");
             Order(d, 0, Maneuver.Evacuate, home, worker);
             Require(d.ReplaceActors() && Actor(d, 0, home).HoldPost && d.View(0).Residents.Single().Leaving,
                 "Restored host lost its guest or exit order");
@@ -490,7 +574,10 @@ namespace Crossing
                 restored.View(1).Stock==alloy-d.Config.Price(Hull.Worker) &&
                 restored.View(0).Units.All(u=>u.Id!=custodianHome || u.Jobs.Length==0),
                 "Saved HQ did not preserve the exact owned, paid worker ticket");
+        }
 
+        private static void CheckActorRetunedRefund()
+        {
             var solo=DeployedMatch(solo:true);
             solo.Step();
             int soloHome=Own(solo,0,Hull.Base).Id, originalStock=solo.View(0).Stock;
@@ -505,11 +592,15 @@ namespace Crossing
                 "Saved paid worker matched the new price instead of its original terms.");
             Order(retuned,0,Maneuver.CancelJob,soloHome,originalJob.Id);
             Require(retuned.View(0).Stock==originalStock,"Restored paid worker refunded the wrong price.");
+        }
 
+        private static void CheckActorRefit()
+        {
+            var unexpectedlyAccepted=new List<string>();
             var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
                 (GridField("startingGuards"), 1), (GridField("deployTicks"), 3));
-            d = DeployedMatch(cfg);
-            home = Own(d, 0, Hull.Base).Id;
+            var d = DeployedMatch(cfg);
+            int home = Own(d, 0, Hull.Base).Id;
             int donor = Own(d, 0, Hull.Patrol).Id;
             d.StrikeSite(Own(d, 0, Hull.Worker).Id);
             d.Step();
@@ -538,18 +629,12 @@ namespace Crossing
             d.Step();
             Require(Actor(d, 0, donor).Veteran == 1 && Actor(d, 0, home).Queued == 0 && d.View(0).Stock == 0,
                 "Restored donor changed veteran or payment");
+            RequireMalformedRefusals(unexpectedlyAccepted);
+        }
+
+        private static void RequireMalformedRefusals(List<string> unexpectedlyAccepted) =>
             Require(unexpectedlyAccepted.Count==0,
                 "Accepted malformed saved actor state: "+string.Join(", ",unexpectedlyAccepted));
-
-            ferryGame.DamagePost(ferry,1);
-            int gun=ferryGame.FleetActor(1,Hull.Cutter,beach.Exit);
-            Order(ferryGame,1,Maneuver.Attack,gun,ferry);
-            ferryGame.CheckShelterPhaseBytes(ferry,()=>Until(ferryGame,5,()=>ferryGame.View(0).LostCrew==1,
-                "Occupied ferry casualty"));
-            var sunk=ferryGame.CaptureCheckpoint().Restore();
-            Require(sunk.View(0).LostCrew==1 && sunk.View(0).Residents.Length==0 &&
-                sunk.View(0).Units.All(u=>u.Id!=ferry),"Settled ferry restored a destroyed host or its rider.");
-        }
 
         internal sealed record ActorStateFreightInputs(int Mover,int Near,int Far,int Lot);
 
@@ -615,30 +700,41 @@ namespace Crossing
                 "Restored freight lost the original shop detail, destination or single release");
         }
 
-        internal static void ActorStateChecks()
+        internal static IEnumerable<Checks.Family> ActorStateFamilies()
+        {
+            const string root="DuelChecks.ActorStateChecks.";
+            yield return Checks.Family.Probe(CheckActorCodec,root+"Codec");
+            yield return Checks.Family.Probe(CheckActorBunks,root+"Bunks");
+            yield return Checks.Family.Probe(CheckActorFerry,root+"Ferry");
+            yield return Checks.Family.Probe(CheckActorLandAdmission,root+"LandAdmission");
+            yield return Checks.Family.Probe(CheckActorRetunedRefund,root+"RetunedRefund");
+            yield return Checks.Family.Probe(CheckActorRefit,root+"Refit");
+            yield return Checks.Family.Probe(CheckFreightActorState,root+"Freight");
+            yield return Checks.Family.Probe(SnapshotFields,root+"SnapshotFields") with { ProbeTitle=nameof(SnapshotFields) };
+        }
+
+        private static void CheckActorCodec()
         {
             // Artificial codec-only graphs and rejected payloads never enter
             // a live simulation or become a recorded gameplay condition.
             Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
                 "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
-            SavedActorAdmissionChecks();
-            CheckFreightActorState();
-
-            Scenario.Probe(SnapshotFields);
             Scenario.Isolated(()=>DeployedMatch().CheckRoomLifetime());
             Scenario.Isolated(RejectActorHeaders);
-            Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
         }
 
         private static void RejectActorHeaders()
         {
             // The roster begins with its size, then a positive identity, a
             // seat and a hull. A reference has no legal target at this point.
+            var initial=DeployedMatch();
+            var checkpoint=initial.CaptureCheckpoint();
+            byte[] template=initial.ActorBytes();
             foreach (var (word, invalid) in new[] { (0, int.MaxValue), (1, 0), (1, -1), (1, int.MinValue),
                 (2, RidgeCapacity.PairedSeats), (3, 256) })
             {
-                var bad = DeployedMatch();
-                byte[] bytes = bad.ActorBytes();
+                var bad=checkpoint.Restore();
+                byte[] bytes=template.ToArray();
                 using var writer = new BinaryWriter(new MemoryStream(bytes));
                 writer.BaseStream.Position = word * sizeof(int);
                 writer.Write(invalid);

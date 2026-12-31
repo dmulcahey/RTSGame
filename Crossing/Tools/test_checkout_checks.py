@@ -103,11 +103,15 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (838, 492, 346))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (185, 0, 653, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (192, 0, 646, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
-        for root, predicate in (("SCENARIOS/DuelChecks.ActorStateChecks", "packed-workshop"),
+        actor = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
+        for name, branch in (("packed-workshop", "Freight"), ("SavedActorCapacityChecks/ferry-ramp-and-loss", "Ferry"),
+                             ("SavedActorAdmissionChecks/shelter-evacuate", "LandAdmission")):
+            self.assertEqual(leaves[actor, name]["selector"], f"SCENARIOS.DuelChecks.ActorStateChecks.{branch}")
+        for root, predicate in (("SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/paid-ticket-private"),
                                 ("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
                                 ("DRILL/Managed", "InterruptedDetour"),
                                 ("ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", "held-writer-terminal"),
@@ -130,6 +134,7 @@ class Dispatch(unittest.TestCase):
                             "industrial-east-sifter", "industrial-standing-thimble", "industrial-lethal-arrival",
                             "industrial-east-standing-thimble", "industrial-east-lethal-arrival"),
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks",
+                          "DuelChecks.ActorStateChecks.Freight", "DuelChecks.ActorStateChecks.LandAdmission",
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks",
                           "DuelChecks.PowerCut.Kiln.1", "DuelChecks.FactionDenial.Fast.0",
                           "DuelChecks.BayTraffic.Procession.0"),
@@ -213,7 +218,11 @@ class Dispatch(unittest.TestCase):
             checkout.inventory(predicates, items)
 
         shared = deepcopy(catalogue)
-        shared["reviewedGameplayDue"]["childSelectors"][0][2] = "SHARED_ROUTE.BerthOrders"
+        children = shared["reviewedGameplayDue"]["childSelectors"]
+        children.reverse()
+        checkout.inventory(shared, items)
+        bridge, = (row for row in children if row[2] == "SHARED_ROUTE.BridgeMarch")
+        bridge[2] = "SHARED_ROUTE.BerthOrders"
         with self.assertRaisesRegex(ValueError, "misbound reviewed Shared Route case"):
             checkout.inventory(shared, items)
 

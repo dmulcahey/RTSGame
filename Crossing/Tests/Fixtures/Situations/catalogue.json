@@ -499,8 +499,20 @@
     "SCALE_HARVEST.mine-worker": [
       "industrial-mine-worker"
     ],
-    "SCENARIOS.DuelChecks.ActorStateChecks": [
+    "SCENARIOS.DuelChecks.ActorStateChecks.Bunks": [
+      "actor-state-bunks"
+    ],
+    "SCENARIOS.DuelChecks.ActorStateChecks.Ferry": [
+      "actor-state-ferry"
+    ],
+    "SCENARIOS.DuelChecks.ActorStateChecks.Freight": [
       "actor-state-freight"
+    ],
+    "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission": [
+      "actor-state-land-admission"
+    ],
+    "SCENARIOS.DuelChecks.ActorStateChecks.SnapshotFields": [
+      "actor-state-snapshot-fields"
     ],
     "SCENARIOS.DuelChecks.BayTraffic.Mover.0": [
       "bay-traffic-0-mover"

@@ -17,17 +17,43 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Keep the contact visible to both players. Only the owner may observe
-        // its stance and reserve. Hull direction must change on both links.
-        private static void SnapshotFields()
+        internal sealed record SnapshotFieldInputs(int Home,int Heavy);
+
+        private static RidgeConfig SnapshotFieldRules()
         {
             Require(SiegeRules().TrySet(GridField("fog"), 0, out var rules), "Open vision rules");
-            var game = Scenario.Open(Arena.Ridge, Side.Custodians, Side.FarShore, rules);
+            return rules;
+        }
+
+        internal static (Duel Game,SnapshotFieldInputs Inputs) AuthorSnapshotFieldState()
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,SnapshotFieldRules(),survey:survey);
             CapacityStart(game);
             int baseId = Own(game, 0, Hull.Base).Id;
             Order(game, 0, Maneuver.Train, baseId, (int)Hull.Heavy);
             Until(game, 20 * Rate, () => Actor(game, 0, baseId).Queued == 0, "Field probe recruitment");
-            var heavy = Own(game, 0, Hull.Heavy);
+            return (game,new SnapshotFieldInputs(baseId,Own(game,0,Hull.Heavy).Id));
+        }
+
+        internal static bool AtSnapshotFieldCut(Duel game,SnapshotFieldInputs inputs)
+        {
+            if(game.Tick<=1 || game.Paused || game.Solo || !game.AllActiveSeatsReady ||
+                !game.Participants.SameAs(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) ||
+                !game.Config.Equals(SnapshotFieldRules())) return false;
+            var owner=game.View(0);
+            return owner.KeepAlloy==0 && owner.Stock==game.Config.StartAlloy-game.Config.Price(Hull.Heavy) &&
+                owner.ReportedContact(inputs.Home) is { Seat:0,Kind:Hull.Base,Queued:0 } &&
+                owner.ReportedContact(inputs.Heavy) is { Seat:0,Kind:Hull.Heavy,Fire:FirePolicy.Free } &&
+                game.View(1).ReportedContact(inputs.Heavy) is { Seat:0,Kind:Hull.Heavy };
+        }
+
+        // Keep the contact visible to both players. Only the owner may observe
+        // its stance and reserve. Hull direction must change on both links.
+        private static void SnapshotFields()
+        {
+            var (game,inputs)=Scenario.Situation.Load<SnapshotFieldInputs>("actor-state-snapshot-fields",startGameplay:false);
+            var heavy=Actor(game,0,inputs.Heavy);
             // New recruits leave the door on a deployment route. Face is a
             // stationary order. Choose a clear pair with matching horizontal aim.
             Order(game, 0, Maneuver.Stop, heavy.Id);
