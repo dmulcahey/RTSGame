@@ -159,6 +159,12 @@
     "ROSTER_WIRE.team-settlement": [
       "roster-wire-team-settlement"
     ],
+    "RULE_PREREQUISITES.AssemblyBay": [
+      "prerequisite-assembly-bay"
+    ],
+    "RULE_PREREQUISITES.StudyQuote": [
+      "prerequisite-study-quote"
+    ],
     "SCALE.ScaledCapacityChecks": [
       "capacity-labs"
     ],

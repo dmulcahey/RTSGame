@@ -818,6 +818,10 @@
       "PackedCasualtyTail",
       "LinkedProducerDeaths",
       "StaleMembership"
+    ],
+    "DuelChecks.PrerequisiteChecks": [
+      "StudyQuote",
+      "AssemblyBay"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

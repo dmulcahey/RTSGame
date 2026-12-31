@@ -1278,6 +1278,7 @@ class Batches(unittest.TestCase):
             "PACKET_CHANGES": {"PacketChangeChecks.Run": ["DelayedBudget.Dense", "Combat"]},
             "ROSTER_COMBAT": {"DuelChecks.RosterCombat": ["FieldRelations.Dislodge", "RosterTruce.PendingShot"]},
             "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
+            "RULE_PREREQUISITES": {"DuelChecks.PrerequisiteChecks": ["StudyQuote", "AssemblyBay"]},
             "DUE_WORK": {"DuelChecks.DueWorkChecks": ["RecordedFieldOrders", "StaleMembership"]},
             "CARGO_PROJECTION": {"DuelChecks.CargoProjection": ["FixedSalvage.0", "SoloStandingSalvage"]},
             "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],

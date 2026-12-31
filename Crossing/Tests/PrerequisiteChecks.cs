@@ -1,16 +1,60 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
     public static partial class DuelChecks
     {
-        internal static void PrerequisiteChecks()
+        internal static void PrerequisiteChecks() => Checks.RunFamilies("RULE_PREREQUISITES");
+
+        internal static IEnumerable<Checks.Family> PrerequisiteFamilies() => new[]
         {
-            StudyAdmission();
-            AssemblyPower();
-            Console.WriteLine("PASS study and assembly quotes, same-tick power, refusal, refund and unique ticket");
+            Checks.Family.Probe(StudyAdmission,"StudyQuote"),
+            Checks.Family.Probe(AssemblyPower,"AssemblyBay"),
+        };
+
+        private const int AssemblySeed=68231;
+        internal sealed record PrerequisiteStudyInputs(int Depot);
+        internal sealed record PrerequisiteAssemblyInputs(int Host,int Home);
+
+        private static RidgeConfig StudyPrerequisiteRules() =>
+            Preset((GridField("startAlloy"),1200),(GridField("startRare"),200),
+                (GridField("doctrine.requiredAlloy"),0),(GridField("doctrine.requiredRare"),0));
+
+        private static RidgeConfig AssemblyPrerequisiteRules() =>
+            Preset((GridField("startAlloy"),1800),(GridField("startRare"),200),
+                (GridField("basePower"),2),(GridField("baseCompute"),8),(GridField("worksPower"),1),
+                (GridField("clinicPower"),2),(GridField("trainPower"),2),(GridField("weatherTicks"),0));
+
+        private static bool AtPrerequisiteOpening(Duel game,Side first,RidgeConfig rules,int seed,int tick) =>
+            game.Map==Arena.Ridge && game.Tick==tick && game.SourceSeed==seed && !game.Solo && !game.Paused &&
+            game.StagedSource && game.AllActiveSeatsReady && game.Winner==RidgeOutcome.Playing &&
+            game.ActiveMask==game.Participants.All && game.Config.Equals(rules) &&
+            game.Participants.SameAs(RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),false));
+
+        private static void VerifyPrerequisiteReadiness(RecordedMatch cut,int seed,int count,int tick)
+        {
+            if(cut.StartTick!=0 || cut.EndTick!=tick || !cut.Staged || cut.Seed!=seed || cut.InputCount!=count ||
+                cut.SnapshotEvery!=MatchRecording.DefaultSnapshotEvery ||
+                cut.FingerprintEvery!=MatchRecording.DefaultFingerprintEvery)
+                throw new InvalidDataException("Changed prerequisite history boundary.");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                if(ready.Tick!=0 || ready.Seat!=seat || ready.Origin!=InputOrigin.Player ||
+                    !ready.Accepted || !ready.Order.Same(Ready))
+                    throw new InvalidDataException("Missing original prerequisite readiness.");
+            }
+        }
+
+        private static void VerifyPrerequisiteStaging(RecordedMatch cut,int index,int tick)
+        {
+            var fixture=cut.Input(index);
+            if(fixture.Tick!=tick || fixture.Seat!=-1 || fixture.Origin!=InputOrigin.Fixture || !fixture.Accepted)
+                throw new InvalidDataException("Missing original prerequisite fixture edit.");
         }
 
         private static bool SubmitPrerequisite(Duel game,int seat,Directive order)
@@ -21,12 +65,41 @@ namespace Crossing
             return accepted;
         }
 
+        internal static (Duel Game,PrerequisiteStudyInputs Inputs) AuthorPrerequisiteStudy()
+        {
+            const int seat=0;
+            var rules=StudyPrerequisiteRules();
+            // Quotes depend on the occupied lots. Bind private deposit
+            // positions as well as the public survey for each comparison.
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var study=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,survey:survey);
+            Scenario.Record(study,MatchRecording.DefaultSnapshotEvery,MatchRecording.DefaultFingerprintEvery);
+            Require(study.Apply(0,Ready) && study.Apply(1,Ready) && study.AllActiveSeatsReady,"Deployment readiness");
+            int depot=RecruitmentDepot(study,seat,Own(study,seat,Hull.Worker).Id);
+            return (study,new PrerequisiteStudyInputs(depot));
+        }
+
+        internal static bool AtPrerequisiteStudyCut(Duel game,PrerequisiteStudyInputs inputs)
+        {
+            var rules=StudyPrerequisiteRules();
+            if(!AtPrerequisiteOpening(game,Side.FarShore,rules,seed:0,tick:0)) return false;
+            var view=game.View(0);
+            return view.Stock==rules.StartAlloy && view.Rare==rules.StartRare && view.Doctrine==0 &&
+                view.Research==0 && view.ResearchSite==-1 &&
+                view.ReportedContact(inputs.Depot) is {Seat:0,Kind:Hull.Depot,BuildTicks:0,Lab:{Id:0}};
+        }
+
+        internal static void VerifyPrerequisiteStudyHistory(Duel game,RecordedMatch cut)
+        {
+            VerifyPrerequisiteReadiness(cut,seed:0,count:RidgeCapacity.PairedSeats+1,tick:game.Tick);
+            VerifyPrerequisiteStaging(cut,RidgeCapacity.PairedSeats,game.Tick);
+        }
+
         private static void StudyAdmission()
         {
             const int seat=0;
-            var study=DeployedMatch(Preset((GridField("startAlloy"),1200),(GridField("startRare"),200),
-                (GridField("doctrine.requiredAlloy"),0),(GridField("doctrine.requiredRare"),0)));
-            int depot=RecruitmentDepot(study,seat,Own(study,seat,Hull.Worker).Id);
+            var (study,inputs)=Scenario.Situation.Load<PrerequisiteStudyInputs>("prerequisite-study-quote");
+            int depot=inputs.Depot;
             var opening=study.View(seat);
             void CheckStudy(int project,bool allowed)
             {
@@ -57,17 +130,16 @@ namespace Crossing
                 refunded.Research==0 && refunded.ResearchSite==-1 && refunded.Units.Single(c=>c.Id==depot).Lab.Id==0,
                 "Cancel did not refund and release the original study");
             CheckStudy(2,true);
+            Console.WriteLine("PASS study quote, refusal, payment, refund and report construction controls");
         }
 
-        private static void AssemblyPower()
+        internal static (Duel Game,PrerequisiteAssemblyInputs Inputs) AuthorPrerequisiteAssembly()
         {
             const int seat=0;
-            // The HQ and the clinic share the same emergency circuit.
-            // Issue and cancel a paid job without advancing the clock.
-            var cfg=Preset((GridField("startAlloy"),1800),(GridField("startRare"),200),
-                (GridField("basePower"),2),(GridField("baseCompute"),8),(GridField("worksPower"),1),
-                (GridField("clinicPower"),2),(GridField("trainPower"),2),(GridField("weatherTicks"),0));
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,ConvoyBoard(68231),freePlacement:true);
+            var cfg=AssemblyPrerequisiteRules();
+            var survey=Scenario.Situation.Proposals(ConvoyBoard(AssemblySeed));
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,survey,freePlacement:true);
+            Scenario.Record(d,MatchRecording.DefaultSnapshotEvery,MatchRecording.DefaultFingerprintEvery);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Prerequisite opening");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,cfg.WorksSeat+2);
@@ -78,6 +150,40 @@ namespace Crossing
             int host=d.StageConvoy(seat,kind,producer=>RidgeFabrication.Lot(producer,1));
             int home=Own(d,seat,Hull.Base).Id;
             d.Step();
+            return (d,new PrerequisiteAssemblyInputs(host,home));
+        }
+
+        internal static bool AtPrerequisiteAssemblyCut(Duel game,PrerequisiteAssemblyInputs inputs)
+        {
+            var rules=AssemblyPrerequisiteRules();
+            if(!AtPrerequisiteOpening(game,Side.Custodians,rules,AssemblySeed,rules.WorksSeat+3)) return false;
+            var view=game.View(0);
+            return view.HomeWorks.Online && view.Doctrine==1 &&
+                view.ReportedContact(inputs.Home) is {Seat:0,Kind:Hull.Base,BuildTicks:0,Jobs:{Length:0}} &&
+                view.ReportedContact(inputs.Host) is {Seat:0,Kind:Hull.Substation,BuildTicks:0,Jobs:{Length:0}} &&
+                view.Units.Count(c=>c.Seat==0 && c.Kind==Hull.Clinic && c.BuildTicks==0 && c.GridHeld==0)==1;
+        }
+
+        internal static void VerifyPrerequisiteAssemblyHistory(Duel game,RecordedMatch cut)
+        {
+            int ready=RidgeCapacity.PairedSeats;
+            VerifyPrerequisiteReadiness(cut,AssemblySeed,ready+2,game.Tick);
+            var commission=cut.Input(ready);
+            if(commission.Tick!=0 || commission.Seat!=0 || commission.Origin!=InputOrigin.Player ||
+                !commission.Accepted || !commission.Order.Same(new Directive(Maneuver.Found,0,(int)WorksAction.Commission)))
+                throw new InvalidDataException("Missing original civic commission.");
+            VerifyPrerequisiteStaging(cut,ready+1,game.Tick-1);
+        }
+
+        private static void AssemblyPower()
+        {
+            const int seat=0;
+            const Hull kind=Hull.Procession;
+            // The HQ and the clinic share the same emergency circuit.
+            // Issue and cancel a paid job without advancing the clock.
+            var (d,inputs)=Scenario.Situation.Load<PrerequisiteAssemblyInputs>("prerequisite-assembly-bay");
+            int host=inputs.Host,home=inputs.Home;
+            var cfg=d.Config;
             int tick=d.Tick;
             var buy=new Directive(Maneuver.Train,host,(int)kind);
             void CheckBay(bool powered,bool allowed)
@@ -121,6 +227,7 @@ namespace Crossing
             var final=d.View(seat);
             Require(final.Tick==tick && final.Stock==refunded.Stock-accepted.Alloy && final.Rare==refunded.Rare-accepted.Rare,
                 "Same-tick assembly debited more than one ticket or advanced time");
+            Console.WriteLine("PASS assembly quote, same-tick power, refusal, refund and unique ticket");
         }
     }
 }
