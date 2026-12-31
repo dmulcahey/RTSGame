@@ -500,6 +500,7 @@ namespace Crossing
             bool Depot(int id)=>id==near || id==far;
             var remembered=stale.Layout.Structures.Where(s=>Depot(s.Id)).ToArray();
             var assigned=new System.Collections.Generic.Dictionary<int,Duel.ScoutMarchProbe>();
+            var accepted=new System.Collections.Generic.Dictionary<int,Duel.ScoutMarchProbe>();
             var reacquired=new System.Collections.Generic.HashSet<(int Scout,int Depot)>();
             bool Reacquired(Duel.ScoutMarchProbe order)=>reacquired.Contains((order.Order.Unit,order.Building));
             void CollectOrders()
@@ -507,6 +508,7 @@ namespace Crossing
                 foreach(var order in d.ThinkScoutOrders(seat))
                 {
                     if(order.Order.Unit!=recruited && order.Order.Unit!=eye) continue;
+                    accepted[order.Order.Unit]=order;
                     if(!Depot(order.Building))
                     {
                         if(assigned.TryGetValue(order.Order.Unit,out var prior) && !Reacquired(prior))
@@ -518,6 +520,42 @@ namespace Crossing
                     if(!assigned.TryGetValue(order.Order.Unit,out var previous) || !Reacquired(previous))
                         assigned[order.Order.Unit]=order;
                 }
+            }
+            int JourneyTicks(Contact scout)
+            {
+                var sensor=RidgeAdvance.Observe(stale,scout) ??
+                    throw new InvalidOperationException($"Missing scout optics for {scout.Id}");
+                int Travel(RidgeSite site)
+                {
+                    var target=(site.X,site.Y);
+                    var bounds=SurveyStands(stale.Layout,target).TakeWhile(p=>
+                        Math.Max(Math.Abs(p.X-site.X),Math.Abs(p.Y-site.Y))<=sensor.Range.Limit);
+                    foreach(var p in bounds)
+                    {
+                        if(!RidgeConvoy.Fits(stale.Layout,Hull.Scout,p.X,p.Y) ||
+                            !new RidgeVision.Source(scout.Id,p.X,p.Y,sensor).Covers(stale,site.X,site.Y)) continue;
+                        var route=Duel.FieldRoute(scout.X,scout.Y,p.X,p.Y,stale.Layout,Hull.Scout);
+                        if(route==null) continue;
+                        double length=RidgeStanding.RouteLength(scout.X,scout.Y,route);
+                        int travel=(int)Math.Ceiling(length*Duel.Rate/scout.Speed);
+                        int decisions=(int)Math.Ceiling(length/cfg.Sight(Hull.Scout));
+                        return checked(travel+route.Count+cfg.ThinkTicks*(decisions+2));
+                    }
+                    throw new InvalidOperationException($"Scout {scout.Id} has no authorized observation route to depot {site.Id}");
+                }
+                Require(scout.Speed>0,$"Scout {scout.Id} cannot travel");
+                return remembered.Max(Travel);
+            }
+            var scouts=new[]{Actor(d,seat,recruited),Actor(d,seat,eye)};
+            int limit=checked(d.Tick+scouts.Max(JourneyTicks));
+            var progress=scouts.ToDictionary(s=>s.Id,s=>(s.X,s.Y,d.Tick));
+            string Evidence(Contact scout)
+            {
+                string objective=accepted.TryGetValue(scout.Id,out var prior)
+                    ? $"{prior.Goal} (building {prior.Building})" : "no accepted objective";
+                bool clear=RidgeConvoy.Clear(d.View(seat).Layout,Hull.Scout,scout.X,scout.Y,scout.TargetX,scout.TargetY);
+                return $"scout {scout.Id}, objective {objective}, {scout.State} at {scout.X}/{scout.Y}, " +
+                    $"target {scout.TargetX}/{scout.TargetY}, known clear {clear}, held {scout.RouteHeld}";
             }
             CollectOrders();
             var b=Actor(d,seat,eye);
@@ -538,12 +576,25 @@ namespace Crossing
                 }
             }
             int arrived=0;
-            int limit=d.Tick+15*Duel.Rate;
             while((arrived==0 || reacquired.Count<2) && d.Tick<limit && d.Winner<0)
             {
                 d.Step();
                 ObserveDepots();
-                if(cfg.PlanDue(d.Tick)) CollectOrders();
+                if(cfg.PlanDue(d.Tick))
+                {
+                    foreach(var started in scouts)
+                    {
+                        var scout=Actor(d,seat,started.Id);
+                        if(assigned.TryGetValue(scout.Id,out var assignment) && Reacquired(assignment)) continue;
+                        var prior=progress[scout.Id];
+                        if((scout.X,scout.Y)!=(prior.X,prior.Y) || scout.State!=Work.Move)
+                            progress[scout.Id]=(scout.X,scout.Y,d.Tick);
+                        else if(d.Tick-prior.Tick>2*cfg.ThinkTicks)
+                            throw new InvalidOperationException(
+                                $"Scout failed to advance across two planning intervals at tick {d.Tick}: {Evidence(scout)}");
+                    }
+                    CollectOrders();
+                }
                 if(arrived!=0 || !assigned.ContainsKey(eye)) continue;
                 b=Actor(d,seat,eye);
                 if(Math.Abs(b.X-middle)<half)
@@ -553,10 +604,11 @@ namespace Crossing
                 }
                 if(crossed && sign*(b.X-middle)<=-half) arrived=d.Tick;
             }
-            Require(assigned.Count==2 && assigned.Values.Select(a=>a.Building).OrderBy(id=>id)
-                .SequenceEqual(new[]{near,far}.OrderBy(id=>id)) && reacquired.Count==2,
-                $"Seat {seat} tick {d.Tick} did not send two scouts to reacquire the two remembered depots: " +
-                string.Join(", ",assigned.Values.Select(a=>$"scout {a.Order.Unit}, depot {a.Building}")));
+            if(assigned.Count!=2 || !assigned.Values.Select(a=>a.Building).OrderBy(id=>id)
+                .SequenceEqual(new[]{near,far}.OrderBy(id=>id)) || reacquired.Count!=2)
+                throw new InvalidOperationException(
+                    $"Seat {seat} tick {d.Tick} did not send two scouts to reacquire the two remembered depots: " +
+                    string.Join("; ",scouts.Select(s=>Evidence(Actor(d,seat,s.Id)))));
             Require(arrived!=0,$"Scout {eye} tick {d.Tick} failed to cross surveyed span {span}, {b.State} at {b.X},{b.Y}");
             // Keep the open deck visible while only its hostile traffic leaves
             // sight. An old sighting must not hold the spotter in service.
