@@ -9,7 +9,15 @@ namespace Crossing
     {
         // A roster slot, an active seat, a controller and the right to see a
         // contact have different lifetimes. Use real commitments and withdrawals.
-        internal static void ActiveSeatReadiness()
+        internal static void ActiveSeatReadiness() => Checks.RunFamilies("ACTIVE_SEAT_READY");
+
+        internal static Checks.Family[] ActiveSeatReadinessFamilies() => new[]
+        {
+            new Checks.Family("mixed-third-unready",MixedThirdSeatReadiness),
+            new Checks.Family("retired-middle-slot",RetiredMiddleSeatReadiness)
+        };
+
+        private static void MixedThirdSeatReadiness()
         {
             var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(3,mixed:true)));
             using var journal=Scenario.Record(mixed);
@@ -27,7 +35,11 @@ namespace Crossing
             restricted.Seek(1);
             CheckWatchAudiences(restricted,3,false);
             DenyObservation(()=>restricted.Display(-1),"Full on a seat-only recording");
+            Console.WriteLine("PASS mixed-third-unready held tick zero, controller readiness and seat-only replay");
+        }
 
+        private static void RetiredMiddleSeatReadiness()
+        {
             var game=MatchFixtures.Create(4);
             using var log=Scenario.Record(game);
             Require(game.Apply(1,new Directive(Maneuver.Concede)) && game.IsParticipantSeat(1) && !game.InPlay(1) &&
@@ -41,7 +53,7 @@ namespace Crossing
             Require(game.Tick==1 && restored.AllActiveSeatsReady && restored.ActiveMask==0b1101 &&
                 restored.IsParticipantSeat(1) && !restored.InPlay(1) && !restored.Apply(1,Ready),
                 "Restore changed active readiness");
-            Console.WriteLine("PASS active commitments, controller, seat-only replay and inactive middle slot");
+            Console.WriteLine("PASS retired-middle-slot held tick zero, restored active mask and repeated readiness refusal");
         }
 
         private static void DenyObservation(Action attempt,string why)

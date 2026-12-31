@@ -146,6 +146,12 @@ namespace Crossing
                 recipes.Add("harvest-construction-opening", Define(DuelChecks.AuthorHarvestConstructionOpening,
                     "Ready before testing alternate construction lots and crews", DuelChecks.AtHarvestConstructionOpeningCut,
                     historyInputs:2, verifyHistory:DuelChecks.VerifyHarvestConstructionOpeningHistory));
+                recipes.Add("paired-final", Define(DuelChecks.AuthorPairedFinal,
+                    "Ready paired game at tick 1 before either seat concedes", DuelChecks.AtPairedFinalCut));
+                recipes.Add("roster-team-shared-formation", Define(DuelChecks.AuthorSharedFormation,
+                    "Occupied allied Worker group before the first shared March", DuelChecks.AtSharedFormationCut));
+                recipes.Add("roster-team-delegated-orders", Define(DuelChecks.AuthorDelegatedOrders,
+                    "Two deployed Patrols before delegated Attack and queue boundary", DuelChecks.AtDelegatedOrdersCut));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,

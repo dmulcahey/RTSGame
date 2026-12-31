@@ -135,8 +135,20 @@
     "ROSTER_COMBAT.RosterTruce.PendingShot": [
       "roster-combat-pending-shot"
     ],
+    "ROSTER_FINAL.loser-0": [
+      "paired-final"
+    ],
+    "ROSTER_FINAL.loser-1": [
+      "paired-final"
+    ],
     "ROSTER_LIFETIME.service-event-age": [
       "service-event-age"
+    ],
+    "ROSTER_TEAMS.DelegatedOrders": [
+      "roster-team-delegated-orders"
+    ],
+    "ROSTER_TEAMS.SharedFormation": [
+      "roster-team-shared-formation"
     ],
     "ROSTER_WIRE.explicit-live-rows": [
       "roster-wire-explicit-live-rows"

@@ -58,7 +58,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (79, 34, 45))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (63, 0, 16, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (79, 0, 0, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -179,11 +179,27 @@ class Dispatch(unittest.TestCase):
             (combat, "RosterElimination"): ("elimination revokes commands while surviving opponents exchange fire",),
             (combat, "RosterMutualDestruction"): ("simultaneous lethal impacts settle as a draw",),
             (lifetime, "service-event-age"): ("8 seats, read-independent service expiry and retained cuts",),
+            ("ROSTER_FINAL", "loser-0"): ("retained private terminal reports and replay for conceding seat 0",),
+            ("ROSTER_FINAL", "loser-1"): ("retained private terminal reports and replay for conceding seat 1",),
+            ("ROSTER_COAST", "eight-seat-coastal"): ("coastal roster, every private report, cold restore, replay and inactive slot rejection",),
+            ("ROSTER_FFA", "seat-2-victory"): ("Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire",),
+            ("ROSTER_AI", "eight-ai"): ("eight-ai commitments, private decisions, applied cursor, replay and rewind",),
+            ("ROSTER_AI", "mixed-eight"): ("mixed-eight commitments, private decisions, applied cursor, replay and rewind",),
+            ("ACTIVE_SEAT_READY", "mixed-third-unready"):
+                ("mixed-third-unready held tick zero, controller readiness and seat-only replay",),
+            ("ACTIVE_SEAT_READY", "retired-middle-slot"):
+                ("retired-middle-slot held tick zero, restored active mask and repeated readiness refusal",),
         }
+        for size in (4, 8):
+            for grants in ("sight-false.control-false", "sight-false.control-true",
+                           "sight-true.control-false", "sight-true.control-true"):
+                team = f"{size}-seats.{grants}"
+                witnesses[("ROSTER_TEAMS", team)] = (team + " private reports, team survival and recovery",)
         selectors = {f"{provider}.{suffix}" for provider, suffix in witnesses}
+        providers = {provider for provider, _ in witnesses}
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual({row["selector"] for row in reviewed["caseBindings"]
-                          if row["root"].split("/")[1] in {combat, lifetime}}, selectors)
+                          if row["root"].split("/")[1] in providers}, selectors)
         log = self.folder / "roster-outcomes.log"
         for (provider, suffix), outcomes in witnesses.items():
             selector = f"{provider}.{suffix}"
@@ -196,6 +212,16 @@ class Dispatch(unittest.TestCase):
             for damaged in (lines[:-1], lines + lines[-1:], lines[:-1] + ("PASS another roster case\n",)):
                 with self.assertRaisesRegex(ValueError, "original roster outcomes"):
                     verify(damaged)
+
+        for provider, left, right in (
+                ("ACTIVE_SEAT_READY", "mixed-third-unready", "retired-middle-slot"),
+                ("ROSTER_FINAL", "loser-0", "loser-1"),
+                ("ROSTER_AI", "eight-ai", "mixed-eight"),
+                ("ROSTER_TEAMS", "4-seats.sight-true.control-true", "8-seats.sight-true.control-true"),
+                ("ROSTER_TEAMS", "4-seats.sight-true.control-true", "4-seats.sight-true.control-false")):
+            log.write_text("PASS " + witnesses[(provider, right)][0] + "\n")
+            with self.assertRaisesRegex(ValueError, "original roster outcomes"):
+                checkout.verify_reviewed_roster_outcomes(log, f"{provider}.{left}")
 
     def test_dispatch_coverage_keeps_original_routes_and_saved_cases_distinct(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -386,7 +412,7 @@ class Dispatch(unittest.TestCase):
         args = ["suite", provider]
         names = {provider: {"host": False}}
 
-        def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None):
+        def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None, owner=None, outcome_lines=None):
             run = folder / "suites"
             row = dict(key=provider, args=args, inputs={})
             jobs, completed = [], {}
@@ -395,11 +421,12 @@ class Dispatch(unittest.TestCase):
                 ticket = checkout.scenario.fingerprint([key, index])
                 jobs.append(dict(key=key, suite=provider, ticket=ticket, command=["--suite-jobs", provider],
                                  resource="native"))
-                if provider == "DUE_WORK":
-                    jobs[-1]["owner"] = "DuelChecks.DueWorkChecks"
+                if owner is not None:
+                    jobs[-1]["owner"] = owner
                 log = run / provider / "parts" / key / "output.log"
                 log.parent.mkdir(parents=True)
-                log.write_text(f"PASS {selector}\nFAMILY {key} passed elapsed_us=12\n"
+                outcome = selector if outcome_lines is None else outcome_lines[selector]
+                log.write_text(f"PASS {outcome}\nFAMILY {key} passed elapsed_us=12\n"
                                f"STAGE verified {key} {ticket}\n")
                 evidence, _, _ = checkout.scenario.case_log(log)
                 completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
@@ -454,9 +481,21 @@ class Dispatch(unittest.TestCase):
         due = ("RecordedFieldOrders", "PreparationGraph", "PreparationCancellation", "StandingProducers.Seat0",
                "StandingProducers.Seat1", "IdleDueWork", "PaidDueWork", "FieldSelection", "PartialCasualtyTail",
                "PackedCasualtyTail", "LinkedProducerDeaths", "StaleMembership")
-        self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork"), {})
+        self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork", owner="DuelChecks.DueWorkChecks"), {})
         with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
-            verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"))
+            verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"), owner="DuelChecks.DueWorkChecks")
+        provider = "ACTIVE_SEAT_READY"
+        args = ["suite", provider]
+        names = {provider: {"host": False}}
+        ready_owner = "DuelChecks.ActiveSeatReadiness"
+        ready = {"mixed-third-unready": "mixed-third-unready held tick zero, controller readiness and seat-only replay",
+                 "retired-middle-slot": "retired-middle-slot held tick zero, restored active mask and repeated readiness refusal"}
+        self.assertEqual(verify(self.folder / "ready-complete", tuple(ready), owner=ready_owner, outcome_lines=ready), {})
+        with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+            verify(self.folder / "ready-omitted", ("mixed-third-unready",), owner=ready_owner, outcome_lines=ready)
+        with self.assertRaisesRegex(ValueError, "original roster outcomes"):
+            verify(self.folder / "ready-swapped", tuple(ready), owner=ready_owner,
+                   outcome_lines=dict(zip(ready, reversed(tuple(ready.values())), strict=True)))
 
     def test_missing_seal_or_different_invocation(self):
         for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):

@@ -849,6 +849,38 @@
       "PickupChanges",
       "ReservationStorage",
       "ReservationOrders"
+    ],
+    "DuelChecks.PairedFinal": [
+      "loser-0",
+      "loser-1"
+    ],
+    "DuelChecks.RosterControllers": [
+      "eight-ai",
+      "mixed-eight"
+    ],
+    "DuelChecks.RosterTeams": [
+      "SharedFormationLimits",
+      "SharedFormation",
+      "DelegatedOrders",
+      "FrontierThreats",
+      "4-seats.sight-false.control-false",
+      "4-seats.sight-false.control-true",
+      "4-seats.sight-true.control-false",
+      "4-seats.sight-true.control-true",
+      "8-seats.sight-false.control-false",
+      "8-seats.sight-false.control-true",
+      "8-seats.sight-true.control-false",
+      "8-seats.sight-true.control-true"
+    ],
+    "DuelChecks.ActiveSeatReadiness": [
+      "mixed-third-unready",
+      "retired-middle-slot"
+    ],
+    "DuelChecks.ThreePlayer": [
+      "seat-2-victory"
+    ],
+    "DuelChecks.ExtendedRoster": [
+      "eight-seat-coastal"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],
@@ -3296,7 +3328,23 @@
       ["case:public/ROSTER_COMBAT/DuelChecks.RosterCombat", "RosterTruce/pending-shot", "ROSTER_COMBAT.RosterTruce.PendingShot"],
       ["case:public/ROSTER_COMBAT/DuelChecks.RosterCombat", "RosterElimination", "ROSTER_COMBAT.RosterElimination"],
       ["case:public/ROSTER_COMBAT/DuelChecks.RosterCombat", "RosterMutualDestruction", "ROSTER_COMBAT.RosterMutualDestruction"],
-      ["case:public/ROSTER_LIFETIME/DuelChecks.EventLifetime", "service-event-age", "ROSTER_LIFETIME.service-event-age"]
+      ["case:public/ROSTER_LIFETIME/DuelChecks.EventLifetime", "service-event-age", "ROSTER_LIFETIME.service-event-age"],
+      ["case:public/ROSTER_FINAL/DuelChecks.PairedFinal", "loser/0", "ROSTER_FINAL.loser-0"],
+      ["case:public/ROSTER_FINAL/DuelChecks.PairedFinal", "loser/1", "ROSTER_FINAL.loser-1"],
+      ["case:public/ROSTER_COAST/DuelChecks.ExtendedRoster", "eight-seat-coastal", "ROSTER_COAST.eight-seat-coastal"],
+      ["case:public/ROSTER_FFA/DuelChecks.ThreePlayer", "seat-2-victory", "ROSTER_FFA.seat-2-victory"],
+      ["case:public/ROSTER_AI/DuelChecks.RosterControllers", "eight-ai", "ROSTER_AI.eight-ai"],
+      ["case:public/ROSTER_AI/DuelChecks.RosterControllers", "mixed-eight", "ROSTER_AI.mixed-eight"],
+      ["case:public/ACTIVE_SEAT_READY/DuelChecks.ActiveSeatReadiness", "mixed-third-unready", "ACTIVE_SEAT_READY.mixed-third-unready"],
+      ["case:public/ACTIVE_SEAT_READY/DuelChecks.ActiveSeatReadiness", "retired-middle-slot", "ACTIVE_SEAT_READY.retired-middle-slot"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "4-seats/sight-false/control-false", "ROSTER_TEAMS.4-seats.sight-false.control-false"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "4-seats/sight-false/control-true", "ROSTER_TEAMS.4-seats.sight-false.control-true"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "4-seats/sight-true/control-false", "ROSTER_TEAMS.4-seats.sight-true.control-false"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "4-seats/sight-true/control-true", "ROSTER_TEAMS.4-seats.sight-true.control-true"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "8-seats/sight-false/control-false", "ROSTER_TEAMS.8-seats.sight-false.control-false"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "8-seats/sight-false/control-true", "ROSTER_TEAMS.8-seats.sight-false.control-true"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "8-seats/sight-true/control-false", "ROSTER_TEAMS.8-seats.sight-true.control-false"],
+      ["case:public/ROSTER_TEAMS/DuelChecks.RosterTeams", "8-seats/sight-true/control-true", "ROSTER_TEAMS.8-seats.sight-true.control-true"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

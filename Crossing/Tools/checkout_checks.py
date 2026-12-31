@@ -260,22 +260,25 @@ def reviewed_gameplay(catalogue, admissions):
     roster = {"FieldRelations/Dislodge": "FieldRelations.Dislodge", "FieldRelations/Sweep": "FieldRelations.Sweep",
               "RosterRelations/matched-scan-indexed": "RosterRelations", "RosterTruce/withdrawal": "RosterTruce.Withdrawal",
               "RosterTruce/hq-loss": "RosterTruce.HqLoss", "RosterTruce/pending-shot": "RosterTruce.PendingShot"}
-    roster_fixed = [case for case in fixed if case[0].split("/")[1] in {"ROSTER_COMBAT", "ROSTER_LIFETIME"}]
+    roster_providers = {selector.split(".", 1)[0] for selector in REVIEWED_ROSTER_OUTCOMES}
+    roster_fixed = [case for case in fixed if case[0].split("/")[1] in roster_providers]
     for root, name, _ in additional + roster_fixed:
         _, provider, owner = root.split("/", 2)
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
             continue
         method, _, variant = name.partition("/")
-        suffix = roster.get(name, name) if provider == "ROSTER_COMBAT" else method
-        if provider == "TIMELINE" or method == "FieldProject":
-            suffix += "Checks"
-        if method == "FixedSalvage":
+        if provider in roster_providers:
+            separator = "-" if provider == "ROSTER_FINAL" else "."
+            suffix = roster.get(name, name.replace("/", separator))
+        elif method == "FixedSalvage":
             workspace.require(variant in salvage, f"Unknown original salvage sample {name}")
-            suffix += f".{salvage.index(variant)}"
-        elif variant and provider != "ROSTER_COMBAT":
-            seat = re.fullmatch(r"seat-([01])", variant)
-            workspace.require(seat is not None, f"Unknown reviewed seat variant {name}")
-            suffix += f".Seat{seat[1]}"
+            suffix = f"{method}.{salvage.index(variant)}"
+        else:
+            suffix = method + "Checks" if provider == "TIMELINE" or method == "FieldProject" else method
+            if variant:
+                seat = re.fullmatch(r"seat-([01])", variant)
+                workspace.require(seat is not None, f"Unknown reviewed seat variant {name}")
+                suffix += f".Seat{seat[1]}"
         workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
                           f"Unregistered reviewed gameplay selector for {root}/{name}")
         expected.append((root, name, f"{provider}.{suffix}"))
@@ -551,7 +554,21 @@ REVIEWED_ROSTER_OUTCOMES = {
     "ROSTER_COMBAT.RosterElimination": (r"PASS elimination revokes commands while surviving opponents exchange fire",),
     "ROSTER_COMBAT.RosterMutualDestruction": (r"PASS simultaneous lethal impacts settle as a draw",),
     "ROSTER_LIFETIME.service-event-age": (r"PASS 8 seats, read-independent service expiry and retained cuts",),
+    "ROSTER_FINAL.loser-0": (r"PASS retained private terminal reports and replay for conceding seat 0",),
+    "ROSTER_FINAL.loser-1": (r"PASS retained private terminal reports and replay for conceding seat 1",),
+    "ROSTER_COAST.eight-seat-coastal": (r"PASS coastal roster, every private report, cold restore, replay and inactive slot rejection",),
+    "ROSTER_FFA.seat-2-victory": (r"PASS Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire",),
+    "ROSTER_AI.eight-ai": (r"PASS eight-ai commitments, private decisions, applied cursor, replay and rewind",),
+    "ROSTER_AI.mixed-eight": (r"PASS mixed-eight commitments, private decisions, applied cursor, replay and rewind",),
+    "ACTIVE_SEAT_READY.mixed-third-unready": (r"PASS mixed-third-unready held tick zero, controller readiness and seat-only replay",),
+    "ACTIVE_SEAT_READY.retired-middle-slot": (r"PASS retired-middle-slot held tick zero, restored active mask and repeated readiness refusal",),
 }
+for size in (4, 8):
+    for sight in ("false", "true"):
+        for control in ("false", "true"):
+            team = f"{size}-seats.sight-{sight}.control-{control}"
+            REVIEWED_ROSTER_OUTCOMES[f"ROSTER_TEAMS.{team}"] = (
+                rf"PASS {re.escape(team)} private reports, team survival and recovery",)
 
 
 def verify_reviewed_roster_outcomes(path, selector):

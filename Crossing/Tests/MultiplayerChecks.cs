@@ -91,27 +91,53 @@ namespace Crossing
             Require(game.Tick==1 && game.Winner==RidgeOutcome.Playing,"Roster did not enter play");
         }
 
-        internal static void PairedFinal()
+        internal static void PairedFinal() => Checks.RunFamilies("ROSTER_FINAL");
+
+        internal static IEnumerable<Checks.Family> PairedFinalFamilies()
         {
             for(int loser=0;loser<RidgeCapacity.PairedSeats;loser++)
             {
-                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
-                CommitRoster(game);
-                var before=Enumerable.Range(0,game.SeatCount).Select(i=>game.View(i)).ToArray();
-                var order=new Directive(Maneuver.Concede);
-                Require(game.Apply(loser,order) && game.IsParticipantSeat(game.Winner) && game.Winner!=loser,"Wrong paired result");
-                var restored=Duel.RestoreState(game.SaveState());
-                for(int i=0;i<game.SeatCount;i++)
-                {
-                    var view=game.View(i);
-                    Require(!game.Apply(i,order) && !restored.Apply(i,order),"Accepted post-result command");
-                    Require(view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
-                        view.Units.Select(c=>c.Id).SequenceEqual(before[i].Units.Select(c=>c.Id)) &&
-                        before[i].SightMask==view.SightMask &&
-                        SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Lost paired terminal observations");
-                }
+                int seat=loser;
+                yield return new Checks.Family($"loser-{seat}",()=>PairedFinal(seat));
             }
-            Console.WriteLine("PASS retained private terminal reports and replay for both conceding seats");
+        }
+
+        internal sealed record PairedFinalInputs(int Tick);
+
+        internal static (Duel Game, PairedFinalInputs Inputs) AuthorPairedFinal()
+        {
+            var map=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map);
+            CommitRoster(game);
+            return (game,new PairedFinalInputs(game.Tick));
+        }
+
+        internal static bool AtPairedFinalCut(Duel game,PairedFinalInputs inputs) =>
+            inputs.Tick==1 && game.Tick==inputs.Tick && game.Participants.Paired && !game.Solo &&
+            game.AllActiveSeatsReady && game.ActiveMask==game.Participants.All &&
+            game.Winner==RidgeOutcome.Playing && game.Config.Digest==RidgeConfig.Standard.Digest &&
+            game.CheckpointSurvey.SameSurvey(RidgeMap.Reference) &&
+            game.Participants[0].Faction==Side.Custodians && game.Participants[1].Faction==Side.FarShore &&
+            Enumerable.Range(0,game.SeatCount).All(i=>game.View(i).Units.Any(c=>c.Seat==i && c.Kind==Hull.Base));
+
+        private static void PairedFinal(int loser)
+        {
+            var (game,cut)=Scenario.Situation.Load<PairedFinalInputs>("paired-final",startGameplay:false);
+            Require(AtPairedFinalCut(game,cut),"Wrong saved situation before paired concession");
+            var before=Enumerable.Range(0,game.SeatCount).Select(i=>game.View(i)).ToArray();
+            var order=new Directive(Maneuver.Concede);
+            Require(game.Apply(loser,order) && game.Winner==1-loser,"Wrong paired result");
+            var restored=Duel.RestoreState(game.SaveState());
+            for(int i=0;i<game.SeatCount;i++)
+            {
+                var view=game.View(i);
+                Require(!game.Apply(i,order) && !restored.Apply(i,order),"Accepted post-result command");
+                Require(view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
+                    view.Units.Select(c=>c.Id).SequenceEqual(before[i].Units.Select(c=>c.Id)) &&
+                    before[i].SightMask==view.SightMask &&
+                    SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Lost paired terminal observations");
+            }
+            Console.WriteLine($"PASS retained private terminal reports and replay for conceding seat {loser}");
         }
 
         internal static void ExtendedRoster()
@@ -401,13 +427,38 @@ namespace Crossing
             Console.WriteLine($"PASS {count} simultaneous deployment sites, all viewers, rejected invalid roster and 3->5 origin transfer");
         }
 
-        private static void DelegatedOrders()
+        internal sealed record DelegatedOrderInputs(int Source,int Target);
+
+        internal static (Duel Game, DelegatedOrderInputs Inputs) AuthorDelegatedOrders()
         {
-            const int issuer=0,owner=1,rival=2;
-            var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
+            const int owner=1,rival=2;
+            var roster=new RidgeRoster(MatchFixtures.People(4,teamSize:2,sight:true,control:true));
+            var map=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=new Duel(new RidgeDeployment(roster,map,MatchFixtures.Rules(roster.Count)));
             CommitRoster(game);
             int source=game.StageRosterGun(owner,0);
             int target=game.StageRosterGun(rival,game.Config.Reach(Hull.Patrol)/3);
+            return (game,new DelegatedOrderInputs(source,target));
+        }
+
+        internal static bool AtDelegatedOrdersCut(Duel game,DelegatedOrderInputs inputs)
+        {
+            const int issuer=0,owner=1,rival=2;
+            if(game.SeatCount!=4 || game.Tick!=1 || !game.StagedSource || !game.AllActiveSeatsReady ||
+                game.ActiveMask!=game.Participants.All || game.Winner!=RidgeOutcome.Playing ||
+                !game.Controls(issuer,owner) || !game.CanSeeThrough(issuer,owner) || game.Controls(issuer,rival))
+                return false;
+            var view=game.View(issuer);
+            return view.ReportedContact(inputs.Source) is Contact source && source.Seat==owner && source.Kind==Hull.Patrol &&
+                view.ReportedContact(inputs.Target) is Contact target && target.Seat==rival && target.Kind==Hull.Patrol;
+        }
+
+        private static void DelegatedOrders()
+        {
+            const int issuer=0,owner=1;
+            var (game,cut)=Scenario.Situation.Load<DelegatedOrderInputs>("roster-team-delegated-orders",startGameplay:false);
+            Require(AtDelegatedOrdersCut(game,cut),"Wrong saved situation before delegated orders");
+            int source=cut.Source,target=cut.Target;
             var view=game.View(issuer);
             var gun=view.ReportedContact(source)!;
             var enemy=view.ReportedContact(target)!;
@@ -444,6 +495,7 @@ namespace Crossing
             privateResult&=denied.Reason==RidgeReason.Unavailable && denied.Pending==0;
             Require(preview && march && privateResult,
                 $"Delegated controls failed: attack={preview} march={march} private receipt={privateResult}");
+            Console.WriteLine("PASS delegated orders, queue boundary and private receipts");
         }
 
         // The HUD follows the first authorized row in report order. Neither
@@ -496,28 +548,60 @@ namespace Crossing
             Require(refused && queue.EnqueueFormation(group,out first)==limit && first==1,
                 "Shared preview or queue bound does not match the roster.");
             _=new RidgeFormation.Preview(limit,limit,true,Array.Empty<int>(),Array.Empty<int>(),Array.Empty<int>());
+            Console.WriteLine("PASS shared formation accepts the last size and rejects overflow");
         }
 
         // Reproduce the 250+250 and 251+250 shared selections. Staging supplies
         // workers on legal lanes, never authority. Exercise the live pair codec,
         // host retry journal and ordinary replay, not the army gesture fixture.
-        private static void SharedFormation()
+        private const int SharedFormationSeats=3, SharedFormationHalf=250;
+
+        internal sealed record SharedMarchPoint(int Unit,int X,int Y);
+        internal sealed record SharedFormationInputs(SharedMarchPoint[] Group);
+
+        internal static (Duel Game, SharedFormationInputs Inputs) AuthorSharedFormation()
         {
-            const int seats=3,half=250;
+            const int seats=SharedFormationSeats,half=SharedFormationHalf;
             Require(MatchFixtures.Rules(seats).TrySet(RidgeConfig.IndexOf("capacity"),half+1,out var rules),
                 "Shared formation roster does not fit.");
             var people=MatchFixtures.People(seats,teamSize:2,sight:true,control:true);
-            var game=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,rules));
+            var map=Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game=new Duel(new RidgeDeployment(new RidgeRoster(people),map,rules));
             CommitRoster(game);
             var crews=game.StageMovementRoster(seats*(half+1));
             var own=crews.Where(p=>p.Seat==0).Select(p=>p.Outward).ToArray();
             var grant=crews.Where(p=>p.Seat==1).Select(p=>p.Outward).ToArray();
-            var group=own.Take(half).Zip(grant,(a,b)=>new[]{a,b}).SelectMany(pair=>pair).Append(own.Last()).ToArray();
+            var group=own.Take(half).Zip(grant,(a,b)=>new[]{a,b}).SelectMany(pair=>pair).Append(own.Last())
+                .Select(order=>new SharedMarchPoint(order.Unit,order.X,order.Y)).ToArray();
+            _=Scenario.Record(game,watch:true);
+            return (game,new SharedFormationInputs(group));
+        }
+
+        internal static bool AtSharedFormationCut(Duel game,SharedFormationInputs inputs)
+        {
+            if(game.SeatCount!=SharedFormationSeats || game.Tick!=1 || !game.StagedSource || !game.AllActiveSeatsReady ||
+                game.ActiveMask!=game.Participants.All || game.Winner!=RidgeOutcome.Playing ||
+                inputs.Group==null || inputs.Group.Length!=2*SharedFormationHalf+1 ||
+                inputs.Group.Any(point=>point==null) || inputs.Group.Select(point=>point.Unit).Distinct().Count()!=inputs.Group.Length)
+                return false;
+            var view=game.View(0);
+            return view.Controls(1) && !view.Controls(2) && inputs.Group.Select((point,index)=>
+                view.ReportedContact(point.Unit) is Contact actor && actor.Seat==index%2 && actor.Kind==Hull.Worker &&
+                actor.Y==point.Y && actor.X!=point.X).All(valid=>valid);
+        }
+
+        private static void SharedFormation()
+        {
+            const int half=SharedFormationHalf;
+            var (game,cut)=Scenario.Situation.Load<SharedFormationInputs>("roster-team-shared-formation",startGameplay:false);
+            Require(AtSharedFormationCut(game,cut),"Wrong saved situation before shared formation");
+            var group=cut.Group.Select(point=>new Directive(Maneuver.March,point.Unit,point.X,point.Y,
+                flags:OrderFlags.Direct)).ToArray();
             var view=game.View(0);
             Require(view.Controls(1) && !view.Controls(2) && group.Length==2*half+1 &&
                 group.All(d=>view.ReportedContact(d.Unit) is Contact c && RidgeActions.MarchNeed(view,c).Length==0),
                 "Combined grant did not expose every ready member.");
-            using var log=Scenario.Record(game,watch:true);
+            var log=game.Recording!;
             var queue=new DuelOrders();
             var host=new DuelHost.Commands();
             int inputs=0;
@@ -585,63 +669,71 @@ namespace Crossing
             Console.WriteLine("PASS shared march 500/501, paired retries, mixed revocation outcomes and replay.");
         }
 
-        internal static void RosterTeams()
+        internal static void RosterTeams() => Checks.RunFamilies("ROSTER_TEAMS");
+
+        internal static IEnumerable<Checks.Family> RosterTeamFamilies()
         {
-            SharedFormationLimits();
-            SharedFormation();
-            DelegatedOrders();
-            FrontierThreats();
+            yield return new Checks.Family(nameof(SharedFormationLimits),SharedFormationLimits);
+            yield return new Checks.Family(nameof(SharedFormation),SharedFormation);
+            yield return new Checks.Family(nameof(DelegatedOrders),DelegatedOrders);
+            yield return new Checks.Family(nameof(FrontierThreats),FrontierThreats);
             foreach(int count in new[] {4,RidgeCapacity.Participants})
             foreach(bool sight in new[] {false,true})
             foreach(bool control in new[] {false,true})
+                yield return new Checks.Family(TeamCase(count,sight,control),()=>RosterTeams(count,sight,control));
+        }
+
+        private static string TeamCase(int count,bool sight,bool control) =>
+            $"{count}-seats.sight-{(sight ? "true" : "false")}.control-{(control ? "true" : "false")}";
+
+        private static void RosterTeams(int count,bool sight,bool control)
+        {
+            int teamSize=count/2;
+            var game=MatchFixtures.Create(count,teamSize:teamSize,sight:sight,control:control);
+            var watch=new RidgeWatch(game);
+            var first=watch.Observe(0);
+            Require(first.Units.All(c=>c.Seat==0),"Shared pre-commit proposal");
+            CommitRoster(game);
+            var ally=game.View(1).Units.Single(c=>c.Seat==1 && c.Kind==Hull.Lead);
+            var v=game.View(0);
+            game.CheckViewerRows(v);
+            Require(v.Friendly(1) && !v.Hostile(1) && v.Hostile(teamSize) &&
+                v.Controls(1)==control && (v.ReportedContact(ally.Id)!=null)==sight,
+                $"Independent sight and control {count} {sight} {control}");
+            TeamSelection(v,ally.Id,control && sight);
+            var march=new Directive(Maneuver.March,ally.Id,ally.X,ally.Y);
+            Require(game.Apply(0,march)==(control && sight) && !game.Apply(teamSize,march),
+                "Delegated order without control and sight");
+            var publicBefore=SeatPacket(game.View(0));
+            int reserve=RidgeStanding.ReserveStep;
+            Require(game.Apply(1,new Directive(Maneuver.Reserve,0,reserve,reserve)) &&
+                game.View(1).KeepAlloy==reserve && publicBefore.SequenceEqual(SeatPacket(game.View(0))),
+                "Ally treasury changed the private packet");
+            var held=game.WatchReports();
+            var frozen=SeatPacket(held[1]);
+            for(int viewer=0;viewer<count;viewer++)
             {
-                int teamSize=count/2;
-                var game=MatchFixtures.Create(count,teamSize:teamSize,sight:sight,control:control);
-                var watch=new RidgeWatch(game);
-                var first=watch.Observe(0);
-                Require(first.Units.All(c=>c.Seat==0),"Shared pre-commit proposal");
-                CommitRoster(game);
-                var ally=game.View(1).Units.Single(c=>c.Seat==1 && c.Kind==Hull.Lead);
-                var v=game.View(0);
-                game.CheckViewerRows(v);
-                Require(v.Friendly(1) && !v.Hostile(1) && v.Hostile(teamSize) &&
-                    v.Controls(1)==control && (v.ReportedContact(ally.Id)!=null)==sight,
-                    $"Independent sight and control {count} {sight} {control}");
-                TeamSelection(v,ally.Id,control && sight);
-                var march=new Directive(Maneuver.March,ally.Id,ally.X,ally.Y);
-                Require(game.Apply(0,march)==(control && sight) && !game.Apply(teamSize,march),
-                    "Delegated order without control and sight");
-                var publicBefore=SeatPacket(game.View(0));
-                int reserve=RidgeStanding.ReserveStep;
-                Require(game.Apply(1,new Directive(Maneuver.Reserve,0,reserve,reserve)) &&
-                    game.View(1).KeepAlloy==reserve && publicBefore.SequenceEqual(SeatPacket(game.View(0))),
-                    "Ally treasury changed the private packet");
-                var held=game.WatchReports();
-                var frozen=SeatPacket(held[1]);
-                for(int viewer=0;viewer<count;viewer++)
-                {
-                    var report=held[viewer+1];
-                    game.CheckViewerRows(report);
-                    Require(report.Seat==viewer && !ReferenceEquals(report.Units,held[0].Units) &&
-                        SeatPacket(report).SequenceEqual(SeatPacket(game.WatchReport(viewer))),
-                        "Shared publication differs from single viewer");
-                }
-                var concede=new Directive(Maneuver.Concede);
-                Require(game.Apply(1,concede) && game.Winner<0 && !game.Apply(0,march) &&
-                    !game.CanSeeThrough(0,1) && !game.Controls(0,1) && game.View(0).ReportedContact(ally.Id)==null &&
-                    !game.Apply(1,Ready) && frozen.SequenceEqual(SeatPacket(held[1])),"Revoked observer survived");
-                TeamSelection(game.View(0),ally.Id,false);
-                game.Step();
-                var state=game.SaveState();
-                var restored=Duel.RestoreState(state);
-                Require(state.SequenceEqual(restored.SaveState()) && !restored.InPlay(1) &&
-                    !restored.CanSeeThrough(0,1),"Revoked grants returned on recovery");
-                for(int enemy=count-1;enemy>=teamSize;enemy--)
-                    Require(restored.Winner<0 && restored.Apply(enemy,concede),"Team eliminated early");
-                Require(restored.Winner==0 && restored.Outcome.Team==0 && restored.Outcome.Finish==RidgeFinish.Victory,
-                    "Winning team or surviving representative lost");
+                var report=held[viewer+1];
+                game.CheckViewerRows(report);
+                Require(report.Seat==viewer && !ReferenceEquals(report.Units,held[0].Units) &&
+                    SeatPacket(report).SequenceEqual(SeatPacket(game.WatchReport(viewer))),
+                    "Shared publication differs from single viewer");
             }
-            Console.WriteLine("PASS 2v2 and 4v4 sight and control combinations, private reports, team survival and recovery");
+            var concede=new Directive(Maneuver.Concede);
+            Require(game.Apply(1,concede) && game.Winner<0 && !game.Apply(0,march) &&
+                !game.CanSeeThrough(0,1) && !game.Controls(0,1) && game.View(0).ReportedContact(ally.Id)==null &&
+                !game.Apply(1,Ready) && frozen.SequenceEqual(SeatPacket(held[1])),"Revoked observer survived");
+            TeamSelection(game.View(0),ally.Id,false);
+            game.Step();
+            var state=game.SaveState();
+            var restored=Duel.RestoreState(state);
+            Require(state.SequenceEqual(restored.SaveState()) && !restored.InPlay(1) &&
+                !restored.CanSeeThrough(0,1),"Revoked grants returned on recovery");
+            for(int enemy=count-1;enemy>=teamSize;enemy--)
+                Require(restored.Winner<0 && restored.Apply(enemy,concede),"Team eliminated early");
+            Require(restored.Winner==0 && restored.Outcome.Team==0 && restored.Outcome.Finish==RidgeFinish.Victory,
+                "Winning team or surviving representative lost");
+            Console.WriteLine($"PASS {TeamCase(count,sight,control)} private reports, team survival and recovery");
         }
 
         private static void FrontierThreats()
@@ -670,50 +762,57 @@ namespace Crossing
                     new RidgeHarvestFacts(v).Safe(0,origin.X,origin.Y,path)==(who!=enemy),
                     "Route classified an armed contact independently of actual hostility");
             }
+            Console.WriteLine("PASS frontier and harvest routes distinguish hostile, allied and neutral contacts");
         }
 
-        internal static void RosterControllers()
+        internal static void RosterControllers() => Checks.RunFamilies("ROSTER_AI");
+
+        internal static IEnumerable<Checks.Family> RosterControllerFamilies()
+        {
+            yield return new Checks.Family("eight-ai",()=>RosterControllers(mixed:false));
+            yield return new Checks.Family("mixed-eight",()=>RosterControllers(mixed:true));
+        }
+
+        private static void RosterControllers(bool mixed)
         {
             const int count=RidgeCapacity.Participants;
-            foreach(bool mixed in new[] {false,true})
+            var roster=new RidgeRoster(MatchFixtures.People(count,computers:!mixed,mixed:mixed));
+            var game=MatchFixtures.Open(roster);
+            var watch=new RidgeWatch(game);
+            using var record=game.Record(2,1,watch:true);
+            for(int seat=0;seat<count;seat++)
+                if(roster[seat].Controller==RidgeController.Human)
+                    Require(game.Apply(seat,Ready),"Human readiness");
+            game.WatchTick();
+            Require(game.Tick==1 && game.AllActiveSeatsReady,"Controller readiness");
+            int before=record.InputCount;
+            game.WatchTick();
+            var expected=game.SaveState();
+            var match=RecordedMatch.Read(record.Capture().Encode());
+            match.Verify();
+            for(int seat=0;seat<count;seat++)
             {
-                var roster=new RidgeRoster(MatchFixtures.People(count,computers:!mixed,mixed:mixed));
-                var game=MatchFixtures.Open(roster);
-                var watch=new RidgeWatch(game);
-                using var record=game.Record(2,1,watch:true);
-                for(int seat=0;seat<count;seat++)
-                    if(roster[seat].Controller==RidgeController.Human)
-                        Require(game.Apply(seat,Ready),"Human readiness");
-                game.WatchTick();
-                Require(game.Tick==1 && game.AllActiveSeatsReady,"Controller readiness");
-                int before=record.InputCount;
-                game.WatchTick();
-                var expected=game.SaveState();
-                var match=RecordedMatch.Read(record.Capture().Encode());
-                match.Verify();
-                for(int seat=0;seat<count;seat++)
-                {
-                    var mine=match.Inputs.Where(i=>i.Seat==seat).ToArray();
-                    bool bot=roster[seat].Controller==RidgeController.Computer;
-                    Require(mine.Any(i=>i.Accepted && i.Order.Action==Maneuver.Commit &&
-                        i.Origin==(bot ? InputOrigin.Controller : InputOrigin.Player)) &&
-                        mine.Any(i=>i.Origin==InputOrigin.Decision)==bot,"Missing decision for seat "+seat);
-                    game.CheckViewerRows(watch.Observe(seat));
-                }
-                var fork=match.Fork(1,before);
-                fork.WatchTick();
-                Require(expected.SequenceEqual(fork.SaveState()),"Restored controller plan drift");
-                var playback=new RidgeWatch(match);
-                playback.Seek(game.Tick,record.InputCount);
-                CheckWatchAudiences(playback,count,true);
-                for(int i=0;i<count;i++)
-                    Require(SeatPacket(watch.Observe(i)).SequenceEqual(SeatPacket(playback.Observe(i))),
-                        "Replay selected another private audience");
-                playback.Seek(0,0);
-                CheckWatchAudiences(playback,count,true);
-                Require(playback.Observe(count-1).Units.All(c=>c.Seat==count-1),"Seek leaked a future observation");
+                var mine=match.Inputs.Where(i=>i.Seat==seat).ToArray();
+                bool bot=roster[seat].Controller==RidgeController.Computer;
+                Require(mine.Any(i=>i.Accepted && i.Order.Action==Maneuver.Commit &&
+                    i.Origin==(bot ? InputOrigin.Controller : InputOrigin.Player)) &&
+                    mine.Any(i=>i.Origin==InputOrigin.Decision)==bot,"Missing decision for seat "+seat);
+                game.CheckViewerRows(watch.Observe(seat));
             }
-            Console.WriteLine("PASS eight controllers and mixed humans, private decisions, applied cursor, replay and rewind");
+            var fork=match.Fork(1,before);
+            fork.WatchTick();
+            Require(expected.SequenceEqual(fork.SaveState()),"Restored controller plan drift");
+            var playback=new RidgeWatch(match);
+            playback.Seek(game.Tick,record.InputCount);
+            CheckWatchAudiences(playback,count,true);
+            for(int i=0;i<count;i++)
+                Require(SeatPacket(watch.Observe(i)).SequenceEqual(SeatPacket(playback.Observe(i))),
+                    "Replay selected another private audience");
+            playback.Seek(0,0);
+            CheckWatchAudiences(playback,count,true);
+            Require(playback.Observe(count-1).Units.All(c=>c.Seat==count-1),"Seek leaked a future observation");
+            string name=mixed ? "mixed-eight" : "eight-ai";
+            Console.WriteLine($"PASS {name} commitments, private decisions, applied cursor, replay and rewind");
         }
     }
 }
