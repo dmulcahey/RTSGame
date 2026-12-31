@@ -221,10 +221,23 @@ internal static partial class NetworkChecks
             "unrelated actor");
         Reject(()=>orders.Publish(new[]{(sequence+1,result.Result)},current),"unsubmitted sequence");
         Require(!orders.TryRead(out _),"An unrelated outcome mutated the pending inbox");
-        orders.Publish(outcomes,current);
+
+        var stop=new Directive(Maneuver.Stop,scout);
+        long stopSequence=orders.Enqueue(stop);
+        Require(orders.Dequeue().Order.Equals(stop),"Search receipt lost its submitted Stop");
+        Reject(()=>orders.Publish(new[]{result,(stopSequence,Refusal(current,scout))},current),
+            "search refusal for a Stop on the same actor");
+        Require(!orders.TryRead(out _),"Invalid Stop decision published the earlier valid March refusal");
+
+        var stopped=new RidgeOrderResult(current.Tick,current.Seat,scout,RidgeOrderStage.Accepted);
+        orders.Publish(new[]{result,(stopSequence,stopped)},current);
         Require(orders.TryRead(out var receipt) && receipt.Decision && receipt.Sequence==sequence &&
-            receipt.Order.Equals(march) && receipt.Result.Reason==RidgeReason.SearchIncomplete &&
-            !orders.TryRead(out _) && !orders.Retry(sequence),"Search refusal did not settle only the matching March");
+            receipt.Order.Equals(march) && receipt.Result.Reason==RidgeReason.SearchIncomplete,
+            "Search refusal did not settle the matching March after the invalid batch");
+        Require(orders.TryRead(out var stopReceipt) && stopReceipt.Decision && stopReceipt.Sequence==stopSequence &&
+            stopReceipt.Order.Equals(stop) && stopReceipt.Result.Stage==RidgeOrderStage.Accepted &&
+            stopReceipt.Result.Reason==RidgeReason.None && !orders.TryRead(out _) && !orders.Retry(sequence) &&
+            !orders.Retry(stopSequence),"Ordinary reply did not settle the original Stop exactly once");
     }
 
     private static DuelView? Offer(DuelHost.ViewWriter writer, Duel game, int seat,

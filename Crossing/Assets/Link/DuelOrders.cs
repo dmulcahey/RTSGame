@@ -149,8 +149,11 @@ namespace Crossing
                 if (sequence > 0)
                 {
                     if (sequence <= through) continue;
-                    if (sequence != through + 1 || sequence > Submitted ||
-                        result.Unit != waiting[sequence].Order.Unit)
+                    if (sequence != through + 1 || sequence > Submitted)
+                        throw new InvalidDataException();
+                    var order=waiting[sequence].Order;
+                    if (result.Unit != order.Unit ||
+                        result.Reason == RidgeReason.SearchIncomplete && order.Action != Maneuver.March)
                         throw new InvalidDataException();
                     through = sequence;
                 }
