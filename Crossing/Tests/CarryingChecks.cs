@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using static Crossing.RidgeLayout;
@@ -772,34 +771,7 @@ namespace Crossing
         internal sealed record CarryingThroughputInputs(int Start,int Requested,int Assigned,int HomePad,int Host,int Stock,
             int[] InitialScouts,(int X,int Y)[] Supported,(int X,int Y)[] Doors,Job[] Paid);
 
-        private sealed record ThroughputDeposit(int Id,int X,int Y,ushort YieldCode);
         private sealed record ThroughputOpening(int Requested,int Assigned,int Supported,int Usable,int FirstHeldOrder);
-        private sealed record ThroughputSource(int Version,string Origin,string Case,int Seed,string SurveyStamp,
-            string DepositRowsSha256,ThroughputOpening[] Openings,ThroughputDeposit[] Rows);
-
-        private static ThroughputSource WideThroughputSource(RidgeMap survey)
-        {
-            string path=Path.Combine("Tests","Fixtures","Scenarios","carrying-throughput-wide-offered","deposits.json");
-            var source=JsonSerializer.Deserialize<ThroughputSource>(ScenarioFiles.Read(path)) ??
-                throw new InvalidDataException("Missing original wide throughput geology.");
-            Require(source.Version==1 && source.Origin=="simulator-generated" &&
-                source.Case=="BOARD_LIBRARY.carrying.W.throughput" && survey.SourceSeed==source.Seed &&
-                survey.SurveyStamp.ToString("X16")==source.SurveyStamp && source.Rows.Length==survey.SiteTotal &&
-                source.Openings.Length==2,"Wide throughput geology does not identify the original survey and both draws.");
-            using var bytes=new MemoryStream();
-            using var writer=new BinaryWriter(bytes);
-            foreach(var row in source.Rows)
-            {
-                writer.Write(row.Id);
-                writer.Write(row.X);
-                writer.Write(row.Y);
-                writer.Write((int)row.YieldCode);
-            }
-            writer.Flush();
-            Require(string.Equals(ScenarioFiles.Hash(bytes.ToArray()),source.DepositRowsSha256,StringComparison.OrdinalIgnoreCase),
-                "Wide throughput geology changed from the decoded simulator rows.");
-            return source;
-        }
 
         private static RidgeConfig CarryingThroughputRules() =>
             CapacityRules(("startAlloy",ThroughputOrders*RidgeConfig.Standard.Price(Hull.Scout)));
@@ -876,13 +848,20 @@ namespace Crossing
         internal static (Duel Game,CarryingThroughputInputs Inputs) AuthorCarryingThroughput(bool compact,bool full)
         {
             var ground=CarryingSurvey(compact);
-            var original=compact ? null : WideThroughputSource(ground);
-            var survey=original==null ? Scenario.Situation.Proposals(ground) : ground.WithDeposits(
-                original.Rows.Select(p=>(p.Id,p.X,p.Y)).ToArray(),true,original.Rows.Select(p=>p.YieldCode).ToArray());
+            ThroughputOpening[]? original=null;
+            RidgeMap survey;
+            if(compact) survey=Scenario.Situation.Proposals(ground);
+            else
+            {
+                survey=Scenario.Situation.DepositSurvey(ground,"carrying-throughput-wide-offered",
+                    "BOARD_LIBRARY.carrying.W.throughput",out var evidence);
+                original=evidence.GetProperty("Openings").Deserialize<ThroughputOpening[]>();
+                Require(original is { Length:2 },"Wide throughput requires both original opening controls.");
+            }
             void CheckOriginal(CarryingThroughputInputs inputs,bool alternate)
             {
                 if(original==null) return;
-                var expected=original.Openings[alternate ? 1 : 0];
+                var expected=original[alternate ? 1 : 0];
                 Require(inputs.Requested==expected.Requested && inputs.Assigned==expected.Assigned &&
                     inputs.Supported.Length==expected.Supported && inputs.Doors.Length==expected.Usable &&
                     inputs.Doors.Length+1==expected.FirstHeldOrder,

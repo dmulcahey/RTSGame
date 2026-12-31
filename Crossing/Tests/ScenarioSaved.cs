@@ -126,6 +126,45 @@ namespace Crossing
                 return survey.WithDeposits(rows, host:true, yields:new ushort[rows.Length]);
             }
 
+            private sealed record StoredDeposit(int Id, int X, int Y, ushort YieldCode);
+            private sealed record RecordedDeposits(int Version, string Origin, string Case, int Seed,
+                string SurveyStamp, string DepositRowsSha256, StoredDeposit[] Rows);
+
+            // A seed fixes the public survey, not its authority-only deposit draw.
+            // Reapply the recorded rows through the same validator as a restored world.
+            internal static RidgeMap DepositSurvey(RidgeMap survey, string group, string owner) =>
+                DepositSurvey(survey, group, owner, out _);
+
+            internal static RidgeMap DepositSurvey(RidgeMap survey, string group, string owner, out JsonElement evidence)
+            {
+                var folder = new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests", "Fixtures", "Scenarios", group)));
+                ScenarioCase.RequireUnlinked(folder);
+                var file = new FileInfo(Path.Combine(folder.FullName, "deposits.json"));
+                if ((file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new InvalidDataException("Linked scenario geology.");
+                byte[] data = ScenarioFiles.Read(file.FullName, 1 << 20);
+                var source = JsonSerializer.Deserialize<RecordedDeposits>(data);
+                if (source is not { Version: 1, Origin: "simulator-generated", Rows: not null } ||
+                    source.Case != owner || survey.SourceSeed != source.Seed ||
+                    survey.SurveyStamp.ToString("X16") != source.SurveyStamp || source.Rows.Length != survey.SiteTotal)
+                    throw new InvalidDataException("Recorded geology belongs to a different scenario or survey.");
+                using var rows = new MemoryStream();
+                using (var writer = new BinaryWriter(rows, Encoding.UTF8, leaveOpen: true))
+                    foreach (var row in source.Rows)
+                    {
+                        writer.Write(row.Id);
+                        writer.Write(row.X);
+                        writer.Write(row.Y);
+                        writer.Write((int)row.YieldCode);
+                    }
+                if (!string.Equals(Hash(rows.ToArray()), source.DepositRowsSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Changed recorded deposit rows.");
+                using var document = JsonDocument.Parse(data);
+                evidence = document.RootElement.Clone();
+                return survey.WithDeposits(source.Rows.Select(p => (p.Id, p.X, p.Y)).ToArray(), host: true,
+                    yields: source.Rows.Select(p => p.YieldCode).ToArray());
+            }
+
             internal static bool Known(string id) => Recipes.ContainsKey(id);
             private static Recipe ResolveRecipe(string id) => Recipes.TryGetValue(id, out var recipe) ?
                 recipe : throw new InvalidDataException($"Unknown saved situation {id}.");
