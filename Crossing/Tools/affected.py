@@ -90,7 +90,8 @@ def owner(path):
         return "water"
     if path in ("Assets/Core/MatchState.cs", "Assets/Core/MatchDirective.cs", "Assets/Core/ActorState.cs",
                 "Assets/Core/MatchPlayback.cs", "Assets/Core/MatchRecording.cs", "Assets/Core/MatchLibrary.cs",
-                "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs"):
+                "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs",
+                "Assets/Core/MatchChain.cs", "Server/HostRecordings.cs", "Native/PrivateMatch.c"):
         return "codec"
     if path in ("Assets/Core/RidgeAdmin.cs", "Assets/Client/RidgeAdmin.cs", "Assets/Client/Admin.cs",
                 "Tests/LiveScopes.cs"):
@@ -132,6 +133,10 @@ def owner_checks(area, paths):
     elif area == "codec":
         tags.append("memory")
         required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"))
+        if "Server/HostRecordings.cs" in paths:
+            required.add("Tools/test_multiplayer.py")
+        if "Native/PrivateMatch.c" in paths:
+            required.update(("Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_stage_smoke.py", "SCALE"))
     elif area == "admin":
         required.update(("SITING", "ESTUARY", "TRAIL", "REACH", "RIDGE_MANAGED", "LAYOUT"))
     elif area in ("walker", "water"):

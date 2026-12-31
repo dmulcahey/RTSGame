@@ -87,6 +87,37 @@ class Routing(unittest.TestCase):
             plan = affected.selection(["Crossing/Tests/" + part], {}, inventory)
             self.assertLessEqual({"Tools/test_positions.py", "scenario-examples"}, set(plan["checks"]))
 
+        catalogue = json.loads((ROOT / "Crossing/Tools/checkout_inventory.json").read_bytes())["inventory"]
+        capabilities = {role: [key for key, row in catalogue.items() if role in row.get("capabilities", ())]
+                        for role in ("network", "memory")}
+        common = {"SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "CHAIN_HOST", "scenario-examples"}
+        recording_paths = {
+            "Assets/Core/MatchChain.cs": set(),
+            "Server/HostRecordings.cs": {"Tools/test_multiplayer.py"},
+            "Native/PrivateMatch.c": {"Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_stage_smoke.py"},
+        }
+        for path, checks_for_path in recording_paths.items():
+            with self.subTest(path=path):
+                plan = affected.selection([path], capabilities, catalogue)
+                self.assertEqual(plan["area"], "codec")
+                self.assertFalse(plan["unclassified"])
+                self.assertLessEqual(common | checks_for_path, set(plan["checks"]))
+
+        mixed = affected.selection([*recording_paths, "Tests/SCENARIOS.md"], capabilities, catalogue)
+        self.assertEqual(mixed["areas"], ["codec", "guides"])
+        self.assertFalse(mixed["unclassified"])
+        self.assertEqual(len(mixed["checks"]), len(set(mixed["checks"])))
+        self.assertLessEqual({"NETWORK", "SCALE"}, set(mixed["official"]))
+        managed = affected.authorized_checks(mixed, catalogue, "local", allow_native=False)
+        with_native = affected.authorized_checks(mixed, catalogue, "local", allow_native=True)
+        self.assertLessEqual({"SCENARIO_LIMITS", "scenario-examples", "skill-shell"}, set(managed))
+        self.assertNotIn("CHAIN_HOST", managed)
+        self.assertIn("CHAIN_HOST", with_native)
+        self.assertFalse(set(mixed["official"]).intersection(with_native))
+        with self.assertRaisesRegex(ValueError, "Missing affected providers:.*CHAIN_HOST"):
+            affected.selection([*recording_paths], capabilities,
+                               {key: row for key, row in catalogue.items() if key != "CHAIN_HOST"})
+
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):
             affected.selection(["design/review/private/status.json"], {}, {})
