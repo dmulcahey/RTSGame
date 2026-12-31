@@ -10,44 +10,63 @@ namespace Crossing
         internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates(int seat) =>
             opponents[seat]!.ScoutGoalDates();
 
-        internal ((int X,int Y) Goal,int Building,Directive Order)[] ScoutGoalOrders(int seat,
-            (int X,int Y)? older=null,(int X,int Y)? recent=null)
+        internal readonly struct ScoutMarchProbe
         {
-            // Observe on a disposable fork using the controller's own seat cut.
-            // No goal, report date, claim or live order is written by this check.
-            var fork=CaptureCheckpoint().Restore();
-            return fork.opponents[seat]!.ScoutGoalOrders(fork.ControllerView(seat).Rules,older,recent);
+            internal readonly int Building,Last;
+            internal readonly (int X,int Y) Goal;
+            internal readonly bool District;
+            internal readonly Directive Order;
+
+            internal ScoutMarchProbe(int building,(int X,int Y) point,int last,bool district,Directive order)
+            { Building=building; Goal=point; Last=last; District=district; Order=order; }
         }
+
+        private System.Collections.Generic.List<ScoutMarchProbe>? scoutMarches;
+
+        partial void ScoutMarchSubmitted(int seat,int tick,int building,(int X,int Y) point,int last,
+            bool district,Directive order,bool accepted,int input)
+        {
+            if(scoutMarches==null || !accepted) return;
+            if(input>=0)
+            {
+                var recorded=recording!.Input(input);
+                if(!recorded.Accepted || recorded.Origin!=InputOrigin.Controller || recorded.Tick!=tick ||
+                    recorded.Seat!=seat || !recorded.Order.Same(order))
+                    throw new InvalidOperationException($"Scout {order.Unit} did not commit its attributed march to the input stream");
+            }
+            scoutMarches.Add(new ScoutMarchProbe(building,point,last,district,order));
+        }
+
+        internal ScoutMarchProbe[] ThinkScoutOrders(int seat)
+        {
+            if(scoutMarches!=null) throw new InvalidOperationException("Overlapping scout observations.");
+            scoutMarches=new System.Collections.Generic.List<ScoutMarchProbe>();
+            try
+            {
+                Think(seat);
+                return scoutMarches.ToArray();
+            }
+            finally { scoutMarches=null; }
+        }
+
+        internal void CheckScoutPriority(DuelView report,(int X,int Y) older,(int X,int Y) recent) =>
+            opponents[report.Seat]!.CheckScoutPriority(report,older,recent);
 
         private sealed partial class RidgeOpponent
         {
             internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates() =>
                 search.Where(goal=>goal.BuildingId==0).Select(goal=>(goal.Point,goal.Last)).ToArray();
 
-            internal ((int X,int Y) Goal,int Building,Directive Order)[] ScoutGoalOrders(DuelView report,
-                (int X,int Y)? older,(int X,int Y)? recent)
+            internal void CheckScoutPriority(DuelView report,(int X,int Y) older,(int X,int Y) recent)
             {
-                using var plan=new Decision(report,null);
-                Survey(report,plan.Seen,plan);
-                var ignored=older.HasValue ? Enumerable.Range(0,search.Count).Where(i=>search[i].BuildingId!=0 ||
-                    search[i].Point!=older.Value && search[i].Point!=recent).ToHashSet() : null;
-                var claims=new System.Collections.Generic.HashSet<int>();
-                var orders=new ((int X,int Y) Goal,int Building,Directive Order)[plan.Scouts.Length];
-                for(int i=0;i<plan.Scouts.Length;i++)
+                var ignored=Enumerable.Range(0,search.Count).Where(i=>search[i].BuildingId!=0 ||
+                    search[i].Point!=older && search[i].Point!=recent).ToHashSet();
+                foreach(var scout in report.Units.Where(c=>c.Seat==report.Seat && c.Kind==Hull.Scout))
                 {
-                    var scout=plan.Scouts[i];
-                    if(ignored!=null)
-                    {
-                        int first=Destination(report,scout,unavailable:ignored);
-                        if(first<0 || search[first].Point!=older)
-                            throw new InvalidOperationException($"Scout {scout.Id} did not prefer the older observation {older} over {recent}");
-                    }
-                    var selected=ScoutChoice(report,scout,claims,default,out var order);
-                    if(selected.Goal<0 || selected.Slot<0) continue;
-                    var goal=search[selected.Goal];
-                    orders[i]=(goal.Point,goal.BuildingId,order);
+                    int first=Destination(report,scout,unavailable:ignored);
+                    if(first<0 || search[first].Point!=older)
+                        throw new InvalidOperationException($"Scout {scout.Id} did not prefer the older observation {older} over {recent}");
                 }
-                return orders;
             }
         }
     }
@@ -164,11 +183,11 @@ namespace Crossing
                 g.Tick>oldest && Range(start,g.Point)<Range(start,stale[0]) &&
                 Range(next,g.Point)<Range(next,stale[0])).OrderByDescending(g=>g.Tick).FirstOrDefault();
             Require(fresher.Tick>oldest,$"Seat {seat} needs a newer public goal nearer to both recalled scouts");
-            var expected=d.ScoutGoalOrders(seat,stale[0],fresher.Point);
+            var expected=d.ThinkScoutOrders(seat);
             Require(expected.Length==2 && expected.All(g=>g.Building==0 && g.Order.Action==Maneuver.March) &&
                 expected[0].Goal!=expected[1].Goal,
                 $"Seat {seat} assigned both scouts the same public goal after recall");
-            Plan();
+            d.CheckScoutPriority(current,stale[0],fresher.Point);
             var resolved=d.ScoutGoalDates(seat);
             Require(stale.All(p=>resolved.Single(g=>g.Point==p).Tick==recalled.Single(g=>g.Point==p).Tick),
                 $"Seat {seat} gave a newer date to an out-of-sight public goal");
@@ -361,18 +380,33 @@ namespace Crossing
             Advance(absent,d.Tick-priorTick);
             var noReports=ShelterPacket(absent,seat);
             Require(noReports.Layout.Structures.All(s=>!Depot(s.Id)) &&
-                absent.ScoutGoalOrders(seat).All(g=>!Depot(g.Building)),
+                absent.ThinkScoutOrders(seat).All(g=>!Depot(g.Building)),
                 "Absent depots produced a remembered survey objective");
 
-            var selected=d.ScoutGoalOrders(seat);
+            var selected=d.ThinkScoutOrders(seat);
             var remembered=stale.Layout.Structures.Where(s=>Depot(s.Id)).ToArray();
-            Require(selected.Length==2 && selected.Select(g=>g.Building).OrderBy(id=>id)
+            var publicDistricts=stale.Layout.Homelands.ToArray().Select(stale.Layout.Survey.Pad)
+                .Select(p=>stale.ProspectArea(p.X,p.Y)).ToHashSet();
+            bool UnknownPublic(Duel.ScoutMarchProbe g)=>g.Building==0 && g.District && g.Last==0 &&
+                publicDistricts.Contains(g.Goal) && !RidgeVision.Current(stale,g.Goal.X,g.Goal.Y);
+            Require(selected.Any(UnknownPublic),
+                $"Seat {seat} did not pursue unmapped public ground while two older depot reports were available; " +
+                string.Join(", ",selected.Select(g=>$"#{g.Building} {g.Goal} (date {g.Last}, district {g.District})")));
+
+            bool BothDepots() => selected.Length==2 && selected.Select(g=>g.Building).OrderBy(id=>id)
                 .SequenceEqual(new[]{near,far}.OrderBy(id=>id)) &&
-                selected.All(g=>remembered.Any(s=>s.Id==g.Building && (s.X,s.Y)==g.Goal)),
+                selected.All(g=>remembered.Any(s=>s.Id==g.Building && (s.X,s.Y)==g.Goal));
+            int limit=d.Tick+15*Duel.Rate;
+            while(!BothDepots() && d.Tick<limit && d.Winner<0)
+            {
+                d.Step();
+                if(!cfg.PlanDue(d.Tick)) continue;
+                selected=d.ThinkScoutOrders(seat);
+            }
+            Require(BothDepots(),
                 $"Seat {seat} tick {d.Tick} did not assign both remembered depots: " +
                 $"{string.Join(", ",remembered.Select(s=>$"#{s.Id} {s.X}/{s.Y}"))}; selected " +
-                string.Join(", ",selected.Select(g=>$"#{g.Building} {g.Goal} via {g.Order.X}/{g.Order.Y}")));
-            d.Think(seat);
+                string.Join(", ",selected.Select(g=>$"#{g.Building} {g.Goal} (date {g.Last}, district {g.District}) via {g.Order.X}/{g.Order.Y}")));
             var a=Actor(d,seat,recruited);
             var b=Actor(d,seat,eye);
             bool FollowsReport(Contact scout)
@@ -401,7 +435,7 @@ namespace Crossing
                 }
             }
             int arrived=0;
-            int limit=d.Tick+15*Duel.Rate;
+            limit=d.Tick+15*Duel.Rate;
             while((arrived==0 || reacquired.Count<2) && d.Tick<limit && d.Winner<0)
             {
                 d.Step();

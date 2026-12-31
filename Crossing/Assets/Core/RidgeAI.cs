@@ -10,6 +10,10 @@ namespace Crossing
         private readonly RidgeOpponent?[] opponents;
 
         partial void PreparedController(ControllerInput input);
+#if CROSSING_CHECKS
+        partial void ScoutMarchSubmitted(int seat,int tick,int building,(int X,int Y) point,int last,
+            bool district,Directive order,bool accepted,int input);
+#endif
 
         private readonly ControllerBatch controllerScratch=new();
 
@@ -666,6 +670,14 @@ namespace Crossing
                 game!.BeginPreparedMarch(seat,orders);
                 return game.recording?.InputCount ?? -1;
             }
+
+#if CROSSING_CHECKS
+            internal int ScoutInput => game?.recording?.InputCount ?? -1;
+
+            internal void ScoutMarch(DuelView view,int building,(int X,int Y) point,int last,bool district,
+                Directive order,bool accepted,int input) =>
+                game?.ScoutMarchSubmitted(view.Seat,view.Tick,building,point,last,district,order,accepted,input);
+#endif
 
             internal void Finish(int start,ReadOnlySpan<Directive> orders)
             {
@@ -2592,7 +2604,19 @@ namespace Crossing
                             if(step.Goal>=0) claims!.Add(step.Goal);
                             order=step.Slot<0 ? default : orders[step.Slot];
                         }
-                        if(step.Slot>=0 && !apply(view.Seat,order) && free)
+                        if(step.Slot<0) continue;
+#if CROSSING_CHECKS
+                        var goal=free ? search[step.Goal] : null;
+                        var point=goal?.Point ?? view.Layout.Pad(step.Goal);
+                        int building=goal?.BuildingId ?? 0, last=goal?.Last ?? inspected[step.Goal];
+                        bool district=districts.Contains(point);
+                        int input=writer.ScoutInput;
+#endif
+                        bool accepted=apply(view.Seat,order);
+#if CROSSING_CHECKS
+                        writer.ScoutMarch(view,building,point,last,district,order,accepted,input);
+#endif
+                        if(!accepted && free)
                         {
                             Retry(view,step.Goal);
                             changed=true;
