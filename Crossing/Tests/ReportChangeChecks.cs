@@ -234,14 +234,16 @@ internal static partial class NetworkChecks
 
     private static void ReferenceBounds(DuelView first,DuelView second)
     {
-        var history = new ReportHistory();
-        int width = DuelTransport.MaxReport / ReportPolicy.DefaultDepth + 1;
-        int slots = DuelTransport.MaxReport / width;
+        const int width = 16, slots = 3, budget = width*slots;
+        var history = new ReportHistory(byteBudget:budget);
         for (int i=1;i<=slots;i++) history.Retain(i,width);
         var oldest = history.Find(1);
         Require(oldest?.Length == width && slots < ReportPolicy.DefaultDepth, "byte budget precondition");
-        Require(ReferenceEquals(history.Retain(slots+1,width),oldest) && history.Find(1) == null,
-            "added a reference over the byte budget");
+        Array.Fill(oldest!,(byte)0x7F);
+        var reused=history.Retain(slots+1,width);
+        Require(ReferenceEquals(reused,oldest) && history.Find(1) == null &&
+            history.RetainedBytes==budget && Array.TrueForAll(reused,value=>value==0),
+            "added a reference over the byte budget or reused uncleared bytes");
         var displaced = history.Find(2);
         history.Retain(slots+2,width,new byte[width]);
         Require(displaced != null && !ReferenceEquals(history.Take(width),displaced), "spare exceeded the history byte budget");
@@ -250,10 +252,33 @@ internal static partial class NetworkChecks
             history.Find(3)==null,"mixed lengths exceeded the byte budget or lost a retained revision");
         try
         {
-            history.Retain(slots+4,DuelTransport.MaxReport+1);
+            history.Retain(slots+4,budget+1);
             throw new InvalidOperationException("oversized history admitted");
         }
         catch (InvalidDataException) { }
+        Require(history.Find(slots+2)?.Length==width && history.Find(slots+3)?.Length==width-1 &&
+            history.RetainedBytes+history.SpareBytes<=budget,"Oversized reference changed existing history");
+        foreach(int invalid in new[]{0,-1,DuelTransport.MaxReport+1})
+        {
+            try
+            {
+                _=new ReportHistory(byteBudget:invalid);
+                throw new InvalidOperationException("Invalid history budget accepted");
+            }
+            catch(ArgumentOutOfRangeException) { }
+        }
+        var ordinary=new ReportHistory();
+        ordinary.Retain(1,budget+1);
+        try
+        {
+            ordinary.Retain(2,DuelTransport.MaxReport+1);
+            throw new InvalidOperationException("Oversized reference admitted by ordinary receiver");
+        }
+        catch(InvalidDataException) { }
+        Require(ordinary.Find(1)?.Length==budget+1 && ordinary.Find(slots+2)==null &&
+            history.Find(1)==null,"Reduced history budget or storage escaped its owner");
+        ordinary.Clear();
+        history.Clear();
 
         using var stream = new MemoryStream();
         var writer = new DuelHost.ViewWriter();

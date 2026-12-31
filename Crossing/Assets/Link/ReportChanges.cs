@@ -149,10 +149,16 @@ namespace Crossing
     internal sealed class ReportHistory
     {
         private readonly (long Revision, ReportImage? Image, int Budget)[] entries;
+        private readonly int byteBudget;
         internal int Depth => entries.Length;
 
-        internal ReportHistory(ReportPolicy? policy = null) =>
+        internal ReportHistory(ReportPolicy? policy = null,int byteBudget=DuelTransport.MaxReport)
+        {
+            if(byteBudget<=0 || byteBudget>DuelTransport.MaxReport)
+                throw new ArgumentOutOfRangeException(nameof(byteBudget));
+            this.byteBudget=byteBudget;
             entries = new (long, ReportImage?, int)[(policy ?? ReportPolicy.Standard).Depth];
+        }
         private int retained;
         internal int RetainedBytes => retained;
         // Released receiver arrays stay private to this connection. Keep a
@@ -165,7 +171,7 @@ namespace Crossing
 
         private void Trim(int reserved)
         {
-            while(spares.Count!=0 && (spares.Count>=Depth || spareBytes>DuelTransport.MaxReport-retained-reserved))
+            while(spares.Count!=0 && (spares.Count>=Depth || spareBytes>byteBudget-retained-reserved))
             {
                 spareBytes-=spares[0].Length;
                 spares.RemoveAt(0);
@@ -180,7 +186,7 @@ namespace Crossing
 
         private void StoreCleared(byte[] bytes)
         {
-            if(bytes.Length>DuelTransport.MaxReport-retained) return;
+            if(bytes.Length>byteBudget-retained) return;
             Trim(bytes.Length);
             spares.Add(bytes);
             spareBytes+=bytes.Length;
@@ -195,7 +201,7 @@ namespace Crossing
 
         internal byte[] Take(int length)
         {
-            if (length <= 0 || length > DuelTransport.MaxReport) throw new InvalidDataException();
+            if (length <= 0 || length > byteBudget) throw new InvalidDataException();
             for(int i=spares.Count-1;i>=0;i--)
                 if(spares[i].Length==length)
                 {
@@ -233,12 +239,12 @@ namespace Crossing
 
         private byte[]? MakeRoom(long revision,int length)
         {
-            if (length <= 0 || length > DuelTransport.MaxReport || revision <= 0)
+            if (length <= 0 || length > byteBudget || revision <= 0)
                 throw new InvalidDataException();
             var displaced=Remove((int)(revision%Depth));
             // Charge the full logical size even for shared bytes. The decoder
             // holds independent arrays and must evict exactly the same bases.
-            while (retained > DuelTransport.MaxReport - length)
+            while (retained > byteBudget - length)
             {
                 int oldest = -1;
                 for (int i = 0; i < Depth; i++)
@@ -248,7 +254,7 @@ namespace Crossing
                 if (displaced == null || retired?.Length == length) displaced = retired;
             }
             retained+=length;
-            if(spareBytes>DuelTransport.MaxReport-retained) Trim(0);
+            if(spareBytes>byteBudget-retained) Trim(0);
             return displaced;
         }
 
