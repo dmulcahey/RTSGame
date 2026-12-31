@@ -451,6 +451,8 @@ namespace Crossing
                 d.Winner<0 && !d.Apply(1,new Directive(Maneuver.Evacuate,depot,0,0)), "Collapse leaked or revived a trapped crew");
         }
 
+        internal sealed record ShelterLastWorkerMarkerOutputs(int Hq,int Crew);
+
         private static void ShelterChecks()
         {
             var d = DeployedMatch(Preset((ShelterKey("fog"),0), (ShelterKey("bunks"),1),
@@ -538,6 +540,8 @@ namespace Crossing
             Until(d,Rate*4,()=>d.View(0).Residents.Length==1,"Last worker admission");
             Require(!RidgeEconomy.CanRetrain(d.View(0)) && d.View(0).LostCrew==0 &&
                 d.View(0).Evacuated==0 && !Actor(d,0,hq).HoldPost, "Fresh match or emergency recovery leak");
+            if (Scenario.Situation.WantsPreparationMarker("shelter-last-worker-admitted"))
+                Scenario.Situation.MarkPreparation("shelter-last-worker-admitted",d,new ShelterLastWorkerMarkerOutputs(hq,crew));
             d.DamagePost(hq,1);
             d.Step();
             Require(d.View(0).Evacuated==1 && Actor(d,0,hq).Evacuating &&

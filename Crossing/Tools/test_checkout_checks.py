@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (522, 0, 604, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (534, 0, 592, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -114,6 +114,8 @@ class Dispatch(unittest.TestCase):
             ("RIDGE_OPENINGS/DuelChecks.FactionOpponent", "Guided/FarShore", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Guided.FarShore"),
             ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
             ("RIDGE_ROLES/DuelChecks.CustodianServices", "CivicPower/seat-0/2", "RIDGE_ROLES.DuelChecks.CustodianServices.CivicPower2.0"),
+            ("TACTICS/DuelChecks.Woodland", "edge/bank-1-flank", "TACTICS.DuelChecks.Woodland.WoodlandEdgeArm.1.true"),
+            ("TACTICS/DuelChecks.DetectorService", "detector/seat-0", "TACTICS.DuelChecks.DetectorService.DetectorServiceArm.0"),
             ("RIDGE_ROLES/DuelChecks.LandmarkChecks", "ConcourseCheck/seat-0", "RIDGE_ROLES.DuelChecks.LandmarkChecks.ConcourseCheck.0"),
             ("RIDGE_ROLES/DuelChecks.LandmarkChecks", "FreightProfiles/Radiator/return", "RIDGE_ROLES.DuelChecks.LandmarkChecks.FreightProfiles.Radiator.return"),
             ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "StandingInteractions/GuardSight/seat-1", "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.GuardSight.1"),
@@ -160,6 +162,11 @@ class Dispatch(unittest.TestCase):
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks",
                           "DuelChecks.PowerCut.Kiln.1", "DuelChecks.FactionDenial.Fast.0",
                           "DuelChecks.BayTraffic.Procession.0"),
+            "TACTICS": ("DuelChecks.DetectorService.DetectorServiceArm.0", "DuelChecks.Woodland.WoodlandEdgeArm.1.true", "DuelChecks.ForestContact", "DuelChecks.WoodlandCourierRemaining", "DuelChecks.BrokenSupply"),
+            "ESTUARY": ("DuelChecks.CoastChecks", "DuelChecks.WoodlandChecks", "DuelChecks.WorkerClearing",
+                        "DuelChecks.DockOrders", "DuelChecks.PlacementSelection", "DuelChecks.FleetChecks",
+                        "DuelChecks.HullPriority", "DuelChecks.EstuaryHarvest", "DuelChecks.PortDenial",
+                        "DuelChecks.BeachConvoy", "DuelChecks.EstuaryAI", "DuelChecks.RidgeAdminV2"),
             "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent.Denial", "DuelChecks.FactionOpponent.Guided.FarShore",
                                "DuelChecks.CoastExpedition"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
@@ -168,9 +175,10 @@ class Dispatch(unittest.TestCase):
             generated_owners = {suffix: parent for _, _, suffix, parent in catalogue["reviewedGameplayDue"]["compilerPartitions"]}
             jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=generated_owners.get(name, owner)) for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
-                    ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
+                    ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
+                                                     ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 99, "RIDGE_MANAGED": 104, "RIDGE_ROLES": 145}
+            counts = {"RIDGE_SCENARIOS": 112, "RIDGE_MANAGED": 117, "RIDGE_ROLES": 145}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
@@ -200,7 +208,7 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(len(others), len(jobs) - 1)
                 for bad in (others, others + [others[0]], others + [dict(suite=provider, key=provider + ".Other")],
                             others + [dict(suite="OTHER", key=provider + "." + missing)]):
-                    with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+                    with self.assertRaisesRegex(ValueError, "Recorded scenario cases|actual assertion owner"):
                         checkout.scenario.verify_recorded_cases(bad, catalogue, provider)
         first = next(row for row in catalogue["managedRoutes"] if row[1] == "DUEL_MANAGED")
         for fault in ("omit", "duplicate", "reclassify"):
@@ -781,6 +789,11 @@ class Dispatch(unittest.TestCase):
         unreviewed = without_review["routes"]["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
         self.assertEqual(carrier["cataloguedSelectors"], unreviewed["cataloguedSelectors"])
         self.assertFalse(unreviewed["reviewedPredicates"])
+        # TRAIL expands this same method to a short name. ESTUARY owns the intact probe.
+        self.assertEqual(routes["case:public/ESTUARY/DuelChecks.RidgeAdminV2"]["cataloguedSelectors"],
+                         ["ESTUARY.DuelChecks.RidgeAdminV2"])
+        self.assertEqual(routes["case:public/TRAIL/DuelChecks.RidgeAdminV2"]["cataloguedSelectors"],
+                         ["TRAIL.RidgeAdminV2"])
         opening = routes["case:public/SCALE_OPENING/DuelChecks.OpeningDeliveries"]
         self.assertEqual(opening["admission"], "official-aggregate-held")
         self.assertTrue(opening["dynamicInput"])

@@ -70,6 +70,9 @@ internal static partial class Checks
     private static IEnumerable<Family> ReachFamilies() =>
         FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
 
+    private static IEnumerable<Action> TacticsProbes() =>
+        new Action[] { DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply };
+
     private static readonly Family[] FlightContactCases =
         FromProbe(DuelChecks.FlightContacts, DuelChecks.FlightContactFamilies()).ToArray();
 
@@ -144,6 +147,8 @@ internal static partial class Checks
             "SCENARIOS" => ScenarioProbes(),
             "RIDGE_ROLES" => RoleProbes(),
             "RIDGE_OPENINGS" => OpeningProbes(),
+            "ESTUARY" => LocalEstuaryProbes(),
+            "TACTICS" => TacticsProbes(),
             "RIDGE_SCENARIOS" => RidgeScenarioProbes(),
             "RIDGE_MANAGED" => RidgeManagedProbes(),
             _ => null
@@ -290,7 +295,7 @@ internal static partial class Checks
                 Reject(suite, cases.Where(f => f != arms[0]).ToArray());
                 Reject(suite, cases.Select(f => f == arms[0] ? f with { Test = arms[1].Test } : f).ToArray());
             }
-            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_OPENINGS" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
+            if (suite is "SCENARIOS" or "RIDGE_ROLES" or "RIDGE_OPENINGS" or "RIDGE_SCENARIOS" or "RIDGE_MANAGED" or "ESTUARY")
             {
                 Reject(suite,cases.Skip(1).ToArray());
                 Reject(suite,cases.Select((f,i)=>i==0 ? f with { Test=cases[1].Test } : f).ToArray());

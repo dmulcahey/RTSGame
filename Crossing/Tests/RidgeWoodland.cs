@@ -292,80 +292,99 @@ namespace Crossing
 
         internal static void Woodland()
         {
-            var settings=Preset((GridField("treeHealth"),5),(GridField("relayHealth"),5),
-                (GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100));
+            var settings=WoodlandSettings();
             foreach(int bank in new[]{0,1})
             {
                 var rival=1-bank;
                 foreach(bool flank in new[]{false,true})
-                {
-                    var d=Match(settings);
-                    int tip=d.AtScreen(bank,bank,Hull.Worker,1900,0);
-                    int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
-                    var victim=Actor(d,bank,tip);
-                    var attack=d.View(rival);
-                    Require(attack.ReportedContact(tip) is {} seen &&
-                        RidgeTargeting.Shot(attack,Actor(d,rival,gun),seen).InReach,
-                        $"No disclosed woodland shot on bank {bank}, flank {flank}");
-                    Order(d,rival,Maneuver.Attack,gun,tip);
-                    d.Step();
-                    Require(d.View(rival).Events.Any(e=>e.Source==gun && e.Phase==RidgeEventPhase.Launch),
-                        $"No woodland launch on bank {bank}, flank {flank}");
-                    var hit=CompleteGuardStrike(d,rival,gun,tip);
-                    int raw=settings.Shot(Hull.Patrol,Hull.Worker,25);
-                    int scaled=flank?raw:(raw*80+50)/100;
-                    Require(hit.Damage==scaled && Actor(d,bank,tip).Health==victim.Health-scaled &&
-                        ShelterPacket(d,rival).Events.Single(q=>q.Target==tip).Damage==scaled,"Soft edge failed side test");
-                }
-                EdgeLoss(settings,bank,false);
-                EdgeLoss(settings,bank,true);
-                // Stage a short-range, stationary garrison with isolated
-                // station sight. Real weapons and both private reports
-                // must agree before, during and after the strike.
-                var relay=Match(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
-                    (GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100),
-                    (GridField("sightPercent"),50),(GridField("highSight"),0)));
-                relay.StageScaleDuel();
-                var home=ShelterPacket(relay,bank);
-                var map=home.Layout;
-                int node=map.ServiceId(home.HomePad);
-                Require(RidgeFeature.Relay(node) && home.Features[node].Seen &&
-                    home.Features[node].RelaySight && !home.Features[node].HostileRelay &&
-                    home.Features[node].Health==relay.Config.RelayHealth,"Missing occupied service eye");
-                var other=ShelterPacket(relay,rival);
-                int theirNode=map.ServiceId(other.HomePad);
-                Require(theirNode!=node && other.Features[node].Equals(default(RidgeFeature)) &&
-                    home.Features[theirNode].Equals(default(RidgeFeature)),
-                    "Unseen occupancy, health or targeting grants exposed");
-                foreach(int pad in map.Homelands)
-                {
-                    int id=map.ServiceId(pad);
-                    if(id==node || id==theirNode) continue;
-                    Require(!relay.HasFeature(id) && home.Features[id].Equals(default(RidgeFeature)) &&
-                        other.Features[id].Equals(default(RidgeFeature)),"Unused proposal acquired a station");
-                }
-                const int range=7000;
-                int attacker=relay.AtScreen(bank,rival,Hull.Patrol,range,0,true);
-                var post=map.ServicePoint(node);
-                var patrol=Actor(relay,rival,attacker);
-                long dx=patrol.X-post.X,dy=patrol.Y-post.Y;
-                Require(dx*dx+dy*dy==(long)range*range,"Patrol left the measured relay ring");
-                var hostile=ShelterPacket(relay,rival).Features[node];
-                Require(hostile.Seen && hostile.HostileRelay && !hostile.RelaySight &&
-                    ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"Missing hostile relay contact");
-                Order(relay,rival,Maneuver.ClearSite,attacker,node);
-                relay.Step();
-                var watch=ShelterPacket(relay,bank);
-                Require(watch.Features[node].Seen && watch.Features[node].Health==0 &&
-                    !watch.Features[node].RelaySight && watch.Units.All(u=>u.Id!=attacker) &&
-                    watch.Layout.ClearedMask==map.ClearedMask &&
-                    !relay.Apply(rival,new Directive(Maneuver.ClearSite,attacker,node)),
-                    "A broken signal kept coverage, accepted fire or removed a grove");
-                var restored=Duel.RestoreState(relay.SaveState(),relay.Scale);
-                for(int observer=0;observer<relay.SeatCount;observer++)
-                    Require(ShelterPacket(restored,observer).Features.SequenceEqual(ShelterPacket(relay,observer).Features),
-                        "Relay observation or grants changed across restore");
+                    WoodlandEdgeArm(bank, flank);
+                WoodlandBankRemaining(settings,bank,rival);
             }
+            WoodlandCourierRemaining();
+            Console.WriteLine("PASS both AI seats supply an empty Heavy through a single paid delivery under repeated decisions");
+            Console.WriteLine("PASS both banks: 20% incoming edge, unprotected flank, physical canopy loss, exposed scout, retained stone and destroyed civilian watch");
+        }
+
+        private static RidgeConfig WoodlandSettings() => Preset((GridField("treeHealth"),5),(GridField("relayHealth"),5),
+                (GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100));
+
+        private static void WoodlandEdgeArm(int bank, bool flank)
+        {
+            var settings=WoodlandSettings();
+            var rival=1-bank;
+            var d=Match(settings);
+            int tip=d.AtScreen(bank,bank,Hull.Worker,1900,0);
+            int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
+            var victim=Actor(d,bank,tip);
+            var attack=d.View(rival);
+            Require(attack.ReportedContact(tip) is {} seen &&
+                RidgeTargeting.Shot(attack,Actor(d,rival,gun),seen).InReach,
+                $"No disclosed woodland shot on bank {bank}, flank {flank}");
+            Order(d,rival,Maneuver.Attack,gun,tip);
+            d.Step();
+            Require(d.View(rival).Events.Any(e=>e.Source==gun && e.Phase==RidgeEventPhase.Launch),
+                $"No woodland launch on bank {bank}, flank {flank}");
+            var hit=CompleteGuardStrike(d,rival,gun,tip);
+            int raw=settings.Shot(Hull.Patrol,Hull.Worker,25);
+            int scaled=flank?raw:(raw*80+50)/100;
+            Require(hit.Damage==scaled && Actor(d,bank,tip).Health==victim.Health-scaled &&
+                ShelterPacket(d,rival).Events.Single(q=>q.Target==tip).Damage==scaled,"Soft edge failed side test");
+        }
+
+        private static void WoodlandBankRemaining(RidgeConfig settings, int bank, int rival)
+        {
+            EdgeLoss(settings,bank,false);
+            EdgeLoss(settings,bank,true);
+            // Stage a short-range, stationary garrison with isolated
+            // station sight. Real weapons and both private reports
+            // must agree before, during and after the strike.
+            var relay=Match(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
+                (GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100),
+                (GridField("sightPercent"),50),(GridField("highSight"),0)));
+            relay.StageScaleDuel();
+            var home=ShelterPacket(relay,bank);
+            var map=home.Layout;
+            int node=map.ServiceId(home.HomePad);
+            Require(RidgeFeature.Relay(node) && home.Features[node].Seen &&
+                home.Features[node].RelaySight && !home.Features[node].HostileRelay &&
+                home.Features[node].Health==relay.Config.RelayHealth,"Missing occupied service eye");
+            var other=ShelterPacket(relay,rival);
+            int theirNode=map.ServiceId(other.HomePad);
+            Require(theirNode!=node && other.Features[node].Equals(default(RidgeFeature)) &&
+                home.Features[theirNode].Equals(default(RidgeFeature)),
+                "Unseen occupancy, health or targeting grants exposed");
+            foreach(int pad in map.Homelands)
+            {
+                int id=map.ServiceId(pad);
+                if(id==node || id==theirNode) continue;
+                Require(!relay.HasFeature(id) && home.Features[id].Equals(default(RidgeFeature)) &&
+                    other.Features[id].Equals(default(RidgeFeature)),"Unused proposal acquired a station");
+            }
+            const int range=7000;
+            int attacker=relay.AtScreen(bank,rival,Hull.Patrol,range,0,true);
+            var post=map.ServicePoint(node);
+            var patrol=Actor(relay,rival,attacker);
+            long dx=patrol.X-post.X,dy=patrol.Y-post.Y;
+            Require(dx*dx+dy*dy==(long)range*range,"Patrol left the measured relay ring");
+            var hostile=ShelterPacket(relay,rival).Features[node];
+            Require(hostile.Seen && hostile.HostileRelay && !hostile.RelaySight &&
+                ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"Missing hostile relay contact");
+            Order(relay,rival,Maneuver.ClearSite,attacker,node);
+            relay.Step();
+            var watch=ShelterPacket(relay,bank);
+            Require(watch.Features[node].Seen && watch.Features[node].Health==0 &&
+                !watch.Features[node].RelaySight && watch.Units.All(u=>u.Id!=attacker) &&
+                watch.Layout.ClearedMask==map.ClearedMask &&
+                !relay.Apply(rival,new Directive(Maneuver.ClearSite,attacker,node)),
+                "A broken signal kept coverage, accepted fire or removed a grove");
+            var restored=Duel.RestoreState(relay.SaveState(),relay.Scale);
+            for(int observer=0;observer<relay.SeatCount;observer++)
+                Require(ShelterPacket(restored,observer).Features.SequenceEqual(ShelterPacket(relay,observer).Features),
+                    "Relay observation or grants changed across restore");
+        }
+
+        private static void WoodlandCourierRemaining()
+        {
             for(int seat=0;seat<2;seat++)
             {
                 var d=CourierBoard(seat,out _,out int gun);
@@ -386,8 +405,6 @@ namespace Crossing
                 Require(Actor(d,seat,gun).Rounds==4 && dispatch==1 && d.View(seat).Stock==2,
                     "AI interrupted or overpaid a dispatched courier");
             }
-            Console.WriteLine("PASS both AI seats supply an empty Heavy through a single paid delivery under repeated decisions");
-            Console.WriteLine("PASS both banks: 20% incoming edge, unprotected flank, physical canopy loss, exposed scout, retained stone and destroyed civilian watch");
         }
     }
 }

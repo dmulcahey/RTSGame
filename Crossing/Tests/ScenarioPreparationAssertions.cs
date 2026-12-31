@@ -32,9 +32,13 @@ namespace Crossing
             internal static void ObservePreparationAssertion(bool passed, string? predicate, string message,
                 string file, string member, int line)
             {
-                if (preparationAssertions.Value is AssertionTraceScope active)
-                    active.Events.Add(new AssertionObservation(Path.GetFileName(file),member,line,predicate,passed,
-                        passed ? null : message));
+                var active=preparationAssertions.Value;
+                var marker=markerCapture.Value;
+                if (active == null && (marker == null || marker.Capturing)) return;
+                var row=new AssertionObservation(Path.GetFileName(file),member,line,predicate,passed,
+                    passed ? null : message);
+                active?.Events.Add(row);
+                if (marker is { Capturing:false }) marker.Assertions.Add(row);
             }
 
             private sealed class AssertionTraceScope : IDisposable

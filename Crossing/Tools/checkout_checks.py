@@ -791,7 +791,7 @@ def reviewed_gameplay(catalogue, admissions):
             expected.extend((root, name, f"{provider}.{arm}") for arm in observed)
             continue
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
-            expansion = catalogue["managedProbeChildren"].get(owner, ())
+            expansion = catalogue["managedProbeChildren"].get(owner, ()) if owner in scenario.grouped_probes(provider) else ()
             suffix = reviewed_probe_suffix(owner, name, expansion)
             if suffix is not None:
                 if owner in {"DuelChecks.PowerCut", "DuelChecks.BayTraffic", "DuelChecks.FactionDenial"}:
@@ -914,7 +914,7 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     for root, provider, owner, _, admission, counterpart in catalogue["managedRoutes"]:
         selectors = bindings.get(root, [])
         if provider in scenario.RECORDED_CASE_SUITES:
-            partitioned_owner = owner != REACH_OWNER or root == REACH_ROOT
+            partitioned_owner = provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)
             children = expansions.get(owner, [owner]) if partitioned_owner else [owner]
             workspace.require(isinstance(children, list) and bool(children)
                               and all(isinstance(child, str) and bool(child) for child in children),

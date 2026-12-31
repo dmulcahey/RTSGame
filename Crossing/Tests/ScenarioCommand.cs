@@ -15,6 +15,7 @@ namespace Crossing
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
                   fixture prepare RECIPE [RECIPE ...] --output DIRECTORY
                   fixture capture SUITE.CASE --output DIRECTORY
+                  fixture capture-markers SUITE.CASE ID [ID ...] --output DIRECTORY
                   fixture compare SUITE.CASE [SUITE.CASE ...]
                   fixture compare-failure SUITE.CASE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
                   fixture compare-aggregate-failure SUITE.CASE RECIPE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
@@ -212,6 +213,17 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             if (!Path.IsPathFullyQualified(output))
                                 throw new ArgumentException("Use an absolute capture output directory.");
                             Scenario.Situation.CaptureCase(subject, output);
+                        }
+                        else if (action == "capture-markers")
+                        {
+                            string subject=a.Word();
+                            var ids=new List<string>();
+                            while (a.HasWord) ids.Add(a.Word());
+                            string output=a.Flag("output") ?? throw new ArgumentException("Specify a fresh marker output directory.");
+                            a.End();
+                            if (!Path.IsPathFullyQualified(output))
+                                throw new ArgumentException("Use an absolute marker output directory.");
+                            Scenario.Situation.CaptureMarkers(subject,output,ids.ToArray());
                         }
                         else if (action is "compare-failure" or "compare-aggregate-failure")
                         {

@@ -380,6 +380,12 @@
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
     ],
+    "RIDGE_MANAGED.DuelChecks.DetectorService.DetectorServiceArm.0": [
+      "detector-service-arm-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.DetectorService.DetectorServiceArm.1": [
+      "detector-service-arm-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.FieldAngles": [
       "field-angle-hit-0-east",
       "field-angle-zero-0",
@@ -412,6 +418,18 @@
     ],
     "RIDGE_MANAGED.DuelChecks.GuardScreen.RunScreen.1.Hold": [
       "run-screen-1-hold"
+    ],
+    "RIDGE_MANAGED.DuelChecks.MixedPassage.MixedPassageArm.0.false": [
+      "mixed-passage-arm-0-false"
+    ],
+    "RIDGE_MANAGED.DuelChecks.MixedPassage.MixedPassageArm.0.true": [
+      "mixed-passage-arm-0-true"
+    ],
+    "RIDGE_MANAGED.DuelChecks.MixedPassage.MixedPassageArm.1.false": [
+      "mixed-passage-arm-1-false"
+    ],
+    "RIDGE_MANAGED.DuelChecks.MixedPassage.MixedPassageArm.1.true": [
+      "mixed-passage-arm-1-true"
     ],
     "RIDGE_MANAGED.DuelChecks.ReachChecks": [
       "live-opening-0-far",
@@ -461,6 +479,12 @@
     ],
     "RIDGE_MANAGED.DuelChecks.StandingInteractions.ServiceAgain.1": [
       "service-again-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.TrainingChecks.TrainingChecksArm.0": [
+      "training-checks-arm-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.TrainingChecks.TrainingChecksArm.1": [
+      "training-checks-arm-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -833,6 +857,12 @@
     "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.DetectorService.DetectorServiceArm.0": [
+      "detector-service-arm-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.DetectorService.DetectorServiceArm.1": [
+      "detector-service-arm-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.FieldAngles": [
       "field-angle-hit-0-east",
       "field-angle-zero-0",
@@ -865,6 +895,18 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.GuardScreen.RunScreen.1.Hold": [
       "run-screen-1-hold"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.MixedPassage.MixedPassageArm.0.false": [
+      "mixed-passage-arm-0-false"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.MixedPassage.MixedPassageArm.0.true": [
+      "mixed-passage-arm-0-true"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.MixedPassage.MixedPassageArm.1.false": [
+      "mixed-passage-arm-1-false"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.MixedPassage.MixedPassageArm.1.true": [
+      "mixed-passage-arm-1-true"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
@@ -904,6 +946,12 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.ServiceAgain.1": [
       "service-again-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.TrainingChecks.TrainingChecksArm.0": [
+      "training-checks-arm-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.TrainingChecks.TrainingChecksArm.1": [
+      "training-checks-arm-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -1261,6 +1309,12 @@
       "doctrine-funded-0-2",
       "doctrine-funded-1-1",
       "doctrine-funded-1-2"
+    ],
+    "TACTICS.DuelChecks.DetectorService.DetectorServiceArm.0": [
+      "detector-service-arm-0"
+    ],
+    "TACTICS.DuelChecks.DetectorService.DetectorServiceArm.1": [
+      "detector-service-arm-1"
     ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"

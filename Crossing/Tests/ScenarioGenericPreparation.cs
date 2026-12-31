@@ -206,16 +206,130 @@ namespace Crossing
             // as an independent converted gameplay branch.
             internal static bool UsesInheritedCapture(string id) => ResolveRecipe(id).InheritedCapture;
 
+            private sealed class MarkerCaptureRun
+            {
+                internal readonly string Folder;
+                internal readonly System.Collections.Generic.Dictionary<string,string> Status;
+                internal readonly System.Collections.Generic.List<AssertionObservation> Assertions = new();
+                internal readonly System.Collections.Generic.Dictionary<string,int> AssertionCursors = new(StringComparer.Ordinal);
+                internal bool Capturing;
+                internal MarkerCaptureRun(string folder,string[] ids)
+                {
+                    Folder=folder;
+                    Status=ids.ToDictionary(id => id,_ => "unreached",StringComparer.Ordinal);
+                }
+
+                internal void Observe<T>(string id,Duel game,T outputs,
+                    SemanticSetup.CaptureScope observer,MatchRecording? recording) where T : class
+                {
+                    string accepted=Path.Combine(Folder,"accepted",id);
+                    string rejected=Path.Combine(Folder,"rejected",id);
+                    if (Status[id] != "unreached")
+                    {
+                        if (Status[id] == "accepted")
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(rejected)!);
+                            Directory.Move(accepted,rejected);
+                        }
+                        Status[id]="rejected";
+                        AssertionCursors.Remove(id);
+                        Console.Error.WriteLine($"Duplicate preparation marker {id}; no occurrence selected.");
+                        return;
+                    }
+                    int assertionCursor=Assertions.Count;
+                    Capturing=true;
+                    try
+                    {
+                        if (recording == null)
+                            throw new InvalidDataException("No actual recorder.");
+                        var captured=CaptureTimeline(game,outputs,observer);
+                        SavePreparedCut(id,rejected,game,captured.Inputs,recording,save:true);
+                        Directory.CreateDirectory(Path.GetDirectoryName(accepted)!);
+                        Directory.Move(rejected,accepted);
+                        Status[id]="accepted";
+                        AssertionCursors.Add(id,assertionCursor);
+                    }
+                    catch (Exception error) when (error is InvalidDataException or InvalidOperationException or ArgumentException)
+                    {
+                        // An unsupported observation is not a new gameplay
+                        // assertion. Retain any artifacts but continue the
+                        // original test, including its actual failure.
+                        Status[id]="rejected";
+                        Console.Error.WriteLine($"Rejected preparation marker {id}: {error.Message}");
+                    }
+                    finally { Capturing=false; }
+                }
+            }
+
+            private static readonly System.Threading.AsyncLocal<MarkerCaptureRun?> markerCapture = new();
+
             internal static bool WantsPreparationMarker(string id) =>
-                comparison.Value?.Captures(id) == true && ResolveRecipe(id).MarkerCapture;
+                (markerCapture.Value?.Status.ContainsKey(id) == true ||
+                 comparison.Value?.Captures(id) == true) && ResolveRecipe(id).MarkerCapture;
+
+            internal static void CaptureMarkers(string key,string destination,string[] ids)
+            {
+                var pieces=key.Split('.',2);
+                if (!OwnsRecordingRoot(Home) || markerCapture.Value != null || comparison.Value != null ||
+                    pieces.Length != 2 || !Checks.CanRecordCase(pieces[0],pieces[1]) ||
+                    ids.Length == 0 || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length ||
+                    !ids.All(id => Known(id) && ResolveRecipe(id).MarkerCapture))
+                    throw new InvalidDataException("Expected an exact local marker observation scope.");
+                string final=Path.GetFullPath(destination);
+                if (Directory.Exists(final) || File.Exists(final))
+                    throw new IOException("Use a fresh marker capture output.");
+                string pending=NewFolder("fixture-captures",Path.GetDirectoryName(final));
+                var run=new MarkerCaptureRun(pending,ids);
+                markerCapture.Value=run;
+                try
+                {
+                    using var observation=SemanticSetup.BeginCapture(multiple:true);
+                    // Ordinary saved fixtures and original assertion paths
+                    // execute normally. No required conversion case binding.
+                    Checks.RepeatCase(pieces[0],pieces[1]);
+                }
+                finally
+                {
+                    markerCapture.Value=null;
+                    Directory.Move(pending,final);
+                    // One actual case assertion sequence, with each accepted
+                    // marker's index into it. No operand re-evaluation or
+                    // duplicate trace copy for each marker in a shared world.
+                    try
+                    {
+                        string trace=DirectoryFor(Path.Combine(Home,"preparation-assertions"));
+                        Write(trace,"marker-observation-sequence.json",run.Assertions);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                    {
+                        // The launcher refuses missing observation evidence;
+                        // never replace an ordinary test's thrown failure.
+                        Console.Error.WriteLine("Could not retain marker assertion sequence: "+error.Message);
+                    }
+                    foreach (var row in run.Status)
+                    {
+                        Console.WriteLine($"MARKER_STATUS {row.Key} {row.Value}");
+                        if (run.AssertionCursors.TryGetValue(row.Key,out int cursor))
+                            Console.WriteLine($"MARKER_ASSERTION_CURSOR {row.Key} {cursor}");
+                    }
+                    int Count(string value) => run.Status.Values.Count(item => item==value);
+                    Console.WriteLine($"CAPTURE_MARKERS {key} observed={Count("accepted")} rejected={Count("rejected")} unreached={Count("unreached")}");
+                }
+            }
 
             internal static void MarkPreparation<T>(string id,Duel game,T outputs) where T : class
             {
-                if (!WantsPreparationMarker(id) || comparison.Value is not Comparison run ||
+                if (!WantsPreparationMarker(id) ||
                     SemanticSetup.Observation is not SemanticSetup.CaptureScope observer ||
-                    ResolveRecipe(id).Shape != typeof(TimelineInputs<T>) ||
-                    game.Recording is not MatchRecording recording)
+                    ResolveRecipe(id).Shape != typeof(TimelineInputs<T>))
                     throw new InvalidDataException("Unexpected named preparation marker.");
+                if (markerCapture.Value is MarkerCaptureRun observation)
+                {
+                    observation.Observe(id,game,outputs,observer,game.Recording as MatchRecording);
+                    return;
+                }
+                if (comparison.Value is not Comparison run || game.Recording is not MatchRecording recording)
+                    throw new InvalidDataException("Unexpected named preparation marker recording.");
                 var captured = CaptureTimeline(game,outputs,observer);
                 run.Mark(id,game,captured.Inputs,recording);
             }

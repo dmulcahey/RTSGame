@@ -72,6 +72,31 @@ namespace Crossing
                 Checks.Family.Probe(() => FreightBridgeCheck(1), "DuelChecks.LandmarkChecks.FreightBridgeCheck.1"),
                 Checks.Family.Probe(() => RelocatedSurveyCheck(1), "DuelChecks.LandmarkChecks.RelocatedSurveyCheck.1"),
             }).ToArray()),
+            ((Action)MixedPassage, Checks.FromProbe(MixedPassage, new[] {
+                Checks.Family.Probe(() => MixedPassageArm(0, false), "DuelChecks.MixedPassage.MixedPassageArm.0.false"),
+                Checks.Family.Probe(() => MixedPassageArm(0, true), "DuelChecks.MixedPassage.MixedPassageArm.0.true"),
+                Checks.Family.Probe(() => MixedPassageArm(1, false), "DuelChecks.MixedPassage.MixedPassageArm.1.false"),
+                Checks.Family.Probe(() => MixedPassageArm(1, true), "DuelChecks.MixedPassage.MixedPassageArm.1.true"),
+            }).ToArray()),
+            ((Action)TrainingChecks, Checks.FromProbe(TrainingChecks, new[] {
+                Checks.Family.Probe(() => TrainingChecksArm(0), "DuelChecks.TrainingChecks.TrainingChecksArm.0"),
+                Checks.Family.Probe(() => TrainingChecksArm(1), "DuelChecks.TrainingChecks.TrainingChecksArm.1"),
+                Checks.Family.Probe(() => TrainingRemaining(), "DuelChecks.TrainingRemaining"),
+            }).ToArray()),
+            ((Action)DetectorService, Checks.FromProbe(DetectorService, new[] {
+                Checks.Family.Probe(() => ForestContact(), "DuelChecks.ForestContact"),
+                Checks.Family.Probe(() => DetectorServiceArm(0), "DuelChecks.DetectorService.DetectorServiceArm.0"),
+                Checks.Family.Probe(() => DetectorServiceArm(1), "DuelChecks.DetectorService.DetectorServiceArm.1"),
+            }).ToArray()),
+            ((Action)Woodland, Checks.FromProbe(Woodland, new[] {
+                Checks.Family.Probe(() => WoodlandEdgeArm(0, false), "DuelChecks.Woodland.WoodlandEdgeArm.0.false"),
+                Checks.Family.Probe(() => WoodlandEdgeArm(0, true), "DuelChecks.Woodland.WoodlandEdgeArm.0.true"),
+                Checks.Family.Probe(() => WoodlandBankRemaining(WoodlandSettings(), 0, 1-0), "DuelChecks.WoodlandBankRemaining0"),
+                Checks.Family.Probe(() => WoodlandEdgeArm(1, false), "DuelChecks.Woodland.WoodlandEdgeArm.1.false"),
+                Checks.Family.Probe(() => WoodlandEdgeArm(1, true), "DuelChecks.Woodland.WoodlandEdgeArm.1.true"),
+                Checks.Family.Probe(() => WoodlandBankRemaining(WoodlandSettings(), 1, 1-1), "DuelChecks.WoodlandBankRemaining1"),
+                Checks.Family.Probe(() => WoodlandCourierRemaining(), "DuelChecks.WoodlandCourierRemaining"),
+            }).ToArray()),
         };
 
         internal static Checks.Family[]? CompilerPartition(Action parent) =>

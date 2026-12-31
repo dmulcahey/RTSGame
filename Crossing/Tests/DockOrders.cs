@@ -304,6 +304,8 @@ namespace Crossing
             }
         }
 
+        internal sealed record DockReadyMarkerOutputs(int Seat,bool Compact);
+
         internal static void DockOrders()
         {
             OccupiedDock();
@@ -319,6 +321,10 @@ namespace Crossing
                 if(compact==(seat==0)) FleetProduction(seat,land);
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,land);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coastal readiness");
+                string __marker = compact ? (seat==0 ? "dock-ready-compact-0" : "dock-ready-compact-1") :
+                    (seat==0 ? "dock-ready-wide-0" : "dock-ready-wide-1");
+                if (Scenario.Situation.WantsPreparationMarker(__marker))
+                    Scenario.Situation.MarkPreparation(__marker,d,new DockReadyMarkerOutputs(seat,compact));
                 d.Step();
                 var opening=d.View(seat);
                 int hq=Own(d,seat,Hull.Base).Id;

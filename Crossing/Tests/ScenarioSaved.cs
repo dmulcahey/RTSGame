@@ -662,6 +662,32 @@ namespace Crossing
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 recipes.Add("landmark-return-trip-check-1", DefineTimeline<global::Crossing.DuelChecks.ReturnTripCheckOutputs>("landmark-return-trip-check-1",
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("dock-ready-wide-0", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-wide-0",
+                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                recipes.Add("dock-ready-wide-1", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-wide-1",
+                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                recipes.Add("dock-ready-compact-0", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-compact-0",
+                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                recipes.Add("dock-ready-compact-1", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-compact-1",
+                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                recipes.Add("shelter-last-worker-admitted", DefineTimeline<global::Crossing.DuelChecks.ShelterLastWorkerMarkerOutputs>("shelter-last-worker-admitted",
+                    "After original last worker admission and fresh recovery assertion; before damage-triggered evacuation", markerCapture:true));
+                recipes.Add("mixed-passage-arm-0-false", DefineTimeline<global::Crossing.DuelChecks.MixedPassageArmOutputs>("mixed-passage-arm-0-false",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("mixed-passage-arm-0-true", DefineTimeline<global::Crossing.DuelChecks.MixedPassageArmOutputs>("mixed-passage-arm-0-true",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("mixed-passage-arm-1-false", DefineTimeline<global::Crossing.DuelChecks.MixedPassageArmOutputs>("mixed-passage-arm-1-false",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("mixed-passage-arm-1-true", DefineTimeline<global::Crossing.DuelChecks.MixedPassageArmOutputs>("mixed-passage-arm-1-true",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("training-checks-arm-0", DefineTimeline<global::Crossing.DuelChecks.TrainingChecksArmOutputs>("training-checks-arm-0",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("training-checks-arm-1", DefineTimeline<global::Crossing.DuelChecks.TrainingChecksArmOutputs>("training-checks-arm-1",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("detector-service-arm-0", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-0",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("detector-service-arm-1", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-1",
+                    "After exact ordinary preparation; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 

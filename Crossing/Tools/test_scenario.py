@@ -440,6 +440,56 @@ class Batches(unittest.TestCase):
                         self.assertFalse(recordings[-1].exists())
                     compile_input.write_text("source")
 
+    def test_marker_group_exact_manifest_and_refuses_redraw(self):
+        with tempfile.TemporaryDirectory() as outside, patch.object(scenario,"PROJECT",self.root):
+            parent=Path(outside).resolve();manifest=parent/"markers.json";output=parent/"run"
+            args=["fixture","capture-marker-group",str(manifest),"--output",str(output)]
+            manifest.write_text('{"M.A":["alpha"],"M.B":["beta"]}')
+            self.assertEqual(scenario.capture_marker_group_inputs(args),(manifest,{"M.A":["alpha"],"M.B":["beta"]},output))
+            for bad in ('{"M.A":["alpha"],"M.B":["alpha"]}','{"M.A":["../alpha"]}','{"M.A":["alpha"],"M.A":["beta"]}'):
+                manifest.write_text(bad)
+                with self.assertRaises(ValueError):scenario.capture_marker_group_inputs(args)
+            manifest.write_text('{"M.A":["alpha"]}')
+            marker=self.root/"Tests/Fixtures/Scenarios/alpha";marker.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError,"cannot redraw"):
+                scenario.capture_marker_group_inputs(args)
+
+    def test_marker_status_preserves_red_green_and_unreached(self):
+        folder=self.root/"markers";(folder/"accepted").mkdir(parents=True)
+        accepted=self.situation_bundle(folder/"accepted/catalogue.json","alpha")
+        archive=scenario.digest(accepted/"original.rcm").upper()
+        (accepted/"inputs.json").write_text(json.dumps({"Opening":{"CapturedArchiveSha256":archive}}))
+        (accepted/"source.json").write_text(json.dumps(dict(recipe="alpha",origin="simulator-generated",
+            archiveSha256=archive,inputsSha256=scenario.digest(accepted/"inputs.json").upper(),
+            expectedSha256=scenario.digest(accepted/"expected.json").upper())))
+        evidence=self.root/"actual";complete=evidence/"records/simulator/completed";complete.mkdir(parents=True)
+        (complete/"full.rcm").write_bytes(b"actual original")
+        sequence=evidence/"records/preparation-assertions/marker-observation-sequence.json"
+        sequence.parent.mkdir();sequence.write_text(json.dumps([dict(File="A.cs",Member="A",Line=1,Predicate="x",Passed=True,Failure=None)]))
+        log=evidence/"output.log"
+        text=("RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
+              "MARKER_STATUS alpha accepted\nMARKER_STATUS beta unreached\nMARKER_ASSERTION_CURSOR alpha 1\n"
+              "CAPTURE_MARKERS M.A observed=1 rejected=0 unreached=1\n")
+        log.write_text(text)
+        row=scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+        self.assertTrue(row["complete"]);self.assertFalse(row["originalRed"])
+        self.assertEqual(row["markers"],{"alpha":"accepted","beta":"unreached"})
+        self.assertEqual(row["assertionCursors"],{"alpha":1})
+        self.assertEqual(row["assertionCount"],1)
+        log.write_text(text.replace("CURSOR alpha 1","CURSOR alpha 2"))
+        with self.assertRaisesRegex(ValueError,"sequence or cursor"):
+            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+        log.write_text(text.replace("passed","failed"))
+        self.assertTrue(scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,2)["originalRed"])
+        with self.assertRaisesRegex(ValueError,"failure was hidden"):
+            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+        log.write_text(text.replace("MARKER_STATUS beta unreached","MARKER_STATUS alpha accepted"))
+        with self.assertRaisesRegex(ValueError,"duplicate"):
+            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+        log.write_text(text);(accepted/"original.rcm").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError,"provenance"):
+            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+
     def test_captured_result_reuses_exact_original_recordings_once(self):
         first, restored = self.root / "original", self.root / "restored"
         for folder in (first, restored):
@@ -643,6 +693,22 @@ class Batches(unittest.TestCase):
             (failed/"history.rcm").unlink()
             with self.assertRaisesRegex(ValueError,"history.rcm"):
                 scenario.qualification_inputs(args)
+            # A genuine factory failure predates every world; there is no
+            # history to invent, and its exact C# managed pin is sufficient
+            # only to classify an empty cut as unreached.
+            import hashlib
+            shutil.rmtree(cut/"alpha");(failed/"checkpoint.rcm").unlink()
+            (failed/"case.json").write_text(json.dumps(dict(suite="M",family="A",format=2,matches=0,hosts=0,expected=None,actual="setup failed",message="setup failed")))
+            (failed/"failure.json").write_text(json.dumps(dict(name="A",failingTick=None,expected=None,actual="setup failed",message="setup failed")))
+            witness="\n".join(leaf+" "+scenario.digest(failed/leaf).upper() for leaf in ("case.json","failure.json"))
+            pin=hashlib.sha256(witness.encode()).hexdigest().upper()
+            (failed/"managed.json").write_text(json.dumps(dict(format=1,evidence=pin)))
+            self.assertEqual(scenario.original_capture_case(original,"M.A",{"M.A":["alpha"]}),((),cut,evidence,True))
+            with self.assertRaisesRegex(ValueError,"No reached"):
+                scenario.qualification_inputs(args)
+            (failed/"failure.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError,"Invalid pinned"):
+                scenario.original_capture_case(original,"M.A",{"M.A":["alpha"]})
 
     def test_saved_situation_refuses_invalid_catalogue_and_required_files(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"]})
