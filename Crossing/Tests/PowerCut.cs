@@ -11,6 +11,7 @@ namespace Crossing
             // Same starting load and live shot per pair. Stage sites and crews, including replacements.
             foreach (int seat in new[] { 0, 1 })
             {
+                var board = RidgeMap.Generate(ProjectSeed, seat != 0);
                 Duel Start(bool far)
                 {
                     var cfg = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 100),
@@ -21,7 +22,6 @@ namespace Crossing
                         (GridField("Worker.hp"), 60), (GridField("repairAmount"), 96), (GridField("repairTicks"), far ? 6 : 3),
                         (GridField("worksSeat"), 30), (GridField("worksSpeed"), 4500), (GridField("kilnDuty"), 30),
                         (GridField("baseCompute"), 8));
-                    var board = RidgeMap.Generate(ProjectSeed, seat != 0);
                     var defender = far ? Side.FarShore : Side.Custodians;
                     var rival = far ? Side.Custodians : Side.FarShore;
                     return new Duel(Arena.Ridge, seat == 0 ? defender : rival, seat == 1 ? defender : rival,
@@ -90,9 +90,9 @@ namespace Crossing
                     using var source = RecordProject(setup);
                     Require(setup.Apply(0, Ready) && setup.Apply(1, Ready) && setup.AllActiveSeatsReady,
                         "Clinic readiness");
-                    var (x, y) = PowerCutGround(setup, seat, far: false);
-                    int clinic = setup.CivicFixture(seat, Hull.Clinic, x - 12500, y);
-                    int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
+                    var lot = PowerCutGround(setup, seat, far: false);
+                    int clinic = lot.Place(setup, seat, Hull.Clinic, -12500, 0);
+                    int lab = lot.Place(setup, seat, Hull.Depot, -10000, 21000);
                     Compare(setup, source, Shift);
 
                     RecordedMatch Shift(Duel d, MatchRecording recording, int branch)
@@ -101,12 +101,12 @@ namespace Crossing
                         Research(d, lab, branch);
                         int ticks = cfg.RepairTicks, draw = cfg.ClinicPower;
                         Advance(d, 2 * ticks); // Bank surplus before bringing the second clinic online.
-                        int donor = d.CivicFixture(seat, Hull.Clinic, x + 12500, y);
+                        int donor = lot.Place(d, seat, Hull.Clinic, 12500, 0);
                         int worker = Own(d, seat, Hull.Worker).Id;
-                        d.StageReach(worker, new RidgeSite(Actor(d, seat, clinic)).Approach(0));
-                        int first = d.CivicFixture(seat, Hull.Worker, x - 12500, y - 12500, 30);
-                        int next = d.CivicFixture(seat, Hull.Worker, x - 18000, y - 12500, 30);
-                        d.CivicFixture(1 - seat, Hull.Scout, x - 25500, y - 4000);
+                        d.StageReach(worker, lot.Door);
+                        int first = lot.Place(d, seat, Hull.Worker, -12500, -12500, 30);
+                        int next = lot.Place(d, seat, Hull.Worker, -18000, -12500, 30);
+                        lot.Place(d, 1 - seat, Hull.Scout, -25500, -4000);
                         CivicAction(d, seat, clinic, FieldOp.Service, worker);
                         Advance(d, ticks);
                         bool aid = branch == 1;
@@ -145,11 +145,11 @@ namespace Crossing
                         Service(aid ? 0 : 1);
                         var outage = BeforeFixture(d, recording);
                         // One replacement restores the lending circuit. An empty reserve needs the extra depot.
-                        d.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
+                        lot.Place(d, seat, Hull.Depot, -10000, 21000);
                         Advance(d, ticks);
                         Require(d.CivicCircuit(clinic) == (aid, aid ? donor : 0), "Only aid can restart on two circuits");
                         Service(1);
-                        d.CivicFixture(seat, Hull.Depot, x + 10000, y + 21000);
+                        lot.Place(d, seat, Hull.Depot, 10000, 21000);
                         Advance(d, ticks);
                         Service(2);
                         var match = ReplayProject(d, recording, hit - 1, raid.Input, outage, $"Clinic {seat}/{branch}");
@@ -182,17 +182,17 @@ namespace Crossing
                     var live = setup.View(seat);
                     Require(live.HomeWorks.Online && live.HomeWorks.Committed && RidgeActions.FarCooling(live) == 1,
                         "Commissioned kiln needs one fixed cooling slot");
-                    var (x, y) = PowerCutGround(setup, seat, far: true);
-                    int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
+                    var lot = PowerCutGround(setup, seat, far: true);
+                    int lab = lot.Place(setup, seat, Hull.Depot, -10000, 21000);
                     Compare(setup, source, Kiln);
 
                     RecordedMatch Kiln(Duel d, MatchRecording recording, int branch)
                     {
                         var cfg = d.Config;
                         Research(d, lab, branch);
-                        int a = d.CivicFixture(seat, Hull.Workshop, x - 12500, y);
-                        int b = d.CivicFixture(seat, Hull.Workshop, x + 12500, y);
-                        int yard = d.CivicFixture(seat, Hull.Radiator, x + 10000, y + 21000);
+                        int a = lot.Place(d, seat, Hull.Workshop, -12500, 0);
+                        int b = lot.Place(d, seat, Hull.Workshop, 12500, 0);
+                        int yard = lot.Place(d, seat, Hull.Radiator, 10000, 21000);
                         Contact Shop(int id) => Actor(d, seat, id);
                         var before = d.View(seat);
                         int stock = before.Stock - 2 * cfg.Price(Hull.Sifter);
@@ -220,7 +220,7 @@ namespace Crossing
                         Require(Shop(a).QueueTicks == left - cfg.KilnDuty + (deep ? 0 : 1) &&
                             Shop(b).QueueTicks == left - (deep ? 0 : 1), "Wrong job got the last slot");
                         var outage = BeforeFixture(d, recording);
-                        d.CivicFixture(seat, Hull.Radiator, x + 10000, y + 21000);
+                        lot.Place(d, seat, Hull.Radiator, 10000, 21000);
                         Advance(d, cfg.RepairTicks);
                         int one = Shop(a).QueueTicks, two = Shop(b).QueueTicks;
                         d.Step();
@@ -250,43 +250,92 @@ namespace Crossing
             }
         }
 
-        private static (int X, int Y) PowerCutGround(Duel game, int seat, bool far)
+        private readonly record struct PowerCutLot(int X, int Y, int Turn, (int X, int Y) Door = default)
+        {
+            internal (int X, int Y) At(int dx, int dy) => Turn switch
+            {
+                0 => (X + dx, Y + dy),
+                1 => (X - dy, Y + dx),
+                2 => (X - dx, Y - dy),
+                3 => (X + dy, Y - dx),
+                _ => throw new ArgumentOutOfRangeException(nameof(Turn))
+            };
+
+            internal int Place(Duel game, int seat, Hull kind, int dx, int dy, int hits = 0)
+            {
+                var (x, y) = At(dx, dy);
+                return game.CivicFixture(seat, kind, x, y, hits);
+            }
+        }
+
+        private static PowerCutLot PowerCutGround(Duel game, int seat, bool far)
         {
             var ground = game.OccupiedFixtureGround;
             int home = game.View(seat).HomePad;
             Hull site = far ? Hull.Workshop : Hull.Clinic;
             Hull support = far ? Hull.Radiator : Hull.Depot;
+            // Try the original arrangement first, then turn that same layout
+            // on the occupied survey. Only the actual footprints need to fit.
             foreach (var (x, y) in ground.MainlandSites(home))
             {
-                int halfWidth = far ? 22000 : 28000;
-                var service = new RidgeSite(-999, seat, Hull.Worker, x, y, halfWidth, 18000, scale: ground.Scale);
-                if (!ground.SiteObstaclesClear(service) ||
-                    !ground.GroundBox(x, y, service.HalfX, service.HalfY, ground.TurnGrade(Hull.Worker)))
-                    continue;
-                var first = new RidgeSite(0, seat, site, x - 12500, y, scale: ground.Scale);
-                var second = new RidgeSite(0, seat, site, x + 12500, y, scale: ground.Scale);
-                var lab = new RidgeSite(0, seat, Hull.Depot, x - 10000, y + 21000, scale: ground.Scale);
-                var reserve = new RidgeSite(0, seat, support, x + 10000, y + 21000, scale: ground.Scale);
-                // Check the same occupied authority as CivicFixture. The seat
-                // report omits obstacles, and the lab follows the first clinic.
-                var fixtures = new[] { first, second, lab, reserve };
-                if (fixtures.Any(fixture => !ground.Fits(fixture)) ||
-                    fixtures.Where((fixture, index) => fixtures.Take(index).Any(fixture.Overlaps)).Any())
-                    continue;
-
-                if (!far)
-                {
-                    var completed = ground.WithSites(ground.Structures.Concat(fixtures).ToArray(), ground.Supports);
-                    var door = first.Approach(0);
-                    bool Stand(Hull kind, int px, int py) =>
-                        game.OpenProjectStand(kind, px, py) && RidgeConvoy.Fits(completed, kind, px, py);
-                    if (!Stand(Hull.Worker, door.X, door.Y) || !Stand(Hull.Worker, x - 12500, y - 12500) ||
-                        !Stand(Hull.Worker, x - 18000, y - 12500) || !Stand(Hull.Scout, x - 25500, y - 4000))
-                        continue;
-                }
-                return (x, y);
+                if (Validate(new PowerCutLot(x, y, 0)) is { } original)
+                    return original;
+            }
+            var origin = Own(game, seat, Hull.Base);
+            foreach (var (x, y) in SurveyStands(ground, (origin.X, origin.Y)))
+            {
+                if (!ground.MainlandAccess(home, x, y)) continue;
+                for (int turn = 0; turn < 4; turn++)
+                    if (Validate(new PowerCutLot(x, y, turn)) is { } lot)
+                        return lot;
             }
             throw new InvalidOperationException($"No supported power-cut fixture on {ground.Code} for seat {seat}, {site}");
+
+            PowerCutLot? Validate(PowerCutLot lot)
+            {
+                RidgeSite Site(Hull kind, int dx, int dy)
+                {
+                    var (x, y) = lot.At(dx, dy);
+                    return new RidgeSite(0, seat, kind, x, y, scale: ground.Scale);
+                }
+                var first = Site(site, -12500, 0);
+                var second = Site(site, 12500, 0);
+                var lab = Site(Hull.Depot, -10000, 21000);
+                var reserve = Site(support, 10000, 21000);
+                var fixtures = new[] { first, second, lab, reserve };
+                if (fixtures.Any(fixture => !ground.Fits(fixture) || !game.IndustrialFootprintClear(fixture)) ||
+                    fixtures.Where((fixture, index) => fixtures.Take(index).Any(fixture.Overlaps)).Any())
+                    return null;
+
+                var completed = ground.WithSites(ground.Structures.Concat(fixtures).ToArray(), ground.Supports);
+                bool Stand(Hull kind, (int X, int Y) p) =>
+                    game.OpenProjectStand(kind, p.X, p.Y) && RidgeConvoy.Fits(completed, kind, p.X, p.Y);
+                if (far)
+                    return fixtures.All(fixture => fixture.WorkFrontage(completed).Any(p => Stand(Hull.Worker, p)))
+                        ? lot
+                        : null;
+
+                var patient = lot.At(-12500, -12500);
+                var next = lot.At(-18000, -12500);
+                var scout = lot.At(-25500, -4000);
+                int relay = game.Config.RelaySight;
+                if (!Stand(Hull.Worker, patient) || !Stand(Hull.Worker, next) || !Stand(Hull.Scout, scout) ||
+                    !RidgeActions.CivicReach(completed, first, second, relay) ||
+                    !RidgeActions.CivicReach(completed, first, Site(Hull.Worker, -12500, -12500), relay) ||
+                    !RidgeActions.CivicReach(completed, first, Site(Hull.Worker, -18000, -12500), relay) ||
+                    !completed.Visible(scout.X, scout.Y, first.X, first.Y))
+                    return null;
+                int gap = ground.Scale.Gap(Hull.Worker, Hull.Worker);
+                bool ClearOfPatient((int X, int Y) door, (int X, int Y) p)
+                {
+                    long dx = (long)door.X - p.X, dy = (long)door.Y - p.Y;
+                    return dx * dx + dy * dy > (long)gap * gap;
+                }
+                foreach (var door in first.WorkFrontage(completed))
+                    if (Stand(Hull.Worker, door) && ClearOfPatient(door, patient) && ClearOfPatient(door, next))
+                        return lot with { Door = door };
+                return null;
+            }
         }
     }
 }
