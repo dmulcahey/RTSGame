@@ -101,14 +101,16 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (806, 466, 340))
+                         (838, 492, 346))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (185, 0, 621, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (185, 0, 653, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
         for root, predicate in (("SCENARIOS/DuelChecks.ActorStateChecks", "packed-workshop"),
                                 ("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
+                                ("DRILL/Managed", "InterruptedDetour"),
+                                ("ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", "held-writer-terminal"),
                                 ("WATCH_PRESSURE/DuelChecks.WatchPressure", "HeldVolleys/installed-reserve")):
             case = leaves["case:public/" + root, predicate]
             self.assertIsNone(case["selector"])

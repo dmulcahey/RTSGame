@@ -3420,8 +3420,8 @@
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 466,
-    "shortDirect": 340,
+    "eligibleCandidates": 492,
+    "shortDirect": 346,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
     "unbound": [
@@ -3521,7 +3521,14 @@
       ["case:public/RIDGE_ROLES/DuelChecks.DecisionOrder", ["BridgeBidControl/empty", "BridgeBidControl/laden", "IsolatedBridge/seat-0/repair", "IsolatedBridge/seat-1/repair", "RepairDecision/FarShore/first-0", "RepairDecision/FarShore/first-1", "RepairDecision/Custodians/first-0", "RepairDecision/Custodians/first-1"], ["IsolatedBridge/seat-1/detour", "FireDecision/FarShore/Patrol-nonlethal", "FireDecision/FarShore/Patrol-lethal", "FireDecision/FarShore/Base-lethal", "FireDecision/Custodians/Patrol-nonlethal", "FireDecision/Custodians/Patrol-lethal", "FireDecision/Custodians/Base-lethal"]],
       ["case:public/RIDGE_ROLES/DuelChecks.ReactionCadence", ["HomePatrol/seat-0", "HomePatrol/seat-1", "PatrolWatch"], ["PatrolWireAndPause"]],
       ["case:public/RIDGE_ROLES/DuelChecks.RaidRecovery", ["RaidBank/FarShore/seat-0", "RaidBank/FarShore/seat-1", "RaidBank/Custodians/seat-0", "RaidBank/Custodians/seat-1"], []],
-      ["case:public/RIDGE_SCENARIOS/NetworkChecks.DeadPosition", ["PaidWorkerDelivery/seat-0", "PaidWorkerDelivery/seat-1"], ["NoAction/remaining", "NoAction/exhausted", "CooldownGun", "Survivor/seat-0/Worker", "Survivor/seat-0/Lead", "Survivor/seat-0/Heavy", "Survivor/seat-0/Patrol", "Survivor/seat-1/Worker", "Survivor/seat-1/Lead", "Survivor/seat-1/Heavy", "Survivor/seat-1/Patrol"]]
+      ["case:public/RIDGE_SCENARIOS/NetworkChecks.DeadPosition", ["PaidWorkerDelivery/seat-0", "PaidWorkerDelivery/seat-1"], ["NoAction/remaining", "NoAction/exhausted", "CooldownGun", "Survivor/seat-0/Worker", "Survivor/seat-0/Lead", "Survivor/seat-0/Heavy", "Survivor/seat-0/Patrol", "Survivor/seat-1/Worker", "Survivor/seat-1/Lead", "Survivor/seat-1/Heavy", "Survivor/seat-1/Patrol"]],
+      ["case:public/ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", [], ["held-writer-terminal"]],
+      ["case:public/AUDIENCE_PROJECTION/DuelChecks.AudienceProjection", [], ["four-commit-ally-concede"]],
+      ["case:public/DRILL/Managed", ["HiddenUntilContact", "SplitBanks/Safe", "SplitBanks/Unknown", "ScoutRestoresRoute", "StandingOrderAndRedirection", "InterruptedDetour", "StopClearsQueue", "GarrisonAndEvacuation", "LossStands", "PausedOrders", "AutomaticCollapse/speed-1000/spacing-1600", "AutomaticCollapse/speed-1000/spacing-2600", "AutomaticCollapse/speed-4600/spacing-1600", "AutomaticCollapse/speed-4600/spacing-2600", "AutomaticCollapse/speed-12000/spacing-1600", "AutomaticCollapse/speed-12000/spacing-2600", "Mixed", "Solo", "Reversal", "Turnaround", "Lanes", "Incident", "Formation", "Rescue"], ["Warning"]],
+      ["case:public/REPORT_DEMAND/NetworkChecks.ReportDemandChecks", [], ["ReceiptPublicationCut"]],
+      ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", ["OccupiedWorkshopApproach", "RotatedRamp"], []],
+      ["case:public/SCENARIO_LIMITS/DuelChecks.MatchStorageLimits", [], ["play-continues-after-detach"]],
+      ["case:public/SCENARIO_LIMITS/DuelChecks.ScenarioLimits", [], ["play-continues-after-detach"]]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
