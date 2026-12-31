@@ -654,6 +654,26 @@
       "carrying.C.detours",
       "carrying.C.evacuation",
       "carrying.C.exits"
+    ],
+    "DuelChecks.RosterWire": [
+      "capabilities",
+      "outgoing-queue",
+      "seat-claim-bounds",
+      "paid-field-production",
+      "paid-shelter-production",
+      "saved-row-bounds",
+      "site-origin-and-witness",
+      "paired-live-127",
+      "paired-live-128",
+      "paired-held-rows",
+      "explicit-live-rows",
+      "explicit-mixed-rows",
+      "team-settlement",
+      "stalled-draw",
+      "retired-site-and-clinic",
+      "seat-seven-recovery",
+      "paired-settlement",
+      "solo-channel"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

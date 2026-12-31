@@ -1,0 +1,10 @@
+{
+  "Family": "paired-held-rows",
+  "PairedSites": 0,
+  "Seed": 68231,
+  "Seats": 2,
+  "Paired": true,
+  "Fog": true,
+  "MobileCapacity": 32767,
+  "SiteCapacity": 128
+}

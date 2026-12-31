@@ -1206,6 +1206,7 @@ class Batches(unittest.TestCase):
             "BOARD_LIBRARY": {"DuelChecks.BoardLibraryChecks": ["deposit-access", "fresh-coast.inlet-1C"],
                               "DuelChecks.ShoreAgreement": ["shore.dispatch"],
                               "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
+            "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
         }
         routes = [[f"case:public/{suite}/{owner}", suite, owner] for suite, groups in bindings.items() for owner in groups]
         catalogue = dict(managedRoutes=routes, originalManagedAdmissions={"ordinary": [row[0] for row in routes]},

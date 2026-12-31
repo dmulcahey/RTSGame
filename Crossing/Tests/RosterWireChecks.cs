@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Crossing;
@@ -343,19 +344,40 @@ namespace Crossing
                     !rows.FitsReader(0,live,bytes-1,RidgeCapacity.Wire.SiteBytes),
                     "Installed site rows exceeded a count, identity or byte bound");
             }
+        }
 
-            // Two times (16 + 2) storage split three ways leaves ten
-            // mobile slots and two sites per seat. A paired-only reader
-            // would incorrectly allow another six tickets per seat.
-            var profile=RidgeCapacity.Resolve(16,2);
-            var scale=RidgeScale.Default.WithProfile(profile);
-            var rules=profile.Settings(CapacityRules(("capacity",10),("siteLimit",2),("bunks",1)));
-            var roster=new RidgeRoster(MatchFixtures.People(3));
+        private static void PaidFieldRosterClaims()
+        {
+            const int seat=0;
+            var game=LoadRosterWire("paid-field-production");
+            var profile=game.Scale.Profile;
+            var rules=game.Config;
+            int hq=Own(game,seat,Hull.Base).Id;
+            var train=new Directive(Maneuver.Train,hq,(int)Hull.Worker);
+            game.StartWatchActivity();
+            int stock=game.View(seat).Stock,tick=game.Tick;
+            Require(game.Apply(seat,train) && !game.Apply(seat,train),"Last or first excess field roster order");
+            game.Step();
+            var view=ShelterPacket(game,seat);
+            var current=RidgeRecruitment.From(view);
+            var paid=game.WatchPopulation.Seats[seat];
+            Require(view.SeatCount==3 && !view.Paired && view.Tick==tick+1 && profile.Fits(view) &&
+                view.Residents.Length==0 && current.Mobile==9 && current.Live==9 && current.Queued==1 && current.Full &&
+                paid.Mobile==9 && paid.Buildings==1 && paid.Queued==1 && paid.Reserved==0 &&
+                paid.ProductionTicks==1 && paid.ActorTicks==1 && view.Stock==stock-rules.Price(Hull.Worker),
+                "Paid recruitment miscounted as live work or charged twice");
+            Console.WriteLine("PASS three-seat paid roster reports all nine field actors and one paid worker after one tick");
+        }
+
+        private static void PaidRosterClaims()
+        {
+            var d=LoadRosterWire("paid-shelter-production");
+            var scale=d.Scale;
+            var profile=scale.Profile;
+            var rules=d.Config;
             Require(RidgeCapacity.Admits(3,rules,profile) &&
                 rules.TrySet(GridField("capacity"),11,out var excess) && !RidgeCapacity.Admits(3,excess,profile),
                 "Invalid three-seat admission");
-            var d=new Duel(new RidgeDeployment(roster,RidgeMap.Reference.WithScale(scale),rules));
-            CommitRoster(d);
             int hq=Own(d,0,Hull.Base).Id;
             var train=new Directive(Maneuver.Train,hq,(int)Hull.Worker);
             int passenger=Own(d,0,Hull.Worker).Id;
@@ -444,6 +466,7 @@ namespace Crossing
             var before=replacement.View(0);
             Require(RidgeRecruitment.From(before).Occupied==9 && before.ReportedContact(victim)==null,
                 "Casualty did not release a physical slot");
+            replacement.Recording!.Dispose();
             replacement.OpenAudience();
             // This reduced physical profile owns its recording. Automatic
             // scenario bundles are read under the installed profile.
@@ -561,44 +584,41 @@ namespace Crossing
         // A paired lobby is not an explicit two-seat roster. The first
         // paired profile over one byte used to fail both readers even with
         // fog off. Stage real disjoint sites at that boundary and the ceiling.
-        private static void PairedSiteRows(RidgeMap map,RidgeConfig rules,RidgeConfig clear)
+        private static void PairedLiveSiteRows(int n)
         {
-            int seats=RidgeCapacity.PairedSeats;
-            int lastByte=byte.MaxValue/seats, maximum=map.Scale.Profile.Sites;
-            foreach(int n in new[]{lastByte,lastByte+1,maximum}.Where(n=>n<=maximum).Distinct())
-            {
-                var profile=RidgeCapacity.Resolve(sites:n);
-                var scale=n==maximum ? map.Scale : map.Scale.WithProfile(profile);
-                var board=map.WithScale(scale);
-                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,profile.Settings(clear),survey:board);
-                CommitRoster(game);
-                game.StageSiteRows();
-                var view=game.View(0);
-                var occupied=view.Layout.Structures;
-                int live=seats*n;
-                var limits=new RidgeCapacity.SiteLimits(board,seats,true);
-                Require(view.Paired && !view.Config.Fog && occupied.Length==live &&
-                    Enumerable.Range(0,seats).All(i=>occupied.Count(s=>s.Seat==i)==n) &&
-                    limits.Live==live && limits.Fits(live,limits.IdLimit-live) &&
-                    !limits.Fits(live+1,0) && !limits.Fits(live,limits.IdLimit-live+1) &&
-                    !limits.Fits(-1,0) && !limits.Fits(0,-1),
-                    "Paired live and additional site limits are not independent");
-                var packet=SeatPacket(view,out var copy);
-                var snapshot=game.SaveState();
-                var restored=Duel.RestoreState(snapshot,scale);
-                Require(copy.Layout.Structures.SequenceEqual(occupied) &&
-                    snapshot.SequenceEqual(restored.SaveState()) && packet.SequenceEqual(SeatPacket(restored.View(0))),
-                    "Lost an occupied paired site on the wire or during restore");
-                game.StageSiteRows(excess:1);
-                RejectRecording(()=>game.SaveState(),"paired stale allowance borrowed for a live site");
-                RejectRecording(()=>SeatPacket(game.View(0)),"paired excess live contact on the wire");
-                Console.WriteLine($"PASS paired {n} sites per seat, {live} live and first excess rejected");
-            }
+            const int seats=RidgeCapacity.PairedSeats;
+            var game=LoadRosterWire($"paired-live-{n}",n);
+            var scale=game.Scale;
+            game.StageSiteRows();
+            var view=game.View(0);
+            var occupied=view.Layout.Structures;
+            int live=seats*n;
+            var limits=new RidgeCapacity.SiteLimits(game.CheckpointTerrain,seats,true);
+            Require(view.Paired && !view.Config.Fog && occupied.Length==live &&
+                Enumerable.Range(0,seats).All(i=>occupied.Count(s=>s.Seat==i)==n) &&
+                limits.Live==live && limits.Fits(live,limits.IdLimit-live) &&
+                !limits.Fits(live+1,0) && !limits.Fits(live,limits.IdLimit-live+1) &&
+                !limits.Fits(-1,0) && !limits.Fits(0,-1),
+                "Paired live and additional site limits are not independent");
+            var packet=SeatPacket(view,out var copy);
+            var snapshot=game.SaveState();
+            var restored=Duel.RestoreState(snapshot,scale);
+            Require(copy.Layout.Structures.SequenceEqual(occupied) &&
+                snapshot.SequenceEqual(restored.SaveState()) && packet.SequenceEqual(SeatPacket(restored.View(0))),
+                "Lost an occupied paired site on the wire or during restore");
+            restored.StageSiteRows(excess:1);
+            RejectRecording(()=>restored.SaveState(),"paired stale allowance borrowed for a live site");
+            RejectRecording(()=>SeatPacket(restored.View(0)),"paired excess live contact on the wire");
+            Console.WriteLine($"PASS paired {n} sites per seat, {live} live and first excess rejected");
+        }
 
+        private static void PairedRememberedSiteRows()
+        {
+            const int seats=RidgeCapacity.PairedSeats;
             // Reuse a single occupied position. Public issued IDs remain
             // distinct even after their dense generations have retired.
-            var fog=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:map);
-            CommitRoster(fog);
+            var fog=LoadRosterWire("paired-held-rows");
+            var map=fog.CheckpointTerrain;
             var held=fog.View(0);
             var first=new SeatReceiver();
             var second=new SeatReceiver();
@@ -724,26 +744,97 @@ namespace Crossing
             Console.WriteLine($"PASS allied witness {id}, private date, revocation, seek, hidden demolition and rescout");
         }
 
-        private static void SiteRows()
+        private static int SiteRowExercise(int maximum) =>
+            Math.Min(maximum,byte.MaxValue/RidgeCapacity.PairedSeats+1);
+
+        internal sealed record RosterWireInputs(string Family, int PairedSites, int? Seed, int Seats,
+            bool Paired, bool Fog, int MobileCapacity, int SiteCapacity);
+
+        private static RidgeCapacityProfile RosterWireFixtureProfile(string family,int pairedSites)
         {
-            const int count=RidgeCapacity.Participants;
-            var roster=new RidgeRoster(MatchFixtures.People(count));
-            var rules=MatchFixtures.Rules(count);
-            Require(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var clear),"Cannot stage open survey");
-            Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map),"Missing extended survey");
-            const int opponents=2;
-            // Keep actual occupancy around the former byte boundary. The
-            // production count and byte readers above cover the installed
-            // endpoint without instantiating thousands of extra buildings.
-            int exercise=Math.Min(map.Scale.Profile.Sites,byte.MaxValue/RidgeCapacity.PairedSeats+1);
-            var profile=RidgeCapacity.Resolve(sites:exercise);
-            var scale=map.Scale.WithProfile(profile);
-            var bounded=map.WithScale(scale);
-            int remembered=checked(count*exercise+1);
-            var teams=new RidgeRoster(MatchFixtures.People(count,teamSize:count-opponents,sight:true));
-            var deployment=new RidgeDeployment(teams,map,rules);
-            var small=new Duel(deployment);
-            CommitRoster(small);
+            if (family is "paid-field-production" or "paid-shelter-production")
+                return RidgeCapacity.Resolve(16,2);
+            if (family=="site-origin-and-witness") return RidgeCapacity.Default;
+            int sites=pairedSites==0 ? SiteRowExercise(RidgeCapacity.Default.Sites) : pairedSites;
+            return RidgeCapacity.Resolve(sites:sites);
+        }
+
+        internal static RidgeScaleSnapshot RosterWireFixtureScale(string family,int pairedSites=0)
+        {
+            var profile=RosterWireFixtureProfile(family,pairedSites);
+            return profile==RidgeCapacity.Default ? RidgeScale.Default : RidgeScale.Default.WithProfile(profile);
+        }
+
+        internal static (Duel Game,RosterWireInputs Inputs) AuthorRosterWire(string family,int pairedSites=0)
+        {
+            const int count=RidgeCapacity.Participants, opponents=2;
+            var scale=RosterWireFixtureScale(family,pairedSites);
+            var profile=scale.Profile;
+            Duel game;
+            if (family is "paid-field-production" or "paid-shelter-production")
+            {
+                var rules=family=="paid-shelter-production"
+                    ? CapacityRules(("capacity",10),("siteLimit",2),("bunks",1))
+                    : CapacityRules(("capacity",10),("siteLimit",2));
+                var roster=new RidgeRoster(MatchFixtures.People(3));
+                var board=Scenario.Situation.Proposals(RidgeMap.Reference.WithScale(scale));
+                game=new Duel(new RidgeDeployment(roster,board,profile.Settings(rules)));
+            }
+            else
+            {
+                var rules=MatchFixtures.Rules(count);
+                Require(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var clear),"Cannot stage open survey");
+                Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map),"Missing extended survey");
+                var board=Scenario.Situation.Proposals(map.WithScale(scale));
+                if (pairedSites>0 || family=="paired-held-rows")
+                    game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                        pairedSites>0 ? profile.Settings(clear) : rules,survey:board);
+                else
+                {
+                    bool fog=family is "site-origin-and-witness" or "explicit-mixed-rows";
+                    var roster=new RidgeRoster(MatchFixtures.People(count,teamSize:fog ? count-opponents : 1,sight:fog));
+                    game=new Duel(new RidgeDeployment(roster,board,fog ? rules : clear));
+                }
+            }
+            Scenario.Record(game);
+            CommitRoster(game);
+            var view=game.View(0);
+            return (game,new RosterWireInputs(family,pairedSites,game.SourceSeed,game.SeatCount,
+                view.Paired,game.Config.Fog,profile.Mobile,profile.Sites));
+        }
+
+        internal static bool AtRosterWireCut(Duel game,RosterWireInputs inputs,string family,int pairedSites=0)
+        {
+            var profile=RosterWireFixtureProfile(family,pairedSites);
+            bool paid=family is "paid-field-production" or "paid-shelter-production";
+            bool paired=pairedSites>0 || family=="paired-held-rows";
+            var view=game.View(0);
+            return inputs.Family==family && inputs.PairedSites==pairedSites && game.Tick==1 && game.AllActiveSeatsReady &&
+                game.Winner==RidgeOutcome.Playing && !game.Paused && game.SourceSeed==inputs.Seed &&
+                (paid || inputs.Seed==68231) && game.SeatCount==inputs.Seats && inputs.Paired==paired && view.Paired==paired &&
+                inputs.Seats==(paid ? 3 : paired ? RidgeCapacity.PairedSeats : RidgeCapacity.Participants) &&
+                game.Config.Fog==inputs.Fog && inputs.Fog==(family!="explicit-live-rows" && pairedSites==0) &&
+                game.Scale.Profile.Identity==profile.Identity && inputs.MobileCapacity==profile.Mobile &&
+                inputs.SiteCapacity==profile.Sites && view.Residents.Length==0 &&
+                (!paid || (game.Config.Capacity==10 && game.Config.SiteLimit==2 &&
+                    (family!="paid-shelter-production" || game.Config.Bunks==1) &&
+                    view.Units.Count(c=>c.Seat==0 && RidgeStats.Mobile(c.Kind))==9)) &&
+                view.Units.Count(c=>c.Seat==0 && !RidgeStats.Mobile(c.Kind))==1 &&
+                view.Units.Where(c=>c.Seat==0).All(c=>c.Jobs.Length==0);
+        }
+
+        private static Duel LoadRosterWire(string family,int pairedSites=0)
+        {
+            var (game,inputs)=Scenario.Situation.Load<RosterWireInputs>("roster-wire-"+family);
+            Require(AtRosterWireCut(game,inputs,family,pairedSites),"Changed roster wire situation");
+            return game;
+        }
+
+        private static void SiteOriginAndWitness()
+        {
+            const int count=RidgeCapacity.Participants, opponents=2;
+            int remembered=checked(count*SiteRowExercise(RidgeCapacity.Default.Sites)+1);
+            var small=LoadRosterWire("site-origin-and-witness");
             var rememberedOnly=small.StageHiddenRows(0,remembered);
             small.RefreshSiteRows();
             var saved=small.SaveState();
@@ -753,11 +844,16 @@ namespace Crossing
                 cold.View(0).Layout.SameDeposits(small.View(0).Layout) && !cold.View(0).Layout.HasPrivateDeposits,
                 "Cold restore changed a seat's authorized deposit projection");
             Console.WriteLine("PASS cold private site layer and refusal of projected and mismatched yields");
+            small.Recording!.Dispose();
             LostSiteWitness(small,count-opponents,rememberedOnly);
             small.CheckSiteSequence();
-            PairedSiteRows(bounded,rules,clear);
-            var game=new Duel(new RidgeDeployment(roster,bounded,clear));
-            CommitRoster(game);
+        }
+
+        private static void ExplicitLiveSiteRows()
+        {
+            const int count=RidgeCapacity.Participants;
+            var game=LoadRosterWire("explicit-live-rows");
+            var scale=game.Scale;
             game.StageSiteRows();
             int viewer=count-1;
             var view=game.View(viewer);
@@ -772,12 +868,18 @@ namespace Crossing
                 packet.SequenceEqual(SeatPacket(restored.View(viewer))) &&
                 view.Layout.Structures.SequenceEqual(copy.Layout.Structures),
                 "Checkpoint or private packet changed an occupied site");
-            game.StageSiteRows(excess:1);
-            RejectRecording(()=>game.SaveState(),"first excess live site in a checkpoint");
-            RejectRecording(()=>SeatPacket(game.View(viewer)),"first excess live site in a private packet");
+            restored.StageSiteRows(excess:1);
+            RejectRecording(()=>restored.SaveState(),"first excess live site in a checkpoint");
+            RejectRecording(()=>SeatPacket(restored.View(viewer)),"first excess live site in a private packet");
+        }
 
-            var fog=new Duel(new RidgeDeployment(teams,bounded,rules));
-            CommitRoster(fog);
+        private static void ExplicitMixedSiteRows()
+        {
+            const int count=RidgeCapacity.Participants;
+            var fog=LoadRosterWire("explicit-mixed-rows");
+            var scale=fog.Scale;
+            int sites=scale.Profile.Sites;
+            int remembered=checked(count*sites+1);
             fog.StageSiteRows();
             var physical=fog.StageSiteWitnesses(0);
             var current=fog.View(0);
@@ -827,7 +929,7 @@ namespace Crossing
             NetworkChecks.RejectParticipation(game.View(viewer),label,winner);
         }
 
-        private static void ResultAuthority()
+        private static void TeamSettlement()
         {
             var team=MatchFixtures.Create(4,teamSize:2);
             CommitRoster(team);
@@ -840,7 +942,10 @@ namespace Crossing
             RejectResult(team,0,RidgeOutcome.Playing,"ongoing match with a sole surviving team");
             RejectRecording(()=>Duel.RestoreState(team.CorruptResult(RidgeOutcome.Draw,dead:true)),
                 "dead position with a sole surviving team");
+        }
 
+        private static void StalledDraw()
+        {
             // Two explicitly deployed seats still retire normally. With only
             // their bases left and no spending power they can draw by impasse.
             var stalled=MatchFixtures.Create(RidgeCapacity.PairedSeats);
@@ -851,7 +956,11 @@ namespace Crossing
                 stalled.ActiveMask==stalled.Participants.All,"Missing contested dead position");
             CheckResult(stalled);
             RejectRecording(()=>Duel.RestoreState(stalled.CorruptResult(dead:false)),"unexplained contested draw");
+        }
 
+        private static void RetiredSiteAndClinic()
+        {
+            var concede=new Directive(Maneuver.Concede);
             var fog=MatchFixtures.Create(4);
             CommitRoster(fog);
             var old=fog.StageHiddenRows(0,1).Single();
@@ -886,17 +995,33 @@ namespace Crossing
                 "draining one outgoing slot did not restore exactly one place");
         }
 
-        internal static void RosterWire()
+        internal static void RosterWire() => Checks.RunFamilies("ROSTER_WIRE");
+
+        internal static IEnumerable<Checks.Family> RosterWireFamilies()
         {
-            NetworkChecks.CheckRosterCapabilities();
-            OutgoingQueueAdmission();
-            SeatClaimBounds();
-            SiteReaderBounds();
-            SiteRows();
-            RosterWireReports();
+            yield return Checks.Family.Probe(NetworkChecks.CheckRosterCapabilities,"capabilities");
+            yield return Checks.Family.Probe(OutgoingQueueAdmission,"outgoing-queue");
+            yield return Checks.Family.Probe(SeatClaimBounds,"seat-claim-bounds");
+            yield return Checks.Family.Probe(PaidFieldRosterClaims,"paid-field-production");
+            yield return Checks.Family.Probe(PaidRosterClaims,"paid-shelter-production");
+            yield return Checks.Family.Probe(SiteReaderBounds,"saved-row-bounds");
+            yield return Checks.Family.Probe(SiteOriginAndWitness,"site-origin-and-witness");
+            int lastByte=byte.MaxValue/RidgeCapacity.PairedSeats;
+            int maximum=SiteRowExercise(RidgeCapacity.Default.Sites);
+            foreach(int sites in new[]{lastByte,lastByte+1,maximum}.Where(n=>n<=maximum).Distinct())
+                yield return Checks.Family.Probe(()=>PairedLiveSiteRows(sites),$"paired-live-{sites}");
+            yield return Checks.Family.Probe(PairedRememberedSiteRows,"paired-held-rows");
+            yield return Checks.Family.Probe(ExplicitLiveSiteRows,"explicit-live-rows");
+            yield return Checks.Family.Probe(ExplicitMixedSiteRows,"explicit-mixed-rows");
+            yield return Checks.Family.Probe(TeamSettlement,"team-settlement");
+            yield return Checks.Family.Probe(StalledDraw,"stalled-draw");
+            yield return Checks.Family.Probe(RetiredSiteAndClinic,"retired-site-and-clinic");
+            yield return Checks.Family.Probe(SeatSevenRecovery,"seat-seven-recovery");
+            yield return Checks.Family.Probe(PairedSettlement,"paired-settlement");
+            yield return Checks.Family.Probe(SoloChannel,"solo-channel");
         }
 
-        private static void RosterWireReports()
+        private static void SeatSevenRecovery()
         {
             var game=MatchFixtures.Create(RidgeCapacity.Participants);
             CommitRoster(game);
@@ -923,7 +1048,6 @@ namespace Crossing
             RejectRecording(()=>Duel.RestoreState(game.CorruptResult(active:game.ActiveMask & ~(1<<seen))),
                 "saved live actor from a retired seat");
             RejectResult(game,viewer,RidgeOutcome.Draw,"contested draw without a dead position");
-            ResultAuthority();
 
             const int epoch=47;
             using var sender=new ReportChanges();
@@ -1015,7 +1139,11 @@ namespace Crossing
             Reject(()=>Read(stale,current),"pre-elimination baseline");
             var next=Read(Frame(game.View(viewer),7,prior:recovered),recovered)!;
             Require(next.ActiveMask==game.ActiveMask && receiver.Revision==7,"valid raw recovery refused");
+            Console.WriteLine($"PASS seat {viewer} full, delta, private grants, cross-seat rejection and elimination recovery");
+        }
 
+        private static void PairedSettlement()
+        {
             var paired=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
             CommitRoster(paired);
             SeatPacket(paired.View(1),out var guest);
@@ -1023,6 +1151,11 @@ namespace Crossing
             NetworkChecks.RejectParticipation(guest,"retired paired participant",retired:0);
             Require(paired.Apply(0,new Directive(Maneuver.Concede)) && paired.Winner==1,"Paired settlement");
             CheckResult(paired);
+            Console.WriteLine("PASS paired human report admission, retirement refusal and settled restore");
+        }
+
+        private static void SoloChannel()
+        {
             var solo=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
             var bot=solo.View(1);
             Require(RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
@@ -1033,12 +1166,11 @@ namespace Crossing
                 botBytes.Position=0;
                 using var reader=new BinaryReader(botBytes);
                 Require(reader.ReadByte()==DuelWire.Playing,"Missing bot report");
-                Reject(()=>DuelWire.ReadView(reader,scale:bot.Layout.Scale),"a solo bot on the human channel");
+                RejectRecording(()=>DuelWire.ReadView(reader,scale:bot.Layout.Scale),"a solo bot on the human channel");
             }
             SeatPacket(solo.View(0),out var human);
             Require(RidgeRoster.PairedLobby(human,human.Own,true),"Solo human admission failed");
-            Console.WriteLine("PASS active actor membership, team settlement, dead position, retired memory and paired freeze");
-            Console.WriteLine($"PASS seat {viewer} full, delta, private grants, cross-seat rejection and elimination recovery");
+            Console.WriteLine("PASS Solo human admission and bot report refusal on the human channel");
         }
     }
 }

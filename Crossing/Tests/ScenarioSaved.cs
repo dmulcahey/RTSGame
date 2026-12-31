@@ -16,11 +16,11 @@ namespace Crossing
             // Authoring and the expensive prefix proof are explicit operations.
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
-                string Boundary, Func<Duel, object, bool> AtBoundary, bool PreserveHistory);
+                string Boundary, Func<Duel, object, bool> AtBoundary, bool PreserveHistory, Func<RidgeScaleSnapshot>? Scale);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
-                string boundary, Func<Duel, T, bool> atBoundary, bool history = false) where T : class =>
+                string boundary, Func<Duel, T, bool> atBoundary, bool history = false, Func<RidgeScaleSnapshot>? scale = null) where T : class =>
                 new Recipe(typeof(T), () => { var pair = author(); return (pair.Game, pair.Values); },
-                    boundary, (game, values) => atBoundary(game, (T)values), history);
+                    boundary, (game, values) => atBoundary(game, (T)values), history, scale);
 
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
             private static Dictionary<string, Recipe> RegisterRecipes()
@@ -43,6 +43,16 @@ namespace Crossing
                             Define(() => DuelChecks.AuthorShoreDispatch(compact, seat), "Before the selected worker orders a shore lot",
                                 (d, x) => x.Seat == seat && x.Compact == compact && x.Seed == (compact ? 615 : 68231) &&
                                     d.Tick == 1 + seat && x.Tick == d.Tick && d.AllActiveSeatsReady));
+                }
+                foreach (string family in new[] { "paid-field-production", "paid-shelter-production",
+                    "site-origin-and-witness", "paired-live-127", "paired-live-128", "paired-held-rows",
+                    "explicit-live-rows", "explicit-mixed-rows" })
+                {
+                    int sites = family switch { "paired-live-127" => 127, "paired-live-128" => 128, _ => 0 };
+                    recipes.Add("roster-wire-" + family, Define(() => DuelChecks.AuthorRosterWire(family, sites),
+                        "Occupied roster before paid claims or reported sites",
+                        (d, x) => DuelChecks.AtRosterWireCut(d, x, family, sites),
+                        scale:() => DuelChecks.RosterWireFixtureScale(family, sites)));
                 }
                 return recipes;
             }
@@ -113,7 +123,7 @@ namespace Crossing
                     !metadata.RootElement.TryGetProperty("archiveSha256", out var sha) ||
                     sha.ValueKind != JsonValueKind.String || sha.GetString() != Hash(bytes))
                     throw new InvalidDataException($"Changed situation archive for {id}.");
-                var cut = RecordedMatch.Read(bytes);
+                var cut = RecordedMatch.Read(bytes, recipe.Scale?.Invoke() ?? RidgeScale.Default);
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
                     cut.InputCount != (recipe.PreserveHistory ? 3 : 0))
                     throw new InvalidDataException($"Stale or mismatched situation {id}.");

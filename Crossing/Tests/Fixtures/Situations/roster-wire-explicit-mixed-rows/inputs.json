@@ -1,0 +1,10 @@
+{
+  "Family": "explicit-mixed-rows",
+  "PairedSites": 0,
+  "Seed": 68231,
+  "Seats": 8,
+  "Paired": false,
+  "Fog": true,
+  "MobileCapacity": 32767,
+  "SiteCapacity": 128
+}

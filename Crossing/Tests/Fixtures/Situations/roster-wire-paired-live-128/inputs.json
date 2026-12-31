@@ -1,0 +1,10 @@
+{
+  "Family": "paired-live-128",
+  "PairedSites": 128,
+  "Seed": 68231,
+  "Seats": 2,
+  "Paired": true,
+  "Fog": false,
+  "MobileCapacity": 32767,
+  "SiteCapacity": 128
+}

@@ -15,6 +15,30 @@
       "shore-dispatch-compact-0",
       "shore-dispatch-compact-1"
     ],
+    "ROSTER_WIRE.explicit-live-rows": [
+      "roster-wire-explicit-live-rows"
+    ],
+    "ROSTER_WIRE.explicit-mixed-rows": [
+      "roster-wire-explicit-mixed-rows"
+    ],
+    "ROSTER_WIRE.paid-field-production": [
+      "roster-wire-paid-field-production"
+    ],
+    "ROSTER_WIRE.paid-shelter-production": [
+      "roster-wire-paid-shelter-production"
+    ],
+    "ROSTER_WIRE.paired-held-rows": [
+      "roster-wire-paired-held-rows"
+    ],
+    "ROSTER_WIRE.paired-live-127": [
+      "roster-wire-paired-live-127"
+    ],
+    "ROSTER_WIRE.paired-live-128": [
+      "roster-wire-paired-live-128"
+    ],
+    "ROSTER_WIRE.site-origin-and-witness": [
+      "roster-wire-site-origin-and-witness"
+    ],
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ]

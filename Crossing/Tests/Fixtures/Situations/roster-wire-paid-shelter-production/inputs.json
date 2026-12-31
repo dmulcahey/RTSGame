@@ -1,0 +1,10 @@
+{
+  "Family": "paid-shelter-production",
+  "PairedSites": 0,
+  "Seed": 0,
+  "Seats": 3,
+  "Paired": false,
+  "Fog": true,
+  "MobileCapacity": 16,
+  "SiteCapacity": 2
+}
