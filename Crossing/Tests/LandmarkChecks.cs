@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -68,13 +69,14 @@ namespace Crossing
 
         private static (Duel Game, int Unit, int Near, int Far, int Lot) ProjectRoad(
             int seat, Hull kind, Hull payload = Hull.Radiator, bool fog = false, bool river = false, bool solo = false,
-            bool firstExit = false,RidgeMap? survey = null)
+            bool firstExit = false,RidgeMap? survey = null,bool disconnected=false)
         {
             bool custodians = kind == Hull.Procession;
             // Both widths see a contested field installation. Ordinary haul
             // controls stay on their original unmodified production draw.
-            var map=survey ?? (river ? PassageBoard(m=>FieldSlot(m,i=>ClearFreightSpan(m,i))>=0,
-                "freight handoff",seat==1,ProjectSeed) : RidgeMap.Generate(ProjectSeed));
+            var map=survey ?? (river ? Scenario.Situation.Proposals(PassageBoard(
+                m=>FreightFootings(m.ForDeployment(),seat,payload).Any(),
+                "dry freight handoff with two usable bridge faces",seat==1,ProjectSeed)) : RidgeMap.Generate(ProjectSeed));
             var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;
@@ -90,23 +92,30 @@ namespace Crossing
                 var home=d.View(seat);
                 return ConcourseRoad(d,seat,home.Layout,home.HomePad);
             }
-            var (unit,near,far,lot)=FreightRoad(d,seat,payload,river,firstExit);
+            var (unit,near,far,lot)=FreightRoad(d,seat,payload,river,firstExit,disconnected);
             return (d,unit,near,far,lot);
         }
 
         private static (int Unit,int Near,int Far,int Lot) FreightRoad(Duel d,int seat,Hull payload,
-            bool river=false,bool firstExit=false)
+            bool river=false,bool firstExit=false,bool disconnected=false)
         {
             const Hull station=Hull.Crane, kind=Hull.Mover;
             var initial=d.View(seat);
             var ground=initial.Layout;
             int pad=initial.HomePad,pitch=RidgeMap.ReliefPitch;
-            var footing=river?FreightFooting(ground,seat,payload):default;
+            var footing=river ? FreightFootings(ground,seat,payload).FirstOrDefault(f=>
+                d.IndustrialFootprintClear(f.Crane) && d.IndustrialFootprintClear(f.Lot) &&
+                d.OpenProjectStand(Hull.Worker,f.FirstFace.X,f.FirstFace.Y) &&
+                d.OpenProjectStand(Hull.Worker,f.SecondFace.X,f.SecondFace.Y) &&
+                Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(f.Crane,kind,i))
+                    .Any(p=>d.OpenProjectStand(kind,p.X,p.Y) && !RidgeConvoy.Blocks(f.Lot,kind,p.X,p.Y))) : default;
+            if(river && footing.Lot.Kind!=payload)
+                throw new InvalidOperationException($"No occupied dry freight footing at home {pad} for {ground.Code}");
             // Translate the crane pair on actual ground assigned to this
             // player. Preserve the 50 m haul and both possible loading sides.
             // Packing and reversal need a clear hook. The participant's
             // starting district can lack room for both cranes and a yard.
-            foreach(var home in Enumerable.Range(0,firstExit && !river ? ground.ActivePads : 1)
+            foreach(var home in Enumerable.Range(0,(firstExit || disconnected) && !river ? ground.ActivePads : 1)
                 .Select(i=>ground.Pad((pad+i)%ground.ActivePads)))
             for(int ring=0;ring<=HomeDepth/pitch;ring++)
             for(int dx=-ring;dx<=ring;dx++)
@@ -124,17 +133,27 @@ namespace Crossing
                 var lotSite=river?footing.Lot:new RidgeSite(0,seat,payload,px+sign*18000,py,scale:d.Scale);
                 if(!ground.Fits(lotSite) || !d.IndustrialFootprintClear(lotSite) || a.Overlaps(lotSite) ||
                     RidgeActions.LiftReach(b.X,b.Y,lotSite.X,lotSite.Y)) continue;
+                if(river && (lotSite.Overlaps(b) ||
+                    ground.MeetsLanding(footing.Span,ground.SpanNearY(footing.Span),ground.SpanFarY(footing.Span),b) ||
+                    RidgeConvoy.Blocks(b,Hull.Worker,footing.FirstFace.X,footing.FirstFace.Y) ||
+                    RidgeConvoy.Blocks(b,Hull.Worker,footing.SecondFace.X,footing.SecondFace.Y))) continue;
                 var cranes=ground.Structures.Append(a).Append(b);
                 var roads=ground.WithSites(cranes.Append(lotSite).ToArray(),ground.Supports);
                 // A legal departure footprint can still strand the packed shop.
                 // Test the loaded corridor after the lot leaves the live terrain.
-                var loaded=river || firstExit ? null : ground.WithSites(cranes.ToArray(),ground.Supports);
+                var loaded=river || firstExit && !disconnected ? null : ground.WithSites(cranes.ToArray(),ground.Supports);
                 for(int i=0;i<RidgeSite.ExitCount;i++)
                 {
                     var point=RidgeConvoy.Door(a,kind,i);
                     if((!river && point.Y>=py) || !RidgeConvoy.Fits(roads,kind,point.X,point.Y) ||
-                        !d.OpenProjectStand(kind,point.X,point.Y)) continue;
-                    if(loaded!=null && !FreightLaneClear(loaded,point,lotSite,b)) continue;
+                        !d.OpenProjectStand(kind,point.X,point.Y) ||
+                        river && !RidgeActions.LiftReach(a.X,a.Y,point.X,point.Y)) continue;
+                    if(loaded!=null)
+                    {
+                        bool clear=FreightLaneClear(loaded,point,lotSite,b);
+                        if(disconnected ? clear || !RidgeActions.LiftReach(a.X,a.Y,point.X,point.Y) ||
+                            !FreightReceiverDisconnected(loaded,point,b) : !clear) continue;
+                    }
                     int near=d.StageLandmarkActor(seat,station,a.X,a.Y);
                     int far=d.StageLandmarkActor(seat,station,b.X,b.Y);
                     int lot=d.StageLandmarkActor(seat,payload,lotSite.X,lotSite.Y);
@@ -190,42 +209,58 @@ namespace Crossing
 
         // Lift the shop from one of the actual dry shoes. The opposite
         // contractor needs the work face at its own surveyed latitude.
-        private static (RidgeSite Crane,RidgeSite Lot) FreightFooting(RidgeMap ground,int seat,Hull payload)
+        private static IEnumerable<(int Span,RidgeSite Crane,RidgeSite Lot,(int X,int Y) FirstFace,(int X,int Y) SecondFace)>
+            FreightFootings(RidgeMap ground,int seat,Hull payload)
         {
             const int reach=RidgeActions.CraneReach;
-            int half=ground.Scale.Site(payload).HalfX;
+            var size=ground.Scale.Site(payload);
+            int half=Math.Min(size.HalfX,size.HalfY);
             for(int span=ground.PublicCount;span<ground.SpanCount;span++)
             {
                 if(!ClearFreightSpan(ground,span)) continue;
                 int near=ground.SpanNearY(span),far=ground.SpanFarY(span);
-                int lip=ground.FullHalfWidth(span)+ground.Scale.Site(payload).HalfY-1;
+                int width=ground.FullHalfWidth(span),lip=width+Math.Max(size.HalfX,size.HalfY)-1;
                 var west=CrewStand(ground,span,0);
                 var east=CrewStand(ground,span,1);
+                var a=ground.BridgeAnchor(span,0);
+                var b=ground.BridgeAnchor(span,1);
+                double dx=b.X-(double)a.X,dy=b.Y-(double)a.Y,length=Math.Sqrt(dx*dx+dy*dy);
+                double c=dx/length,s=dy/length;
+                (int X,int Y) Along((int X,int Y) p,int forward,int across) =>
+                    (p.X+(int)Math.Round(c*forward-s*across),p.Y+(int)Math.Round(s*forward+c*across));
                 foreach(int end in new[]{0,1})
-                foreach(int shift in new[]{0,lip,-lip})
-                foreach(int inset in new[]{half-1,half/2,0})
+                foreach(int shift in new[]{0,width/2,-width/2,width,-width,lip,-lip})
+                foreach(int inset in new[]{half-1,half/2,0,-half/2})
                 {
-                    var shoe=ground.BridgeAnchor(span,end);
+                    var shoe=end==0 ? a : b;
                     int sign=end==0 ? -1 : 1;
-                    var lot=new RidgeSite(0,seat,payload,shoe.X+sign*inset,shoe.Y+shift,scale:ground.Scale);
+                    var point=Along(shoe,sign*inset,shift);
+                    var lot=new RidgeSite(0,seat,payload,point.X,point.Y,scale:ground.Scale);
                     if(!ground.MeetsLanding(span,near,far,lot) || !ground.Fits(lot)) continue;
-                    for(int dy=-reach;dy<=reach;dy+=RidgeMap.ReliefPitch)
+                    for(int cross=-reach;cross<=reach;cross+=RidgeMap.ReliefPitch)
                     {
-                        int dx=(int)Math.Sqrt((long)reach*reach-(long)dy*dy);
-                        var crane=new RidgeSite(0,seat,Hull.Crane,lot.X+sign*dx,lot.Y+dy,scale:ground.Scale);
-                        if(crane.Overlaps(lot) || !ground.Fits(crane) || ground.MeetsLanding(span,near,far,crane) ||
+                        int away=(int)Math.Sqrt((long)reach*reach-(long)cross*cross);
+                        var at=Along(point,sign*away,cross);
+                        var crane=new RidgeSite(0,seat,Hull.Crane,at.X,at.Y,scale:ground.Scale);
+                        if(!RidgeActions.LiftReach(crane.X,crane.Y,lot.X,lot.Y) || crane.Overlaps(lot) ||
+                            !ground.Fits(crane) || ground.MeetsLanding(span,near,far,crane) ||
                             RidgeConvoy.Blocks(crane,Hull.Worker,west.X,west.Y) ||
                             RidgeConvoy.Blocks(crane,Hull.Worker,east.X,east.Y)) continue;
                         for(int i=0;i<RidgeSite.ExitCount;i++)
                         {
                             var p=RidgeConvoy.Door(crane,Hull.Mover,i);
-                            if(!RidgeConvoy.Blocks(lot,Hull.Mover,p.X,p.Y) &&
-                                RidgeConvoy.Fits(ground,Hull.Mover,p.X,p.Y)) return (crane,lot);
+                            if(RidgeActions.LiftReach(crane.X,crane.Y,p.X,p.Y) &&
+                                !RidgeConvoy.Blocks(crane,Hull.Mover,p.X,p.Y) &&
+                                !RidgeConvoy.Blocks(lot,Hull.Mover,p.X,p.Y) &&
+                                RidgeConvoy.Fits(ground,Hull.Mover,p.X,p.Y))
+                            {
+                                yield return (span,crane,lot,west,east);
+                                break;
+                            }
                         }
                     }
                 }
             }
-            throw new InvalidOperationException($"No dry shop and clear work faces on {ground.Code}");
         }
 
         // This fixture needs a straight, reversible approach between the cranes,
@@ -245,6 +280,29 @@ namespace Crossing
                     loaded.Fits(pad) && !RidgeConvoy.Blocks(pad,truck,goal.X,goal.Y));
             }
             return false;
+        }
+
+        // The blocked fixture needs more than a missing straight leg.
+        // Even a freely turning truck must have no route to the crane's
+        // hook positions. An incomplete search cannot select this fixture.
+        private static bool FreightReceiverDisconnected(RidgeMap map,(int X,int Y) start,RidgeSite receiver)
+        {
+            const Hull truck=Hull.Mover;
+            const int reach=RidgeActions.CraneReach;
+            bool Unreachable((int X,int Y) point) =>
+                !RidgeActions.LiftReach(receiver.X,receiver.Y,point.X,point.Y) ||
+                RidgeConvoy.PlanLeg(null,map,truck,start.X,start.Y,point.X,point.Y).Resolution==
+                    Battlefield.RouteResolution.Unreachable;
+            if(RidgeActions.LiftReach(receiver.X,receiver.Y,start.X,start.Y) ||
+                !Enumerable.Range(0,RidgeSite.ExitCount).All(i=>Unreachable(RidgeConvoy.Door(receiver,truck,i))))
+                return false;
+            int points=(int)Math.Ceiling(2*Math.PI*reach/RidgeSite.Access);
+            return Enumerable.Range(0,points).All(i=>
+            {
+                double angle=i*2*Math.PI/points;
+                return Unreachable((receiver.X+(int)Math.Round((reach-1)*Math.Cos(angle)),
+                    receiver.Y+(int)Math.Round((reach-1)*Math.Sin(angle))));
+            });
         }
 
         private static void ProjectOp(Duel d, int seat, int id, FieldOp op, int target = 0) =>
@@ -340,13 +398,14 @@ namespace Crossing
             var working = Actor(d, seat, id).Detail;
             Require(working.Mode == FieldOp.Pack && working.Left == pack.Left - 1,
                 "Losing the remote crane interrupted a local lift");
-            var hook = Actor(d, seat, near);
-            int rival = d.StageLandmarkActor(1 - seat, Hull.Heavy, hook.X + (seat == 0 ? 11500 : -11500), hook.Y);
+            int hookHealth=Actor(d,seat,near).Health;
+            int rival=d.StageSiege(near);
             Order(d, 1 - seat, Maneuver.Stance, rival, (int)FirePolicy.Hold);
             d.Step();
             var paused = Actor(d, seat, id);
             Require(paused.RouteHeld && paused.Detail.Mode == FieldOp.Pack && paused.Detail.Left == working.Left &&
-                paused.Standby == Standby.NoReceiver, "Cautious lift ran under a visible gun");
+                paused.Standby == Standby.NoReceiver && Actor(d,seat,near).Health==hookHealth,
+                "Cautious lift ran under a held gun or the crane took damage");
             ProjectOp(d, seat, id, FieldOp.Return);
             var reverse = Actor(d, seat, id).Detail;
             Require(reverse.Mode == FieldOp.Unload && reverse.Returning && reverse.Load == 0 &&
@@ -436,19 +495,22 @@ namespace Crossing
                 d.View(seat).Layout.Structures.Count(s => s.Id == lot) == 1, "Shop identity, damage or release");
         }
 
-        // On this survey the first fitting departure can load, but cannot
-        // deliver. Keep the cargo recoverable by a deliberate local return.
+        // Select an independently checked inaccessible receiver, then keep
+        // the packed cargo recoverable by a deliberate local return.
         private static void UnsafeFreightCheck()
         {
-            var (d,id,near,far,lot)=ProjectRoad(0,Hull.Mover,firstExit:true);
+            var (d,id,near,far,lot)=ProjectRoad(0,Hull.Mover,disconnected:true);
             var shop=Actor(d,0,lot);
             var start=Actor(d,0,id);
             DispatchShop(d,0,id,lot);
             var held=Actor(d,0,id);
+            Require(FreightReceiverDisconnected(d.View(0).Layout,(held.X,held.Y),new RidgeSite(Actor(d,0,far))),
+                "Occupied field did not preserve the disconnected receiving crane");
             Require(held.RouteHeld && held.Standby==Standby.Unsafe && held.Detail.Load==lot &&
                 held.Detail.Offline && held.Detail.Mode==FieldOp.None && held.Detail.Destination==far &&
-                At(held,(start.X,start.Y)) && RejectProject(d,0,id,FieldOp.Relocate,far),
+                At(held,(start.X,start.Y)),
                 "Unreachable receiving crane moved or discarded the packed shop");
+            Require(RejectProject(d,0,id,FieldOp.Relocate,far),"Accepted a shipment to the disconnected crane");
             ProjectOp(d,0,id,FieldOp.Return);
             d.Step();
             var lift=Actor(d,0,id).Detail;
