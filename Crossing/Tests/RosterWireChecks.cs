@@ -296,9 +296,11 @@ namespace Crossing
 
         // Staged identity exhaustion, independent of the population and
         // elapsed match duration. Never materialize the intervening roster.
-        internal void CheckSiteSequence()
+        internal byte[] CheckSiteSequence()
         {
             using var edit=new Scenario.Edit(this);
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
             for(int i=0;i<nextId.Length;i++)
             {
                 int limit=int.MaxValue-nextId.Length;
@@ -308,9 +310,17 @@ namespace Crossing
                     !RidgeCapacity.Issued(last,nextId) || RidgeCapacity.Issued(nextId[i],nextId))
                     throw new InvalidOperationException("Last actor lifetime changed.");
                 try { _=AllocateId(i); }
-                catch(InvalidOperationException e) when(e.Message=="Actor identity exhausted.") { continue; }
+                catch(InvalidOperationException e) when(e.Message=="Actor identity exhausted.")
+                {
+                    writer.Write(last);
+                    writer.Write(nextId[i]);
+                    writer.Write(true);
+                    continue;
+                }
                 throw new InvalidOperationException("Reused terminal actor lifetime.");
             }
+            writer.Flush();
+            return bytes.ToArray();
         }
     }
 
@@ -372,7 +382,8 @@ namespace Crossing
 
         private static void PaidRosterClaims()
         {
-            var d=LoadRosterWire("paid-shelter-production");
+            const string recipe="roster-wire-paid-shelter-production";
+            var d=LoadRosterWire("paid-shelter-production",out var inputs,startGameplay:false);
             var scale=d.Scale;
             var profile=scale.Profile;
             var rules=d.Config;
@@ -384,10 +395,12 @@ namespace Crossing
             int passenger=Own(d,0,Hull.Worker).Id;
             int[] fieldIds=d.View(0).Units.Where(c=>c.Seat==0 && RidgeStats.Mobile(c.Kind))
                 .Select(c=>c.Id).Where(id=>id!=passenger).OrderBy(id=>id).ToArray();
-            d.StageDoor(hq,passenger);
-            Order(d,0,Maneuver.HoldPost,hq,1);
-            Order(d,0,Maneuver.Shelter,passenger,hq);
-            Until(d,4*Rate,()=>d.View(0).Residents.Length==1,"Missing roster fixture passenger");
+            using(Scenario.TimedGameplay(d,"shelter"))
+            {
+                Order(d,0,Maneuver.HoldPost,hq,1);
+                Order(d,0,Maneuver.Shelter,passenger,hq);
+                Until(d,4*Rate,()=>d.View(0).Residents.Length==1,"Missing roster fixture passenger");
+            }
 
             // A 14-per-side physical profile supplies nine mobile places
             // on three seats. It can hold the live crew, not an added ticket.
@@ -395,8 +408,11 @@ namespace Crossing
             Require(undersized.Fits(ShelterPacket(d,0)),"Smaller control lost the last live crew");
             d.StartWatchActivity();
             int stock=d.View(0).Stock;
-            Require(d.Apply(0,train) && !d.Apply(0,train),"Last or first excess worker order");
-            d.Step();
+            using(Scenario.TimedGameplay(d,"first-paid-worker"))
+            {
+                Require(d.Apply(0,train) && !d.Apply(0,train),"Last or first excess worker order");
+                d.Step();
+            }
             var checkpoint=d.SaveState();
             var view=ShelterPacket(d,0);
             void CheckMixed(DuelView owner)
@@ -437,7 +453,8 @@ namespace Crossing
             int builder=Own(d,0,Hull.Worker).Id;
             var lot=OpportunityTower(d.View(0),Own(d,0,Hull.Base),builder,null,out _)
                 ?? throw new InvalidOperationException("No reachable site for the paid dispatch");
-            Order(d,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            using(Scenario.TimedGameplay(d,"paid-dispatch"))
+                Order(d,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
             var reserved=ShelterPacket(d,0);
             var buildingRows=reserved.Units.Where(c=>c.Seat==0 && !RidgeStats.Mobile(c.Kind)).ToArray();
             var dispatched=reserved.Units.Single(c=>c.Id==builder);
@@ -451,10 +468,15 @@ namespace Crossing
             Require(RidgeCapacity.SiteCount(dispatch.View(0))==3,"Missing excess site control");
             RejectRecording(()=>Duel.RestoreState(dispatch.SaveState(),scale),"dispatch plus two saved sites");
             RejectRecording(()=>SeatPacket(dispatch.View(0)),"dispatch plus two published sites");
-            CheckTowerFoundation(Duel.RestoreState(checkpoint,scale),hq,builder);
+            var foundation=Duel.RestoreState(checkpoint,scale);
+            Scenario.Situation.CompareDirect(recipe,inputs,foundation,"paid-foundation",() =>
+                (WireCommandEvidence(CheckTowerFoundation(foundation,hq,builder)),1),validEndReport:true);
 
-            Order(d,0,Maneuver.Evacuate,hq,passenger);
-            Until(d,4*Rate,()=>d.View(0).Units.Any(c=>c.Id==passenger),"Missing roster fixture return");
+            using(Scenario.TimedGameplay(d,"evacuation"))
+            {
+                Order(d,0,Maneuver.Evacuate,hq,passenger);
+                Until(d,4*Rate,()=>d.View(0).Units.Any(c=>c.Id==passenger),"Missing roster fixture return");
+            }
             Console.WriteLine("PASS compact mixed roster: 8 field, 1 housed, 1 paid, 1 complete site; reserved site and undersized profile checked");
 
             // Stage one casualty, then pay for the replacement through
@@ -463,7 +485,8 @@ namespace Crossing
             var replacement=d; // Only the original carries its recording provenance.
             int victim=Own(replacement,0,Hull.Patrol).Id;
             replacement.DamagePost(victim,0);
-            replacement.Step();
+            using(Scenario.TimedGameplay(replacement,"casualty"))
+                replacement.Step();
             var before=replacement.View(0);
             Require(RidgeRecruitment.From(before).Occupied==9 && before.ReportedContact(victim)==null,
                 "Casualty did not release a physical slot");
@@ -472,28 +495,46 @@ namespace Crossing
             // This reduced physical profile owns its recording. Automatic
             // scenario bundles are read under the installed profile.
             using var recording=replacement.Record(watch:true);
-            Require(replacement.Apply(0,train) && replacement.View(0).Stock==before.Stock-rules.Price(Hull.Worker),
-                "Could not purchase a replacement after loss");
-            Require(RidgeRecruitment.From(replacement.View(0)).Queued==2,
-                "Lost a paid job while replacing a casualty");
-            Until(replacement,2*rules.Duration(Hull.Worker)+10*Duel.Rate,
-                ()=>RidgeRecruitment.From(replacement.View(0)).Live==10,"Paid replacement never entered play");
-            var ready=ShelterPacket(replacement,0);
-            Require(RidgeRecruitment.From(ready).Queued==0 && RidgeRecruitment.From(ready).Full &&
-                ready.Units.Count(c=>c.Seat==0 && c.Kind==Hull.Worker)==rules.StartingWorkers+2,
-                "Paid replacement duplicated or missing after deployment");
-            var archive=recording.Capture().Encode();
-            RejectRecording(()=>RecordedMatch.Read(archive),"compact roster under the installed profile");
-            var read=RecordedMatch.Read(archive,scale,rules);
-            read.Verify();
-            Require(read.Encode().SequenceEqual(archive),"Paid roster changed on compact replay");
+            Scenario.Situation.CompareDirect(recipe,inputs,replacement,"paid-replacement",() =>
+            {
+                using(Scenario.TimedGameplay(replacement,"paid-replacement"))
+                {
+                    Require(replacement.Apply(0,train) && replacement.View(0).Stock==before.Stock-rules.Price(Hull.Worker),
+                        "Could not purchase a replacement after loss");
+                    Require(RidgeRecruitment.From(replacement.View(0)).Queued==2,
+                        "Lost a paid job while replacing a casualty");
+                    Until(replacement,2*rules.Duration(Hull.Worker)+10*Duel.Rate,
+                        ()=>RidgeRecruitment.From(replacement.View(0)).Live==10,"Paid replacement never entered play");
+                    var ready=ShelterPacket(replacement,0);
+                    Require(RidgeRecruitment.From(ready).Queued==0 && RidgeRecruitment.From(ready).Full &&
+                        ready.Units.Count(c=>c.Seat==0 && c.Kind==Hull.Worker)==rules.StartingWorkers+2,
+                        "Paid replacement duplicated or missing after deployment");
+                }
+                using var verification=Scenario.TimingVerification();
+                var archive=recording.Capture().Encode();
+                RejectRecording(()=>RecordedMatch.Read(archive),"compact roster under the installed profile");
+                var read=RecordedMatch.Read(archive,scale,rules);
+                read.Verify();
+                Require(read.Encode().SequenceEqual(archive),"Paid roster changed on compact replay");
+                return (archive,recording.InputCount);
+            },validEndReport:true);
             Console.WriteLine("PASS per-seat paid roster, reserved sites, deployed replacement and restore");
         }
 
         // The original dispatch exercises reserved claims. Give the later
         // foundation its own vacant lot and legal nearby construction stand
         // without modifying the mixed cut or its blocked/excess controls.
-        private static void CheckTowerFoundation(Duel branch,int hq,int builder)
+        private static byte[] WireCommandEvidence(Directive order)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            DirectiveCodec.Write(writer,order);
+            writer.Write(true);
+            writer.Flush();
+            return bytes.ToArray();
+        }
+
+        private static Directive CheckTowerFoundation(Duel branch,int hq,int builder)
         {
             const int seat=0;
             var before=branch.View(seat);
@@ -506,7 +547,9 @@ namespace Crossing
             var stand=RidgeSiting.WorkFaces(before.Layout,site).First(p=>VacantFace(site,p));
             branch.StageReach(builder,stand);
 
-            Order(branch,seat,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            var place=new Directive(Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            using var gameplay=Scenario.TimedGameplay(branch,"paid-foundation");
+            Scenario.Order(branch,seat,place);
             var reserved=ShelterPacket(branch,seat);
             var order=reserved.Units.Single(c=>c.Id==builder);
             Require(order.Placement && order.FoundationId==0 && !order.RouteHeld &&
@@ -536,11 +579,15 @@ namespace Crossing
                 owner.Live==owner.Complete+1 && owner.Housed==1 && owner.Queued==tickets && owner.ActorTicks>0 &&
                 claims.SiteClaims==2 && RidgeCapacity.SiteCount(view)==2 && claims.Queued==tickets,
                 "A paid foundation was counted as a completed site, an unstarted reservation, or a second charge");
-            var cut=branch.SaveState();
-            var restored=Duel.RestoreState(cut,branch.Scale);
-            Require(SeatPacket(branch.View(seat)).SequenceEqual(SeatPacket(restored.View(seat))),
-                "Occupied foundation changed on restore");
+            using(Scenario.TimingVerification())
+            {
+                var cut=branch.SaveState();
+                var restored=Duel.RestoreState(cut,branch.Scale);
+                Require(SeatPacket(branch.View(seat)).SequenceEqual(SeatPacket(restored.View(seat))),
+                    "Occupied foundation changed on restore");
+            }
             Console.WriteLine("PASS paid tower foundation replaces its reservation; active, funded and restored claims agree");
+            return place;
         }
 
         // The production parser must validate the byte span before any
@@ -663,7 +710,9 @@ namespace Crossing
         // Loss of a real allied witness leaves a dated, unselectable memory.
         // A secret demolition and an unchanged building have identical
         // reports until the viewer actually sees the lot again.
-        private static void LostSiteWitness(Duel game,int owner,RidgeSite[] history)
+        private const string SiteWitnessRecipe="roster-wire-site-origin-and-witness";
+
+        private static void LostSiteWitness(Duel game,RosterWireInputs inputs,int owner,RidgeSite[] history)
         {
             const int viewer=0,donor=1;
             var lot=ScaleLot(game,Hull.Depot,5700,137,owner);
@@ -673,7 +722,8 @@ namespace Crossing
             var eye=Own(game,viewer,Hull.Worker);
             Require(game.View(viewer).ReportedContact(id)==null,"Shared sight control is already exposed");
             game.StageReach(scout.Id,near);
-            game.Step();
+            using(Scenario.TimedGameplay(game,"acquire-witness"))
+                game.Step();
             var prior=game.View(viewer);
             byte[] held=SeatPacket(prior,out var joined);
             var storedIds=history.Select(row=>row.Id).ToHashSet();
@@ -685,8 +735,10 @@ namespace Crossing
                 !game.View(donor).Layout.Structures.Any(row=>storedIds.Contains(row.Id)),
                 "Shared sight omitted a live witness or published another seat's private history");
             using var capture=Scenario.Record(game,watch:true);
+            Scenario.Situation.CompareBranch(SiteWitnessRecipe,game,"revoke-and-rescout");
             int before=capture.InputCount;
-            Scenario.Order(game,donor,new Directive(Maneuver.Concede));
+            using(Scenario.TimedGameplay(game,"revoke-witness"))
+                Scenario.Order(game,donor,new Directive(Maneuver.Concede));
             var lost=game.View(viewer);
             var updated=SeatPacket(lost,out var fresh);
             var mark=fresh.KnownBuildings.ToArray().Single(b=>b.Id==id);
@@ -716,32 +768,47 @@ namespace Crossing
             // A new hostile at the departed donor's last position is a
             // positive contact for its owner only, including after seek.
             var unseen=recording.Fork(game.Tick);
-            var arrival=Own(unseen,owner,Hull.Worker);
-            unseen.StageReach(arrival.Id,near);
-            unseen.Step();
-            var after=unseen.View(viewer);
-            Require(unseen.View(owner).ReportedContact(arrival.Id)!=null &&
-                after.ReportedContact(arrival.Id)==null && after.ReportedContact(id)==null &&
-                after.KnownBuildings.ToArray().Single(b=>b.Id==id).LastSeenTick==prior.Tick,
-                "Departed donor revealed a new arrival or refreshed its older report");
-            end.StrikeSite(id);
-            game.Step();
-            end.Step();
-            Require(end.View(owner).ReportedContact(id)==null && game.View(owner).ReportedContact(id)!=null &&
-                SeatPacket(game.View(viewer)).SequenceEqual(SeatPacket(end.View(viewer))) &&
-                game.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark) &&
-                end.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark),
-                "Secret demolition changed a private packet");
-            game.StageReach(eye.Id,near);
-            end.StageReach(eye.Id,near);
-            game.Step();
-            end.Step();
-            Require(game.View(viewer).ReportedContact(id)!=null &&
-                game.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id && b.VisibleNow) &&
-                !end.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id) &&
-                !end.View(viewer).Layout.Structures.Any(row=>row.Id==id) &&
-                held.SequenceEqual(SeatPacket(prior)) && updated.SequenceEqual(SeatPacket(lost)),
-                "Lawful rescout failed to disprove a report or rewrote an earlier cut");
+            Scenario.Situation.CompareDirect(SiteWitnessRecipe,inputs,unseen,"hidden-arrival",() =>
+            {
+                var arrival=Own(unseen,owner,Hull.Worker);
+                unseen.StageReach(arrival.Id,near);
+                using(Scenario.TimedGameplay(unseen,"hidden-arrival"))
+                    unseen.Step();
+                var after=unseen.View(viewer);
+                Require(unseen.View(owner).ReportedContact(arrival.Id)!=null &&
+                    after.ReportedContact(arrival.Id)==null && after.ReportedContact(id)==null &&
+                    after.KnownBuildings.ToArray().Single(b=>b.Id==id).LastSeenTick==prior.Tick,
+                    "Departed donor revealed a new arrival or refreshed its older report");
+                return (SeatPacket(after),0);
+            },validEndReport:true);
+
+            Scenario.Situation.CompareDirect(SiteWitnessRecipe,inputs,end,"hidden-demolition-and-rescout",() =>
+            {
+                end.StrikeSite(id);
+                using(Scenario.TimedGameplay(game,"unseen-intact"))
+                    game.Step();
+                using(Scenario.TimedGameplay(end,"unseen-demolition"))
+                    end.Step();
+                var hidden=SeatPacket(end.View(viewer));
+                Require(end.View(owner).ReportedContact(id)==null && game.View(owner).ReportedContact(id)!=null &&
+                    SeatPacket(game.View(viewer)).SequenceEqual(hidden) &&
+                    game.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark) &&
+                    end.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark),
+                    "Secret demolition changed a private packet");
+                game.StageReach(eye.Id,near);
+                end.StageReach(eye.Id,near);
+                using(Scenario.TimedGameplay(game,"rescout-intact"))
+                    game.Step();
+                using(Scenario.TimedGameplay(end,"rescout-demolition"))
+                    end.Step();
+                Require(game.View(viewer).ReportedContact(id)!=null &&
+                    game.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id && b.VisibleNow) &&
+                    !end.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id) &&
+                    !end.View(viewer).Layout.Structures.Any(row=>row.Id==id) &&
+                    held.SequenceEqual(SeatPacket(prior)) && updated.SequenceEqual(SeatPacket(lost)),
+                    "Lawful rescout failed to disprove a report or rewrote an earlier cut");
+                return (hidden,0);
+            },validEndReport:true);
             Console.WriteLine($"PASS allied witness {id}, private date, revocation, seek, hidden demolition and rescout");
         }
 
@@ -815,6 +882,8 @@ namespace Crossing
             }
             Scenario.Record(game);
             CommitRoster(game);
+            if(family=="paid-shelter-production")
+                game.StageDoor(Own(game,0,Hull.Base).Id,Own(game,0,Hull.Worker).Id);
             var view=game.View(0);
             return (game,new RosterWireInputs(family,pairedSites,game.SourceSeed,game.SeatCount,
                 view.Paired,game.Config.Fog,profile.Mobile,profile.Sites));
@@ -848,16 +917,21 @@ namespace Crossing
                 game.Scale.Profile.Identity==profile.Identity && inputs.MobileCapacity==profile.Mobile &&
                 inputs.SiteCapacity==profile.Sites && view.Residents.Length==0 &&
                 (!paid || (game.Config.Capacity==10 && game.Config.SiteLimit==2 &&
-                    (family!="paid-shelter-production" || game.Config.Bunks==1) &&
+                    (family!="paid-shelter-production" || game.Config.Bunks==1 && game.StagedSource &&
+                        Own(game,0,Hull.Worker).Veteran==1) &&
                     view.Units.Count(c=>c.Seat==0 && RidgeStats.Mobile(c.Kind))==9)) &&
                 view.Units.Count(c=>c.Seat==0 && !RidgeStats.Mobile(c.Kind))==1 &&
                 view.Units.Where(c=>c.Seat==0).All(c=>c.Jobs.Length==0);
         }
 
-        private static Duel LoadRosterWire(string family,int pairedSites=0)
+        private static Duel LoadRosterWire(string family,int pairedSites=0) =>
+            LoadRosterWire(family,out _,startGameplay:true,pairedSites);
+
+        private static Duel LoadRosterWire(string family,out RosterWireInputs inputs,bool startGameplay,int pairedSites=0)
         {
-            var (game,inputs)=Scenario.Situation.Load<RosterWireInputs>("roster-wire-"+family);
-            Require(AtRosterWireCut(game,inputs,family,pairedSites),"Changed roster wire situation");
+            var (game,cut)=Scenario.Situation.Load<RosterWireInputs>("roster-wire-"+family,startGameplay);
+            Require(AtRosterWireCut(game,cut,family,pairedSites),"Changed roster wire situation");
+            inputs=cut;
             return game;
         }
 
@@ -865,7 +939,7 @@ namespace Crossing
         {
             const int count=RidgeCapacity.Participants, opponents=2;
             int remembered=checked(count*SiteRowExercise(RidgeCapacity.Default.Sites)+1);
-            var small=LoadRosterWire("site-origin-and-witness");
+            var small=LoadRosterWire("site-origin-and-witness",out var inputs,startGameplay:false);
             var rememberedOnly=small.StageHiddenRows(0,remembered);
             small.RefreshSiteRows();
             var saved=small.SaveState();
@@ -876,8 +950,9 @@ namespace Crossing
                 "Cold restore changed a seat's authorized deposit projection");
             Console.WriteLine("PASS cold private site layer and refusal of projected and mismatched yields");
             small.Recording!.Dispose();
-            LostSiteWitness(small,count-opponents,rememberedOnly);
-            small.CheckSiteSequence();
+            LostSiteWitness(small,inputs,count-opponents,rememberedOnly);
+            Scenario.Situation.CompareDirect(SiteWitnessRecipe,inputs,small,"terminal-site-identities",() =>
+                (small.CheckSiteSequence(),0),validEndReport:false);
         }
 
         private static void ExplicitLiveSiteRows()
