@@ -12,6 +12,10 @@ namespace Crossing
             for(int bank=0;bank<2;bank++) TacticalCrossing(bank);
         }
 
+        private sealed record CrossingStands(int HomeEnd,(int X,int Y) HomeCrew,(int X,int Y) RivalCrew,
+            (int X,int Y) Gun,(int X,int Y) Enemy,(int X,int Y) Guard,(int X,int Y) Load,
+            (int X,int Y) Exposed,(int X,int Y) Goal,(int X,int Y) Park,(int X,int Y) Observe);
+
         // Commit both legal openings first. An ambush in firing range is
         // intentionally invalid as an opening. Stage only the encounter,
         // then use the ordinary player orders and simulation ticks.
@@ -26,30 +30,89 @@ namespace Crossing
             settings[GridField("heavyVsGuard")]=200;
             settings[GridField("repairAmount")]=96;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
-            // The exercise needs an existing deck and a separately
-            // buildable bypass. Rank by actual endpoint travel, never ID.
-            (int Entry,int Link,int End,int First,int Far)? PairFor(RidgeMap m)
+            int rival=1-bank;
+            // Check the whole encounter in the actual deck frame. An open
+            // span does not certify the nearby ground, gun lines or withdrawal.
+            CrossingStands? Stands(RidgeMap m,int span,Duel? occupied)
+            {
+                int homeEnd=bank;
+                if(occupied!=null)
+                {
+                    var own=occupied.View(bank);
+                    var home=m.Pad(own.HomePad);
+                    homeEnd=RidgeBridgePermit.EndOf(m,span,home.X,home.Y);
+                }
+                int direction=homeEnd==0 ? -1 : 1;
+                var homeCrew=CrewStand(m,span,homeEnd);
+                var rivalCrew=CrewStand(m,span,1-homeEnd);
+                var nearGun=DeckStation(m,span,direction*6000);
+                var farGun=DeckStation(m,span,-direction*6000);
+                bool Fits(Hull kind,(int X,int Y) pt) => occupied!=null
+                    ? occupied.OpenProjectStand(kind,pt.X,pt.Y) : RidgeConvoy.Fits(m,kind,pt.X,pt.Y);
+                bool Line((int X,int Y) from,(int X,int Y) to)=>m.FireLine(from.X,from.Y,to.X,to.Y);
+                if(!Fits(Hull.Worker,homeCrew) || !Fits(Hull.Worker,rivalCrew) ||
+                    !Fits(Hull.Heavy,nearGun) || !Fits(Hull.Heavy,farGun) || !Line(nearGun,farGun)) return null;
+                int half=(int)Math.Ceiling(m.Spans[span].Length/2.0);
+                var park=DeckStation(m,span,direction*(half+RidgeSite.Access),LaneHalfWidth);
+                var watch=DeckStation(m,span,direction*(half+2*RidgeSite.Access),-LaneHalfWidth);
+                if(!Fits(Hull.Heavy,park) || !Fits(Hull.Heavy,watch) || !Line(watch,homeCrew)) return null;
+                int pitch=RidgeMap.ReliefPitch;
+                var goal=DeckStation(m,span,direction*20000);
+                if(!Fits(Hull.Worker,goal)) return null;
+                foreach(int lateral in new[]{0,-pitch,pitch,-2*pitch,2*pitch})
+                foreach(int edge in new[]{2200,-2200})
+                {
+                    var patrol=DeckStation(m,span,-direction*18000,lateral);
+                    var cargo=DeckStation(m,span,-direction*20500,lateral);
+                    var exposedWorker=DeckStation(m,span,-direction*18000,lateral+edge);
+                    if(!Fits(Hull.Patrol,patrol) || !Fits(Hull.Worker,cargo) || !Fits(Hull.Worker,exposedWorker) ||
+                        !Line(farGun,patrol) || !Line(patrol,exposedWorker) ||
+                        occupied!=null && (!occupied.TacticalProbeShot(bank,patrol,Hull.Worker,exposedWorker) ||
+                            !occupied.TacticalProbeSight(rival,Hull.Heavy,farGun,bank,Hull.Patrol,patrol))) continue;
+                    var primary=RidgeConvoy.Plan(m,Hull.Worker,cargo.X,cargo.Y,goal.X,goal.Y);
+                    if(primary!=null && Duel.CrossesDeck(m,span,cargo.X,cargo.Y,primary))
+                        return new CrossingStands(homeEnd,homeCrew,rivalCrew,nearGun,farGun,patrol,cargo,
+                            exposedWorker,goal,park,watch);
+                }
+                return null;
+            }
+
+            // The paid route must carry this same cargo from the same stand
+            // across a different deck once the first crossing is gone.
+            (int Entry,int Link,int End,int First,int Far,CrossingStands Stands)? PairFor(RidgeMap m,Duel? occupied=null)
             {
                 var candidates=from i in Enumerable.Range(0,m.PublicCount)
-                    where m.Open(i) && m.SpanNearY(i)==m.SpanFarY(i)
+                    where m.Open(i)
+                    let encounter=Stands(m,i,occupied)
+                    where encounter!=null
                     from j in Enumerable.Range(m.PublicCount,m.FieldCount)
                     from end in new[]{0,1}
-                    let a=m.BridgeAnchor(i,bank)
+                    let a=m.BridgeAnchor(i,encounter!.HomeEnd)
                     let b=m.BridgeAnchor(j,end)
-                    let c=m.BridgeAnchor(i,1-bank)
+                    let c=m.BridgeAnchor(i,1-encounter!.HomeEnd)
                     let e=m.BridgeAnchor(j,1-end)
                     orderby Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)+Math.Abs(c.X-e.X)+Math.Abs(c.Y-e.Y)
-                    select (i,j,end,a,c);
-                foreach(var (i,j,end,a,c) in candidates)
+                    select (i,j,end,encounter!);
+                foreach(var (i,j,end,encounter) in candidates)
                 foreach(int move in new[]{1,-1})
                 {
                     int first=m.SpanNearY(j)+move,far=m.SpanFarY(j)+move;
                     if(!m.CanBridge(j,first,far)) continue;
+                    var builder=RidgeBridgePermit.BridgeFace(m,j,end,first,far,Hull.Worker,0);
+                    if(!RidgeConvoy.Fits(m,Hull.Worker,builder.X,builder.Y) ||
+                        occupied!=null && !occupied.OpenProjectStand(Hull.Worker,builder.X,builder.Y)) continue;
                     var paid=m.WithGround(m.OpenMask.Without(i).With(j),j,first,m.ClearedMask,farY:far);
                     var exit=paid.Approach(j,end);
-                    var path=RidgeConvoy.Plan(paid,Hull.Worker,c.X,c.Y,exit.X,exit.Y);
-                    if(path!=null && Duel.CrossesDeck(paid,j,c.X,c.Y,path) &&
-                        RidgeConvoy.Plan(paid,Hull.Worker,exit.X,exit.Y,a.X,a.Y)!=null) return (i,j,end,first,far);
+                    if(!RidgeConvoy.Fits(paid,Hull.Patrol,exit.X,exit.Y) ||
+                        occupied!=null && (!occupied.OpenProjectStand(Hull.Worker,exit.X,exit.Y) ||
+                            !occupied.OpenProjectStand(Hull.Patrol,exit.X,exit.Y))) continue;
+                    var cargo=encounter.Load;
+                    var path=RidgeConvoy.Plan(paid,Hull.Worker,cargo.X,cargo.Y,exit.X,exit.Y);
+                    if(path!=null && Duel.CrossesDeck(paid,j,cargo.X,cargo.Y,path) &&
+                        RidgeConvoy.Plan(paid,Hull.Worker,exit.X,exit.Y,encounter.HomeCrew.X,encounter.HomeCrew.Y)!=null &&
+                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Gun.X,encounter.Gun.Y,encounter.Park.X,encounter.Park.Y)!=null &&
+                        RidgeConvoy.Plan(paid,Hull.Heavy,encounter.Enemy.X,encounter.Enemy.Y,encounter.Observe.X,encounter.Observe.Y)!=null)
+                        return (i,j,end,first,far,encounter);
                 }
                 return null;
             }
@@ -64,10 +127,9 @@ namespace Crossing
             var live=d.View(bank);
             var map=live.Layout;
             const int goods=7;
-            var (entry,link,linkEnd,first,far)=PairFor(map) ??
+            var (entry,link,linkEnd,first,far,encounter)=PairFor(map,d) ??
                 throw new InvalidOperationException($"Occupied tactical bypass unavailable on {map.Code}");
-            int sign=bank*2-1,rival=1-bank,cx=map.SpanX(entry),rowY=map.SpanY(entry);
-            var stand=CrewStand(map,entry,bank);
+            var stand=encounter.HomeCrew;
             var preview=map.WithGround(map.OpenMask.With(link),link,first,map.ClearedMask,farY:far);
             var exit=preview.Approach(link,linkEnd);
             int y=exit.Y;
@@ -84,17 +146,29 @@ namespace Crossing
             // beside the route, on a real foundation with a fitted work face.
             RidgeSite Receiver()
             {
-                for(int depth=2*RidgeMap.BridgeHalfWidth;depth<=8*RidgeMap.BridgeHalfWidth;depth+=RidgeMap.ReliefPitch)
+                var ground=d.OccupiedFixtureGround;
+                var inner=preview.BridgeAnchor(link,1-linkEnd);
+                long dx=exit.X-inner.X,dy=exit.Y-inner.Y;
+                bool Inland((int X,int Y) pt)=>(pt.X-exit.X)*dx+(pt.Y-exit.Y)*dy>0;
+                int limit=8*RidgeMap.BridgeHalfWidth;
+                var pickup=map.PickupAt(HomeNode(live.HomePad),SlotCount/2);
+                foreach(var p in SurveyStands(map,exit))
                 {
-                    int x=exit.X+(linkEnd==0 ? -depth : depth);
-                    var hq=RidgeSiting.Site(map,0,bank,Hull.Base,x,y);
-                    if(!map.Fits(hq) || depth<=hq.HalfX+Clearance) continue;
-                    foreach(var face in hq.WorkFrontage(map))
+                    if(Math.Max(Math.Abs(p.X-exit.X),Math.Abs(p.Y-exit.Y))>limit) break;
+                    if(!Inland(p)) continue;
+                    var hq=RidgeSiting.Site(ground,0,bank,Hull.Base,p.X,p.Y);
+                    if(!ground.Fits(hq) || RidgeConvoy.Blocks(hq,Hull.Worker,exit.X,exit.Y)) continue;
+                    var received=preview.WithPassages(preview.OpenMask.Without(entry))
+                        .WithSites(preview.Structures.Append(hq).ToArray(),preview.Supports);
+                    bool north=hq.ToLocal(pickup.X,pickup.Y).Y<0;
+                    var door=hq.Delivery(Duel.ReceivingLane(hq,pickup,north,SlotCount/2),north);
+                    if(RidgeConvoy.Plan(received,Hull.Worker,exit.X,exit.Y,door.X,door.Y)==null) continue;
+                    foreach(var face in hq.WorkFrontage(ground))
                     {
-                        if(!d.OpenForStage(founder,face.X,face.Y) ||
-                            Math.Abs(face.X-exit.X)<depth || Math.Abs(face.Y-y)<Clearance) continue;
+                        if(!Inland(face) || !d.OpenForStage(founder,face.X,face.Y) ||
+                            !d.OpenProjectStand(Hull.Worker,face.X,face.Y)) continue;
                         d.StageReach(founder,face);
-                        if(RidgeSiting.Probe(d.View(bank),founder,Hull.Base,x,y)=="") return hq;
+                        if(RidgeSiting.Probe(d.View(bank),founder,Hull.Base,p.X,p.Y)=="") return hq;
                     }
                 }
                 throw new InvalidOperationException($"No forward HQ on {map.Code} bank {bank}");
@@ -103,12 +177,12 @@ namespace Crossing
             using (new Scenario.Edit(d))
             {
                 builder=Place(bank,Hull.Worker,RidgeBridgePermit.BridgeFace(map,link,linkEnd,first,far,Hull.Worker,0));
-                other=Place(rival,Hull.Worker,CrewStand(map,entry,rival));
-                gun=Place(bank,Hull.Heavy,(cx+sign*6000,rowY));
-                enemy=Place(rival,Hull.Heavy,(cx-sign*6000,rowY));
-                guard=Place(bank,Hull.Patrol,(cx-sign*18000,rowY));
-                load=Place(bank,Hull.Worker,(cx-sign*20500,rowY),true);
-                exposed=Place(rival,Hull.Worker,(cx-sign*18000,rowY+2200));
+                other=Place(rival,Hull.Worker,encounter.RivalCrew);
+                gun=Place(bank,Hull.Heavy,encounter.Gun);
+                enemy=Place(rival,Hull.Heavy,encounter.Enemy);
+                guard=Place(bank,Hull.Patrol,encounter.Guard);
+                load=Place(bank,Hull.Worker,encounter.Load,true);
+                exposed=Place(rival,Hull.Worker,encounter.Exposed);
                 receiver=Receiver();
             }
 
@@ -177,7 +251,7 @@ namespace Crossing
                 ready.Away.HonourRoll.Count(c=>c.Lineage==exposed && c.Members==0)==1 &&
                 At(ready.Home.Units.Single(c=>c.Id==builder),stand),"Expected veteran and clear landing");
             Order(d,bank,Maneuver.Escort,guard,load);
-            March(d,bank,load,(cx+sign*20000,rowY));
+            March(d,bank,load,encounter.Goal);
             Order(d,rival,Maneuver.Attack,enemy,guard);
             d.Step();
             var hit=Pair();
@@ -316,8 +390,8 @@ namespace Crossing
 
             // Withdraw on orders. Observe the winning crew from the field
             // crossing so the losing side sees the job, never its duration.
-            var park=(stand.X,Y:stand.Y+LaneHalfWidth);
-            var observe=(X:stand.X+sign*RidgeSite.Access,Y:stand.Y-LaneHalfWidth);
+            var park=encounter.Park;
+            var observe=encounter.Observe;
             March(d,bank,gun,park);
             March(d,rival,enemy,observe);
             Until(d,90*Duel.Rate,()=>At(Actor(d,bank,gun),park) && At(Actor(d,rival,enemy),observe),
