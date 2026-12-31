@@ -500,7 +500,7 @@ namespace Crossing
         // A rally can select another clear door. An open deck may serve
         // a spur without an independent route between the two settlements.
         private static double ScoutApproach(RidgeMap land,RidgeDeployment deployment,int seat,int seed,
-            string label,ref int paths,Duel.RecordingCheckpoint? opening)
+            string label,ref int paths,Duel.RecordingCheckpoint? opening,int? selectedExit=null)
         {
             var rules=deployment.Config;
             int pad=deployment[seat].Pad,far=deployment[1-seat].Pad;
@@ -520,7 +520,8 @@ namespace Crossing
             var target=deployment.Home(1-seat).Pickup;
             int tried=0,incomplete=0;
             var attempts=opening.HasValue ? new List<(int Exit,int X,int Y,Battlefield.RouteResolution Result)>() : null;
-            for(int i=0;i<RidgeSite.ExitCount;i++)
+            int end=selectedExit.HasValue ? selectedExit.Value+1 : RidgeSite.ExitCount;
+            for(int i=selectedExit??0;i<end;i++)
             {
                 var door=RidgeConvoy.Door(home.Site,Hull.Scout,i);
                 if(!RidgeConvoy.Fits(land,Hull.Scout,door.X,door.Y) ||

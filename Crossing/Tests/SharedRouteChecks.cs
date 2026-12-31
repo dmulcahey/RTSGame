@@ -2189,6 +2189,7 @@ internal sealed class SharedRouteChecks
         yield return Case(DuelChecks.OwnedSkimmerRoute,detached:true);
         yield return Case(DuelChecks.BerthOrders);
         yield return Case(DuelChecks.ScoutApproaches,detached:true);
+        yield return Case(DuelChecks.AuthoredScoutApproach);
         yield return Case(WorkerApproaches,detached:true);
         yield return Case(ChangingTraffic,detached:true);
     }
@@ -2201,7 +2202,8 @@ internal sealed class SharedRouteChecks
     private void CheckBodies(Checks.Family[] cases)
     {
         Action[] managed = { BoundedTrail,Batches,Sectors,Invalidation,Passages,
-            DuelChecks.BridgeMarch,DuelChecks.MovementProfiles,DuelChecks.ShoreRain,DuelChecks.BerthOrders };
+            DuelChecks.BridgeMarch,DuelChecks.MovementProfiles,DuelChecks.ShoreRain,DuelChecks.BerthOrders,
+            DuelChecks.AuthoredScoutApproach };
         Action[] detached = { GuideEligibility,ForeignDirectory,PortalPrices,PricedExits,TileCorridors,
             OwnedRoutes,DuelChecks.RecordedScoutMarch,DuelChecks.PreparedMarchOrders,MarchGroups,RetainedGuides,
             DuelChecks.WatchFields,Duel.DisconnectedDemand,DuelChecks.JoinedMarch,DuelChecks.GroundSweepRanks,
@@ -2235,6 +2237,9 @@ internal sealed class SharedRouteChecks
             throw new InvalidDataException("Incomplete SHARED_ROUTE coverage accepted.");
         }
 
+        var authored = cases.Single(item=>item.Test.Target is RouteCase goal && goal.Body==DuelChecks.AuthoredScoutApproach);
+        Reject(cases.Where(item=>item!=authored).ToArray());
+        Reject(cases.Append(authored).ToArray());
         var original = cases.Single(item=>item.Test.Target is RouteCase route && route.Body==DuelChecks.BerthOrders);
         var body=(RouteCase)original.Test.Target!;
         Reject(cases.Where(item=>item!=original).ToArray());

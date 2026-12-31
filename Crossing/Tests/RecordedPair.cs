@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Crossing;
@@ -22,6 +23,46 @@ namespace Crossing
         internal static void PrivateSurveyAdmission()
         {
             foreach(int seed in new[]{2084856628,1408601680,2134721695,1801307233}) CheckAdmission(seed);
+        }
+
+        internal static void AuthoredScoutApproach()
+        {
+            const int seed=2084856628,draw=0,seat=0,exit=0;
+            var rules=RidgeConfig.Standard;
+            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var survey) &&
+                survey.MatchesDraw(seed,false,rules.CoverCount) && survey.Playable(rules),
+                "Authored Scout approach lost its public survey");
+            // Realize the public deposit proposals through the authority's
+            // validator. No coordinates or yields come from a private draw.
+            var deposits=Enumerable.Range(0,survey.SiteTotal).Select(id=>
+            {
+                var site=survey.Site(id);
+                return (Id:id,site.X,site.Y);
+            }).ToArray();
+            var authority=survey.WithDeposits(deposits,host:true,yields:new ushort[deposits.Length]);
+            var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
+            var deployment=RidgeDeployment.CreatePair(roster,authority,rules,draw);
+            Require(deployment.AssignedDraw==draw && deployment.DrawChange.Length==0,
+                "Authored Scout approach changed its paired assignment");
+            var land=OccupiedPair(deployment);
+            var from=RidgeConvoy.Door(deployment.Home(seat).Site,Hull.Scout,exit);
+            var target=deployment.Home(1-seat).Pickup;
+            Require(RidgeConvoy.Fits(land,Hull.Scout,from.X,from.Y) &&
+                RidgeConvoy.Fits(land,Hull.Scout,target.X,target.Y), "Authored Scout approach lost a fitting endpoint");
+
+            // A known body occupying the same pickup must be refused before
+            // route search. Clear the overlay for the real terrain check.
+            int half=checked(2*land.Scale.Wall(Hull.Scout));
+            var occupied=new List<(int L,int T,int R,int B)>
+                { (target.X-half,target.Y-half,target.X+half,target.Y+half) };
+            var blocked=RidgeConvoy.PlanLeg(null,land,Hull.Scout,from.X,from.Y,target.X,target.Y,occupied);
+            Require(blocked.Resolution==Battlefield.RouteResolution.Unreachable && blocked.AsStack()==null,
+                "A known occupied Scout pickup was accepted or left incomplete");
+
+            int paths=0;
+            var checkpoint=new Duel(deployment).CaptureCheckpoint();
+            ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
+            Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
         }
 
         private static void CheckAdmission(int seed)
