@@ -442,35 +442,48 @@ namespace Crossing
             private readonly MatchRecording? capture;
             private readonly MatchTimeline? preceding;
             private readonly int tick;
+            private readonly TimingFixtureScope timing;
             internal Edit(Duel game)
             {
-                TimingFixture();
                 this.game = game;
                 tick = game.Tick;
                 capture = game.Recording;
                 preceding = null;
-                if (capture != null && capture.EditDepth++ == 0)
+                timing = TimingFixture(game);
+                try
                 {
-                    capture.BeforeFixture();
-                    // A step inside the edit can append a scheduled mark. Pin
-                    // the live cut now and expand it only for a clock jump.
-                    preceding = capture.LastValidPrefix();
+                    if (capture != null && capture.EditDepth++ == 0)
+                    {
+                        capture.BeforeFixture();
+                        // A step inside the edit can append a scheduled mark. Pin
+                        // the live cut now and expand it only for a clock jump.
+                        preceding = capture.LastValidPrefix();
+                    }
+                    // Even a recorder opened inside this edit sees a staged origin.
+                    game.MarkStagedFixture(capture?.SourceSeed);
                 }
-                // Even a recorder opened inside this edit sees a staged origin.
-                game.MarkStagedFixture(capture?.SourceSeed);
+                catch
+                {
+                    timing.Dispose();
+                    throw;
+                }
             }
             public void Dispose()
             {
-                if (capture == null || --capture.EditDepth > 0) return;
-                if (tick == game.Tick) { capture.Staged(); return; }
-                // A staged jump in time is a new starting position. Keep the
-                // old segment independently replayable, without invented steps.
-                var recording = capture;
-                var previous = current.Value?.matches.Find(t => t.Capture == recording);
-                if (previous == null) throw new InvalidOperationException("Use a separate origin when staging the clock.");
-                previous.Sealed = preceding!.Export();
-                capture.Dispose();
-                Staged(game, previous.Origin);
+                try
+                {
+                    if (capture == null || --capture.EditDepth > 0) return;
+                    if (tick == game.Tick) { capture.Staged(); return; }
+                    // A staged jump in time is a new starting position. Keep the
+                    // old segment independently replayable, without invented steps.
+                    var recording = capture;
+                    var previous = current.Value?.matches.Find(t => t.Capture == recording);
+                    if (previous == null) throw new InvalidOperationException("Use a separate origin when staging the clock.");
+                    previous.Sealed = preceding!.Export();
+                    capture.Dispose();
+                    Staged(game, previous.Origin);
+                }
+                finally { timing.Dispose(); }
             }
         }
 

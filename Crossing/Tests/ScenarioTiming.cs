@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading;
@@ -13,28 +14,54 @@ namespace Crossing
         internal enum TimingPhase { Setup, Live, Verify }
 
         internal static CaseTiming MeasureTiming(string caseId) => new(caseId);
-        internal static void StartTimedGameplay(Duel game) => timingCase.Value?.Start(game);
-        internal static TimingExclusion TimingReplay() => new(timingCase.Value, replay: true);
-        internal static TimingExclusion TimingVerification() => new(timingCase.Value, replay: false);
-        internal static void TimingFixture() => timingCase.Value?.Fixture();
+        internal static void StartTimedGameplay(Duel game) => timingCase.Value?.Start(game, null);
+        internal static TimingSegment TimedGameplay(Duel game, string branch) => new(timingCase.Value, game, branch);
+        internal static TimingExclusion TimingReplay(MatchCursor cursor) => new(timingCase.Value, cursor);
+        internal static TimingExclusion TimingVerification() => new(timingCase.Value, null);
+        internal static TimingFixtureScope TimingFixture(Duel game) => new(timingCase.Value, game);
+        internal static void TimingAuthority(Duel game) => timingCase.Value?.BeforeAuthority(game);
         internal static void TimingStep(Duel game, int before, int actorRows) =>
             timingCase.Value?.Step(game, before, actorRows);
         internal static void TimingOrder(Duel game, bool accepted) => timingCase.Value?.Order(game, accepted);
 
+        internal readonly struct TimingSegment : IDisposable
+        {
+            private readonly CaseTiming? timing;
+
+            internal TimingSegment(CaseTiming? active, Duel game, string branch)
+            {
+                timing = active?.Start(game, branch) == true ? active : null;
+            }
+
+            public void Dispose() => timing?.End();
+        }
+
+        internal readonly struct TimingFixtureScope : IDisposable
+        {
+            private readonly CaseTiming? timing;
+
+            internal TimingFixtureScope(CaseTiming? active, Duel game)
+            {
+                timing = active?.EnterFixture(game) == true ? active : null;
+            }
+
+            public void Dispose() => timing?.LeaveFixture();
+        }
+
         internal readonly struct TimingExclusion : IDisposable
         {
             private readonly CaseTiming? timing;
-            private readonly TimingPhase? phase;
+            private readonly (TimingPhase Phase, MatchCursor? Cursor)? prior;
 
-            internal TimingExclusion(CaseTiming? active, bool replay)
+            internal TimingExclusion(CaseTiming? active, MatchCursor? cursor)
             {
-                phase = active?.EnterVerification(replay);
+                prior = active?.EnterVerification(cursor);
                 timing = active;
             }
 
             public void Dispose()
             {
-                if (phase is TimingPhase prior) timing!.LeaveVerification(prior);
+                if (prior is { } state) timing!.LeaveVerification(state);
             }
         }
 
@@ -45,10 +72,14 @@ namespace Crossing
             private readonly int thread = Environment.CurrentManagedThreadId;
             private readonly string caseId;
             private readonly long[] phaseTime = new long[3];
+            private readonly HashSet<string> branches = new(StringComparer.Ordinal);
+            private readonly Dictionary<Duel, int> measuredWorlds = new(ReferenceEqualityComparer.Instance);
             private long since, setupTicks, liveTicks, heldSteps, actorRows, acceptedOrders, rejectedOrders;
             private TimingPhase phase;
-            private int excluded, lastTick;
+            private int excluded, fixtureDepth, lastTick;
             private Duel? liveGame;
+            private bool implicitBoundary;
+            private MatchCursor? replayCursor;
             private string? gap;
 
             internal CaseTiming(string caseId)
@@ -74,50 +105,94 @@ namespace Crossing
                 phase = next;
             }
 
-            internal void Start(Duel game)
+            internal bool Start(Duel game, string? branch)
             {
-                if (!OnOwnerThread()) return;
-                if (phase != TimingPhase.Setup || excluded != 0 || liveGame != null)
+                if (!OnOwnerThread()) return false;
+                if (phase != TimingPhase.Setup || excluded != 0 || fixtureDepth != 0 || liveGame != null ||
+                    implicitBoundary || (branch == null ? branches.Count != 0 :
+                        string.IsNullOrWhiteSpace(branch) || !branches.Add(branch)))
                 {
                     Incomplete("multiple-or-nested-gameplay-boundaries");
-                    return;
+                    return false;
                 }
+                if (measuredWorlds.TryGetValue(game, out int priorTick) && priorTick != game.Tick)
+                    Incomplete("unattributed-live-work");
+                implicitBoundary = branch == null;
                 liveGame = game;
                 lastTick = game.Tick;
                 ChangePhase(TimingPhase.Live);
+                return true;
             }
 
-            internal TimingPhase? EnterVerification(bool replay)
+            internal void End()
+            {
+                if (!OnOwnerThread()) return;
+                if (liveGame == null || implicitBoundary || excluded != 0 || fixtureDepth != 0 ||
+                    liveGame.Tick != lastTick)
+                {
+                    Incomplete("unattributed-live-work");
+                    return;
+                }
+                measuredWorlds[liveGame] = lastTick;
+                liveGame = null;
+                ChangePhase(TimingPhase.Setup);
+            }
+
+            internal (TimingPhase Phase, MatchCursor? Cursor)? EnterVerification(MatchCursor? cursor)
             {
                 if (!OnOwnerThread()) return null;
-                var prior = phase;
+                var prior = (phase, replayCursor);
                 excluded++;
+                replayCursor = cursor;
                 // Restoration is setup. A replay during the live transition
                 // is verification work, including the elapsed wall time.
-                if (phase != TimingPhase.Verify && (!replay || phase == TimingPhase.Live))
+                if (phase != TimingPhase.Verify && (cursor == null || phase == TimingPhase.Live))
                     ChangePhase(TimingPhase.Verify);
                 return prior;
             }
 
-            internal void LeaveVerification(TimingPhase prior)
+            internal void LeaveVerification((TimingPhase Phase, MatchCursor? Cursor) prior)
             {
+                if (!OnOwnerThread()) return;
                 excluded--;
-                if (phase != prior) ChangePhase(prior);
+                replayCursor = prior.Cursor;
+                if (phase != prior.Phase) ChangePhase(prior.Phase);
             }
 
-            internal void Fixture()
+            internal bool EnterFixture(Duel game)
             {
-                if (OnOwnerThread() && excluded == 0 && phase == TimingPhase.Live)
+                if (!OnOwnerThread()) return false;
+                if (excluded != 0)
+                {
+                    if (OwnsLiveWorld(game) || measuredWorlds.ContainsKey(game))
+                        Incomplete("fixture-edit-during-gameplay");
+                    return false;
+                }
+                if (phase != TimingPhase.Live && fixtureDepth == 0) return false;
+                if (!OwnsLiveWorld(game) || game.Tick != lastTick)
+                {
                     Incomplete("fixture-edit-during-gameplay");
+                    return false;
+                }
+                if (fixtureDepth++ == 0) ChangePhase(TimingPhase.Setup);
+                return true;
+            }
+
+            internal void LeaveFixture()
+            {
+                if (!OnOwnerThread()) return;
+                if (liveGame?.Tick != lastTick) Incomplete("fixture-edit-during-gameplay");
+                if (--fixtureDepth == 0) ChangePhase(TimingPhase.Live);
             }
 
             internal void Step(Duel game, int before, int rows)
             {
-                if (!OnOwnerThread() || excluded != 0) return;
+                if (!OnOwnerThread() || excluded != 0 || fixtureDepth != 0) return;
                 long advanced = (long)game.Tick - before;
                 if (phase == TimingPhase.Setup)
                 {
-                    if (advanced == 1) setupTicks++;
+                    if (measuredWorlds.ContainsKey(game)) Incomplete("unattributed-live-step");
+                    else if (advanced == 1) setupTicks++;
                     return;
                 }
                 if (!OwnsLiveWorld(game) || before != lastTick || advanced is < 0 or > 1)
@@ -137,9 +212,29 @@ namespace Crossing
 
             private bool OwnsLiveWorld(Duel game) => ReferenceEquals(game, liveGame);
 
+            internal void BeforeAuthority(Duel game)
+            {
+                if (!OnOwnerThread()) return;
+                if (excluded != 0)
+                {
+                    // A cursor can install a replacement world while replaying a fixture.
+                    // Only its currently owned world may do replay work without attribution.
+                    if (!ReferenceEquals(game, replayCursor?.Game) || OwnsLiveWorld(game) ||
+                        measuredWorlds.ContainsKey(game))
+                        Incomplete("unattributed-live-work");
+                }
+                else if (fixtureDepth != 0)
+                    Incomplete("fixture-edit-during-gameplay");
+            }
+
             internal void Order(Duel game, bool accepted)
             {
-                if (!OnOwnerThread() || excluded != 0 || phase != TimingPhase.Live) return;
+                if (!OnOwnerThread() || excluded != 0 || fixtureDepth != 0) return;
+                if (phase != TimingPhase.Live)
+                {
+                    if (measuredWorlds.ContainsKey(game)) Incomplete("unattributed-live-order");
+                    return;
+                }
                 if (!OwnsLiveWorld(game))
                 {
                     Incomplete("unattributed-live-order");
@@ -155,8 +250,10 @@ namespace Crossing
                 string? reason = !passed ? "case-failed" : gap;
                 if (reason == null)
                 {
-                    if (liveGame == null) reason = "no-gameplay-boundary";
-                    else if (excluded != 0 || liveGame.Tick != lastTick) reason = "unattributed-live-work";
+                    if (!implicitBoundary && branches.Count == 0) reason = "no-gameplay-boundary";
+                    else if (excluded != 0 || fixtureDepth != 0 || (!implicitBoundary && liveGame != null) ||
+                             (liveGame != null && liveGame.Tick != lastTick))
+                        reason = "unattributed-live-work";
                     else if (liveTicks == 0 || phaseTime[(int)TimingPhase.Live] < 10) reason = "no-measurable-live-ticks";
                 }
                 return new TimingResult(1, caseId, passed, reason == null, reason, since / 10,

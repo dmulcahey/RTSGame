@@ -684,6 +684,9 @@ namespace Crossing
 
         private bool Submit(int seat, Directive order, InputOrigin origin, out RidgeOrderResult result)
         {
+#if CROSSING_CHECKS
+            Scenario.TimingAuthority(this);
+#endif
             BeginTurn(origin==InputOrigin.Controller);
             try
             {
@@ -778,6 +781,9 @@ namespace Crossing
 
         public void Step()
         {
+#if CROSSING_CHECKS
+            Scenario.TimingAuthority(this);
+#endif
             BeginTurn();
             try
             {

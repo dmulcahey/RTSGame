@@ -719,7 +719,7 @@ namespace Crossing
         internal void Advance(int tick, int applied,CancellationToken token=default)
         {
 #if CROSSING_CHECKS
-            using var timing = Scenario.TimingReplay();
+            using var timing = Scenario.TimingReplay(this);
 #endif
             if (!ready) Restore(0,token);
             // A failing command or fingerprint may already have advanced Tick

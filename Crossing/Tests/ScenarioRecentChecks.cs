@@ -55,11 +55,19 @@ namespace Crossing
         private static void CompareTiming()
         {
             RecordedMatch saved;
+            RidgeMap terrain;
             using (var timing = Scenario.MeasureTiming("timing-control"))
             {
                 var source = Ready(solo: true);
+                terrain = source.CheckpointTerrain;
                 using var prefix = source.Record();
+                var pause = new Directive(Maneuver.Pause, 1);
+                Require(source.Tick == 0 && !source.Apply(0, pause) && !source.Paused,
+                    "Solo Admin accepted a pause before the first tick");
                 source.Step();
+                Require(source.Tick == 1 && source.Apply(0, pause) && source.Paused &&
+                    source.Apply(0, new Directive(Maneuver.Pause, 0)) && !source.Paused,
+                    "Solo Admin did not pause and resume after the first tick");
                 saved = prefix.Capture();
                 var game = saved.Fork(saved.EndTick);
                 using var history = game.Continue(saved);
@@ -78,16 +86,128 @@ namespace Crossing
                     "Timing credited a restore, held step or replay, or missed committed gameplay");
             }
 
+            MatchCursor ReplayAt(int tick, int applied = -1) =>
+                saved.Timeline.Open(saved.Timeline.At(tick, applied), terrain);
+            Duel Restore() => ReplayAt(saved.EndTick).VerifiedGame;
+
             using (var timing = Scenario.MeasureTiming("timing-unattributed-control"))
             {
-                var game = saved.Fork(saved.EndTick);
-                var other = saved.Fork(saved.EndTick);
+                var game = Restore();
+                var other = Restore();
                 Scenario.StartTimedGameplay(game);
                 game.Step();
                 other.Step();
                 var result = timing.Read(passed: true);
                 Require(!result.Complete && result.LiveTicks == 1 && result.Reason == "unattributed-live-step",
                     "A second world's step produced a complete measurement");
+            }
+
+            using (var timing = Scenario.MeasureTiming("timing-named-branches"))
+            {
+                var first = Restore();
+                using (Scenario.TimedGameplay(first, "first"))
+                {
+                    first.Step();
+                    using (new Scenario.Edit(first))
+                    using (new Scenario.Edit(first)) { }
+                    first.Step();
+                }
+                var setup = Restore();
+                setup.Step();
+                Require(setup.Apply(0, new Directive(Maneuver.Pause, 1)), "Missing explicit setup order");
+                var second = Restore();
+                using (Scenario.TimedGameplay(second, "second"))
+                {
+                    using (Scenario.TimingVerification())
+                    {
+                        var replay = ReplayAt(saved.StartTick, 0);
+                        replay.Advance(saved.EndTick, saved.InputCount);
+                        Require(replay.Tick == saved.EndTick && replay.Tick > saved.StartTick &&
+                            replay.Applied == saved.InputCount && saved.InputCount >= 3,
+                            "Replay timing control never exercised both authority hooks");
+                    }
+                    second.Step();
+                }
+                var result = timing.Read(passed: true);
+                Require(result.Complete && result.SetupTicks == 1 && result.LiveTicks == 3 &&
+                    result.HeldSteps == 0 && result.AcceptedOrders == 0 && result.RejectedOrders == 0 &&
+                    result.VerifyUs > 0 && result.WallUs >= result.LiveUs + result.VerifyUs,
+                    "Named branches lost live work or credited setup, edits or replay");
+            }
+
+            void RejectTiming(string reason, Action<Duel> test)
+            {
+                using var timing = Scenario.MeasureTiming("timing-named-adverse");
+                var game = Restore();
+                test(game);
+                var result = timing.Read(passed: true);
+                Require(!result.Complete && result.Reason == reason, "Timing accepted " + reason);
+            }
+
+            RejectTiming("multiple-or-nested-gameplay-boundaries", game =>
+            {
+                using (Scenario.TimedGameplay(game, "first")) game.Step();
+                using (Scenario.TimedGameplay(game, "first")) { }
+            });
+            RejectTiming("multiple-or-nested-gameplay-boundaries", game =>
+            {
+                using var first = Scenario.TimedGameplay(game, "first");
+                using var nested = Scenario.TimedGameplay(game, "nested");
+                game.Step();
+            });
+            RejectTiming("fixture-edit-during-gameplay", game =>
+            {
+                using var scope = Scenario.TimedGameplay(game, "first");
+                using (new Scenario.Edit(game)) game.Step();
+            });
+            RejectTiming("fixture-edit-during-gameplay", game =>
+            {
+                using var scope = Scenario.TimedGameplay(game, "first");
+                using (new Scenario.Edit(game)) game.Apply(0, new Directive(Maneuver.Pause, 1));
+            });
+            RejectTiming("unattributed-live-order", game =>
+            {
+                using (Scenario.TimedGameplay(game, "first")) game.Step();
+                game.Apply(0, new Directive(Maneuver.Pause, 1));
+            });
+            RejectTiming("unattributed-live-work", game =>
+            {
+                using var scope = Scenario.TimedGameplay(game, "first");
+                using (Scenario.TimingVerification()) game.Step();
+            });
+            foreach (bool withinBranch in new[] { false, true })
+            foreach (bool replayScope in new[] { false, true })
+            foreach (bool step in new[] { false, true })
+            {
+                RejectTiming("unattributed-live-work", game =>
+                {
+                    var alternate = Restore();
+                    using (Scenario.TimedGameplay(game, "first")) game.Step();
+                    using var branch = withinBranch ? Scenario.TimedGameplay(game, "second") : default;
+                    using var verification = replayScope
+                        ? Scenario.TimingReplay(ReplayAt(saved.StartTick, 0))
+                        : Scenario.TimingVerification();
+                    if (step)
+                    {
+                        alternate.Step();
+                        Require(alternate.Tick == saved.EndTick + 1, "Missing alternate step control");
+                    }
+                    else
+                        Require(alternate.Apply(0, new Directive(Maneuver.Pause, 1)),
+                            "Missing alternate order control");
+                });
+            }
+            RejectTiming("no-measurable-live-ticks", game =>
+            {
+                using var scope = Scenario.TimedGameplay(game, "first");
+                using var edit = new Scenario.Edit(game);
+            });
+            using (var timing = Scenario.MeasureTiming("timing-unclosed"))
+            using (Scenario.TimedGameplay(Restore(), "unclosed"))
+            {
+                var result = timing.Read(passed: true);
+                Require(!result.Complete && result.Reason == "unattributed-live-work",
+                    "An unclosed gameplay boundary produced a complete result");
             }
         }
 

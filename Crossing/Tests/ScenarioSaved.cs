@@ -303,7 +303,7 @@ namespace Crossing
                 Console.WriteLine($"EQUIVALENT {key} branches={restored.Results.Count} commands={restored.Results.Sum(r => r.Commands)}");
             }
 
-            internal static (Duel Game, T Inputs) Load<T>(string id) where T : class
+            internal static (Duel Game, T Inputs) Load<T>(string id, bool startGameplay = true) where T : class
             {
                 var recipe = ResolveRecipe(id);
                 if (recipe.Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
@@ -325,7 +325,7 @@ namespace Crossing
                     recording = Register(game, game.Continue(saved.Cut), id, game.CheckpointTerrain);
                 }
                 run?.Begin(id, game, values, recording);
-                Scenario.StartTimedGameplay(game);
+                if (startGameplay) Scenario.StartTimedGameplay(game);
                 return (game, (T)values);
             }
 

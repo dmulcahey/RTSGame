@@ -260,17 +260,20 @@ namespace Crossing
                 Duel d;
                 if(savedSeat.HasValue)
                 {
-                    var (game,inputs)=Scenario.Situation.Load<FieldProjectInputs>($"field-project-{seat}");
+                    var (game,inputs)=Scenario.Situation.Load<FieldProjectInputs>($"field-project-{seat}",startGameplay:false);
                     Require(AtFieldProjectCut(game,inputs,seat),"Changed field-project opening");
                     d=game;
                 }
                 else
                     d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,
                         freshSurvey??=RidgeMap.Generate(FieldProjectSeed));
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Field readiness");
-                Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-                Advance(d,cfg.WorksSeat);
-                Require(d.View(seat).HomeWorks.Online,"Field supply not commissioned");
+                using (Scenario.TimedGameplay(d,$"commission-{seat}"))
+                {
+                    Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Field readiness");
+                    Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    Advance(d,cfg.WorksSeat);
+                    Require(d.View(seat).HomeWorks.Online,"Field supply not commissioned");
+                }
                 int lab=Depot(d);
                 int branch=seat+1;
                 DuelView V() => d.View(seat);
@@ -299,9 +302,13 @@ namespace Crossing
                 Require(supplied.NetworkReady && supplied.Delivered==receipts && supplied.DeliveredRare==15 &&
                     supplied.Stock==empty.Stock+receipts && supplied.Rare==empty.Rare+15,
                     "Uncommitted doctrine control lacked paid deliveries or a partner");
-                foreach(int project in new[]{4,5,6})
-                    Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,lab,project)),
-                        "Completed sites and deliveries bypassed permanent doctrine");
+                using (Scenario.TimedGameplay(uncommitted,$"refuse-{seat}"))
+                {
+                    foreach(int project in new[]{4,5,6})
+                        Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,lab,project)),
+                            "Completed sites and deliveries bypassed permanent doctrine");
+                }
+                using var projects=Scenario.TimedGameplay(d,$"field-projects-{seat}");
                 Supply(10,5);
                 Require(!Study(4) && !Study(5) && !Study(6) && Study(branch),"Field prerequisites");
                 Advance(d,30);
@@ -384,21 +391,24 @@ namespace Crossing
                     var report=SeatPacket(observed,out var other);
                     DepotPacket(observed,report,site.Id,expected,expected==2);
                     CheckViews(snapshot,other,site.Id,expected,live.ResearchTicks);
-                    var state=d.SaveState();
-                    if(checkpointTerrain==null)
+                    using (Scenario.TimingVerification())
                     {
-                        var cold=Duel.RestoreState(state,d.Scale);
-                        Require(cold.SaveState().SequenceEqual(state),"Cold depot save changed on restore");
-                        CheckViews(cold.View(seat),cold.View(1-seat),site.Id,expected,live.ResearchTicks);
-                        checkpointTerrain=cold.CheckpointTerrain;
-                        RejectSeat(()=>Duel.RestoreFieldProjectCheckpoint(state,other.Layout),
-                            "a public report as the authority for a private depot checkpoint");
+                        var state=d.SaveState();
+                        if(checkpointTerrain==null)
+                        {
+                            var cold=Duel.RestoreState(state,d.Scale);
+                            Require(cold.SaveState().SequenceEqual(state),"Cold depot save changed on restore");
+                            CheckViews(cold.View(seat),cold.View(1-seat),site.Id,expected,live.ResearchTicks);
+                            checkpointTerrain=cold.CheckpointTerrain;
+                            RejectSeat(()=>Duel.RestoreFieldProjectCheckpoint(state,other.Layout),
+                                "a public report as the authority for a private depot checkpoint");
+                        }
+                        var restored=Duel.RestoreFieldProjectCheckpoint(state,checkpointTerrain);
+                        Require(restored.SaveState().SequenceEqual(state),"Depot save changed on restore");
+                        CheckViews(restored.View(seat),restored.View(1-seat),site.Id,expected,live.ResearchTicks);
+                        phases.Add((d.Tick,journal.InputCount,site.Id,expected,live.ResearchTicks,
+                            MatchRecording.Fingerprint(state)));
                     }
-                    var restored=Duel.RestoreFieldProjectCheckpoint(state,checkpointTerrain);
-                    Require(restored.SaveState().SequenceEqual(state),"Depot save changed on restore");
-                    CheckViews(restored.View(seat),restored.View(1-seat),site.Id,expected,live.ResearchTicks);
-                    phases.Add((d.Tick,journal.InputCount,site.Id,expected,live.ResearchTicks,
-                        MatchRecording.Fingerprint(state)));
                     d.SetObserverFixture(witness,(observer.X,observer.Y));
                     Require(!ShelterPacket(d,1-seat).Units.Any(c=>c.Id==site.Id),
                         $"Report followed a depot outside sight at seat {seat}, stage {expected}, tick {d.Tick}");
@@ -468,6 +478,7 @@ namespace Crossing
                 Stage(3);
                 // Replay once from the opening. Same-tick fixture cuts matter
                 // when loss, cancellation and an order share a tick.
+                using var replay=Scenario.TimingVerification();
                 var match=RecordedMatch.Read(journal.Capture().Encode(),d.Scale);
                 var cursor=match.Open(match.StartTick,0);
                 foreach(var phase in phases)
