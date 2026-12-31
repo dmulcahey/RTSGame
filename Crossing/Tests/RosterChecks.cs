@@ -426,13 +426,13 @@ namespace Crossing
         {
             Scenario.Isolated(ReportMembership);
             Scenario.Isolated(PublishedMembership);
-            Scenario.Isolated(() => Require(Match().PublishedCentres(),"Stale centre after movement or checkpoint"));
-            Scenario.Isolated(() => Require(Match().MembershipChanges(),"Seat, role or signal membership drifted"));
-            Scenario.Isolated(() => Require(Match().SignalCells(),"Stale signal grid or changed first emitter"));
-            Scenario.Isolated(() => Require(Match().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
-            Scenario.Isolated(() => Match().RejectedCreation());
+            Scenario.Isolated(() => Require(DeployedMatch().PublishedCentres(),"Stale centre after movement or checkpoint"));
+            Scenario.Isolated(() => Require(DeployedMatch().MembershipChanges(),"Seat, role or signal membership drifted"));
+            Scenario.Isolated(() => Require(DeployedMatch().SignalCells(),"Stale signal grid or changed first emitter"));
+            Scenario.Isolated(() => Require(DeployedMatch().EscortRows(),"Escort index changed guard order or retained a lost assignment"));
+            Scenario.Isolated(() => DeployedMatch().RejectedCreation());
             Scenario.Isolated(() => MatchFixtures.Create(RidgeCapacity.Participants).RejectedCreation());
-            Scenario.Isolated(() => Require(Match().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
+            Scenario.Isolated(() => Require(DeployedMatch().RosterEdges(),"Invalid, duplicate, gap, casualty or teardown lookup"));
             var game = FullStorageGame(CapacityRules(("fog",0)));
             using var history = Scenario.Record(game,2,1,seed:ScenarioRules.DefaultSeed);
             CapacityStart(game);
