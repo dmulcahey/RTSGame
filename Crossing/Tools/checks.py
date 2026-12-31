@@ -633,8 +633,34 @@ def verify_example_comparison(cases, history, point):
         prior = dict(path=str(receipt), sha256=stamp, mode="compare")
 
 
+def verify_example_catalogue(cases):
+    """The CLI, help and schema must all describe the same checkout."""
+    def catalogue(name):
+        rows = json.loads((cases / name).read_bytes(), object_pairs_hook=workspace.unique)
+        return coverage_registry.selectors(rows)
+
+    admitted = catalogue("admitted.json")
+    listed = catalogue("selectors.json")
+    plain = (cases / "selectors.txt").read_text().splitlines()
+    help_text = (cases / "compiled-help.txt").read_text()
+    if (admitted != listed or plain != list(listed[0]) or "BOARD_LIBRARY" not in listed[0]
+            or "Tools/scenario.sh verify MATCH" not in help_text or "BOARD_LIBRARY" not in help_text):
+        raise ValueError("Compiled help, scenario selectors and admitted schema disagree")
+
+
+def admit_examples(cases, assembly):
+    names, _ = admit_suites(assembly)
+    help_text = runner.command(["dotnet", assembly, "scenario", "help"], timeout=30,
+                               stdout=subprocess.PIPE)
+    help_text.check_returncode()
+    (cases / "compiled-help.txt").write_bytes(help_text.stdout)
+    runner.save(cases / "admitted.json", list(names.values()))
+    verify_example_catalogue(cases)
+
+
 def verify_examples(cases):
     """A replay with the wrong audience or a failed launch cannot satisfy the exercise."""
+    verify_example_catalogue(cases)
     sampled = runner.read(cases / "sampled.json")
     window = runner.read(cases / "branches/west-window/output.log")
     point = runner.read(cases / "branches/at-89/output.log")

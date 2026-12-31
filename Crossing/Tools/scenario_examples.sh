@@ -19,6 +19,19 @@ printf 'Private cases in %s\n' "$cases"
 # 1. Admit both checkout inputs before running any test that consumes them.
 "$scenario" fixture checkout --output "$cases"
 "$scenario" list > "$cases/selectors.txt"
+# Compare the compiled catalogues before running recorded branches.
+"$scenario" list --json > "$cases/selectors.json"
+python="$PWD/Tools/python.sh"
+"$python" -B - "$cases" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd() / "Tools"))
+import checks
+import scenario
+
+with scenario.prepare(no_build=True) as (assembly, _):
+    checks.admit_examples(Path(sys.argv[1]), assembly)
+PY
 # Exercise direct suite dispatch. BOARD_LIBRARY runs under its own provider.
 "$scenario" suite WATCH_READBACK | tee "$cases/suite.log"
 grep -Fxq 'PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown' "$cases/suite.log"
@@ -59,7 +72,6 @@ cat "$cases/branches/at-89/output.log"
 cat "$cases/sampled.json"
 
 # 3. Compare the same recorded position and layout checks in both runs.
-"$scenario" list --json > "$cases/selectors.json"
 (
   cd "$cases"
   cat > comparison.json <<'JSON'
@@ -162,7 +174,6 @@ fi
 test ! -e "$cases/refuse-issue-command/index.json"
 grep -Fq 'Changed issue command history' "$cases/refuse-issue-command.log"
 
-python="$PWD/Tools/python.sh"
 "$scenario" --help > "$cases/help.txt"
 grep -Fq 'batch --out NEW_FOLDER' "$cases/help.txt"
 
@@ -219,21 +230,6 @@ def check(condition, message):
         raise ValueError(message)
 
 
-registered = [row["key"] for row in read("selectors")]
-check(set(registered) == set((root / "selectors.txt").read_text().splitlines())
-      and len(registered) == len(set(registered)) and "BOARD_LIBRARY" in registered,
-      "Plain and JSON scenario catalogues disagree")
-with scenario.prepare(no_build=True) as (assembly, _):
-    schema_catalogue = checks.admit_suites(assembly)
-    help_text = scenario.runner.command(["dotnet", assembly, "scenario", "help"], timeout=30,
-                                        stdout=subprocess.PIPE)
-    help_text.check_returncode()
-    (root/"compiled-help.txt").write_bytes(help_text.stdout)
-    (root/"admitted.json").write_text(json.dumps(sorted(schema_catalogue)))
-check(set(schema_catalogue) == set(registered) and
-      "Tools/scenario.sh verify MATCH" in help_text.stdout.decode() and
-      "BOARD_LIBRARY" in help_text.stdout.decode(),
-      "Compiled help or schema admission lost real command discovery")
 capacity, rules = read("capacity"), read("rules")
 check([row["key"] for row in capacity["fields"]] == ["capacity"] and
       [row for row in rules["fields"] if row["key"] == "capacity"] == capacity["fields"] and

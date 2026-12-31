@@ -739,7 +739,7 @@ esac
             self.assertEqual((work / "position-trace").read_text().splitlines(),
                              ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
-                "fixture list suite suite rules rules local-settings local-settings record batch batch replay list "
+                "fixture list list suite suite rules rules local-settings local-settings record batch batch replay "
                 "batch batch run record run run regress batch batch batch --help record record record record "
                 "verify verify verify verify record verify run replay verify verify").split())
             self.assertIn(f"record --participants 2 --active-roster 256 --ticks 3 --crossfire 1 --output {cases}/active.rcm", calls)
@@ -923,6 +923,21 @@ esac
         checks.verify_example_comparison(self.root, history, point)
 
     def test_scenario_examples_require_the_sampled_view_and_sealed_failed_case(self):
+        # Use both indexes returned by real schema admission. A matching
+        # set of names alone cannot establish the same recording policy.
+        rows = [dict(key="BOARD_LIBRARY", host=False, execution="managed", localFamilies=False,
+                     recording="Managed", capabilities=["movement"])]
+        checks.runner.save(self.root / "selectors.json", rows)
+        (self.root / "selectors.txt").write_text("BOARD_LIBRARY\n")
+        help_text = b"Tools/scenario.sh verify MATCH\nBOARD_LIBRARY\n"
+        proof = json.dumps(dict(entries=1, suites=rows)).encode()
+        with patch.object(checks.runner, "command", side_effect=[
+                subprocess.CompletedProcess([], 0, proof), subprocess.CompletedProcess([], 0, help_text)]):
+            checks.admit_examples(self.root, self.root / "Checks.dll")
+        checks.runner.save(self.root / "selectors.json", [dict(rows[0], recording="ExplicitRecorder")])
+        with self.assertRaisesRegex(ValueError, "admitted schema disagree"):
+            checks.verify_example_catalogue(self.root)
+        checks.runner.save(self.root / "selectors.json", rows)
         # Feed the same receipt reader the runner uses when authorizing a retry.
         # Even a freshly resealed wrong attempt must fail the workflow.
         root = self.root
