@@ -195,7 +195,8 @@ namespace Crossing
             }
 
             const int seats=TimelineSeats,last=seats-1;
-            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready");
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready",startGameplay:false);
+            var terrain=game.CheckpointTerrain;
             using var journal=game.Recording!;
             var watch=new RidgeWatch(game);
             var prefix=watch.History;
@@ -203,13 +204,14 @@ namespace Crossing
             var early=watch.Observe(last);
             var captured=journal.Capture();
             var bytes=captured.Encode();
-            var reader=prefix.Open(opening);
+            var reader=prefix.Open(opening,terrain);
             // Equal ordinals in another archive never identify this journal.
             Require(Reject(()=>reader.Follow(prefix,opening,captured.Timeline.End,default)) &&
                 Reject(()=>reader.Seek(prefix.Stamp(opening.Tick,opening.Applied-1))) &&
                 Reject(()=>reader.Seek(prefix.Stamp(opening.Tick,-1))) &&
                 reader.Position.Equals(opening),"Accepted a foreign rolling cursor or an invalid exact boundary");
             reader.Follow(prefix,opening,opening,default);
+            using var gameplay=Scenario.TimedGameplay(game,"cursor-publication");
             var surrender=new Directive(Maneuver.Concede);
             Require(game.Apply(last-1,surrender),"Expected an accepted surrender");
             var middle=watch.Position;
@@ -223,54 +225,58 @@ namespace Crossing
                 "History accepted future operations, missing source or an invalid audience");
             // Insert a real checkpoint between the commands without giving the
             // replay a different input, clock, permission or world state.
-            var pair=journal.Capture();
-            var marks=pair.Marks.ToList();
-            marks.Insert(marks.Count-1,checkpoint);
-            var restart=RecordedMatch.Decode(new RecordedMatch(pair.Inputs,marks.ToArray(),
-                pair.SnapshotEvery,pair.FingerprintEvery,pair.Seed,scale:pair.Scale).Encode(),pair.Scale);
-            restart.Verify();
-            var replay=restart.Open(middle.Tick,middle.Applied);
-            int expected=early.ActiveMask & ~(1<<(last-1));
-            Require(middle.Applied==opening.Applied+1 && restart.Input(opening.Applied).Accepted &&
-                !restart.Input(middle.Applied).Accepted && replay.LoadedMark==marks.Count-2 &&
-                replay.Applied==middle.Applied && replay.Observe(last).ActiveMask==expected &&
-                SeatPacket(replay.Observe(last)).SequenceEqual(permitted),"Lost the mid-tick checkpoint or its private facts");
-            replay.Seek(after.Tick,after.Applied);
-            Require(replay.Applied==after.Applied && replay.Observe(last).ActiveMask==expected &&
-                replay.Game.SaveState().SequenceEqual(game.SaveState()) && watch.Position.Equals(after) &&
-                Reject(()=>replay.Seek(middle)),"Restart changed the surrender, live journal or cursor scope");
-            replay.Seek(opening.Tick,opening.Applied);
-            Require(SeatPacket(replay.Observe(last)).SequenceEqual(SeatPacket(early)),
-                "Restart leaked a later operation into the opening view");
-            var publication=watch.History;
-            // Observe the binding through the public seek fence. The cursor
-            // position alone cannot distinguish two prefixes of one journal.
-            bool wrongTargetRejected=Reject(()=>reader.Follow(publication,captured.Timeline.End,null,default));
-            bool wrongTargetKeptPrefix=reader.Position.Equals(opening) && Reject(()=>reader.Seek(after));
-            var later=prefix.Open(opening);
-            using var cancellation=new CancellationTokenSource();
-            cancellation.Cancel();
-            bool cancelled=false;
-            try { later.Follow(publication,after,null,cancellation.Token); }
-            catch(OperationCanceledException error) when(error.CancellationToken==cancellation.Token) { cancelled=true; }
-            bool cancellationKeptPrefix=later.Position.Equals(opening) && Reject(()=>later.Seek(after));
-            Require(wrongTargetRejected && wrongTargetKeptPrefix && cancelled && cancellationKeptPrefix,
-                $"Rejected discontinuous follow changed its cursor binding: target rejected={wrongTargetRejected}, " +
-                $"target kept prefix={wrongTargetKeptPrefix}, cancelled={cancelled}, cancellation kept prefix={cancellationKeptPrefix}");
-            later.Follow(publication,after,null,default);
-            Require(later.Position.Equals(after) && later.Observe(last).ActiveMask==expected &&
-                reader.Observe(last).ActiveMask==early.ActiveMask && reader.Position.Equals(opening),
-                "Discontinuous follow lost a same-tick operation or changed an independent reader");
-            later.Seek(opening);
-            Require(SeatPacket(later.Observe(last)).SequenceEqual(SeatPacket(early)) &&
-                later.Observe(RidgeWatch.All).IsAllSeatsObserver && !later.Observe(0).IsAllSeatsObserver,
-                "Rewind borrowed a future permission or mixed Full with seat zero");
+            using (Scenario.TimingVerification())
+            {
+                var pair=journal.Capture();
+                var marks=pair.Marks.ToList();
+                marks.Insert(marks.Count-1,checkpoint);
+                var restart=RecordedMatch.Decode(new RecordedMatch(pair.Inputs,marks.ToArray(),
+                    pair.SnapshotEvery,pair.FingerprintEvery,pair.Seed,scale:pair.Scale,openingTerrain:terrain).Encode(),pair.Scale);
+                Scenario.VerifyHistory(restart,null,terrain);
+                var replay=restart.Timeline.Open(restart.Timeline.At(middle.Tick,middle.Applied),terrain);
+                int expected=early.ActiveMask & ~(1<<(last-1));
+                Require(middle.Applied==opening.Applied+1 && restart.Input(opening.Applied).Accepted &&
+                    !restart.Input(middle.Applied).Accepted && replay.LoadedMark==marks.Count-2 &&
+                    replay.Applied==middle.Applied && replay.Observe(last).ActiveMask==expected &&
+                    SeatPacket(replay.Observe(last)).SequenceEqual(permitted),"Lost the mid-tick checkpoint or its private facts");
+                replay.Seek(after.Tick,after.Applied);
+                Require(replay.Applied==after.Applied && replay.Observe(last).ActiveMask==expected &&
+                    replay.Game.SaveState().SequenceEqual(game.SaveState()) && watch.Position.Equals(after) &&
+                    Reject(()=>replay.Seek(middle)),"Restart changed the surrender, live journal or cursor scope");
+                replay.Seek(opening.Tick,opening.Applied);
+                Require(SeatPacket(replay.Observe(last)).SequenceEqual(SeatPacket(early)),
+                    "Restart leaked a later operation into the opening view");
+                var publication=watch.History;
+                // Observe the binding through the public seek fence. The cursor
+                // position alone cannot distinguish two prefixes of one journal.
+                bool wrongTargetRejected=Reject(()=>reader.Follow(publication,captured.Timeline.End,null,default));
+                bool wrongTargetKeptPrefix=reader.Position.Equals(opening) && Reject(()=>reader.Seek(after));
+                var later=prefix.Open(opening,terrain);
+                using var cancellation=new CancellationTokenSource();
+                cancellation.Cancel();
+                bool cancelled=false;
+                try { later.Follow(publication,after,null,cancellation.Token); }
+                catch(OperationCanceledException error) when(error.CancellationToken==cancellation.Token) { cancelled=true; }
+                bool cancellationKeptPrefix=later.Position.Equals(opening) && Reject(()=>later.Seek(after));
+                Require(wrongTargetRejected && wrongTargetKeptPrefix && cancelled && cancellationKeptPrefix,
+                    $"Rejected discontinuous follow changed its cursor binding: target rejected={wrongTargetRejected}, " +
+                    $"target kept prefix={wrongTargetKeptPrefix}, cancelled={cancelled}, cancellation kept prefix={cancellationKeptPrefix}");
+                later.Follow(publication,after,null,default);
+                Require(later.Position.Equals(after) && later.Observe(last).ActiveMask==expected &&
+                    reader.Observe(last).ActiveMask==early.ActiveMask && reader.Position.Equals(opening),
+                    "Discontinuous follow lost a same-tick operation or changed an independent reader");
+                later.Seek(opening);
+                Require(SeatPacket(later.Observe(last)).SequenceEqual(SeatPacket(early)) &&
+                    later.Observe(RidgeWatch.All).IsAllSeatsObserver && !later.Observe(0).IsAllSeatsObserver,
+                    "Rewind borrowed a future permission or mixed Full with seat zero");
+            }
             for(int i=0;i<4;i++) game.Step();
             var current=watch.Observe(last);
+            using var verification=Scenario.TimingVerification();
             var file=journal.Capture().Encode();
             var decoded=RecordedMatch.Decode(file);
             var cold=decoded.Open(game.Tick);
-            var warm=decoded.Open(game.Tick);
+            var warm=decoded.Timeline.Open(decoded.Timeline.At(game.Tick,-1),terrain);
             var past=cold.Observe(last);
             Require(current.Exploration!=null && current.Exploration.SameCoverage(past.Exploration) &&
                 current.Exploration.SameCoverage(warm.Observe(last).Exploration) &&
@@ -282,7 +288,7 @@ namespace Crossing
             cold.Seek(opening.Tick,opening.Applied);
             Require(early.Exploration!=null && early.Exploration.SameCoverage(cold.Observe(last).Exploration) &&
                 SeatPacket(early).SequenceEqual(SeatPacket(cold.Observe(last))) &&
-                prefix.Export().Encode().SequenceEqual(bytes) && journal.Capture().Encode().SequenceEqual(file),
+                prefix.Export(terrain).Encode().SequenceEqual(bytes) && journal.Capture().Encode().SequenceEqual(file),
                 "A rewind retained future knowledge, mutated live history or exported later inputs");
             journal.Dispose();
             reader.Seek(opening);
@@ -296,54 +302,66 @@ namespace Crossing
         private static void SparseCheckpointChecks()
         {
             const int gap=SparseTimelineGap,seats=TimelineSeats;
-            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-sparse");
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-sparse",startGameplay:false);
+            var terrain=game.CheckpointTerrain;
             using var journal=game.Recording!;
             var held=journal.Freeze();
             var prior=held.End;
-            Require(game.Apply(seats-1,new Directive(Maneuver.Concede)),"Missing same-tick operation");
-            var changed=game.SaveState();
-            var after=journal.InputCount;
-            for(int i=1;i<gap;++i) game.Step();
+            byte[] changed;
+            int after;
+            using (Scenario.TimedGameplay(game,"sparse-publication"))
+            {
+                Require(game.Apply(seats-1,new Directive(Maneuver.Concede)),"Missing same-tick operation");
+                changed=game.SaveState();
+                after=journal.InputCount;
+                for(int i=1;i<gap;++i) game.Step();
+            }
             var live=journal.Freeze();
-            var saved=live.Export();
+            var saved=live.Export(terrain);
             var file=saved.Encode();
             var decoded=RecordedMatch.Decode(file);
-            int[] offsets=Enumerable.Range(0,decoded.Marks.Length).Where(i=>decoded.Marks[i].State!=null).ToArray();
-            Require(offsets.Length==2 && decoded.Marks.Length==2*gap &&
-                decoded.Timeline.Checkpoints.Span.SequenceEqual(offsets) &&
-                held.Checkpoints.Equals(live.Checkpoints) && live.Checkpoints.Equals(saved.Timeline.Checkpoints),
-                "Hash-only marks entered the index or a publication rebuilt it");
-            // Direct workload callers bypass CLI normalization. A poisoned
-            // opening makes a missing guard fail immediately instead of
-            // advancing indefinitely toward an unreachable endpoint.
-            var invalid=RecordedMatch.Decode(file);
-            invalid.Marks[0].Hash[0]^=1;
-            void RejectEndpoint(int from,int tick,int applied)
+            int[] offsets;
+            MatchCursor warm;
+            using (Scenario.TimingVerification())
             {
-                try { ReplayWork.Query(invalid,0,from,tick,applied,0); }
-                catch(ArgumentOutOfRangeException error) when(error.ParamName=="applied") { return; }
-                throw new Exception("Accepted an unreachable workload endpoint");
+                offsets=Enumerable.Range(0,decoded.Marks.Length).Where(i=>decoded.Marks[i].State!=null).ToArray();
+                Require(offsets.Length==2 && decoded.Marks.Length==2*gap &&
+                    decoded.Timeline.Checkpoints.Span.SequenceEqual(offsets) &&
+                    held.Checkpoints.Equals(live.Checkpoints) && live.Checkpoints.Equals(saved.Timeline.Checkpoints),
+                    "Hash-only marks entered the index or a publication rebuilt it");
+                // Direct workload callers bypass CLI normalization. A poisoned
+                // opening makes a missing guard fail immediately instead of
+                // advancing indefinitely toward an unreachable endpoint.
+                var invalid=RecordedMatch.Decode(file);
+                invalid.Marks[0].Hash[0]^=1;
+                void RejectEndpoint(int from,int tick,int applied)
+                {
+                    try { ReplayWork.Query(invalid,0,from,tick,applied,0); }
+                    catch(ArgumentOutOfRangeException error) when(error.ParamName=="applied") { return; }
+                    throw new Exception("Accepted an unreachable workload endpoint");
+                }
+                RejectEndpoint(invalid.EndTick,invalid.EndTick,invalid.InputCount+1);
+                RejectEndpoint(prior.Tick-1,prior.Tick-1,after);
+                RejectEndpoint(prior.Tick,prior.Tick+1,prior.Applied);
+                var cold=decoded.Open(game.Tick);
+                warm=decoded.Timeline.Open(decoded.Timeline.At(game.Tick,-1),terrain);
+                Require(cold.RestoredTick==prior.Tick && warm.RestoredTick==prior.Tick &&
+                    cold.LoadedMark==0 && warm.LoadedMark==offsets[1] &&
+                    cold.VerifiedMarks==decoded.Marks.Length && warm.VerifiedMarks==decoded.Marks.Length-offsets[1] &&
+                    cold.RestoredBytes==decoded.Marks[0].State!.Length && warm.RestoredBytes==decoded.Marks[offsets[1]].State!.Length &&
+                    cold.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                    warm.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                    cold.Observe(0).Exploration!.SameCoverage(warm.Observe(0).Exploration),
+                    "Sparse checkpoint restore changed state or terrain");
             }
-            RejectEndpoint(invalid.EndTick,invalid.EndTick,invalid.InputCount+1);
-            RejectEndpoint(prior.Tick-1,prior.Tick-1,after);
-            RejectEndpoint(prior.Tick,prior.Tick+1,prior.Applied);
-            var cold=decoded.Open(game.Tick);
-            var warm=decoded.Open(game.Tick);
-            Require(cold.RestoredTick==prior.Tick && warm.RestoredTick==prior.Tick &&
-                cold.LoadedMark==0 && warm.LoadedMark==offsets[1] &&
-                cold.VerifiedMarks==decoded.Marks.Length && warm.VerifiedMarks==decoded.Marks.Length-offsets[1] &&
-                cold.RestoredBytes==decoded.Marks[0].State!.Length && warm.RestoredBytes==decoded.Marks[offsets[1]].State!.Length &&
-                cold.Game.SaveState().SequenceEqual(game.SaveState()) &&
-                warm.Game.SaveState().SequenceEqual(game.SaveState()) &&
-                cold.Observe(0).Exploration!.SameCoverage(warm.Observe(0).Exploration),
-                "Sparse checkpoint restore changed state or terrain");
-            var branch=decoded.Fork(game.Tick);
+            var branch=decoded.Timeline.Open(decoded.Timeline.At(game.Tick,-1),terrain).VerifiedGame;
             using var resumed=branch.Continue(decoded);
-            branch.Step();
+            using (Scenario.TimedGameplay(branch,"sparse-continuation")) branch.Step();
+            using var verification=Scenario.TimingVerification();
             var next=resumed.Freeze();
             Require(next.Checkpoints.Length==offsets.Length+1 && live.Checkpoints.Length==offsets.Length &&
-                next.Open(next.End).Game.SaveState().SequenceEqual(branch.SaveState()) &&
-                held.Open(prior).Applied==prior.Applied && saved.Encode().SequenceEqual(file),
+                next.Open(next.End,terrain).Game.SaveState().SequenceEqual(branch.SaveState()) &&
+                held.Open(prior,terrain).Applied==prior.Applied && saved.Encode().SequenceEqual(file),
                 "A resumed branch reused or extended the wrong checkpoint prefix");
             try { warm.Seek(next.At(game.Tick)); throw new Exception("Accepted a foreign branch stamp"); }
             catch(ArgumentException) { }
@@ -352,14 +370,14 @@ namespace Crossing
             // same tick. A tick-only index would select it before surrender.
             var marks=decoded.Marks.ToList();
             marks.Insert(offsets[1]+1,new MatchMark(prior.Tick,after,MatchRecording.Fingerprint(changed),changed));
-            var paired=new RecordedMatch(decoded.Inputs,marks.ToArray(),gap,1,decoded.Seed,scale:decoded.Scale);
-            paired.Verify();
+            var paired=new RecordedMatch(decoded.Inputs,marks.ToArray(),gap,1,decoded.Seed,scale:decoded.Scale,openingTerrain:terrain);
+            Scenario.VerifyHistory(paired,null,terrain);
             var earlier=ReplayWindow.Open(paired,0,prior.Tick,prior.Applied,prior.Tick,after,out int left);
             var later=ReplayWindow.Open(paired,0,prior.Tick,after,prior.Tick,after,out int right);
             Require(paired.Timeline.Checkpoint(prior.Tick,prior.Applied)==1 &&
                 paired.Timeline.Checkpoint(prior.Tick,after)==2 &&
                 left==offsets[1] && right==left+1 && earlier.LoadedMark==left && later.LoadedMark==right &&
-                earlier.Game.SaveState().SequenceEqual(held.Open(prior).Game.SaveState()) &&
+                earlier.Game.SaveState().SequenceEqual(held.Open(prior,terrain).Game.SaveState()) &&
                 later.Game.SaveState().SequenceEqual(changed),
                 "Crossed the applied-input fence at a shared checkpoint tick");
 
@@ -375,7 +393,8 @@ namespace Crossing
         private static void RetainedKnowledgeChecks()
         {
             const int middle=4,last=2*middle;
-            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-retained");
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-retained",startGameplay:false);
+            var terrain=game.CheckpointTerrain;
             using var journal=game.Recording!;
             // Continuation carries the opening facts, not later cache entries.
             // Let the real reader re-earn the first live checkpoint's knowledge.
@@ -384,10 +403,16 @@ namespace Crossing
             Require(restored.Applied==TimelineSeats && ready.Knowledge.At(ready.Checkpoints.Span[^1])!=null &&
                 SeatPacket(restored.Observe(0)).SequenceEqual(SeatPacket(game.WatchReport(0))),
                 "Ready checkpoint did not restore its original observation and retention entry");
-            for(int i=game.Tick;i<last-1;++i) game.Step();
-            var cut=journal.Freeze();
-            var expected=SeatPacket(game.WatchReport(0));
-            game.Step();
+            MatchTimeline cut;
+            byte[] expected;
+            using (Scenario.TimedGameplay(game,"knowledge-publication"))
+            {
+                for(int i=game.Tick;i<last-1;++i) game.Step();
+                cut=journal.Freeze();
+                expected=SeatPacket(game.WatchReport(0));
+                game.Step();
+            }
+            using var verification=Scenario.TimingVerification();
             var retained=cut.Knowledge;
             void Expect(int through,int basis)
             {
@@ -403,41 +428,52 @@ namespace Crossing
             retained.RetainForCheck(1);
             Require(retained.At(last)!=null,"Missing future knowledge control");
             Expect(cut.End.Tick,0); // Long prefix, only a future entry.
-            cut.Open(cut.At(middle));
+            cut.Open(cut.At(middle),terrain);
             Expect(cut.End.Tick,middle);
             retained.RetainForCheck(2);
-            cut.Open(cut.At(1)); // The most recent insertion is now older.
+            cut.Open(cut.At(1),terrain); // The most recent insertion is now older.
             Expect(cut.End.Tick,middle);
-            Require(SeatPacket(cut.Open(cut.End).Observe(0)).SequenceEqual(expected),
+            Require(SeatPacket(cut.Open(cut.End,terrain).Observe(0)).SequenceEqual(expected),
                 "A rewind after eviction restored the wrong seat or knowledge");
         }
 
         private static void WindowKnowledgeChecks()
         {
-            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready");
+            var (game,_)=Scenario.Situation.Load<TimelineInputs>("timeline-ready",startGameplay:false);
+            var terrain=game.CheckpointTerrain;
             using var journal=game.Recording!;
-            game.Step();
-            var observed=game.WatchReport(0);
-            var ally=observed.Units.First(c=>c.Seat==1);
-            Require(ally.SeenFrom<game.Tick,"Expected an earlier allied sighting");
-            game.Step();
-            var played=journal.Capture();
-            var full=played.Encode();
-            var cut=RecordedMatch.Decode(full).Window(observed.Tick,game.Tick);
-            var file=cut.Encode();
-            var opened=RecordedMatch.Decode(file);
-            opened.Verify();
-            var cursor=opened.Open(opened.StartTick,0);
-            var report=cursor.Observe(0);
-            Require(ally.SameSighting(report.ReportedContact(ally.Id)) &&
-                observed.Exploration!.SameCoverage(report.Exploration) &&
-                observed.Exploration!.Buildings.ToArray().SequenceEqual(report.Exploration!.Buildings.ToArray()) &&
-                cut.FinalFingerprint==played.FinalFingerprint && opened.Encode().SequenceEqual(file) &&
-                journal.Capture().Encode().SequenceEqual(full) && cursor.RestoredWorlds==1,
-                "Window lost contact continuity, changed replay bytes or restored a duplicate world");
-            var continued=opened.Fork(opened.EndTick);
-            using(var next=continued.Continue(opened))
-                Require(next.Capture().Encode().SequenceEqual(file),"Continuation dropped the window opening");
+            DuelView observed;
+            Contact ally;
+            using (Scenario.TimedGameplay(game,"window-publication"))
+            {
+                game.Step();
+                observed=game.WatchReport(0);
+                ally=observed.Units.First(c=>c.Seat==1);
+                Require(ally.SeenFrom<game.Tick,"Expected an earlier allied sighting");
+                game.Step();
+            }
+            MatchCursor cursor;
+            RecordedMatch cut;
+            using (Scenario.TimingVerification())
+            {
+                var played=journal.Capture();
+                var full=played.Encode();
+                cut=RecordedMatch.Decode(full).Window(observed.Tick,game.Tick);
+                var file=cut.Encode();
+                var opened=RecordedMatch.Decode(file);
+                Scenario.VerifyHistory(opened,null,terrain);
+                cursor=opened.Timeline.Open(opened.Timeline.At(opened.StartTick,0),terrain);
+                var report=cursor.Observe(0);
+                Require(ally.SameSighting(report.ReportedContact(ally.Id)) &&
+                    observed.Exploration!.SameCoverage(report.Exploration) &&
+                    observed.Exploration!.Buildings.ToArray().SequenceEqual(report.Exploration!.Buildings.ToArray()) &&
+                    cut.FinalFingerprint==played.FinalFingerprint && opened.Encode().SequenceEqual(file) &&
+                    journal.Capture().Encode().SequenceEqual(full) && cursor.RestoredWorlds==1,
+                    "Window lost contact continuity, changed replay bytes or restored a duplicate world");
+                var continued=opened.Timeline.Open(opened.Timeline.End,terrain).VerifiedGame;
+                using(var next=continued.Continue(opened))
+                    Require(next.Capture().Encode().SequenceEqual(file),"Continuation dropped the window opening");
+            }
 
             // A closed private clip keeps neither pre-cut orders nor a way to
             // open an earlier cursor. A later exploration cannot backfill it.
@@ -460,39 +496,43 @@ namespace Crossing
             game.KnowledgePose(observer.Id,x,y);
             game.KnowledgePose(observer.Id,observer.X,observer.Y);
             var learned=game.View(0).Exploration!;
-            var single=journal.Capture().Window(game.Tick,game.Tick);
-            var reopened=RecordedMatch.Read(single.Encode());
-            var held=reopened.Open(game.Tick).Observe(0);
-            Require(!before.Explored(x,y) && learned.Explored(x,y) && learned.SameCoverage(held.Exploration) &&
-                !Duel.RestoreState(game.SaveState()).View(0).Exploration!.Explored(x,y) &&
-                !cursor.Observe(0).Exploration!.Explored(x,y) &&
-                reopened.InputCount==0 && reopened.StartTick==game.Tick && reopened.EndTick==game.Tick &&
-                reopened.Window(game.Tick,game.Tick).Encode().SequenceEqual(single.Encode()),
-                "Window did not retain exclusively its pre-cut observations");
-
-            using var data=new MemoryStream();
-            using var writer=new BinaryWriter(data);
-            cut.Timeline.Knowledge.WriteWindow(writer);
-            var mark=cut.Marks[0];
-            var facts=data.ToArray();
-            void Refuse(int offset,int value,string label)
+            using (Scenario.TimingVerification())
             {
-                var altered=facts.ToArray();
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(offset),value);
-                RejectRecording(()=>MatchKnowledge.ReadWindow(altered,mark,cut.Scale,out _),label);
+                var single=journal.Capture().Window(game.Tick,game.Tick);
+                var reopened=RecordedMatch.Read(single.Encode(),game.Scale,out _,openingTerrain:terrain);
+                var held=reopened.Timeline.Open(reopened.Timeline.End,terrain).Observe(0);
+                Require(!before.Explored(x,y) && learned.Explored(x,y) && learned.SameCoverage(held.Exploration) &&
+                    !Duel.RestoreState(game.SaveState()).View(0).Exploration!.Explored(x,y) &&
+                    !cursor.Observe(0).Exploration!.Explored(x,y) &&
+                    reopened.InputCount==0 && reopened.StartTick==game.Tick && reopened.EndTick==game.Tick &&
+                    reopened.Window(game.Tick,game.Tick).Encode().SequenceEqual(single.Encode()),
+                    "Window did not retain exclusively its pre-cut observations");
+
+                using var data=new MemoryStream();
+                using var writer=new BinaryWriter(data);
+                cut.Timeline.Knowledge.WriteWindow(writer);
+                var mark=cut.Marks[0];
+                var facts=data.ToArray();
+                void Refuse(int offset,int value,string label)
+                {
+                    var altered=facts.ToArray();
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(offset),value);
+                    RejectRecording(()=>MatchKnowledge.ReadWindow(altered,mark,cut.Scale,out _),label);
+                }
+                int seat=3*sizeof(int)+mark.Hash.Length;
+                int contact=seat+4*sizeof(int)+sizeof(ulong);
+                Refuse(sizeof(int),mark.Tick+1,"wrong clip cursor");
+                Refuse(seat,1,"foreign clip perspective");
+                Refuse(contact,observer.Id,"undisclosed contact in clip");
+                Refuse(contact+sizeof(int)+sizeof(ulong),mark.Tick+1,"future sighting in clip");
+                RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale,out _),"foreign opening state");
             }
-            int seat=3*sizeof(int)+mark.Hash.Length;
-            int contact=seat+4*sizeof(int)+sizeof(ulong);
-            Refuse(sizeof(int),mark.Tick+1,"wrong clip cursor");
-            Refuse(seat,1,"foreign clip perspective");
-            Refuse(contact,observer.Id,"undisclosed contact in clip");
-            Refuse(contact+sizeof(int)+sizeof(ulong),mark.Tick+1,"future sighting in clip");
-            RejectRecording(()=>MatchKnowledge.ReadWindow(facts,single.Marks[0],cut.Scale,out _),"foreign opening state");
             // The two staged poses precede the next checkpoint. A cold
             // reader installs both fixtures to reconstruct private terrain.
             // Counting from the selected mark would miss both replacements.
-            game.Step();
-            var staged=RecordedMatch.Read(journal.Capture().Encode());
+            using (Scenario.TimedGameplay(game,"window-after-fixtures")) game.Step();
+            using var verification=Scenario.TimingVerification();
+            var staged=RecordedMatch.Read(journal.Capture().Encode(),game.Scale,out _,openingTerrain:terrain);
             var fixtures=staged.Inputs.Where(i=>i.Origin==InputOrigin.Fixture).ToArray();
             long bytes=staged.Marks[0].State!.Length+fixtures.Sum(i=>i.Data!.LongLength);
             JsonElement Work() => JsonSerializer.SerializeToElement(
