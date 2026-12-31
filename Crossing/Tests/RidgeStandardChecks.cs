@@ -59,15 +59,14 @@ namespace Crossing
 
         private static byte[] SeatPacket(DuelView v) => SeatPacket(v,out _);
 
-        // Standalone snapshots have no prior viewer. Cold-read each local
-        // survey once and retain only its independently decoded public ground
-        // while that exact source lives. Detached inputs and explicit stream
-        // readers keep their own cold starts. Never key by seed or map code.
+        // Cold-read each source survey once and retain only its independently
+        // decoded public ground while that exact source lives. Restored
+        // surveys need not carry a generation seed.
         private static readonly ConditionalWeakTable<RidgeMap,RidgeMap> seatSurveys=new();
         private static byte[] SeatPacket(DuelView v,out DuelView x)
         {
             var source=v.Layout.Survey;
-            if(!source.SourceSeed.HasValue || v.IsAllSeatsObserver)
+            if(v.IsAllSeatsObserver)
                 return SeatPacket(v,out x,previous:null);
             seatSurveys.TryGetValue(source,out var prior);
             var bytes=SeatPacket(v,out x,preparedSurvey:prior);
@@ -80,9 +79,9 @@ namespace Crossing
             return bytes;
         }
 
-        // Give each ordered seat stream its own receiver. Send every full
-        // packet and cold-decode the first one. The wire reader validates
-        // every repeated survey field and decodes current private state.
+        // Give each ordered seat stream its own receiver. A first packet can
+        // use the independently decoded public survey. Only subsequent
+        // packets of this stream may use its prior private report.
         private sealed class SeatReceiver
         {
             private DuelView? previous;
@@ -108,7 +107,7 @@ namespace Crossing
             internal byte[] Read(DuelView v) => Read(v,out _);
             internal byte[] Read(DuelView v,out DuelView x)
             {
-                var bytes=SeatPacket(v,out x,previous);
+                var bytes=previous==null ? SeatPacket(v,out x) : SeatPacket(v,out x,previous);
                 Require(previous==null || ReferenceEquals(x.Layout.Survey,previous.Layout.Survey),
                     "Seat receiver rebuilt an unchanged survey.");
                 previous=x;

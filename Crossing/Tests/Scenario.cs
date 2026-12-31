@@ -32,7 +32,13 @@ namespace Crossing
             internal void Seal()
             {
                 if (Sealed != null) return;
-                try { Sealed = Capture.Capture(); }
+                try
+                {
+                    Sealed = Capture.Capture();
+                    // An actor lease can end before suite verification. Compare
+                    // its last live seat reports while the owner still exists.
+                    Situation.CheckResult(Game, Capture, Sealed);
+                }
                 catch (Exception e) { Error = e; }
             }
         }
