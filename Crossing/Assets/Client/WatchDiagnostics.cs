@@ -52,7 +52,8 @@ namespace Crossing
             var live = watch!;
             bool mute = cycle == 1;
             int destination = mute ? pov : (pov + 1) % live.SeatCount;
-            int tick = live.Tick, applied = live.Applied;
+            int tick = live.Tick;
+            long applied = live.Applied;
             int sight = view!.SightMask, control = view.ControlMask;
             double deadline = Time.realtimeSinceStartupAsDouble + int.Parse(Setting("TIMEOUT"));
             // PreserveWorkload can precede the final frame's first mixer

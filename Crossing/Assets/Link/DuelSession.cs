@@ -15,7 +15,7 @@ namespace Crossing
         internal const string LibraryPipe = "CROSSING_MATCH_PIPE";
         internal const string DeveloperRecordingDirectory = "CROSSING_RECORD_DIR";
         // Every nonempty private plan uses the current marked directive layout.
-        internal const int LibraryPipeVersion = 6;
+        internal const int LibraryPipeVersion = 7;
         internal const string SurveyBlocked="SURVEY_BLOCKED", AddressBlocked="ADDRESS_BLOCKED";
         // READY includes rebuilding and admitting the public survey in the
         // local helper. The peer does not have an open socket at this point.
@@ -108,7 +108,7 @@ namespace Crossing
         }
 
         public DuelSession(string path, Side side, Arena map, bool solo, string address, RidgeConfig? config = null, RidgeMap? board = null,
-            MatchLibrary? library = null, string? resumeId = null, int practiceTick = -1, int practiceApplied = -1,
+            MatchLibrary? library = null, string? resumeId = null, int practiceTick = -1, long practiceApplied = -1,
             ReportPolicy? reports = null, GuardPilot? pilot = null)
             : this(side, solo ? "127.0.0.1" : address, Guid.NewGuid().ToString("N"), reports)
         {

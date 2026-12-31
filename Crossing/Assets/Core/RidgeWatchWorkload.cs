@@ -510,7 +510,7 @@ namespace Crossing
             // world on its already required verification replay, post-clock.
             cursor.Advance(0,saved.Position(0));
             replay.StartWatchActivity();
-            cursor.Advance(Tick,Applied);
+            cursor.Advance(Tick,saved.InputCount);
             var full=Observe(All);
             fullHash=RidgeWatchWorkload.ObservationHash(full);
             Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&

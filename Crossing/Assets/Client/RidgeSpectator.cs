@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Threading.Tasks;
 using UnityEngine;
 using static Crossing.FieldHud;
 
@@ -49,7 +50,15 @@ namespace Crossing
                 // The match assigns the pads and publishes each viewer's reports.
                 int draw=new System.Random(FreshDraw()).Next(survey.PairedDrawCount);
                 watch=new RidgeWatch(side,rules,survey,draw);
-                if(library!=null) audienceCapture=watch.StartRecording();
+                if(library!=null)
+                {
+                    try { audienceCapture=watch.StartRecording(library); }
+                    catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException
+                        or System.Security.SecurityException)
+                    {
+                        WatchNote("The replay could not be recorded. Live play continues.");
+                    }
+                }
                 boardOpen=solo=false;
                 lastFrame=0;
                 watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
@@ -66,17 +75,31 @@ namespace Crossing
             if (watch==null) return;
             // The owner joins even a faulted producer before retiring its
             // columns. Disposing a recorder only unlinks the sealed journal.
+            var source=watch;
+            bool preserve=replayCaptureFailed || source.RecordingError!=null;
+            var writing=writingReplay;
             try
             {
-                try { if(!watch.Playback) watch.ReturnLive(); }
+                try { if(!source.Playback) source.ReturnLive(); }
                 finally { watch=null; }
             }
-            catch(Exception e) { Notice(e.Message); }
+            catch(Exception e) { preserve=true; Notice(e.Message); }
             finally
             {
                 audienceCapture?.Dispose();
                 audienceCapture=null;
             }
+            replayCaptureFailed=false;
+            if (source.HasOwnedRecording) Retire(Task.Run(async () =>
+            {
+                bool keep=preserve;
+                try
+                {
+                    if (writing!=null) keep|=!(await writing.ConfigureAwait(false)).Saved;
+                }
+                catch { keep=true; }
+                source.RetireRecording(keep);
+            }));
             RetireUnseen(writingReplay);
             writingReplay=null;
             seeking=continuousReview=false;
@@ -313,7 +336,9 @@ namespace Crossing
             else if(review) DrawReview(left,ui.H-176);
             if(writingReplay?.IsCompleted==true)
             {
-                WatchNote(writingReplay.Result.Note);
+                var saved=writingReplay.Result;
+                replayCaptureFailed|=!saved.Saved;
+                WatchNote(saved.Note);
                 writingReplay=null;
             }
             if(watchNote.Length!=0 && Time.unscaledTime<watchNoteUntil) survey=watchNote;

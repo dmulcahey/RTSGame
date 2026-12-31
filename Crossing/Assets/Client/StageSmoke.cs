@@ -260,10 +260,15 @@ namespace Crossing
 
         // Stage only the handoff after a real private read. A late completion
         // must never publish a replay, an error or a selection into a new menu.
-        private static async Task<T> HoldRead<T>(Task<T> source,Task release)
+        private static async Task<T> HoldRead<T>(Task<T> source,Task release,Action<T>? discard=null)
         {
             var value=await source.ConfigureAwait(false);
-            await release.ConfigureAwait(false);
+            try { await release.ConfigureAwait(false); }
+            catch
+            {
+                discard?.Invoke(value);
+                throw;
+            }
             return value;
         }
 
@@ -286,7 +291,7 @@ namespace Crossing
                     ReviewMatch(Highlighted!);
                     var read=opening ?? throw new InvalidOperationException("Missing replay read");
                     source=read;
-                    held=opening=HoldRead(read,release.Task);
+                    held=opening=HoldRead(read,release.Task,static result=>result.ClosePlayback());
                 }
                 CloseLibrary();
                 var drain=readRetired;
@@ -1813,7 +1818,7 @@ namespace Crossing
                 {
                     // The normal worker may have a granted, unshown tail.
                     // Check this exact published seat before leaving Watch.
-                    var replay=recording.Fork(match.Tick,match.Applied).View(watchPov);
+                    var replay=recording.Fork(match.Tick,match.RecordingApplied).View(watchPov);
                     RequireStage(replay.Layout.SameSurvey(view.Layout) && replay.Layout.SameDeposits(view.Layout) &&
                         replay.Tick==view.Tick &&
                         replay.Contacts.Length==view.Contacts.Length && match.Applied>0,"Watch display cursor");

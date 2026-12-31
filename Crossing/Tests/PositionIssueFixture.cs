@@ -27,7 +27,7 @@ namespace Crossing
                 view.Units.Single(c => c.Seat == seat && c.Kind == Hull.Base).Id != headquarters)
                 throw new InvalidDataException("Wrong synthetic Solo headquarters or audience.");
 
-            var note = new MatchIssue(view, seat, new[] { headquarters }, headquarters, IssueTest.Actor, replay.Applied)
+            var note = new MatchIssue(view, seat, new[] { headquarters }, headquarters, IssueTest.Actor, replay.RecordingApplied)
                 { description = "Synthetic checkout position issue" };
             var library = new MatchLibrary(Path.Combine(output, "matches"));
             string id = replay.CaptureIssue(library, seat, tick, replay.Applied).GetAwaiter().GetResult()

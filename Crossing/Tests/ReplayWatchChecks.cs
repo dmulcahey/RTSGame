@@ -603,7 +603,7 @@ namespace Crossing
             player.Seek(30);
             Require(player.CanPractice && player.FirstAtTick == match.Position(30,true) &&
                 player.LastAtTick == match.Position(30) && player.LastAtTick == player.Applied, "Practice playhead");
-            var tryWest = match.Practice(player.Tick, player.Applied);
+            var tryWest = match.Practice(player.Tick, player.RecordingApplied);
             Require(tryWest.Solo && tryWest.Tick == 30 && tryWest.CanWatch && !player.WatchFixture.Solo,
                 "Practice did not isolate the AI observation");
             Require(player.SpeedTenths == RidgeWatch.Minimum && player.Advance(33333) == 0 &&
@@ -718,11 +718,23 @@ namespace Crossing
             Scenario.Isolated(InterruptedWatchChecks);
         }
 
+        private static (RidgeWatch Live,RidgeWatch Reference) MatchedWatchOpening()
+        {
+            // A survey fixes public geography. Realize its private deposits
+            // once so both independent matches start from the same position.
+            var map=RidgeMap.Generate(68231).WithPrivateDeposits();
+            var live=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,map,7);
+            var reference=new RidgeWatch(Side.FarShore,RidgeConfig.Standard,map,7);
+            Require(!ReferenceEquals(live.WatchFixture,reference.WatchFixture) &&
+                MatchRecording.Fingerprint(live.WatchFixture).AsSpan()
+                    .SequenceEqual(MatchRecording.Fingerprint(reference.WatchFixture)),
+                "Matched Watch fixtures must own separate games with identical opening state.");
+            return (live,reference);
+        }
+
         private static void LiveSuccessorChecks()
         {
-            static RidgeWatch Open() => new RidgeWatch(Side.FarShore,RidgeConfig.Standard,RidgeMap.Generate(68231),7);
-            var live=Open();
-            var scalar=Open();
+            var (live,scalar)=MatchedWatchOpening();
             live.StampTicksPerStep=System.Diagnostics.Stopwatch.Frequency;
             using var journal=live.StartRecording();
             using var baseline=scalar.StartRecording();
@@ -875,9 +887,7 @@ namespace Crossing
 
         private static void LivePublicationChecks()
         {
-            static RidgeWatch Open() => new RidgeWatch(Side.FarShore, RidgeConfig.Standard, RidgeMap.Generate(68231), 7);
-            var reference = Open();
-            var live = Open();
+            var (live,reference)=MatchedWatchOpening();
             // Deliberately overshoot the budget on every tick. Advance must
             // stay synchronous even under that same worker clock.
             reference.StampTicksPerStep = live.StampTicksPerStep = System.Diagnostics.Stopwatch.Frequency;
@@ -885,7 +895,8 @@ namespace Crossing
             using var capture = live.StartRecording();
             const long first = (1_000_000 + Duel.Rate - 1) / Duel.Rate;
             Require(reference.Advance(first) == 1 && live.Advance(first) == 1, "Watch opening grant");
-            int tick = live.Tick, applied = live.Applied;
+            int tick = live.Tick, recordingApplied = live.RecordingApplied;
+            long applied = live.Applied;
             bool refused = false;
             try { live.CaptureAfterBatch(baseline, recover:true); }
             catch (InvalidOperationException) { refused = true; }
@@ -921,14 +932,26 @@ namespace Crossing
                 Require(live.PollLive(grant) == 0 && entered.Wait(timeout), "Watch worker never entered");
                 var cut=live.History;
                 var history=cut.Open(live.Position);
-                Require(history.Tick==tick && history.Applied==applied &&
-                    SeatPacket(history.Observe(0)).SequenceEqual(west) && RejectFuture(),
-                    "Historical reader blocked or observed unpublished operations");
+                Require(history.Tick==tick && history.Applied==recordingApplied && history.Applied==applied,
+                    $"Held history returned tick {history.Tick}, local input {history.Applied}; " +
+                    $"expected tick {tick}, local input {recordingApplied}, absolute input {applied}. " +
+                    $"Published end is {cut.End.Tick}/{cut.End.Applied}.");
                 bool RejectFuture()
                 {
                     try { history.Seek(tick+1); return false; }
                     catch(ArgumentOutOfRangeException) { return true; }
                 }
+                var restored=SeatPacket(history.Observe(0));
+                bool refusedFuture=RejectFuture();
+                if (!restored.AsSpan().SequenceEqual(west))
+                {
+                    int offset=0;
+                    int shared=Math.Min(restored.Length,west.Length);
+                    while (offset<shared && restored[offset]==west[offset]) offset++;
+                    Require(false,$"Held history changed the authorized seat packet at byte {offset} " +
+                        $"({restored.Length} restored bytes, {west.Length} expected, future refused={refusedFuture}).");
+                }
+                Require(refusedFuture,"Held history accepted an unpublished tick.");
                 CheckWatchAudiences(live,reference.SeatCount,true);
                 live.SpeedTenths = RidgeWatch.Minimum;
                 for (int i = 0; i < slices; i++)
@@ -956,12 +979,12 @@ namespace Crossing
                 var local = new MatchLibrary(Path.Combine(home, "library"));
                 string id = live.CaptureIssue(local, 0, tick, applied).GetAwaiter().GetResult() ??
                     throw new InvalidOperationException("Watch refused held publication");
-                var note = new MatchIssue(live.Display(0), 0, Array.Empty<int>(), 0, IssueTest.None, applied);
+                var note = new MatchIssue(live.Display(0), 0, Array.Empty<int>(), 0, IssueTest.None, recordingApplied);
                 local.FinishIssue(id, note, item => JsonSerializer.Serialize(item,
                     new JsonSerializerOptions { IncludeFields=true, IgnoreReadOnlyProperties=true }));
                 var saved = RecordedMatch.Decode(File.ReadAllBytes(Path.Combine(home, MatchLibrary.IssueFolder, id, "match.rcm")));
                 saved.Verify();
-                Require(saved.EndTick == tick && saved.InputCount == applied &&
+                Require(saved.EndTick == tick && saved.InputCount == recordingApplied &&
                     saved.FinalFingerprint == expected.FinalFingerprint, "Watch issue included future actions");
             }
             finally { temp.Delete(true); }
@@ -997,7 +1020,8 @@ namespace Crossing
             {
                 string home = PhysicalFolder(temp);
                 var local = new MatchLibrary(Path.Combine(home, "library"));
-                int tick = live.Tick, applied = live.Applied;
+                int tick = live.Tick, recordingApplied = live.RecordingApplied;
+                long applied = live.Applied;
                 var replay = new RidgeWatch(match);
                 replay.Seek(tick, applied);
                 replay.ResumeAfterIssue();
@@ -1012,13 +1036,13 @@ namespace Crossing
                     live.CaptureIssue(local, 1, tick, applied - 1).Result == null,
                     "Live issue admitted a foreign viewer or stale cursor");
                 var all = live.Display(RidgeWatch.All);
-                RejectRecording(() => new MatchIssue(all, RidgeWatch.All, Array.Empty<int>(), 0, IssueTest.Position, applied),
+                RejectRecording(() => new MatchIssue(all, RidgeWatch.All, Array.Empty<int>(), 0, IssueTest.Position, recordingApplied),
                     "full-map issue test");
                 var saves = new[] { RidgeWatch.All, 0, 1 }.Select(viewer =>
                 {
                     var report = live.Display(viewer);
                     var note = new MatchIssue(report, viewer, Array.Empty<int>(), 0,
-                        viewer == 1 ? IssueTest.Position : IssueTest.None, applied);
+                        viewer == 1 ? IssueTest.Position : IssueTest.None, recordingApplied);
                     return (note, report, request:live.CaptureIssue(local, viewer, tick, applied));
                 }).ToArray();
                 live.ResumeAfterIssue();
@@ -1035,7 +1059,7 @@ namespace Crossing
                     var saved = RecordedMatch.Decode(bytes);
                     saved.Verify();
                     Require(bytes.SequenceEqual(match.Encode()) && note.replay && !note.paused && note.tick == tick &&
-                        note.applied == applied && note.commands.Length == 0 && note.admin.Length == 0 &&
+                        note.applied == recordingApplied && note.commands.Length == 0 && note.admin.Length == 0 &&
                         note.contacts.Select(c => c.id).SequenceEqual(report.Units.Select(u => u.Id)),
                         "Live issue changed its recording, captured the future or mixed reports");
                     string steps = Path.Combine(folder, "steps.json");

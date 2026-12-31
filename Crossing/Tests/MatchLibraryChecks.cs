@@ -1232,6 +1232,84 @@ namespace Crossing
             Console.WriteLine("Verified whole pending gestures, replacements, appended legs, refusal and restore");
         }
 
+        private static void ChainedLibrary(string folder)
+        {
+            var library=new MatchLibrary(folder);
+            var game=StorageGame();
+            using var initial=library.NewRecordingChain();
+            using var recording=game.Record(3,2,watch:true);
+            recording.ContinueIn(initial,targetBytes:1_024,targetEntries:2);
+            OpenStorageGame(game);
+            for(int i=0;i<5;i++) game.Step();
+            var before=game.SaveState();
+            var saved=library.Store("Chained solo",recording.FreezeChain());
+            var file=Directory.GetFiles(folder,"*.crossing-match").Single();
+            byte[] original=File.ReadAllBytes(file);
+
+            using var restored=library.OpenPlayback(saved.Id);
+            Require(restored.SegmentCount>1 && restored.StartTick==0,
+                "Ordinary library lost streamed segments");
+            RejectRecording(() => library.Read(saved.Id),"single-match read of multiple segments");
+            restored.Seek(restored.EndTick,restored.EndApplied);
+            Require(restored.Game.SaveState().SequenceEqual(before),"Ordinary library restored a different final cut");
+            using var continuation=library.NewRecordingChain();
+            continuation.Import(restored);
+            var branch=restored.Game;
+            using var continued=branch.Record(3,2,watch:true);
+            continued.ContinueIn(continuation,targetBytes:1_024,targetEntries:2);
+            for(int i=0;i<4;i++) { game.Step(); branch.Step(); }
+            Require(game.SaveState().SequenceEqual(branch.SaveState()),
+                "Restored controller, timers or knowledge changed the continued match");
+            var sealedMatch=continued.SealForDelivery();
+            string spool=continuation.Path!;
+            using(var durable=MatchChain.OpenPrefix(spool))
+            {
+                var proof=MatchChain.Open(durable,game.Scale);
+                Require(proof.Complete && proof.EndTick==game.Tick &&
+                    proof.Cursor.VerifiedGame.SaveState().SequenceEqual(game.SaveState()),
+                    "Completed match was not durably recoverable before library publication");
+            }
+            using(var pending=sealedMatch.Prepare())
+            {
+                string failed=Path.Combine(folder,"copy-refused.crossing-match");
+                try
+                {
+                    MatchLibrary.WriteNew(failed,pending.Length,0,pending.Write);
+                    throw new InvalidOperationException("Published despite exhausted output storage.");
+                }
+                catch(MatchLibrary.InsufficientSpace) { }
+                Require(!File.Exists(failed) && File.Exists(spool),
+                    "A failed publication lost its complete durable spool");
+            }
+            var later=library.Store("Continued chained solo",sealedMatch);
+            using var played=library.OpenPlayback(later.Id);
+            played.Seek(saved.EndTick,restored.EndApplied);
+            Require(played.Game.SaveState().SequenceEqual(before),
+                "Continued slot lost its former final cursor");
+            played.Advance(played.EndTick);
+            Require(played.Game.SaveState().SequenceEqual(game.SaveState()) &&
+                File.ReadAllBytes(file).SequenceEqual(original),
+                "Continuation changed live authority or rewrote the original slot");
+            continuation.Dispose();
+            using(var pending=sealedMatch.Prepare())
+            {
+                using(var edit=new FileStream(spool,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite))
+                {
+                    int first=edit.ReadByte();
+                    edit.Position=0;
+                    edit.WriteByte((byte)(first^1));
+                }
+                string changed=Path.Combine(folder,"changed-after-proof.crossing-match");
+                RejectRecording(()=>MatchLibrary.WriteNew(changed,pending.Length,pending.Length,pending.Write),
+                    "same-length spool mutation after preparation");
+                Require(!File.Exists(changed) && File.ReadAllBytes(file).SequenceEqual(original),
+                    "A changed spool published a slot or modified the prior save");
+            }
+            library.RetireChain(initial);
+            library.RetireChain(continuation);
+            Console.WriteLine($"PASS chained library save, replay, resume and independent original, {played.SegmentCount} segments");
+        }
+
         internal static void MatchLibraryChecks()
         {
             static void Reject<T>(Action action, string label) where T : Exception
@@ -1252,6 +1330,7 @@ namespace Crossing
             try
             {
                 string root = Physical(temporary);
+                ChainedLibrary(Path.Combine(root,"chained"));
                 string folder = Path.Combine(root, "private", "matches");
                 var library = new MatchLibrary(folder);
                 Require(library.Folder == folder && library.List().Length == 0 && !Directory.Exists(folder),
@@ -1366,16 +1445,22 @@ namespace Crossing
                 byte[] bytes = File.ReadAllBytes(probe);
                 int size = BinaryPrimitives.ReadInt32LittleEndian(bytes);
                 int start = 4 + size + SHA256.HashSizeInBytes;
-                byte[] hash = SHA256.HashData(bytes.AsSpan(start));
+                byte[] hash = bytes[^SHA256.HashSizeInBytes..];
                 int digest = bytes.AsSpan(0, 4 + size).IndexOf(hash);
                 Require(digest > 4, "Missing payload binding");
                 void Sign(byte[] data) => SHA256.HashData(data.AsSpan(4, size), data.AsSpan(4 + size));
                 void Replace(RecordedMatch record)
                 {
-                    byte[] body = record.Encode();
+                    using var stream=new MemoryStream();
+                    using(var writer=new MatchChainWriter(stream))
+                    {
+                        writer.Append(record);
+                        writer.Complete();
+                    }
+                    byte[] body=stream.ToArray();
                     byte[] changed = bytes.Take(start).Concat(body).ToArray();
-                    BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(digest - 4), body.Length);
-                    SHA256.HashData(body, changed.AsSpan(digest, SHA256.HashSizeInBytes));
+                    BinaryPrimitives.WriteInt64LittleEndian(changed.AsSpan(digest-sizeof(long)),body.Length);
+                    body.AsSpan(body.Length-SHA256.HashSizeInBytes).CopyTo(changed.AsSpan(digest));
                     Sign(changed);
                     File.WriteAllBytes(probe, changed);
                 }
@@ -1496,7 +1581,7 @@ namespace Crossing
                 // Digest every negative control. A failed listing or read must
                 // neither upgrade the file in place nor remove it.
                 foreach(var (offset,limit) in new[]{(2*sizeof(int),MatchLibrary.FormatVersion),
-                    (4*sizeof(int),RecordedMatch.FileVersion),(5*sizeof(int),Duel.SimulationVersion),
+                    (4*sizeof(int),MatchChain.Version),(5*sizeof(int),Duel.SimulationVersion),
                     (6*sizeof(int),Duel.StateFormat),(7*sizeof(int),RidgeConfig.Version),(8*sizeof(int),RidgeMap.Version)})
                     for(int version=0;version<limit;++version)
                     {

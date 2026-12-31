@@ -41,6 +41,7 @@ namespace Crossing
             private readonly MatchIssue.FlightFrame[] incident=
                 new MatchIssue.FlightFrame[MatchIssue.HistoryFrames+MatchIssue.RecoveryFrames];
             private object? owner;
+            private (int Tick,long Applied) origin;
             private int next, count, frozen, recovery, hitch;
             private int history=MatchIssue.HistoryFrames, tail=MatchIssue.RecoveryFrames, threshold=MatchIssue.HitchMs;
 
@@ -70,15 +71,17 @@ namespace Crossing
                 Array.Copy(recent,0,target,first,count-first);
             }
 
-            internal void Observe(object source,int viewer,DuelView v,int applied,bool paused,MatchIssue.FlightFrame sample)
+            internal void Observe(object source,int viewer,DuelView v,int applied,bool paused,MatchIssue.FlightFrame sample,
+                (int Tick,long Applied) recordingOrigin = default)
             {
                 if (v.Map!=Arena.Ridge || (applied<0 && (!v.Solo || viewer!=0)) ||
                     !(viewer==RidgeWatch.All ? v.IsAllSeatsObserver : v.IsParticipantSeat(viewer) && !v.IsAllSeatsObserver && viewer==v.Seat))
                 { Reset(); return; }
                 var prior=recent[(next+history-1)%history];
-                if (owner!=source || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
+                if (owner!=source || origin!=recordingOrigin || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
                     sample.frame<=prior.frame || sample.wall<prior.wall) Reset();
                 owner=source;
+                origin=recordingOrigin;
                 // A paused menu or text entry must not evict the lead-up. Resume
                 // starts a fresh interval even after a prolonged pause.
                 if (count!=0 && prior.paused && paused) return;
@@ -127,7 +130,7 @@ namespace Crossing
         private bool WatchIssueSource(RidgeWatch player, DuelView v) =>
             session==null && !player.Reviewing && !player.ReviewPending &&
             player.Tick==v.Tick && player.CanObserve(watchPov) &&
-            (player.Playback ? playingEntry?.CanWatch==true :
+            (player.Playback ? player.CanCaptureReplayIssue && playingEntry?.CanWatch==true :
                 playingEntry==null && player.CanCaptureLiveIssue(audienceCapture)) &&
             (watchPov==RidgeWatch.All ? player.CanWatchAll && v.IsAllSeatsObserver :
                 v.IsParticipantSeat(watchPov) && !v.IsAllSeatsObserver && v.Seat==watchPov);
@@ -157,8 +160,8 @@ namespace Crossing
                 marchIntent.RecordTiming(v,ref sample);
             }
             flight.Configure(localSettings);
-            flight.Observe((object?)watch ?? session!,IssueViewer,v,watch?.Applied ?? -1,
-                watch?.PlaybackPaused ?? v.Paused,sample);
+            flight.Observe((object?)watch ?? session!,IssueViewer,v,watch?.RecordingApplied ?? -1,
+                watch?.PlaybackPaused ?? v.Paused,sample,watch?.RecordingOrigin ?? default);
         }
 
         // One modal for both desks. Bind the source before any free text is
@@ -168,6 +171,7 @@ namespace Crossing
             internal readonly DuelSession? Owner;
             internal readonly RidgeWatch? Player;
             internal readonly int Viewer, Applied, Tick, Revision;
+            internal readonly long PositionApplied;
             private readonly DuelView snapshot;
             internal int Subject;
             internal IssueTest Test;
@@ -181,7 +185,8 @@ namespace Crossing
                 snapshot=v;
                 Player=player;
                 Viewer=viewer;
-                Applied=player?.Applied ?? -1;
+                Applied=player?.RecordingApplied ?? -1;
+                PositionApplied=player?.Applied ?? -1;
                 Tick=v.Tick;
                 Revision=v.ConfigRevision;
                 Subject=id;
@@ -189,7 +194,7 @@ namespace Crossing
             }
 
             internal bool SamePosition(DuelSession? owner, RidgeWatch? player, int viewer, DuelView? v) =>
-                Owner==owner && Player==player && Viewer==viewer && Applied==(player?.Applied ?? -1) &&
+                Owner==owner && Player==player && Viewer==viewer && PositionApplied==(player?.Applied ?? -1) &&
                 v!=null && Tick==v.Tick && Revision==v.ConfigRevision && RidgeSelection.SamePerspective(snapshot,v) &&
                 (viewer==RidgeWatch.All ? v.IsAllSeatsObserver : v.IsParticipantSeat(viewer) && !v.IsAllSeatsObserver && v.Seat==viewer);
 
@@ -222,7 +227,7 @@ namespace Crossing
             int viewer=IssueViewer, actor=watch==null ? adminId : 0, epoch=adminEpoch;
             var player=watch;
             var owner=session;
-            int applied=player?.Applied ?? -1;
+            long applied=player?.Applied ?? -1;
             void Open(bool test)
             {
                 if (!enabled || !CanOpenIssue || view==null || issueDraft!=null || session!=owner || watch!=player ||
@@ -321,7 +326,7 @@ namespace Crossing
             };
             flight.Attach((object?)watch ?? session!,issue);
             var stage=watch==null ? session!.CaptureIssue(v.Tick,v.ConfigRevision,decided) :
-                watch.CaptureIssue(local,draft.Viewer,draft.Tick,draft.Applied);
+                watch.CaptureIssue(local,draft.Viewer,draft.Tick,draft.PositionApplied);
             // Only immutable data and managed JSON fields cross this boundary.
             // Retire drains the export even if the user closes the panel.
             draft.Writing=Task.Run(async () =>
@@ -468,7 +473,8 @@ namespace Crossing
                     render();
                     yield return null;
                     var report=view!;
-                    int tick=player.Tick, applied=player.Applied;
+                    int tick=player.Tick;
+                    long applied=player.Applied;
                     Paint();
                     // At least one tick is due. Hold the cursor before charging it.
                     lastFrame=(long)(Time.realtimeSinceStartupAsDouble*1000000)-step;
@@ -522,7 +528,8 @@ namespace Crossing
                 }
                 // Drive the actual history buttons, including the cut back to
                 // live. This runs outside timing and never edits a user save.
-                int frozen=player.Tick,inputs=player.Applied;
+                int frozen=player.Tick;
+                long inputs=player.Applied;
                 if(!player.CanReview || frozen<=player.StartTick) throw new InvalidDataException("Missing live prefix.");
                 Paint();
                 if(!ui.Hit(new Vector2(FieldMargin+65,HeaderY+HeaderHeight+78)*Scale,true))

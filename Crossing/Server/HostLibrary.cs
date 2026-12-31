@@ -12,7 +12,7 @@ namespace Crossing
     {
         internal readonly MatchLibrary Library;
         internal readonly Duel? Restored;
-        internal readonly RecordedMatch? ContinueFrom;
+        private MatchChainPlayback? continueFrom;
         internal readonly Side West;
         private readonly BinaryReader input;
         private readonly TextWriter replies, notices;
@@ -20,8 +20,8 @@ namespace Crossing
         // One ordered private pipe. Apart from the active writer, allow
         // one pinned save. Until a slot reopens only a request descriptor
         // may be read ahead, never another copy of the match.
-        private readonly Channel<(string? Title,MatchTimeline? Frozen,PlanRow[] Draft,bool PositionOnly,RidgeMap? Terrain)> saves=
-            Channel.CreateBounded<(string?,MatchTimeline?,PlanRow[],bool,RidgeMap?)>(new BoundedChannelOptions(1)
+        private readonly Channel<(string? Title,FrozenMatchChain? Frozen,PlanRow[] Draft,bool PositionOnly,RidgeMap? Terrain)> saves=
+            Channel.CreateBounded<(string?,FrozenMatchChain?,PlanRow[],bool,RidgeMap?)>(new BoundedChannelOptions(1)
         {
             SingleReader=true, SingleWriter=true, FullMode=BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations=false
@@ -29,11 +29,42 @@ namespace Crossing
         private readonly Task writing;
         private Task<bool>? admission;
         internal int WaitingWrites => saves.Reader.Count;
-        private (string Title, Lazy<RecordedMatch> Frozen)? completed;
+        private (string Title, FrozenMatchChain Frozen)? completed;
         private MatchRecording? capture;
+        private MatchChainWriter? chain;
         private bool warned, stopped;
 
         internal void Observe(MatchRecording recording) => capture = recording;
+
+        internal MatchRecording OpenRecording(Duel game, int snapshot, int fingerprint, int? segmentEntries = null)
+        {
+            if (chain != null) throw new InvalidOperationException("This host already owns a recording.");
+            using var prior = continueFrom;
+            continueFrom = null;
+            var writer = Library.NewRecordingChain();
+            MatchRecording? recorder = null;
+            try
+            {
+                if (prior == null) recorder = game.Record(snapshot, fingerprint, watch: true);
+                else if (prior.SegmentCount == 1) recorder = game.Continue(prior.CurrentSegment);
+                else
+                {
+                    var previous = prior.CurrentSegment;
+                    writer.Import(prior);
+                    recorder = game.Record(previous.SnapshotEvery, previous.FingerprintEvery, seed: previous.Seed);
+                }
+                if (segmentEntries is int entries) recorder.ContinueIn(writer, targetEntries: entries);
+                else recorder.ContinueIn(writer);
+                chain = writer;
+                return recorder;
+            }
+            catch
+            {
+                recorder?.Dispose();
+                writer.Dispose();
+                throw;
+            }
+        }
 
         // Stderr belongs only to the local helper's parent. Keep save replies
         // on stdout and all status, timing and storage data off peer links.
@@ -86,24 +117,31 @@ namespace Crossing
             Library = new MatchLibrary(input.ReadString(), RidgeScale.Default, freeSpace ?? MatchLibrary.Available);
             West = (Side)input.ReadByte();
             string id = input.ReadString();
-            int tick = input.ReadInt32(), applied = input.ReadInt32();
+            int tick = input.ReadInt32();
+            long applied = input.ReadInt64();
             if (tick < -1 || applied < -1 || (applied >= 0 && tick < 0) || (tick >= 0 && id.Length == 0))
                 throw new InvalidDataException();
             if (id.Length != 0)
             {
                 if (!solo) throw new InvalidDataException();
-                // Read rejects staged matches and unfinished multiplayer
-                // recordings, and checks summary metadata against the body.
-                var source = Library.Read(id, out var verified);
-                if (tick >= 0) Restored = source.Practice(tick, applied, verified);
-                else
+                // OpenPlayback verifies the complete body and its summary.
+                var source = Library.OpenPlayback(id, atEnd: tick < 0);
+                try
                 {
-                    Restored = verified.VerifiedGame;
-                    ContinueFrom = source;
+                    if (tick >= 0) source.Seek(tick, applied);
+                    Restored = source.Game;
+                    if (tick >= 0) Restored.TakeCommand();
+                    if (Restored.West != West || !Restored.Solo || Restored.Map != Arena.Ridge ||
+                        Restored.Tick == 0 || !Restored.AllActiveSeatsReady || Restored.Winner != -1)
+                        throw new InvalidDataException();
+                    if (tick < 0) continueFrom = source;
+                    else source.Dispose();
                 }
-                if (Restored.West != West || !Restored.Solo || Restored.Map != Arena.Ridge ||
-                    Restored.Tick == 0 || !Restored.AllActiveSeatsReady || Restored.Winner != -1)
-                    throw new InvalidDataException();
+                catch
+                {
+                    source.Dispose();
+                    throw;
+                }
             }
             writing=WriteSaves();
             if (solo) request = Task.Run(Next);
@@ -148,12 +186,12 @@ namespace Crossing
             if (through > received) return;
             request = through<0 ? null : Task.Run(Next);
             bool positionOnly=game.Recording==null;
-            MatchTimeline? frozen=null;
+            FrozenMatchChain? frozen=null;
             if(through>=0 && game.Solo && game.AllActiveSeatsReady && game.Tick>0 && game.Winner==RidgeOutcome.Playing &&
                 (title!=null || game.Paused && !game.StepPending && through==received &&
                     game.Tick==tick && game.ConfigRevision==revision && !positionOnly))
             {
-                try { frozen=Freeze(game); }
+                try { frozen=game.Recording?.FreezeChain() ?? new FrozenMatchChain(default,Freeze(game)); }
                 catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { }
             }
             // Errors share the FIFO so replies cannot pass an earlier save.
@@ -170,11 +208,11 @@ namespace Crossing
                 try
                 {
                     if(frozen==null) Reply("ERROR");
-                    else if (title == null) Reply(Library.StageIssue(frozen.Export()));
+                    else if (title == null) Reply(Library.StageIssue(frozen.ExportTail()));
                     else if (terrain==null) Reply("ERROR");
                     else
                     {
-                        Library.StoreOwnerPrefix(title,frozen,draft,terrain);
+                        Library.Store(title,frozen,draft,terrain);
                         Reply(positionOnly ? "POSITION" : "SAVED");
                     }
                 }
@@ -187,10 +225,20 @@ namespace Crossing
                 completed=null;
                 try
                 {
-                    Library.Store(result.Title,result.Frozen.Value);
+                    var frozen=chain==null ? result.Frozen : result.Frozen.SealForDelivery(chain);
+                    Library.Store(result.Title,frozen);
                     Warn(DuelSession.ReplaySaved);
                 }
-                catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { Warn(DuelSession.ReplayUnavailable); }
+                catch(Exception e) when(HostRecordings.OptionalCaptureError(e))
+                {
+                    Warn(DuelSession.ReplayUnavailable);
+                    return;
+                }
+                try { if(chain!=null) Library.RetireChain(chain); }
+                catch(Exception e) when(HostRecordings.OptionalCaptureError(e))
+                {
+                    Console.Error.WriteLine("Saved the match; its private recording spool was retained.");
+                }
             }
         }
 
@@ -205,10 +253,10 @@ namespace Crossing
             return current.Freeze();
         }
 
-        // The recorder seals before the final peer report. The owning
+        // Freeze the terminal cut before the final peer report. The owning
         // session outlives Play, so a slow or unavailable player library
         // cannot hold that report. Reuse the same immutable capture.
-        internal void AfterResult(string title, Lazy<RecordedMatch> frozen)
+        internal void AfterResult(string title, FrozenMatchChain frozen)
         {
             completed = (title, frozen);
             Warn(DuelSession.ReplayPending);
@@ -219,7 +267,19 @@ namespace Crossing
             // The next pipe read can remain blocked until this host exits.
             // Drain the admitted manual write before committing the replay.
             saves.Writer.TryComplete();
-            writing.GetAwaiter().GetResult();
+            try { writing.GetAwaiter().GetResult(); }
+            finally
+            {
+                try { continueFrom?.Dispose(); }
+                finally
+                {
+                    try { chain?.Dispose(); }
+                    catch (Exception e) when (HostRecordings.OptionalCaptureError(e))
+                    {
+                        Console.Error.WriteLine("Could not close the private player recording spool.");
+                    }
+                }
+            }
         }
     }
 }

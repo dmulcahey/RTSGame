@@ -63,8 +63,14 @@ namespace Crossing
             matches=Array.Empty<MatchEntry>();
             // Revoke publication immediately. Observe obsolete faults without
             // holding up play or joining a read at quit like a pending save.
-            if(((Task?)listing ?? opening) is Task read)
-                readRetired=read.ContinueWith(static old=>{ _=old.Exception; },TaskScheduler.Default);
+            if (opening is { } replay)
+                readRetired=replay.ContinueWith(static old=>
+                {
+                    if (old.IsCompletedSuccessfully) old.Result.ClosePlayback();
+                    else _=old.Exception;
+                },TaskScheduler.Default);
+            else if (listing is { } list)
+                readRetired=list.ContinueWith(static old=>{ _=old.Exception; },TaskScheduler.Default);
             listRequested=false;
             listing=null;
             opening=null;
@@ -144,10 +150,10 @@ namespace Crossing
             if(!libraryOpen || library==null || !entry.CanWatch || entry!=Highlighted || LibraryBusy) return;
             libraryNote="";
             var local=library;
-            opening=Task.Run(()=>new RidgeWatch(local.Read(entry.Id)));
+            opening=Task.Run(()=>local.OpenWatch(entry.Id));
         }
 
-        private void EnterPosition(MatchEntry entry,int tick=-1,int applied=-1)
+        private void EnterPosition(MatchEntry entry,int tick=-1,long applied=-1)
         {
             bool practice=tick>=0;
             if(session!=null || library==null || LibraryBusy || !entry.CanWatch) return;

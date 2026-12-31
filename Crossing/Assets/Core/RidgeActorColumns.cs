@@ -35,7 +35,7 @@ namespace Crossing
         {
             if(advancing!=null) throw new InvalidOperationException("A Watch producer owns the columns.");
             var lease=new Duel.ActorLease(game,allocator,this);
-            if(cursor!=null) cursor.Columns=lease;
+            if(playback!=null) playback.Columns=lease;
             return lease;
         }
 
@@ -48,7 +48,7 @@ namespace Crossing
 
         internal void DetachColumns()
         {
-            if(cursor!=null) cursor.Columns=null;
+            if(playback!=null) playback.Columns=null;
         }
     }
 

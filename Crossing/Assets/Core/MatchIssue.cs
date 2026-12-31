@@ -84,40 +84,52 @@ namespace Crossing
             if (live != null) paused = false;
         }
 
+        public bool CanCaptureReplayIssue => archive is { Staged:false };
+        // The sidecar describes the independent .rcm written beside it.
+        public int RecordingApplied => cursor?.Applied ?? shown?.LocalApplied ?? live?.Recording?.InputCount ?? 0;
+        public (int Tick,long Applied) RecordingOrigin =>
+            (archive?.StartTick ?? (shown is { } display ? display.History?.StartTick : live?.Recording?.SegmentStartTick) ?? 0,
+                Applied-RecordingApplied);
+
         // Take a value copy of the displayed cursor. Do not reopen a potentially
         // replaced menu file, read the mutable player on a worker or retain its future.
-        public Task<string?> CaptureIssue(MatchLibrary library, int viewer, int tick, int applied)
+        public Task<string?> CaptureIssue(MatchLibrary library, int viewer, int tick, long applied)
         {
-            if (!PlaybackPaused || Tick != tick || Applied != applied || archive?.Staged == true ||
-                archive == null && !CanCaptureLiveIssue(game.Recording) ||
+            var segment=archive;
+            if (!PlaybackPaused || Tick != tick || Applied != applied || segment?.Staged == true ||
+                segment == null && !CanCaptureLiveIssue(live?.Recording) ||
                 !(game.IsParticipantSeat(viewer) || viewer == All && CanWatchAll))
                 return Task.FromResult<string?>(null);
-            RecordedMatch source;
+            int localApplied=RecordingApplied;
             // The player can close the draft and resume before disk I/O ends.
             // Freeze the owned history on this thread, leaving its recorder attached.
             try
             {
-                if(archive!=null) source=archive;
-                else if(shown!=null)
+                if(segment!=null)
+                    return Task.Run<string?>(() => library.StageIssue(
+                        tick == segment.EndTick && localApplied == segment.InputCount ? segment :
+                        segment.Window(segment.StartTick,tick,0,localApplied)));
+                if(shown is { } display)
                 {
                     // Pin the displayed prefix, even if a later batch is
                     // still running. Never wait for or copy that future.
-                    var prefix=History;
-                    if(prefix.End.Tick!=tick || prefix.End.Applied!=applied)
+                    var prefix=display.History;
+                    if(prefix==null || prefix.End.Tick!=tick || prefix.End.Applied!=localApplied)
                         return Task.FromResult<string?>(null);
-                    return Task.Run<string?>(() => library.StageIssue(prefix.Export()));
+                    var chain=display.Chain;
+                    return Task.Run<string?>(() => library.StageIssue(chain?.ExportTail()??prefix.Export()));
                 }
-                else if(game.Recording is MatchRecording owner)
+                if(live?.Recording is MatchRecording owner)
                 {
-                    var prefix=FreezeAfterBatch(owner);
-                    return Task.Run<string?>(()=>library.StageIssue(prefix.Export()));
+                    DrainLive();
+                    var captured=owner.FreezeChain();
+                    if(captured.EndTick!=tick || captured.EndApplied!=applied)
+                        return Task.FromResult<string?>(null);
+                    return Task.Run<string?>(()=>library.StageIssue(captured.ExportTail()));
                 }
-                else return Task.FromResult<string?>(null);
+                return Task.FromResult<string?>(null);
             }
             catch (Exception e) { return Task.FromException<string?>(e); }
-            return Task.Run<string?>(() => library.StageIssue(
-                tick == source.EndTick && applied == source.InputCount ? source :
-                source.Window(source.StartTick, tick, 0, applied)));
         }
     }
 
@@ -271,10 +283,19 @@ namespace Crossing
             if (viewer!=grants.Viewer || source.Staged || source.EndTick != tick || replay && source.InputCount != applied)
                 throw new InvalidDataException("Capture cursor changed.");
             if (flight.Length>HistoryFrames+RecoveryFrames || flight.Any(f =>
-                f.viewer!=viewer || f.tick<source.StartTick || f.tick>tick ||
-                (replay ? f.applied<source.Position(f.tick,true) || f.applied>source.Position(f.tick)
+                f.viewer!=viewer || f.tick<0 || f.tick>tick ||
+                (replay ? f.tick<source.StartTick || f.applied<source.Position(f.tick,true) ||
+                          f.applied>source.Position(f.tick)
                         : f.applied!=-1)))
                 throw new InvalidDataException("Diagnostic window outside the captured perspective or cursor.");
+            // Solo reports carry no recording ordinal. A rollover can leave
+            // valid earlier samples in the local flight buffer, outside the
+            // independently staged segment. Clip them at its verified start.
+            if(!replay && flight.Any(f=>f.tick<source.StartTick))
+            {
+                flight=flight.Where(f=>f.tick>=source.StartTick).ToArray();
+                if(!flight.Any(f=>f.frame==hitchFrame)) hitchFrame=-1;
+            }
             applied = source.InputCount;
             inputs = applied - source.Position(tick, true);
             var cursor = source.Open(tick, applied);

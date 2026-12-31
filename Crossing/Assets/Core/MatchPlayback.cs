@@ -290,11 +290,14 @@ namespace Crossing
                 (assigned==requested)==string.IsNullOrEmpty(deployment.DrawChange);
         }
 #endif
-        // Never reach past the displayed generation into a worker's journal.
+        // MatchTimeline is one bounded segment. Never reach past the
+        // displayed generation into a worker's journal.
         public MatchTimeline History => archive?.Timeline ??
-            (shown!=null ? shown.History : live?.Recording?.PublishTimeline()) ??
+            (shown is { } display ? display.History : live?.Recording is { } journal ?
+                journal.PublishChain()?.Tail??journal.PublishTimeline() : null) ??
             throw new InvalidOperationException("Watch has no published recording.");
         public MatchPosition Position => cursor?.Position ?? History.End;
+        private FrozenMatchChain? LiveChain => shown is { } display ? display.Chain : live?.Recording?.PublishChain();
 
         public MatchTimeline FreezeAfterBatch(MatchRecording owner,bool recover=false)
         {
@@ -313,13 +316,15 @@ namespace Crossing
         private sealed class ReviewFrame
         {
             internal readonly MatchPosition Position;
+            internal readonly long Applied;
             internal readonly Duel.WorldGeneration World;
             internal RidgeSeatStock SecondStock => World.SecondStock;
             internal int Selected { get; private set; }
             private readonly Lens lens;
-            internal ReviewFrame(MatchCursor reader,ReviewFrame? previous,bool continuous,int primary)
+            internal ReviewFrame(MatchCursor reader,long applied,ReviewFrame? previous,bool continuous,int primary)
             {
                 Position=reader.Position;
+                Applied=applied;
                 Selected=primary;
                 World=new Duel.WorldGeneration(reader.VerifiedGame,previous?.World,false,primary:primary);
                 // Only the desk calls Cut. A rolling read carries the selected
@@ -334,28 +339,109 @@ namespace Crossing
             }
         }
 
+        private readonly struct ReviewRequest
+        {
+            internal readonly MatchTimeline Timeline;
+            internal readonly FrozenMatchChain? Chain;
+            internal readonly MatchPosition Point;
+            internal readonly int Tick;
+            internal readonly long Applied;
+
+            internal ReviewRequest(MatchTimeline timeline,FrozenMatchChain? chain,int tick,long applied)
+            {
+                Timeline=timeline;
+                Chain=chain;
+                Tick=tick;
+                if (chain==null)
+                {
+                    if (applied < -1 || applied>timeline.End.Applied)
+                        throw new ArgumentOutOfRangeException(nameof(applied));
+                    Point=timeline.At(tick,(int)applied);
+                    Applied=Point.Applied;
+                }
+                else
+                {
+                    if (tick<chain.StartTick || tick>chain.EndTick || applied < -1 || applied>chain.EndApplied)
+                        throw new ArgumentOutOfRangeException(nameof(applied),"The review position is outside the published match.");
+                    Point=default;
+                    Applied=applied;
+                }
+            }
+        }
+
         private sealed class ReviewReader
         {
             private readonly Func<IActorAllocator>? storage;
             private MatchCursor? cursor;
+            private MatchChainPlayback? replay;
+            private FrozenMatchChain? chainCut;
             internal ReviewFrame? Frame;
             internal Exception? Error;
             internal ReviewReader(Func<IActorAllocator>? storage) => this.storage=storage;
             internal void Release()
             {
                 var old=cursor;
+                var chain=replay;
                 cursor=null;
-                old?.Columns?.Dispose();
+                replay=null;
+                chainCut=null;
+                try { old?.Columns?.Dispose(); }
+                finally { chain?.Dispose(); }
             }
-            internal void Read(MatchTimeline history,MatchPosition target,MatchPosition? prior,int primary,CancellationToken token)
+            private MatchChainPlayback ReadChain(FrozenMatchChain history,ReviewRequest request,
+                ReviewFrame? prior,CancellationToken token)
+            {
+                // A published cut can grow at the same tick. The default
+                // position there must include the new commands. An explicit
+                // position within the already sealed range can reuse the reader.
+                bool covered=chainCut is { } cut &&
+                    (ReferenceEquals(cut,history) || request.Tick<cut.EndTick ||
+                        (request.Tick==cut.EndTick && request.Applied>=0 && request.Applied<=cut.EndApplied));
+                if(!covered)
+                {
+                    Release();
+                    replay=history.OpenPlayback(prior?.Position.Tick??request.Tick,
+                        prior?.Applied??request.Applied,token);
+                    chainCut=history;
+                    if(storage!=null)
+                    {
+                        var allocator=storage();
+                        token.ThrowIfCancellationRequested();
+                        replay.Columns=replay.Game.OwnActorColumns(allocator);
+                    }
+                }
+                else if(prior==null)
+                    replay!.Seek(request.Tick,request.Applied,token);
+
+                var selected=replay!;
+                if(prior!=null)
+                {
+                    if(selected.Tick!=prior.Position.Tick || selected.Applied!=prior.Applied)
+                        selected.Seek(prior.Position.Tick,prior.Applied,token);
+                    selected.Advance(request.Tick,request.Applied,token);
+                }
+                token.ThrowIfCancellationRequested();
+                return selected;
+            }
+
+            internal void Read(ReviewRequest request,ReviewFrame? prior,int primary,CancellationToken token)
             {
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    cursor??=new MatchCursor(history,storage?.Invoke());
-                    cursor.Follow(history,target,prior,token);
+                    if (request.Chain is { } history)
+                    {
+                        var selected=ReadChain(history,request,prior,token);
+                        Frame=new ReviewFrame(selected.SegmentCursor,selected.Applied,prior,prior!=null,primary);
+                    }
+                    else
+                    {
+                        cursor??=new MatchCursor(request.Timeline,storage?.Invoke());
+                        cursor.Follow(request.Timeline,request.Point,prior?.Position,token);
+                        token.ThrowIfCancellationRequested();
+                        Frame=new ReviewFrame(cursor,cursor.Applied,prior,prior!=null,primary);
+                    }
                     token.ThrowIfCancellationRequested();
-                    Frame=new ReviewFrame(cursor,Frame,prior.HasValue,primary);
                     if(Frame.World.Winner!=RidgeOutcome.Playing) Release();
                     Error=null;
                 }
@@ -374,14 +460,14 @@ namespace Crossing
         private Func<IActorAllocator>? reviewStorage;
         private Task? seeking;
         private CancellationTokenSource? seekToken;
-        private (MatchTimeline History,MatchPosition Point)? waiting;
+        private ReviewRequest? waiting;
         public bool CanReview => live!=null && !paused && (shown!=null ? shown.History is { Staged:false } :
             live.CanWatch && !live.StagedSource && live.Recording!=null);
         public bool Reviewing => review!=null;
         public bool ReviewPending => waiting.HasValue || seekToken is { IsCancellationRequested:false };
         public MatchPosition DisplayPosition => review?.Position??Position;
         public int DisplayTick => review?.Position.Tick??Tick;
-        public int DisplayApplied => review?.Position.Applied??Applied;
+        public long DisplayApplied => review?.Applied??Applied;
         public int DisplayWinner => review?.World.Winner??Winner;
 
         // Independent storage for a disposable reader. Never attach the
@@ -408,29 +494,30 @@ namespace Crossing
             return next;
         }
 
-        public void Rewind(int tick,int applied=-1,bool continuous=false)
+        public void Rewind(int tick,long applied=-1,bool continuous=false)
         {
             if(!CanReview) throw new InvalidOperationException("Rewind requires a recorded live Watch.");
-            var history=History;
-            var point=history.At(tick,applied);
-            if(continuous && (review==null || ReviewPending || tick<DisplayTick || point.Applied<DisplayApplied))
+            var history=LiveChain;
+            var request=new ReviewRequest(history?.Tail??History,history,tick,applied);
+            if(continuous && (review==null || ReviewPending || tick<DisplayTick ||
+                request.Applied>=0 && request.Applied<DisplayApplied))
                 throw new InvalidOperationException("Continuous review requires a published earlier position.");
-            if(seeking==null) StartReview(history,point,continuous ? review!.Position : null);
+            if(seeking==null) StartReview(request,continuous ? review : null);
             else
             {
                 seekToken?.Cancel();
-                waiting=(history,point);
+                waiting=request;
             }
         }
 
-        private void StartReview(MatchTimeline history,MatchPosition point,MatchPosition? prior=null)
+        private void StartReview(ReviewRequest request,ReviewFrame? prior=null)
         {
             var reader=reviewer??=new ReviewReader(reviewStorage);
             var token=(seekToken=new CancellationTokenSource()).Token;
             // Historical demand follows its selected audience without
             // redirecting the concurrently advancing live producer.
             int primary=review?.Selected??Volatile.Read(ref requested);
-            seeking=Task.Run(()=>reader.Read(history,point,prior,primary,token));
+            seeking=Task.Run(()=>reader.Read(request,prior,primary,token));
         }
 
         public bool PollReview()
@@ -445,7 +532,7 @@ namespace Crossing
             if(waiting is { } next)
             {
                 waiting=null;
-                StartReview(next.History,next.Point);
+                StartReview(next);
                 return false;
             }
             if(discard) return false;

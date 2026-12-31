@@ -15,22 +15,25 @@ internal static class SaveHostChecks
     {
         if (args[0]!="--bot" || args[1]!="127.0.0.1" || args[2]!="0" ||
             Environment.GetEnvironmentVariable(DuelSession.LibraryPipe)!="1") return 2;
+        string? captureRoot=Environment.GetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory);
         int slot=0;
         long? Space(string folder)
         {
+            // The first spool space check can precede its directory's creation.
+            string gate=captureRoot ?? folder;
             int index=Interlocked.Increment(ref slot);
-            using (new FileStream(Path.Combine(folder,"entered-"+index),FileMode.CreateNew)) { }
-            if (File.Exists(Path.Combine(folder,"exit"))) Environment.Exit(3);
-            if (File.Exists(Path.Combine(folder,"full"))) return 0;
-            string release=Path.Combine(folder,"release-"+index);
+            using (new FileStream(Path.Combine(gate,"entered-"+index),FileMode.CreateNew)) { }
+            if (File.Exists(Path.Combine(gate,"exit"))) Environment.Exit(3);
+            if (File.Exists(Path.Combine(gate,"full"))) return 0;
+            string release=Path.Combine(gate,"release-"+index);
             var clock=System.Diagnostics.Stopwatch.StartNew();
-            while (!File.Exists(release))
+            while (!File.Exists(release) && !File.Exists(Path.Combine(gate,"release-all")))
             {
                 if (clock.ElapsedMilliseconds>DuelSession.StorageTimeoutMs)
                     throw new IOException("Test gate not released");
                 Thread.Sleep(25);
             }
-            return File.Exists(Path.Combine(folder,"refuse")) ? 0 : long.MaxValue;
+            return File.Exists(Path.Combine(gate,"refuse")) ? 0 : long.MaxValue;
         }
         return DuelHost.Run(args,Space);
     }
@@ -54,6 +57,7 @@ internal static class SaveHostChecks
             NetworkChecks.SavedPractice(executable, library);
             NetworkChecks.SavedVolley(executable, library);
             NetworkChecks.StorageRetirement(root);
+            NetworkChecks.SavedChain(executable, new MatchLibrary(Path.Combine(root, "Chained saves")));
             foreach (var entry in library.List()) library.Read(entry.Id).Verify();
             Console.WriteLine($"PASS reopened and verified {library.List().Length} private library entries");
         }
@@ -93,8 +97,8 @@ internal static partial class NetworkChecks
             string target=HostRecordings.PrivateDirectory(Path.Combine(root,"pressure-"+mode)).FullName;
             string folder=developer ? Path.Combine(target,"completed") : target;
             var library=new MatchLibrary(folder);
-            void Signal(string name) => File.WriteAllText(Path.Combine(folder,name),"");
-            void Entered(int slot) => Wait(()=>File.Exists(Path.Combine(folder,"entered-"+slot)),
+            void Signal(string name) => File.WriteAllText(Path.Combine(target,name),"");
+            void Entered(int slot) => Wait(()=>File.Exists(Path.Combine(target,"entered-"+slot)),
                 "Storage worker did not reach "+mode+" slot "+slot);
             if (mode is "full" or "exit" or "refuse") Signal(mode);
             DuelSession Start()
@@ -167,8 +171,19 @@ internal static partial class NetworkChecks
                 if (developer)
                 {
                     var stop=Task.Run(session.Dispose);
-                    try { WaitForExtension(stop); }
-                    finally { Signal("release-1"); stop.GetAwaiter().GetResult(); }
+                    try
+                    {
+                        WaitForExtension(stop);
+                        // Append the final segment, close the chain, then
+                        // publish the ordinary developer recording.
+                        Signal("release-1");
+                        Entered(2);
+                        Signal("release-2");
+                        Entered(3);
+                        Require(session.CaptureState==DuelSession.WriteState.Pending && !stop.IsCompleted,
+                            "Developer recording confirmed before publication");
+                    }
+                    finally { Signal("release-all"); stop.GetAwaiter().GetResult(); }
                     var completed=RecordedMatch.Decode(File.ReadAllBytes(Directory.GetFiles(folder,"*.rcm").Single()));
                     completed.Verify();
                     Require(completed.EndTick==tick && completed.Fork(tick).Winner==1 &&
@@ -195,18 +210,29 @@ internal static partial class NetworkChecks
                         Require(session.RequestState==DuelSession.WriteState.Confirmed &&
                             session.ReplayState==DuelSession.WriteState.Pending,"Missing manual reply or pending replay");
                         WaitForExtension(stop);
+                        // The recovered terminal match takes independent
+                        // space checks for its segment, seal and destination.
+                        Signal("release-2");
+                        Entered(3);
+                        Require(session.ReplayState==DuelSession.WriteState.Pending && !stop.IsCompleted,
+                            "Confirmed a replay before its terminal seal");
+                        Signal("release-3");
+                        Entered(4);
+                        Require(session.ReplayState==DuelSession.WriteState.Pending && !stop.IsCompleted &&
+                            library.List().Length==1,"Confirmed or exposed a replay before private publication");
                     }
                     finally
                     {
-                        Signal("release-1");
-                        Signal("release-2");
+                        Signal("release-all");
                         stop.GetAwaiter().GetResult();
                     }
                     Require(session.HostExit==ServerProcess.Exit.Exited && session.RetirementWarning=="" &&
                         session.ReplayState==DuelSession.WriteState.Confirmed &&
                         session.HostGraceMs>DuelSession.RecordingGraceMs &&
                         session.HostGraceMs<=DuelSession.StorageTimeoutMs-formerSaveMs &&
-                        session.SaveStatus=="Saved to your library.","Missing successful retirement receipt or restarted deadline");
+                        session.SaveStatus=="Saved to your library.",
+                        $"Recovery retirement: exit {session.HostExit}, replay {session.ReplayState}, " +
+                        $"grace {session.HostGraceMs} ms, save '{session.SaveStatus}', warning '{session.RetirementWarning}'");
                     var slots=library.List();
                     var live=library.Read(slots.Single(row=>row.CanResume).Id);
                     var final=library.Read(slots.Single(row=>!row.CanResume).Id);
@@ -229,8 +255,7 @@ internal static partial class NetworkChecks
                         try { Require(stop.Wait(TimeSpan.FromSeconds(5)),"Private shutdown exceeded its bounded grace"); }
                         finally
                         {
-                            Signal("release-1");
-                            Signal("release-2");
+                            Signal("release-all");
                             stop.GetAwaiter().GetResult();
                         }
                         Require(mode=="timeout" ? session.HostGraceMs==0 : session.HostGraceMs<=shortBudgetMs,
@@ -250,7 +275,7 @@ internal static partial class NetworkChecks
             }
             finally
             {
-                if (Directory.Exists(folder)) { Signal("release-1"); Signal("release-2"); }
+                Signal("release-all");
             }
         }
         Console.WriteLine("PASS held private save, terminal replay and developer capture, exact readbacks, shared deadline, late refusal, full disk and EOF");
@@ -293,6 +318,72 @@ internal static partial class NetworkChecks
         try { SavedReport(bad, _ => true, "Refuse saved position"); }
         catch (IOException) { Require(bad.Link == null, "Invalid position admitted"); return; }
         throw new InvalidOperationException("Invalid position opened");
+    }
+
+    internal static void SavedChain(string exe, MatchLibrary library)
+    {
+        const Side west=Side.Custodians;
+        const string nextTitle="After a paid order";
+        var game=new Duel(Arena.Ridge,west,Side.FarShore,RidgeConfig.Standard,true,RidgeMap.Generate(68231),7);
+        MatchEntry source;
+        using (var writer=library.NewRecordingChain())
+        {
+            using var record=game.Record(watch:true);
+            // Author a small real chain, then open it using the ordinary
+            // helper executable and the same owner protocol as any save.
+            record.ContinueIn(writer,targetEntries:2);
+            var ready=new Directive(Maneuver.Commit,1);
+            Require(game.Apply(0,ready) && game.Apply(1,ready),"Start the chained Solo control");
+            game.Step();
+            Require(game.Apply(0,new Directive(Maneuver.Pause,1)) && game.Paused && record.HasRolled,
+                "Pause after a real chain rollover");
+            source=library.Store("Before resume",record.SealForDelivery());
+            library.RetireChain(writer);
+        }
+        string original=Directory.GetFiles(library.Folder).Single();
+        byte[] originalBytes=File.ReadAllBytes(original), originalState=game.SaveState();
+        int segments;
+        long sourceApplied;
+        using (var playback=library.OpenPlayback(source.Id,atEnd:true))
+        {
+            segments=playback.SegmentCount;
+            sourceApplied=playback.EndApplied;
+            Require(playback.IsSealedFile && segments>1 && playback.Game.SaveState().SequenceEqual(originalState),
+                "Initial chained save did not preserve the authored cut");
+        }
+        var reserved=new Directive(Maneuver.Reserve,0,5);
+        using (var session=new DuelSession(exe,west,Arena.Ridge,true,"127.0.0.1",library:library,resumeId:source.Id))
+        {
+            var before=SavedReport(session,v=>v.Paused,"Chained Solo resume");
+            Require(before.Tick==source.EndTick && RecordedPacket(before).SequenceEqual(RecordedPacket(game.View(0))),
+                "Native helper opened a different source cut");
+            var link=session.Link!;
+            Require(link.Send(new Directive(Maneuver.Train,Headquarters(before).Id,(int)Hull.Patrol)),
+                "Send a paid order after chained resume");
+            var paid=SavedReport(session,v=>Headquarters(v).Queued==1,"Paid order after chained resume");
+            Require(paid.Paused && paid.Stock==before.Stock-before.Config.Price(Hull.Patrol) &&
+                link.Send(new Directive(Maneuver.Step)),"Native chained resume did not apply the paid order");
+            SavedReport(session,v=>v.Tick==before.Tick+1 && v.Paused,"Single step after chained resume");
+            session.Save(nextTitle,new[]{new PlanRow { Revision=paid.ConfigRevision, Orders={reserved} }});
+            SavedReport(session,_=>!session.Saving,"Save after chained resume");
+            Require(session.RequestState==DuelSession.WriteState.Confirmed,session.SaveStatus);
+        }
+        var entry=library.List().Single(e=>e.Title==nextTitle);
+        using var continued=library.OpenPlayback(entry.Id,atEnd:true);
+        var report=continued.Game.View(0);
+        Require(continued.IsSealedFile && continued.SegmentCount>segments && continued.EndApplied>sourceApplied &&
+            continued.StartTick==source.StartTick && continued.EndTick==source.EndTick+1 &&
+            report.Paused && Headquarters(report).Jobs.Single().Kind==Hull.Patrol &&
+            entry.Draft.Single().Orders.SequenceEqual(new[]{reserved}) && report.KeepAlloy==game.View(0).KeepAlloy,
+            "Follow-up save lost the history, paid job or unapplied private draft");
+        continued.Seek(source.EndTick,sourceApplied);
+        Require(continued.Game.SaveState().SequenceEqual(originalState) &&
+            File.ReadAllBytes(original).SequenceEqual(originalBytes),"Continued save changed its original cut or source file");
+        using var reopened=new DuelSession(exe,west,Arena.Ridge,true,"127.0.0.1",library:library,resumeId:entry.Id);
+        var resumed=SavedReport(reopened,v=>v.Paused,"Reopen extended chain");
+        Require(RecordedPacket(resumed).SequenceEqual(RecordedPacket(report)),
+            "Native helper reopened a different extended cut");
+        Console.WriteLine($"PASS native helper resumed, extended and reopened chained Solo ({segments} to {continued.SegmentCount} segments)");
     }
 
     internal static void SavedSolo(string exe, MatchLibrary library, string developer)

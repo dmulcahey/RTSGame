@@ -127,7 +127,8 @@ namespace Crossing
         {
             public string build = Application.buildGUID, name = "", sourceSha256 = "", finalFingerprint = "";
             public string board = "", surveyStamp = "", rules = "", camera = "", frameSha256 = "", pixelsSha256 = "";
-            public int frame, pov, tick, first, applied, last, rendered, seats, rate = Duel.Rate;
+            public int frame, pov, tick, rendered, seats, rate = Duel.Rate;
+            public long first, applied, last;
             public bool paired;
             public float seconds, distance, pitch, yaw, fov;
             public Vector3 centre, eye;

@@ -24,7 +24,7 @@ namespace Crossing.Editor
             var shown=player.Display(0);
             var subject=shown.Units.Find(u=>u.Seat==0 && u.Health>0)
                 ?? throw new InvalidOperationException("Missing friendly control.");
-            var issue=new MatchIssue(shown,0,new[]{subject.Id,int.MaxValue},subject.Id,IssueTest.Actor,player.Applied)
+            var issue=new MatchIssue(shown,0,new[]{subject.Id,int.MaxValue},subject.Id,IssueTest.Actor,player.RecordingApplied)
                 { description="Depot \"smoke\" at the river",pose=new float[]{2,3,4,5,6,7} };
             string root=Path.GetFullPath(Path.Combine("Temp","Issue-"+Guid.NewGuid().ToString("N")));
             Directory.CreateDirectory(root);
@@ -36,7 +36,7 @@ namespace Crossing.Editor
             Task.Run(()=>library.FinishIssue(id,issue,item=>JsonUtility.ToJson(item))).GetAwaiter().GetResult();
             string folder=Path.Combine(root,MatchLibrary.IssueFolder,id);
             var saved=JsonUtility.FromJson<MatchIssue>(File.ReadAllText(Path.Combine(folder,"issue.json")));
-            if (saved.description!=issue.description || saved.applied!=player.Applied || saved.tick!=player.Tick ||
+            if (saved.description!=issue.description || saved.applied!=player.RecordingApplied || saved.tick!=player.Tick ||
                 saved.viewer!=0 || saved.selected.Length!=1 || saved.selected[0]!=subject.Id ||
                 saved.contacts.Length!=shown.Units.Length || saved.pose.Length!=6 || saved.sourceSha256.Length!=64 ||
                 !File.Exists(Path.Combine(folder,"match.rcm")) || !File.Exists(Path.Combine(folder,"steps.json")) ||

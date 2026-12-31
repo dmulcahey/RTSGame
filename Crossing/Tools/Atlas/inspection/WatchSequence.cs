@@ -77,7 +77,8 @@ namespace Crossing
         }
         [Serializable] private sealed class StopProgress
         {
-            public int tick, applied;
+            public int tick;
+            public long applied;
             public string lastStep = "", pending = "", acknowledgement = "";
         }
         [Serializable] private sealed class StopShot
@@ -107,7 +108,8 @@ namespace Crossing
                 gpu = SystemInfo.graphicsDeviceName, quality = QualitySettings.names[QualitySettings.GetQualityLevel()],
                 plan = "", sourceSha256 = "", frameSha256 = "", pixelsSha256 = "", board = "", surveyStamp = "", rules = "",
                 authority = "", packet = "", camera = "", sky = "", kind = "";
-            public int tick, applied, first, last, pov, actor, seat, x, y, heading;
+            public int tick, pov, actor, seat, x, y, heading;
+            public long applied, first, last;
             public long serial, through;
             public int frame, readback, rendered, settled, focus, rate = Duel.Rate;
             public int picked, eyeHeightMm, canopyHeightMm;
@@ -196,7 +198,7 @@ namespace Crossing
         }
 
         // Optional read-only assertions in the same diagnostic build, one per settled shot.
-        partial void ObserveStop(RidgeField field, DuelView report, string folder, string label, bool held, int applied);
+        partial void ObserveStop(RidgeField field, DuelView report, string folder, string label, bool held, long applied);
 
         // Exercise the real lobby hit list without moving a desktop pointer
         // or entering the host. Keep this separate from timing observations.

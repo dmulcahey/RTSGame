@@ -147,12 +147,13 @@ namespace Crossing
             if(watch==null) { Dispose(); return; }
             // Bind first. A rejected new world must not detach a valid owner.
             var storage=new RidgeNativeActors();
-            var next=watch.OwnActorColumns(storage);
+            Duel.ActorLease? next=null;
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             var review=new RidgeNativeActors.ReviewUsage();
 #endif
             try
             {
+                next=watch.OwnActorColumns(storage);
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
                 if(!watch.Playback) watch.ConfigureReview(()=>new RidgeNativeActors { Review=review });
 #else
@@ -160,7 +161,12 @@ namespace Crossing
 #endif
                 Dispose();
             }
-            catch { next.Dispose(); throw; }
+            catch
+            {
+                try { next?.Dispose(); }
+                finally { watch.ClosePlayback(); }
+                throw;
+            }
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             before=Duel.PreparationProfile(out start);
 #endif
@@ -187,7 +193,11 @@ namespace Crossing
             try
             {
                 try { if(!source.Playback) source.DrainReview(); }
-                finally { old.Dispose(); }
+                finally
+                {
+                    try { old.Dispose(); }
+                    finally { source.ClosePlayback(); }
+                }
             }
             finally
             {

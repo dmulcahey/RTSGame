@@ -40,7 +40,7 @@ namespace Crossing
             this.reportCapture = reportCapture ?? CaptureStatus;
             game = source;
             this.owner = owner;
-            recording = owner?.ContinueFrom != null ? game.Continue(owner.ContinueFrom) :
+            recording = owner != null ? owner.OpenRecording(game, SnapshotEvery, FingerprintEvery, segmentEntries) :
                 game.Record(SnapshotEvery, FingerprintEvery, watch:true);
             if (owner == null && directory != null)
             {
@@ -164,21 +164,22 @@ namespace Crossing
 
             if (game.Winner != -1 && recording.Error == null)
             {
-                MatchTimeline? match;
-                try { match = recording.Freeze(); }
+                FrozenMatchChain? match;
+                try { match = recording.FreezeChain(); }
                 catch (Exception e) when (OptionalCaptureError(e)) { match = null; }
                 if (match != null)
                 {
-                    // Both destinations share the complete capture. The
-                    // first consumer expands the retained inputs off-clock.
-                    var frozen=new Lazy<RecordedMatch>(() => match.Export());
-                    if (owner != null && game.AllActiveSeatsReady && game.Tick > 0 && !AbandonedSolo(match))
+                    // Keep the developer export independent of the player
+                    // library's write or storage availability.
+                    if (owner != null && game.AllActiveSeatsReady && game.Tick > 0 && !AbandonedSolo(match.Tail))
                     {
                         string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
                         string result = game.Winner == RidgeOutcome.Draw ? "Draw" : game.Winner == 0 ? "West won" : "East won";
-                        owner.AfterResult($"{mode} · Ridge {game.BoardCode} · {result}", frozen);
+                        owner.AfterResult($"{mode} · Ridge {game.BoardCode} · {result}", match);
                     }
-                    if (directory != null) pending=Write(directory,frozen,null,freeSpace);
+                    if (directory != null) pending = recording.HasRolled
+                        ? Task.Run(() => StoreChain(match, null))
+                        : Write(directory, new Lazy<RecordedMatch>(match.ExportTail), null, freeSpace);
                     return;
                 }
             }
@@ -186,11 +187,13 @@ namespace Crossing
             // interrupt a later operation on the same simulation tick.
             if (game.Winner != -1) owner?.Warn(DuelSession.ReplayUnavailable);
             if (directory == null) return;
-            var prefix=recording.LastValidPrefix();
-            pending=Write(directory,new Lazy<RecordedMatch>(() => prefix.Export()),
-                $"Interrupted at tick {game.Tick}, input {recording.InputCount}. " +
-                $"Replay through tick {prefix.End.Tick}, input {prefix.End.Applied}. " +
-                $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}",freeSpace);
+            var prefix = recording.RecoverChain();
+            string failure = $"Interrupted at tick {game.Tick}, input {recording.AbsoluteInputCount}. " +
+                $"Replay through tick {prefix.EndTick}, input {prefix.EndApplied}. " +
+                $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}";
+            pending = recording.HasRolled
+                ? Task.Run(() => StoreChain(prefix, failure))
+                : Write(directory, new Lazy<RecordedMatch>(prefix.ExportTail), failure, freeSpace);
         }
 
         private void FinishDeveloperChain(MatchChainWriter writer)

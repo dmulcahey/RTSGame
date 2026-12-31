@@ -9,6 +9,7 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private MatchRecording? audienceCapture;
+        private bool replayCaptureFailed;
         private Task<(bool Saved,string Note)>? writingReplay;
         private const string ReplaySaveError="Could not save this replay. Check your local match folder.";
         private bool seeking;
@@ -67,25 +68,35 @@ namespace Crossing
         {
             var capture=audienceCapture;
             var local=library;
-            if(capture==null || local==null || view==null) return;
+            var player=watch;
+            if(capture==null || local==null || player==null || view==null) return;
             audienceCapture=null;
             using(capture)
             {
                 try
                 {
-                    var history=watch!.FreezeAfterBatch(capture);
-                    string winner=MatchResult(watch.Winner);
+                    string winner=MatchResult(player.Winner);
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
-                    writingReplay=Task.Run(()=>
-                    {
-                        try { local.Store(title,history); return (true,"Replay saved in Saves & replays."); }
-                        catch(Exception) { return (false,ReplaySaveError); }
-                    });
+                    writingReplay=SaveResult(player.StoreReplay(local,title,capture));
                     Retire(writingReplay);
                     WatchNote("Saving replay…");
                 }
-                catch(Exception) { writingReplay=Task.FromResult((false,ReplaySaveError)); }
+                catch(Exception)
+                {
+                    replayCaptureFailed=true;
+                    writingReplay=Task.FromResult((false,ReplaySaveError));
+                }
             }
+        }
+
+        private static async Task<(bool Saved,string Note)> SaveResult(Task write)
+        {
+            try
+            {
+                await write.ConfigureAwait(false);
+                return (true,"Replay saved in Saves & replays.");
+            }
+            catch (Exception) { return (false,ReplaySaveError); }
         }
 
         private void ReplayFault(Exception error)
@@ -97,7 +108,7 @@ namespace Crossing
         private bool AdvanceWatch(long micros)
         {
             if(watch==null) return false;
-            int applied=watch.Applied;
+            long applied=watch.Applied;
             try
             {
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -161,6 +172,7 @@ namespace Crossing
             if(audienceCapture!=null && watch.RecordingError!=null)
             {
                 WatchNote("The replay could not be recorded. Live play continues.");
+                replayCaptureFailed=true;
                 audienceCapture.Dispose();
                 audienceCapture=null;
             }
@@ -168,7 +180,7 @@ namespace Crossing
             return true;
         }
 
-        private void ReplaySeek(int tick,int applied=-1)
+        private void ReplaySeek(int tick,long applied=-1)
         {
             if(watch?.Playback!=true) return;
             try
@@ -345,7 +357,7 @@ namespace Crossing
             ui.Fit(new Rect(x+242,y+5,428,28),$"{ElapsedPlay(tick)} / {ElapsedPlay(player.EndTick)}     ·     Tick {tick:N0}",
                 17,White,true);
             DrawSeekRail(x,y,player,tick);
-            int first=player.FirstAtTick,last=player.LastAtTick;
+            long first=player.FirstAtTick,last=player.LastAtTick;
             // Relative actions follow playback. A paused recording instead
             // exposes a specific position, including the input within a tick.
             HudTarget Position(int delta) => player.PlaybackPaused

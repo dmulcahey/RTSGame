@@ -445,8 +445,8 @@ namespace Crossing
         {
             public string build="",board="",surveyStamp="",rules="",packet="",profile="",sheet="";
             public string frameSha256="",pixelsSha256="",sceneSha256="",scenePixelsSha256="";
-            public int cycle,poll,frame,pov,tick,applied,sight,control,contacts,events,width,height,calls,repaints;
-            public long submission,sent,decisions;
+            public int cycle,poll,frame,pov,tick,sight,control,contacts,events,width,height,calls,repaints;
+            public long applied,submission,sent,decisions;
             public bool audience,fog;
             public Vector3 eye;
             public Quaternion rotation;
@@ -463,7 +463,8 @@ namespace Crossing
             var shown=view ?? throw new InvalidDataException("No live report.");
             var fieldView=ridge ?? throw new InvalidDataException("No live field.");
             var lens=fieldView.Lens;
-            int frame=Time.frameCount,tick=live.Tick,applied=live.Applied,calls=0,repaints=0;
+            int frame=Time.frameCount,tick=live.Tick,calls=0,repaints=0;
+            long applied=live.Applied;
             ulong stamp=0;
             bool paintedDesk=false;
             bool audience=freshMenu && pov==RidgeWatch.All;

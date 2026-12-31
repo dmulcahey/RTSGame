@@ -6,6 +6,11 @@ using System.Threading.Tasks;
 
 namespace Crossing
 {
+    public sealed partial class MatchLibrary
+    {
+        public RidgeWatch OpenWatch(string id) => new RidgeWatch(OpenPlayback(id));
+    }
+
     // One local match. No sockets, permissions, command sender or game time scale.
     // Only All opens the audience report. Think always calls Duel.View.
     public sealed partial class RidgeWatch
@@ -13,10 +18,13 @@ namespace Crossing
         public const int All = -1, Minimum = 10, Maximum = 80, Scale = 10;
         private const long TickCost = 1000000L * Scale;
         private readonly Duel? live;
-        private readonly RecordedMatch? archive;
-        private readonly MatchCursor? cursor;
+        private readonly MatchChainPlayback? playback;
+        private MatchChainWriter? recordingChain;
+        private MatchLibrary? recordingLibrary;
+        private RecordedMatch? archive => playback?.CurrentSegment;
+        private MatchCursor? cursor => playback?.SegmentCursor;
         // Rewinding replaces the cursor's game, including its surveys.
-        private Duel game => live ?? cursor!.VerifiedGame;
+        private Duel game => live ?? playback!.Game;
 
         // Full and seat zero both describe the first seat. Select by the
         // requested audience, never by the report's seat or the map bank.
@@ -57,20 +65,42 @@ namespace Crossing
         private long credit;
         private int speed = Minimum;
         private volatile bool paused;
+        private (int Tick,long First,long Last)? playbackBounds;
         public int Tick => shown?.World.Tick ?? game.Tick;
         public int Winner => shown?.World.Winner ?? game.Winner;
-        public bool Playback => archive != null;
-        public int StartTick => archive?.StartTick ?? 0;
-        public int EndTick => archive?.EndTick ?? Tick;
-        public int Applied => shown?.Applied ?? cursor?.Applied ?? game.Recording?.InputCount ?? 0;
+        public bool Playback => playback != null;
+        public int StartTick => playback?.StartTick ??
+            (shown is { } display ? display.Chain?.StartTick ?? display.History?.StartTick :
+                live?.Recording?.StartTick) ?? 0;
+        public int EndTick => playback?.EndTick ?? Tick;
+        public long Applied => playback?.Applied ?? shown?.Applied ?? live?.Recording?.AbsoluteInputCount ?? 0;
         public bool CanWatchAll => shown!=null || game.CanWatch;
         public int SeatCount => shown?.SeatCount ?? game.SeatCount;
         public bool CanObserve(int pov) => pov==All ? CanWatchAll : (uint)pov<(uint)SeatCount;
-        public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
-        public int LastAtTick => archive?.Position(Tick) ?? Applied;
-        public bool CanPractice => archive?.Staged == false && game.Participants.Paired && game.AllActiveSeatsReady && game.Tick>0 && game.Winner<0;
-        public bool Finished => archive == null ? Winner >= 0 :
-            Tick == archive.EndTick && Applied == archive.InputCount;
+        public long FirstAtTick => BoundsAtTick().First;
+        public long LastAtTick => BoundsAtTick().Last;
+
+        private (long First,long Last) BoundsAtTick()
+        {
+            if(playback==null)
+            {
+                long applied=Applied;
+                return (applied,applied);
+            }
+            int tick=playback.Tick;
+            if(playbackBounds is not { } bounds || bounds.Tick!=tick)
+            {
+                // The immutable chain can span this tick across segments.
+                // A paused desk can reuse the bounds without reopening them.
+                bounds=(tick,playback.Position(tick,true),playback.Position(tick));
+                playbackBounds=bounds;
+            }
+            return (bounds.First,bounds.Last);
+        }
+        public bool CanPractice => playback is { Complete:true } && CanCaptureReplayIssue &&
+            game.Participants.Paired && game.AllActiveSeatsReady && game.Tick>0 && game.Winner<0;
+        public bool Finished => playback == null ? Winner >= 0 :
+            Tick == playback.EndTick && Applied == playback.EndApplied;
         // This local clock is independent of the recorded player's pause orders.
         public bool PlaybackPaused
         {
@@ -110,31 +140,91 @@ namespace Crossing
             }
         }
 
-        public MatchRecording StartRecording()
+        public MatchRecording StartRecording(MatchLibrary? destination = null)
         {
             if (Playback || shown!=null || Tick != 0) throw new InvalidOperationException("Start recording when opening a live match.");
-            return game.Record(watch:true);
+            var journal=game.Record(watch:true);
+            if (destination==null) return journal;
+            MatchChainWriter? chain=null;
+            try
+            {
+                chain=destination.NewRecordingChain();
+                journal.ContinueIn(chain);
+                recordingChain=chain;
+                recordingLibrary=destination;
+                return journal;
+            }
+            catch
+            {
+                try { journal.Dispose(); }
+                finally { chain?.Dispose(); }
+                throw;
+            }
+        }
+
+        public Task StoreReplay(MatchLibrary destination,string title,MatchRecording owner)
+        {
+            if (!owner.Records(live) || recordingLibrary!=null && destination!=recordingLibrary)
+                throw new InvalidOperationException("Foreign Watch history.");
+            DrainLive();
+            var replay=owner.FreezeChain();
+            var chain=recordingChain;
+            // Unlink before transferring the spool. The background writer
+            // receives an immutable cut and no producer can append to it.
+            owner.Dispose();
+            return Task.Run(()=>
+            {
+                if(chain!=null) replay=replay.SealForDelivery(chain);
+                destination.Store(title,replay);
+            });
+        }
+
+        // The desk joins any live reader and writer before retiring the spool.
+        public bool HasOwnedRecording => recordingChain!=null;
+
+        public void RetireRecording(bool preserve)
+        {
+            var chain=recordingChain;
+            if (chain==null) return;
+            var destination=recordingLibrary!;
+            recordingChain=null;
+            recordingLibrary=null;
+            if (preserve) chain.Dispose();
+            else destination.RetireChain(chain);
         }
 
         public RidgeWatch(RecordedMatch match) : this(match, false) { }
 
         // Only the disposable inspection partial can request a staged cursor.
-        private RidgeWatch(RecordedMatch match, bool inspection)
+        private RidgeWatch(RecordedMatch match, bool inspection) :
+            this(new MatchChainPlayback(match), inspection) { }
+
+        internal RidgeWatch(MatchChainPlayback source, bool inspection = false)
         {
-            archive = match ?? throw new ArgumentNullException(nameof(match));
-            if (match.Staged != inspection)
-                throw new InvalidDataException(inspection ? "Expected a staged inspection." : "Watch requires a played match.");
-            cursor = match.Open(match.StartTick);
-            if (inspection && !game.CanWatch) throw new InvalidDataException("Missing inspection audience.");
-            if (game.Map != Arena.Ridge) throw new InvalidDataException("Watch requires Ridge.");
-            paused = true;
-            lens.Reset(game);
+            playback = source ?? throw new ArgumentNullException(nameof(source));
+            try
+            {
+                if (source.CurrentSegment.Staged != inspection)
+                    throw new InvalidDataException(inspection ? "Expected a staged inspection." : "Watch requires a played match.");
+                source.Seek(source.StartTick);
+                if (inspection && !game.CanWatch) throw new InvalidDataException("Missing inspection audience.");
+                if (game.Map != Arena.Ridge) throw new InvalidDataException("Watch requires Ridge.");
+                paused = true;
+                lens.Reset(game);
+            }
+            catch
+            {
+                source.Dispose();
+                throw;
+            }
         }
 
-        public void Seek(int tick, int applied = -1)
+        public void ClosePlayback() => playback?.Dispose();
+
+        public void Seek(int tick, long applied = -1)
         {
-            if (cursor == null) throw new InvalidOperationException("Only playback can seek.");
-            cursor.Seek(tick, applied);
+            if (playback == null) throw new InvalidOperationException("Only playback can seek.");
+            playback.Seek(tick, applied);
             credit = 0;
             lens.Reset(game);
             if (Finished) paused = true;
@@ -152,7 +242,7 @@ namespace Crossing
         {
             // Continuous playback checks each intervening fingerprint, even
             // when a single frame spans multiple checkpoints.
-            cursor!.Advance(tick, archive!.Position(tick));
+            playback!.Advance(tick);
             if (Finished) { paused = true; credit = 0; }
         }
 
@@ -229,8 +319,10 @@ namespace Crossing
         {
             internal readonly Duel.WorldGeneration World;
             internal readonly MatchTimeline? History;
+            internal readonly FrozenMatchChain? Chain;
             internal int SeatCount => World.SeatCount;
-            internal readonly int Applied;
+            internal readonly int LocalApplied;
+            internal readonly long Applied;
             internal readonly string? Error;
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
             internal (long Producer,long Nested) StepBytes,ReportBytes;
@@ -245,8 +337,10 @@ namespace Crossing
                 var match=watch.game;
                 World=(watch.publish??=match.LivePublisher())(
                     System.Threading.Volatile.Read(ref watch.requested));
-                History=journal?.PublishTimeline();
-                Applied=journal?.InputCount??0;
+                Chain=journal?.PublishChain();
+                History=Chain?.Tail??journal?.PublishTimeline();
+                LocalApplied=journal?.InputCount??0;
+                Applied=journal?.AbsoluteInputCount??0;
                 Error=journal?.Error;
 #if CROSSING_DIAGNOSTICS
                 if(watch.VerifyDisplay) Verified=RecordedMatch.Hex(MatchRecording.Fingerprint(match));
@@ -286,7 +380,7 @@ namespace Crossing
         private Task<Publication>? advancing;
         private Publication? offered;
         private int batch;
-        public string? RecordingError => shown!=null ? shown.Error : game.Recording?.Error;
+        public string? RecordingError => shown!=null ? shown.Error : live?.Recording?.Error;
 
 #if CROSSING_DIAGNOSTICS
         public bool VerifyDisplay { get; set; }

@@ -806,6 +806,10 @@ class ScaleEdits(unittest.TestCase):
             ("MatchPlan", "n<=remaining-(count-i-1)", "n<=remaining", "MatchPlan"),
             ("MatchPlan", "if (kept>remaining) return false;", "if (kept>remaining) break;", "MatchPlan"),
             ("RidgePlans", "view.Layout.Scale.Profile.PlanBudget", "int.MaxValue", "live profile merge"),
+            ("MatchLibrary", "length = data.ReadInt64()", "length = data.ReadInt32()", "MatchLibrary size"),
+            ("MatchLibrary", "writer.Write(body.Length)", "writer.Write((int)body.Length)", "long chain length"),
+            ("MatchChain", "RecordedMatch.CheckFileSize(frame.Length);", "", "segment bound"),
+            ("MatchChain", "new Frame(reader.ReadInt64()", "new Frame(reader.ReadInt32()", "bounded chain reader"),
         ):
             with self.subTest(owner=owner, changed=changed):
                 path = self.root / "Crossing/Assets" / limits.CS[owner]

@@ -65,7 +65,7 @@ GROUPS = {
         RidgeGrid RidgeAdvance RidgeAI RidgeAIPlacement RidgeStanding Duel DuelTypes
         RidgeArmyGesture RidgeFormation RidgeWatch RidgeWatchLedger RidgeWatchWorkload
         ActorState OpponentState MatchDirective MatchStream MatchInputs MatchPlayback
-        MatchRecording MatchFile MatchIssue MatchLibrary MatchPlan MatchState MatchTerrain
+        MatchRecording MatchFile MatchChain MatchIssue MatchLibrary MatchPlan MatchState MatchTerrain
         Ridge RidgeActorColumns RidgeDueWork RidgeRoster RidgeTactics RidgeAuthority
         RidgeCandidates RidgeFlightLedger RidgeFlightState RidgeFlightPath RidgeFlightContacts
         RidgeCombat RidgeRules LandscapeAudience''',
@@ -1163,11 +1163,29 @@ def check_history(readers, archive, values, reserve):
             ('MaximumBytes', 'MatchFile RecordingChecks'),
             ('ExpandedLimit', 'MatchFile'),
             ('FileLimit', 'MatchFile RecordingChecks'),
-            ('RecordedMatch.FileLimit', 'MatchLibrary RidgeWatchWorkload')):
+            ('RecordedMatch.FileLimit', 'RidgeWatchWorkload')):
         for owner in owners.split():
             comparisons = re.findall(r'([<>]=?)' + re.escape(field) + r'\b', source(owner))
             demand(comparisons and all(op == '<=' for op in comparisons),
                    f'{owner} loses the last legal {field} byte')
+    # A library slot spans many bounded RCM payloads. Only the segment
+    # reader applies FileLimit. Preserve the full width of the outer extent.
+    slot, chain = source('MatchLibrary'), source('MatchChain')
+    summary = block(slot, r'privateMatchEntryReadHeader\([^{};]*\)', 'MatchLibrary summary')
+    header = block(slot, r'privatestaticbyte\[\]Header\([^{};]*\)', 'MatchLibrary header')
+    demand(re.search(r'outlong\w+,outbyte\[\]\w+\)', slot)
+           and re.search(r'\.Write\(\w+\.Length\);', header)
+           and re.search(r'\.ReadInt64\(\);', summary), 'MatchLibrary long chain length')
+    size = one(slot, r'privateMatchEntryReadHeader\([^)]*outlong(\w+),outbyte\[\]\w+\)', 'MatchLibrary length')
+    demand(re.search(r'(?:^|;)' + re.escape(size) + r'=\w+\.ReadInt64\(\);', summary), 'MatchLibrary size')
+    demand(re.search(r'(\w+)\.BaseStream\.Length-\1\.BaseStream\.Position==' + re.escape(size) + r'[,)]', summary)
+           and 'RecordedMatch.FileLimit' not in summary, 'MatchLibrary chain extent')
+    demand(re.search(r'newMatchChainPlayback\(\w+\.BaseStream,', slot)
+           and re.search(r'newFrame\(\w+\.ReadInt64\(\),', chain),
+           'MatchLibrary bounded chain reader')
+    checked = one(chain, r'RecordedMatch\.CheckFileSize\((\w+)\.Length\);', 'MatchChain segment bound')
+    demand(re.search(r'RecordedMatch\.ReadSegment\(\w+,' + re.escape(checked) + r'\.Length,', chain),
+           'MatchChain segment read')
     for owner in ('MatchIssue', 'Program'):
         endpoints(source(owner), 'RecordedMatch.FileLimit', archive['compressed'], owner)
     for owner in ('MatchState', 'MatchFile', 'MatchRecording', 'ScenarioFixtures'):

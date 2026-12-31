@@ -24,7 +24,7 @@ namespace Crossing
             writer.Write((byte)Side.Custodians);
             writer.Write("");
             writer.Write(-1);
-            writer.Write(-1);
+            writer.Write(-1L);
             writer.Write(title == null ? DuelSession.IssueRequest : DuelSession.SaveRequest);
             writer.Write(through);
             if (title == null) { writer.Write(tick); writer.Write(revision); }
@@ -93,6 +93,7 @@ namespace Crossing
             RejectRecording(()=>Header(DuelSession.LibraryPipeVersion,2),"invalid private pipe mode");
             DecisionStorageChecks();
             ReviewPressure();
+            ChainedPlayerReplay();
             var bytes=new byte[2*RecordedMatch.ArchiveBuffer.PageSize+3];
             for(int i=0;i<bytes.Length;i++) bytes[i]=(byte)(i*17);
             using(var pages=new RecordedMatch.ArchiveBuffer())
@@ -353,10 +354,213 @@ namespace Crossing
             Require(Request(1,3,6)=="ERROR","Live capture admitted a pending step");
             var pending = new RidgeWatch(recording.Capture());
             pending.Seek(1);
-            var wait = new MatchIssue(pending.Display(0),0,Array.Empty<int>(),site,IssueTest.FinishQueue,pending.Applied);
-            Check(pending.CaptureIssue(library,0,1,pending.Applied).GetAwaiter().GetResult()!,wait,pending.Applied,5);
+            int recordingApplied=pending.RecordingApplied;
+            var wait = new MatchIssue(pending.Display(0),0,Array.Empty<int>(),site,IssueTest.FinishQueue,recordingApplied);
+            Check(pending.CaptureIssue(library,0,1,pending.Applied).GetAwaiter().GetResult()!,wait,recordingApplied,5);
             Require(game.StepPending && game.Tick==1,"Export applied an administrative action to the live game");
             Console.WriteLine("PASS private solo + paused replay exports, same-tick refusal, scoped edits, selection and seat privacy, scenario rerun and storage failure");
+        }
+
+        private static void ChainedPlayerReplay()
+        {
+            var temp=Directory.CreateTempSubdirectory("crossing-chain-playback-");
+            try
+            {
+                var library=new MatchLibrary(Path.Combine(PhysicalFolder(temp),"library"));
+                using var spool=library.NewRecordingChain();
+                var game=StorageGame();
+                using var record=game.Record(watch:true);
+                // Force real rollover at ordinary top-level operations without
+                // requiring a large recording or a test-only replay path.
+                record.ContinueIn(spool,targetEntries:2);
+                OpenStorageGame(game);
+                int tick=game.Tick;
+                long atStart=record.AbsoluteInputCount;
+                Order(game,0,Maneuver.Pause,1);
+                long held=record.AbsoluteInputCount;
+                var paused=game.SaveState();
+                var seat=SeatPacket(game.View(0));
+                Order(game,0,Maneuver.Pause,0);
+                long released=record.AbsoluteInputCount;
+                Order(game,0,Maneuver.Concede,0);
+                var final=game.SaveState();
+                // The two opening commits, pause, resume and concession are
+                // all recorded once even when they share a tick or cross a seam.
+                Require(record.HasRolled && atStart==2 && held==3 && released==4 && record.AbsoluteInputCount==5,
+                    "Wrong operation count at a same-tick recording seam.");
+                var row=library.Store("Chained playback",record.FreezeChain());
+                library.RetireChain(spool);
+
+                var player=library.OpenWatch(row.Id);
+                try
+                {
+                    using var lease=player.OwnActorColumns(new Duel.GridAllocator());
+                    player.Seek(tick,held);
+                    Require(player.Tick==tick && player.Applied==held && player.FirstAtTick==atStart &&
+                        player.LastAtTick==record.AbsoluteInputCount && player.CanPractice && !player.Finished &&
+                        player.Observe(0).Paused && seat.SequenceEqual(SeatPacket(player.Observe(0))) &&
+                        paused.SequenceEqual(player.WatchFixture.SaveState()),
+                        "Library playback lost the exact paused input or its authorized report.");
+                    player.SingleStep();
+                    Require(player.Tick==tick && player.Applied==5 && player.Finished && !player.CanPractice &&
+                        final.SequenceEqual(player.WatchFixture.SaveState()),
+                        "Playback lost same-tick operations after a segment seam.");
+                    player.Seek(tick,released);
+                    Require(!player.Observe(0).Paused && !player.Finished && lease.Worlds>1,
+                        "Rewind reused the terminal game or lost actor column ownership.");
+                    bool refused=false;
+                    try { player.Seek(tick,checked(held+(1L<<32))); }
+                    catch (ArgumentOutOfRangeException) { refused=true; }
+                    Require(refused && player.Applied==released,
+                        "A wide, out-of-range cursor aliased a valid position.");
+                }
+                finally { player.ClosePlayback(); }
+
+                HostLibrary Connect(long applied)
+                {
+                    using var bytes=new MemoryStream();
+                    using var writer=new BinaryWriter(bytes);
+                    writer.Write(DuelSession.LibraryPipeVersion);
+                    writer.Write(true);
+                    writer.Write(library.Folder);
+                    writer.Write((byte)row.West);
+                    writer.Write(row.Id);
+                    writer.Write(tick);
+                    writer.Write(applied);
+                    var reader=new BinaryReader(new MemoryStream(bytes.ToArray(),false));
+                    try { return HostLibrary.Connect(true,reader,TextWriter.Null,TextWriter.Null)!; }
+                    catch { reader.Dispose(); throw; }
+                }
+
+                using (var owner=Connect(held))
+                    Require(owner.Restored is { Paused:true } saved && paused.SequenceEqual(saved.SaveState()),
+                        "The private helper resumed a different operation at the same tick.");
+                bool rejected=false;
+                try { using var wrong=Connect(checked(held+(1L<<32))); }
+                catch (Exception error) when (error is InvalidDataException or ArgumentOutOfRangeException) { rejected=true; }
+                Require(rejected,"The private helper truncated the wide replay cursor.");
+                ChainedLiveReview(library);
+                Console.WriteLine("PASS player chain replay, same-tick seek, live review, native world replacement and private wide-cursor refusal");
+            }
+            finally { temp.Delete(true); }
+        }
+
+        private static void ChainedLiveReview(MatchLibrary library)
+        {
+            const int west=17,east=16;
+            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            var speed=Enumerable.Range(0,RidgeConfig.Count).Select(i=>RidgeConfig.Setting(i))
+                .Single(setting=>setting.Key=="speedPercent").Max;
+            var rules=CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speed));
+            var (game,stands)=GuardEncounter.Opening(map,rules,west,east);
+            GuardEncounter.Approach(game,west,east,chosen:stands);
+            var live=new RidgeWatch(game);
+            using var spool=library.NewRecordingChain();
+            using var record=game.Record(1,1,watch:true);
+            record.ContinueIn(spool,targetEntries:4);
+            int opening=game.Tick;
+            long atOpening=record.AbsoluteInputCount;
+            var openingSeat=game.WatchReport(1);
+            Order(game,0,Maneuver.Attack,west,east);
+            Order(game,1,Maneuver.Attack,east,west);
+
+            int launched=-1;
+            long atLaunch=-1;
+            DuelView? launchSeat=null;
+            int ticks=1+(game.Config.Range(Hull.Patrol)*Duel.Rate+game.GuardSpeedMmPerSecond-1)/
+                game.GuardSpeedMmPerSecond+2;
+            for(int i=0;i<ticks;i++)
+            {
+                game.Step();
+                var observer=game.WatchReport(1);
+                if(launched>=0 || !observer.Events.Any(e=>e.Tick==game.Tick && e.Phase==RidgeEventPhase.Launch))
+                    continue;
+                launched=game.Tick;
+                atLaunch=record.AbsoluteInputCount;
+                launchSeat=observer;
+            }
+            Require(launched>opening && launchSeat!=null && record.HasRolled && record.SegmentStartTick>launched,
+                "Live review requires a real launch and multiple recording segments after the opening.");
+            int beforeGrowth=live.Tick;
+            long appliedBeforeGrowth=live.Applied;
+
+            var columns=new Duel.GridAllocator();
+            using var entered=new ManualResetEventSlim();
+            using var resume=new ManualResetEventSlim();
+            var timeout=TimeSpan.FromSeconds(20);
+            int allocations=0,hold=0;
+            live.ConfigureReview(() =>
+            {
+                Interlocked.Increment(ref allocations);
+                if(Volatile.Read(ref hold)!=0)
+                {
+                    entered.Set();
+                    if(!resume.Wait(timeout)) throw new TimeoutException("Held chain review");
+                }
+                return columns;
+            });
+            void Poll()
+            {
+                Require(SpinWait.SpinUntil(live.PollReview,timeout) && live.Reviewing && !live.ReviewPending,
+                    "Chain review did not publish its verified result.");
+            }
+            try
+            {
+                live.Rewind(opening,atOpening);
+                Poll();
+                var past=live.Display(1);
+                Require(live.DisplayTick==opening && live.DisplayApplied==atOpening &&
+                    past.Seat==1 && !past.IsAllSeatsObserver && past.Events.SequenceEqual(openingSeat.Events),
+                    "The chain changed the earlier authorized report.");
+                live.Rewind(launched,atLaunch,continuous:true);
+                Poll();
+                var shot=live.Display(1);
+                Require(live.DisplayTick==launched && live.DisplayApplied==atLaunch &&
+                    allocations==1 && columns.Live>0 && shot.Events.SequenceEqual(launchSeat!.Events) &&
+                    shot.EffectsThrough==past.EventSerial && shot.EventSerial>shot.EffectsThrough,
+                    "Continuous chain review replaced its reader or suppressed a new seat cue.");
+                live.Rewind(beforeGrowth,appliedBeforeGrowth,continuous:true);
+                Poll();
+                Require(allocations==1,"Continuous review replaced its reader at the end of the sealed cut.");
+
+                // Grow the publication and cross to the new cut from the
+                // earlier displayed position. The live producer is separate.
+                game.Step();
+                int current=game.Tick;
+                long atCurrent=record.AbsoluteInputCount;
+                var currentSeat=game.WatchReport(1);
+                live.Rewind(current,atCurrent,continuous:true);
+                Poll();
+                var advanced=live.Display(1);
+                Require(live.DisplayTick==current && live.DisplayApplied==atCurrent &&
+                    advanced.Events.SequenceEqual(currentSeat.Events) &&
+                    advanced.EffectsThrough==past.EventSerial && advanced.EventSerial>shot.EventSerial,
+                    "Opening the newer cut dropped or replayed a seat's cues.");
+                var other=live.Display(0);
+                Require(other.Seat==0 && !other.IsAllSeatsObserver && other.EffectsThrough==other.EventSerial &&
+                    other.Events.SequenceEqual(game.WatchReport(0).Events),
+                    "Changing seats leaked another reporting lens.");
+                live.DrainReview();
+                Require(columns.Live==0 && live.DisplayTick==current && live.DisplayApplied==atCurrent,
+                    "Returning from the earlier segment changed live authority or retained columns.");
+
+                Volatile.Write(ref hold,1);
+                live.Rewind(opening,atOpening);
+                Require(entered.Wait(timeout),"Cancellation did not reach the held chain reader.");
+                live.ReturnLive();
+                Require(!live.ReviewPending && !live.Reviewing && live.DisplayTick==current,
+                    "Returning paused the live desk or exposed a pending chain read.");
+                resume.Set();
+                live.DrainReview();
+                Require(columns.Live==0 && !live.PollReview() && live.DisplayApplied==atCurrent,
+                    "A cancelled read published later or retained columns.");
+            }
+            finally
+            {
+                resume.Set();
+                live.DrainReview();
+            }
+            library.RetireChain(spool);
         }
 
         internal static void MatchStorageChecks()
