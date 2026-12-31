@@ -249,9 +249,11 @@ namespace Crossing
         // Stage one word of returning actors on the recorded crossfire cut.
         // FocusLines reserves one ray per possible attacker. An exact-size
         // replacement on every return would allocate once per new peak.
-        internal void CheckFocusGrowth()
+        internal byte[] CheckFocusGrowth()
         {
             var allocator=new VolleyAllocator();
+            using var bytes=new MemoryStream();
+            using var evidence=new BinaryWriter(bytes);
             using(var lease=OwnActorColumns(allocator))
             using(var edit=new Scenario.Edit(this))
             {
@@ -282,8 +284,12 @@ namespace Crossing
                 finally { lines.Release(); EnterPhase(RidgePhase.Idle); }
                 Console.WriteLine($"Staged focus growth rows={initial}..{units.Count} listAllocations={allocator.IssuedLists}");
                 if(allocator.IssuedLists!=2) throw new Exception("Expected one initial list and one growth.");
+                WriteEngagementOutcome(evidence);
+                WriteEngagementAuthority(evidence,SaveState());
             }
             if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
+            evidence.Flush();
+            return bytes.ToArray();
         }
 
         private void CheckVolleyGrowth(Duel reference,BinaryWriter evidence)
@@ -334,12 +340,7 @@ namespace Crossing
                     allocator.IssuedLists!=issued || issued<2)
                     throw new InvalidOperationException("Retry changed shot order or replaced live storage");
                 WriteEngagementOutcome(evidence);
-                evidence.Write(state.Length);
-                evidence.Write(state);
-                var mark=new MatchMark(Tick,0,Convert.FromHexString(ScenarioFiles.Hash(state)),null);
-                var knowledge=MatchKnowledge.Window(this,mark);
-                evidence.Write(knowledge.WindowBytes);
-                knowledge.WriteWindow(evidence);
+                WriteEngagementAuthority(evidence,state);
             }
             if(allocator.Storage.Live!=0) throw new InvalidOperationException("Volley storage was not released");
         }
@@ -1435,7 +1436,7 @@ namespace Crossing
         // gun's own ordinary sight. Stop a moving scout on the wooded lip
         // either before pursuit or before the post-travel volley. Keep the
         // ray clear in all cases. The full observer scan is the oracle.
-        internal void CheckPointFocus(bool scout,bool hideEarly)
+        internal void CheckPointFocus(bool scout,bool hideEarly,Action<Duel,Duel,string,Action> observe)
         {
             using var edit=new Scenario.Edit(this);
             StageSensorReserve();
@@ -1481,7 +1482,7 @@ namespace Crossing
             {
                 var branch=CaptureCheckpoint().Restore();
                 branch.RestoreKnowledge(CaptureKnowledge());
-                branch.CheckWarmScout(gun.Id,target.Id,hideEarly);
+                branch.CheckWarmScout(gun.Id,target.Id,hideEarly,observe);
             }
             var key=(gun.Seat,target.Id);
             if(hideEarly) target.State=Work.Idle;
@@ -1523,7 +1524,7 @@ namespace Crossing
 
         // Private staged witness. The exact same live attack is visible
         // at the prior observation, then hides before or after pursuit.
-        private void CheckWarmScout(int id,int enemy,bool early)
+        private void CheckWarmScout(int id,int enemy,bool early,Action<Duel,Duel,string,Action> observe)
         {
             var gun=Find(id)!;
             var target=Find(enemy)!;
@@ -1540,8 +1541,10 @@ namespace Crossing
             var history=CaptureKnowledge();
             var cold=state.Restore();
             var scan=state.Restore();
+            var cut=state.Restore();
             cold.RestoreKnowledge(history);
             scan.RestoreKnowledge(history);
+            cut.RestoreKnowledge(history);
             scan.UseCandidateScans(true,true);
             scan.candidates!.Sensors=false;
             DuelChecks.CompareScoutCuts(this,cold,scan,gun.Seat,enemy,true);
@@ -1570,9 +1573,14 @@ namespace Crossing
                     }
                     if(phase==RidgePhase.Combat && !early) other.State=Work.Idle;
                 }
-                game.PhaseChanged+=Boundary;
-                try { game.Step(); }
-                finally { game.PhaseChanged-=Boundary; }
+                string name=$"point-scout-{(early ? "before-pursuit" : "before-volley")}-{mode}";
+                observe(cut,game,name,()=>
+                {
+                    using var timing=Scenario.TimedGameplay(game,name);
+                    game.PhaseChanged+=Boundary;
+                    try { game.Step(); }
+                    finally { game.PhaseChanged-=Boundary; }
+                });
                 if(decisions!=1 || observer.AttackId!=-1 || observer.FiringAt!=-1 ||
                     game.RidgeVisible(observer.Seat,other) || other.Health!=other.Maximum)
                     throw new Exception($"Unexpected scout review in {mode}.");
@@ -2213,6 +2221,18 @@ namespace Crossing
                 WriteEngagementOutcome(writer);
             },out evidence,out commands);
 
+        internal (byte[] Evidence,int Commands) ObserveEngagementFork(Action run)
+        {
+            ObserveEngagementCase(writer=>
+            {
+                run();
+                WriteEngagementOutcome(writer);
+                WriteEngagementAuthority(writer,SaveState());
+                for(int seat=0;seat<SeatCount;seat++) DuelWire.WriteView(writer,View(seat));
+            },out var evidence,out int commands);
+            return (evidence,commands);
+        }
+
         private void ObserveEngagementCase(Action<BinaryWriter> run,out byte[] evidence,out int commands)
         {
             using var bytes=new MemoryStream();
@@ -2276,6 +2296,16 @@ namespace Crossing
                     writer.Write((int)item.Outcome);
                 }
             }
+        }
+
+        private void WriteEngagementAuthority(BinaryWriter writer,byte[] state)
+        {
+            writer.Write(state.Length);
+            writer.Write(state);
+            var mark=new MatchMark(Tick,0,Convert.FromHexString(ScenarioFiles.Hash(state)),null);
+            var knowledge=MatchKnowledge.Window(this,mark);
+            writer.Write(knowledge.WindowBytes);
+            knowledge.WriteWindow(writer);
         }
     }
 
@@ -2671,6 +2701,10 @@ namespace Crossing
                 Observe(kind,game,mode,()=>run(game),validEndReport);
             }
 
+            internal void ObservePointScout(Duel cut,Duel game,string mode,Action run) =>
+                Scenario.Situation.CompareDirect("engagement-ready-scout",openings["scout"].Inputs,cut,mode,
+                    ()=>game.ObserveEngagementFork(run),validEndReport:true);
+
             private void ObserveLeased(string mode,Func<Duel,(byte[] Evidence,int Commands)> exercise)
             {
                 const string kind="roster";
@@ -2796,7 +2830,8 @@ namespace Crossing
             });
             starts.Run("scout","scout-focus",game=>game.CheckScoutFocus());
             foreach(var (scout,early) in new[]{(false,false),(true,true),(true,false)})
-                starts.Run("scout",$"point-focus-{scout}-{early}",game=>game.CheckPointFocus(scout,early));
+                starts.Run("scout",$"point-focus-{scout}-{early}",game=>
+                    game.CheckPointFocus(scout,early,starts.ObservePointScout));
             Console.WriteLine("PASS point disclosure on clear rays, concealed before pursuit and after travel");
         }
 
@@ -2839,10 +2874,16 @@ namespace Crossing
                         bare=checkpoint.Restore();
                         cold=checkpoint.Restore();
                         cold.RestoreKnowledge(game.CaptureKnowledge());
-                        using(Scenario.TimedGameplay(bare,"prepared-bare"))
+                        starts.Observe("roster",bare,"prepared-bare",()=>
+                        {
+                            using var timing=Scenario.TimedGameplay(bare,"prepared-bare");
                             bare.Step();
-                        using(Scenario.TimedGameplay(cold,"prepared-restored"))
+                        },validEndReport:true);
+                        starts.Observe("roster",cold,"prepared-restored",()=>
+                        {
+                            using var timing=Scenario.TimedGameplay(cold,"prepared-restored");
                             cold.Step();
+                        },validEndReport:true);
                     }
                     using(Scenario.TimedGameplay(game,$"prepared-indexed-{tick}"))
                         game.Step();
