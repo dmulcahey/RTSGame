@@ -1,0 +1,10 @@
+{
+  "Id": "roster-combat-escort-relations",
+  "Actors": 42,
+  "Operator": 41,
+  "Target": 42,
+  "Alternative": 0,
+  "Other": 0,
+  "DoorX": -1105000,
+  "DoorY": -49800
+}

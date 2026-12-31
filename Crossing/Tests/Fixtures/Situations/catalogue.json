@@ -129,15 +129,28 @@
       "roster-ai-focus-same-negative",
       "roster-ai-focus-other-positive"
     ],
+    "ROSTER_COMBAT.EscortRelations": [
+      "roster-combat-escort-relations"
+    ],
     "ROSTER_COMBAT.FieldRelations.Dislodge": [
       "roster-combat-dislodge-paired",
       "roster-combat-dislodge-roster"
     ],
+    "ROSTER_COMBAT.FieldRelations.Sweep": [
+      "roster-combat-sweep-paired",
+      "roster-combat-sweep-roster"
+    ],
     "ROSTER_COMBAT.RosterCrossfire": [
       "roster-combat-crossfire"
     ],
+    "ROSTER_COMBAT.RosterElimination": [
+      "roster-combat-elimination"
+    ],
     "ROSTER_COMBAT.RosterFocus": [
       "roster-combat-focus"
+    ],
+    "ROSTER_COMBAT.RosterMutualDestruction": [
+      "roster-combat-mutual-destruction"
     ],
     "ROSTER_COMBAT.RosterRelations": [
       "roster-combat-relations-scan",
@@ -148,6 +161,10 @@
     ],
     "ROSTER_COMBAT.RosterTruce.PendingShot": [
       "roster-combat-pending-shot"
+    ],
+    "ROSTER_COMBAT.RosterTruce.Withdrawal": [
+      "roster-combat-withdrawal-control",
+      "roster-combat-withdrawal-truce"
     ],
     "ROSTER_FINAL.loser-0": [
       "paired-final"

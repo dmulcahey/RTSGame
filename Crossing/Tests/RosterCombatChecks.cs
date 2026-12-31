@@ -140,15 +140,23 @@ namespace Crossing
     {
         private const string DislodgePaired="roster-combat-dislodge-paired";
         private const string DislodgeRoster="roster-combat-dislodge-roster";
+        private const string SweepPaired="roster-combat-sweep-paired";
+        private const string SweepRoster="roster-combat-sweep-roster";
+        private const string Escort="roster-combat-escort-relations";
         private const string Focus="roster-combat-focus";
         private const string RelationsScan="roster-combat-relations-scan";
         private const string RelationsIndexed="roster-combat-relations-indexed";
         private const string Crossfire="roster-combat-crossfire";
         private const string HqLoss="roster-combat-hq-loss";
         private const string PendingShot="roster-combat-pending-shot";
+        private const string WithdrawalControl="roster-combat-withdrawal-control";
+        private const string WithdrawalTruce="roster-combat-withdrawal-truce";
+        private const string Elimination="roster-combat-elimination";
+        private const string MutualDestruction="roster-combat-mutual-destruction";
 
         internal static readonly string[] RosterCombatSituations=
-            {DislodgePaired,DislodgeRoster,Focus,RelationsScan,RelationsIndexed,Crossfire,HqLoss,PendingShot};
+            {DislodgePaired,DislodgeRoster,SweepPaired,SweepRoster,Escort,Focus,RelationsScan,RelationsIndexed,Crossfire,
+                WithdrawalControl,WithdrawalTruce,HqLoss,PendingShot,Elimination,MutualDestruction};
 
         internal sealed record RosterCombatInputs(string Id,int Actors,int Operator,int Target,int Alternative=0,int Other=0,
             int DoorX=0,int DoorY=0);
@@ -174,12 +182,18 @@ namespace Crossing
         {
             DislodgePaired => PrepareFieldCombat(Side.Custodians,mixed:false,id:DislodgePaired),
             DislodgeRoster => PrepareFieldCombat(Side.Custodians,mixed:true,id:DislodgeRoster),
+            SweepPaired => PrepareFieldCombat(Side.FarShore,mixed:false,id:SweepPaired),
+            SweepRoster => PrepareFieldCombat(Side.FarShore,mixed:true,id:SweepRoster),
+            Escort => PrepareEscortRelations(),
             Focus => PrepareRosterFocus(),
             RelationsScan => PrepareRosterRelations(indexed:false),
             RelationsIndexed => PrepareRosterRelations(indexed:true),
             Crossfire => PrepareRosterCrossfire(),
             HqLoss => PrepareRosterTruce(HqLoss),
             PendingShot => PrepareRosterTruce(PendingShot),
+            WithdrawalControl or WithdrawalTruce => PrepareRosterWithdrawal(id),
+            Elimination => PrepareRosterElimination(),
+            MutualDestruction => PrepareRosterMutualDestruction(),
             _ => throw new ArgumentException("Unknown roster combat situation.",nameof(id)),
         };
 
@@ -198,6 +212,12 @@ namespace Crossing
 
         internal static bool AtRosterCombatCut(Duel game,RosterCombatInputs inputs,string id)
         {
+            if(id is WithdrawalControl or WithdrawalTruce)
+                return inputs.Id==id && game.Tick==0 && !game.Solo && !game.StagedSource &&
+                    !game.AllActiveSeatsReady && game.Winner==RidgeOutcome.Playing && game.ActiveMask==game.Participants.All &&
+                    game.ActorMembership.Field==inputs.Actors && game.Config.Equals(MatchFixtures.Rules(4)) &&
+                    game.Participants.SameAs(new RidgeRoster(id==WithdrawalTruce ? TrucePeople() : MatchFixtures.People(4))) &&
+                    game.CanWatch==(id==WithdrawalTruce);
             if(inputs.Id!=id || game.Tick!=1 || game.Solo || !game.StagedSource || !game.AllActiveSeatsReady ||
                 game.Winner!=RidgeOutcome.Playing || game.ActiveMask!=game.Participants.All ||
                 game.SourceSeed!=0 || game.ActorMembership.Field!=inputs.Actors || game.GuardRoundsForCheck()!=0 ||
@@ -214,13 +234,18 @@ namespace Crossing
                     view.ReportedContact(inputs.Other)?.Seat==2 &&
                     view.ReportedContact(inputs.Target)?.Seat==3;
             }
-            bool FieldDoor() => Has(0,inputs.Operator,Hull.Bailiff) &&
+            bool FieldDoor(Hull actor) => Has(0,inputs.Operator,actor) &&
                 game.View(0).ReportedContact(inputs.Target) is Contact depot && depot.Seat==0 && depot.Kind==Hull.Depot &&
                 new RidgeSite(depot).Exit(0)==(inputs.DoorX,inputs.DoorY);
+            bool WeakenedBase(int seat,int actor) =>
+                game.View(seat).ReportedContact(actor) is Contact hq && hq.Seat==seat && hq.Kind==Hull.Base && hq.Health==1;
             return id switch
             {
-                DislodgePaired => Roster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) && FieldDoor(),
-                DislodgeRoster => Roster(FieldRoster(Side.Custodians)) && game.CanWatch && FieldDoor(),
+                DislodgePaired => Roster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) && FieldDoor(Hull.Bailiff),
+                DislodgeRoster => Roster(FieldRoster(Side.Custodians)) && game.CanWatch && FieldDoor(Hull.Bailiff),
+                SweepPaired => Roster(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)) && FieldDoor(Hull.Eccentric),
+                SweepRoster => Roster(FieldRoster(Side.FarShore)) && game.CanWatch && FieldDoor(Hull.Eccentric),
+                Escort => Roster(FieldRoster(Side.Custodians)) && AtEscortRelationsCut(game,inputs),
                 Focus => Roster(new RidgeRoster(MatchFixtures.People(4))) && game.CanWatch &&
                     Has(3,inputs.Operator,Hull.Patrol) && Has(0,inputs.Target,Hull.Patrol) && Has(2,inputs.Alternative,Hull.Patrol),
                 RelationsScan or RelationsIndexed => Roster(CombatRelationsRoster()) &&
@@ -235,6 +260,10 @@ namespace Crossing
                     hq.Kind==Hull.Base && hq.Health==1,
                 PendingShot => Roster(new RidgeRoster(TrucePeople()[..3])) &&
                     Has(2,inputs.Operator,Hull.Patrol) && Has(1,inputs.Target,Hull.Patrol),
+                Elimination => Roster(new RidgeRoster(MatchFixtures.People(4))) &&
+                    Has(3,inputs.Operator,Hull.Heavy) && WeakenedBase(2,inputs.Target),
+                MutualDestruction => Roster(new RidgeRoster(MatchFixtures.People(4))) && game.CanWatch &&
+                    Has(0,inputs.Operator,Hull.Heavy) && WeakenedBase(1,inputs.Target),
                 _ => false,
             };
         }
@@ -255,35 +284,33 @@ namespace Crossing
         // Stage a door, a specialist and a blocker after real deployment.
         // Reuse the exact exit for every seat so geometry or a missing contact
         // cannot disguise a relation bug. Keep the ordinary 1v1 as a control.
-        private static (Duel Game,RosterCombatInputs Inputs) PrepareFieldCombat(Side faction,bool mixed,string? id=null)
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareFieldCombat(Side faction,bool mixed,string id)
         {
             const int owner=0;
             var roster=FieldRoster(faction);
             Duel game;
             if(mixed)
-                game=id==null ? MatchFixtures.Open(roster) : OpenRosterCombat(roster,watch:true);
+                game=OpenRosterCombat(roster,watch:true);
             else
             {
-                var survey=id==null ? null : Scenario.Situation.Proposals(RidgeMap.Reference);
+                var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
                 game=new Duel(Arena.Ridge,faction,RidgeSeats.OtherFaction(faction),survey:survey);
-                if(id!=null) Scenario.Record(game);
+                Scenario.Record(game);
+                CommitRoster(game);
             }
-            if(!mixed || id==null) CommitRoster(game);
             var point=CivicGround(game.View(owner),22000,18000,(Hull.Depot,0,0));
             int post=game.StageLandmarkActor(owner,Hull.Depot,point.X,point.Y);
             var exit=new RidgeSite(Actor(game,owner,post)).Exit(0);
             int actor=game.CivicFixture(owner,faction==Side.Custodians ? Hull.Bailiff : Hull.Eccentric,
                 exit.X+Math.Sign(exit.X-point.X)*1800,exit.Y+4000);
-            return CombatCut(game,id??"",actor,post,door:exit);
+            return CombatCut(game,id,actor,post,door:exit);
         }
 
         private static void FieldRelations(FieldOp operation)
         {
             const int owner=0,ally=1,neutral=2,rival=3;
             bool civic=operation==FieldOp.Dislodge;
-            var faction=civic ? Side.Custodians : Side.FarShore;
-            var (pair,control)=civic ? Scenario.Situation.Load<RosterCombatInputs>(DislodgePaired) :
-                PrepareFieldCombat(faction,mixed:false);
+            var (pair,control)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgePaired : SweepPaired);
             int blocker=pair.CivicFixture(1,Hull.Worker,control.DoorX,control.DoorY);
             CivicAction(pair,owner,control.Operator,operation,blocker);
             Advance(pair,civic ? pair.Config.CaptureTicks : 1);
@@ -291,8 +318,7 @@ namespace Crossing
                 pair.View(owner).Events.Any(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0),
                 $"Ordinary hostile {operation} failed");
 
-            var (game,field)=civic ? Scenario.Situation.Load<RosterCombatInputs>(DislodgeRoster) :
-                PrepareFieldCombat(faction,mixed:true);
+            var (game,field)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgeRoster : SweepRoster);
             int operatorId=field.Operator;
             // Replay the live issued order and its unauthorized counterpart.
             // Isolated refusal controls share the same pre-target snapshot.
@@ -385,24 +411,67 @@ namespace Crossing
                 $"{operation} vs seat {rival} changed on replay");
         }
 
+        private static ((int X,int Y) Guard,(int X,int Y) Worker,(int X,int Y) Ally,
+            (int X,int Y) Neutral,(int X,int Y) Enemy) EscortPositions(int x,int y) =>
+            ((x-4000,y),(x-1400,y),(x+2300,y),(x+4800,y),(x,y-2600));
+
+        private static bool AtEscortRelationsCut(Duel game,RosterCombatInputs inputs)
+        {
+            var view=game.View(0);
+            var poses=EscortPositions(inputs.DoorX,inputs.DoorY);
+            return view.ReportedContact(inputs.Operator) is Contact guard && guard.Seat==0 &&
+                guard.Kind==Hull.Patrol && guard.EscortId<=0 && (guard.X,guard.Y)==poses.Guard &&
+                view.ReportedContact(inputs.Target) is Contact worker && worker.Seat==0 &&
+                worker.Kind==Hull.Worker && (worker.X,worker.Y)==poses.Worker &&
+                view.Layout.FireLine(guard.X,guard.Y,worker.X,worker.Y);
+        }
+
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareEscortRelations()
+        {
+            var game=OpenRosterCombat(FieldRoster(Side.Custodians));
+            var map=game.View(0).Layout;
+            foreach(int span in Enumerable.Range(0,map.PublicCount).Where(map.Open))
+            foreach(int dx in new[]{0,-12000,12000,-24000,24000,-36000,36000})
+            foreach(int dy in new[]{0,4800,-4800,9600,-9600})
+            {
+                int x=map.SpanX(span)+dx,y=map.SpanY(span)+dy;
+                var poses=EscortPositions(x,y);
+                var patrols=new[]{poses.Guard,poses.Ally,poses.Neutral,poses.Enemy};
+                bool Clear((int X,int Y) a,(int X,int Y) b) => map.FireLine(a.X,a.Y,b.X,b.Y);
+                if(!game.OpenProjectStand(Hull.Worker,poses.Worker.X,poses.Worker.Y) ||
+                    !Clear(poses.Guard,poses.Worker) || !Clear(poses.Guard,poses.Ally) ||
+                    !Clear(poses.Guard,poses.Neutral) || !Clear(poses.Guard,poses.Enemy) ||
+                    !Clear(poses.Enemy,poses.Worker) ||
+                    patrols.Any(p=>!game.OpenProjectStand(Hull.Patrol,p.X,p.Y) ||
+                        Duel.TargetOverlap(Hull.Patrol,p.X,p.Y,Hull.Worker,poses.Worker.X,poses.Worker.Y,game.Scale)) ||
+                    patrols.Where((p,i)=>patrols.Take(i).Any(q=>
+                        Duel.TargetOverlap(Hull.Patrol,p.X,p.Y,Hull.Patrol,q.X,q.Y,game.Scale))).Any()) continue;
+                int guard=game.StageRosterGun(0,poses.Guard);
+                int worker=game.StageCrossingActor(0,Hull.Worker,poses.Worker.X,poses.Worker.Y);
+                return CombatCut(game,Escort,guard,worker,door:(x,y));
+            }
+            throw new InvalidOperationException("No surveyed stand supports the full escort encounter.");
+        }
+
         // A stale Unsafe explanation must not call a visible ally or neutral
         // an enemy, even when it is the only armed contact in range.
         private static void EscortRelations()
         {
-            var game=MatchFixtures.Open(FieldRoster(Side.Custodians));
-            CommitRoster(game);
-            int guard=game.StageRosterGun(0,-4000);
-            int worker=game.SpanFixture(0,Hull.Worker,0,-1800);
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(Escort);
+            int guard=input.Operator,worker=input.Target;
+            var poses=EscortPositions(input.DoorX,input.DoorY);
             Order(game,0,Maneuver.Escort,guard,worker);
-            int close=game.StageRosterGun(1,2000);
-            int neutral=game.StageRosterGun(2,4100);
+            int close=game.StageRosterGun(1,poses.Ally);
+            int neutral=game.StageRosterGun(2,poses.Neutral);
             var view=ShelterPacket(game,0);
             var patrol=view.ReportedContact(guard)!;
             patrol.Standby=Standby.Unsafe;
-            Require(view.ReportedContact(close)!=null && view.ReportedContact(neutral)!=null &&
-                RidgeStanding.Support(view,patrol).Status==$"Escort #{worker} · route unverified",
-                "Friendly or neutral troops triggered an armed enemy cue");
-            int enemy=game.StageRosterGun(3,0);
+            Require(view.ReportedContact(close)!=null && view.ReportedContact(neutral)!=null,
+                "The escort packet omitted a protected armed contact");
+            string status=RidgeStanding.Support(view,patrol).Status;
+            Require(status==$"Escort #{worker} · route unverified",
+                $"Friendly or neutral troops changed the escort cue to '{status}'");
+            int enemy=game.StageRosterGun(3,poses.Enemy);
             game.Step();
             CheckSupport(game,0,guard,$"Escort #{worker} · armed enemy nearby");
             Order(game,3,Maneuver.Attack,enemy,worker);
@@ -423,11 +492,25 @@ namespace Crossing
             return rows;
         }
 
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterWithdrawal(string id)
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(4));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference.ForRoster(roster));
+            var deployment=new RidgeDeployment(roster,survey,MatchFixtures.Rules(roster.Count));
+            if(id==WithdrawalControl) return CombatCut(new Duel(deployment),id,0,0);
+
+            // Reuse the unchanged host-authorized sites for the alternative
+            // relationship graph. Both saved openings stop before Ready.
+            var sites=Enumerable.Range(0,roster.Count).Select(i=>deployment[i]).ToArray();
+            var game=new Duel(RidgeDeployment.Restore(new RidgeRoster(TrucePeople()),deployment.Map,deployment.Config,sites));
+            Scenario.Record(game,1,1,watch:true);
+            return CombatCut(game,id,0,0);
+        }
+
         // Teams and grantees are not interchangeable with opponents. The
         // full relation graph belongs only to the authority and its save.
         private static void RosterTruceWithdrawal()
         {
-            var controls=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(4)));
             var rows=TrucePeople();
             var neutral=rows[..2];
             var first=neutral[0];
@@ -437,13 +520,12 @@ namespace Crossing
             catch(ArgumentException e) when(e.Message.Contains("hostile pair")) { refused=true; }
             Require(refused,"Two neutral teams entered a competitive match");
 
-            // Reuse host-authorized sites. Only the relationships among the
-            // first three seats change. The fourth seat's packet must not.
-            var sites=Enumerable.Range(0,rows.Length).Select(i=>controls.Deployment![i]).ToArray();
-            var game=new Duel(RidgeDeployment.Restore(new RidgeRoster(rows),controls.Deployment!.Map,controls.Config,sites));
+            var (controls,_)=Scenario.Situation.Load<RosterCombatInputs>(WithdrawalControl,startGameplay:false);
+            var (game,_)=Scenario.Situation.Load<RosterCombatInputs>(WithdrawalTruce,startGameplay:false);
             Require(SeatPacket(game.View(3)).SequenceEqual(SeatPacket(controls.View(3))),
                 "A private truce altered another seat's opening packet");
-            using var history=Scenario.Record(game,1,1,watch:true);
+            using var history=game.Recording!;
+            Scenario.StartTimedGameplay(game);
             CommitRoster(game);
             var concede=new Directive(Maneuver.Concede);
             Require(game.Apply(3,concede),"Fourth participant could not surrender");
@@ -693,12 +775,19 @@ namespace Crossing
             Console.WriteLine($"PASS allies and neutral protected from target selection, indexed={indexed}");
         }
 
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterElimination()
+        {
+            const int shooter=3,victim=2;
+            var game=OpenRosterCombat(new RidgeRoster(MatchFixtures.People(4)));
+            var shot=game.StageRosterSiege(shooter,victim,Hull.Heavy);
+            return CombatCut(game,Elimination,shot.Gun,shot.Base);
+        }
+
         private static void RosterElimination()
         {
             const int shooter=3,victim=2;
-            var game=MatchFixtures.Create(4);
-            CommitRoster(game);
-            var shot=game.StageRosterSiege(shooter,victim,Hull.Heavy);
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(Elimination);
+            var shot=(Gun:input.Operator,Base:input.Target);
             Order(game,shooter,Maneuver.Attack,shot.Gun,shot.Base);
             game.Step();
             var report=game.View(shooter);
@@ -708,7 +797,10 @@ namespace Crossing
                 !game.Apply(shooter,new Directive(Maneuver.Attack,shot.Gun,shot.Base)) &&
                 !game.Apply(victim,new Directive(Maneuver.Concede)),
                 "A lethal third-party strike ended the match or retained an eliminated seat");
-            int gun=game.StageRosterGun(0,0), target=game.StageRosterGun(1,game.Config.Reach(Hull.Patrol)/2);
+            int distance=game.Config.Reach(Hull.Patrol)/2;
+            var lane=game.RosterGuardLane(0,1,(distance,0));
+            int gun=game.StageRosterGun(0,lane);
+            int target=game.StageRosterGun(1,(lane.X+distance,lane.Y));
             int hp=Actor(game,1,target).Health;
             Order(game,0,Maneuver.Attack,gun,target);
             game.Step();
@@ -718,15 +810,22 @@ namespace Crossing
             Console.WriteLine("PASS elimination revokes commands while surviving opponents exchange fire");
         }
 
+        private static (Duel Game,RosterCombatInputs Inputs) PrepareRosterMutualDestruction()
+        {
+            var game=OpenRosterCombat(new RidgeRoster(MatchFixtures.People(4)),watch:true);
+            var first=game.StageRosterSiege(0,1,Hull.Heavy);
+            return CombatCut(game,MutualDestruction,first.Gun,first.Base);
+        }
+
         private static void RosterMutualDestruction()
         {
-            var game=MatchFixtures.Create(4);
+            var (game,input)=Scenario.Situation.Load<RosterCombatInputs>(MutualDestruction);
             var watch=new RidgeWatch(game);
-            CommitRoster(game);
             var pairs=new (int Gun,int Base)[game.SeatCount];
             for(int seat=0;seat<game.SeatCount;seat++)
             {
-                var shot=pairs[seat]=game.StageRosterSiege(seat,(seat+1)%game.SeatCount,Hull.Heavy);
+                var shot=pairs[seat]=seat==0 ? (input.Operator,input.Target) :
+                    game.StageRosterSiege(seat,(seat+1)%game.SeatCount,Hull.Heavy);
                 Order(game,seat,Maneuver.Attack,shot.Gun,shot.Base);
             }
             game.Step();
