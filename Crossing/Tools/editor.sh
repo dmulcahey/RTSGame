@@ -6,7 +6,7 @@ case "${1:-}" in
   import|build) [[ "$#" == 1 ]] || { echo 'Unexpected Editor arguments' >&2; exit 2; };;
   pipeline) ;;
   *)
-    echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER]|build|diagnostics [WORKERS]"
+    echo "Usage: Tools/editor.sh import|pipeline [serve|check|test FILTER|test-role ROLE [FILTER ...]]|build|diagnostics [WORKERS]"
     [[ "${1:-}" == --help || "${1:-}" == -h ]] && exit 0
     exit 2;;
 esac

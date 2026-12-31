@@ -104,6 +104,8 @@ def owner(path):
         return "skill tools"
     if path == "Tools/compile.py":
         return "compiler"
+    if path in ("Tools/editor.sh", "Tools/editor_pipeline.py", "Tools/checkout_inventory.json"):
+        return "editor cases"
     if path in (".gitignore", "Crossing/.gitignore") or path.startswith(".github/workflows/"):
         return "checkout"
 
@@ -172,6 +174,9 @@ def owner_checks(area, paths):
                         if any(path.startswith(root) for path in paths))
     elif area == "compiler":
         required.update(("Tools/test_compile.py", "Tools/test_checks.py", "Tools/test_stage_build.py"))
+    elif area == "editor cases":
+        required.update(("Tools/test_toolchain.py", "Tools/test_checks.py"))
+        needs.append("Exercise affected NUnit cases on their assigned Editor runners.")
     elif area == "checkout":
         required.update(("Tools/test_checks.py", "Tools/test_workspace.py", "Tools/test_workflow.py"))
     if area in views:

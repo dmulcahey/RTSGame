@@ -4311,7 +4311,7 @@ namespace Crossing.Editor
         // All local volumes depend on the public map. Hold the previous
         // survey across failure, reuse it on return, then force eviction.
 #if UNITY_INCLUDE_TESTS
-        [NUnit.Framework.Test]
+        [NUnit.Framework.Test, NUnit.Framework.Explicit("Requires offscreen Metal cubemap storage")]
 #endif
         public static void TidalProbeBatchIsAtomic()
         {

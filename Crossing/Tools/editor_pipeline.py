@@ -142,17 +142,52 @@ def test_name(value):
     return "Crossing.Editor." + match[1]
 
 
-# Declare required coverage independently of Unity's reported counts. All
-# current parameterized methods exercise both sides, even on a filtered run.
-FACTION_METHODS = {
-    "Crossing.Editor.RidgeInstrumentTests.InstrumentFollowsTheDisplayedSample",
-    "Crossing.Editor.RidgeRolesPoolTests.CollectorUsesBothLensesAndTheDisplayedSocket",
-    "Crossing.Editor.RidgeRolesPoolTests.CollectorFollowsTheLastParcel",
-    "Crossing.Editor.RidgeRolesPoolTests.WorkerUsesOnlyReportedCargoAndRetiresHandoffs",
-}
+EDITOR_ROLES = ("unity-editmode", "unity-editmode-metal", "unity-editmode-host")
+EDITOR_COLUMNS = ["originalId", "selector", "sourceFile", "runner", "explicitFactionArguments", "classification"]
 
 
-def verify_nunit(path, selection, project, pid):
+def editor_cases(path):
+    """Validate the complete tracked denominator before choosing one runner's cases."""
+    root = path.parents[2]
+    catalogue = json.loads(path.read_bytes(), object_pairs_hook=workspace.unique)
+    require(catalogue["schema"] == 1 and catalogue["editorColumns"] == EDITOR_COLUMNS,
+            "Unknown Editor case inventory format.")
+    portable = set(catalogue["scope"]["portable"])
+    held = set(catalogue["scope"]["held"])
+    require(portable and not portable & held, "Ambiguous Editor classifications.")
+    known, declared, sources = set(), {}, set()
+    count = 0
+    for key, selector, source, runner, args, classification in catalogue["editorTests"]:
+        require(test_name(selector) == selector and key.startswith("tool:public/test/nunit/")
+                and key not in known and selector not in declared and runner in EDITOR_ROLES
+                and classification in portable | held, "Duplicate or unsupported Editor inventory entry.")
+        require(source.startswith("Crossing/Assets/Editor/") and source.endswith(".cs"),
+                "Unexpected Editor test source.")
+        sources.add(source)
+        require(args in ([], ["Custodians", "FarShore"]), "Unsupported Editor parameter inventory.")
+        known.add(key)
+        declared[selector] = (key, tuple(args), runner, classification in portable)
+        count += max(1, len(args))
+    require(all(workspace.input_path(root, source).is_file() for source in sorted(sources)),
+            "Missing tracked Editor source.")
+    return declared, count
+
+
+def editor_selection(project, role, requested=()):
+    require(role in EDITOR_ROLES, f"Unknown Editor runner: {role}.")
+    declared, count = editor_cases(workspace.input_path(project, "Tools/checkout_inventory.json"))
+    selected = {selector: (key, arguments) for selector, (key, arguments, runner, portable) in declared.items()
+                if runner == role and portable}
+    if requested:
+        exact = [test_name(value) for value in requested]
+        require(len(set(exact)) == len(exact) and set(exact) <= selected.keys(),
+                "Duplicate, held, unknown or wrong-runner Editor case.")
+        selected = {selector: selected[selector] for selector in exact}
+    require(selected, f"No ordinary Editor cases on {role}.")
+    return selected, count
+
+
+def verify_nunit(path, selection, project, pid, *, inventory=None, denominator=None):
     try:
         root = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as error:
@@ -167,27 +202,52 @@ def verify_nunit(path, selection, project, pid):
     for name, value in (("_PID", str(pid)), ("platform", "EditMode")):
         props = assembly.findall(f"./properties/property[@name='{name}']")
         require([prop.get("value") for prop in props] == [value], f"Wrong Editor test {name}.")
-    fixture, method = selection.rsplit(".", 1)
-    require(all(case.get("classname") == fixture and case.get("methodname") == method for case in cases),
-            "Editor executed the wrong test.")
-    names = {case.get("fullname", "") for case in cases}
+    if inventory is None:
+        inventory = {selection: (selection, ())}
+    if denominator is not None:
+        # Unity's Assembly suite reports the compiled, unfiltered count even
+        # for exact filters. All role runs must see the same full denominator.
+        require(assembly.get("testcasecount") == str(denominator),
+                "Compiled Editor test count differs from the tracked inventory.")
+    expected = {}
+    for method, (_, arguments) in inventory.items():
+        names = tuple(f"{method}({argument})" for argument in arguments) or (method,)
+        expected.update((name, method) for name in names)
+    actual = {}
+    for case in cases:
+        name = case.get("fullname")
+        method = f'{case.get("classname")}.{case.get("methodname")}'
+        require(name not in actual and expected.get(name) == method,
+                "Duplicate, unrelated or incomplete Editor parameter cases.")
+        actual[name] = method
+    require(actual == expected, "Missing Editor methods or parameter cases.")
+
     groups = assembly.findall(".//test-suite[@type='ParameterizedMethod']")
-    total = str(len(cases))
-    if selection in FACTION_METHODS:
-        expected = {selection + "(Custodians)", selection + "(FarShore)"}
-        require(len(groups) == 1 and groups[0].get("fullname") == selection
-                and groups[0].get("testcasecount") == total and groups[0].findall(".//test-case") == cases
-                and len(names) == len(cases) and names == expected,
+    grouped = {group.get("fullname"): group for group in groups}
+    parameters = {method: arguments for method, (_, arguments) in inventory.items() if arguments}
+    require(len(grouped) == len(groups) and grouped.keys() == parameters.keys(),
+            "Incomplete, duplicate or unrelated parameter cases.")
+    for method, arguments in parameters.items():
+        group = grouped[method]
+        names = {f"{method}({argument})" for argument in arguments}
+        leaves = group.findall(".//test-case")
+        require(group.get("testcasecount") == str(len(arguments))
+                and {leaf.get("fullname") for leaf in leaves} == names,
                 "Incomplete, duplicate or unrelated parameter cases.")
-    else:
-        require(not groups and len(cases) == 1 and names == {selection}, "Expected exactly the requested Editor test.")
-    # An assembly's testcasecount includes unselected methods. Its reported
-    # outcome counts cover only the cases run and must agree with the root.
-    counts = dict(total=total, passed=total, failed="0", inconclusive="0", skipped="0")
+
+    # Unfiltered testcasecount differs from actual totals for assembly and
+    # enclosing suites. Every reported outcome must match its own leaves.
+    def valid_outcome(node, leaves, *, required):
+        total = str(leaves)
+        counts = dict(total=total, passed=total, failed="0", inconclusive="0", skipped="0")
+        return node.get("result") == "Passed" and all(
+            (node.get(key) if required else node.get(key, value)) == value for key, value in counts.items())
+
     failure = root.findtext(".//test-case/failure/message") or root.findtext(".//failure/message") or ""
-    require(root.get("testcasecount") == total and all(root.get(key) == value for key, value in counts.items())
-            and all(suite.get(key, value) == value for suite in root.iter("test-suite") for key, value in counts.items())
-            and all(node.get("result") == "Passed" for node in (root, *root.iter("test-suite"), *cases))
+    require(root.get("testcasecount") == str(len(cases)) and valid_outcome(root, len(cases), required=True)
+            and all(valid_outcome(suite, len(suite.findall(".//test-case")), required=False)
+                    for suite in root.iter("test-suite"))
+            and all(case.get("result") == "Passed" for case in cases)
             and root.find(".//failure") is None,
             f"{selection} did not pass ({root.get('result')}). {failure[:1024]} See {path}")
     return dict(total=len(cases), passed=len(cases))
@@ -259,10 +319,10 @@ class Editor:
         require(isinstance(reply, dict), "Malformed Pipeline reply.")
         return reply
 
-    def command(self):
+    def command(self, *, metal=False):
         require(not (os.path.lexists(self.descriptor) or os.path.lexists(self.project / "Temp/UnityLockfile")),
                 "Editor already active or stale lock in copy.")
-        return [self.engine, "-batchmode", "-nographics", "-noaudio", *worker_args(),
+        return [self.engine, "-batchmode", "-force-metal" if metal else "-nographics", "-noaudio", *worker_args(),
                 "-projectPath", self.project, "-logFile", self.log]
 
     def start(self):
@@ -312,15 +372,39 @@ class Editor:
 
     def test(self, value):
         selection = test_name(value)
+        inventory = None
+        path = workspace.input_path(self.project, "Tools/checkout_inventory.json")
+        if path.exists():
+            declared, _ = editor_cases(path)
+            if selection in declared:
+                key, arguments, runner, portable = declared[selection]
+                require(portable and runner == "unity-editmode",
+                        f"Use the authorized {runner} checkout runner for {selection}.")
+                inventory = {selection: (key, arguments)}
+        return self.run_tests(selection, inventory=inventory)
+
+    def test_role(self, role, methods):
+        inventory, denominator = editor_selection(self.project, role, methods)
+        if role == "unity-editmode-host":
+            from managed import require_host
+            require_host(self.project)
+        return self.run_tests(role, inventory=inventory, denominator=denominator)
+
+    def run_tests(self, selection, *, inventory=None, denominator=None):
+        metal = selection == "unity-editmode-metal"
         protection = editor_write_protection(self.project)
         folder = run_folder(self.project, "pipeline-test-")
         self.log = folder / "editor.log"
+        owner = folder.stat()
         xml, perf = folder / "tests.xml", folder / "performance.json"
         # Both test packages register callbacks. Without -runTests AND
         # -perfTestResults the performance package uses its default saver.
         # The child inherits the write denial before Unity can run either writer.
-        command = [*protection, *self.command(), "-runTests", "-testPlatform", "EditMode",
-                   "-testFilter", f"^{re.escape(selection)}$", "-testResults", xml, "-perfTestResults", perf]
+        names = inventory if inventory is not None else (selection,)
+        filters = ";".join(f"^{re.escape(name)}$" for name in names)
+        assembly = ["-assemblyNames", "Assembly-CSharp-Editor"] if denominator is not None else []
+        command = [*protection, *self.command(metal=metal), "-runTests", "-testPlatform", "EditMode",
+                   *assembly, "-testFilter", filters, "-testResults", xml, "-perfTestResults", perf]
         print(json.dumps(dict(selection=selection, directory=str(folder))), flush=True)
         started = time.time_ns()
         self.process = subprocess.Popen(command, cwd=self.project, stdin=subprocess.DEVNULL)
@@ -335,15 +419,23 @@ class Editor:
         finally:
             self.reap()
         try:
+            require(folder.resolve(strict=True) == folder and os.path.samestat(owner, folder.lstat()),
+                    f"Replaced Editor test run directory {folder}.")
             # A companion process can rotate the startup log at shutdown.
             for path in (xml, perf, self.log, folder / "editor_old.log"):
                 if workspace.input_path(folder, path.name).exists():
                     info = path.stat()
                     require(info.st_uid == os.getuid() and info.st_mtime_ns >= started, f"Stale or foreign {path}")
-            summary = verify_nunit(xml, selection, self.project, child.pid)
+            summary = verify_nunit(xml, selection, self.project, child.pid,
+                                   inventory=inventory, denominator=denominator)
             text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
                              if path.exists())
             verify_editor_log(text, self.project, engine=f"{self.version} ({self.revision})")
+            if denominator is not None:
+                device = "Metal" if metal else "Null"
+                require(f"Forcing GfxDevice: {device}" in text.splitlines()
+                        and (not metal or re.search(r"^Initializing Metal device caps: .+", text, re.M)),
+                        f"Editor did not activate the required {device} device.")
             verify_writers(text, xml, perf)
             check_shutdown(text)
         except (OSError, ValueError) as error:
@@ -353,9 +445,12 @@ class Editor:
         if status:
             print(f"Editor exited {status}. Inspect {folder}", file=sys.stderr)
             raise SystemExit(status if status > 0 else 128 - status)
-        print(json.dumps(dict(project=str(self.project), editor=self.version, revision=self.revision,
-                              pid=child.pid, selection=selection, tests=summary,
-                              testResults=str(xml), performanceResults=str(perf) if perf.exists() else None)), flush=True)
+        outcome = dict(project=str(self.project), editor=self.version, revision=self.revision,
+                       pid=child.pid, selection=selection, tests=summary, testResults=str(xml),
+                       performanceResults=str(perf) if perf.exists() else None)
+        if denominator is not None:
+            outcome.update(assemblyCases=denominator, caseIds=[value[0] for value in inventory.values()])
+        print(json.dumps(outcome), flush=True)
 
     def reap(self):
         child = self.process
@@ -417,22 +512,27 @@ class Editor:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("mode", nargs="?", choices=("serve", "check", "test"), default="serve")
-    parser.add_argument("filter", nargs="?")
+    parser.add_argument("mode", nargs="?", choices=("serve", "check", "test", "test-role"), default="serve")
+    parser.add_argument("selection", nargs="*")
     args = parser.parse_args()
-    if (args.mode == "test") != (args.filter is not None):
-        parser.error("Use check, serve or test ClassName.MethodName")
-    if args.mode == "test":
-        try:
-            test_name(args.filter)
-        except ValueError as error:
-            parser.error(str(error))
+    try:
+        if args.mode == "test" and len(args.selection) == 1:
+            test_name(args.selection[0])
+        elif args.mode == "test-role" and args.selection and args.selection[0] in EDITOR_ROLES:
+            for method in args.selection[1:]:
+                test_name(method)
+        elif args.mode not in ("serve", "check") or args.selection:
+            parser.error("Use check, serve, test ClassName.MethodName, or test-role ROLE [ClassName.MethodName ...]")
+    except ValueError as error:
+        parser.error(str(error))
     subprocess.run([sys.executable, "-B", PROJECT.parent / "benchmark/isolation.py", "owned", "editor"], check=True)
     with workspace.lease(PROJECT.parent, None) as seal:
         workspace.verify(PROJECT.parent, seal)
         editor = Editor(PROJECT)
         if args.mode == "test":
-            return editor.test(args.filter)
+            return editor.test(args.selection[0])
+        if args.mode == "test-role":
+            return editor.test_role(args.selection[0], args.selection[1:])
         try:
             editor.start()
             if args.mode == "serve":

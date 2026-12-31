@@ -729,6 +729,26 @@ class BatchEditor(unittest.TestCase):
             self.report = report
             with self.subTest(report=report), self.assertRaises((ValueError, FileNotFoundError)):
                 Editor(self.project).test(self.selected)
+        second = self.selected.replace(".Run", ".Other")
+        other = self.case.replace("Run", "Other")
+        inventory = {self.selected: ("original-one", ()), second: ("original-two", ())}
+        xml = self.logs / "role.xml"
+        def verify():
+            return editor_pipeline.verify_nunit(
+                xml, "unity-editmode", self.project, 123, inventory=inventory, denominator=7)
+
+        for cases, denominator in ((self.case + other, 7), (self.case, 7), (self.case * 2, 7),
+                                   (self.case + other.replace("Passed", "Skipped"), 7),
+                                   (self.case + other.replace("Passed", "Failed"), 7),
+                                   (self.case + other, 8)):
+            with self.subTest(roleCases=cases, denominator=denominator):
+                xml.write_text(self.nunit(cases, cases.count("<test-case")).replace(
+                    'type="Assembly"', f'type="Assembly" testcasecount="{denominator}"'))
+                if cases == self.case + other and denominator == 7:
+                    self.assertEqual(verify(), dict(total=2, passed=2))
+                else:
+                    with self.assertRaises(ValueError):
+                        verify()
         self.report = valid
         self.log_extra = "Saving results to: foreign\n"
         with self.assertRaisesRegex(ValueError, "destination"):
@@ -737,6 +757,16 @@ class BatchEditor(unittest.TestCase):
     def test_all_cases_of_exact_parameterized_method(self):
         selected = "Crossing.Editor.RidgeInstrumentTests.InstrumentFollowsTheDisplayedSample"
         fixture, method = selected.rsplit(".", 1)
+        source = self.project / "Assets/Editor/RidgeInstrumentTests.cs"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        catalogue = self.project / "Tools/checkout_inventory.json"
+        catalogue.parent.mkdir()
+        key = f"tool:public/test/nunit/{fixture.removeprefix('Crossing.Editor.')}.{method}"
+        catalogue.write_text(json.dumps(dict(schema=1, editorColumns=editor_pipeline.EDITOR_COLUMNS,
+            editorTests=[[key, selected, str(source.relative_to(self.project.parent)),
+                          "unity-editmode", ["Custodians", "FarShore"], "ordinary"]],
+            scope=dict(portable=["ordinary"], held=["official-aggregate-held"]))))
         plain = self.case.replace("Crossing.Editor.ExampleTests", fixture).replace("Run", method)
         self.report = self.nunit(plain)
         with self.assertRaisesRegex(ValueError, "parameter cases"):
@@ -753,6 +783,24 @@ class BatchEditor(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "parameter cases"):
                     Editor(self.project).test(selected)
+
+        self.report = self.nunit(f'<test-suite type="ParameterizedMethod" result="Passed" '
+                                 f'fullname="{selected}" testcasecount="2">'
+                                 f'{plain.replace(selected, selected + "(Custodians)")}'
+                                 f'{plain.replace(selected, selected + "(FarShore)")}</test-suite>', 2)
+        self.report = self.report.replace('type="Assembly"', 'type="Assembly" testcasecount="2"')
+        self.log_extra = "Forcing GfxDevice: Null\n"
+        Editor(self.project).test_role("unity-editmode", (selected,))
+        outcome = json.loads(self.output.getvalue().splitlines()[-1])
+        self.assertEqual(outcome["caseIds"], [key])
+        self.assertEqual(outcome["assemblyCases"], 2)
+        self.launch.reset_mock()
+        for role, requested in (("unity-editmode-metal", (selected,)),
+                                ("unity-editmode", (selected, selected)),
+                                ("unity-editmode", ("Absent.Run",))):
+            with self.subTest(role=role, requested=requested), self.assertRaisesRegex(ValueError, "wrong-runner"):
+                Editor(self.project).test_role(role, requested)
+        self.launch.assert_not_called()
 
     def test_performance_writer_must_finish_in_scratch_if_active(self):
         def write(*args, **kwargs):
