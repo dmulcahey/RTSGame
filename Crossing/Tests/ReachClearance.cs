@@ -182,8 +182,20 @@ namespace Crossing
         private static void ReliefRestore(RidgeMap map)
         {
             string blueprint=map.Blueprint();
-            Require(RidgeMap.TryBlueprint(blueprint,out var cold) && !cold.SourceSeed.HasValue,
-                $"{map.Code} cannot reload the public survey");
+            static void CheckCold(RidgeMap survey)
+            {
+                var source=survey.ReliefSurface;
+                Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var cold) && !cold.SourceSeed.HasValue &&
+                    cold.SameSurvey(survey),$"{survey.Code} cannot reload the public survey");
+                var restored=cold.ReliefSurface;
+                Require(!ReferenceEquals(source,restored) && restored.Maximum==source.Maximum &&
+                    (source.Left,source.Top,source.Right,source.Bottom)==
+                    (restored.Left,restored.Top,restored.Right,restored.Bottom),"Cold survey reused a cache or changed relief bounds");
+                for(int j=0;j<=(source.Bottom-source.Top)/RidgeMap.ReliefPitch;j++)
+                for(int i=0;i<=(source.Right-source.Left)/RidgeMap.ReliefPitch;i++)
+                    if(source.Height(i,j)!=restored.Height(i,j))
+                        throw new Exception($"{survey.Code} cold relief mismatch at cell {i},{j}");
+            }
             int id=RidgeFeature.Grove(0,0);
             var cleared=map.WithClearings(1UL<<id);
             var closed=map.WithPassages(default);
@@ -194,21 +206,149 @@ namespace Crossing
                 ReferenceEquals(grid,closed.ReliefSurface) && ReferenceEquals(grid,placed.ReliefSurface) &&
                 cleared.Blueprint()==blueprint && placed.Blueprint()==blueprint,
                 "Private obstructions altered the public survey");
+            CheckCold(map);
             Require(map.Resite(map.Station,map.CoverCount-1,map.Span!=0,out var thinner) &&
-                thinner.CoverCount!=map.CoverCount,"Cover change refused");
+                thinner.CoverCount==map.CoverCount-1 && thinner.Station==map.Station &&
+                thinner.LandMargin==map.LandMargin && !thinner.SameSurvey(map),"Cover change refused or reused the survey");
             Require(map.Resite(map.Station,map.CoverCount,map.Span==0,out var changed) &&
                 changed.LandMargin!=map.LandMargin && grid.Left!=changed.ReliefSurface.Left &&
                 !ReferenceEquals(grid,changed.ReliefSurface),"A different district retained stale relief");
-            foreach(var other in new[]{cold,thinner})
+            CheckCold(thinner);
+            var rebuilt=thinner.ReliefSurface;
+            Require(!ReferenceEquals(grid,rebuilt) && (grid.Left,grid.Top,grid.Right,grid.Bottom)==
+                (rebuilt.Left,rebuilt.Top,rebuilt.Right,rebuilt.Bottom),"Cover resite changed the relief lattice or reused its cache");
+            var originalWater=map.Tributaries;
+            var revisedWater=thinner.Tributaries;
+            Require(originalWater.Length==revisedWater.Length,"Cover resite altered the drainage network");
+            for(int i=0;i<originalWater.Length;i++)
             {
-                var rebuilt=other.ReliefSurface;
-                Require(!ReferenceEquals(grid,rebuilt) && rebuilt.Maximum==grid.Maximum,
-                    "Cold or resurveyed geometry reused a cache or changed peak height");
-                for(int j=0;j<=(grid.Bottom-grid.Top)/RidgeMap.ReliefPitch;j++)
-                for(int i=0;i<=(grid.Right-grid.Left)/RidgeMap.ReliefPitch;i++)
-                    if(grid.Height(i,j)!=rebuilt.Height(i,j))
-                        throw new Exception($"{map.Code} to {other.Code} changed relief at cell {i},{j}");
+                var a=originalWater[i]; var b=revisedWater[i];
+                Require((a.X,a.Low,a.High,a.Group)==(b.X,b.Low,b.High,b.Group),"Cover resite moved a drainage reach");
             }
+            CheckUnworkedRelief(map,thinner);
+        }
+
+        // Cover participates in approach selection. Only the survey's road
+        // and abutment footprints and their cut/fill shoulders can regrade it.
+        private static void CheckUnworkedRelief(RidgeMap before,RidgeMap after)
+        {
+            var original=before.ReliefSurface;
+            var revised=after.ReliefSurface;
+            const int pitch=RidgeMap.ReliefPitch,fillRise=2*RidgeMap.CliffRise/3;
+            int columns=(original.Right-original.Left)/pitch+1;
+            int rows=(original.Bottom-original.Top)/pitch+1;
+            static RidgeMap.ReliefGrid Natural(RidgeMap survey)
+            {
+                var raw=new RidgeMap.ReliefGrid(new RidgeMap.ReliefGrid(survey),survey.LandMargin);
+                raw.CutTides(survey,survey.Tributaries);
+                raw.CarveSound(survey,new List<(int L,int T,int R,int B)>());
+                return raw;
+            }
+            var natural=Natural(before);
+            var naturalAfter=Natural(after);
+            Require(natural.Elevations.SequenceEqual(naturalAfter.Elevations),"Cover resite changed natural relief");
+
+            bool[] Earthworks(RidgeMap survey,RidgeMap.ReliefGrid final)
+            {
+                var core=new bool[rows*columns];
+                void Stamp(int x,int y,int extent)
+                {
+                    for(int j=Math.Max(1,(y-original.Top-extent+pitch-1)/pitch);
+                        j<=Math.Min(rows-2,(y-original.Top+extent)/pitch);j++)
+                    for(int i=Math.Max(1,(x-original.Left-extent+pitch-1)/pitch);
+                        i<=Math.Min(columns-2,(x-original.Left+extent)/pitch);i++)
+                        core[j*columns+i]=true;
+                }
+                foreach(var road in survey.CrossingApproaches)
+                {
+                    int dx=road.TX-road.X,dy=road.TY-road.Y;
+                    int steps=(Math.Max(Math.Abs(dx),Math.Abs(dy))+pitch-1)/pitch;
+                    for(int step=0;step<=steps;step++)
+                        Stamp(road.X+(int)((long)dx*step/Math.Max(1,steps)),
+                            road.Y+(int)((long)dy*step/Math.Max(1,steps)),road.GradingExtent);
+                }
+                foreach(var deck in survey.TidalSpans)
+                {
+                    int apron=2*(deck.HalfWidth+pitch);
+                    Stamp(deck.X,deck.Y,apron);
+                    Stamp(deck.TX,deck.TY,apron);
+                }
+
+                // Only an observed cut or fill at the edge of a swept
+                // grade can authorize a nearby shoulder. A change outside
+                // those cores cannot widen its own allowance.
+                var work=(bool[])core.Clone();
+                for(int j=1;j<rows-1;j++)
+                for(int i=1;i<columns-1;i++)
+                {
+                    int p=j*columns+i;
+                    if(!core[p] || core[p-1] && core[p+1] && core[p-columns] && core[p+columns]) continue;
+                    int top=final.Height(i,j);
+                    int shift=top-natural.Height(i,j);
+                    if(shift==0) continue;
+                    int radius=pitch+(int)((long)Math.Abs(shift)*pitch/(shift<0 ? RidgeMap.CliffRise : fillRise));
+                    int reach=radius/pitch;
+                    for(int y=Math.Max(1,j-reach);y<=Math.Min(rows-2,j+reach);y++)
+                    for(int x=Math.Max(1,i-reach);x<=Math.Min(columns-2,i+reach);x++)
+                    {
+                        int dx=(x-i)*pitch,dy=(y-j)*pitch;
+                        long distance=(long)dx*dx+(long)dy*dy;
+                        if(distance>=(long)radius*radius) continue;
+                        int bank=natural.Height(x,y);
+                        if((shift<0 ? bank-top : top-bank)<=(long)(int)Math.Sqrt(distance)*fillRise/pitch) continue;
+                        work[y*columns+x]=true;
+                    }
+                }
+                return work;
+            }
+            var oldWork=Earthworks(before,original);
+            var newWork=Earthworks(after,revised);
+            bool Agrees(int i,int j,int expected,int actual)
+            {
+                if(expected==actual) return true;
+                int raw=natural.Height(i,j),p=j*columns+i;
+                return (expected==raw || oldWork[p]) && (actual==raw || newWork[p]);
+            }
+            int low=0;
+            foreach(int h in original.Elevations) low=Math.Min(low,h);
+            foreach(int h in revised.Elevations) low=Math.Min(low,h);
+            int oldShoulder=pitch+(int)(((long)Math.Max(original.Maximum,revised.Maximum)-low)*pitch/fillRise);
+            var oldBounds=new List<(int L,int T,int R,int B)>();
+            void PriorBound(int x,int y,int tx,int ty,int extent) =>
+                oldBounds.Add((Math.Min(x,tx)-extent-oldShoulder,Math.Min(y,ty)-extent-oldShoulder,
+                    Math.Max(x,tx)+extent+oldShoulder,Math.Max(y,ty)+extent+oldShoulder));
+            foreach(var survey in new[]{before,after})
+            {
+                foreach(var road in survey.TravelApproaches)
+                    PriorBound(road.X,road.Y,road.TX,road.TY,road.GradingExtent);
+                foreach(var deck in survey.TidalSpans)
+                {
+                    int apron=2*(deck.HalfWidth+pitch);
+                    PriorBound(deck.X,deck.Y,deck.X,deck.Y,apron);
+                    PriorBound(deck.TX,deck.TY,deck.TX,deck.TY,apron);
+                }
+            }
+            bool adverse=false;
+            for(int j=0;j<rows;j++)
+            for(int i=0;i<columns;i++)
+            {
+                int expected=original.Height(i,j),actual=revised.Height(i,j);
+                if(!Agrees(i,j,expected,actual))
+                    throw new Exception($"{before.Code} to {after.Code} changed unworked relief at cell {i},{j}");
+                int p=j*columns+i;
+                if(adverse || oldWork[p] || newWork[p] || expected!=actual || actual!=natural.Height(i,j) ||
+                    i==0 || i==columns-1 || j==0 || j==rows-1) continue;
+                int x=original.Left+i*pitch,y=original.Top+j*pitch;
+                foreach(var bound in oldBounds)
+                {
+                    if(x<bound.L || x>bound.R || y<bound.T || y>bound.B) continue;
+                    Require(!Agrees(i,j,expected,checked(actual+1)),
+                        "Accepted an unrelated relief change inside the former bounds");
+                    adverse=true;
+                    break;
+                }
+            }
+            Require(adverse,"No undisturbed relief inside the former bounds for the mismatch control");
         }
 
         // Read every cell independently, including signed creek beds.
