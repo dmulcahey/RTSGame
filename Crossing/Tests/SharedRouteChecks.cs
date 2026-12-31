@@ -1659,13 +1659,22 @@ namespace Crossing
             foreach(var map in new[]{open,closed,open})
                 Require(endpoint.Fits(map,Hull.Worker,deck.X,deck.Y,out bool warm)==(map==open) && !warm,
                     "Changed crossing reused another deck's endpoint");
-            void Check(RidgeMap layer,int[] pair,(int X,int Y) goal,bool accepted,bool restored=false)
+            RidgeMap.ClearanceLayer Check(RidgeMap layer,int[] pair,(int X,int Y) goal,bool accepted,
+                RidgeMap.ClearanceLayer? lastOpen=null,bool stayOnLayer=false)
             {
-                var route=StageRouteCutReport(0,layer==closed ? cut : authority);
+                var route=stayOnLayer ? TravelFor(0) : StageRouteCutReport(0,layer==closed ? cut : authority);
                 Require(route.SameDeposits(layer),"March staging disclosed unobserved deposits");
+                var clearance=route.ConvoyWalls(Hull.Worker);
+                if(stayOnLayer) Require(clearance==lastOpen,"Unchanged open report lost its clearance layer");
+                bool direct=layer==open && accepted;
+                bool warm=direct && clearance==lastOpen;
+                bool goalFits=goal!=edge || fits;
+                Require(RidgeConvoy.Fits(route,Hull.Worker,goal.X,goal.Y)==goalFits,
+                    "Closed crossing and blocked tower must distinguish a legal endpoint from a clipped endpoint");
                 var orders=pair.Select(id=>new Directive(Maneuver.March,id,goal.X,goal.Y,flags:OrderFlags.Direct)).ToArray();
                 var expected=pair.Select(id=>FieldRoute(Find(id)!,goal.X,goal.Y,layer)).ToArray();
-                Require(expected.All(path=>(path!=null)==accepted),$"Unexpected exact route at {goal}, openings {layer.OpenMask}, wall {Scale.Wall(Hull.Worker)}");
+                Require(expected.All(path=>direct ? path is {Count:1} : path==null),
+                    $"Unexpected exact route at {goal}, openings {layer.OpenMask}, wall {Scale.Wall(Hull.Worker)}");
                 var prior=PreparedMarchWork;
                 BeginPreparedMarch(0,orders);
                 try
@@ -1679,25 +1688,26 @@ namespace Crossing
                     // A closed bridge denies a valid destination during
                     // installation. A hull clipping the staged tower fails
                     // the earlier destination check before installation.
-                    int installs=goal==edge && !fits ? 0 : pair.Length;
+                    int installs=goalFits ? pair.Length : 0;
                     // A closed deck proves the route unusable here. The broad
                     // disconnection proof also needs a divided chart. A channel
                     // offset from the centreline can require an exact search.
                     int separated=layer==closed ? pair.Count(id=>
                     {
                         var start=Find(id)!;
-                        return layer.ConvoyWalls(Hull.Worker).Portals!.Disconnected(layer,start.MapX,start.MapY,goal.X,goal.Y);
+                        return clearance.Portals!.Disconnected(route,start.MapX,start.MapY,goal.X,goal.Y);
                     }) : 0;
                     Require(work.Disconnected-prior.Disconnected==separated &&
                         (separated!=pair.Length || work.Scans==prior.Scans && work.ApproachTests==prior.ApproachTests) &&
                         work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
                         work.Used==prior.Used+installs && work.Stale==prior.Stale &&
-                        work.EndpointTests-prior.EndpointTests+work.GoalTests-prior.GoalTests==(restored ? 0 : 1) &&
-                        work.PreparedFits-prior.PreparedFits+work.EndpointHits-prior.EndpointHits+
-                            work.EndpointTests-prior.EndpointTests==pair.Length &&
-                        (accepted || work.NoPath==prior.NoPath+pair.Length &&
-                            work.GoalTests==prior.GoalTests+1 && work.GoalHits==prior.GoalHits+1),
-                        $"March goal {goal} open={layer==open} restored={restored} accepted={accepted} wall={Scale.Wall(Hull.Worker)} " +
+                        work.EndpointTests-prior.EndpointTests==(direct && !warm ? 1 : 0) &&
+                        work.EndpointHits-prior.EndpointHits==(warm ? 1 : 0) &&
+                        work.PreparedFits-prior.PreparedFits==(direct ? pair.Length-1 : pair.Length) &&
+                        work.NoPath-prior.NoPath==(accepted ? 0 : pair.Length) &&
+                        work.GoalTests-prior.GoalTests==(direct ? 0 : 1) &&
+                        work.GoalHits-prior.GoalHits==(direct ? 0 : pair.Length-1),
+                        $"March goal {goal} open={layer==open} warm={warm} accepted={accepted} wall={Scale.Wall(Hull.Worker)} " +
                         $"used={work.Used-prior.Used}/{installs} prepared={work.Prepared-prior.Prepared} groups={work.Groups-prior.Groups} " +
                         $"separated={work.Disconnected-prior.Disconnected}/{separated} noPath={work.NoPath-prior.NoPath} " +
                         $"endpoint={work.EndpointTests-prior.EndpointTests}/{work.EndpointHits-prior.EndpointHits}/{work.PreparedFits-prior.PreparedFits} " +
@@ -1706,14 +1716,17 @@ namespace Crossing
                 finally { EndPreparedMarch(); }
                 if(accepted) foreach(int id in pair)
                     Require(Apply(0,new Directive(Maneuver.Stop,id)),"Reset changed passage order");
+                return clearance;
             }
             try
             {
-                Check(open,crossing,crossingGoal,true);
+                var firstOpen=Check(open,crossing,crossingGoal,true);
                 Check(closed,crossing,crossingGoal,false);
-                // The blocked plan supplied its own endpoint proof. It
-                // did not evict the previous immutable open-layer answer.
-                Check(open,crossing,crossingGoal,true,restored:true);
+                // A closed plan uses its own proof without replacing the
+                // last direct answer. Reopening can republish a seat's
+                // projection, so a hit requires the same immutable layer.
+                var reopened=Check(open,crossing,crossingGoal,true,lastOpen:firstOpen);
+                Check(open,crossing,crossingGoal,true,lastOpen:reopened,stayOnLayer:true);
                 Check(open,local,edge,fits);
             }
             finally { reports[0]=saved; RefreshTravelDeposits(0); }
