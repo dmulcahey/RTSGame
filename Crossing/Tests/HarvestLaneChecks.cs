@@ -587,7 +587,7 @@ namespace Crossing
             Expect(0);
         }
 
-        internal void CheckReservationStorage()
+        internal byte[] CheckReservationStorage()
         {
             units.Clear();
             RefreshBuildings();
@@ -603,6 +603,7 @@ namespace Crossing
             // A prepared opening can migrate to the player allocator. A short
             // membership block must fail before use and release exactly once.
             var storage=new GridAllocator();
+            byte[] outcome;
             using(var lease=OwnActorColumns(storage))
             {
                 int prior=storage.Live;
@@ -741,8 +742,23 @@ namespace Crossing
                 units.Add(last);
                 if(!Assigned(worker,x,y))
                     throw new InvalidOperationException("Reattaching a carrier lost its new claim");
+                // Disposing the lease releases the backing actor columns.
+                using var evidence=new MemoryStream();
+                using var writer=new BinaryWriter(evidence);
+                writer.Write(storage.Issued);
+                writer.Write(lanes.Builds);
+                writer.Write(lanes.Changes);
+                writer.Write(units.Count);
+                writer.Write(worker.Id);
+                writer.Write(owner.Id);
+                writer.Write(last.Id);
+                writer.Write(last.Key.Slot);
+                writer.Write(last.TargetX);
+                writer.Write(last.TargetY);
+                outcome=evidence.ToArray();
             }
             if(storage.Live!=0) throw new InvalidOperationException("Reservation columns outlived the match");
+            return outcome;
         }
 
         // The scale formation can start on an island. A refusal here must
@@ -1327,18 +1343,57 @@ namespace Crossing
             Console.WriteLine("PASS paid depot approach, one charge, released builder and exact replay under both supply selectors");
         }
 
-        private static void PaidBridgeRetry()
+        internal sealed record HarvestBridgeRetryInputs(int Crew,int Span,int West,int East,int Stock);
+
+        internal static (Duel Game,HarvestBridgeRetryInputs Inputs) AuthorHarvestBridgeRetry()
         {
-            var survey=RidgeMap.Generate(IndustrialSeed,false);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(IndustrialSeed,false));
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,survey);
-            using var capture=Scenario.Record(game,seed:IndustrialSeed);
+            Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
             var worker=Own(game,0,Hull.Worker);
-            int crew=worker.Id;
             // Bound the approach independently of the opening's position.
             // The order must still enter through the live field permit.
             var order=StageDueEngineering(game,worker);
+            return (game,new HarvestBridgeRetryInputs(worker.Id,order.X,order.Y,order.Y2,game.View(0).Stock));
+        }
+
+        internal static bool AtHarvestBridgeRetryCut(Duel game,HarvestBridgeRetryInputs inputs)
+        {
+            if(game.Tick!=1 || game.SourceSeed!=IndustrialSeed || !game.StagedSource || game.Solo ||
+                !game.AllActiveSeatsReady || !game.Config.Equals(RiverSettings())) return false;
+            var view=game.View(0);
+            return view.Own==Side.FarShore && view.Stock==inputs.Stock &&
+                view.Stock>=game.Config.BridgePrice(view.Own,true) && inputs.West!=inputs.East &&
+                view.Layout.IsField(inputs.Span) && view.Layout.CanBridge(inputs.Span,inputs.West,inputs.East) &&
+                view.ReportedContact(inputs.Crew) is { Seat:0,Kind:Hull.Worker,State:Work.Idle,PaidAlloy:0 };
+        }
+
+        internal static void VerifyHarvestBridgeRetryHistory(Duel game,RecordedMatch cut)
+        {
+            Require(cut.Staged && !cut.StagedAtStart && cut.Seed==IndustrialSeed && cut.StartTick==0 &&
+                cut.EndTick==game.Tick && cut.InputCount==RidgeCapacity.PairedSeats+1,
+                "The paid bridge retry lost its original readiness and fitted approach.");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Missing original bridge retry readiness order.");
+            }
+            var fixture=cut.Input(RidgeCapacity.PairedSeats);
+            Require(fixture.Origin==InputOrigin.Fixture && fixture.Seat==-1 && fixture.Tick==game.Tick &&
+                fixture.Accepted && fixture.Data!=null && fixture.FixtureIds(out _).IsEmpty,
+                "Missing fitted engineer approach before the first paid bridge order.");
+        }
+
+        private static void PaidBridgeRetry()
+        {
+            const string id="harvest-paid-bridge-retry";
+            var (game,inputs)=Scenario.Situation.Load<HarvestBridgeRetryInputs>(id,startGameplay:false);
+            using var capture=game.Recording!;
+            int crew=inputs.Crew;
             var before=game.View(0);
+            var order=RidgeBridgePermit.Place(before.Layout,crew,inputs.Span,inputs.West,inputs.East);
             int fee=game.Config.BridgePrice(before.Own,true);
             int paid=before.Stock-fee;
             Console.WriteLine($"CHECK paid bridge retry on {before.Layout.Code}, span {order.X}, tick {game.Tick}");
@@ -1349,11 +1404,11 @@ namespace Crossing
             Require(game.View(0).Stock==paid && booked.PaidAlloy==fee && !booked.RouteHeld &&
                 (booked.X,booked.Y)!=(booked.TargetX,booked.TargetY),
                 "Bridge approach did not route and take escrow before handoff");
-            var situation=new Scenario.Situation("r55/harvest/paid-bridge-retry",1,Scenario.Origin.Authored);
-            var pending=situation.Capture(game);
-            var fork=situation.Restore(pending);
+            var ground=game.CheckpointTerrain.DepositGround();
+            var pending=capture.Capture();
+            var fork=pending.Timeline.Open(pending.Timeline.End,ground).VerifiedGame;
+            using var retry=Scenario.Situation.ContinueBranch(id,fork,pending,"paid-retry");
             RequireHarvestCut(game,fork);
-            var retry=fork.Recording!;
             fork.VerifyBridgeCrews(1);
             Order(fork,0,Maneuver.Stop,crew);
             fork.VerifyBridgeCrews(0);
@@ -1363,7 +1418,7 @@ namespace Crossing
             fork.VerifyBridgeCrews(1);
             game.VerifyBridgeCrews(1);
             Require(fork.View(0).Stock==paid && Actor(fork,0,crew).PaidAlloy==fee,"Retry charged twice");
-            Advance(fork,1);
+            using(Scenario.TimedGameplay(fork,"paid-retry-first-stride")) Advance(fork,1);
             var walking=Actor(fork,0,crew);
             Require(walking.State==Work.Engineer && walking.PaidAlloy==fee && !walking.RouteHeld &&
                 walking.WorkTicks==booked.WorkTicks && (walking.X,walking.Y)!=(booked.X,booked.Y),
@@ -1379,6 +1434,67 @@ namespace Crossing
             crossing.CheckWorkingBridge();
         }
 
+        internal sealed record HarvestSitingInputs(bool Compact,bool Reversed,int FirstHome,int SecondHome);
+
+        internal static string HarvestSitingRecipe(bool compact,bool reversed) =>
+            $"harvest-siting-{(compact ? "compact" : "wide")}-{(reversed ? "reversed" : "original")}";
+
+        internal static (Duel Game,HarvestSitingInputs Inputs) AuthorHarvestSiting(bool compact,bool reversed)
+        {
+            const int seats=RidgeCapacity.PairedSeats;
+            var people=MatchFixtures.People(seats,computers:true);
+            var roster=new RidgeRoster(people);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(HarvestSurveySeed,compact).ForRoster(roster));
+            var deployment=new RidgeDeployment(roster,survey,MatchFixtures.Rules(seats));
+            var starts=Enumerable.Range(0,seats).Select(seat=>deployment[seat]).ToArray();
+            if(reversed)
+            {
+                var exchanged=new RidgeRoster(people.Select(p=>new RidgeParticipant(p.Id,p.Team,
+                    RidgeSeats.OtherFaction(p.Faction),p.Controller)).ToArray());
+                deployment=RidgeDeployment.Restore(exchanged,deployment.Map,deployment.Config,starts);
+            }
+            var game=new Duel(deployment);
+            Scenario.Record(game,watch:true,seed:HarvestSurveySeed,openingTerrain:survey);
+            game.WatchTick();
+            return (game,new HarvestSitingInputs(compact,reversed,starts[0].Pad,starts[1].Pad));
+        }
+
+        internal static bool AtHarvestSitingCut(Duel game,HarvestSitingInputs inputs,bool compact,bool reversed)
+        {
+            const int seats=RidgeCapacity.PairedSeats;
+            if(inputs.Compact!=compact || inputs.Reversed!=reversed || game.Tick!=1 || game.SourceSeed!=HarvestSurveySeed ||
+                game.SeatCount!=seats || game.Participants.Paired || !game.CanWatch || game.StagedSource ||
+                !game.AllActiveSeatsReady || game.Deployment==null || inputs.FirstHome==inputs.SecondHome ||
+                !game.Config.Equals(MatchFixtures.Rules(seats)) ||
+                !game.CheckpointTerrain.MatchesDraw(HarvestSurveySeed,compact,game.Config.CoverCount)) return false;
+            for(int seat=0;seat<seats;seat++)
+            {
+                var participant=game.Participants[seat];
+                var view=game.View(seat);
+                int home=seat==0 ? inputs.FirstHome : inputs.SecondHome;
+                Side faction=(seat==0)!=reversed ? Side.Custodians : Side.FarShore;
+                if(participant.Faction!=faction || participant.Controller!=RidgeController.Computer ||
+                    view.HomePad!=home || game.Deployment[seat].Pad!=home ||
+                    view.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Idle)!=SlotCount)
+                    return false;
+            }
+            return true;
+        }
+
+        internal static void VerifyHarvestSitingHistory(Duel game,RecordedMatch cut)
+        {
+            if(cut.Staged || cut.Seed!=HarvestSurveySeed || cut.StartTick!=0 || cut.EndTick!=1 ||
+                cut.InputCount!=RidgeCapacity.PairedSeats || game.Tick!=cut.EndTick)
+                throw new InvalidDataException("Harvest siting lost its original two-controller Watch opening.");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var input=cut.Input(seat);
+                if(input.Seat!=seat || input.Tick!=0 || input.Origin!=InputOrigin.Controller || !input.Accepted ||
+                    !input.Order.Same(new Directive(Maneuver.Commit,1)))
+                    throw new InvalidDataException($"Harvest siting changed the opening commitment for seat {seat}.");
+            }
+        }
+
         // Stage visible threats at both receiving fronts. Reverse the
         // factions on the same accepted starts and keep the original
         // ore-side attack as a distinct posture. The controller chooses
@@ -1386,40 +1502,43 @@ namespace Crossing
         // genuine paid tower and run the independent blocked-door controls.
         private static void HarvestSiting(bool compact)
         {
-            var survey=RidgeMap.Generate(HarvestSurveySeed,compact);
             const int seats=RidgeCapacity.PairedSeats;
-            var people=MatchFixtures.People(seats,computers:true);
-            var deployment=new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(seats));
-            var starts=Enumerable.Range(0,seats).Select(seat=>deployment[seat]).ToArray();
-            var exchanged=new RidgeRoster(people.Select(p=>new RidgeParticipant(p.Id,p.Team,
-                RidgeSeats.OtherFaction(p.Faction),p.Controller)).ToArray());
-            var reverse=RidgeDeployment.Restore(exchanged,deployment.Map,deployment.Config,starts);
             var witnessed=new HashSet<Side>();
             var witnessedStarts=new HashSet<int>();
-            foreach(var opening in new[]{deployment,reverse})
+            RidgeStart[]? starts=null;
+            RidgeMap? survey=null;
+            foreach(bool reversed in new[]{false,true})
             {
-                var source=new Duel(opening);
-                using var setup=Scenario.Record(source,watch:true,seed:survey.SourceSeed);
-                source.WatchTick();
-                string width=compact ? "compact" : "wide";
-                var situation=new Scenario.Situation($"r55/harvest/siting-{width}-{opening.Roster[0].Faction}",
-                    1,Scenario.Origin.Recorded);
-                var prepared=situation.Capture(source);
-                foreach(bool opposite in new[]{false,true})
+                string key=HarvestSitingRecipe(compact,reversed);
+                var (source,_)=Scenario.Situation.Load<HarvestSitingInputs>(key,startGameplay:false,openingTerrain:survey);
+                using var setup=source.Recording!;
+                var ground=source.CheckpointTerrain.DepositGround();
+                survey??=ground;
+                Require(survey.SameSurvey(ground) && survey.SameDeposits(ground),"Harvest factions used different ground or deposits");
+                var deployment=source.Deployment!;
+                starts??=Enumerable.Range(0,seats).Select(seat=>deployment[seat]).ToArray();
+                for(int seat=0;seat<seats;seat++)
                 {
-                    var branch=situation.Restore(prepared);
-                    RequireHarvestCut(source,branch);
-                    Witness(branch,opposite);
+                    var a=starts[seat];
+                    var b=deployment[seat];
+                    Require((a.Pad,a.X,a.Y,a.Heading)==(b.Pad,b.X,b.Y,b.Heading),
+                        $"Harvest reversal moved the physical starting site for seat {seat}");
                 }
+                var prefix=setup.Capture();
+                var sibling=prefix.Timeline.Open(prefix.Timeline.End,ground).VerifiedGame;
+                using var otherRecording=Scenario.Situation.ContinueBranch(key,sibling,prefix,"opposite-front");
+                RequireHarvestCut(source,sibling);
+                Witness(source,opposite:false,ground,cold:!reversed);
+                Witness(sibling,opposite:true,ground,cold:false);
             }
-            foreach(var start in starts)
+            foreach(var start in starts!)
                 Require(witnessedStarts.Contains(start.Pad),
-                    $"No paid harvest-defence tower on physical home {start.Pad} of {survey.Code} across both fronts");
-            foreach(var participant in people)
-                Require(witnessed.Contains(participant.Faction),
-                    $"No paid harvest-defence tower for {participant.Faction} on {survey.Code} across both deployments");
+                    $"No paid harvest-defence tower on physical home {start.Pad} of {survey!.Code} across both fronts");
+            foreach(var faction in new[]{Side.Custodians,Side.FarShore})
+                Require(witnessed.Contains(faction),
+                    $"No paid harvest-defence tower for {faction} on {survey!.Code} across both deployments");
 
-            void Witness(Duel field,bool opposite)
+            void Witness(Duel field,bool opposite,RidgeMap ground,bool cold)
             {
                 for(int seat=0;seat<seats;seat++)
                 {
@@ -1442,10 +1561,10 @@ namespace Crossing
                 field.CheckWatchOpening(seats*(RidgeCapacity.OpeningMobiles(field.Config)+1));
                 var recording=field.Recording!;
                 int beforeRaidResponse=recording.InputCount;
-                field.WatchTick();
-                var history=recording.Capture();
-                history.Verify();
-                var replay=history.Open(history.StartTick,0);
+                using(Scenario.TimedGameplay(field,opposite ? "opposite-front-response" : "ore-front-response"))
+                    field.WatchTick();
+                var (history,_)=Scenario.ReplayExport(field,recording,cold ? null : ground);
+                var replay=history.Timeline.Open(history.Timeline.At(history.StartTick,0),ground);
                 for(int index=beforeRaidResponse;index<history.InputCount;index++)
                 {
                     var input=history.Inputs[index];
@@ -1657,19 +1776,59 @@ namespace Crossing
 
         private static void SupplyVolume() => Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());
 
-        private static void PickupChanges() => Scenario.Isolated(()=>
+        private static void PickupChanges() => ReservationControl("pickup-changes",game=>
         {
-            var map=RidgeMap.Generate(IndustrialSeed).WithPrivateDeposits();
-            ReservationOpening(map).CaptureCheckpoint().Restore().CheckPickupChanges();
+            game.CheckPickupChanges();
+            return game.SaveState();
         });
 
-        private static void ReservationStorage() => Scenario.Isolated(()=>
-        {
-            var map=RidgeMap.Generate(IndustrialSeed).WithPrivateDeposits();
-            ReservationOpening(map).CaptureCheckpoint().Restore().CheckReservationStorage();
-        });
+        private static void ReservationStorage() => ReservationControl("reservation-storage",game=>game.CheckReservationStorage());
 
-        private static Duel ReservationOpening(RidgeMap orderMap)
+        internal sealed record HarvestReservationOpeningInputs(int WestHome,int EastHome);
+
+        internal static (Duel Game,HarvestReservationOpeningInputs Inputs) AuthorHarvestReservationOpening()
+        {
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(IndustrialSeed));
+            var opening=ReservationOpening(map,recordReady:true);
+            return (opening,new HarvestReservationOpeningInputs(opening.View(0).HomePad,opening.View(1).HomePad));
+        }
+
+        internal static bool AtHarvestReservationOpeningCut(Duel game,HarvestReservationOpeningInputs inputs)
+        {
+            if(game.Tick!=1 || game.SourceSeed!=IndustrialSeed || game.StagedSource || game.Solo ||
+                !game.Participants.Paired || !game.AllActiveSeatsReady || !game.FreeSites ||
+                !game.Config.Equals(CapacityRules(("capacity",Duel.IndexedRoster)))) return false;
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var view=game.View(seat);
+                if(view.HomePad!=(seat==0 ? inputs.WestHome : inputs.EastHome) ||
+                    view.HomeWorks.Phase==SitePhase.None ||
+                    !view.Units.Any(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Idle)) return false;
+            }
+            return true;
+        }
+
+        internal static void VerifyHarvestReservationOpeningHistory(Duel game,RecordedMatch prefix)
+        {
+            Require(!prefix.Staged && prefix.Seed==IndustrialSeed,"Reservation controls lost the natural occupied opening.");
+            VerifyHarvestReadiness(game,prefix,RidgeCapacity.PairedSeats);
+        }
+
+        private static void ReservationControl(string mode,Func<Duel,byte[]> check)
+        {
+            const string id="harvest-reservation-opening";
+            var (opening,inputs)=Scenario.Situation.Load<HarvestReservationOpeningInputs>(id,startGameplay:false,
+                compareRecording:false);
+            using var recording=opening.Recording!;
+            var game=opening.CaptureCheckpoint().Restore();
+            game.RestoreKnowledge(opening.CaptureKnowledge());
+            RequireHarvestCut(opening,game);
+            // The opening remains valid while its detached branch exercises
+            // overlapping actors and, in storage, the allocator's whole lifetime.
+            Scenario.Situation.CompareDirect(id,inputs,opening,mode,()=>(check(game),0),validEndReport:true);
+        }
+
+        private static Duel ReservationOpening(RidgeMap orderMap,bool recordReady=false)
         {
             var rules=CapacityRules(("capacity",Duel.IndexedRoster));
             var nominal=orderMap.PairedHomes(0);
@@ -1677,6 +1836,7 @@ namespace Crossing
                 !CampusReport.TryOpening(orderMap,nominal.Second,Side.FarShore,rules,out _),
                 "The forced nominal-opening control no longer demonstrates the unsupported campus");
             var opening=CapacityGame(rules,solo:false,survey:orderMap);
+            if(recordReady) Scenario.Record(opening,seed:IndustrialSeed,openingTerrain:opening.CheckpointTerrain.DepositGround());
             CapacityStart(opening);
             for(int viewer=0;viewer<opening.SeatCount;viewer++)
             {
@@ -1685,8 +1845,26 @@ namespace Crossing
                     CampusReport.TryOpening(orderMap,view.HomePad,view.Own,view.Config,out _),
                     $"Missing served occupied opening for reservation seat {viewer}");
             }
-            Require(orderMap.SameDeposits(opening.ResourceFixtureMap),"Gather scan control changed private deposits");
+            RequireReservationDeposits(orderMap,opening);
             return opening;
+        }
+
+        private static void RequireReservationDeposits(RidgeMap expected,Duel opening)
+        {
+            if(!expected.SameDeposits(opening.ResourceFixtureMap))
+                throw new InvalidDataException("Gather scan control changed private deposits");
+        }
+
+        private static void CheckReservationPrivateAuthority()
+        {
+            var publicSurvey=RidgeMap.Generate(IndustrialSeed);
+            var authority=publicSurvey.WithPrivateDeposits();
+            // Exercise the denied nominal campus and occupied fallback with
+            // production's private draw independently of the saved fixture.
+            var opening=ReservationOpening(authority);
+            RejectRecording(()=>RequireReservationDeposits(publicSurvey,opening),"public reservation survey as authority");
+            var proposal=Scenario.Situation.Proposals(publicSurvey);
+            RejectRecording(()=>RequireReservationDeposits(proposal,opening),"proposed deposits in the occupied reservation world");
         }
 
         private static void RequireHarvestCut(Duel live,Duel restored)
@@ -1721,26 +1899,57 @@ namespace Crossing
             return baseline;
         }
 
-        private static void ReservationOrders()
+        internal sealed record HarvestReservationOrderInputs(int Seat,int Node,int WorkerTotal);
+
+        internal static (Duel Game,HarvestReservationOrderInputs Inputs) AuthorHarvestReservationOrders()
         {
-            var map=RidgeMap.Generate(IndustrialSeed).WithPrivateDeposits();
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(IndustrialSeed));
             var opening=ReservationOpening(map);
             // These helpers author the roster and legal worker stands before
             // the recorder opens. Neither edit is part of the live order stream.
             opening.StageActiveRoster();
             var (seat,node)=opening.StageHarvestQueue();
-            using var source=Scenario.Record(opening);
-            var situation=new Scenario.Situation("r55/harvest/full-yard",1,Scenario.Origin.Authored);
-            var yard=situation.Capture(opening);
-            // Only the candidate query may vary between these two runs.
-            byte[] Orders(bool scan)
+            Scenario.Record(opening,seed:IndustrialSeed,openingTerrain:opening.CheckpointTerrain.DepositGround());
+            return (opening,new HarvestReservationOrderInputs(seat,node,opening.Config.Capacity));
+        }
+
+        internal static bool AtHarvestReservationOrdersCut(Duel game,HarvestReservationOrderInputs inputs)
+        {
+            if(game.Tick!=1 || game.SourceSeed!=IndustrialSeed || !game.StagedSource || game.Solo ||
+                !game.Participants.Paired || !game.AllActiveSeatsReady || !game.FreeSites ||
+                (uint)inputs.Seat>=RidgeCapacity.PairedSeats || inputs.WorkerTotal!=Duel.IndexedRoster ||
+                !game.Config.Equals(CapacityRules(("capacity",Duel.IndexedRoster)))) return false;
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var game=situation.Restore(yard);
-                RequireHarvestCut(opening,game);
-                var record=game.Recording!;
+                var view=game.View(seat);
+                if(view.HomeWorks.Phase==SitePhase.None ||
+                    view.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Idle && u.Cargo==0 &&
+                        (u.X,u.Y)==(u.TargetX,u.TargetY))!=inputs.WorkerTotal) return false;
+                if(seat==inputs.Seat && (inputs.Node!=HomeNode(view.HomePad) || !view.Layout.TrySite(inputs.Node,out _)))
+                    return false;
+            }
+            return true;
+        }
+
+        private static void ReservationOrders()
+        {
+            const string id="harvest-reservation-orders";
+            Scenario.Isolated(CheckReservationPrivateAuthority);
+            var (yard,inputs)=Scenario.Situation.Load<HarvestReservationOrderInputs>(id,startGameplay:false);
+            using var indexed=yard.Recording!;
+            var ground=yard.CheckpointTerrain.DepositGround();
+            var prefix=indexed.Capture();
+            var fullScan=prefix.Timeline.Open(prefix.Timeline.End,ground).VerifiedGame;
+            using var scanRecording=Scenario.Situation.ContinueBranch(id,fullScan,prefix,"scan");
+            RequireHarvestCut(yard,fullScan);
+            int seat=inputs.Seat,node=inputs.Node;
+            // Only the candidate query may vary between these two runs.
+            byte[] Orders(Duel game,MatchRecording record,bool scan)
+            {
                 game.UseCandidateScans(scan,false);
                 var view=game.View(seat);
                 var crew=view.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).ToArray();
+                Require(crew.Length==inputs.WorkerTotal,"The prepared yard lost workers before the first order");
                 bool Gather(int id)=>game.Apply(seat,new Directive(Maneuver.Gather,id,node,flags:OrderFlags.Direct));
                 int first=-1,last=-1,rejected=0;
                 foreach(var actor in crew)
@@ -1756,7 +1965,7 @@ namespace Crossing
                 var history=record.Capture();
                 Require(history.Inputs.Count(i=>!i.Accepted && i.Order.Action==Maneuver.Gather)==rejected+1+repeated,
                     "Refused Gather commands disappeared from the recording");
-                var verified=CapacityReplay(record,game);
+                var verified=CapacityReplay(record,game,scan ? null : ground);
                 // Seal the legal order stream before forcing cargo. The live
                 // branch has warm refusal caches that the replay does not.
                 record.Dispose();
@@ -1771,7 +1980,8 @@ namespace Crossing
                 });
                 return history.Encode();
             }
-            Require(Orders(true).SequenceEqual(Orders(false)),"Pickup hints changed recorded orders or match state");
+            Require(Orders(fullScan,scanRecording,true).SequenceEqual(Orders(yard,indexed,false)),
+                "Pickup hints changed recorded orders or match state");
             Console.WriteLine("PASS full yard, destination rekeys, slot reuse, allocation rollback, loaded delivery and recorded refusals");
         }
     }

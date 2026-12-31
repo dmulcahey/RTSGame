@@ -1,0 +1,5 @@
+{
+  "boundary": "After both controller commitments and the first Watch tick, before gathering and raid",
+  "applied": 2,
+  "inputType": "HarvestSitingInputs"
+}

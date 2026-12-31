@@ -183,14 +183,34 @@
     "HARVEST_LANES.FrontierReceivingTraffic": [
       "frontier-receiving-traffic"
     ],
+    "HARVEST_LANES.HarvestSiting.Compact": [
+      "harvest-siting-compact-original",
+      "harvest-siting-compact-reversed"
+    ],
+    "HARVEST_LANES.HarvestSiting.Wide": [
+      "harvest-siting-wide-original",
+      "harvest-siting-wide-reversed"
+    ],
+    "HARVEST_LANES.PaidBridgeRetry": [
+      "harvest-paid-bridge-retry"
+    ],
     "HARVEST_LANES.PaidSite": [
       "harvest-paid-depot"
+    ],
+    "HARVEST_LANES.PickupChanges": [
+      "harvest-reservation-opening"
     ],
     "HARVEST_LANES.PickupRecovery": [
       "harvest-pickup-recovery"
     ],
     "HARVEST_LANES.RecordedSupply": [
       "harvest-recorded-supply"
+    ],
+    "HARVEST_LANES.ReservationOrders": [
+      "harvest-reservation-orders"
+    ],
+    "HARVEST_LANES.ReservationStorage": [
+      "harvest-reservation-opening"
     ],
     "HARVEST_SIGHT.GatherFog": [
       "harvest-sight-fog"

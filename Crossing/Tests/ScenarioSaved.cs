@@ -461,6 +461,24 @@ namespace Crossing
                     recipes.Add(id, Define(() => DuelChecks.AuthorMatchedSight(sparse, variant),
                         "Matched sight roster before the first observed movement",
                         (d, x) => DuelChecks.AtMatchedSightCut(d, x, sparse, variant)));
+                foreach (bool compact in new[] { false, true })
+                foreach (bool reversed in new[] { false, true })
+                    recipes.Add(DuelChecks.HarvestSitingRecipe(compact,reversed),
+                        Define(() => DuelChecks.AuthorHarvestSiting(compact,reversed),
+                            "After both controller commitments and the first Watch tick, before gathering and raid",
+                            (d,x) => DuelChecks.AtHarvestSitingCut(d,x,compact,reversed),
+                            historyInputs:RidgeCapacity.PairedSeats,verifyHistory:DuelChecks.VerifyHarvestSitingHistory));
+                recipes.Add("harvest-reservation-orders", Define(DuelChecks.AuthorHarvestReservationOrders,
+                    "Ready indexed roster and fitted full yard before the first Gather order",
+                    DuelChecks.AtHarvestReservationOrdersCut));
+                recipes.Add("harvest-paid-bridge-retry", Define(DuelChecks.AuthorHarvestBridgeRetry,
+                    "Ready engineer fitted on the skew bridge approach before its first paid order",
+                    DuelChecks.AtHarvestBridgeRetryCut, historyInputs:RidgeCapacity.PairedSeats+1,
+                    verifyHistory:DuelChecks.VerifyHarvestBridgeRetryHistory));
+                recipes.Add("harvest-reservation-opening", Define(DuelChecks.AuthorHarvestReservationOpening,
+                    "Both ready on the accepted occupied reservation opening before adverse controls",
+                    DuelChecks.AtHarvestReservationOpeningCut, historyInputs:RidgeCapacity.PairedSeats,
+                    verifyHistory:DuelChecks.VerifyHarvestReservationOpeningHistory));
                 return recipes;
             }
 
