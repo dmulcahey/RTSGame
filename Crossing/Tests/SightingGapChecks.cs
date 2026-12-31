@@ -1640,26 +1640,27 @@ namespace Crossing
         private static void CheckPrivateWindow(Duel game,MatchRecording journal,string label,int? first=null)
         {
             var bytes=journal.Capture().Encode();
-            var history=RecordedMatch.Read(bytes,game.Scale);
+            var history=RecordedMatch.Read(bytes,game.Scale,out var terrain);
+            var ground=terrain!.DepositGround();
             int mark=history.Timeline.Checkpoints.Span[^1];
             Require(history.Marks[mark].Tick==game.Tick && history.Timeline.Knowledge.At(mark)==null,
                 $"Missing cold {label} checkpoint");
             var cold=history.Window(game.Tick,game.Tick).Encode();
             Require(history.Timeline.Knowledge.At(mark)!=null &&
-                (first==null || history.Open(game.Tick).Game.FirstStoredDisclosure(0)==first),
+                (first==null || history.Timeline.Open(history.Timeline.End,ground).VerifiedGame.FirstStoredDisclosure(0)==first),
                 $"Missing restored {label} checkpoint or disclosure order");
             var warm=history.Window(game.Tick,game.Tick).Encode();
             Require(cold.SequenceEqual(warm),$"Checkpoint reuse changed private window bytes after a {label}");
 
-            var clip=RecordedMatch.Read(cold,game.Scale);
-            clip.Verify();
-            var reader=clip.Open(game.Tick);
+            var clip=RecordedMatch.Read(cold,game.Scale,out var clipTerrain,openingTerrain:ground);
+            Scenario.VerifyHistory(clip,null,clipTerrain);
+            var reader=clip.Timeline.Open(clip.Timeline.End,clipTerrain);
             Require(clip.Encode().SequenceEqual(cold) && clip.FinalFingerprint==history.FinalFingerprint &&
                 history.Encode().SequenceEqual(bytes) && reader.Game.SaveState().SequenceEqual(game.SaveState()),
                 "Window changed the source or game state");
             // Read the saved marker order before a full survey can regroup
             // live and remembered buildings and hide an export error.
-            var opening=Duel.RestoreState(clip.Marks[0].State!,game.Scale);
+            var opening=Duel.RestoreState(clip.Marks[0].State!,game.Scale,ground);
             clip.Timeline.Knowledge.At(0)!.Restore(opening,null);
             for(int seat=0;seat<game.SeatCount;seat++)
             {
@@ -1681,30 +1682,35 @@ namespace Crossing
             // Use a real earlier cue. Only an explicit fixture can replace
             // the same ID while leaving all saved actor fields unchanged.
             var game=source.CaptureCheckpoint().Restore();
+            var ground=game.CheckpointTerrain.DepositGround();
             using var journal=game.Record(RidgeFlightPath.LongestLife+2,1);
-            using var gameplay=Scenario.TimedGameplay(game,"volley-recycled-sighting");
-            game.Step();
-            bool Hit(BattleEvent e)=>e.Phase==RidgeEventPhase.Impact && e.Damage>0 && !e.Lethal;
-            Until(game,RidgeFlightPath.LongestLife,()=>game.View(0).Events.Any(Hit),
-                "No witnessed impact for disclosure replacement");
-            var held=game.View(0);
-            var old=held.Units.First(u=>u.Seat!=0 && u.Kind==Hull.Patrol &&
-                held.Events.Any(e=>Hit(e) && e.Target==u.Id && u.InSighting(e)));
-            var cue=held.Events.First(e=>Hit(e) && e.Target==old.Id && old.InSighting(e));
-            var original=game.CaptureKnowledge();
-            game.StageObservedTransfer(old.Seat,old.Id);
-            var fresh=Actor(game,0,old.Id);
-            Require(old.Sighting>0 && fresh.Sighting>old.Sighting && !fresh.SameSighting(old) &&
-                !fresh.InSighting(cue) && old.InSighting(cue),"A replacement inherited its predecessor's hit");
-            game.RestoreKnowledge(original);
-            Require(fresh.SameSighting(Actor(game,0,old.Id)),
-                "Same-world restore revived a retired actor");
+            Contact old,fresh;
+            BattleEvent cue;
+            using(Scenario.TimedGameplay(game,"volley-recycled-sighting"))
+            {
+                game.Step();
+                bool Hit(BattleEvent e)=>e.Phase==RidgeEventPhase.Impact && e.Damage>0 && !e.Lethal;
+                Until(game,RidgeFlightPath.LongestLife,()=>game.View(0).Events.Any(Hit),
+                    "No witnessed impact for disclosure replacement");
+                var held=game.View(0);
+                old=held.Units.First(u=>u.Seat!=0 && u.Kind==Hull.Patrol &&
+                    held.Events.Any(e=>Hit(e) && e.Target==u.Id && u.InSighting(e)));
+                cue=held.Events.First(e=>Hit(e) && e.Target==old.Id && old.InSighting(e));
+                var original=game.CaptureKnowledge();
+                game.StageObservedTransfer(old.Seat,old.Id);
+                fresh=Actor(game,0,old.Id);
+                Require(old.Sighting>0 && fresh.Sighting>old.Sighting && !fresh.SameSighting(old) &&
+                    !fresh.InSighting(cue) && old.InSighting(cue),"A replacement inherited its predecessor's hit");
+                game.RestoreKnowledge(original);
+                Require(fresh.SameSighting(Actor(game,0,old.Id)),
+                    "Same-world restore revived a retired actor");
+            }
 
             // Seek back into a separately allocated world. The issued
             // generations differ, yet this is the very same confirmed cut.
             var state=game.SaveState();
             var saved=game.CaptureKnowledge();
-            var seek=Duel.RestoreState(state,game.Scale);
+            var seek=Duel.RestoreState(state,game.Scale,ground);
             Require(seek.SightGeneration(old.Id)!=game.SightGeneration(old.Id),
                 "The restore control reused its original attachment number");
             seek.RestoreKnowledge(saved);
@@ -1717,6 +1723,7 @@ namespace Crossing
             Require(!restored.SameSighting(Actor(seek,0,old.Id)),
                 "The reattached identity was not fenced against another reuse");
 
+            using var continued=Scenario.TimedGameplay(game,"volley-recycled-journal");
             int first=journal.InputCount;
             game.StageObservedTransfer(old.Seat,old.Id);
             var again=Actor(game,0,old.Id);
@@ -1734,9 +1741,9 @@ namespace Crossing
 
             using var verification=Scenario.TimingVerification();
             var file=journal.Capture().Encode();
-            var history=RecordedMatch.Read(file);
-            history.Verify();
-            var reader=history.Open(history.StartTick,0);
+            var history=RecordedMatch.Read(file,game.Scale,out var verifiedTerrain,openingTerrain:ground);
+            Scenario.VerifyHistory(history,null,verifiedTerrain);
+            var reader=history.Timeline.Open(history.Timeline.At(history.StartTick,0),verifiedTerrain);
             void Expect(int applied,Contact expected)
             {
                 reader.Advance(game.Tick,applied);
@@ -1757,7 +1764,7 @@ namespace Crossing
             var broken=history.Input(second-1);
             broken.FixtureIds(out int length);
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(broken.Data.AsSpan(length),int.MaxValue);
-            RejectRecording(history.Verify,"replacement absent from the fixture");
+            RejectRecording(()=>Scenario.VerifyHistory(history,null,verifiedTerrain),"replacement absent from the fixture");
             Console.WriteLine("PASS recorded identical replacement, adjacent edit, cue fence and rewind");
         }
 
@@ -1797,9 +1804,10 @@ namespace Crossing
         private static void IndependentKnowledge(bool saved=false)
         {
             var prior=saved ? null : RidgeMap.Reference.WithPrivateDeposits();
-            Duel Setup(string branch)
+            Duel Setup(string branch,RidgeMap? ground=null)
             {
-                var game=saved ? Scenario.Situation.Load<IndependentSightInputs>("sight-independent",startGameplay:false).Game :
+                var game=saved ? Scenario.Situation.Load<IndependentSightInputs>("sight-independent",
+                    startGameplay:false,openingTerrain:ground).Game :
                     PrepareIndependentSight(prior!);
                 // Build the live knowledge grid and preserve the transition
                 // into the first measured tick on every independent branch.
@@ -1809,7 +1817,8 @@ namespace Crossing
                 return game;
             }
             var game=Setup("observed-sight-start");
-            var silent=Setup("silent-sight-start");
+            var ground=game.CheckpointTerrain.DepositGround();
+            var silent=Setup("silent-sight-start",ground);
             MatchSightOpening(game,silent);
             var old=game.KnowledgeWork;
             using(Scenario.TimedGameplay(game,"observed-sight-step"))
@@ -1879,7 +1888,7 @@ namespace Crossing
             try { held.CopyTo(1,map,new byte[RidgeExploration.Columns(map)*RidgeExploration.Rows(map)]); }
             catch(InvalidOperationException) { refused=true; }
             Require(refused,"Exploration on the wrong seat was accepted");
-            var clone=Duel.RestoreState(game.SaveState(),game.Scale);
+            var clone=Duel.RestoreState(game.SaveState(),game.Scale,ground);
             clone.RestoreKnowledge(game.CaptureKnowledge());
             Require(after.Exploration.SameCoverage(clone.View(0).Exploration),"Checkpoint forgot explored land");
             clone.RestoreKnowledge(checkpoint);
@@ -2106,16 +2115,17 @@ namespace Crossing
         {
             const int seats=RidgeCapacity.Participants,width=Duel.PublicationWidth;
             var prior=saved ? null : RemappedSightDeployment(RidgeMap.Reference);
-            (Duel Game,RemappedSightInputs Inputs) Setup()
+            (Duel Game,RemappedSightInputs Inputs) Setup(RidgeMap? ground=null)
             {
                 if(!saved) return PrepareRemappedSight(prior!,record:false);
-                var cut=Scenario.Situation.Load<RemappedSightInputs>("sight-remapped",startGameplay:false);
+                var cut=Scenario.Situation.Load<RemappedSightInputs>("sight-remapped",
+                    startGameplay:false,openingTerrain:ground);
                 cut.Game.PrepareKnowledge();
                 cut.Game.CheckKnowledgeRows();
                 return cut;
             }
             var (game,input)=Setup();
-            var oracle=Setup().Game;
+            var oracle=Setup(game.CheckpointTerrain.DepositGround()).Game;
             MatchSightOpening(game,oracle);
             int target=input.Target,eye=input.Eye;
             var allocator=new Duel.SightAllocator();
@@ -2540,7 +2550,8 @@ namespace Crossing
                 Scenario.Order(game,0,new Directive(Maneuver.Tune,field,sight.Min,game.ConfigRevision));
             }
             var start=capture.Capture();
-            var scan=start.Fork(game.Tick);
+            var ground=game.CheckpointTerrain.DepositGround();
+            var scan=start.Timeline.Open(start.Timeline.End,ground).VerifiedGame;
             scan.ScanExploration();
             var a=game.ExplorationCost(0);
             var b=scan.ExplorationCost(0);
@@ -2580,7 +2591,7 @@ namespace Crossing
                 original.SameCoverage(game.Exploration(0)),"Warm coverage repeated full scans or skipped new exposure");
             game.CheckSurveyColumns();
             CapacityReplay(capture,game);
-            SurveyBoundaries(start);
+            SurveyBoundaries(start,ground);
         }
 
         // A patrol needs an exposed face and a screened survey sample.
@@ -2654,7 +2665,7 @@ namespace Crossing
             var (game,inputs)=Scenario.Situation.Load<SurveyClearingInputs>("sight-survey-clearing",startGameplay:false);
             var map=game.CheckpointTerrain;
             var (scan,control)=Scenario.Situation.Load<SurveyClearingInputs>("sight-survey-clearing",
-                startGameplay:false,openingTerrain:map);
+                startGameplay:false,openingTerrain:map.DepositGround());
             Require(inputs==control,"Mismatched clearing survey inputs");
             MatchSightOpening(game,scan);
             scan.ScanExploration();
@@ -2711,10 +2722,11 @@ namespace Crossing
 
         // Observe immediately after each production building observation.
         // Keep these extra inspection cuts on separate forks of the replay.
-        private static void SurveyBoundaries(RecordedMatch start)
+        private static void SurveyBoundaries(RecordedMatch start,RidgeMap ground)
         {
-            var live=start.Fork(start.EndTick);
-            var full=start.Fork(start.EndTick);
+            var timeline=start.Timeline;
+            var live=timeline.Open(timeline.End,ground).VerifiedGame;
+            var full=timeline.Open(timeline.End,ground).VerifiedGame;
             full.ScanExploration();
             var cuts=new Queue<(RidgePhase Phase,DuelView Report)>();
             int matched=0;
