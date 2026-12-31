@@ -26,10 +26,11 @@ internal static partial class Checks
 
     // Each original probe owned a separate Scenario.Run scope. Keep all
     // dependent transitions inside that scope in both serial and ticket runs.
-    private static IEnumerable<Family> ScenarioFamilies()
+    private static IEnumerable<Family> ProbeFamilies(IEnumerable<Action> probes, bool originalTitle)
     {
-        foreach (var probe in ScenarioProbes())
-            yield return Family.Probe(probe, $"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}");
+        foreach (var probe in probes)
+            yield return new Family($"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}", probe,
+                Nested: true, ProbeTitle: originalTitle ? probe.Method.Name : null);
     }
 
     private static Action[] ScenarioProbes() => new Action[]
@@ -46,6 +47,16 @@ internal static partial class Checks
         DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
         DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
         Scenario.SituationChecks, DuelChecks.PendingGestureChecks
+    };
+
+    private static Action[] RoleProbes() => new Action[]
+    {
+        DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
+        DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
+        DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
+        DuelChecks.FabricationChecks, DuelChecks.BayTraffic,
+        DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
+        DuelChecks.PowerCut, DuelChecks.ScoutOrders, DuelChecks.RaidRecovery
     };
 
     private static void RunProbes(params Action[] cases)
@@ -248,7 +259,7 @@ internal static partial class Checks
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("TRACE_REQUIRED", Policy.ExplicitRecorder, "movement", ScenarioHarnessChecks.RequiredControlRetention),
         new("SYNTHETIC_INPUT", Policy.Managed, "production", DuelChecks.CheckoutFixtures),
-        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), ScenarioFamilies),
+        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), () => ProbeFamilies(ScenarioProbes(), originalTitle:false)),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),
@@ -259,12 +270,8 @@ internal static partial class Checks
         new("ROLE_HOST", Policy.Host, "network", () => NetworkChecks.RoleHost(Host)),
         new("DEPOT_STATE", Policy.Managed, "research grid network interface",
             () => RunProbes(DuelChecks.FieldProjectChecks, DuelChecks.CapacityLabs, DuelChecks.StudyWithdrawal)),
-        new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid", () => RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
-                DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
-                DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
-                DuelChecks.FabricationChecks, DuelChecks.BayTraffic,
-                DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
-                DuelChecks.PowerCut, DuelChecks.ScoutOrders, DuelChecks.RaidRecovery)),
+        new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid",
+            () => RunFamilies("RIDGE_ROLES"), () => ProbeFamilies(RoleProbes(), originalTitle:true)),
         new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),
         new("OUTPOST", Policy.Managed, "construction", DuelChecks.OutpostChecks),
         new("BOARD_LIBRARY", Policy.Managed, "coast movement harvest production bridges", () => RunProbes(DuelChecks.BoardLibraryChecks, DuelChecks.ShoreAgreement, DuelChecks.CarryingChecks)),

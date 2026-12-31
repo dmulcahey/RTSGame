@@ -112,10 +112,11 @@ namespace Crossing
             else Run(recordedName ?? test.Method.Name, test, DefaultReproduction);
         }
 
-        internal static bool RunCase(string owner, string id, Action test)
+        internal static bool RunCase(string owner, Checks.Family item)
         {
             if (current.Value?.suite != owner) return false;
-            Run(id, test, DefaultReproduction, ownedCase: id);
+            // Failure bundles identify the original probe as well as the scoped retry.
+            Run(item.ProbeTitle ?? item.Name, item.Test, DefaultReproduction, ownedCase: item.Name);
             return true;
         }
 

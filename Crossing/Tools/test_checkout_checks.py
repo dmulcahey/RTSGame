@@ -57,6 +57,7 @@ class Dispatch(unittest.TestCase):
         checkout.inventory(catalogue, items)
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
+            "RIDGE_ROLES": ("DuelChecks.TacticalIntegration", "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery"),
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks", "DuelChecks.RecordingChecks"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),

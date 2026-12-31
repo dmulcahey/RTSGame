@@ -145,7 +145,7 @@ def requested_suites(commands):
     return keys
 
 
-RECORDED_CASE_SUITES = frozenset(("SCENARIOS", "RETAKE"))
+RECORDED_CASE_SUITES = frozenset(("SCENARIOS", "RETAKE", "RIDGE_ROLES"))
 
 
 def verify_recorded_cases(jobs, catalogue, provider):

@@ -11,7 +11,7 @@ internal static partial class Checks
 {
     // Serial runs and isolated tickets enumerate the same executable cases.
     // A family owns all steps sharing a duel, socket, recorder or replay.
-    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null)
+    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null, string? ProbeTitle = null)
     {
         internal static Family Probe(Action test, string? name = null) =>
             new(name ?? test.Method.Name, test, true);
@@ -24,9 +24,9 @@ internal static partial class Checks
             bool passed = false;
             try
             {
-                if (!CanRecordCase(suite, Name) || !Scenario.RunCase(suite, Name, Test))
+                if (!CanRecordCase(suite, Name) || !Scenario.RunCase(suite, this))
                 {
-                    if (Nested) Scenario.Probe(Test, Name);
+                    if (Nested) Scenario.Probe(Test, ProbeTitle ?? Name);
                     else Test();
                 }
                 passed = true;
@@ -94,11 +94,12 @@ internal static partial class Checks
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
-        if (suite == "SCENARIOS")
+        if (suite is "SCENARIOS" or "RIDGE_ROLES")
         {
-            var expected=ScenarioProbes();
+            var expected=suite=="SCENARIOS" ? ScenarioProbes() : RoleProbes();
             if (families.Length!=expected.Length || expected.Any(probe=>families.Count(f=>
-                f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}")!=1))
+                f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}" &&
+                f.ProbeTitle==(suite=="SCENARIOS" ? null : probe.Method.Name))!=1))
                 throw new InvalidDataException("A recorded scenario lost or exchanged its scoped test.");
         }
     }
@@ -158,11 +159,12 @@ internal static partial class Checks
                     .Append(new Family("Added", () => { })).ToArray());
             }
             if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
-            if (suite == "SCENARIOS")
+            if (suite is "SCENARIOS" or "RIDGE_ROLES")
             {
                 Reject(suite,cases.Skip(1).ToArray());
                 Reject(suite,cases.Select((f,i)=>i==0 ? f with { Test=cases[1].Test } : f).ToArray());
                 Reject(suite,cases.Select((f,i)=>i==0 ? f with { Nested=false } : f).ToArray());
+                Reject(suite,cases.Select((f,i)=>i==0 ? f with { ProbeTitle="Substituted" } : f).ToArray());
                 ValidateFamilies(suite,cases.Reverse().ToArray());
             }
             if (suite == "HARVEST_LANES")
