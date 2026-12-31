@@ -789,6 +789,31 @@ class Batches(unittest.TestCase):
         self.assertIsNone(scenario.restore_part(refused, archive, job, row, proof, "prior"))
         self.assertFalse(refused.exists())
 
+    def test_local_failure_must_match_current_ticket_to_continue(self):
+        # Keep a bad case red without starving the rest of its independent
+        # family. Unknown exits still stop submission and official uses drain.
+        fragment = dict(key="M.move", ticket="a"*64)
+        row = dict(key="M", args=["suite", "M"])
+        log = self.root / "output.log"
+        def result(marker, code=1):
+            log.write_text("FAMILY M.move failed elapsed_us=30\n" + marker + "\n")
+            return scenario.finish_case(row, self.root, row["args"], False, fragment, code, time.monotonic(), {})
+        marker = "FAILED local case M.move " + fragment["ticket"]
+        for invalid in (marker[:-1], marker.replace("move", "other"), marker + "\nERROR cleanup", ""):
+            self.assertTrue(scenario.stop_submissions(result(invalid)))
+        self.assertTrue(scenario.stop_submissions(result(marker), official=True))
+        with self.assertRaisesRegex(RuntimeError, "worker stopped"):
+            scenario.stop_submissions(result(marker, -9))
+        failed = result(marker)
+        def scheduler(fn, take, width):
+            self.assertEqual(take(), "first")
+            yield 0, failed
+            self.assertEqual(take(), "later")
+            yield 1, completion(dict(ticket="b", status=0, native=False))
+        with patch.object(scenario.submissions, "completed", scheduler):
+            outcomes = list(scenario.direct_cases(list(enumerate(("first", "later"))), 1))
+        self.assertEqual([(i, case.status) for i, case in outcomes], [(0, 1), (1, 0)])
+
     def test_family_failure_drains_and_monitor_loss_stops(self):
         # Exercise the actual pull callback. The second job is already running
         # when the first fails. An ordinary error cannot discard its evidence.

@@ -434,7 +434,21 @@ internal static partial class Checks
             if (args[index + 1] != OpeningControls()) throw new InvalidDataException("Changed opening controls.");
             Console.WriteLine("OPENINGS shared " + args[index + 1]);
         }
-        else RunSelected(job);
+        else
+        {
+            try { RunSelected(job); }
+            catch (Exception error) when (!official && !stage && (error is InvalidOperationException
+                or InvalidDataException || error.GetType() == typeof(Exception)))
+            {
+                // A failed assertion ends this local process. Only the exact
+                // ticket can release its independent siblings for scheduling.
+                VerifyControls();
+                Console.Error.WriteLine(error);
+                Console.Error.WriteLine($"FAILED local case {job.Key} {Ticket(job)}");
+                Environment.ExitCode = 1;
+                return;
+            }
+        }
         VerifyControls();
         Console.WriteLine("STAGE verified " + job.Key + " " + Ticket(job));
     }

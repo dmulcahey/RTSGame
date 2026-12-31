@@ -1259,6 +1259,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing):
                   status=code, native=native)
     if fragment:
         result.update(ticket=fragment["ticket"], started=started, ended=ended)
+        if code == 1 and tail and tail[-1] == f"FAILED local case {fragment['key']} {fragment['ticket']}":
+            result["failedCase"] = fragment["key"]
     if code:
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
         result["bundles"] = sorted({str(p.parent) for p in folder.rglob("*.json")
@@ -1751,7 +1753,7 @@ def opening_case_returns(fragment, completion):
 
 
 def stop_submissions(result, *, official=False):
-    """Drain started checks on an assertion. A lost worker or monitor stops the cohort."""
+    """Finish independent local cases. Retain official drain and stop on lost workers."""
     if isinstance(result, OpeningCompletion):
         if not official or type(result.status) is not int:
             raise ValueError("Unexpected opening packet completion")
@@ -1761,6 +1763,8 @@ def stop_submissions(result, *, official=False):
     else:
         row = checked_completion(result)
         code = row["status"] if official or "ticket" in row else 0
+        if not official and code == 1 and row.get("failedCase"):
+            return False
     if not code:
         return False
     if code not in (-signal.SIGABRT, 128+signal.SIGABRT) and not 0 < code < 124:
