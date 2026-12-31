@@ -120,7 +120,10 @@ internal static partial class Checks
         {
             var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
-            if (families.Length!=regular.Length+recovery || regular.Any(probe=>families.Count(f=>
+            int scouts = suite == "RIDGE_ROLES" ? ScoutCases.Length : 0;
+            if (scouts != 0 && ScoutCases.Any(expected => !families.Contains(expected)))
+                throw new InvalidDataException("A Scout branch lost or exchanged its seat or transition.");
+            if (families.Length!=regular.Length+recovery+scouts || regular.Any(probe=>families.Count(f=>
                 f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}" &&
                 f.ProbeTitle==(suite=="SCENARIOS" ? null : probe.Method.Name))!=1))
                 throw new InvalidDataException("A recorded scenario lost or exchanged its scoped test.");
@@ -147,6 +150,13 @@ internal static partial class Checks
                     Reject(suite, cases.Where(f => f.Finish != finish).ToArray());
                 ValidateFamilies(suite, cases.Select(f => f.Finish == true ? f with { Name = "Renamed" } : f)
                     .Append(new Family("Added", () => { })).ToArray());
+            }
+            if (suite == "RIDGE_ROLES")
+            {
+                var near = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.0");
+                var far = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.1");
+                Reject(suite, cases.Where(c => c != near).ToArray());
+                Reject(suite, cases.Select(c => c == near ? c with { Test = far.Test } : c).ToArray());
             }
             if (suite == "LAYOUT")
             {

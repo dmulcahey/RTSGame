@@ -34,7 +34,7 @@ namespace Crossing
         // The distances below isolate combat, facing and service rules. Find
         // those exact offsets on real steel, away from the occupied starts.
         private static (Duel Game,int Span) DeployedFieldDeck(string purpose,
-            (Hull Kind,int DX,int DY)[] stands,RidgeConfig? rules=null,bool solo=false)
+            (Hull Kind,int DX,int DY)[] stands,RidgeConfig? rules=null,bool solo=false,RidgeMap? occupiedSurvey=null)
         {
             bool Suitable(RidgeMap map,int span)
             {
@@ -56,10 +56,11 @@ namespace Crossing
 
             int FindSpan(RidgeMap map) =>
                 Enumerable.Range(0,map.PublicCount).FirstOrDefault(i=>Suitable(map,i),-1);
-            var game=DeployedMatch(rules,solo);
+            var game=occupiedSurvey==null ? DeployedMatch(rules,solo) :
+                CrossingMatch(occupiedSurvey,rules??RidgeConfig.Standard,solo);
             var terrain=game.View(0).Layout;
             int selected=FindSpan(terrain);
-            if(selected<0)
+            if(selected<0 && occupiedSurvey==null)
             {
                 var survey=PassageBoard(m=>FindSpan(m)>=0,purpose);
                 game=CrossingMatch(survey,rules??RidgeConfig.Standard,solo);

@@ -86,6 +86,22 @@ namespace Crossing
                             Define(() => DuelChecks.AuthorShoreDispatch(compact, seat), "Before the selected worker orders a shore lot",
                                 (d, x) => x.Seat == seat && x.Compact == compact && x.Seed == (compact ? 615 : 68231) &&
                                     d.Tick == 1 + seat && x.Tick == d.Tick && d.AllActiveSeatsReady));
+                    recipes.Add($"scout-approach-{seat}", Define(() => DuelChecks.AuthorScoutRecon(seat),
+                        "After original bridge deployment and stock survey before the first scout decision",
+                        (d, x) => x.Seat == seat && DuelChecks.AtScoutReconCut(d, x), historyInputs:0,
+                        verifyHistory:(d, cut) => VerifyDepositHistory(d, cut, $"scout-approach-{seat}",
+                            $"RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.{seat}")));
+                    recipes.Add($"scout-legacy-{seat}", Define(() => DuelChecks.AuthorScoutLegacy(seat),
+                        "Dated depot memory after surveying only the original nearby goals",
+                        (d, x) => x.Seat == seat && d.Tick == x.Tick));
+                    recipes.Add($"scout-defended-{seat}", Define(() => DuelChecks.AuthorScoutDefended(seat),
+                        "Before a visible guard contests the preferred crossing", (d,x) => DuelChecks.AtScoutDefendedCut(d, x, seat)));
+                    recipes.Add($"scout-landing-{seat}", Define(() => DuelChecks.AuthorScoutLanding(seat),
+                        "Before the Hall refit", (d, x) => x.Seat == seat && d.Tick == x.Tick));
+                    recipes.Add($"scout-priority-{seat}", Define(() => DuelChecks.AuthorScoutPriority(seat),
+                        "Before competing depots", (d, x) => x.Seat == seat && d.Tick == x.Tick));
+                    recipes.Add($"scout-{seat}", Define(() => DuelChecks.AuthorScout(seat),
+                        "Dated depot memory before planning", (d, x) => x.Seat == seat && d.Tick == x.Tick));
                 }
                 foreach (string family in new[] { "paid-field-production", "paid-shelter-production",
                     "site-origin-and-witness", "paired-live-127", "paired-live-128", "paired-held-rows",
@@ -303,6 +319,24 @@ namespace Crossing
                 evidence = document.RootElement.Clone();
                 return survey.WithDeposits(source.Rows.Select(p => (p.Id, p.X, p.Y)).ToArray(), host: true,
                     yields: source.Rows.Select(p => p.YieldCode).ToArray());
+            }
+
+            // Bind the recipe's private rows to the verified authority. A valid
+            // sibling draw can share the public survey and a fresh row checksum.
+            private static void VerifyDepositHistory(Duel game, RecordedMatch cut, string group, string owner)
+            {
+                // The rows belong to the pre-deployment survey. Ready then grades the occupied ground.
+                var origin = DepositSurvey(RidgeMap.Reference, group, owner, out var evidence);
+                bool Matches(string key, string expected) =>
+                    evidence.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String &&
+                    string.Equals(item.GetString(), expected, StringComparison.OrdinalIgnoreCase);
+                if (!evidence.TryGetProperty("Source", out var source) ||
+                    source.ValueKind != JsonValueKind.String ||
+                    source.GetString() != $"Tests/Fixtures/Situations/{group}/original.rcm" ||
+                    !Matches("HistorySha256", Hash(cut.Encode())) ||
+                    !Matches("CheckpointSha256", cut.FinalFingerprint) ||
+                    !origin.SameDeposits(game.TestPhysicalDeposits))
+                    throw new InvalidDataException($"Recorded private survey disagrees with {group}.");
             }
 
             internal static bool Known(string id) => Recipes.ContainsKey(id);

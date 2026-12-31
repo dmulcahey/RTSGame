@@ -1,0 +1,18 @@
+{
+  "Landing": {
+    "Seat": 1,
+    "Chosen": 12,
+    "EntryEnd": 0,
+    "Rig": 22,
+    "Hall": 24,
+    "Tick": 1
+  },
+  "Tick": 61,
+  "RigX": -711000,
+  "RigY": -846000,
+  "GuardX": -698000,
+  "GuardY": -846000,
+  "Alternate": 13,
+  "West": -832000,
+  "East": -872000
+}

@@ -165,8 +165,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
             raise ValueError("Recorded scenario cases have an invalid original owner")
         parents = routes
     elif provider in FOCUS_PROBE_SUITES or provider == "RIDGE_ROLES":
-        owner = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
-        parents = [(prefix + owner, owner)]
+        owners = ("DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders") if provider == "RIDGE_ROLES" else ("DuelChecks.RidgeFocus",)
+        parents = [(prefix + owner, owner) for owner in owners]
     else:
         parents = ()
 
@@ -174,9 +174,10 @@ def verify_recorded_cases(jobs, catalogue, provider):
     child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
+        pattern = (re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if owner == "DuelChecks.ScoutOrders" else child_pattern)
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
-                       or not re.fullmatch(child_pattern, name)
+                       or not re.fullmatch(pattern, name)
                        or len(provider) + 1 + len(name) > 80
                        or prefix + name in expected for name in children)
                 or len(set(children)) != len(children)):
@@ -1098,7 +1099,8 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
         yield HOST
     if suite == "SYNTHETIC_INPUT":
         yield from scenario_sources([suite])
-    if suite == "COMBAT_ARCHIVE" or bundle and "COMBAT_ARCHIVE" in requested_suites([args]):
+    recorded = {"COMBAT_ARCHIVE", "RIDGE_ROLES"}
+    if suite in recorded or bundle and recorded.intersection(requested_suites([args])):
         yield from scenario_sources(cases=args, fragment=fragment)
     if suite is not None or bundle:
         if catalogue is None:

@@ -169,6 +169,48 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.0": [
+      "scout-approach-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.1": [
+      "scout-approach-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.BlockedLanding.0": [
+      "scout-landing-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.BlockedLanding.1": [
+      "scout-landing-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Defended.0": [
+      "scout-defended-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Defended.1": [
+      "scout-defended-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Landing.0": [
+      "scout-landing-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Landing.1": [
+      "scout-landing-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.LegacyRemembered.0": [
+      "scout-legacy-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.LegacyRemembered.1": [
+      "scout-legacy-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Priority.0": [
+      "scout-priority-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Priority.1": [
+      "scout-priority-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.0": [
+      "scout-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
+      "scout-1"
+    ],
     "ROSTER_AI_ORDERS.BotFocus": [
       "roster-ai-focus-same-positive",
       "roster-ai-focus-same-negative",

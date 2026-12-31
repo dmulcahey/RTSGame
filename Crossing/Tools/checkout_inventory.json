@@ -2,6 +2,26 @@
   "schema": 1,
   "baseline": "14d9240fc9718720e31ccf9b76755d1893fe1f8c",
   "scenarioInputs": {
+    "scout-approach-0": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
+    "scout-approach-1": {
+      "scout-approach-1": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.0": {
+      "scout-approach-0": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.1": {
+      "scout-approach-1": [
+        "deposits.json"
+      ]
+    },
     "SYNTHETIC_INPUT": {
       "solo-admin": [
         "original.json",
@@ -544,6 +564,23 @@
     ]
   },
   "managedProbeChildren": {
+    "DuelChecks.ScoutOrders": [
+      "DuelChecks.ScoutOrders.PrivateLanding",
+      "DuelChecks.ScoutOrders.Approaches.0",
+      "DuelChecks.ScoutOrders.Landing.0",
+      "DuelChecks.ScoutOrders.BlockedLanding.0",
+      "DuelChecks.ScoutOrders.Defended.0",
+      "DuelChecks.ScoutOrders.Priority.0",
+      "DuelChecks.ScoutOrders.Remembered.0",
+      "DuelChecks.ScoutOrders.LegacyRemembered.0",
+      "DuelChecks.ScoutOrders.Approaches.1",
+      "DuelChecks.ScoutOrders.Landing.1",
+      "DuelChecks.ScoutOrders.BlockedLanding.1",
+      "DuelChecks.ScoutOrders.Defended.1",
+      "DuelChecks.ScoutOrders.Priority.1",
+      "DuelChecks.ScoutOrders.Remembered.1",
+      "DuelChecks.ScoutOrders.LegacyRemembered.1"
+    ],
     "DuelChecks.RidgeFocus": [
       "DuelChecks.RuleCatalogue",
       "DuelChecks.RidgeAdmin",

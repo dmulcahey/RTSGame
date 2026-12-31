@@ -109,7 +109,9 @@ class Dispatch(unittest.TestCase):
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_ROLES": ("DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
-                            "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery"),
+                            "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery",
+                            "DuelChecks.ScoutOrders.PrivateLanding", "DuelChecks.ScoutOrders.BlockedLanding.0",
+                            "DuelChecks.ScoutOrders.Remembered.1", "DuelChecks.ScoutOrders.LegacyRemembered.0"),
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks",
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
@@ -118,7 +120,7 @@ class Dispatch(unittest.TestCase):
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     catalogue["managedProbeChildren"].get(owner, [owner])]
-            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 26}
+            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 40}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
