@@ -51,14 +51,59 @@ class Dispatch(unittest.TestCase):
     def verify(self):
         return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
 
+    def test_live_gameplay_timing_counts_complete_current_cases_once(self):
+        cases = [dict(root="case:public/ROUTE/Traffic", predicate=name, selector=f"ROUTE.{name}",
+                      classification="short-direct" if name == "Turn" else "eligible-candidate")
+                 for name in ("Pickup", "Haul", "Return", "Turn")]
+        review = dict(caseBindings=cases, allDueResolved=False)
+
+        def verified(name, us=100_000, **overrides):
+            row = dict(CaseId=f"ROUTE.{name}", Passed=True, Complete=True, SetupTicks=3, LiveTicks=24, LiveUs=us)
+            row.update(overrides)
+            return dict(status="passed", timing=row)
+
+        outcomes = {"ROUTE.Pickup": verified("Pickup"), "ROUTE.Haul": verified("Haul", 100_001),
+                    "ROUTE.Return": dict(verified("Return"), status="reused"), "ROUTE.Turn": verified("Turn")}
+        def report():
+            checkout.account_gameplay_timing(review, {"ROUTE": dict(cases=outcomes)})
+            return review["timingCoverage"]
+
+        totals = report()
+        self.assertEqual([totals[k] for k in ("eligibleCases", "covered", "reused", "atOrAboveThreshold",
+                                             "shortDirectCases", "shortDirectCovered",
+                                             "shortDirectAtOrAboveThreshold", "allAtOrAboveThreshold")],
+                         [3, 2, 1, 1, 1, 1, 1, 2])
+        self.assertEqual([totals[k] for k in ("setupTicks", "liveTicks", "liveUs")], [6, 48, 200_001])
+        self.assertIsNone(totals["strictMajorityVerified"])
+        review.update(allDueResolved=True, allDue=4)
+        self.assertIs(report()["strictMajorityVerified"], False)
+        outcomes["ROUTE.Return"] = verified("Return")
+        self.assertIs(report()["strictMajorityVerified"], True)
+        for changes in (dict(Complete=False, Reason="unfinished"), dict(CaseId="ROUTE.Other"), dict(Passed=False),
+                        dict(LiveUs=0), dict(LiveTicks=True), dict(SetupTicks=-1), dict(LiveTicks=0)):
+            with self.subTest(changes=changes):
+                outcomes["ROUTE.Turn"] = verified("Turn", **changes)
+                self.assertIs(report()["strictMajorityVerified"], False)
+        outcomes["ROUTE.Turn"] = verified("Turn")
+        cases[2]["selector"] = "ROUTE.Pickup"
+        self.assertEqual(report()["allAtOrAboveThreshold"], 1)
+        outcomes.clear()
+        self.assertEqual(report()["allAtOrAboveThreshold"], 0)
+        review["allDue"] = 3
+        with self.assertRaisesRegex(ValueError, "denominator"):
+            report()
+        cases[2]["predicate"] = "Pickup"
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            report()
+
     def test_managed_case_contract_survives_provider_dispatch(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (79, 34, 45))
+                         (113, 43, 70))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (79, 0, 0, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (113, 0, 0, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),

@@ -1,6 +1,7 @@
 """Run local checkout selections using the existing workspace and checks owners."""
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import workspace_lifecycle
 
 ROOT = scenario.PROJECT.parent
 CATALOGUE = "Crossing/Tools/checkout_inventory.json"
+GAMEPLAY_TICKS_PER_SECOND = 240
 
 
 def record(path):
@@ -151,6 +153,7 @@ def inventory(catalogue, providers):
     gameplay = reviewed_gameplay(catalogue, admissions)
     gameplay["dispatchCoverage"] = managed_dispatch_coverage(catalogue, providers, gameplay["reviewedRoots"])
     gameplay["openingCoverage"] = opening_inventory(catalogue, official)
+    account_gameplay_timing(gameplay, {})
     return selected, held, blocked, gameplay
 
 
@@ -578,8 +581,81 @@ def verify_reviewed_roster_outcomes(path, selector):
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
 
 
+def account_gameplay_timing(reviewed, managed_execution):
+    """Measure reviewed gameplay against the current validated dispatch only."""
+    cases = reviewed["caseBindings"]
+    workspace.require(len({(case["root"], case["predicate"]) for case in cases}) == len(cases),
+                      "Duplicate original gameplay case in timing report")
+    selectors = Counter(case["selector"].casefold() for case in cases if case["selector"])
+    totals = dict(ticksPerSecond=GAMEPLAY_TICKS_PER_SECOND, eligibleCases=0, covered=0, unresolved=0,
+                  fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
+                  shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0)
+    for case in cases:
+        selector = case["selector"]
+        eligible = case["classification"] == "eligible-candidate"
+        short_direct = case["classification"] == "short-direct"
+        if not (eligible or short_direct):
+            case["timing"] = dict(disposition=case["classification"])
+            continue
+        totals["eligibleCases" if eligible else "shortDirectCases"] += 1
+        provider = case["root"].split("/")[1]
+        result = managed_execution.get(provider, {}).get("cases", {}).get(selector)
+        if not selector or not (selector.startswith(provider + ".") or short_direct and selector == provider):
+            disposition = "unbound"
+        elif selectors[selector.casefold()] != 1:
+            disposition = "shared-selector"
+        elif result is None:
+            disposition = "no-current-evidence"
+        elif result["status"] == "reused":
+            totals["reused"] += eligible
+            disposition = "reused"
+        elif result["status"] != "passed":
+            disposition = "unsuccessful"
+        else:
+            totals["fresh"] += eligible
+            row = result.get("timing")
+            if row is None:
+                disposition = "missing-timing"
+            elif row.get("CaseId") != selector or row.get("Passed") is not True:
+                disposition = "unmatched-timing"
+            elif row.get("Complete") is not True:
+                case["timing"] = dict(disposition="incomplete-timing", reason=row.get("Reason"))
+                continue
+            elif (any(type(row.get(key)) is not int for key in ("SetupTicks", "LiveTicks", "LiveUs"))
+                  or row["SetupTicks"] < 0 or row["LiveTicks"] <= 0 or row["LiveUs"] <= 0):
+                disposition = "invalid-timing"
+            else:
+                meets = row["LiveTicks"] * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * row["LiveUs"]
+                disposition = "at-or-above-threshold" if meets else "below-threshold"
+                evidence = dict(setupTicks=row["SetupTicks"], liveTicks=row["LiveTicks"], liveUs=row["LiveUs"])
+                if eligible:
+                    totals["covered"] += 1
+                    totals["atOrAboveThreshold"] += meets
+                    for key, value in evidence.items():
+                        totals[key] += value
+                else:
+                    totals["shortDirectCovered"] += 1
+                    totals["shortDirectAtOrAboveThreshold"] += meets
+                case["timing"] = dict(disposition=disposition, **evidence)
+                continue
+        case["timing"] = dict(disposition=disposition)
+    totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
+    earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
+    # The reviewed subset and its timing rows cannot establish the denominator.
+    all_due = reviewed.get("allDue") if reviewed["allDueResolved"] else None
+    if reviewed["allDueResolved"]:
+        workspace.require(type(all_due) is int and all_due == len(cases) and all_due > 0,
+                          "Missing independently resolved gameplay denominator")
+    totals.update(allAtOrAboveThreshold=earned, allDue=all_due,
+                  strictMajorityRequired=None if all_due is None else all_due // 2 + 1,
+                  strictMajorityVerified=None if all_due is None else 2 * earned > all_due)
+    reviewed["timingCoverage"] = totals
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
+    if managed_execution is not None:
+        managed_execution.clear()
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
@@ -634,12 +710,14 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     if reviewed is not None:
         for case in reviewed["caseBindings"]:
             selector = case["selector"]
+            case["execution"] = "not-selected" if selector else "unbound"
             if selector in verified_whole:
                 case["execution"] = "passed"
             elif selector and managed_execution is not None:
                 provider = case["root"].split("/")[1]
                 if provider in managed_execution:
                     case["execution"] = managed_execution[provider]["cases"][selector]["status"]
+        account_gameplay_timing(reviewed, managed_execution or {})
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
                     "passed" if row["provider"] in results else "not-selected")
