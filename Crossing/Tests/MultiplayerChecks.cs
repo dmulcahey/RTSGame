@@ -595,6 +595,7 @@ namespace Crossing
             const int half=SharedFormationHalf;
             var (game,cut)=Scenario.Situation.Load<SharedFormationInputs>("roster-team-shared-formation",startGameplay:false);
             Require(AtSharedFormationCut(game,cut),"Wrong saved situation before shared formation");
+            using var gameplay=Scenario.TimedGameplay(game,"shared-formation-dispatch");
             var group=cut.Group.Select(point=>new Directive(Maneuver.March,point.Unit,point.X,point.Y,
                 flags:OrderFlags.Direct)).ToArray();
             var view=game.View(0);
@@ -661,11 +662,14 @@ namespace Crossing
             Dispatch(group.Take(2*half).ToArray());
             Dispatch(group);
             Dispatch(group,revoke:true);
-            var archive=RecordedMatch.Read(log.Capture().Encode());
-            archive.Verify();
-            var restored=archive.Fork(game.Tick);
-            Require(!restored.Controls(0,1) && restored.SaveState().SequenceEqual(game.SaveState()),
-                "Shared replay changed command membership or restored authority.");
+            using(Scenario.TimingVerification())
+            {
+                var archive=RecordedMatch.Read(log.Capture().Encode());
+                archive.Verify();
+                var restored=archive.Fork(game.Tick);
+                Require(!restored.Controls(0,1) && restored.SaveState().SequenceEqual(game.SaveState()),
+                    "Shared replay changed command membership or restored authority.");
+            }
             Console.WriteLine("PASS shared march 500/501, paired retries, mixed revocation outcomes and replay.");
         }
 
