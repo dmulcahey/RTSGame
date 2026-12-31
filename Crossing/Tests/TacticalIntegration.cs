@@ -482,6 +482,9 @@ namespace Crossing
         internal static void EscortBoundaryFirstOpen() => CheckEscortBoundary(new("first-open",68231,165,0xC707320596B5D5A0UL,
             false,3192,25,15,2,1,1000,Work.Return,(-281494,-376985),(-282844,-380845),(-231000,-371000),(-1280800,-658300)));
 
+        internal static void EscortBoundaryUnsafe() => CheckEscortBoundary(new("unsafe",68231,165,0xC707320596B5D5A0UL,
+            true,694,25,15,2,1,1000,Work.Return,(-381992,-440420),(-379721,-441601),(-380250,-437169),(-1285000,-658300)));
+
         private static void CheckEscortBoundary(EscortBoundary expected)
         {
             string id=$"tactical-escort-boundary-{expected.Profile}";
@@ -519,7 +522,8 @@ namespace Crossing
             }
             var first=game.OrderedNorth(expected.Worker);
             Require((before.X,before.Y)==expected.Carrier && (before.GX,before.GY)==expected.Screen &&
-                first.Length>0 && first[0]==expected.Turn && !game.VeteranScreenedStride(expected.Worker,expected.Guard),
+                first.Length>0 && first[0]==expected.Turn && !game.VeteranScreenedStride(expected.Worker,expected.Guard) &&
+                (expected.Profile!="unsafe" || before.Status==Standby.Unsafe),
                 $"The recorded {expected.Profile} route or blind next stride changed: {before}, " +
                 $"first turn {(first.Length>0 ? first[0] : default)}");
             var crew=Actor(game,seat,expected.Guard).Crew;

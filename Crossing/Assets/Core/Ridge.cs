@@ -1715,7 +1715,8 @@ namespace Crossing
                 CheckPassingGround(u,marchIndex,x,y,covered,clear);
                 if (!clear && !Walkable(u,x,y) ||
                     large && !CurrentPassages.TurnClear(u.Kind,x,y,x,y) ||
-                    Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null)
+                    Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null ||
+                    !EscortAllowsDisplacement(u,x,y,alternate:true))
                 {
                     // At a rail, let the oncoming mover take the open side.
                     if(yieldEarly) return false;
@@ -2256,6 +2257,11 @@ namespace Crossing
                     LeaveSquare(u,blocker) is {} back)
                     Detour(u,exit:back);
                 else if(!passed || u.Stalled>=Rate) Detour(u,blocker);
+                return false;
+            }
+            if(!EscortAllowsDisplacement(u,x,y,alternate:x!=stride.X || y!=stride.Y))
+            {
+                plans.Held(index);
                 return false;
             }
             u.CompleteStride(x,y);

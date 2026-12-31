@@ -82,6 +82,7 @@ internal static partial class Checks
         DuelChecks.TacticalScoutReports, DuelChecks.TacticalFiringAngles, DuelChecks.TacticalBearings,
         DuelChecks.TacticalCrests, DuelChecks.TacticalDetours, DuelChecks.TacticalCrossings,
         DuelChecks.EscortBoundaryConvoy, DuelChecks.EscortBoundaryFirstFog, DuelChecks.EscortBoundaryFirstOpen,
+        DuelChecks.EscortBoundaryUnsafe,
         DuelChecks.TacticalVolley,
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
         DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,

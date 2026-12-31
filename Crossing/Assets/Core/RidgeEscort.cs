@@ -112,21 +112,20 @@ namespace Crossing
                 (Round(worker.X+dx*advance/distance),Round(worker.Y+dy*advance/distance));
         }
 
-        private bool EscortRegroup(Unit worker)
+        private bool EscortRegroup(Unit worker,(int X,int Y)? displacement=null)
         {
             if (Committed(worker) || !ConvoyLeg(worker)) return false;
             int link=units.Screen(worker.Id);
             while(link!=0)
             {
                 var guard=units.TravelActor(ref link);
-                if (guard.EscortId != worker.Id || guard.Health <= 0 ||
-                    guard.Standby is not (Standby.Ready or Standby.NoLane or Standby.Stalled)) continue;
+                if (guard.EscortId != worker.Id || guard.Health <= 0) continue;
                 int x = worker.MapX, y = worker.MapY,sight=FieldSight(guard);
                 long reach = Math.Min(EscortReach(guard,worker),sight);
                 double distance = Distance2(guard, x, y);
                 if (distance > reach*reach || !RidgeSees(guard, x, y,sight)) continue;
-                var step = EscortStride(worker);
-                bool waiting = guard.Standby == Standby.NoLane;
+                var step = displacement ?? EscortStride(worker);
+                bool waiting = guard.Standby is not (Standby.Ready or Standby.Stalled);
                 double nextDistance=Distance2(guard,step.X,step.Y);
                 // Yield one stride to a lead screen turning out of the
                 // aisle. Use the same rounding allowance as movement.
@@ -140,14 +139,35 @@ namespace Crossing
                 // allowance, including when the guard has just stopped.
                 var known=TravelFor(guard.Seat);
                 if (nextDistance <= reach*reach && known.FireLine(guard.MapX,guard.MapY,step.X,step.Y)) continue;
-                // A blocked guard still screens from its actual position.
-                // Recheck the carrier's stride even if the guard's own
-                // movement stalled earlier in this same travel pass.
+                // A guard can still screen from its actual position while
+                // unsafe or unable to move. Its route status cannot release
+                // a carrier into a blind stride.
                 TraceEscort(guard,worker,guard.Stalled>0 ? "carrier holds behind a blocked screen" :
                     "carrier holds before a blind stride");
                 if (!waiting && !(guard.Path?.Count > 0)) guard.CheckAt = Tick;
                 return true;
             }
+            return false;
+        }
+
+        // Traffic and ground fallback can choose an endpoint different
+        // from the planned stride. Check the endpoint that the movement
+        // writer is actually about to commit, against the other live pose.
+        private bool EscortAllowsDisplacement(Unit actor,double x,double y,bool alternate)
+        {
+            if(actor.Kind==Hull.Worker) return !alternate || !EscortRegroup(actor,(Round(x),Round(y)));
+            if(actor.Kind!=Hull.Patrol || actor.EscortId==0 || Committed(actor)) return true;
+            if(Find(actor.EscortId) is not {} worker || !Escortable(worker,actor.Seat) ||
+                !ConvoyLeg(worker) || Committed(worker)) return true;
+            int wx=worker.MapX,wy=worker.MapY,sight=FieldSight(actor);
+            long reach=Math.Min(EscortReach(actor,worker),sight),reach2=reach*reach;
+            if(Distance2(actor,wx,wy)>reach2 || !RidgeSees(actor,wx,wy,sight)) return true;
+            // If the carrier already moved, this is its new position.
+            // If it has yet to move, its stride will see the new guard pose.
+            double dx=x-wx,dy=y-wy;
+            if(dx*dx+dy*dy<=reach2 && TravelFor(actor.Seat).FireLine(Round(x),Round(y),wx,wy)) return true;
+            TraceEscort(actor,worker,"guard displacement would leave the current screen");
+            actor.CheckAt=Tick;
             return false;
         }
 
@@ -391,7 +411,7 @@ namespace Crossing
                 Span<(int X,int Y)> shoulders=stackalloc (int,int)[directions+1];
                 for(int duration=interval;duration>0;duration/=2)
                 {
-                    ((int X,int Y) Bypass,(int X,int Y)? Join,(int X,int Y) Shoulder)? best=null;
+                    ((int X,int Y) Bypass,(int X,int Y)? Join,(int X,int Y) Shoulder,int Replace)? best=null;
                     double bestSpacing=regroupReach2;
                     shoulders[0]=(gx,gy);
                     int count=1;
@@ -411,29 +431,28 @@ namespace Crossing
                         if(bypass==(wx,wy) || advances!=advance ||
                             !RidgeConvoy.Clear(carrierMap,worker.Kind,worker.X,worker.Y,bypass.X,bypass.Y)) continue;
                         (int X,int Y)? rejoin=null;
+                        int replaceThrough=replace;
                         bool directJoin=(replace==0 || RidgeSpan(bypass.X,bypass.Y,corner.X,corner.Y)<=reach2) &&
                             RidgeConvoy.Clear(carrierMap,worker.Kind,bypass.X,bypass.Y,corner.X,corner.Y);
                         if(!directJoin)
                         {
-                            // A short sidestep needs a local connection to
-                            // the original leg. A new chord to a distant
-                            // turn can cut across a completely different wall.
-                            double dx=(double)corner.X-legStart.X,dy=(double)corner.Y-legStart.Y;
-                            double length=Math.Sqrt(dx*dx+dy*dy);
-                            for(long ticks=interval; ticks*worker.Speed<=reach*Rate; ticks*=2)
+                            rejoin=JoinLeg(bypass,legStart,corner);
+                            if(rejoin==null && replace>0)
                             {
-                                double travel=(double)worker.Speed*ticks/Rate;
-                                if(travel>=length) break;
-                                var along=(X:Round(legStart.X+dx*travel/length),Y:Round(legStart.Y+dy*travel/length));
-                                if(RidgeSpan(wx,wy,along.X,along.Y)>reach2 ||
-                                    RidgeSpan(bypass.X,bypass.Y,along.X,along.Y)>reach2 ||
-                                    RidgeSpan(along.X,along.Y,corner.X,corner.Y)>=
-                                    RidgeSpan(bypass.X,bypass.Y,corner.X,corner.Y)) continue;
-                                if(RidgeConvoy.Clear(carrierMap,worker.Kind,bypass.X,bypass.Y,along.X,along.Y) &&
-                                   RidgeConvoy.Clear(carrierMap,worker.Kind,along.X,along.Y,corner.X,corner.Y))
+                                // A reachable downstream leg may start behind
+                                // the furthest nearby corner. Retain the rest
+                                // of that leg and every later original turn.
+                                var from=(X:wx,Y:wy);
+                                var earlier=route.GetEnumerator();
+                                for(int skipped=0;skipped<replace && earlier.MoveNext();skipped++)
                                 {
-                                    rejoin=along;
-                                    break;
+                                    var end=earlier.Current;
+                                    if(JoinLeg(bypass,from,end) is {} local)
+                                    {
+                                        rejoin=local;
+                                        replaceThrough=skipped;
+                                    }
+                                    from=end;
                                 }
                             }
                             if(rejoin==null)
@@ -468,17 +487,17 @@ namespace Crossing
 
                             if(advance)
                             {
-                                TakeApproach(bypass,rejoin,shoulder,replace);
+                                TakeApproach(bypass,rejoin,shoulder,replaceThrough);
                                 TraceEscort(guard,worker,"screened bypass approaches the carrier turn");
                                 return true;
                             }
-                            best=(bypass,rejoin,shoulder);
+                            best=(bypass,rejoin,shoulder,replaceThrough);
                             bestSpacing=candidateSpacing;
                         }
                     }
                     if(best is {} regroup)
                     {
-                        TakeApproach(regroup.Bypass,regroup.Join,regroup.Shoulder,replace);
+                        TakeApproach(regroup.Bypass,regroup.Join,regroup.Shoulder,regroup.Replace);
                         TraceEscort(guard,worker,"screened regroup closes the pair's gap");
                         return true;
                     }
@@ -486,11 +505,40 @@ namespace Crossing
                 return false;
             }
 
+            (int X,int Y)? JoinLeg((int X,int Y) bypass,(int X,int Y) from,(int X,int Y) end)
+            {
+                double dx=(double)end.X-from.X,dy=(double)end.Y-from.Y;
+                double length=Math.Sqrt(dx*dx+dy*dy);
+                long before=RidgeSpan(bypass.X,bypass.Y,end.X,end.Y);
+                // Keep a clean ordinary-cadence connection when present.
+                // A bend inside that first sample still deserves stride
+                // resolution before the original leg is discarded.
+                return TryOffsets(interval) ?? (interval>1 ? TryOffsets(1) : null);
+
+                (int X,int Y)? TryOffsets(int firstTick)
+                {
+                    for(long ticks=firstTick;ticks*worker.Speed<=reach*Rate;ticks*=2)
+                    {
+                        double travel=(double)worker.Speed*ticks/Rate;
+                        var along=travel>=length ? end :
+                            (X:Round(from.X+dx*travel/length),Y:Round(from.Y+dy*travel/length));
+                        if(RidgeSpan(wx,wy,along.X,along.Y)<=reach2 &&
+                            RidgeSpan(bypass.X,bypass.Y,along.X,along.Y)<=reach2 &&
+                            RidgeSpan(along.X,along.Y,end.X,end.Y)<before &&
+                            RidgeConvoy.Clear(carrierMap,worker.Kind,bypass.X,bypass.Y,along.X,along.Y) &&
+                            RidgeConvoy.Clear(carrierMap,worker.Kind,along.X,along.Y,end.X,end.Y))
+                            return along;
+                        if(travel>=length) break;
+                    }
+                    return null;
+                }
+            }
+
             void TakeApproach((int X,int Y) bypass,(int X,int Y)? rejoin,(int X,int Y) shoulder,int replace)
             {
                 // Retain the original order and its remaining surveyed leg.
                 for(int skipped=0;skipped<replace;skipped++) route.Pop();
-                if(rejoin is {} join) route.Push(join);
+                if(rejoin is {} join && join!=route.Peek()) route.Push(join);
                 route.Push(bypass);
                 if(shoulder==(gx,gy)) EscortHold(guard,Standby.Ready);
                 else EscortStepTo(guard,shoulder);

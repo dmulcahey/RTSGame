@@ -82,6 +82,12 @@
         "original.rcm",
         "source.json"
       ]
+    },
+    "RIDGE_ROLES.DuelChecks.EscortBoundaryUnsafe": {
+      "tactical-escort-boundary-unsafe": [
+        "original.rcm",
+        "source.json"
+      ]
     }
   },
   "inventory": {
@@ -678,6 +684,7 @@
       "DuelChecks.EscortBoundaryConvoy",
       "DuelChecks.EscortBoundaryFirstFog",
       "DuelChecks.EscortBoundaryFirstOpen",
+      "DuelChecks.EscortBoundaryUnsafe",
       "DuelChecks.TacticalVolley"
     ],
     "DuelChecks.BoardLibraryChecks": [
