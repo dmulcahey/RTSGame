@@ -1278,6 +1278,7 @@ class Batches(unittest.TestCase):
             "PACKET_CHANGES": {"PacketChangeChecks.Run": ["DelayedBudget.Dense", "Combat"]},
             "ROSTER_COMBAT": {"DuelChecks.RosterCombat": ["FieldRelations.Dislodge", "RosterTruce.PendingShot"]},
             "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
+            "ROSTER_AI_ORDERS": {"DuelChecks.RosterAIOrders": ["ControllerReadiness", "BotFocus"]},
             "HARVEST_LANES": {"DuelChecks.HarvestLaneChecks": ["FrontierReceivingTraffic", "ReservationOrders"]},
             "HARVEST_SIGHT": {"DuelChecks.HarvestSightChecks": ["SurveySeatChecks", "GatherFog"]},
             "ROSTER_FINAL": {"DuelChecks.PairedFinal": ["loser-0", "loser-1"]},

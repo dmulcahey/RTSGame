@@ -124,6 +124,11 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "ROSTER_AI_ORDERS.BotFocus": [
+      "roster-ai-focus-same-positive",
+      "roster-ai-focus-same-negative",
+      "roster-ai-focus-other-positive"
+    ],
     "ROSTER_COMBAT.FieldRelations.Dislodge": [
       "roster-combat-dislodge-paired",
       "roster-combat-dislodge-roster"

@@ -1,0 +1,5 @@
+{
+  "boundary": "Guard before the controller chooses a visible enemy among friendly and hidden units",
+  "applied": 0,
+  "inputType": "RosterAiFocusInputs"
+}

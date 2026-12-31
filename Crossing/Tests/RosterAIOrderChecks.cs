@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -207,6 +208,26 @@ namespace Crossing
             }
         }
 
+        // Find a legal stand beyond the Patrol's own reach. Another unit or
+        // relay can still disclose it, so ask the real seat's sight query.
+        internal (int X,int Y) HiddenFocusStand(int observer,int owner,(int X,int Y) lane,int direction)
+        {
+            const Hull kind=Hull.Patrol;
+            int gap=Scale.Gap(kind,kind);
+            int minimum=Math.Max(Config.Sight(kind),Config.Reach(kind));
+            int raised=Math.Max(minimum,RidgeTactics.MaximumSight(Config,Config.Sight(kind)));
+            foreach(int offset in new[]{minimum+gap,raised+gap,raised+4*gap,2*raised,3*raised}.Distinct())
+            foreach(int side in new[]{0,gap,-gap,4*gap,-4*gap,minimum/2,-minimum/2})
+            {
+                var stand=(X:lane.X+direction*offset,Y:lane.Y+side);
+                if(!OpenProjectStand(kind,stand.X,stand.Y)) continue;
+                var probe=new Unit(0,owner,kind,stand.X,stand.Y,sides[owner]) { FaceX=1000 };
+                if(!Detect(observer,probe,remember:false)) return stand;
+            }
+            throw new InvalidOperationException($"No undisclosed focus Patrol stand from {lane} on side {direction} " +
+                $"outside reach {Config.Reach(kind)} and sight {Config.Sight(kind)} for seat {observer}");
+        }
+
         // Compare the actual planner inputs against a direct scan of the
         // private report and the host's relationships. Preserve report order.
         internal void CheckBotContacts(DuelView view)
@@ -395,11 +416,14 @@ namespace Crossing
             Require(conflict.AllActiveSeatsReady,"AI failed to recommit after a joint conflict");
         }
 
-        internal static void RosterAIOrders()
+        internal static void RosterAIOrders() => Checks.RunFamilies("ROSTER_AI_ORDERS");
+
+        internal static IEnumerable<Checks.Family> RosterAIOrderFamilies()
         {
-            ControllerReadiness();
-            OpeningIncome();
-            RosterOpeningOrders();
+            yield return new("ControllerReadiness",ControllerReadiness);
+            yield return new("OpeningIncome",OpeningIncome);
+            yield return new("RosterOpeningOrders",RosterOpeningOrders);
+            yield return new("BotFocus",BotFocus);
         }
 
         private static void RosterOpeningOrders()
@@ -422,13 +446,17 @@ namespace Crossing
                 CheckControllerOrders(history.Capture(),allBots:false);
             }
 
-            var positions=FocusHomes();
-            var first=BotFocus(positions,sameCloser:true,hiddenDirection:1);
-            var hidden=BotFocus(positions,sameCloser:true,hiddenDirection:-1);
+            Console.WriteLine("PASS 100 active mobiles across eight AI seats, mixed controllers and private orders");
+        }
+
+        private static void BotFocus()
+        {
+            var first=BotFocus(sameCloser:true,hiddenDirection:1);
+            var hidden=BotFocus(sameCloser:true,hiddenDirection:-1);
             Require(first.Report.SequenceEqual(hidden.Report) && first.Commands.SequenceEqual(hidden.Commands) &&
                 first.Memory.SequenceEqual(hidden.Memory),"Unseen movement influenced AI orders or memory");
-            BotFocus(positions,sameCloser:false,hiddenDirection:1);
-            Console.WriteLine("PASS 100 active mobiles across eight AI seats, mixed controllers, private orders and multi-hostile focus");
+            BotFocus(sameCloser:false,hiddenDirection:1);
+            Console.WriteLine("PASS multi-hostile focus, actual strike, and unchanged private orders and memory under hidden movement");
         }
 
         private static void YardBuilder(RidgeDeployment host)
@@ -860,25 +888,89 @@ namespace Crossing
                 people[seat]=new RidgeParticipant(seat,seat==ally ? shooter : seat,p.Faction,
                     seat==shooter ? RidgeController.Computer : RidgeController.Human,neutral:truce);
             }
-            return new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(people.Length));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+            return new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(people.Length));
         }
 
-        private static (byte[] Report,(Directive,bool)[] Commands,byte[] Memory) BotFocus(
-            RidgeDeployment positions,bool sameCloser,int hiddenDirection)
+        private const int FocusSame=0, FocusOther=4, FocusHidden=6;
+
+        internal sealed record RosterAiFocusInputs(int Tick,int? Seed,string Rules,bool SameCloser,int HiddenDirection,
+            int Gun,int Friend,int Bystander,int Same,int Other,int Hidden,int HiddenX,int HiddenY);
+
+        internal static (Duel Game,RosterAiFocusInputs Inputs) AuthorRosterAiFocus(bool sameCloser,int hiddenDirection)
         {
-            const int shooter=FocusShooter,ally=FocusAlly,neutral=FocusNeutral,same=0,other=4,hidden=6;
-            var game=new Duel(positions);
+            if(hiddenDirection!=1 && (hiddenDirection!=-1 || !sameCloser))
+                throw new ArgumentOutOfRangeException(nameof(hiddenDirection));
+            var game=new Duel(FocusHomes());
             ReadyHumans(game);
             game.WatchTick();
             int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            int gun=game.StageRosterGun(shooter,0,automatic:true);
-            int friend=game.StageRosterGun(ally,gap,lateral:gap);
-            int bystander=game.StageRosterGun(neutral,-gap,lateral:-gap);
-            int a=game.StageRosterGun(same,-(sameCloser ? 2 : 3)*gap);
-            int b=game.StageRosterGun(other,(sameCloser ? 3 : 2)*gap);
-            int unseen=game.StageRosterGun(hidden,hiddenDirection*(game.Config.Sight(Hull.Patrol)+gap));
+            int beyond=game.Config.Sight(Hull.Patrol)+gap;
+            var ally=(X:gap,Y:gap);
+            var neutral=(X:-gap,Y:-gap);
+            var same=(X:-(sameCloser ? 2 : 3)*gap,Y:0);
+            var other=(X:(sameCloser ? 3 : 2)*gap,Y:0);
+            // Qualify the fitted target against the actual muzzle and terrain
+            // sweep. Both hidden positions use the same visible formation.
+            var lane=game.RosterGuardLane(FocusShooter,sameCloser ? FocusSame : FocusOther,
+                sameCloser ? same : other,ally,neutral,sameCloser ? other : same,(-beyond,0),(beyond,0));
+            (int X,int Y) At((int X,int Y) offset)=>(lane.X+offset.X,lane.Y+offset.Y);
+            int gun=game.StageRosterGun(FocusShooter,lane,automatic:true);
+            int friend=game.StageRosterGun(FocusAlly,At(ally));
+            int bystander=game.StageRosterGun(FocusNeutral,At(neutral));
+            int a=game.StageRosterGun(FocusSame,At(same));
+            int b=game.StageRosterGun(FocusOther,At(other));
+            var negative=game.HiddenFocusStand(FocusShooter,FocusHidden,lane,-1);
+            var positive=game.HiddenFocusStand(FocusShooter,FocusHidden,lane,1);
+            int hidden=game.StageRosterGun(FocusHidden,hiddenDirection<0 ? negative : positive);
             game.MarkStagedFixture();
+            var unseen=game.View(FocusHidden).ReportedContact(hidden)!;
+            Require(game.View(FocusShooter).ReportedContact(hidden)==null,
+                $"Focus seat {FocusShooter} actually observed Patrol {hidden} at {(unseen.X,unseen.Y)} from {lane}");
+            _=Scenario.Record(game,watch:true);
+            return (game,new RosterAiFocusInputs(game.Tick,game.SourceSeed,game.Config.Digest,sameCloser,hiddenDirection,
+                gun,friend,bystander,a,b,hidden,unseen.X,unseen.Y));
+        }
+
+        internal static bool AtRosterAiFocusCut(Duel game,RosterAiFocusInputs inputs,bool sameCloser,int hiddenDirection)
+        {
+            if(inputs.SameCloser!=sameCloser || inputs.HiddenDirection!=hiddenDirection ||
+                game.Tick!=inputs.Tick || game.Tick!=1 || game.SourceSeed!=inputs.Seed ||
+                game.Config.Digest!=inputs.Rules || inputs.Rules!=MatchFixtures.Rules(RidgeCapacity.Participants).Digest ||
+                !game.StagedSource || !game.CanWatch || !game.AllActiveSeatsReady || game.Solo ||
+                game.SeatCount!=RidgeCapacity.Participants || game.Participants.Paired ||
+                game.ActiveMask!=game.Participants.All || game.Winner!=RidgeOutcome.Playing ||
+                Enumerable.Range(0,game.SeatCount).Any(seat=>game.Participants[seat].Controller!=
+                    (seat==FocusShooter ? RidgeController.Computer : RidgeController.Human))) return false;
+            var view=game.View(FocusShooter);
+            var hidden=game.View(FocusHidden).ReportedContact(inputs.Hidden);
+            bool Patrol(int id,int seat)=>view.ReportedContact(id) is Contact c && c.Seat==seat && c.Kind==Hull.Patrol;
+            if(!Patrol(inputs.Gun,FocusShooter) || !Patrol(inputs.Friend,FocusAlly) ||
+                !Patrol(inputs.Bystander,FocusNeutral) || !Patrol(inputs.Same,FocusSame) || !Patrol(inputs.Other,FocusOther) ||
+                view.ReportedContact(inputs.Hidden)!=null || hidden==null || hidden.Seat!=FocusHidden ||
+                hidden.Kind!=Hull.Patrol || (hidden.X,hidden.Y)!=(inputs.HiddenX,inputs.HiddenY)) return false;
+            var gun=view.ReportedContact(inputs.Gun)!;
+            double Distance(int id)
+            {
+                var actor=view.ReportedContact(id)!;
+                return Battlefield.Length(actor.X-gun.X,actor.Y-gun.Y);
+            }
+            double same=Distance(inputs.Same), other=Distance(inputs.Other);
+            return same!=other && (same<other)==sameCloser &&
+                Math.Max(Distance(inputs.Friend),Distance(inputs.Bystander))<Math.Min(same,other) &&
+                Math.Sign(hidden.X-gun.X)==hiddenDirection &&
+                Battlefield.Length(hidden.X-gun.X,hidden.Y-gun.Y)>Math.Max(gun.Reach,game.Config.Sight(Hull.Patrol));
+        }
+
+        private static (byte[] Report,(Directive,bool)[] Commands,byte[] Memory) BotFocus(bool sameCloser,int hiddenDirection)
+        {
+            const int shooter=FocusShooter,ally=FocusAlly,neutral=FocusNeutral,
+                same=FocusSame,other=FocusOther,hidden=FocusHidden;
+            string id=$"roster-ai-focus-{(sameCloser ? "same" : "other")}-{(hiddenDirection>0 ? "positive" : "negative")}";
+            var (game,cut)=Scenario.Situation.Load<RosterAiFocusInputs>(id,startGameplay:false);
+            Require(AtRosterAiFocusCut(game,cut,sameCloser,hiddenDirection),"Wrong saved situation before AI focus");
             var view=game.View(shooter);
+            int gun=cut.Gun, friend=cut.Friend, bystander=cut.Bystander, a=cut.Same, b=cut.Other, unseen=cut.Hidden;
             game.CheckBotContacts(view);
             Require(view.Config.Fog && view.Friendly(ally) && !view.Hostile(neutral) && !view.Friendly(neutral) &&
                 view.Hostile(same) && view.Hostile(other) && view.Hostile(hidden) &&
@@ -887,9 +979,12 @@ namespace Crossing
                 new[]{friend,bystander,a,b}.All(id=>view.ReportedContact(id)!=null),
                 "Focus fixture did not establish two hostile choices and a hidden guard");
             var report=SeatPacket(view);
-            using var journal=Scenario.Record(game,watch:true);
+            var journal=game.Recording!;
+            using var timed=Scenario.TimedGameplay(game,id);
             game.WatchTick();
-            var inputs=journal.Capture().Inputs.Where(i=>i.Seat==shooter).ToArray();
+            MatchInput[] inputs;
+            using(Scenario.TimingVerification())
+                inputs=journal.Capture().Inputs.Where(i=>i.Seat==shooter).ToArray();
             var commands=inputs.Where(i=>i.Origin==InputOrigin.Controller).Select(i=>(i.Order,i.Accepted)).ToArray();
             int expected=sameCloser ? a : b;
             var focus=commands.Single(i=>i.Order.Unit==gun && i.Order.Action==Maneuver.Attack);

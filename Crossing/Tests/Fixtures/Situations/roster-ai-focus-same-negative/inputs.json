@@ -1,0 +1,15 @@
+{
+  "Tick": 1,
+  "Seed": 0,
+  "Rules": "1A87CBB6",
+  "SameCloser": true,
+  "HiddenDirection": -1,
+  "Gun": 81,
+  "Friend": 82,
+  "Bystander": 83,
+  "Same": 84,
+  "Other": 85,
+  "Hidden": 86,
+  "HiddenX": -337100,
+  "HiddenY": -300700
+}

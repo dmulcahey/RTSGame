@@ -886,6 +886,12 @@
       "SurveySeatChecks",
       "GatherOpen",
       "GatherFog"
+    ],
+    "DuelChecks.RosterAIOrders": [
+      "ControllerReadiness",
+      "OpeningIncome",
+      "RosterOpeningOrders",
+      "BotFocus"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],
