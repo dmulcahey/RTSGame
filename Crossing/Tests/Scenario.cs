@@ -22,6 +22,7 @@ namespace Crossing
             internal readonly Duel Game;
             internal readonly MatchRecording Capture;
             internal readonly string Origin;
+            internal readonly RidgeMap? OwnedOpeningTerrain;
             internal RecordedMatch? Sealed;
             internal RecordedMatch? VerifiedSetup;
             internal RidgeMap? VerifiedTerrain;
@@ -34,8 +35,8 @@ namespace Crossing
                 ReferenceEquals(history, VerifiedSetup) || (ReplayedDigest != null &&
                     SHA256.HashData(history.Encode()).AsSpan().SequenceEqual(ReplayedDigest));
             internal Exception? Error;
-            internal Trace(Duel game, MatchRecording capture, string origin)
-            { Game = game; Capture = capture; Origin = origin; }
+            internal Trace(Duel game, MatchRecording capture, string origin, RidgeMap? ownedOpeningTerrain = null)
+            { Game = game; Capture = capture; Origin = origin; OwnedOpeningTerrain = ownedOpeningTerrain; }
 
             internal void Seal()
             {
@@ -383,7 +384,11 @@ namespace Crossing
             if (current.Value is Scenario active && !active.manualSources)
             {
                 var capture = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery, fingerprintEvery ?? HostRecordings.FingerprintEvery);
-                active.matches.Add(new Trace(game, capture, origin) { VerifiedTerrain = openingTerrain });
+                // This recorder starts at this game's current checkpoint.
+                // Keep only immutable survey and deposit inputs for its final
+                // replay, without pinning occupied terrain or seat knowledge.
+                active.matches.Add(new Trace(game, capture, origin, game.CheckpointTerrain.DepositGround())
+                    { VerifiedTerrain = openingTerrain });
                 if (active.recent != null) capture.ObserveRecent(active.recent);
             }
             return game;
@@ -609,7 +614,7 @@ namespace Crossing
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Snapshot();
                     if (!trace.Replayed(history))
-                        VerifyHistory(history, reportVerification, trace.VerifiedTerrain);
+                        VerifyHistory(history, reportVerification, trace.VerifiedTerrain ?? trace.OwnedOpeningTerrain);
                     Situation.CheckResult(trace.Game, trace.Capture, history);
                     if (history.Staged) staged++;
                     if (!publish) continue;
