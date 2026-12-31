@@ -369,12 +369,13 @@ namespace Crossing
             }
         }
 
-        private static Duel Track(Duel game, string origin, int? snapshotEvery = null, int? fingerprintEvery = null)
+        private static Duel Track(Duel game, string origin, int? snapshotEvery = null, int? fingerprintEvery = null,
+            RidgeMap? openingTerrain = null)
         {
             if (current.Value is Scenario active && !active.manualSources)
             {
                 var capture = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery, fingerprintEvery ?? HostRecordings.FingerprintEvery);
-                active.matches.Add(new Trace(game, capture, origin));
+                active.matches.Add(new Trace(game, capture, origin) { VerifiedTerrain = openingTerrain });
                 if (active.recent != null) capture.ObserveRecent(active.recent);
             }
             return game;
@@ -384,11 +385,11 @@ namespace Crossing
         // midpoint fork. Keep that same stream for automatic failure evidence.
         internal static MatchRecording Record(Duel game, int? snapshotEvery = null,
             int? fingerprintEvery = null, bool watch = false, int? seed = null,
-            [CallerMemberName] string origin = "")
+            [CallerMemberName] string origin = "", RidgeMap? openingTerrain = null)
         {
             var recording = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery,
                 fingerprintEvery ?? HostRecordings.FingerprintEvery, watch, seed);
-            return Register(game, recording, origin);
+            return Register(game, recording, origin, openingTerrain?.DepositGround());
         }
 
         private static MatchRecording Register(Duel game, MatchRecording recording, string origin, RidgeMap? verifiedTerrain = null)
@@ -431,8 +432,13 @@ namespace Crossing
             return watch;
         }
 
-        internal static Duel Fork(RecordedMatch source, int tick, int applied = -1, [CallerMemberName] string origin = "") =>
-            Track(source.Fork(tick, applied), origin);
+        internal static Duel Fork(RecordedMatch source, int tick, int applied = -1, [CallerMemberName] string origin = "",
+            RidgeMap? openingTerrain = null)
+        {
+            var ground = openingTerrain?.DepositGround();
+            var cursor = source.Timeline.Open(source.Timeline.At(tick, applied), ground);
+            return Track(cursor.VerifiedGame, origin, openingTerrain: ground);
+        }
 
         // Seal the input immediately before a fixture can replace the state.
         // The replay must still reach that position correctly on its own.

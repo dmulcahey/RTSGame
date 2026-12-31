@@ -1589,7 +1589,7 @@ namespace Crossing
         private static void WindowRankChecks(Duel source)
         {
             var game=source.CaptureCheckpoint().Restore();
-            using var journal=Scenario.Record(game,1,1,watch:true);
+            using var journal=Scenario.Record(game,1,1,watch:true,openingTerrain:game.CheckpointTerrain.DepositGround());
             int lost=game.FirstStoredDisclosure(0);
             using var gameplay=Scenario.TimedGameplay(game,"volley-lethal-window");
             game.Step();
@@ -1611,7 +1611,7 @@ namespace Crossing
         private static void BuildingWindowChecks(Duel source,int house,int gap)
         {
             var game=source.CaptureCheckpoint().Restore();
-            using var journal=Scenario.Record(game,1,1,watch:true);
+            using var journal=Scenario.Record(game,1,1,watch:true,openingTerrain:game.CheckpointTerrain.DepositGround());
             var owner=game.View(1);
             var home=new RidgeSite(RidgeHomestead.FoundingHQ(owner,1)!);
             var near=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>home.ExitAt(i,gap))
@@ -1649,7 +1649,7 @@ namespace Crossing
             Require(history.Timeline.Knowledge.At(mark)!=null &&
                 (first==null || history.Timeline.Open(history.Timeline.End,ground).VerifiedGame.FirstStoredDisclosure(0)==first),
                 $"Missing restored {label} checkpoint or disclosure order");
-            var warm=history.Window(game.Tick,game.Tick).Encode();
+            var warm=history.Window(game.Tick,game.Tick,ground).Encode();
             Require(cold.SequenceEqual(warm),$"Checkpoint reuse changed private window bytes after a {label}");
 
             var clip=RecordedMatch.Read(cold,game.Scale,out var clipTerrain,openingTerrain:ground);

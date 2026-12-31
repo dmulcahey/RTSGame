@@ -60,9 +60,12 @@ namespace Crossing
         // Inclusive endpoints. An operation ordinal disambiguates multiple
         // commands and pauses at one tick. Both boundaries are checked by
         // replay. The resulting clip owns an opening state and all later orders.
-        public RecordedMatch Window(int from, int through, int first = -1, int last = -1)
+        public RecordedMatch Window(int from, int through, int first = -1, int last = -1) =>
+            Window(from,through,openingTerrain:null,first:first,last:last);
+
+        internal RecordedMatch Window(int from,int through,RidgeMap? openingTerrain,int first=-1,int last=-1)
         {
-            var window = new WindowReader(this, from, first);
+            var window = new WindowReader(this,from,first,openingTerrain);
             window.Advance(through, last);
             return window.Capture();
         }
@@ -77,13 +80,15 @@ namespace Crossing
             private readonly MatchMark opening;
             private readonly MatchKnowledge knowledge;
             private readonly int first;
+            private readonly RidgeMap? openingTerrain;
             internal Duel Game => cursor.VerifiedGame;
             internal int EndTick => source.EndTick;
 
-            internal WindowReader(RecordedMatch source, int from, int applied)
+            internal WindowReader(RecordedMatch source, int from, int applied, RidgeMap? openingTerrain=null)
             {
                 this.source=source;
-                cursor=source.Open(from,applied);
+                this.openingTerrain=openingTerrain?.DepositGround();
+                cursor=source.Timeline.Open(source.Timeline.At(from,applied),this.openingTerrain);
                 first=cursor.Applied;
                 opening=MatchRecording.Checkpoint(Game,0);
                 // Keep only what each seat could know at this exact boundary.
@@ -124,7 +129,7 @@ namespace Crossing
                 if(end.Tick!=through || end.Applied!=events.Count)
                     marks.Add(new MatchMark(through,events.Count,MatchRecording.Fingerprint(Game),null));
                 return new RecordedMatch(events.Prefix,marks.ToArray(),source.SnapshotEvery,source.FingerprintEvery,
-                    source.Seed,source.Staged,scale:source.Scale,knowledge:knowledge);
+                    source.Seed,source.Staged,scale:source.Scale,knowledge:knowledge,openingTerrain:openingTerrain);
             }
         }
 

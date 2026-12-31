@@ -448,6 +448,34 @@ namespace Crossing
                 Require(detached != null && !ReferenceEquals(detached, field) && detached.SameDeposits(field) &&
                     ReferenceEquals(detached.Survey, field.Survey) && warmPair.Encode().SequenceEqual(pairedBytes),
                     "Paired replay must reconstruct its own private layer on the verified public survey.");
+                int endTick = paired.EndTick;
+                var coldWindow = paired.Window(endTick, endTick);
+                var warmWindow = paired.Window(endTick, endTick, field);
+                var coldGame = coldWindow.Open(endTick).VerifiedGame;
+                var warmGame = warmWindow.Timeline.Open(warmWindow.Timeline.End, field).VerifiedGame;
+                Require(coldWindow.Encode().SequenceEqual(warmWindow.Encode()) &&
+                    !ReferenceEquals(coldGame, warmGame), "A warm window changed the archive or reused mutable state.");
+                VerifyEquivalent("warm window",coldGame,warmGame);
+
+                var wrongSurvey = RidgeMap.Reference.WithPrivateDeposits();
+                Require(!field.SameSurvey(wrongSurvey), "Missing different survey witness.");
+                var body = field.Scale.For(Side.Custodians, Hull.Worker);
+                var wrongScale = field.Scale.With(new RidgeScaleEdit(body.Key, width:2*body.Width));
+                var rows = Enumerable.Range(0, field.SiteTotal).Select(id =>
+                {
+                    var site = field.Site(id);
+                    return (id, site.X, site.Y);
+                }).ToArray();
+                var resized = survey.WithScale(wrongScale).WithDeposits(rows, host:true,
+                    yields:Enumerable.Range(0, field.SiteTotal).Select(field.DepositYield).ToArray());
+                Require(!ReferenceEquals(resized.Scale,field.Scale), "Missing different scale witness.");
+                foreach (var wrong in new[] { other, wrongSurvey, resized })
+                {
+                    Reject<InvalidDataException>(() => paired.Window(endTick, endTick, wrong),
+                        "A warm window accepted mismatched terrain.");
+                    Reject<InvalidDataException>(() => Scenario.Fork(paired, endTick, openingTerrain: wrong),
+                        "A warm scenario fork accepted mismatched terrain.");
+                }
                 Reject<InvalidDataException>(() => RecordedMatch.Read(pairedBytes, field.Scale, out _, rules, other),
                     "A paired archive borrowed an unrelated realization on the same survey.");
                 var reused = RecordedMatch.Read(original.Bytes, field.Scale, out var terrain);
