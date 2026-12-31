@@ -147,13 +147,120 @@ namespace Crossing
             worker.State == Work.Salvage && worker.WreckId == wreck && worker.Capturing == capture &&
             worker.WorkTicks == 1 && d.OrderedNorth(worker.Id).Length == 0;
 
+        internal sealed record RetakeContestInputs(int Seat, int Span, int Wreck, int Worker, int Rival);
+
+        internal sealed record RetakeStripRaceInputs(int Receiver, int Wreck, int Stripper, int Rival, int LocalRun);
+
+        private static Duel RetakeRaceOpening()
+        {
+            var ground = Scenario.Situation.Proposals(RidgeMap.Reference);
+            var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RetakeSettings(), survey: ground);
+            Require(game.Apply(0, Ready) && game.Apply(1, Ready) && game.AllActiveSeatsReady, "Deployment readiness");
+            return game;
+        }
+
+        internal static (Duel Game, RetakeContestInputs Inputs) AuthorRetakeContest(int seat)
+        {
+            var game = RetakeRaceOpening();
+            int span = RetakeDeck(game, seat, Hull.Patrol);
+            var (wreck, worker, rival) = RetakeSite(game, seat, Hull.Patrol, span);
+            return (game, new RetakeContestInputs(seat, span, wreck, worker, rival));
+        }
+
+        internal static (Duel Game, RetakeStripRaceInputs Inputs) AuthorRetakeStripRace()
+        {
+            Console.WriteLine("CHECK strip race: open occupied deployment");
+            var game = RetakeRaceOpening();
+            var receiver = Own(game, 0, Hull.Base);
+            var (wreck, stripper, rival, run) = StripFreightSite(game, receiver);
+            return (game, new RetakeStripRaceInputs(receiver.Id, wreck, stripper, rival, run));
+        }
+
+        private static bool AtRetakeRaceCut(Duel game, int seat, int wreckId, int worker, int rival)
+        {
+            if (game.Tick != 1 || game.Solo || !game.AllActiveSeatsReady || !game.StagedSource ||
+                !game.Config.Equals(RetakeSettings()))
+                return false;
+            var first = ShelterPacket(game, seat);
+            var second = ShelterPacket(game, 1 - seat);
+            return first.Stock == game.Config.StartAlloy && second.Stock == game.Config.StartAlloy &&
+                first.Salvaged == 0 && second.Salvaged == 0 && first.Wrecks.Length == 1 &&
+                second.Wrecks.Length == 1 && first.Wrecks[0].Equals(second.Wrecks[0]) &&
+                first.Wrecks[0] is { Kind: Hull.Patrol, Reusable: true, Amount: 35 } wreck && wreck.Id == wreckId &&
+                first.ReportedContact(worker) is { Kind: Hull.Worker, WreckId: 0, Cargo: 0, Scrap: 0 } crew &&
+                crew.Seat == seat &&
+                second.ReportedContact(rival) is { Kind: Hull.Worker, WreckId: 0, Cargo: 0, Scrap: 0 } opposing &&
+                opposing.Seat == 1 - seat;
+        }
+
+        internal static bool AtRetakeContestCut(Duel game, RetakeContestInputs input, int seat)
+        {
+            if (input.Seat != seat || !AtRetakeRaceCut(game, seat, input.Wreck, input.Worker, input.Rival))
+                return false;
+            var view = game.View(seat);
+            var wreck = view.Wrecks.Single();
+            return (uint)input.Span < (uint)view.Layout.PublicCount && view.Layout.Open(input.Span) &&
+                DeckStation(view.Layout, input.Span, 0) == (wreck.X, wreck.Y);
+        }
+
+        internal static bool AtRetakeStripRaceCut(Duel game, RetakeStripRaceInputs input) =>
+            AtRetakeRaceCut(game, 0, input.Wreck, input.Stripper, input.Rival) &&
+            game.View(0).ReportedContact(input.Receiver) is { Seat: 0, Kind: Hull.Base } receiver &&
+            input.LocalRun == receiver.Reach + game.Scale.Service(Hull.Worker);
+
+        internal static void VerifyRetakeContestHistory(Duel game, RecordedMatch cut, int seat) =>
+            VerifyRetakeRaceHistory(game, cut, seat);
+
+        internal static void VerifyRetakeStripRaceHistory(Duel game, RecordedMatch cut) =>
+            VerifyRetakeRaceHistory(game, cut, 0);
+
+        private static void VerifyRetakeRaceHistory(Duel game, RecordedMatch cut, int seat)
+        {
+            Require(cut.StartTick == 0 && cut.EndTick == 1 && cut.EndTick == game.Tick &&
+                cut.Staged && !cut.StagedAtStart && cut.InputCount == 8,
+                "Retake lost the original deployment and casualty history");
+            for (int s = 0; s < RidgeCapacity.PairedSeats; ++s)
+            {
+                var ready = cut.Input(s);
+                Require(ready.Origin == InputOrigin.Player && ready.Seat == s && ready.Tick == 0 &&
+                    ready.Accepted && ready.Order.Same(Ready), "Retake lost an original readiness order");
+            }
+            for (int i = 2; i < 7; ++i)
+            {
+                var edit = cut.Input(i);
+                Require(edit.Origin == InputOrigin.Fixture && edit.Seat == -1 && edit.Tick == 0 &&
+                    edit.Accepted && edit.Data != null, "Retake lost a placement or damage operation");
+            }
+            var attack = cut.Input(7);
+            Require(attack.Origin == InputOrigin.Player && attack.Seat == seat && attack.Tick == 0 &&
+                attack.Accepted && attack.Order.Action == Maneuver.Attack,
+                "Retake lost the actual lethal attack order");
+            var timeline = cut.Timeline;
+            var cursor = timeline.Open(timeline.At(0, 0), game.CheckpointTerrain);
+            cursor.Advance(0, 7);
+            var before = cursor.VerifiedGame;
+            int victim = attack.Order.X;
+            Require(before.View(seat).ReportedContact(attack.Order.Unit) is { Kind: Hull.Heavy } gun &&
+                gun.Seat == seat && before.View(1 - seat).ReportedContact(victim) is { Kind: Hull.Patrol, Health: 1 } hull &&
+                hull.Seat == 1 - seat && before.View(seat).Wrecks.Length == 0,
+                "The replay did not reach the original wounded Patrol before the shot");
+            cursor.Advance(cut.EndTick, cut.InputCount);
+            var replayed = cursor.VerifiedGame;
+            Require(replayed.View(seat).Events.Any(e => e.Tick == replayed.Tick &&
+                    e.Source == attack.Order.Unit && e.Target == victim && e.Phase == RidgeEventPhase.Instant && e.Lethal) &&
+                replayed.View(1 - seat).HonourRoll.Any(c => c.Lineage == victim && c.Members == 0) &&
+                replayed.SaveState().SequenceEqual(game.SaveState()) &&
+                Enumerable.Range(0, RidgeCapacity.PairedSeats).All(s =>
+                    SeatPacket(replayed.View(s)).SequenceEqual(SeatPacket(game.View(s)))),
+                "Retake replay changed the casualty, crew loss or either private report");
+        }
+
         internal static void RetakeContested(int seat)
         {
-            var settings = RetakeSettings();
-            var d = DeployedMatch(settings);
+            var (d, input) = Scenario.Situation.Load<RetakeContestInputs>($"retake-contest-{seat}", startGameplay: false);
+            var settings = d.Config;
             int other = 1 - seat;
-            int span = RetakeDeck(d, seat, Hull.Patrol);
-            var (id, worker, rival) = RetakeSite(d, seat, Hull.Patrol, span);
+            int span = input.Span, id = input.Wreck, worker = input.Worker, rival = input.Rival;
             var packet=ShelterPacket(d,seat);
             var site=packet.Wrecks.Single();
             var field=packet.Layout;
@@ -176,6 +283,7 @@ namespace Crossing
             Require(state.SequenceEqual(back.SaveState()) && ShelterPacket(back,seat).Layout.HasWrecks &&
                 !back.View(other).Layout.WreckClear(b.X, b.Y, a.X, a.Y, h, h),
                 "Reopening the wreck changed the terrain or lost its geometry");
+            using var gameplay = Scenario.TimedGameplay(d, "retake-contest");
             var request = new Directive(Maneuver.Recover, worker, id, 1);
             Require(site.Id == id && site.Kind == Hull.Patrol && site.Reusable && site.Amount == 35 &&
                 ShelterPacket(d, other).Wrecks.Single().Equals(site) && !d.Apply(other, request) &&
@@ -230,11 +338,11 @@ namespace Crossing
 
         internal static void StripRace()
         {
-            var config = RetakeSettings();
-            Console.WriteLine("CHECK strip race: open occupied deployment");
-            var d = DeployedMatch(config);
-            var receiver = Own(d, 0, Hull.Base);
-            var (id, strip, assemble, localRun) = StripFreightSite(d, receiver);
+            var (d, input) = Scenario.Situation.Load<RetakeStripRaceInputs>("retake-strip-race", startGameplay: false);
+            var config = d.Config;
+            var receiver = Actor(d, 0, input.Receiver);
+            int id = input.Wreck, strip = input.Stripper, assemble = input.Rival, localRun = input.LocalRun;
+            using var gameplay = Scenario.TimedGameplay(d, "retake-strip-race");
             Order(d, 1, Maneuver.Recover, assemble, id, 1);
             Order(d, 0, Maneuver.Recover, strip, id);
             Advance(d, config.SalvageTicks - 1);

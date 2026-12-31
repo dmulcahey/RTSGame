@@ -184,11 +184,20 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "RETAKE.RetakeChecks.CONTEST_FIRST": [
+      "retake-contest-0"
+    ],
+    "RETAKE.RetakeChecks.CONTEST_SECOND": [
+      "retake-contest-1"
+    ],
     "RETAKE.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
     "RETAKE.RetakeChecks.RECOVERY_SECOND": [
       "retake-recovery-1"
+    ],
+    "RETAKE.RetakeChecks.RETAKE_RACE": [
+      "retake-strip-race"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

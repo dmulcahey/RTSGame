@@ -294,6 +294,14 @@ namespace Crossing
                             "Housed worker and observed wreck before reserving bridge escrow",
                             (d,x) => DuelChecks.AtRecoverySelectionCut(d, x, seat), historyInputs:9,
                             verifyHistory:(d,cut) => DuelChecks.VerifyRecoverySelectionHistory(d, cut, seat)));
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"retake-contest-{seat}", Define(() => DuelChecks.AuthorRetakeContest(seat),
+                        "Lethal Patrol wreck before private opposing recovery orders",
+                        (d, x) => DuelChecks.AtRetakeContestCut(d, x, seat), historyInputs: 8,
+                        verifyHistory: (d, cut) => DuelChecks.VerifyRetakeContestHistory(d, cut, seat)));
+                recipes.Add("retake-strip-race", Define(DuelChecks.AuthorRetakeStripRace,
+                    "Lethal Patrol wreck before competing local strip and assembly orders",
+                    DuelChecks.AtRetakeStripRaceCut, historyInputs: 8, verifyHistory: DuelChecks.VerifyRetakeStripRaceHistory));
                 recipes.Add("recording-watch-prefix", Define(DuelChecks.AuthorRecordingWatchPrefix,
                     "Real Watch history through its tick-3505 checkpoint", DuelChecks.AtRecordingWatchPrefix,
                     historyCursor:x => x.Applied, verifyHistory:DuelChecks.VerifyRecordingWatchPrefixHistory));
