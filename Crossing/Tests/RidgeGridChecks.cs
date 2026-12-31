@@ -80,6 +80,30 @@ namespace Crossing
             }
             throw new System.InvalidOperationException($"No clear recovery lane at HQ #{home.Id} on {field.Code}");
         }
+
+        internal (int X,int Y) GridRecoveryApproach(int collector,Wreck wreck)
+        {
+            var crew=Find(collector)!;
+            var physical=CurrentPassages;
+            var known=TravelFor(crew.Seat);
+            int service=WreckStand(known,wreck,false)-1;
+            // Keep the crew outside its own sight for both steps of the
+            // withdrawal control, even if it travels at full speed.
+            int start=FieldSensor(crew,true).Range.Limit+2*((crew.Speed+Rate-1)/Rate)+2;
+            const int bearings=16;
+            for(int heading=0;heading<bearings;heading++)
+            {
+                var direction=RidgeHeading.At(heading*RidgeHeading.Turn/bearings);
+                var from=(X:wreck.X+Round(start*direction.Cos),Y:wreck.Y+Round(start*direction.Sin));
+                var stand=(X:wreck.X+Round(service*direction.Cos),Y:wreck.Y+Round(service*direction.Sin));
+                if(RidgeOpen(crew,from.X,from.Y) && RidgeOpen(crew,stand.X,stand.Y) &&
+                    !Assigned(crew,stand.X,stand.Y) && known.Visible(stand.X,stand.Y,wreck.X,wreck.Y) &&
+                    known.WoodlandSight(stand.X,stand.Y,wreck.X,wreck.Y) &&
+                    RidgeConvoy.Clear(physical,crew.Kind,from.X,from.Y,stand.X,stand.Y) &&
+                    RidgeConvoy.Clear(known,crew.Kind,from.X,from.Y,stand.X,stand.Y)) return from;
+            }
+            throw new System.InvalidOperationException($"No remote recovery approach to wreck {wreck.Id} on {physical.Code}");
+        }
     }
 
     public static partial class DuelChecks
@@ -341,7 +365,7 @@ namespace Crossing
                 restored.View(0).Rare==paid.Rare,"Restored study lost progress or paid twice");
             Order(game,0,Maneuver.CancelResearch,lab);
             var check=game.View(0);
-            Require(RidgeAdvance.Need(check,Actor(game,0,lab),1)==issue &&
+            Require(RidgeAdvance.Need(check,check.ReportedContact(lab)!,1)==issue &&
                 !game.Apply(0,ticket) && game.View(0).Stock==opening.Stock && game.View(0).Rare==opening.Rare,
                 "Permanently infeasible replacement charged");
 
@@ -446,6 +470,8 @@ namespace Crossing
                 "An unobserved wreck disclosed its position through movement geometry");
             Adjust(d, GridField("basePower"), 4);
             int collector = Own(d, 0, Hull.Worker).Id;
+            var wreck=kill.Wrecks.Single();
+            d.StageReach(collector,d.GridRecoveryApproach(collector,wreck));
             Order(d, 0, Maneuver.Recover, collector, lane.Target);
             d.Step();
             Require(Actor(d, 0, hq).QueueTicks == job - 1 && d.View(0).Stock == kill.Stock &&

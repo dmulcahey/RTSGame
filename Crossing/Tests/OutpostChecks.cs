@@ -283,7 +283,8 @@ namespace Crossing
             if(solo)
             {
                 Adjust(d,cap,1);
-                Require(RidgeAdvance.Need(ShelterPacket(d,seat),lab,RidgeAdvance.Network)=="Needs 2 depots · limit 1" &&
+                var capped=ShelterPacket(d,seat);
+                Require(RidgeAdvance.Need(capped,capped.ReportedContact(lab.Id)!,RidgeAdvance.Network)=="Needs 2 depots · limit 1" &&
                     !d.Apply(seat,network),"Impossible link offered under one-depot limit");
                 Adjust(d,cap,2);
             }

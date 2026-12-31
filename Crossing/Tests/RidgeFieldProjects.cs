@@ -319,6 +319,20 @@ namespace Crossing
                     foreach(int project in new[]{4,5,6})
                         Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,lab,project)),
                             "Completed sites and deliveries bypassed permanent doctrine");
+
+                    var idleLab=supplied.ReportedContact(lab)!;
+                    Require(RidgeAdvance.CanStudy(supplied,idleLab,branch),
+                        "Funded idle depot did not offer doctrine");
+                    Order(uncommitted,seat,Maneuver.Train,lab,(int)Hull.Worker);
+                    var queued=uncommitted.View(seat);
+                    var busyLab=queued.ReportedContact(lab)!;
+                    Require(busyLab.Queued==1 && RidgeAdvance.Need(queued,busyLab,branch)=="Finish recruitment" &&
+                        !uncommitted.Apply(seat,new Directive(Maneuver.Research,lab,branch)) &&
+                        uncommitted.View(seat).Stock==queued.Stock,
+                        "A paid recruitment queue did not block a new study");
+                    Require(!RidgeAdvance.CanStudy(queued,idleLab,branch) &&
+                        RidgeAdvance.CanStudy(supplied,idleLab,branch),
+                        "Stale depot readiness appeared available in the current report");
                 }
                 using var projects=Scenario.TimedGameplay(d,$"field-projects-{seat}");
                 Supply(10,5);

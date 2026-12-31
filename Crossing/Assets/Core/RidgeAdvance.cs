@@ -226,7 +226,7 @@ namespace Crossing
             RidgeConfig c=v.Config;
             if (!c.Progression || project < 1 || project > LastProject) return "Research disabled";
             var producer = new RidgeProducer(v.Seat, site);
-            if (!producer.CanStudy) return "Complete a depot";
+            if (!producer.CanStudy || !v.IncludesStudyContact(site)) return "Complete a depot";
             if ((project==3 && v.Siege) || (project<=2 && doctrine!=0) ||
                 project==v.Fit || (project==Network && v.NetworkBuilt)) return "Already fitted";
             if (site.Lab.Id != 0) return "Depot already studying";
@@ -251,6 +251,11 @@ namespace Crossing
 
     internal readonly partial struct RuleQuery
     {
+        // A live caller resolves its producer synchronously from this query.
+        // A report quote must use the producer row from the same report.
+        internal bool IncludesStudyContact(Contact site) =>
+            view==null || ReferenceEquals(site,view.ReportedContact(site.Id));
+
         internal bool Siege => game!=null ? game.StudyStatus(Seat).Siege : view!.Siege;
         internal bool NetworkReady => game!=null ? game.LinkedSites(Seat) : view!.NetworkReady;
         internal bool NetworkBuilt => game!=null ? game.StudyStatus(Seat).Linked : view!.NetworkBuilt;
