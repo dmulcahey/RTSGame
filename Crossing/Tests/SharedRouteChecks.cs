@@ -25,8 +25,8 @@ namespace Crossing
     {
         internal static void WatchFields()
         {
-            // Use the Watch opening and its legal mixed ranks. Stage only
-            // repeated demand and the destination change on one frozen cut.
+            // Use the Watch opening and its legal mixed ranks. Stage a fitted
+            // obstruction to exercise repeated demand on one frozen cut.
             const int seats=RidgeCapacity.PairedSeats;
             // Four such groups per seat supplied only 47 of the required 64 detours.
             const int active=seats*6*RidgeFormation.RegionalMinimum;
@@ -50,45 +50,63 @@ namespace Crossing
             int wall=basis.Wall(Hull.Worker);
             var wide=basis.With(new RidgeScaleEdit(worker.Key,width:3*wall));
             Require(wide.Wall(Hull.Worker)>wall+1,"Edited profile did not widen the passage test");
-            // Use the same dry lane and deck for all three profiles. Centreline
-            // coordinates alone cannot identify an open deck on an offset river.
+            // A crossing pairs two surveyed landings. The tower needs its own
+            // bearing and approach on dry ground, independently of the deck.
             var roomy=survey.WithScale(wide);
             int spacing=wide.Gap(Hull.Worker,Hull.Worker);
-            (int Span,int Goal,int Edge,int Y,int Start) Lane()
+            (int Span,(int X,int Y) First,(int X,int Y) Second,(int X,int Y) Goal) CrossingLane()
             {
-                foreach(int id in SurveyedTrip.StraightLanes(roomy,Hull.Worker))
+                var closed=roomy.WithPassages(default);
+                foreach(int id in Enumerable.Range(0,roomy.PublicCount).Where(roomy.Open)
+                    .OrderBy(i=>roomy.Spans[i].Length))
                 {
                     var a=roomy.Approach(id,0);
                     var b=roomy.Approach(id,1);
-                    int start=a.X-spacing;
-                    if(!RidgeConvoy.Clear(roomy,Hull.Worker,start,a.Y,a.X,a.Y)) continue;
-                    // The east target remains on land when the deck closes.
-                    // The second goal is one millimetre clear of a tower for
-                    // the original hull alone, not a difference in terrain.
-                    for(int edge=b.X+2*wall;edge<OriginX+roomy.LandMargin;edge+=RidgeMap.ReliefPitch)
+                    var deck=(X:roomy.SpanX(id),Y:roomy.SpanY(id));
+                    if(!RidgeConvoy.Fits(roomy,Hull.Worker,deck.X,deck.Y) ||
+                        RidgeConvoy.Fits(closed,Hull.Worker,deck.X,deck.Y) ||
+                        !RidgeConvoy.Fits(closed,Hull.Worker,b.X,b.Y)) continue;
+                    foreach(var start in new[]{(X:a.X-spacing,Y:a.Y),(X:a.X,Y:a.Y-spacing),(X:a.X,Y:a.Y+spacing)})
                     {
-                        if(!RidgeConvoy.Clear(roomy,Hull.Worker,b.X,b.Y,edge,b.Y)) break;
-                        int tower=edge+wall+wide.Site(Hull.Tower).HalfX+1;
-                        if(roomy.Fits(new RidgeSite(0,0,Hull.Tower,tower,b.Y,scale:wide)))
-                            return (id,b.X,edge,b.Y,start);
+                        if(!RidgeConvoy.Clear(roomy,Hull.Worker,start.X,start.Y,a.X,a.Y) ||
+                            !RidgeConvoy.Fits(closed,Hull.Worker,a.X,a.Y) ||
+                            !RidgeConvoy.Fits(closed,Hull.Worker,start.X,start.Y)) continue;
+                        bool Witness(RidgeMap map,(int X,int Y) p)
+                        {
+                            var path=RidgeConvoy.Plan(map,Hull.Worker,p.X,p.Y,b.X,b.Y);
+                            return path!=null && Duel.CrossesDeck(map,id,p.X,p.Y,path) &&
+                                RidgeConvoy.PlanLeg(null,map.WithPassages(default),Hull.Worker,p.X,p.Y,b.X,b.Y)
+                                    .Resolution==Battlefield.RouteResolution.Unreachable;
+                        }
+                        if(Witness(roomy,a) && Witness(roomy,start) && Witness(survey,a) && Witness(survey,start))
+                            return (id,start,a,b);
                     }
                 }
-                throw new InvalidOperationException($"No shared worker and tower clearance lane on {survey.Code}");
+                throw new InvalidOperationException($"No surveyed worker crossing that closes on {survey.Code}");
             }
-            var (span,x,edge,y,start)=Lane();
+            var (span,firstAt,secondAt,goal)=CrossingLane();
+            int towerOffset=wall+wide.Site(Hull.Tower).HalfX+1;
+            bool TowerGround(int x,int y) =>
+                roomy.Fits(new RidgeSite(0,0,Hull.Tower,x+towerOffset,y,scale:wide)) &&
+                RidgeConvoy.Clear(roomy,Hull.Worker,x-2*spacing,y,x,y);
+            var edge=SharedRouteChecks.CourseCenter(roomy,TowerGround);
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var profile in new[]{basis,wide,basis})
             {
                 var game=CapacityGame(CapacityRules(("fog",1)),survey:survey.WithScale(profile));
                 CapacityStart(game);
-                game.StageScaleActor(0,Hull.Tower,(edge+wall+profile.Site(Hull.Tower).HalfX+1,y));
-                int first=game.StageScaleActor(0,Hull.Worker,(start,y));
-                int second=game.StageScaleActor(0,Hull.Worker,(start+spacing,y));
+                int towerX=edge.X+wall+profile.Site(Hull.Tower).HalfX+1;
+                Require(game.View(0).Layout.Fits(new RidgeSite(0,0,Hull.Tower,towerX,edge.Y,scale:profile)),
+                    "Tower must have physical support before testing worker clearance");
+                game.StageScaleActor(0,Hull.Tower,(towerX,edge.Y));
+                int[] crossing={game.StageScaleActor(0,Hull.Worker,firstAt),game.StageScaleActor(0,Hull.Worker,secondAt)};
+                int[] local={game.StageScaleActor(0,Hull.Worker,(edge.X-2*spacing,edge.Y)),
+                    game.StageScaleActor(0,Hull.Worker,(edge.X-spacing,edge.Y))};
                 var map=game.View(0).Layout;
-                Require(endpoint.Fits(map,Hull.Worker,edge,y,out bool warm)==(profile==basis) && !warm &&
-                    endpoint.Fits(map,Hull.Worker,edge,y,out warm)==(profile==basis) && warm,
-                    $"Changed profile reused an endpoint or bypassed a warm answer at {edge},{y} wall={profile.Wall(Hull.Worker)}");
-                game.CheckMarchSurface(first,second,map.SpanX(span),x,y,edge,profile==basis);
+                Require(endpoint.Fits(map,Hull.Worker,edge.X,edge.Y,out bool warm)==(profile==basis) && !warm &&
+                    endpoint.Fits(map,Hull.Worker,edge.X,edge.Y,out warm)==(profile==basis) && warm,
+                    $"Changed profile reused an endpoint or bypassed a warm answer at {edge} wall={profile.Wall(Hull.Worker)}");
+                game.CheckMarchSurface(crossing,local,(map.SpanX(span),map.SpanY(span)),goal,edge,profile==basis);
             }
         }
 
@@ -1348,38 +1366,70 @@ namespace Crossing
         internal void CheckWatchFields()
         {
             const int seat=0, size=RidgeFormation.RegionalMinimum;
-            var map=TravelFor(seat);
-            // One recorded western objective on the default Watch survey.
-            // Offset the other objective by a worker spacing in the same tile.
+            var ground=TravelFor(seat);
             int pitch=Scale.Gap(Hull.Worker,Hull.Worker);
-            const int x=-30000;
-            int y=-9000-pitch;
-            var raster=new Battlefield.TurnTiles.Raster(map);
-            var points=new[]{y,y+pitch,y+2*pitch};
+            int wall=Scale.Wall(Hull.Worker),tile=1<<RidgeTileRanges.Shift;
+            var raster=new Battlefield.TurnTiles.Raster(ground);
             var walkers=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
-            foreach(int ty in points)
-                Require(raster.Cell(x,y)==raster.Cell(x,ty) && RidgeConvoy.Clear(map,Hull.Worker,x,ty,x,ty),
-                    $"Illegal Watch goal {x},{ty} gap={pitch} workers={walkers.Length}");
-            // Price every selected destination without a batch or any
-            // retained graph. No order below can populate the oracle.
-            var paths=new Dictionary<(int Id,int Y),Path>();
-            bool Detours(Unit u)
+            // Use the actual ranks to locate a supported obstacle and three
+            // compatible goals. Select by geometry and detached routes before
+            // staging the tower or testing any prepared field.
+            (RidgeSite Tower,int X,int Y,Unit[] Group) Course()
             {
-                int wall=Scale.Wall(Hull.Worker);
-                if(points.Any(ty=>!map.GroundPassage(u.X,u.Y,x,ty,wall,wall) ||
-                    RidgeConvoy.Clear(map,Hull.Worker,u.X,u.Y,x,ty))) return false;
-                foreach(int ty in points)
+                int most=0;
+                var clusters=walkers.GroupBy(u=>raster.Cell(u.MapX,u.MapY))
+                    .OrderByDescending(g=>g.Count()).Take(8);
+                foreach(var cluster in clusters)
                 {
-                    Battlefield.ColdRoutes();
-                    var path=FieldRoute(u.X,u.Y,x,ty,map);
-                    if(path is not { Count:>1 }) return false;
-                    paths.Add((u.Id,ty),path);
+                    var row=cluster.OrderBy(u=>u.MapX).ToArray();
+                    var middle=row[row.Length/2];
+                    foreach(int distance in new[]{tile/2,tile,2*tile})
+                    foreach(int direction in new[]{-1,1})
+                    foreach(int offset in new[]{0,-pitch,pitch,-2*pitch,2*pitch})
+                    {
+                        var candidate=new RidgeSite(0,seat,Hull.Tower,middle.MapX+direction*distance,middle.MapY+offset,scale:Scale);
+                        int goalX=candidate.X+direction*(candidate.HalfX+wall+pitch),goalY=candidate.Y-pitch;
+                        if(!ground.Contains(goalX,goalY) || !ground.Contains(goalX,goalY+2*pitch) ||
+                            raster.Cell(goalX,goalY)!=raster.Cell(goalX,goalY+2*pitch) || !CurrentPassages.Fits(candidate) ||
+                            units.Any(u=>RidgeStats.Mobile(u.Kind) &&
+                                Math.Abs(u.X-candidate.X)<=candidate.HalfX+Scale.Wall(u.Kind) &&
+                                Math.Abs(u.Y-candidate.Y)<=candidate.HalfY+Scale.Wall(u.Kind))) continue;
+                        var cut=ground.WithSites(ground.Structures.Append(candidate).ToArray(),ground.Supports);
+                        int[] goals={goalY,goalY+pitch,goalY+2*pitch};
+                        if(goals.Any(ty=>!RidgeConvoy.Fits(cut,Hull.Worker,goalX,ty))) continue;
+                        var detours=walkers.Where(u=>goals.All(ty=>
+                            ground.GroundPassage(u.X,u.Y,goalX,ty,wall,wall) &&
+                            !RidgeConvoy.Clear(cut,Hull.Worker,u.X,u.Y,goalX,ty))).ToArray();
+                        most=Math.Max(most,detours.Length);
+                        if(detours.Length<size) continue;
+                        var eligible=detours.Where(u=>goals.All(ty=>
+                        {
+                            Battlefield.ColdRoutes();
+                            return FieldRoute(u.X,u.Y,goalX,ty,cut) is {Count:>1};
+                        })).Take(size).ToArray();
+                        if(eligible.Length==size) return (candidate,goalX,goalY,eligible);
+                    }
                 }
-                return true;
+                throw new InvalidOperationException($"No fitted Watch course on {ground.Code}: {most}/{walkers.Length} eligible detours");
             }
-            var group=walkers.Where(Detours).Take(size).ToArray();
+            var (tower,x,y,group)=Course();
+            int obstruction=StageScaleActor(seat,Hull.Tower,(tower.X,tower.Y));
+            var map=TravelFor(seat);
+            Require(map.Structures.Any(site=>site.Id==obstruction),"Watch owner did not observe the staged obstruction");
+            var points=new[]{y,y+pitch,y+2*pitch};
+            // Re-price the installed course without a batch or retained graph.
+            var paths=new Dictionary<(int Id,int Y),Path>();
+            foreach(var u in group)
+            foreach(int ty in points)
+            {
+                Battlefield.ColdRoutes();
+                var path=FieldRoute(u.X,u.Y,x,ty,map);
+                Require(path is {Count:>1} && path.Last()==(x,ty) && !RidgeConvoy.Clear(map,Hull.Worker,u.X,u.Y,x,ty),
+                    $"Watch worker {u.Id} lost its surveyed detour to {(x,ty)}");
+                paths.Add((u.Id,ty),path!);
+            }
             int n=MarchGraphSize(seat,x,y);
-            Require(group.Length==size,$"Watch detours {group.Length}/{walkers.Length}, n={n}");
+            Require(n>Battlefield.SmallGraph,$"Watch route field requires a regional graph, got {n} turns");
             Directive[] Orders(int alternate) => group.Select((u,i)=>
                 new Directive(Maneuver.March,u.Id,x,i%2==0 ? y : alternate,flags:OrderFlags.Direct)).ToArray();
             // Earn preparation using the same lawful starts, alternating
@@ -1596,7 +1646,8 @@ namespace Crossing
             finally { game.EndPreparedMarch(); }
         }
 
-        internal void CheckMarchSurface(int first,int second,int deck,int x,int y,int edge,bool fits)
+        internal void CheckMarchSurface(int[] crossing,int[] local,(int X,int Y) deck,
+            (int X,int Y) crossingGoal,(int X,int Y) edge,bool fits)
         {
             var saved=reports[0];
             var authority=HostRoute(0);
@@ -1605,15 +1656,14 @@ namespace Crossing
             var closed=cut.WithDisclosedDeposits(open.DisclosedDeposits);
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var map in new[]{open,closed,open})
-                Require(endpoint.Fits(map,Hull.Worker,deck,y,out bool warm)==(map==open) && !warm,
+                Require(endpoint.Fits(map,Hull.Worker,deck.X,deck.Y,out bool warm)==(map==open) && !warm,
                     "Changed crossing reused another deck's endpoint");
-            var pair=new[]{first,second};
-            void Check(RidgeMap layer,int goal,bool accepted,bool restored=false)
+            void Check(RidgeMap layer,int[] pair,(int X,int Y) goal,bool accepted,bool restored=false)
             {
                 var route=StageRouteCutReport(0,layer==closed ? cut : authority);
                 Require(route.SameDeposits(layer),"March staging disclosed unobserved deposits");
-                var orders=pair.Select(id=>new Directive(Maneuver.March,id,goal,y,flags:OrderFlags.Direct)).ToArray();
-                var expected=pair.Select(id=>FieldRoute(Find(id)!,goal,y,layer)).ToArray();
+                var orders=pair.Select(id=>new Directive(Maneuver.March,id,goal.X,goal.Y,flags:OrderFlags.Direct)).ToArray();
+                var expected=pair.Select(id=>FieldRoute(Find(id)!,goal.X,goal.Y,layer)).ToArray();
                 Require(expected.All(path=>(path!=null)==accepted),$"Unexpected exact route at {goal}, openings {layer.OpenMask}, wall {Scale.Wall(Hull.Worker)}");
                 var prior=PreparedMarchWork;
                 BeginPreparedMarch(0,orders);
@@ -1632,9 +1682,13 @@ namespace Crossing
                     // A closed deck proves the route unusable here. The broad
                     // disconnection proof also needs a divided chart. A channel
                     // offset from the centreline can require an exact search.
-                    bool separated=layer==closed && layer.ConvoyWalls(Hull.Worker).Portals!.Disconnected(layer,Find(first)!.MapX,y,goal,y);
-                    Require(work.Disconnected-prior.Disconnected==(separated ? pair.Length : 0) &&
-                        (!separated || work.Scans==prior.Scans && work.ApproachTests==prior.ApproachTests) &&
+                    int separated=layer==closed ? pair.Count(id=>
+                    {
+                        var start=Find(id)!;
+                        return layer.ConvoyWalls(Hull.Worker).Portals!.Disconnected(layer,start.MapX,start.MapY,goal.X,goal.Y);
+                    }) : 0;
+                    Require(work.Disconnected-prior.Disconnected==separated &&
+                        (separated!=pair.Length || work.Scans==prior.Scans && work.ApproachTests==prior.ApproachTests) &&
                         work.Groups==prior.Groups+1 && work.Prepared==prior.Prepared+pair.Length &&
                         work.Used==prior.Used+installs && work.Stale==prior.Stale &&
                         work.EndpointTests-prior.EndpointTests+work.GoalTests-prior.GoalTests==(restored ? 0 : 1) &&
@@ -1651,12 +1705,12 @@ namespace Crossing
             }
             try
             {
-                Check(open,x,true);
-                Check(closed,x,false);
+                Check(open,crossing,crossingGoal,true);
+                Check(closed,crossing,crossingGoal,false);
                 // The blocked plan supplied its own endpoint proof. It
                 // did not evict the previous immutable open-layer answer.
-                Check(open,x,true,restored:true);
-                Check(open,edge,fits);
+                Check(open,crossing,crossingGoal,true,restored:true);
+                Check(open,local,edge,fits);
             }
             finally { reports[0]=saved; RefreshTravelDeposits(0); }
         }
