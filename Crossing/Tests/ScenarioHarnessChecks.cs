@@ -481,6 +481,20 @@ namespace Crossing
         private static void Exercise()
         {
             CheckpointOrigin();
+            ExerciseEnvironment(root =>
+            {
+                Histories(root);
+                Regress(root);
+                RegressOneCase(DirectoryFor(Path.Combine(root, "one")));
+            });
+            Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix, private retention and suite rerun");
+        }
+
+        internal static void WithPrivateEnvironment(Action<string> check) =>
+            Scenario.Isolated(() => ExerciseEnvironment(check));
+
+        private static void ExerciseEnvironment(Action<string> check)
+        {
             var temp = Directory.CreateTempSubdirectory("crossing-harness-");
             var values = new[] { "CROSSING_RECORD_DIR", "CROSSING_RECORD_KEEP", "CROSSING_RECORD_SNAPSHOT",
                 "CROSSING_RECORD_FINGERPRINT", "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP", "CROSSING_RIDGE_FOCUS" };
@@ -489,15 +503,11 @@ namespace Crossing
             {
                 string?[] controls = { temp.FullName, "2", "2", "1", "1", "1", null };
                 for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], controls[i]);
-                Histories(temp.FullName);
-                ScenarioRecentChecks.Run();
-                Regress(temp.FullName);
-                RegressOneCase(DirectoryFor(Path.Combine(temp.FullName, "one")));
+                check(temp.FullName);
             }
             catch { Console.Error.WriteLine("Preserved harness checks in " + temp.FullName); throw; }
             finally { for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], prior[i]); }
             temp.Delete(true);
-            Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix, private retention and suite rerun");
         }
     }
 }

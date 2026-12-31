@@ -56,6 +56,13 @@ class Batches(unittest.TestCase):
             (root / leaf).write_bytes((name + "/" + leaf).encode())
         return root
 
+    @staticmethod
+    def timing_marker(key, **fields):
+        row = dict(Schema=1, CaseId=key, Passed=True, Complete=True, Reason=None, WallUs=12,
+                   SetupUs=4, LiveUs=6, VerifyUs=2, SetupTicks=1, LiveTicks=2, HeldSteps=1,
+                   ActorRows=6, AcceptedOrders=2, RejectedOrders=1)
+        return "SCENARIO_TIMING " + json.dumps(dict(row, **fields)) + "\n"
+
     def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
         for suite in ("RETAKE", "DUEL_MANAGED", "RIDGE_MANAGED", "RIDGE_SCENARIOS"):
             key = suite + ".RetakeChecks.CONTEST_FIRST"
@@ -693,7 +700,7 @@ class Batches(unittest.TestCase):
         opts = Namespace(timeout=1, wait=0, purpose="official")
         row = dict(key="all", args=["suite", suite], inputs={})
         jobs = [dict(key=suite + ".RidgeSiege." + outcome, suite=suite, resource="managed",
-                     ticket=letter*64, command=["--suite-jobs", suite], openings=False)
+                     ticket=letter*64, command=["--suite-jobs", suite], openings=False, timing=True)
                 for outcome, letter in (("unfinished", "A"), ("finished", "B"))]
         def run(dll, args, native, timeout, wait, *, env, stdout, fragment, **kwargs):
             self.assertEqual(kwargs["purpose"], "official")
@@ -708,6 +715,12 @@ class Batches(unittest.TestCase):
                 stdout.write(f"FAMILY {name} passed elapsed_us=12\n".encode())
             if mode == "twice":
                 stdout.write(f"FAMILY {name} passed elapsed_us=13\n".encode())
+            if mode not in ("no case", "twice", "missing timing"):
+                fields = {"bad timing": dict(LiveTicks=True), "foreign timing": dict(CaseId="Other.owner"),
+                          "incomplete timing": dict(Complete=False, Reason="no-gameplay-boundary", LiveTicks=0,
+                                                    ActorRows=0, SetupUs=10, LiveUs=0)}.get(mode, {})
+                marker = self.timing_marker(name, **fields)
+                stdout.write((marker * (2 if mode == "duplicate timing" else 1)).encode())
             if mode != "marker" or fragment != jobs[0]:
                 stdout.write(f"STAGE verified {name} {fragment['ticket']}\n".encode())
             if mode in ("actual failure", "forged status") and fragment == jobs[1]:
@@ -729,13 +742,16 @@ class Batches(unittest.TestCase):
                     result.row["status"] = 0
                 if mode == "forged native":
                     result.row["native"] = True
+                if mode == "forged timing":
+                    result.row["caseMetrics"][0]["SetupTicks"] = True
                 yield i, result
                 if mode == "duplicate":
                     yield i, result._replace(row=dict(result.row, ticket=jobs[1-i]["ticket"]))
                 first = result
         with patch.object(scenario, "invoke", side_effect=run):
             for mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "marker", "no case", "twice", "complete",
-                         "actual failure", "forged status", "forged native"):
+                         "actual failure", "forged status", "forged native", "missing timing", "bad timing",
+                         "foreign timing", "duplicate timing", "forged timing", "incomplete timing"):
                 out = self.root / mode
                 out.mkdir()
                 item = (None, row, out, opts, names, {}, row["args"], jobs)
@@ -744,10 +760,17 @@ class Batches(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Missing|substituted|assertion evidence|Unexpected|worker exit"):
                         list(completed)
                     continue
+                if mode in ("missing timing", "bad timing", "foreign timing", "duplicate timing", "forged timing"):
+                    with self.assertRaisesRegex(ValueError, "timing|assertion evidence"):
+                        list(completed)
+                    continue
                 (index, outcome), = completed
                 result = outcome.row
                 self.assertEqual(index, 11)
                 self.assertEqual(result["status"], {"marker": 1, "actual failure": 3}.get(mode, 0))
+                if mode == "incomplete timing":
+                    self.assertTrue(all(not metric["Complete"] and metric["LiveTicks"] == 0
+                                        for metric in result["caseMetrics"]))
                 if mode == "actual failure":
                     folder = out / "all"
                     scenario.verify_settled_case(folder, jobs, result)
@@ -762,6 +785,8 @@ class Batches(unittest.TestCase):
                     self.assertEqual(result["pass_lines"], 1)
                     self.assertEqual(result["simulation"]["count"], 2)
                     self.assertEqual([x["ticket"] for x in result["tickets"]], [j["ticket"] for j in jobs])
+                    self.assertEqual([(metric["CaseId"], metric["LiveTicks"]) for metric in result["caseMetrics"]],
+                                     [(job["key"], 2) for job in jobs])
                     for change in (jobs[1:], jobs[::-1]):
                         with self.assertRaisesRegex(ValueError, "Missing|Substituted"):
                             scenario.verify_families(out / "all", change, result)
@@ -794,7 +819,7 @@ class Batches(unittest.TestCase):
         opts = Namespace(allow_native=1, purpose="official", timeout=1, wait=0)
         names = {"N": dict(entry("N", True), recording="Host")}
         job = dict(key=row["key"], suite="N", resource="native", ticket="A"*64,
-                   command=scenario.STAGE_DEFAULTS, openings=False)
+                   command=scenario.STAGE_DEFAULTS, openings=False, timing=True)
         scope = Path("hosts-" + "1"*32)
         complete = scope / ("host-" + "2"*32) / "completed" / ("host-" + "3"*32 + ".rcm")
         failed = scope / ("host-" + "4"*32) / "failed" / ("host-" + "5"*32 + ".rcm")
@@ -824,6 +849,7 @@ class Batches(unittest.TestCase):
                 if mode == "duplicate declaration" and name == complete:
                     stdout.write(line)
             if fragment:
+                stdout.write(self.timing_marker(job["key"]).encode())
                 stdout.write(f"FAMILY {job['key']} passed elapsed_us=1\n".encode())
                 stdout.write(f"STAGE verified {job['key']} {job['ticket']}\n".encode())
             return 0
@@ -869,6 +895,13 @@ class Batches(unittest.TestCase):
         with patch.object(scenario, "direct_cases", side_effect=lambda *_args, **_kwargs: iter([(0, result)])), \
                 patch("sys.stdout", io.TextIOWrapper(io.BytesIO())):
             self.assertIsNone(scenario.run_stage_cases([case], 1, [job]))
+            metric, = result.row["caseMetrics"]
+            self.assertIs(type(metric["SetupTicks"]), int)
+            self.assertEqual(metric["SetupTicks"], 1)
+            metric["SetupTicks"] = True  # Ordinary Python equality equates this with 1.
+            with self.assertRaisesRegex(ValueError, "Changed Stage case assertions or histories"):
+                scenario.run_stage_cases([case], 1, [job])
+            metric["SetupTicks"] = 1
             (folder / "records" / companion).unlink()
             with self.assertRaisesRegex(ValueError, "Missing native recording evidence"):
                 scenario.run_stage_cases([case], 1, [job])
@@ -946,7 +979,7 @@ class Batches(unittest.TestCase):
         source = dict(profile=dict(TargetPath=str(dll)))
         names = {"M": dict(entry("M"), localFamilies=True, recording="Managed")}
         jobs = [dict(key=f"M.{letter}", suite="M", resource="native", ticket=letter * 64,
-                     command=["--suite-jobs", "M"], openings=False) for letter in "ABC"]
+                     command=["--suite-jobs", "M"], openings=False, timing=True) for letter in "ABC"]
         catalogue = self.situation_catalogue(project, {"M.A": ["alpha"], "M.B": ["beta"]})
         alpha = self.situation_bundle(catalogue, "alpha")
         self.situation_bundle(catalogue, "beta")
@@ -967,7 +1000,8 @@ class Batches(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "history.rcm").write_bytes(key.encode())
             stdout.write((f"PASS {key} outcome\nRECORDED {key} 1 verified, 0 staged\n"
-                          f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {fragment['ticket']}\n").encode())
+                          + self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=12\n"
+                          f"STAGE verified {key} {fragment['ticket']}\n").encode())
             return 0
 
         def workers(fn, take, width):
@@ -1044,6 +1078,7 @@ class Batches(unittest.TestCase):
                 self.assertEqual(invoked, expected)
                 row = scenario.reference(result, target)[1][0]
                 self.assertEqual((row["assertions"], row["simulation"]), (baseline["assertions"], baseline["simulation"]))
+                self.assertEqual(row["caseMetrics"], baseline["caseMetrics"])
                 self.assertEqual(["reused" in t for t in row["tickets"]], [job["key"] not in expected for job in jobs])
                 self.assertTrue(all(t.get("reused", scenario.digest(receipt)) == scenario.digest(receipt)
                                     for t in row["tickets"]))

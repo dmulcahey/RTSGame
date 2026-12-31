@@ -151,6 +151,7 @@ namespace Crossing
                 else if (Checks.Resolve(key).Recording == Checks.Policy.Host)
                     scope.native = new NativeCapture();
                 test();
+                using var timing = TimingVerification();
                 scope.Finish();
                 if (key != null) scope.native?.PublishEvidence();
                 if (scope.suite != null) completed.Value?.Invoke(scope.suite, title);
@@ -171,6 +172,7 @@ namespace Crossing
             }
             finally
             {
+                using var timing = TimingVerification();
                 ownedRecent?.Stop();
                 foreach (var trace in scope.matches) trace.Capture.Dispose();
                 current.Value = outer;
@@ -435,6 +437,7 @@ namespace Crossing
             private readonly int tick;
             internal Edit(Duel game)
             {
+                TimingFixture();
                 this.game = game;
                 tick = game.Tick;
                 capture = game.Recording;
@@ -515,6 +518,7 @@ namespace Crossing
         // skip any check, choose the cursor or change the expected end.
         internal static void VerifyHistory(RecordedMatch history, Action<int,int>? progress)
         {
+            using var timing = TimingVerification();
             if (progress == null)
             {
                 history.Verify();
@@ -536,6 +540,7 @@ namespace Crossing
 
         private void Finish(bool publish = true)
         {
+            using var timing = TimingVerification();
             if (matches.Count == 0) return;
             string root = output ?? native?.Original ?? Home;
             string directory = Path.Combine(root, "simulator");

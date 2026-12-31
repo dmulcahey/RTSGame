@@ -21,6 +21,7 @@ internal static partial class Checks
         internal void Run(string suite)
         {
             var watch = Stopwatch.StartNew();
+            using var timing = Scenario.MeasureTiming(suite + "." + Name);
             bool passed = false;
             try
             {
@@ -33,6 +34,7 @@ internal static partial class Checks
             }
             finally
             {
+                timing.Report(passed);
                 Console.WriteLine($"FAMILY {suite}.{Name} {(passed ? "passed" : "failed")} elapsed_us={watch.Elapsed.Ticks / 10}");
             }
         }
@@ -477,7 +479,7 @@ internal static partial class Checks
         if (args.Length == index)
         {
             Console.Write(ScenarioFiles.Json(jobs.Select(j => new { key = j.Key, suite = j.Suite, owner = j.Case.Owner,
-                resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, ticket = Ticket(j) })));
+                resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, timing = true, ticket = Ticket(j) })));
             return;
         }
         var job = jobs.SingleOrDefault(j => Ticket(j) == args[index]);

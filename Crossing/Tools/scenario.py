@@ -1147,17 +1147,80 @@ def primary_failure(line, owner, key):
         return None
 
 
+TIMING_MARKER = "SCENARIO_TIMING"
+TIMING_PHASES = ("SetupUs", "LiveUs", "VerifyUs")
+TIMING_COUNTS = ("SetupTicks", "LiveTicks", "HeldSteps", "ActorRows", "AcceptedOrders", "RejectedOrders")
+TIMING_FIELDS = {"Schema", "CaseId", "Passed", "Complete", "Reason", "WallUs", *TIMING_PHASES, *TIMING_COUNTS}
+TIMING_GAPS = {
+    "concurrent-or-async-work", "multiple-or-nested-gameplay-boundaries", "fixture-edit-during-gameplay",
+    "unattributed-live-step", "unattributed-live-order", "no-gameplay-boundary", "unattributed-live-work",
+    "no-measurable-live-ticks",
+}
+FAMILY_OUTCOME = re.compile(r"FAMILY ([A-Za-z0-9][A-Za-z0-9_.-]{0,79}) (passed|failed) elapsed_us=[0-9]+")
+
+
+def timing_evidence(line, metrics, outcomes):
+    if line.startswith("FAMILY "):
+        match = FAMILY_OUTCOME.fullmatch(line.rstrip("\r\n"))
+        if match:
+            key, outcome = match.groups()
+            outcomes.setdefault(key, []).append(outcome == "passed")
+    if not line.startswith(TIMING_MARKER):
+        return
+    from workspace import unique
+
+    try:
+        if not line.startswith(TIMING_MARKER + " ") or len(line) > 2048:
+            raise ValueError("Invalid marker")
+        row = json.loads(line[len(TIMING_MARKER) + 1:], object_pairs_hook=unique)
+        if (not isinstance(row, dict) or row.keys() != TIMING_FIELDS
+                or type(row["Schema"]) is not int or row["Schema"] != 1
+                or not isinstance(row["CaseId"], str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", row["CaseId"])
+                or type(row["Passed"]) is not bool or type(row["Complete"]) is not bool
+                or any(type(row[k]) is not int or not 0 <= row[k] < 1 << 63
+                       for k in ("WallUs", *TIMING_PHASES, *TIMING_COUNTS))
+                or row["LiveTicks"] >= 1 << 31):
+            raise ValueError("Invalid timing fields")
+        phases = sum(row[k] for k in TIMING_PHASES)
+        reason = row["Reason"]
+        if (not phases <= row["WallUs"] <= phases + 2  # Each phase is independently rounded down.
+                or row["Complete"] and (not row["Passed"] or reason is not None or not row["LiveTicks"] or not row["LiveUs"])
+                or not row["Complete"] and (not isinstance(reason, str) or not
+                    (reason in TIMING_GAPS if row["Passed"] else reason == "case-failed"))):
+            raise ValueError("Invalid timing outcome")
+    except (ValueError, RecursionError) as error:
+        raise ValueError("Malformed scenario timing evidence") from error
+    key = row["CaseId"]
+    if key.casefold() in metrics:
+        raise ValueError("Duplicate scenario timing evidence")
+    metrics[key.casefold()] = row
+
+
+def verified_timing(metrics, outcomes):
+    if any(outcomes.get(row["CaseId"]) != [row["Passed"]] for row in metrics.values()):
+        raise ValueError("Scenario timing does not match its executable case result")
+    return {"caseMetrics": list(metrics.values())} if metrics else {}
+
+
+def same_timing(record, evidence):
+    return ("caseMetrics" in record) == ("caseMetrics" in evidence) and (
+        "caseMetrics" not in evidence or fingerprint(record["caseMetrics"]) == fingerprint(evidence["caseMetrics"]))
+
+
 def case_log(path, *, copy_to=None, assertions=None, hosts=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     checksum = hashlib.sha256()
     passed, recorded, errors, tail = 0, [], [], []
+    metrics, outcomes = {}, {}
     with path.open("rb") as stream:
         for raw in stream:
             checksum.update(raw)
             if copy_to is not None:
                 copy_to.write(raw)
             for line in raw.decode(errors="replace").replace("\r\n", "\n").split("\r"):
+                timing_evidence(line, metrics, outcomes)
                 if passing_line(line):
                     passed += 1
                     if assertions is not None:
@@ -1172,14 +1235,15 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
-    return dict(log=checksum.hexdigest(), pass_lines=passed, recorded=recorded), errors, tail
+    return dict(log=checksum.hexdigest(), pass_lines=passed, recorded=recorded,
+                **verified_timing(metrics, outcomes)), errors, tail
 
 
 def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
     evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
-    if any(result.get(key) != value for key, value in evidence.items()):
+    if not same_timing(result, evidence) or any(result.get(key) != value for key, value in evidence.items()):
         raise ValueError(f"Changed case log or assertion evidence for {path.parent.name}")
 
 
@@ -1607,6 +1671,8 @@ def joined_family(item, jobs, completed):
                   recorded=[line for r in results for line in r["recorded"]],
                   pass_lines=sum(r["pass_lines"] for r in results), assertions=assertions,
                   tickets=[{key: r[key] for key in ("ticket", "log", "status")} for r in results])
+    if metrics := [metric for result in results for metric in result.get("caseMetrics", ())]:
+        merged["caseMetrics"] = metrics
     if failure := next((r for r in results if r["status"]), None):
         merged.update(status=failure["status"], error=failure["error"],
                       bundles=[path for r in results for path in r.get("bundles", [])])
@@ -1634,12 +1700,14 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
     require_case_log(part)
     checksum = hashlib.sha256()
     markers, assertions, cases, recorded = [], [], [], []
+    metrics, outcomes = {}, {}
     with part.open("rb") as log:
         for line in log:
             checksum.update(line)
             if combined is not None:
                 combined.update(line)
             for text in line.decode(errors="replace").replace("\r\n", "\n").split("\r"):
+                timing_evidence(text, metrics, outcomes)
                 if not status and text.startswith(FATAL_MARKERS):
                     raise ValueError("Failure marker in passing family output")
                 if text.startswith("RECORDED "):
@@ -1659,6 +1727,13 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         raise ValueError("Missing or duplicate executable case result")
     if not status and markers != [f"STAGE verified {key} {ticket}".encode()]:
         raise ValueError("Missing check family ticket")
+    timing = verified_timing(metrics, outcomes)
+    if "timing" in job and type(job["timing"]) is not bool:
+        raise ValueError("Invalid check family timing requirement")
+    if any(row["CaseId"] != key for row in metrics.values()):
+        raise ValueError("Substituted check family timing evidence")
+    if not status and job.get("timing") is True and not timing:
+        raise ValueError("Missing check family timing evidence")
     # A missing declaration and a missing history otherwise agree at zero.
     # These single-duel probes stage one match each in both dispatch modes.
     provider, _, case = key.partition(".")
@@ -1666,7 +1741,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:
             raise ValueError(f"Missing or substituted recovery history for {key}")
-    return dict(log=expected, pass_lines=len(assertions), recorded=recorded), fingerprint(assertions)
+    return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
 
 
 def verify_families(folder, jobs, result):
@@ -1689,6 +1764,7 @@ def verify_families(folder, jobs, result):
     # completed. Those cases still have their original joined proof.
     independently_failed = any(ticket["status"] for ticket in receipts) or "simulation" not in result
     combined = hashlib.sha256()
+    metrics = []
     for job, row in zip(jobs, receipts, strict=True):
         key, ticket = job["key"], job["ticket"]
         if (not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key)
@@ -1698,6 +1774,7 @@ def verify_families(folder, jobs, result):
         part = folder / "parts" / key / "output.log"
         hosts = []
         report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts)
+        metrics.extend(report.get("caseMetrics", ()))
         if not row["status"]:
             verify_host_evidence(part.parent, hosts)
         if result["status"] and independently_failed and not row["status"]:
@@ -1709,6 +1786,8 @@ def verify_families(folder, jobs, result):
             raise ValueError("Changed check family assertions")
     if combined.hexdigest() != result["log"]:
         raise ValueError("Changed check family order or evidence")
+    if not same_timing(result, {"caseMetrics": metrics} if metrics else {}):
+        raise ValueError("Changed check family timing evidence")
 
 
 def archive_parts(data, row, jobs):
@@ -2002,7 +2081,7 @@ def run_stage_cases(cases, width, compiled):
                     hosts = []
                     evidence, _ = family_log(log, job, 0, result["log"], hosts=hosts)
                     verify_host_evidence(folder, hosts)
-                    if (any(result[k] != v for k, v in evidence.items())
+                    if (not same_timing(result, evidence) or any(result[k] != v for k, v in evidence.items())
                             or result["simulation"] != simulation(folder, result["native"], evidence["recorded"])):
                         raise ValueError("Changed Stage case assertions or histories")
                     if job["suite"] == "SCALE_OPENING":

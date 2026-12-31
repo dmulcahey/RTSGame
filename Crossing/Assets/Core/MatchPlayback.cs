@@ -706,6 +706,9 @@ namespace Crossing
 
         internal void Advance(int tick, int applied,CancellationToken token=default)
         {
+#if CROSSING_CHECKS
+            using var timing = Scenario.TimingReplay();
+#endif
             if (!ready) Restore(0,token);
             // A failing command or fingerprint may already have advanced Tick
             // and Applied. Never reuse that position on a retry, even for a

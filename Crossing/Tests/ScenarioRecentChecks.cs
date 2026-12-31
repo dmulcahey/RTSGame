@@ -24,39 +24,79 @@ namespace Crossing
             if (!passed) throw Scenario.Assertion(reason, null);
         }
 
-        private static Duel Ready()
+        private static Duel Ready(bool solo = false)
         {
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo: solo);
             for (int seat = 0; seat < game.SeatCount; seat++)
                 Scenario.Order(game, seat, new Directive(Maneuver.Commit, 1));
             return game;
         }
 
-        internal static void Run()
+        internal static void Progress()
         {
-            var root = Directory.CreateTempSubdirectory("crossing-recent-");
-            try
+            ScenarioHarnessChecks.WithPrivateEnvironment(root =>
             {
-                Compare(root.FullName);
-                RefuseForeignPaths(root.FullName);
-            }
-            catch
-            {
-                Console.Error.WriteLine("Preserved scenario recent-state control outputs in the test temp directory.");
-                throw;
-            }
-            root.Delete(true);
+                var observed = Ready();
+                // A fresh draw may choose different private deposits. Share
+                // the immutable opening and restore a separate world per arm.
+                var opening = observed.CaptureCheckpoint();
+                Compare(root, observed, opening);
+                RefuseForeignPaths(root, opening);
+            });
             Console.WriteLine("PASS bounded private progress at tick two, identical observed and unobserved state, interruption and path refusal");
         }
 
-        private static void Compare(string root)
+        internal static void TimingBoundaries()
+        {
+            ScenarioHarnessChecks.WithPrivateEnvironment(_ => CompareTiming());
+            Console.WriteLine("PASS committed, held, restored, replayed and unattributed scenario timing controls");
+        }
+
+        private static void CompareTiming()
+        {
+            RecordedMatch saved;
+            using (var timing = Scenario.MeasureTiming("timing-control"))
+            {
+                var source = Ready(solo: true);
+                using var prefix = source.Record();
+                source.Step();
+                saved = prefix.Capture();
+                var game = saved.Fork(saved.EndTick);
+                using var history = game.Continue(saved);
+                Scenario.StartTimedGameplay(game);
+                game.Step();
+                Scenario.Order(game, 0, new Directive(Maneuver.Pause, 1));
+                game.Step();
+                Require(!game.Apply(0, new Directive(Maneuver.Step, 1)), "Malformed finite step was accepted");
+                Scenario.Order(game, 0, new Directive(Maneuver.Step));
+                game.Step();
+                history.Capture().Verify();
+                var result = timing.Read(passed: true);
+                Require(game.Tick == 3 && result.Complete && result.SetupTicks == 1 && result.LiveTicks == 2 &&
+                    result.HeldSteps == 1 && result.AcceptedOrders == 2 && result.RejectedOrders == 1 &&
+                    result.VerifyUs > 0 && result.WallUs >= result.LiveUs,
+                    "Timing credited a restore, held step or replay, or missed committed gameplay");
+            }
+
+            using (var timing = Scenario.MeasureTiming("timing-unattributed-control"))
+            {
+                var game = saved.Fork(saved.EndTick);
+                var other = saved.Fork(saved.EndTick);
+                Scenario.StartTimedGameplay(game);
+                game.Step();
+                other.Step();
+                var result = timing.Read(passed: true);
+                Require(!result.Complete && result.LiveTicks == 1 && result.Reason == "unattributed-live-step",
+                    "A second world's step produced a complete measurement");
+            }
+        }
+
+        private static void Compare(string root, Duel observed, Duel.RecordingCheckpoint setup)
         {
             string published = Path.Combine(root, ScenarioRecent.Filename);
             long clock = 0;
-            var observed = Ready();
-            // The survey proposal can resolve different private deposits on each new match.
             byte[] openingState = observed.SaveState();
-            var control = observed.CaptureCheckpoint().Restore();
+            var control = setup.Restore();
             Require(openingState.SequenceEqual(control.SaveState()), "Restore changed the shared observation control");
             using var observedHistory = observed.Record();
             using var controlHistory = control.Record();
@@ -131,13 +171,13 @@ namespace Crossing
             Require(settled.SequenceEqual(File.ReadAllBytes(published)), "A closed observation scope still published");
         }
 
-        private static void RefuseForeignPaths(string root)
+        private static void RefuseForeignPaths(string root, Duel.RecordingCheckpoint setup)
         {
             string blocked = ScenarioFiles.DirectoryFor(Path.Combine(root, "blocked"));
             string target = Path.Combine(blocked, ScenarioRecent.Filename);
             string pending = target + ".partial";
             File.WriteAllText(pending, "interrupted foreign publication");
-            var game = Ready();
+            var game = setup.Restore();
             var sink = new ScenarioRecent(blocked, () => 0);
             using var capture = game.Record();
             capture.ObserveRecent(sink);

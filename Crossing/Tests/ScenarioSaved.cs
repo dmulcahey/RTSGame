@@ -143,6 +143,7 @@ namespace Crossing
                 if (ResolveRecipe(id).Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
                 var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
                 Register(saved.Game, saved.Game.Continue(saved.Cut), id);
+                Scenario.StartTimedGameplay(saved.Game);
                 return (saved.Game, (T)saved.Values);
             }
 

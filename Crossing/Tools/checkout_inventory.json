@@ -797,6 +797,8 @@
     ["case:public/SCENARIOS/DuelChecks.ScenarioScriptChecks", "SCENARIOS", "DuelChecks.ScenarioScriptChecks", "Crossing/Tests/ScenarioScriptChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/DuelChecks.ScenarioCaseChecks", "SCENARIOS", "DuelChecks.ScenarioCaseChecks", "Crossing/Tests/ScenarioCaseChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/ScenarioHarnessChecks.Run", "SCENARIOS", "ScenarioHarnessChecks.Run", "Crossing/Tests/ScenarioHarnessChecks.cs", "ordinary", null],
+    ["case:public/SCENARIOS/ScenarioRecentChecks.Progress", "SCENARIOS", "ScenarioRecentChecks.Progress", "Crossing/Tests/ScenarioRecentChecks.cs", "ordinary", null],
+    ["case:public/SCENARIOS/ScenarioRecentChecks.TimingBoundaries", "SCENARIOS", "ScenarioRecentChecks.TimingBoundaries", "Crossing/Tests/ScenarioRecentChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/DuelChecks.ReplayWatchChecks", "SCENARIOS", "DuelChecks.ReplayWatchChecks", "Crossing/Tests/ReplayWatchChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/DuelChecks.MatchLibraryChecks", "SCENARIOS", "DuelChecks.MatchLibraryChecks", "Crossing/Tests/MatchLibraryChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/Scenario.SituationChecks", "SCENARIOS", "Scenario.SituationChecks", "Crossing/Tests/ScenarioSituations.cs", "ordinary", null],

@@ -706,6 +706,9 @@ namespace Crossing
                 recording?.Order(Tick, seat, order, origin, accepted);
                 EnterPhase(RidgePhase.Idle,sameOrigins);
                 writingTurn=false;
+#if CROSSING_CHECKS
+                Scenario.TimingOrder(this, accepted);
+#endif
                 return accepted;
             }
             catch
@@ -779,11 +782,17 @@ namespace Crossing
             try
             {
                 int before = Tick;
+#if CROSSING_CHECKS
+                int actorRows = units.Count;
+#endif
                 AdvanceClock();
                 // The periodic checkpoint writer reads settled state. No
                 // command or observation callback runs during this append.
                 writingTurn=false;
                 recording?.AfterStep(before);
+#if CROSSING_CHECKS
+                Scenario.TimingStep(this, before, actorRows);
+#endif
             }
             catch
             {
