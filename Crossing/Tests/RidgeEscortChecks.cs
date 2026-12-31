@@ -7,6 +7,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkere9ca3daffa98820a(int Patrol, int Axis, int Load, int Lane);
+        internal sealed record RawPreparationMarker89f0fa61098d851d(int Replacement, int Seat, int Guard, int Worker, int Centre, int Sign, int Y, int Span);
+
         private static void CheckSupport(Duel d,int seat,int id,string status)
         {
             var view=ShelterPacket(d,seat);
@@ -116,6 +119,8 @@ namespace Crossing
                 Require(Actor(d, seat, guard).EscortId == replacement &&
                     !d.Apply(seat, new Directive(Maneuver.Escort, guard, other)) &&
                     Actor(d, seat, guard).EscortId == replacement, "Failed replacement lost the old assignment");
+                if (Scenario.Situation.WantsPreparationMarker("raw-escortchecks-89f0fa61098d851d"))
+                    Scenario.Situation.MarkPreparation("raw-escortchecks-89f0fa61098d851d",d,new RawPreparationMarker89f0fa61098d851d(replacement, seat, guard, worker, centre, sign, y, span));
                 d.StrikeSite(replacement);
                 d.Step();
                 Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).Standby == Standby.EscortEnded,
@@ -198,6 +203,8 @@ namespace Crossing
             Order(match, 0, Maneuver.Escort, patrol, load);
             match.Step();
             Require(Actor(match, 0, patrol).State == Work.Move, "Expected an initial route across the deck");
+            if (Scenario.Situation.WantsPreparationMarker("raw-escortchecks-e9ca3daffa98820a"))
+                Scenario.Situation.MarkPreparation("raw-escortchecks-e9ca3daffa98820a",match,new RawPreparationMarkere9ca3daffa98820a(patrol, axis, load, lane));
             match.CutPublicSpans();
             Advance(match, Rate);
             var waiting = Actor(match, 0, patrol);

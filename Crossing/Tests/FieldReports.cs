@@ -7,6 +7,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker603aedaaaa67bd4c();
+
         // Full Watch and the west seat share a numeric index. Their access to
         // unit details, residents and orders must never become interchangeable.
         public static void FieldReports()
@@ -93,6 +95,8 @@ namespace Crossing
             var battle=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                 Preset((GridField("worksEnabled"),0),(GridField("fog"),0)),false,board);
             Require(battle.Apply(0,Ready) && battle.Apply(1,Ready),"Deployment failed");
+            if (Scenario.Situation.WantsPreparationMarker("raw-fieldreports-603aedaaaa67bd4c"))
+                Scenario.Situation.MarkPreparation("raw-fieldreports-603aedaaaa67bd4c",battle,new RawPreparationMarker603aedaaaa67bd4c());
             battle.Step();
             for(int seat=0;seat<2;seat++)
             {

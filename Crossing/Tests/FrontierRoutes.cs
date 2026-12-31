@@ -34,6 +34,16 @@ namespace Crossing
         // approach, independent of the result of any navigation query.
         internal RidgeSite FrontierDepot(int seat)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = FrontierDepotSemanticCore(seat);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FrontierDepotPreparation(tick, cursor, sha, seat, __semanticResult.Id, __semanticResult.Seat, __semanticResult.Kind, __semanticResult.X, __semanticResult.Y, __semanticResult.Heading, __semanticResult.HalfX, __semanticResult.HalfY, __semanticResult.LocalHalfX, __semanticResult.LocalHalfY));
+            return __semanticResult;
+        }
+
+        private RidgeSite FrontierDepotSemanticCore(int seat)
+        {
             using var edit=new Scenario.Edit(this);
             var map=CurrentPassages;
             var home=SiteOf(units.First(u=>u.Seat==seat && u.Kind==Hull.Base && u.Health>0));
@@ -170,6 +180,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerb0f34f37e2f297ab(int Seat, int Distance);
+
         // Search all surveyed ground at the relief pitch. The optional
         // starting point orders the search only, never clips it to a side.
         private static IEnumerable<(int X,int Y)> SurveyStands(RidgeMap map,(int X,int Y)? anchor=null)
@@ -727,6 +739,8 @@ namespace Crossing
             // and legally scout the same empty position on a fresh game.
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Depot observation readiness");
+            if (Scenario.Situation.WantsPreparationMarker("raw-frontiersurvey-b0f34f37e2f297ab"))
+                Scenario.Situation.MarkPreparation("raw-frontiersurvey-b0f34f37e2f297ab",game,new RawPreparationMarkerb0f34f37e2f297ab(seat, distance));
             var depot=game.FrontierDepot(1-seat);
             var scout=Own(game,seat,Hull.Patrol);
             var approach=Enumerable.Range(0,RidgeSite.Faces).Select(i=>depot.Approach(i))

@@ -48,6 +48,16 @@ namespace Crossing
         // elsewhere follow production and transit from intervening orders.
         internal int StageEstuary(int owner,Hull hull,(int X,int Y) p)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageEstuarySemanticCore(owner, hull, p);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageEstuaryPreparation(tick, cursor, sha, owner, hull, p.X, p.Y, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageEstuarySemanticCore(int owner,Hull hull,(int X,int Y) p)
+        {
             using var edit = new Scenario.Edit(this);
             if(!RidgeStats.Marine(hull) || !RidgeFleet.Navigable(TravelFor(owner),p.X,p.Y,owner))
                 throw new Exception($"Cannot stage {hull} at {p}");
@@ -55,6 +65,16 @@ namespace Crossing
         }
 
         internal int StageEstuaryDock(int owner,ShoreSite shore)
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageEstuaryDockSemanticCore(owner, shore);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageEstuaryDockPreparation(tick, cursor, sha, owner, Scenario.PreparationShoreSite.From(shore,Scale), __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageEstuaryDockSemanticCore(int owner,ShoreSite shore)
         {
             using var edit = new Scenario.Edit(this);
             var u=RidgeAdd(owner,Hull.Dock,(shore.X,shore.Y),heading:shore.Heading);
@@ -65,6 +85,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker61b58d5b934e0c05();
+
         // Every observation here is at the same tick. Classification depends
         // on this report, while distance and firing lines depend on the actor.
         private static void EstuaryPriorities(DuelView v)
@@ -258,6 +280,8 @@ namespace Crossing
                 {
                     var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,setup,false,chart,pair);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coast readiness");
+                    if (Scenario.Situation.WantsPreparationMarker("raw-estuaryai-61b58d5b934e0c05"))
+                        Scenario.Situation.MarkPreparation("raw-estuaryai-61b58d5b934e0c05",d,new RawPreparationMarker61b58d5b934e0c05());
                     d.Step();
                     return d;
                 }

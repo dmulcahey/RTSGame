@@ -167,6 +167,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker9673f79d074b94fc(int Seat, int Lab, int Health, int CfgRepairAmount, int CfgRepairCost, int ActiveStock, int Mechanic);
+
         // Freeze this public byte independently of the enum declaration.
         // Exercise the exact client decisions without a graphics device.
         private static void DepotDisplay(DepotState state,byte expected)
@@ -471,6 +473,8 @@ namespace Crossing
                     Order(d,seat,Maneuver.Repair,mechanic,lab);
                     Advance(d,23);
                     Require(Actor(d,seat,lab).Health==health && V().Stock==active.Stock,"Early network patch");
+                    if (Scenario.Situation.WantsPreparationMarker("raw-runfieldprojects-9673f79d074b94fc"))
+                        Scenario.Situation.MarkPreparation("raw-runfieldprojects-9673f79d074b94fc",d,new RawPreparationMarker9673f79d074b94fc(seat, lab, health, cfg.RepairAmount, cfg.RepairCost, active.Stock, mechanic));
                     d.Step();
                     Require(Actor(d,seat,lab).Health==health+cfg.RepairAmount &&
                         V().Stock==active.Stock-cfg.RepairCost,"CU network did not accelerate paid service");

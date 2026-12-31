@@ -6,6 +6,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker0f8886de91242f3f(int Gun, int OriginalX, int OriginalY, int Actor, int DoorX, int DoorY, int Seat, int SiteRack, global::Crossing.Side Faction);
+
         // The rig shortens travel to the north and stages a gun. All orders,
         // charges, work, combat, disclosure and receipts use live authority.
         private static void CommandService()
@@ -91,6 +93,8 @@ namespace Crossing
                         paid.Length==1 && paid[0].Kind==Hull.Worker && paid[0].Alloy==30 && paid[0].Rare==0,
                         $"Threatened site took resources reserved for the replacement worker. Seat {seat} {faction}, stock={danger.Stock} " +
                         string.Join(",",danger.Units.SelectMany(c=>c.Jobs.Select(j=>$"{c.Seat}/{c.Id}.{c.Kind}: {j.Kind} {j.Alloy}"))));
+                    if (Scenario.Situation.WantsPreparationMarker("raw-commandservice-0f8886de91242f3f"))
+                        Scenario.Situation.MarkPreparation("raw-commandservice-0f8886de91242f3f",d,new RawPreparationMarker0f8886de91242f3f(gun, original.X, original.Y, actor, door.X, door.Y, seat, site.Rack, faction));
                     d.StageReach(gun,(original.X,original.Y));
                     d.StageReach(actor,door);
                     d.AskToFound(seat);

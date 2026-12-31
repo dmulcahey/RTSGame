@@ -10,6 +10,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerd3711b3b8ea4da72();
+
         // Same private request frame as DuelSession. Exercise the production
         // reader, freeze, writer, owner replies and teardown without a socket
         // or changing another test's console or filesystem settings.
@@ -60,6 +62,8 @@ namespace Crossing
         private static void OpenStorageGame(Duel game)
         {
             Require(game.Apply(0,Ready) && game.Apply(1,Ready), "Unable to start recorded solo game");
+            if (Scenario.Situation.WantsPreparationMarker("raw-openstoragegame-d3711b3b8ea4da72"))
+                Scenario.Situation.MarkPreparation("raw-openstoragegame-d3711b3b8ea4da72",game,new RawPreparationMarkerd3711b3b8ea4da72());
             game.Step();
         }
 

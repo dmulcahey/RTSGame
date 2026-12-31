@@ -6,6 +6,10 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker8a8fd837c23bc801(int Seat, int Worker, int Target, int ActiveWorkTicks, bool Tune, int Before, int Stock, int TermsRepairAmount, int TermsRepairCost);
+        internal sealed record RawPreparationMarkerba2b53e1973f030a(int Seat, int Target, int Before, int TermsRepairAmount, int TermsRepairCost, int Stock, bool Tune);
+        internal sealed record RawPreparationMarker104df0674eced96c(int Seat, int Target, int RestoredHealth, int RestoredMaximum, int Stock, int TermsRepairCost);
+
         private static void RidgeRetraining()
         {
             // An unfunded player loses the mining crew on the hostile side
@@ -55,6 +59,8 @@ namespace Crossing
             Require(active.State == Work.Repair && active.RepairId == target &&
                 Actor(d, seat, target).Health == before && d.View(seat).Stock == stock,
                 "Remote or prepaid repair");
+            if (Scenario.Situation.WantsPreparationMarker("raw-repairpulse-8a8fd837c23bc801"))
+                Scenario.Situation.MarkPreparation("raw-repairpulse-8a8fd837c23bc801",d,new RawPreparationMarker8a8fd837c23bc801(seat, worker, target, active.WorkTicks, tune, before, stock, terms.RepairAmount, terms.RepairCost));
             Order(d, seat, Maneuver.Repair, worker, target);
             Require(Actor(d, seat, worker).WorkTicks == active.WorkTicks, "Duplicate order reset repair work");
             if (tune)
@@ -68,6 +74,8 @@ namespace Crossing
             Advance(d, active.WorkTicks - 1);
             Require(Actor(d, seat, target).Health == before && d.View(seat).Stock == stock,
                 "Repair charged or changed HP before the pulse");
+            if (Scenario.Situation.WantsPreparationMarker("raw-repairpulse-ba2b53e1973f030a"))
+                Scenario.Situation.MarkPreparation("raw-repairpulse-ba2b53e1973f030a",d,new RawPreparationMarkerba2b53e1973f030a(seat, target, before, terms.RepairAmount, terms.RepairCost, stock, tune));
             d.Step();
             var restored = Actor(d, seat, target);
             Require(restored.Health == Math.Min(restored.Maximum, before + terms.RepairAmount) &&
@@ -76,6 +84,8 @@ namespace Crossing
             Advance(d, d.Config.RepairTicks - 1);
             Require(Actor(d, seat, target).Health == restored.Health && restored.Health < restored.Maximum,
                 "New repair timing started too early");
+            if (Scenario.Situation.WantsPreparationMarker("raw-repairpulse-104df0674eced96c"))
+                Scenario.Situation.MarkPreparation("raw-repairpulse-104df0674eced96c",d,new RawPreparationMarker104df0674eced96c(seat, target, restored.Health, restored.Maximum, stock, terms.RepairCost));
             d.Step();
             Require(Actor(d, seat, target).Health == Math.Min(restored.Maximum, restored.Health + d.Config.RepairAmount) &&
                 d.View(seat).Stock == stock - terms.RepairCost - d.Config.RepairCost,

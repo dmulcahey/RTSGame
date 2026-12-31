@@ -30,6 +30,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkera8e203ea5d7dc857(int Seat, int Id, int X, int Y);
+
         private const string WatchFieldsSituation="shared-route-watch-fields";
         internal sealed record WatchFieldsInputs(int Tick,int Active,ulong Survey,int CourseX,int CourseY,int[] Workers);
 
@@ -184,6 +186,8 @@ namespace Crossing
         private static void PlaceBridgeCrew(Duel game,int seat,int id,int x,int y)
         {
             Require(RidgeHomestead.CanPlaceCrew(game.View(seat),id,x,y),"Invalid bridge deployment");
+            if (Scenario.Situation.WantsPreparationMarker("raw-placebridgecrew-a8e203ea5d7dc857"))
+                Scenario.Situation.MarkPreparation("raw-placebridgecrew-a8e203ea5d7dc857",game,new RawPreparationMarkera8e203ea5d7dc857(seat, id, x, y));
             Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,id,x,y,flags:OrderFlags.Exact));
         }
 

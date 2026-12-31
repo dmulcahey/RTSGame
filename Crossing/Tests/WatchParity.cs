@@ -6,6 +6,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker9ab27407e2cead22();
+
         // Exercise the same Watch entry point as the player. The
         // reference consumes neither playback time nor observer requests.
         internal static void WatchParity()
@@ -42,6 +44,8 @@ namespace Crossing
                         reference.Think(0);
                         reference.Think(1);
                         Require(reference.AllActiveSeatsReady && reference.Winner < 0, label + " reference stopped");
+                        if (Scenario.Situation.WantsPreparationMarker("raw-watchparity-9ab27407e2cead22"))
+                            Scenario.Situation.MarkPreparation("raw-watchparity-9ab27407e2cead22",reference,new RawPreparationMarker9ab27407e2cead22());
                         reference.Step();
                     }
                     if (expected == 0) return;

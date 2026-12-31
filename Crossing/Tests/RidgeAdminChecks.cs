@@ -9,6 +9,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker84f0eea37bad9eab();
+
         internal static void RidgeAdminV2()
         {
             RoleBindings();
@@ -290,6 +292,8 @@ namespace Crossing
             {
                 var game = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Standard, local, map);
                 Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Outer bridge setup");
+                if (Scenario.Situation.WantsPreparationMarker("raw-ridgeouteredits-84f0eea37bad9eab"))
+                    Scenario.Situation.MarkPreparation("raw-ridgeouteredits-84f0eea37bad9eab",game,new RawPreparationMarker84f0eea37bad9eab());
                 game.Step();
                 return game;
             }

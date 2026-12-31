@@ -8,6 +8,13 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker2a871752ebe67ee8(int Other, int Gun, int Target, int Sx, int Y, int Edge, global::Crossing.Hull Kind, int Bank, int X);
+        internal sealed record RawPreparationMarker291fbb0b9abb5d33(int Other, int Gun, int Target, int Sx, int Y, int Edge, global::Crossing.Hull Kind, int Bank, int X);
+        internal sealed record RawPreparationMarker9ef089d31b5990c9(int Bank, int Gun, int Target, int Edge, bool Legal, global::Crossing.Hull Kind, int Margin);
+        internal sealed record RawPreparationMarkerbbccef7635cdddcc(int Bank, int Carrier, int X, int Y, int Gun, int Edge);
+        internal sealed record RawPreparationMarker1a4c27ea8ecd0b88();
+        internal sealed record RawPreparationMarker0b7156a142032c3f(int Bank, int Gun, int Two, int One);
+
         public static void TacticalTargets()
         {
             RidgeMap? ground=null;
@@ -269,8 +276,12 @@ namespace Crossing
             }
             Require(!d.Apply(other,new Directive(Maneuver.Attack,gun,gun)) &&
                 Actor(d,other,gun).Detail.Deployed,"Rejected attack uprooted a guard");
+            if (Scenario.Situation.WantsPreparationMarker("raw-nearface-2a871752ebe67ee8"))
+                Scenario.Situation.MarkPreparation("raw-nearface-2a871752ebe67ee8",d,new RawPreparationMarker2a871752ebe67ee8(other, gun, target, sx, y, edge, kind, bank, x));
             Order(d,other,Maneuver.Attack,gun,target);
             Require(!Actor(d,other,gun).Detail.Deployed,"Accepted attack retained cover");
+            if (Scenario.Situation.WantsPreparationMarker("raw-nearface-291fbb0b9abb5d33"))
+                Scenario.Situation.MarkPreparation("raw-nearface-291fbb0b9abb5d33",d,new RawPreparationMarker291fbb0b9abb5d33(other, gun, target, sx, y, edge, kind, bank, x));
             d.Step();
             var firing=ShelterPacket(d,other);
             var station=firing.Units.Single(c=>c.Id==gun);
@@ -302,6 +313,8 @@ namespace Crossing
                 RidgeTargeting.CanAttack(report,tower,enemy)==legal &&
                 d.Apply(1-bank,new Directive(Maneuver.Attack,gun,target))==legal,
                 $"Tower preview mismatch {kind} at {margin} mm");
+            if (Scenario.Situation.WantsPreparationMarker("raw-stationarygun-9ef089d31b5990c9"))
+                Scenario.Situation.MarkPreparation("raw-stationarygun-9ef089d31b5990c9",d,new RawPreparationMarker9ef089d31b5990c9(bank, gun, target, edge, legal, kind, margin));
             d.Step();
             Require(ShelterPacket(d,1-bank).Events.Any(e=>e.Source==gun && e.Target==target && e.TX==edge)==legal,
                 $"Tower shot mismatch {kind} at {margin} mm");
@@ -313,6 +326,8 @@ namespace Crossing
             d.Step();
             Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier),
                 "Guard fired through the empty broadside");
+            if (Scenario.Situation.WantsPreparationMarker("raw-turncarrier-bbccef7635cdddcc"))
+                Scenario.Situation.MarkPreparation("raw-turncarrier-bbccef7635cdddcc",d,new RawPreparationMarkerbbccef7635cdddcc(bank, carrier, x, y, gun, edge));
             March(d,bank,carrier,(x,y-CarrierTurn));
             d.Step();
             var report=ShelterPacket(d,1-bank);
@@ -503,6 +518,8 @@ namespace Crossing
                 Require((RidgeActions.Need(v,actor,FieldOp.Sweep,target)=="")==legal &&
                     d.Apply(other,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,target))==legal,
                     $"Sweep preview or order at {margin} mm from {kind}");
+                if (Scenario.Situation.WantsPreparationMarker("raw-sweepface-1a4c27ea8ecd0b88"))
+                    Scenario.Situation.MarkPreparation("raw-sweepface-1a4c27ea8ecd0b88",d,new RawPreparationMarker1a4c27ea8ecd0b88());
                 d.Step();
             }
             var report=ShelterPacket(d,other);
@@ -520,6 +537,8 @@ namespace Crossing
             d.Step();
             Require(!d.Apply(bank,new Directive(Maneuver.Attack,gun,gun)) &&
                 Actor(d,bank,gun).Detail.Mode==FieldOp.Sweep,"Rejected focus interrupted sweep");
+            if (Scenario.Situation.WantsPreparationMarker("raw-cancelsweep-0b7156a142032c3f"))
+                Scenario.Situation.MarkPreparation("raw-cancelsweep-0b7156a142032c3f",d,new RawPreparationMarker0b7156a142032c3f(bank, gun, two, one));
             Order(d,bank,Maneuver.Attack,gun,two);
             var shot=ShelterPacket(d,bank).Units.Single(c=>c.Id==gun);
             Require(shot.Detail.Mode==FieldOp.None && shot.Detail.Charge>0 && shot.AttackId==two &&

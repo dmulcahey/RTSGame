@@ -66,6 +66,30 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkercd0b61ea2e2dbb10(int Worker, int StandX, int StandY, int Y, int Seat, int Site, int CfgRepairTicks, int First, int Branch);
+        internal sealed record RawPreparationMarker18b7fcc3c9a40119(int Seat, int Worker, int Site, int First, int Y, int Branch);
+        internal sealed record RawPreparationMarkerc7ff580da33c2252(int Seat, int First, int Y, int Branch);
+        internal sealed record RawPreparationMarker811016947c0c84a2(int A, int Link, int B, int Seat, int Power, int OperatorId);
+        internal sealed record RawPreparationMarker7b8041bac41fb7bc(int B, int Link, int Power, int A, int OperatorId, int Seat);
+        internal sealed record RawPreparationMarkerac17ceb1a9d61515(int Link, int Power, int B, int A, int OperatorId, int Seat);
+        internal sealed record RawPreparationMarker0e2aa2fdbb5d18d3(int OperatorId, int Seat, int B);
+        internal sealed record RawPreparationMarkerf7e5e1d32089ab6c(int Seat, int Money, int Cost, int First, int Site, global::Crossing.Hull Kind, bool Clinic, int Ticks, int X, int Y);
+        internal sealed record RawPreparationMarker29b185ffb4d178f2(int Ticks, int Seat, int First, int Next, int Ward, int Third, int Enemy, int Far, int Stock, int Gun, int X, int Y);
+        internal sealed record RawPreparationMarker5805a8ae4c42b9bf(int Seat, int Ward, int Next, int Third, int Enemy, int Ticks, int Far, int Stock, int Gun, int First, int X, int Y);
+        internal sealed record RawPreparationMarker4f77fd2a9d38ce13(int Ticks, int Seat, int Far, int Third, int Next, int Stock, int Enemy, int Gun, int First, int Ward, int X, int Y);
+        internal sealed record RawPreparationMarker710b427848f51924(int Seat, int X, int Y, int Ward, int Ticks);
+        internal sealed record RawPreparationMarker44c24093b9771a06(int Seat, int Ward, int Mentor, int X, int Y, int Ticks);
+        internal sealed record RawPreparationMarker11dfa5b6772a721a(int Seat, int Ward, int X, int Y);
+        internal sealed record RawPreparationMarkerd42b1a98f7af6fd9(int Seat, int Medic, int Ward, int Loss, int X, int Y, int Ticks, int First);
+        internal sealed record RawPreparationMarkerfa71f2d5e9c05eba(int Seat, int Cradle, int Rival, int RivalGun, int Vehicle, int X, int Y, int Hall, int Ticks, int Post);
+        internal sealed record RawPreparationMarker8633ba55c6249c19(int Seat, int Vehicle, int BeforeX, int BeforeY, int Post, int Cradle, int Ticks);
+        internal sealed record RawPreparationMarker415fab37655ef193(int DoorId, int DoorX, int DoorY, int Seat, int Guest, int Cradle, int Post);
+        internal sealed record RawPreparationMarkerd8f6541dab1f644d(int Rival, int Worker, int DoorX, int DoorY, int Seat, int Officer, int X, int Money, int Gun, int Y);
+        internal sealed record RawPreparationMarker457e057e5a8d76aa(int Seat, int Officer, int Rival, int Worker, int Money, int X, int Y, int DoorX, int DoorY);
+        internal sealed record RawPreparationMarker1307a0e4683479d2(int Seat, int Worker, int Rival, int Money, int X, int Y, int DoorX, int DoorY, int Officer);
+        internal sealed record RawPreparationMarker9e34b632d51b8155(int CapturedId, int X, int Y, int Rival, int DoorX, int DoorY, int Seat, int Officer, int VStock);
+        internal sealed record RawPreparationMarkerd968084c91875906(int Rival, int Healthy, int DoorX, int DoorY, int Seat, int VStock, int Officer);
+
         private enum CivicMember { CivicBuildersHousehold, CivicBuildersIndependent, CivicPriority, CivicPower1, CivicPower2, CivicSharing, CivicReserveClinic, CivicReserveWard, CivicWard, CivicCradle, CivicBailiff, CivicHallExit }
 
         internal static System.Collections.Generic.IEnumerable<Checks.Family> CivicFamilies()
@@ -439,10 +463,14 @@ namespace Crossing
                 Require(Actor(d, seat, donor).Detail.Partner == 0 && !Actor(d, seat, donor).Detail.Offline,
                     "Unstaffed shift retained a partner in the next grid forecast");
             Require(Actor(d, seat, worker).Detail.Mode == FieldOp.None, "Operator remained double-booked");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicpower-cd0b61ea2e2dbb10"))
+                Scenario.Situation.MarkPreparation("raw-civicpower-cd0b61ea2e2dbb10",d,new RawPreparationMarkercd0b61ea2e2dbb10(worker, stand.X, stand.Y, y, seat, site, cfg.RepairTicks, first, branch));
             d.StageReach(worker, (stand.X + 4200, stand.Y + Math.Sign(stand.Y - y) * 3500));
             CivicAction(d, seat, site, FieldOp.Service, worker);
             Require(Actor(d, seat, worker).State == Work.Move && Actor(d, seat, site).Detail.Left == cfg.RepairTicks,
                 "No physical approach");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicpower-18b7fcc3c9a40119"))
+                Scenario.Situation.MarkPreparation("raw-civicpower-18b7fcc3c9a40119",d,new RawPreparationMarker18b7fcc3c9a40119(seat, worker, site, first, y, branch));
             Order(d, seat, Maneuver.Stop, worker);
             Require(Actor(d, seat, site).Detail.Target == 0, "Operator stop leaked a shift");
             CivicAction(d, seat, site, FieldOp.Service, worker);
@@ -450,6 +478,8 @@ namespace Crossing
             d.StrikeSite(site);
             d.Step();
             Require(Actor(d, seat, worker).Detail.Mode == FieldOp.None, "Dead clinic stranded its crew");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicpower-c7ff580da33c2252"))
+                Scenario.Situation.MarkPreparation("raw-civicpower-c7ff580da33c2252",d,new RawPreparationMarkerc7ff580da33c2252(seat, first, y, branch));
             int replacement = d.CivicFixture(seat, Hull.Clinic, first, y);
             Require(Actor(d, seat, replacement).Detail.Charge == 0 && d.View(seat).Doctrine == branch,
                 "Rebuilt clinic inherited stored power");
@@ -479,19 +509,27 @@ namespace Crossing
                 preview.Units.Single(c => c.Id == link).Detail.Partner == a &&
                 preview.PowerDemand == 5 * d.Config.ClinicPower && preview.PowerUsed == 3 * d.Config.ClinicPower,
                 "One donated circuit reached more than one borrower");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicsharing-811016947c0c84a2"))
+                Scenario.Situation.MarkPreparation("raw-civicsharing-811016947c0c84a2",d,new RawPreparationMarker811016947c0c84a2(a, link, b, seat, power, operatorId));
             d.Step();
             Require(d.CivicCircuit(a) == (true, link) && d.CivicCircuit(b) == (false, 0) &&
                 d.CivicCircuit(link) == (false, a), "Simulation disagreed with the grid preview");
             CivicAction(d, seat, a, FieldOp.StandDown);
             Require(Actor(d, seat, b).Detail.Partner == link && d.CivicCircuit(b) == (false, 0),
                 "Reassignment mutated the last authoritative tick");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicsharing-7b8041bac41fb7bc"))
+                Scenario.Situation.MarkPreparation("raw-civicsharing-7b8041bac41fb7bc",d,new RawPreparationMarker7b8041bac41fb7bc(b, link, power, a, operatorId, seat));
             d.Step();
             Require(d.CivicCircuit(b) == (true, link), "Freed donor could not serve a waiting clinic");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicsharing-ac17ceb1a9d61515"))
+                Scenario.Situation.MarkPreparation("raw-civicsharing-ac17ceb1a9d61515",d,new RawPreparationMarkerac17ceb1a9d61515(link, power, b, a, operatorId, seat));
             d.StrikeSite(link);
             d.StrikeSite(power);
             d.Step();
             Require(d.CivicCircuit(b) == (false, 0) && d.CivicCircuit(a) == (true, 0),
                 "Disconnected clinics exchanged capacity");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicsharing-0e2aa2fdbb5d18d3"))
+                Scenario.Situation.MarkPreparation("raw-civicsharing-0e2aa2fdbb5d18d3",d,new RawPreparationMarker0e2aa2fdbb5d18d3(operatorId, seat, b));
             d.StrikeSite(operatorId);
             d.Step();
             Require(Actor(d, seat, b).Detail.Mode == FieldOp.None && d.CivicCircuit(b) == (true, 0),
@@ -571,6 +609,8 @@ namespace Crossing
             Require(v.Stock == money && v.KeepAlloy == money && held.Standby == Standby.Budget &&
                 held.Detail.Left == 1 && Actor(d, seat, first).Health == 12 &&
                 Actor(d, seat, first).Crew.Replacements == 0, $"{kind} spent the alloy reserve");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicreserve-f7e5e1d32089ab6c"))
+                Scenario.Situation.MarkPreparation("raw-civicreserve-f7e5e1d32089ab6c",d,new RawPreparationMarkerf7e5e1d32089ab6c(seat, money, cost, first, site, kind, clinic, ticks, x, y));
             Order(d, seat, Maneuver.Reserve, 0, money - cost);
             d.Step();
             Require(d.View(seat).Stock == money - cost && Actor(d, seat, first).Crew.Replacements == 4 &&
@@ -656,14 +696,20 @@ namespace Crossing
             CivicAction(d, seat, ward, FieldOp.Deploy);
             Advance(d, ticks - 1);
             Require(!Actor(d, seat, ward).Detail.Deployed, "Ward cover without setup time");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-29b185ffb4d178f2"))
+                Scenario.Situation.MarkPreparation("raw-civicward-29b185ffb4d178f2",d,new RawPreparationMarker29b185ffb4d178f2(ticks, seat, first, next, ward, third, enemy, far, stock, gun, x, y));
             Advance(d, ticks);
             Require(Actor(d, seat, first).Crew.Replacements == 4 && Actor(d, seat, next).Health == 12 &&
                 Actor(d, seat, ward).Veteran > 0, "Single case or paid qualification");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-5805a8ae4c42b9bf"))
+                Scenario.Situation.MarkPreparation("raw-civicward-5805a8ae4c42b9bf",d,new RawPreparationMarker5805a8ae4c42b9bf(seat, ward, next, third, enemy, ticks, far, stock, gun, first, x, y));
             d.Step();
             var onDuty = Actor(d, seat, ward);
             Require(onDuty.Detail.Target == next && onDuty.Detail.Partner == third &&
                 Actor(d, enemy, ward).Detail.Target == 0 && Actor(d, enemy, ward).Detail.Partner == 0,
                 "Dual triage or private patient identities");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-4f77fd2a9d38ce13"))
+                Scenario.Situation.MarkPreparation("raw-civicward-4f77fd2a9d38ce13",d,new RawPreparationMarker4f77fd2a9d38ce13(ticks, seat, far, third, next, stock, enemy, gun, first, ward, x, y));
             Advance(d, ticks - 1);
             Require(Actor(d, seat, far).Health == 5 && Actor(d, seat, third).Crew.Replacements == 4 &&
                 Actor(d, seat, next).Crew.Replacements == 4 && d.View(seat).Stock == stock - 3 * d.Config.RepairCost,
@@ -679,6 +725,8 @@ namespace Crossing
                 var injured = Actor(d, seat, ward);
                 Require(injured.Crew.Members == 1 && injured.Crew.Originals == 1 - loss,
                     "Full turnover failed to remove a controller");
+                if (Scenario.Situation.WantsPreparationMarker("raw-civicward-d42b1a98f7af6fd9"))
+                    Scenario.Situation.MarkPreparation("raw-civicward-d42b1a98f7af6fd9",d,new RawPreparationMarkerd42b1a98f7af6fd9(seat, medic, ward, loss, x, y, ticks, first));
                 Order(d, seat, Maneuver.Repair, medic, ward);
                 Until(d, 90, () => Actor(d, seat, ward).Health == d.Config.Hits(Hull.Ward), "Ward recovery");
                 var crew = Actor(d, seat, ward).Crew;
@@ -701,12 +749,16 @@ namespace Crossing
             Advance(d, ticks);
             Require(Actor(d, seat, ward).Detail.Target == other && Actor(d, seat, ward).Detail.Partner == 0,
                 "A new controller inherited the original's dual qualification");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-710b427848f51924"))
+                Scenario.Situation.MarkPreparation("raw-civicward-710b427848f51924",d,new RawPreparationMarker710b427848f51924(seat, x, y, ward, ticks));
             int mentor = d.CivicFixture(seat, Hull.Ward, x + 14000, y);
             d.CivicFixture(seat, Hull.Worker, x + 26000, y, 12);
             CivicAction(d, seat, mentor, FieldOp.Deploy);
             Until(d, 10, () => Actor(d, seat, mentor).Veteran > 0, "Mentor never qualified");
             Advance(d, d.Config.WorksSeat - 1);
             Require(!Actor(d, seat, ward).Detail.Fitted, "Immediate qualification transfer");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-44c24093b9771a06"))
+                Scenario.Situation.MarkPreparation("raw-civicward-44c24093b9771a06",d,new RawPreparationMarker44c24093b9771a06(seat, ward, mentor, x, y, ticks));
             d.Step();
             Require(ShelterPacket(d, seat).Units.Single(c => c.Id == ward).Detail.Fitted,
                 "Replacement did not complete an apprenticeship");
@@ -716,6 +768,8 @@ namespace Crossing
             Advance(d, ticks);
             Require(Actor(d, seat, left).Crew.Replacements == 4 && Actor(d, seat, right).Crew.Replacements == 4,
                 "Trained replacements could not treat two cases without the mentor");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicward-11dfa5b6772a721a"))
+                Scenario.Situation.MarkPreparation("raw-civicward-11dfa5b6772a721a",d,new RawPreparationMarker11dfa5b6772a721a(seat, ward, x, y));
             March(d, seat, ward, (x - 1000, y));
             Require(!Actor(d, seat, ward).Detail.Deployed && Actor(d, seat, ward).Detail.Fitted,
                 "March failed to clear cover or erased an earned qualification");
@@ -784,6 +838,8 @@ namespace Crossing
             CivicAction(d, seat, cradle, FieldOp.BridgeKit, hall);
             Advance(d, ticks);
             Require(Actor(d, seat, cradle).Detail.Fitted, "No bridge refit");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civiccradle-fa71f2d5e9c05eba"))
+                Scenario.Situation.MarkPreparation("raw-civiccradle-fa71f2d5e9c05eba",d,new RawPreparationMarkerfa71f2d5e9c05eba(seat, cradle, rival, rivalGun, vehicle, x, y, hall, ticks, post));
             Order(d, seat, Maneuver.Stop, cradle);
             Require(Actor(d, seat, cradle).Detail.Fitted, "Lost a paid bridge kit on stop");
             CivicShot(d, rival, rivalGun, vehicle);
@@ -810,6 +866,8 @@ namespace Crossing
             Require(saved.State == Work.Move && !saved.RouteHeld && saved.Crew.Lineage == before.Crew.Lineage &&
                 saved.Crew.Replacements == 4 && saved.X == before.X && saved.Y == before.Y &&
                 d.View(seat).Stock == money - d.Config.RepairCost, "Rescue teleport, charge or identity");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civiccradle-8633ba55c6249c19"))
+                Scenario.Situation.MarkPreparation("raw-civiccradle-8633ba55c6249c19",d,new RawPreparationMarker8633ba55c6249c19(seat, vehicle, before.X, before.Y, post, cradle, ticks));
             Until(d, 100, () => Actor(d, seat, vehicle).State == Work.Idle, "No rescue egress");
             Require(!At(Actor(d, seat, vehicle), (before.X, before.Y)), "Cradle did not retrieve the vehicle");
             var exit = new RidgeSite(Actor(d, seat, post)).Exit(0);
@@ -825,6 +883,8 @@ namespace Crossing
             Advance(d, ticks);
             Require(d.View(seat).Residents.Single().Id == guest && d.View(seat).Evacuated == 0 &&
                 Actor(d, seat, cradle).Detail.Offline, "Closed exits released the passenger or lost their ramp");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civiccradle-415fab37655ef193"))
+                Scenario.Situation.MarkPreparation("raw-civiccradle-415fab37655ef193",d,new RawPreparationMarker415fab37655ef193(door.Id, door.X, door.Y, seat, guest, cradle, post));
             d.StrikeSite(door.Id);
             d.Step();
             Require(At(Actor(d, seat, guest), (door.X, door.Y)), "Evacuation bypassed the only clear exit");
@@ -910,6 +970,8 @@ namespace Crossing
             d.Step();
             Require(Actor(d, seat, officer).Detail.Mode == FieldOp.None && d.View(seat).Stock == money,
                 "Plant followed a departing target");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicbailiff-d8f6541dab1f644d"))
+                Scenario.Situation.MarkPreparation("raw-civicbailiff-d8f6541dab1f644d",d,new RawPreparationMarkerd8f6541dab1f644d(rival, worker, door.X, door.Y, seat, officer, x, money, gun, y));
             March(d, rival, worker, door);
             Until(d, 10, () => Actor(d, rival, worker).State == Work.Idle, "Return to blocked exit");
             CivicAction(d, seat, officer, FieldOp.Dislodge, worker);
@@ -921,12 +983,16 @@ namespace Crossing
             money -= d.Config.RepairCost;
             CivicShot(d, rival, gun, officer);
             Require(Actor(d, seat, officer).Health > 50, "Expected a hit above pre-repair health");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicbailiff-457e057e5a8d76aa"))
+                Scenario.Situation.MarkPreparation("raw-civicbailiff-457e057e5a8d76aa",d,new RawPreparationMarker457e057e5a8d76aa(seat, officer, rival, worker, money, x, y, door.X, door.Y));
             Advance(d, d.Config.CaptureTicks);
             Require(Actor(d, seat, officer).Detail.Mode == FieldOp.None && Actor(d, rival, worker).Seat == rival &&
                 d.View(seat).Stock == money, "Bailiff transferred under fire");
             CivicAction(d, seat, officer, FieldOp.Dislodge, worker);
             Advance(d, d.Config.CaptureTicks - 1);
             Require(Actor(d, rival, worker).Seat == rival, "Early Bailiff transfer");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicbailiff-1307a0e4683479d2"))
+                Scenario.Situation.MarkPreparation("raw-civicbailiff-1307a0e4683479d2",d,new RawPreparationMarker1307a0e4683479d2(seat, worker, rival, money, x, y, door.X, door.Y, officer));
             d.Step();
             var v = ShelterPacket(d, seat);
             var captured = v.Units.Single(c => c.Crew.Lineage == worker);
@@ -934,11 +1000,15 @@ namespace Crossing
                 d.View(rival).Units.All(c => c.Id != worker) && d.View(rival).HonourRoll.All(c => c.Lineage != worker) &&
                 v.Stock == money - RidgeGrid.CaptureCost(d.Config.Price(Hull.Worker), d.Config),
                 "Captured unit duplicated, healed or unpaid");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicbailiff-9e34b632d51b8155"))
+                Scenario.Situation.MarkPreparation("raw-civicbailiff-9e34b632d51b8155",d,new RawPreparationMarker9e34b632d51b8155(captured.Id, x, y, rival, door.X, door.Y, seat, officer, v.Stock));
             d.StageReach(captured.Id, (x, y - 15000));
             int healthy = d.CivicFixture(rival, Hull.Worker, door.X, door.Y);
             CivicAction(d, seat, officer, FieldOp.Dislodge, healthy);
             Advance(d, d.Config.CaptureTicks);
             Require(Actor(d, rival, healthy).State == Work.Move, "Fit obstruction should move without conversion");
+            if (Scenario.Situation.WantsPreparationMarker("raw-civicbailiff-d968084c91875906"))
+                Scenario.Situation.MarkPreparation("raw-civicbailiff-d968084c91875906",d,new RawPreparationMarkerd968084c91875906(rival, healthy, door.X, door.Y, seat, v.Stock, officer));
             Advance(d, 70);
             Require(!At(Actor(d, rival, healthy), door) && d.View(seat).Stock == v.Stock, "Bailiff displacement or price");
             CivicAction(d, seat, officer, FieldOp.Dislodge, healthy, false);

@@ -19,7 +19,8 @@ namespace Crossing
                 string Boundary, Func<Duel, object, bool> AtBoundary, Func<object,int> HistoryInputs,
                 Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale, bool CaptureTimeline = false,
                 Func<(Duel Game, object Values)>? CaptureOriginal = null, bool AssertionTrace = false, bool MarkerCapture = false, bool InheritedCapture = false,
-                Func<object,object>? MarkerLocals = null);
+                Func<object,object>? MarkerLocals = null,
+                Func<OpeningInputs,PreparationTimeline,JsonElement,object>? MarkerInputs = null);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
@@ -688,6 +689,202 @@ namespace Crossing
                     "After exact ordinary preparation; before next original test operation", assertionTrace:true));
                 recipes.Add("detector-service-arm-1", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-1",
                     "After exact ordinary preparation; before next original test operation", assertionTrace:true));
+                recipes.Add("engineering-paid-bridge-before-interruption", DefineTimeline<global::Crossing.DuelChecks.PreparationMarker8e9273f06823>("engineering-paid-bridge-before-interruption",
+                    "Require(d.View(1).Passages[field].Left == 1 && d.View(1).Layout.OpenMask.IsEmpty,\n                \"New bridge was not one tick short of opening at interruption\");", markerCapture:true));
+                recipes.Add("engineering-paid-bridge-before-reopen", DefineTimeline<global::Crossing.DuelChecks.PreparationMarker0765280bebaa>("engineering-paid-bridge-before-reopen",
+                    "Require(d.View(0).Stock == 880 && d.View(0).Passages[field].Left == 1 &&\n                d.View(0).Layout.OpenMask.IsEmpty, \"New bridge inherited old progress\");", markerCapture:true));
+                recipes.Add("raw-beachconvoy-37053415b3658e62", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker37053415b3658e62>("raw-beachconvoy-37053415b3658e62",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-commandservice-0f8886de91242f3f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0f8886de91242f3f>("raw-commandservice-0f8886de91242f3f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicpower-cd0b61ea2e2dbb10", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkercd0b61ea2e2dbb10>("raw-civicpower-cd0b61ea2e2dbb10",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicpower-18b7fcc3c9a40119", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker18b7fcc3c9a40119>("raw-civicpower-18b7fcc3c9a40119",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicpower-c7ff580da33c2252", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerc7ff580da33c2252>("raw-civicpower-c7ff580da33c2252",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicsharing-811016947c0c84a2", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker811016947c0c84a2>("raw-civicsharing-811016947c0c84a2",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicsharing-7b8041bac41fb7bc", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker7b8041bac41fb7bc>("raw-civicsharing-7b8041bac41fb7bc",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicsharing-ac17ceb1a9d61515", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerac17ceb1a9d61515>("raw-civicsharing-ac17ceb1a9d61515",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicsharing-0e2aa2fdbb5d18d3", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0e2aa2fdbb5d18d3>("raw-civicsharing-0e2aa2fdbb5d18d3",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicreserve-f7e5e1d32089ab6c", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerf7e5e1d32089ab6c>("raw-civicreserve-f7e5e1d32089ab6c",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-29b185ffb4d178f2", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker29b185ffb4d178f2>("raw-civicward-29b185ffb4d178f2",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-5805a8ae4c42b9bf", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker5805a8ae4c42b9bf>("raw-civicward-5805a8ae4c42b9bf",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-4f77fd2a9d38ce13", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker4f77fd2a9d38ce13>("raw-civicward-4f77fd2a9d38ce13",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-710b427848f51924", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker710b427848f51924>("raw-civicward-710b427848f51924",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-44c24093b9771a06", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker44c24093b9771a06>("raw-civicward-44c24093b9771a06",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-11dfa5b6772a721a", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker11dfa5b6772a721a>("raw-civicward-11dfa5b6772a721a",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicward-d42b1a98f7af6fd9", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerd42b1a98f7af6fd9>("raw-civicward-d42b1a98f7af6fd9",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civiccradle-fa71f2d5e9c05eba", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerfa71f2d5e9c05eba>("raw-civiccradle-fa71f2d5e9c05eba",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civiccradle-8633ba55c6249c19", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker8633ba55c6249c19>("raw-civiccradle-8633ba55c6249c19",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civiccradle-415fab37655ef193", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker415fab37655ef193>("raw-civiccradle-415fab37655ef193",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicbailiff-d8f6541dab1f644d", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerd8f6541dab1f644d>("raw-civicbailiff-d8f6541dab1f644d",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicbailiff-457e057e5a8d76aa", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker457e057e5a8d76aa>("raw-civicbailiff-457e057e5a8d76aa",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicbailiff-1307a0e4683479d2", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker1307a0e4683479d2>("raw-civicbailiff-1307a0e4683479d2",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicbailiff-9e34b632d51b8155", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker9e34b632d51b8155>("raw-civicbailiff-9e34b632d51b8155",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-civicbailiff-d968084c91875906", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerd968084c91875906>("raw-civicbailiff-d968084c91875906",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-understoryfire-ec0709b22ddec37c", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerec0709b22ddec37c>("raw-understoryfire-ec0709b22ddec37c",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-understoryfire-d481f75011d5e5a8", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerd481f75011d5e5a8>("raw-understoryfire-d481f75011d5e5a8",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-forestcontact-3b10e15677f483a4", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker3b10e15677f483a4>("raw-forestcontact-3b10e15677f483a4",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-estuaryai-61b58d5b934e0c05", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker61b58d5b934e0c05>("raw-estuaryai-61b58d5b934e0c05",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-farshoreservices-c7b0c69ca777ff86", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerc7b0c69ca777ff86>("raw-farshoreservices-c7b0c69ca777ff86",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-farshoreservices-dc05323bce41f19c", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerdc05323bce41f19c>("raw-farshoreservices-dc05323bce41f19c",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-faceonmove-e5529acaca158b78", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere5529acaca158b78>("raw-faceonmove-e5529acaca158b78",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-crestsight-e4e172cce39c8174", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere4e172cce39c8174>("raw-crestsight-e4e172cce39c8174",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-scoutapproach-411939a6725b4e07", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker411939a6725b4e07>("raw-scoutapproach-411939a6725b4e07",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-mobileservice-08b1b7c73e854ce7", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker08b1b7c73e854ce7>("raw-mobileservice-08b1b7c73e854ce7",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-fieldreports-603aedaaaa67bd4c", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker603aedaaaa67bd4c>("raw-fieldreports-603aedaaaa67bd4c",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-frontiersurvey-b0f34f37e2f297ab", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerb0f34f37e2f297ab>("raw-frontiersurvey-b0f34f37e2f297ab",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-countervolley-7f76ac561db9e514", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker7f76ac561db9e514>("raw-countervolley-7f76ac561db9e514",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-countervolley-ea33efccc2555ccf", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerea33efccc2555ccf>("raw-countervolley-ea33efccc2555ccf",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-depotraid-e8882bc412da0eba", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere8882bc412da0eba>("raw-depotraid-e8882bc412da0eba",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-concoursecheck-e8c0708708e94594", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere8c0708708e94594>("raw-concoursecheck-e8c0708708e94594",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-concoursecheck-4a36aa2cc79e852f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker4a36aa2cc79e852f>("raw-concoursecheck-4a36aa2cc79e852f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-partialliftcheck-800d12bd76eb87ca", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker800d12bd76eb87ca>("raw-partialliftcheck-800d12bd76eb87ca",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-partialliftcheck-72b0a6feba0c7df1", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker72b0a6feba0c7df1>("raw-partialliftcheck-72b0a6feba0c7df1",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-partialliftcheck-62c9c838ba538c14", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker62c9c838ba538c14>("raw-partialliftcheck-62c9c838ba538c14",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-localrecoverycheck-3336205df4e2be02", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker3336205df4e2be02>("raw-localrecoverycheck-3336205df4e2be02",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-localrecoverycheck-44559ad8808a67f9", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker44559ad8808a67f9>("raw-localrecoverycheck-44559ad8808a67f9",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-relocatedsurveycheck-c363e797f3710f51", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerc363e797f3710f51>("raw-relocatedsurveycheck-c363e797f3710f51",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-openstoragegame-d3711b3b8ea4da72", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerd3711b3b8ea4da72>("raw-openstoragegame-d3711b3b8ea4da72",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-commitroster-8d698d0fe3ae651d", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker8d698d0fe3ae651d>("raw-commitroster-8d698d0fe3ae651d",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-portdenialbank-71ef736ad636eda3", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker71ef736ad636eda3>("raw-portdenialbank-71ef736ad636eda3",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reachharvest-4ed23e2fd93eb7f1", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker4ed23e2fd93eb7f1>("raw-reachharvest-4ed23e2fd93eb7f1",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reachharvest-e0e4163bea694ba2", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere0e4163bea694ba2>("raw-reachharvest-e0e4163bea694ba2",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reachharvest-f2ec74a8421f7595", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerf2ec74a8421f7595>("raw-reachharvest-f2ec74a8421f7595",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reachharvest-cb95ad5ed2d0e535", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkercb95ad5ed2d0e535>("raw-reachharvest-cb95ad5ed2d0e535",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reachharvest-e20821487c159b77", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere20821487c159b77>("raw-reachharvest-e20821487c159b77",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-reactioncadence-a11eeb3cbe32d928", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkera11eeb3cbe32d928>("raw-reactioncadence-a11eeb3cbe32d928",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-blockedturn-a17623a9c9ddfa21", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkera17623a9c9ddfa21>("raw-blockedturn-a17623a9c9ddfa21",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-ridgeouteredits-84f0eea37bad9eab", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker84f0eea37bad9eab>("raw-ridgeouteredits-84f0eea37bad9eab",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-ridgeproduction-12e83391f5fa0ee4", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker12e83391f5fa0ee4>("raw-ridgeproduction-12e83391f5fa0ee4",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-escortchecks-e9ca3daffa98820a", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkere9ca3daffa98820a>("raw-escortchecks-e9ca3daffa98820a",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-escortchecks-89f0fa61098d851d", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker89f0fa61098d851d>("raw-escortchecks-89f0fa61098d851d",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-runfieldprojects-9673f79d074b94fc", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker9673f79d074b94fc>("raw-runfieldprojects-9673f79d074b94fc",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-gridopponentchecks-0e967174537e98de", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0e967174537e98de>("raw-gridopponentchecks-0e967174537e98de",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-gridopponentchecks-52ba504a09b500f6", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker52ba504a09b500f6>("raw-gridopponentchecks-52ba504a09b500f6",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-magazinechecks-4ec79b9b7dc75f7f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker4ec79b9b7dc75f7f>("raw-magazinechecks-4ec79b9b7dc75f7f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-courierterms-9a4d998d74139b67", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker9a4d998d74139b67>("raw-courierterms-9a4d998d74139b67",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-courierterms-5771552a0f6b2e3d", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker5771552a0f6b2e3d>("raw-courierterms-5771552a0f6b2e3d",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-courierduty-c98212da68dc6790", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerc98212da68dc6790>("raw-courierduty-c98212da68dc6790",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-repairpulse-8a8fd837c23bc801", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker8a8fd837c23bc801>("raw-repairpulse-8a8fd837c23bc801",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-repairpulse-ba2b53e1973f030a", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerba2b53e1973f030a>("raw-repairpulse-ba2b53e1973f030a",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-repairpulse-104df0674eced96c", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker104df0674eced96c>("raw-repairpulse-104df0674eced96c",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-shelterfirechecks-b90cd02232012e5f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerb90cd02232012e5f>("raw-shelterfirechecks-b90cd02232012e5f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-trappedresident-ff6436f2975bbb00", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerff6436f2975bbb00>("raw-trappedresident-ff6436f2975bbb00",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-trappedresident-0f2ae0ffad22bb1f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0f2ae0ffad22bb1f>("raw-trappedresident-0f2ae0ffad22bb1f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-freememory-2956ee5dbce55f22", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker2956ee5dbce55f22>("raw-freememory-2956ee5dbce55f22",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-freememory-f49fad3b741a2f7a", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerf49fad3b741a2f7a>("raw-freememory-f49fad3b741a2f7a",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-rememberscreen-0a59e303de612e7a", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0a59e303de612e7a>("raw-rememberscreen-0a59e303de612e7a",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-capacitystart-1c444eb9b0bad3de", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker1c444eb9b0bad3de>("raw-capacitystart-1c444eb9b0bad3de",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-scenariopolling-f3a87ff9afebdf3e", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerf3a87ff9afebdf3e>("raw-scenariopolling-f3a87ff9afebdf3e",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-scopeeffects-8cf5418ccb5adb31", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker8cf5418ccb5adb31>("raw-scopeeffects-8cf5418ccb5adb31",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-scopeeffects-3c1dcaa546eea3f0", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker3c1dcaa546eea3f0>("raw-scopeeffects-3c1dcaa546eea3f0",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-placebridgecrew-a8e203ea5d7dc857", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkera8e203ea5d7dc857>("raw-placebridgecrew-a8e203ea5d7dc857",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-specialistbridge-8c05246f7775dcce", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker8c05246f7775dcce>("raw-specialistbridge-8c05246f7775dcce",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-guardsight-7947522faa734cef", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker7947522faa734cef>("raw-guardsight-7947522faa734cef",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-nearface-2a871752ebe67ee8", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker2a871752ebe67ee8>("raw-nearface-2a871752ebe67ee8",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-nearface-291fbb0b9abb5d33", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker291fbb0b9abb5d33>("raw-nearface-291fbb0b9abb5d33",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-stationarygun-9ef089d31b5990c9", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker9ef089d31b5990c9>("raw-stationarygun-9ef089d31b5990c9",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-turncarrier-bbccef7635cdddcc", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkerbbccef7635cdddcc>("raw-turncarrier-bbccef7635cdddcc",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-sweepface-1a4c27ea8ecd0b88", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker1a4c27ea8ecd0b88>("raw-sweepface-1a4c27ea8ecd0b88",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-cancelsweep-0b7156a142032c3f", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker0b7156a142032c3f>("raw-cancelsweep-0b7156a142032c3f",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-watchparity-9ab27407e2cead22", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker9ab27407e2cead22>("raw-watchparity-9ab27407e2cead22",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-fellterms-904abcc7080038c1", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker904abcc7080038c1>("raw-fellterms-904abcc7080038c1",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-checkworksrecovery-10f65c086636fbf6", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker10f65c086636fbf6>("raw-checkworksrecovery-10f65c086636fbf6",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("raw-checkworksrecovery-a384de63518d4c86", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarkera384de63518d4c86>("raw-checkworksrecovery-a384de63518d4c86",
+                    "After original assertion before next original world operation", markerCapture:true));
+                recipes.Add("shelter-last-worker-before-admission", DefineTimeline<global::Crossing.DuelChecks.ShelterLastWorkerMarkerOutputs>("shelter-last-worker-before-admission",
+                    "After original last-worker Door staging; before Shelter order", markerCapture:true));
                 return recipes;
             }
 
@@ -863,7 +1060,6 @@ namespace Crossing
                 internal bool ShouldAuthor(string id) => Author && (captureTargets == null || captureTargets.Contains(id));
                 internal bool Captures(string id) => captureTargets?.Contains(id) == true;
                 internal readonly HashSet<string> Used = new(StringComparer.Ordinal);
-                internal readonly HashSet<string> Observed = new(StringComparer.Ordinal);
                 internal readonly Dictionary<MatchRecording, (string Id, int Index, Endpoint Start)> Active = new();
                 internal readonly List<(string Id, Endpoint Start, Endpoint End, int Commands)> Results = new();
 
@@ -881,16 +1077,6 @@ namespace Crossing
                     }
                     Used.Add(id);
                     Active.Add(recording, (id, recording.InputCount, State(game, Details(ResolveRecipe(id), values))));
-                }
-
-                internal void Mark(string id,Duel game,object values,MatchRecording recording)
-                {
-                    if (capture == null || !Captures(id) || !ResolveRecipe(id).MarkerCapture ||
-                        Used.Contains(id) || !ResolveRecipe(id).AtBoundary(game,values))
-                        throw new InvalidDataException($"Missing, duplicate or invalid named preparation marker {id}.");
-                    SavePreparedCut(id,Path.Combine(capture,id),game,values,recording,save:true);
-                    Used.Add(id);
-                    Observed.Add(id);
                 }
 
                 internal void Branch(string id, Duel game, string mode)
@@ -936,13 +1122,13 @@ namespace Crossing
                 // Keep each channel independent so a redacted packet mismatch
                 // cannot be mistaken for an order or authoritative-state change.
                 internal sealed record Endpoint(string Payload, string World, string Knowledge, string Reports);
-                private static Endpoint State(Duel game, byte[] extra, bool valid = true)
+                internal static Endpoint State(Duel game, byte[] extra, bool valid = true)
                 {
                     using var bytes = new MemoryStream();
                     using var writer = new BinaryWriter(bytes, Encoding.UTF8, true);
                     // The invalid-state tests supply their own ordered row projection.
                     // Bind knowledge to that projection without forging a playable checkpoint.
-                    string state = valid ? Hash(game.SaveState()) : Hash(extra);
+                    string state = valid ? Convert.ToHexString(MatchRecording.Fingerprint(game)) : Hash(extra);
                     var mark = new MatchMark(game.Tick, 0, Convert.FromHexString(state), null);
                     var window = MatchKnowledge.Window(game, mark);
                     writer.Write(window.WindowBytes);
@@ -1040,7 +1226,7 @@ namespace Crossing
                 try
                 {
                     Checks.RepeatCase(selection.Suite, selection.Name);
-                    if (!run.Used.SetEquals(selection.Ids) || run.Active.Count != 0 || run.Results.Count < selection.Ids.Count - run.Observed.Count)
+                    if (!run.Used.SetEquals(selection.Ids) || run.Active.Count != 0 || run.Results.Count < selection.Ids.Count)
                         throw new InvalidDataException($"Missing required transition in {key}.");
                     return run;
                 }
@@ -1067,7 +1253,8 @@ namespace Crossing
                     string folder = Path.Combine("Tests","Fixtures","Situations",id);
                     return !Directory.Exists(folder) && !File.Exists(folder);
                 }).ToHashSet(StringComparer.Ordinal);
-                if (targets.Count == 0 || !targets.All(id => ResolveRecipe(id).CaptureTimeline))
+                if (targets.Count == 0 || !targets.All(id => ResolveRecipe(id).CaptureTimeline &&
+                    !ResolveRecipe(id).MarkerCapture))
                     throw new InvalidDataException("Unsupported or empty provisional preparation scope.");
                 string final = Path.GetFullPath(destination);
                 if (Directory.Exists(final) || File.Exists(final))
@@ -1075,14 +1262,11 @@ namespace Crossing
                 string pending = NewFolder("fixture-captures", Path.GetDirectoryName(final));
                 try
                 {
-                    using var observation = targets.Any(id => ResolveRecipe(id).MarkerCapture)
-                        ? SemanticSetup.BeginCapture(multiple:true) : null;
                     var result = RunCase(key, selection, true, pending, targets);
                     // A green original assertion-bearing execution is required
                     // before these prepared cuts become a candidate output.
                     Directory.Move(pending, final);
-                    string markers = result.Observed.Count == 0 ? "" : $" markers={result.Observed.Count}";
-                    Console.WriteLine($"CAPTURED {key} branches={result.Results.Count} commands={result.Results.Sum(r => r.Commands)}{markers}");
+                    Console.WriteLine($"CAPTURED {key} branches={result.Results.Count} commands={result.Results.Sum(r => r.Commands)}");
                 }
                 catch
                 {

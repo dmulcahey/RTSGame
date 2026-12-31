@@ -5,6 +5,12 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker4ed23e2fd93eb7f1(int Seat, int Worker);
+        internal sealed record RawPreparationMarkere0e4163bea694ba2(int Worker, int Seat);
+        internal sealed record RawPreparationMarkerf2ec74a8421f7595(int Worker, int Seat);
+        internal sealed record RawPreparationMarkercb95ad5ed2d0e535(int Seat, int Worker);
+        internal sealed record RawPreparationMarkere20821487c159b77(int BeforeDelivered, int BeforeStock, int Load);
+
         private static void ReachOrders()
         {
             var cfg=Preset((GridField("worksSeat"),30),(GridField("worksBuild"),30),(GridField("worksSpeed"),4500),
@@ -160,6 +166,8 @@ namespace Crossing
             // Commission against the real opening. A legal depot beside
             // the folded rig can overlap its larger production footprint.
             Require(CampusReport.AnchorPreview(V())=="","Home shop cannot unfold");
+            if (Scenario.Situation.WantsPreparationMarker("raw-reachharvest-4ed23e2fd93eb7f1"))
+                Scenario.Situation.MarkPreparation("raw-reachharvest-4ed23e2fd93eb7f1",d,new RawPreparationMarker4ed23e2fd93eb7f1(seat, worker));
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,V().Config.WorksSeat);
             var works=V().HomeWorks;
@@ -182,14 +190,20 @@ namespace Crossing
             Order(d,seat,Maneuver.Gather,worker,home);
             Advance(d,23);
             Require(W().WorkTicks==1 && W().Cargo==0,"Home gather duration");
+            if (Scenario.Situation.WantsPreparationMarker("raw-reachharvest-e0e4163bea694ba2"))
+                Scenario.Situation.MarkPreparation("raw-reachharvest-e0e4163bea694ba2",d,new RawPreparationMarkere0e4163bea694ba2(worker, seat));
             d.Step();
             Require(W().Cargo==12,"Home veteran load");
+            if (Scenario.Situation.WantsPreparationMarker("raw-reachharvest-f2ec74a8421f7595"))
+                Scenario.Situation.MarkPreparation("raw-reachharvest-f2ec74a8421f7595",d,new RawPreparationMarkerf2ec74a8421f7595(worker, seat));
             Until(d,180,()=>W().Cargo==0,"Home delivery");
             d.StageReach(worker,V().HomeWorks.Ore(V().Layout,seat));
             Order(d,seat,Maneuver.Found,worker,6);
             d.Step();
             Order(d,seat,Maneuver.Stop,worker);
             Require(W().WorkTicks==0 && V().HomeWorks.Builder==0 && V().HomeWorks.Rack==20,"Interrupted northern quote");
+            if (Scenario.Situation.WantsPreparationMarker("raw-reachharvest-cb95ad5ed2d0e535"))
+                Scenario.Situation.MarkPreparation("raw-reachharvest-cb95ad5ed2d0e535",d,new RawPreparationMarkercb95ad5ed2d0e535(seat, worker));
             Order(d,seat,Maneuver.Found,worker,6);
             foreach(int load in new[]{12,6,2})
             {
@@ -209,6 +223,8 @@ namespace Crossing
                 d.Step();
                 Require(W().Cargo==load && V().HomeWorks.Rack==before.HomeWorks.Rack-load &&
                     V().Stock==before.Stock && V().Delivered==before.Delivered,"Northern load, clamp or early credit");
+                if (Scenario.Situation.WantsPreparationMarker("raw-reachharvest-e20821487c159b77"))
+                    Scenario.Situation.MarkPreparation("raw-reachharvest-e20821487c159b77",d,new RawPreparationMarkere20821487c159b77(before.Delivered, before.Stock, load));
                 Until(d,395,()=>W().Cargo==0,"No northern delivery");
                 Require(V().Stock==before.Stock+load && V().Delivered==before.Delivered+load,"Northern receipt");
             }

@@ -134,6 +134,9 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerc7b0c69ca777ff86(int Rim, int A, int Seat);
+        internal sealed record RawPreparationMarkerdc05323bce41f19c(int Obstruction);
+
         private static (int X,int Y) KilnGround(DuelView v) => CivicGround(v,22000,18000,
             (Hull.Workshop,-12500,0),(Hull.Workshop,12500,0),(Hull.Depot,-10000,21000),
             (Hull.Radiator,10000,21000),(Hull.Workshop,0,0));
@@ -187,6 +190,8 @@ namespace Crossing
                             held.Point(board,seat)==ring &&
                             !d.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission)),
                             "Late encroachment consumed or duplicated the founding kit");
+                        if (Scenario.Situation.WantsPreparationMarker("raw-farshoreservices-dc05323bce41f19c"))
+                            Scenario.Situation.MarkPreparation("raw-farshoreservices-dc05323bce41f19c",d,new RawPreparationMarkerdc05323bce41f19c(obstruction));
                         d.StageFarDeparture(obstruction);
                         d.Step();
                     }
@@ -527,6 +532,8 @@ namespace Crossing
                 Advance(pass,heatLeft-1);
                 Require(Actor(pass,rim).Detail.Charge==1 && !pass.Apply(seat,Action(rim,FieldOp.Sweep,a)),
                     "A partial interval restored the attack");
+                if (Scenario.Situation.WantsPreparationMarker("raw-farshoreservices-c7b0c69ca777ff86"))
+                    Scenario.Situation.MarkPreparation("raw-farshoreservices-c7b0c69ca777ff86",pass,new RawPreparationMarkerc7b0c69ca777ff86(rim, a, seat));
                 pass.Step();
                 Do(pass,rim,FieldOp.Sweep,a);
                 Advance(pass,Actor(pass,rim).Detail.Total);

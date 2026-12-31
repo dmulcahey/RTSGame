@@ -7,6 +7,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker37053415b3658e62(int HaulX, int HaulY, int HaulGX, int HaulGY, int HaulCargo, int HaulStock, global::Crossing.Standby HaulStatus, int HaulEscort, bool HaulInSight, bool HaulFree, int Worker, int Guard);
+
         // Start with NorthConvoy's seven alloy, a patrol and an empty ferry.
         // A friendly worker occupies the first return beach under rival sight.
         // No actors are placed, moved or repaired by the fixture after Commit.
@@ -262,6 +264,8 @@ namespace Crossing
             {
                 Require(haul.Cargo==7 && haul.Stock==balance && haul.Escort==worker && haul.InSight && haul.Free,
                     $"Lost guarded load before receipt at {d.Tick}");
+                if (Scenario.Situation.WantsPreparationMarker("raw-beachconvoy-37053415b3658e62"))
+                    Scenario.Situation.MarkPreparation("raw-beachconvoy-37053415b3658e62",d,new RawPreparationMarker37053415b3658e62(haul.X, haul.Y, haul.GX, haul.GY, haul.Cargo, haul.Stock, haul.Status, haul.Escort, haul.InSight, haul.Free, worker, guard));
                 d.Step();
                 haul = d.CrewStepSample(worker,guard);
             }

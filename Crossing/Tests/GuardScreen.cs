@@ -7,6 +7,10 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker7f76ac561db9e514(int Seat, int G, int Other, int H);
+        internal sealed record RawPreparationMarkerea33efccc2555ccf(int Other, int H, int Seat, int G);
+        internal sealed record RawPreparationMarkere8882bc412da0eba(int DepotHealth, int DepotId, int Seat, int Gun);
+
         // Same loaded worker, same explicit attack, same two guards and sight.
         // Change only permission to fire. Real volleys determine both losses.
         internal static void GuardScreen()
@@ -131,10 +135,14 @@ namespace Crossing
                 Actor(d,other,h).Health == 156, "In-range counter did not apply new terms");
             Advance(d,launch+4-d.Tick);
             Require(Actor(d,seat,g).Health == 228, "Existing heavy cooldown was shortened");
+            if (Scenario.Situation.WantsPreparationMarker("raw-countervolley-7f76ac561db9e514"))
+                Scenario.Situation.MarkPreparation("raw-countervolley-7f76ac561db9e514",d,new RawPreparationMarker7f76ac561db9e514(seat, g, other, h));
             d.Step();
             Require(Actor(d,seat,g).Health == 216, "Next heavy shot ignored new counter");
             Advance(d,9);
             Require(Actor(d,other,h).Health == 156, "Early follow-up by guard");
+            if (Scenario.Situation.WantsPreparationMarker("raw-countervolley-ea33efccc2555ccf"))
+                Scenario.Situation.MarkPreparation("raw-countervolley-ea33efccc2555ccf",d,new RawPreparationMarkerea33efccc2555ccf(other, h, seat, g));
             d.Step();
             Require(Actor(d,other,h).Health==156 && CompleteGuardStrike(d,seat,g,h).Damage==15 &&
                 Actor(d,other,h).Health==141, "Next guard interval ignored rate");
@@ -194,6 +202,8 @@ namespace Crossing
             Adjust(d,GridField("guardVsBuilding"),160);
             Advance(d,launch+29-d.Tick);
             Require(Hp() == depot.Health-1, "Building counter edit granted a free shot");
+            if (Scenario.Situation.WantsPreparationMarker("raw-depotraid-e8882bc412da0eba"))
+                Scenario.Situation.MarkPreparation("raw-depotraid-e8882bc412da0eba",d,new RawPreparationMarkere8882bc412da0eba(depot.Health, depot.Id, seat, gun));
             d.Step();
             Require(Hp()==depot.Health-1 && CompleteGuardStrike(d,seat,gun,depot.Id).Damage==8 &&
                 Hp() == depot.Health-9, "Next depot strike ignored building-specific terms");

@@ -12,6 +12,16 @@ namespace Crossing
         // outward X bearing also used by ReplayCause and every range probe.
         internal (int Hidden,int Emitter,int Eye,int Guard) WatchEdge(int seat)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = WatchEdgeSemanticCore(seat);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.WatchEdgePreparation(tick, cursor, sha, seat, __semanticResult.Hidden, __semanticResult.Emitter, __semanticResult.Eye, __semanticResult.Guard));
+            return __semanticResult;
+        }
+
+        private (int Hidden,int Emitter,int Eye,int Guard) WatchEdgeSemanticCore(int seat)
+        {
             using var edit = new Scenario.Edit(this);
             int dir = seat == 0 ? -1 : 1;
             const int lateral=3000, gun=8000;
@@ -65,6 +75,10 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerec0709b22ddec37c(int Seat, int Tx, int Sy, int Target, int Other, int Gun, int TreeX, int TreeY, int TreeRadius, int TreeSeed);
+        internal sealed record RawPreparationMarkerd481f75011d5e5a8(int Seat, int Gun, int Target, int Eye, int Other, int TreeX, int TreeY, int TreeRadius, int TreeSeed);
+        internal sealed record RawPreparationMarker3b10e15677f483a4(int BrokenGun, int BrokenWatch, int FullGun, int FullWatch, int Other, int Home, int First, int Next);
+
         // Staged on a surveyed stem. A spotter can report a unit at this
         // range but cannot authorize a shot through the intervening wood.
         private static void UnderstoryFire(int seat)
@@ -95,12 +109,16 @@ namespace Crossing
                 int gun=d.StageLandmarkActor(seat,Hull.Patrol,x,y);
                 int target=d.StageLandmarkActor(other,Hull.Patrol,tx,y);
                 Require(!d.View(seat).Units.Any(u=>u.Id==target),"Trunk leaked concealed target");
+                if (Scenario.Situation.WantsPreparationMarker("raw-understoryfire-ec0709b22ddec37c"))
+                    Scenario.Situation.MarkPreparation("raw-understoryfire-ec0709b22ddec37c",d,new RawPreparationMarkerec0709b22ddec37c(seat, tx, sy, target, other, gun, tree.X, tree.Y, tree.Radius, tree.Seed));
                 int eye=d.StageLandmarkActor(seat,Hull.Scout,tx,sy);
                 var v=d.View(seat);
                 Require(v.Units.Any(u=>u.Id==target) && Actor(d,seat,eye).Concealed &&
                     !d.View(other).Units.Any(u=>u.Id==eye),"Stationary scout lost the understory advantage");
                 Require(!RidgeTargeting.Shot(v,Actor(d,seat,gun),Actor(d,seat,target)).InReach,
                     "Friendly scout made a shot through a stem legal");
+                if (Scenario.Situation.WantsPreparationMarker("raw-understoryfire-d481f75011d5e5a8"))
+                    Scenario.Situation.MarkPreparation("raw-understoryfire-d481f75011d5e5a8",d,new RawPreparationMarkerd481f75011d5e5a8(seat, gun, target, eye, other, tree.X, tree.Y, tree.Radius, tree.Seed));
                 d.Step();
                 Require(Actor(d,seat,gun).FiringAt!=target && !d.View(seat).Events.Any(e=>e.Source==gun),
                     "Spotting overrode the shooter's physical line");
@@ -195,6 +213,8 @@ namespace Crossing
                 foreach(var pair in group) Order(d,home,Maneuver.Stop,pair.Gun);
                 Advance(d,cfg.ShotRevealTicks-1);
                 Require(Seen(broken.Gun) && !Seen(full.Gun),"Renewed exposure ended early or exposed the wrong gun");
+                if (Scenario.Situation.WantsPreparationMarker("raw-forestcontact-3b10e15677f483a4"))
+                    Scenario.Situation.MarkPreparation("raw-forestcontact-3b10e15677f483a4",d,new RawPreparationMarker3b10e15677f483a4(broken.Gun, broken.Watch, full.Gun, full.Watch, other, home, first, next));
                 d.Step();
                 Require(!Seen(broken.Gun) && !Seen(full.Gun) &&
                     !d.Apply(other,new Directive(Maneuver.Attack,broken.Watch,broken.Gun)),

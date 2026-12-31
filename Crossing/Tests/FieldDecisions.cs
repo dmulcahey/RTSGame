@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker411939a6725b4e07(int Guard, int OriginalX, int OriginalY, int Seat, int Scout, int EdgeX, int EdgeY, int Rival, int Occupied, int Target, int QuietX, int QuietY);
+        internal sealed record RawPreparationMarker08b1b7c73e854ce7(int W, int X, int Direction, int Y, int A, int Seat, int StartStock);
+
         // Stage a patrol at the edge of the far bank, then use real orders to
         // move in and out of sight. Geometry is public. Occupancy is an assertion.
         private static void FieldDecisions()
@@ -172,6 +175,8 @@ namespace Crossing
             d.SetObserverFixture(guard,edge);
             d.Step();
             Require(!Visible() && d.View(seat).HomeFor(rival)<0,"Guard had scout sight");
+            if (Scenario.Situation.WantsPreparationMarker("raw-scoutapproach-411939a6725b4e07"))
+                Scenario.Situation.MarkPreparation("raw-scoutapproach-411939a6725b4e07",d,new RawPreparationMarker411939a6725b4e07(guard, original.X, original.Y, seat, scout, edge.X, edge.Y, rival, occupied, target, quiet.X, quiet.Y));
             d.SetObserverFixture(guard,(original.X,original.Y));
 
             void Travel((int X,int Y) p)
@@ -210,6 +215,8 @@ namespace Crossing
                 RidgeConvoy.Clear(start.Layout,Hull.Worker,x-direction*4800,y,x+direction*4800,y) &&
                 RidgeConvoy.Clear(start.Layout,Hull.Patrol,x+direction*4800,y,x+direction*7800,y),
                 $"No clear repair lane on {start.Layout.Code}");
+            if (Scenario.Situation.WantsPreparationMarker("raw-mobileservice-08b1b7c73e854ce7"))
+                Scenario.Situation.MarkPreparation("raw-mobileservice-08b1b7c73e854ce7",d,new RawPreparationMarker08b1b7c73e854ce7(w, x, direction, y, a, seat, start.Stock));
             d.SetObserverFixture(w,(x-direction*4800,y));
             d.SetObserverFixture(a,(x+direction*4800,y));
             int top=Actor(d,seat,a).Maximum;

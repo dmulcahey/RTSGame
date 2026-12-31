@@ -220,10 +220,11 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             var ids=new List<string>();
                             while (a.HasWord) ids.Add(a.Word());
                             string output=a.Flag("output") ?? throw new ArgumentException("Specify a fresh marker output directory.");
+                            string[] occurrences=a.Flag("occurrences")?.Split(',') ?? Array.Empty<string>();
                             a.End();
                             if (!Path.IsPathFullyQualified(output))
                                 throw new ArgumentException("Use an absolute marker output directory.");
-                            Scenario.Situation.CaptureMarkers(subject,output,ids.ToArray());
+                            Scenario.Situation.CaptureMarkers(subject,output,ids.ToArray(),occurrences);
                         }
                         else if (action is "compare-failure" or "compare-aggregate-failure")
                         {
@@ -238,9 +239,26 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                         {
                             string id=a.Word(), bundle=a.Word();
                             int tick=a.Number("at",-1), applied=a.Number("applied",-1);
-                            string? output=a.Flag("output");
+                            string? output=a.Flag("output"), records=a.Flag("records");
+                            int occurrence=a.Number("occurrence",-1);
                             a.End();
-                            Scenario.Situation.VerifyPreparationMarker(id,bundle,tick,applied,output);
+                            if (records==null)
+                            {
+                                if (occurrence>=0) throw new ArgumentException("Occurrence requires an actual raw observation.");
+                                Scenario.Situation.VerifyPreparationMarker(id,bundle,tick,applied,output);
+                            }
+                            else Scenario.Situation.VerifyRawMarker(id,bundle,records,tick,applied,output,
+                                occurrence<0 ? null : occurrence);
+                        }
+                        else if (action == "promote-marker")
+                        {
+                            string id=a.Word(), bundle=a.Word();
+                            string records=a.Flag("records") ?? throw new ArgumentException("Specify actual retained records.");
+                            string output=a.Flag("output") ?? throw new ArgumentException("Specify a fresh preparation directory.");
+                            a.End();
+                            if (!Path.IsPathFullyQualified(output) || !Path.IsPathFullyQualified(records))
+                                throw new ArgumentException("Use absolute marker paths.");
+                            Scenario.Situation.PromoteRawMarker(id,bundle,records,output);
                         }
                         else if (action is "compare-captured" or "compare-retired")
                         {

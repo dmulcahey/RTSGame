@@ -84,6 +84,9 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker0e967174537e98de(int LaneTower, int LaneTarget, int Hq, int QueuedQueueTicks);
+        internal sealed record RawPreparationMarker52ba504a09b500f6(int Hq, int QueuedQueueTicks);
+
         private static int GridField(string key) => Enumerable.Range(0, RidgeConfig.Count)
             .Single(i => RidgeConfig.Setting(i).Key == key);
 
@@ -171,12 +174,16 @@ namespace Crossing
                 queued.Next == Hull.Scout && queued.Queued == 1 &&
                 Actor(d, 0, crew[3].Id).BoardingId == hq && d.View(0).Residents.Single().Leaving,
                 "AI missed tower contact, interrupted boarding or miscounted sheltered workers");
+            if (Scenario.Situation.WantsPreparationMarker("raw-gridopponentchecks-0e967174537e98de"))
+                Scenario.Situation.MarkPreparation("raw-gridopponentchecks-0e967174537e98de",d,new RawPreparationMarker0e967174537e98de(lane.Tower, lane.Target, hq, queued.QueueTicks));
             d.Step();
             Require(d.View(0).Units.All(c => c.Id != lane.Target) &&
                 Actor(d, 0, hq).QueueTicks == queued.QueueTicks, "AI failed to power the tower before production");
             Advance(d, d.Config.ThinkTicks - 1);
             d.Think(0);
             Require(d.View(0).GridPriority == RidgeGrid.Production, "AI did not relinquish defence after contact");
+            if (Scenario.Situation.WantsPreparationMarker("raw-gridopponentchecks-52ba504a09b500f6"))
+                Scenario.Situation.MarkPreparation("raw-gridopponentchecks-52ba504a09b500f6",d,new RawPreparationMarker52ba504a09b500f6(hq, queued.QueueTicks));
             d.Step();
             Require(Actor(d, 0, hq).QueueTicks == queued.QueueTicks - 1, "AI failed to resume paid training");
 

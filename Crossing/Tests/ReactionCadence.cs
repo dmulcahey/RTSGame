@@ -7,6 +7,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkera11eeb3cbe32d928(int Seat);
+
         // Stop and position two guards to stage a raid. The host owns sight,
         // combat, movement, planning and acceptance of each response.
         private static (int guard, int raider) PatrolContact(Duel d, int seat)
@@ -65,6 +67,8 @@ namespace Crossing
                 {
                     var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, Rules(30, patrol), true, survey);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Patrol readiness");
+                    if (Scenario.Situation.WantsPreparationMarker("raw-reactioncadence-a11eeb3cbe32d928"))
+                        Scenario.Situation.MarkPreparation("raw-reactioncadence-a11eeb3cbe32d928",d,new RawPreparationMarkera11eeb3cbe32d928(seat));
                     d.Step();
                     while (d.Tick < 16) { d.Think(seat); d.Step(); }
                     return d;

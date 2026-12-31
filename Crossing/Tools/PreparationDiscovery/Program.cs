@@ -33,7 +33,40 @@ var refs=((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path
 var compilation=CSharpCompilation.Create("Crossing.Discovery",trees,refs,new CSharpCompilationOptions(OutputKind.ConsoleApplication,nullableContextOptions:NullableContextOptions.Enable));
 var errors=compilation.GetDiagnostics().Where(d=>d.Severity==DiagnosticSeverity.Error).ToArray();
 if(errors.Length!=0){foreach(var e in errors.Take(12)) Console.Error.WriteLine(e); throw new InvalidOperationException($"Compilation has {errors.Length} errors; no semantic claims.");}
-string[] supported={"StageReach","StrikeSite","DamagePost","SetObserverFixture","StageProjectCharter","StageLandmarkActor","StageCrossingActor","StageScaleActor","CivicFixture","FleetActor"};
+// The runtime generated switches and compiler admission use one typed
+// operation catalogue. A name without its exact resolved signature is
+// never accepted, and a nullable delegate is admitted only as literal null.
+using var catalogue=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"Crossing","Tools","preparation_operations.json")));
+var operations=catalogue.RootElement.GetProperty("operations").EnumerateArray().ToDictionary(r=>r.GetProperty("helper").GetString()!,StringComparer.Ordinal);
+bool SupportedMethod(IMethodSymbol? method)
+{
+    if(method==null || method.ContainingType.ToDisplayString()!="Crossing.Duel" ||
+       !operations.TryGetValue(method.Name,out var row))return false;
+    var signature=row.GetProperty("signature");
+    var parameters=signature.GetProperty("parameters").EnumerateArray().ToArray();
+    return method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)==signature.GetProperty("returnType").GetString()
+        && parameters.Length==method.Parameters.Length
+        && parameters.Zip(method.Parameters,(expected,actual)=>actual.RefKind==RefKind.None &&
+            expected.GetProperty("name").GetString()==actual.Name &&
+            expected.GetProperty("type").GetString()==actual.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).All(same=>same);
+}
+bool SupportedCall(SemanticModel model,InvocationExpressionSyntax call)
+{
+    var method=Method(model,call);
+    if(!SupportedMethod(method))return false;
+    var row=operations[method!.Name];
+    if(model.GetOperation(call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation invocation)return false;
+    var args=row.GetProperty("arguments").EnumerateArray().ToArray();
+    for(int i=0;i<args.Length;i++)
+        if(args[i].TryGetProperty("nullOnly",out var flag) && flag.GetBoolean() &&
+           !invocation.Arguments.Any(a=>a.Parameter?.Ordinal==i && a.Value.ConstantValue.HasValue && a.Value.ConstantValue.Value==null))
+            return false;
+    return true;
+}
+var duelType=compilation.GetTypeByMetadataName("Crossing.Duel") ?? throw new InvalidDataException("Missing operation owner.");
+foreach(var row in operations)
+    if(duelType.GetMembers(row.Key).OfType<IMethodSymbol>().Count(SupportedMethod)!=1)
+        throw new InvalidDataException("Catalogue signature differs from compiled helper: "+row.Key);
 string[] openings={"DeployedMatch","Match","ScaleBattle","Open"};
 var all = new List<object>();
 var markers = new List<object>();
@@ -79,11 +112,11 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
         var declaration=model.GetDeclaredSymbol(method);
         if(declaration!=null)
         {
-            var calls=body.DescendantNodes().OfType<InvocationExpressionSyntax>().Select(call=>new {name=Method(model,call)?.Name,type=Method(model,call)?.ContainingType.ToDisplayString(),anchor=call.ToString(),line=Line(call)}).ToArray();
+            var calls=body.DescendantNodes().OfType<InvocationExpressionSyntax>().Select(call=>new {name=Method(model,call)?.Name,type=Method(model,call)?.ContainingType.ToDisplayString(),anchor=call.ToString(),line=Line(call),supported=SupportedCall(model,call)}).ToArray();
             methodInventory.Add(new {name=method.Identifier.ValueText,declaringType=declaration.ContainingType.ToDisplayString(),path=Path.GetRelativePath(root,tree.FilePath),line=Line(method),anchorSha256=Hash(method.ToString()),parameters=declaration.Parameters.Select(p=>new {name=p.Name,type=p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}),
                 callers=callers.TryGetValue(declaration,out var foundCallers)?foundCallers:new List<object>(),
                 openingCalls=calls.Where(c=>openings.Contains(c.name??"")).Select(c=>new {c.name,c.type,c.anchor,c.line}),
-                fixtureCalls=calls.Where(c=>supported.Contains(c.name??"")).Select(c=>new {c.name,c.type,c.anchor,c.line})});
+                fixtureCalls=calls.Where(c=>c.supported).Select(c=>new {c.name,c.type,c.anchor,c.line})});
         }
         var statements=body.Statements;
         // Observation-only markers split no assertions. Restrict to
@@ -113,7 +146,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                             if(m==null)return false;
                             if(m.ContainingType.ToDisplayString()=="Crossing.Duel" && call.Expression is MemberAccessExpressionSyntax access &&
                                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(access.Expression).Symbol,g))
-                                return supported.Contains(m.Name) || m.Name is "Apply" or "Step";
+                                return SupportedCall(model,call) || m.Name is "Apply" or "Step";
                             return m.Name is "Order" or "Advance" or "March" or "Until" &&
                                 call.ArgumentList.Arguments.Any(a=>SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(a.Expression).Symbol,g));
                         });
@@ -166,11 +199,12 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             {
                 var name=Method(model,c);
                 if(name==null){failed=true;break;}
+                if(SupportedMethod(name) && !SupportedCall(model,c)){failed=true;break;}
                 if(name.Name is "Require" or "Assert" or "Until" or "Probe" or "CaptureCheckpoint" or "Fork" or "Staged" or "Step"){failed=true;break;}
-                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.ReturnsVoid && !supported.Contains(name.Name)){failed=true;break;}
-                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.Name.StartsWith("Stage") && !supported.Contains(name.Name)){failed=true;break;}
-                if(!supported.Contains(name.Name) && name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && r.GetSyntax().DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Any(o=>o.Type.ToString()=="Scenario.Edit"))){failed=true;break;}
-                if(!openings.Contains(name.Name) && name.Name is not ("Order" or "Preset") && !supported.Contains(name.Name) &&
+                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.ReturnsVoid && !SupportedCall(model,c)){failed=true;break;}
+                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.Name.StartsWith("Stage") && !SupportedCall(model,c)){failed=true;break;}
+                if(!SupportedCall(model,c) && name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && r.GetSyntax().DescendantNodes().OfType<ObjectCreationExpressionSyntax>().Any(o=>o.Type.ToString()=="Scenario.Edit"))){failed=true;break;}
+                if(!openings.Contains(name.Name) && name.Name is not ("Order" or "Preset") && !SupportedCall(model,c) &&
                     name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && r.GetSyntax().DescendantNodes().OfType<InvocationExpressionSyntax>().Any(x=>x.Expression.ToString() is "Require" or "Assert"))){failed=true;break;}
                 if(openings.Contains(name.Name) && name.ReturnType.ToDisplayString()=="Crossing.Duel")
                 {
@@ -181,7 +215,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     if(c.Parent is not EqualsValueClauseSyntax init || init.Parent is not VariableDeclaratorSyntax varDecl || model.GetDeclaredSymbol(varDecl) is not { } decl){failed=true;break;}
                     opened.Add(decl);
                 }
-                if(supported.Contains(name.Name) && name.ContainingType.ToDisplayString()=="Crossing.Duel" && c.Expression is MemberAccessExpressionSyntax access)
+                if(SupportedCall(model,c) && name.ContainingType.ToDisplayString()=="Crossing.Duel" && c.Expression is MemberAccessExpressionSyntax access)
                 {
                     // All semantic fixture calls must operate on our single known world.
                     if(opened.Count!=1 || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(access.Expression).Symbol,opened[0])){failed=true;break;}
@@ -189,7 +223,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                 }
             }
             if(failed || opened.Count>1)break;
-            if(opened.Count!=1 || fixtures==0 || !calls.Any(c=>supported.Contains(Method(model,c)?.Name ?? "")))continue;
+            if(opened.Count!=1 || fixtures==0 || !calls.Any(c=>SupportedCall(model,c)))continue;
             var flow=model.AnalyzeDataFlow(statements[0],st);
             if(flow?.Succeeded!=true)continue;
             var live=new List<object>(); var invalid=new List<string>();

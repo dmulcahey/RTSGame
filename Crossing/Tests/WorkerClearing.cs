@@ -9,6 +9,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker904abcc7080038c1(int Id);
+
         public static void WorkerClearing()
         {
             for (int bank=0;bank<2;bank++)
@@ -267,6 +269,8 @@ namespace Crossing
             Advance(d,13);
             Require(Actor(d,0,worker).WorkTicks==1 && !d.View(0).Layout.Cleared(id),
                 "Retune shortened an active cut");
+            if (Scenario.Situation.WantsPreparationMarker("raw-fellterms-904abcc7080038c1"))
+                Scenario.Situation.MarkPreparation("raw-fellterms-904abcc7080038c1",d,new RawPreparationMarker904abcc7080038c1(id));
             d.Step();
             Require(ShelterPacket(d,0).Layout.Cleared(id),"Pinned quote failed");
             Console.WriteLine("PASS worker clearing, live terms at arrival and retained final tick");

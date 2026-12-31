@@ -1,0 +1,2045 @@
+{
+  "schema": 1,
+  "operations": [
+    {
+      "helper": "StageProjectCharter",
+      "record": "CharterPreparation",
+      "tag": "charter",
+      "signature": {
+        "path": "Crossing/Tests/LandmarkChecks.cs",
+        "anchorSha256": "ae6101a64c6cf0f04022f79a49b5ac701af52781c8d09badb60392c3df0c78d2",
+        "line": 45,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "branch",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "int",
+          "name": "Branch"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Branch"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Branch",
+          "rule": "one-or-two"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageLandmarkActor",
+      "record": "ActorPreparation",
+      "tag": "actor",
+      "signature": {
+        "path": "Crossing/Tests/LandmarkChecks.cs",
+        "anchorSha256": "9f9b1263989e125d8fce743d494c2f5fc6f9e69697735f887daf834c34b98919",
+        "line": 16,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "x",
+            "type": "int"
+          },
+          {
+            "name": "y",
+            "type": "int"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "field": "X"
+        },
+        {
+          "field": "Y"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageReach",
+      "record": "StageReachPreparation",
+      "tag": "stage-reach",
+      "signature": {
+        "path": "Crossing/Tests/RidgeReachChecks.cs",
+        "anchorSha256": "285ccdf4b3397f501b6d4272004a279fcf45bee5bf273f47e1b05ddc3020c2be",
+        "line": 27,
+        "parameters": [
+          {
+            "name": "actorId",
+            "type": "int"
+          },
+          {
+            "name": "p",
+            "type": "(int X, int Y)"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "ActorId"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "ActorId"
+        },
+        {
+          "tuple": [
+            "X",
+            "Y"
+          ]
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StrikeSite",
+      "record": "StrikeSitePreparation",
+      "tag": "strike-site",
+      "signature": {
+        "path": "Crossing/Tests/RidgeStandardChecks.cs",
+        "anchorSha256": "1a31c262b52e1af40b89df36882bbe8a9c4c40e1754fca268fac3d08616da1d8",
+        "line": 20,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Id",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "DamagePost",
+      "record": "DamagePostPreparation",
+      "tag": "damage-post",
+      "signature": {
+        "path": "Crossing/Tests/RidgeShelterChecks.cs",
+        "anchorSha256": "c2040e7a4fdd565666039cef956f85717a77ae503e1e39b1c6944d8d215a2eb0",
+        "line": 81,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "hp",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        },
+        {
+          "type": "int",
+          "name": "Hp"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        },
+        {
+          "field": "Hp"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Id",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "SetObserverFixture",
+      "record": "SetObserverFixturePreparation",
+      "tag": "set-observer-fixture",
+      "signature": {
+        "path": "Crossing/Tests/StandingInteractions.cs",
+        "anchorSha256": "0c09d321f13c44bbd3a85dddfc44493e0da9cf70ef8f8f24ef526be80db0eb8c",
+        "line": 11,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "p",
+            "type": "(int X, int Y)"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        },
+        {
+          "tuple": [
+            "X",
+            "Y"
+          ]
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Id",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageCrossingActor",
+      "record": "StageCrossingActorPreparation",
+      "tag": "stage-crossing-actor",
+      "signature": {
+        "path": "Crossing/Tests/RidgeEngineeringChecks.cs",
+        "anchorSha256": "dc54f775e763c27e5ba268f4bf4e39536762c4253300b0e4adbcd3cbfb7f3cc3",
+        "line": 15,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "x",
+            "type": "int"
+          },
+          {
+            "name": "y",
+            "type": "int"
+          },
+          {
+            "name": "ore",
+            "type": "bool"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        },
+        {
+          "type": "bool",
+          "name": "Ore"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "field": "X"
+        },
+        {
+          "field": "Y"
+        },
+        {
+          "field": "Ore"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageScaleActor",
+      "record": "StageScaleActorPreparation",
+      "tag": "stage-scale-actor",
+      "signature": {
+        "path": "Crossing/Tests/RidgeScaleCombat.cs",
+        "anchorSha256": "e107cb11280321cbac40f34ee86670cb226743119cda4fe956899c6efb8883d3",
+        "line": 12,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "position",
+            "type": "(int X, int Y)"
+          },
+          {
+            "name": "heading",
+            "type": "int"
+          },
+          {
+            "name": "hold",
+            "type": "bool"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        },
+        {
+          "type": "int",
+          "name": "Heading"
+        },
+        {
+          "type": "bool",
+          "name": "Hold"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "tuple": [
+            "X",
+            "Y"
+          ]
+        },
+        {
+          "field": "Heading"
+        },
+        {
+          "field": "Hold"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "CivicFixture",
+      "record": "CivicFixturePreparation",
+      "tag": "civic-fixture",
+      "signature": {
+        "path": "Crossing/Tests/CustodianServices.cs",
+        "anchorSha256": "9c44f33a3922722f0c124ef5ee9e9017f77cb1a5af81f0d62d898c626485153a",
+        "line": 11,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "x",
+            "type": "int"
+          },
+          {
+            "name": "y",
+            "type": "int"
+          },
+          {
+            "name": "hits",
+            "type": "int"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        },
+        {
+          "type": "int",
+          "name": "Hits"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "field": "X"
+        },
+        {
+          "field": "Y"
+        },
+        {
+          "field": "Hits"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "FleetActor",
+      "record": "FleetActorPreparation",
+      "tag": "fleet-actor",
+      "signature": {
+        "path": "Crossing/Tests/FleetChecks.cs",
+        "anchorSha256": "5fd40fe92820d28043a01e02bb345bf0b0eeb2e573d1c9a1c8b3eb8fefbfcc2f",
+        "line": 11,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "p",
+            "type": "(int X, int Y)"
+          },
+          {
+            "name": "hp",
+            "type": "int"
+          },
+          {
+            "name": "loaded",
+            "type": "bool"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "X"
+        },
+        {
+          "type": "int",
+          "name": "Y"
+        },
+        {
+          "type": "int",
+          "name": "Hp"
+        },
+        {
+          "type": "bool",
+          "name": "Loaded"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "tuple": [
+            "X",
+            "Y"
+          ]
+        },
+        {
+          "field": "Hp"
+        },
+        {
+          "field": "Loaded"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageBeyondBridge",
+      "record": "StageBeyondBridgePreparation",
+      "tag": "stage-beyond-bridge",
+      "signature": {
+        "path": "Crossing/Tests/BridgePermits.cs",
+        "anchorSha256": "8a7baaa4cfe3b45939e3caabcfcb5488efdfbd3a1aae801f2c0f6ac8b9afb399",
+        "line": 12,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          },
+          {
+            "name": "span",
+            "type": "int"
+          },
+          {
+            "name": "end",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        },
+        {
+          "type": "int",
+          "name": "Span"
+        },
+        {
+          "type": "int",
+          "name": "End"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        },
+        {
+          "field": "Span"
+        },
+        {
+          "field": "End"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "StageServiceSite",
+      "record": "StageServiceSitePreparation",
+      "tag": "stage-service-site",
+      "signature": {
+        "path": "Crossing/Tests/FactionOpponent.cs",
+        "anchorSha256": "d22c9438aae1a937f060073e29821f41756c5e01b9c1c67d3f014ac1ddb5f894",
+        "line": 18,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "point",
+            "type": "(int X, int Y)"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "PointX"
+        },
+        {
+          "type": "int",
+          "name": "PointY"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "tuple": [
+            "PointX",
+            "PointY"
+          ]
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        },
+        {
+          "field": "Seat",
+          "rule": "seat"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "StageFarDeparture",
+      "record": "StageFarDeparturePreparation",
+      "tag": "stage-far-departure",
+      "signature": {
+        "path": "Crossing/Tests/FarShoreServices.cs",
+        "anchorSha256": "18c2c907ecad88ed19d334053a109b1dd493463911cc6d9eb0fb138f767df19d",
+        "line": 22,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "HarvestRemainder",
+      "record": "HarvestRemainderPreparation",
+      "tag": "harvest-remainder",
+      "signature": {
+        "path": "Crossing/Tests/IndustrialHarvest.cs",
+        "anchorSha256": "f8c95bed8926997848682c0fe049b1e80f2409ac52c5555541a6e41fb9000ecd",
+        "line": 233,
+        "parameters": [
+          {
+            "name": "node",
+            "type": "int"
+          },
+          {
+            "name": "raw",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Node"
+        },
+        {
+          "type": "int",
+          "name": "Raw"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Node"
+        },
+        {
+          "field": "Raw"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "FundSiteBid",
+      "record": "FundSiteBidPreparation",
+      "tag": "fund-site-bid",
+      "signature": {
+        "path": "Crossing/Tests/RememberedConstruction.cs",
+        "anchorSha256": "86fb06e4735b2fc7ca6fde01a2222e60d8ffa143eafdc782c9354510f3c3e30d",
+        "line": 10,
+        "parameters": [],
+        "returnType": "void"
+      },
+      "fields": [],
+      "arguments": [],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "CutPublicSpans",
+      "record": "CutPublicSpansPreparation",
+      "tag": "cut-public-spans",
+      "signature": {
+        "path": "Crossing/Tests/RidgeEngineeringChecks.cs",
+        "anchorSha256": "70f03f1d0329b4f4259e01fe07d65b507500ae537f85afb38e2bc3a8a16ba6fb",
+        "line": 39,
+        "parameters": [],
+        "returnType": "void"
+      },
+      "fields": [],
+      "arguments": [],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "FieldDelivery",
+      "record": "FieldDeliveryPreparation",
+      "tag": "field-delivery",
+      "signature": {
+        "path": "Crossing/Tests/RidgeFieldProjects.cs",
+        "anchorSha256": "1f8519210037ba67d5a1803597c0a2f689720931067f115ce830100d37369b7a",
+        "line": 28,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "depot",
+            "type": "int"
+          },
+          {
+            "name": "mineral",
+            "type": "bool"
+          },
+          {
+            "name": "amount",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "int",
+          "name": "Depot"
+        },
+        {
+          "type": "bool",
+          "name": "Mineral"
+        },
+        {
+          "type": "int",
+          "name": "Amount"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Depot"
+        },
+        {
+          "field": "Mineral"
+        },
+        {
+          "field": "Amount"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        }
+      ],
+      "status": "existing"
+    },
+    {
+      "helper": "FieldPickup",
+      "record": "FieldPickupPreparation",
+      "tag": "field-pickup",
+      "signature": {
+        "path": "Crossing/Tests/RidgeFieldProjects.cs",
+        "anchorSha256": "7cf438820ccf1ab4e4da2193d8ed346a155b0433fe3805ca041387916d66e0e3",
+        "line": 72,
+        "parameters": [
+          {
+            "name": "worker",
+            "type": "int"
+          },
+          {
+            "name": "node",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Worker"
+        },
+        {
+          "type": "int",
+          "name": "Node"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Worker"
+        },
+        {
+          "field": "Node"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "StageScaleDuel",
+      "record": "StageScaleDuelPreparation",
+      "tag": "stage-scale-duel",
+      "signature": {
+        "path": "Crossing/Tests/RidgeScaleCombat.cs",
+        "anchorSha256": "830c019d96b86eb9e9a7e255124f2884cb7f781f992beb804d2d836b26aba333",
+        "line": 82,
+        "parameters": [],
+        "returnType": "void"
+      },
+      "fields": [],
+      "arguments": [],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "StageDoor",
+      "record": "StageDoorPreparation",
+      "tag": "stage-door",
+      "signature": {
+        "path": "Crossing/Tests/RidgeShelterChecks.cs",
+        "anchorSha256": "c9f83e92514a35a76e9de3d46c31e917b6793d461763f797da7b9ae720585439",
+        "line": 11,
+        "parameters": [
+          {
+            "name": "siteId",
+            "type": "int"
+          },
+          {
+            "name": "actorId",
+            "type": "int"
+          },
+          {
+            "name": "slot",
+            "type": "int"
+          },
+          {
+            "name": "loaded",
+            "type": "bool"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "SiteId"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        },
+        {
+          "type": "int",
+          "name": "Slot"
+        },
+        {
+          "type": "bool",
+          "name": "Loaded"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "SiteId"
+        },
+        {
+          "field": "ActorId"
+        },
+        {
+          "field": "Slot"
+        },
+        {
+          "field": "Loaded"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "StageFatalHit",
+      "record": "StageFatalHitPreparation",
+      "tag": "stage-fatal-hit",
+      "signature": {
+        "path": "Crossing/Tests/RidgeShelterChecks.cs",
+        "anchorSha256": "2223e9c8d3a0cd805abf1d790aee9a28590a90961e7f033eef6d23a94b5f4dc2",
+        "line": 97,
+        "parameters": [
+          {
+            "name": "id",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Id"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Id"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "PatchSite",
+      "record": "PatchSitePreparation",
+      "tag": "patch-site",
+      "signature": {
+        "path": "Crossing/Tests/RidgeStandingChecks.cs",
+        "anchorSha256": "ded2552cc1262417c5acb41208d0ff46ef48a1a26916bc4e9cbd4cb004db1ee6",
+        "line": 161,
+        "parameters": [
+          {
+            "name": "worker",
+            "type": "int"
+          },
+          {
+            "name": "target",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Worker"
+        },
+        {
+          "type": "int",
+          "name": "Target"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Worker"
+        },
+        {
+          "field": "Target"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [],
+      "status": "existing"
+    },
+    {
+      "helper": "PlugDoors",
+      "record": "PlugDoorsPreparation",
+      "tag": "plug-doors",
+      "signature": {
+        "path": "Crossing/Tests/RidgeShelterChecks.cs",
+        "anchorSha256": "8d7c7ebdf2f1eb4e257fc98cf35e8ff98e80ca3ac4f1df03551c298c77e2fb13",
+        "line": 57,
+        "parameters": [
+          {
+            "name": "siteId",
+            "type": "int"
+          },
+          {
+            "name": "guardsOnly",
+            "type": "bool"
+          }
+        ],
+        "returnType": "int[]"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "SiteId"
+        },
+        {
+          "type": "bool",
+          "name": "GuardsOnly"
+        },
+        {
+          "type": "int[]",
+          "name": "ActorIds"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "SiteId"
+        },
+        {
+          "field": "GuardsOnly"
+        }
+      ],
+      "returns": {
+        "kind": "ids",
+        "fields": [
+          "ActorIds"
+        ]
+      },
+      "guards": [
+        {
+          "field": "SiteId",
+          "rule": "positive"
+        },
+        {
+          "field": "ActorIds",
+          "rule": "nonempty-ids"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "CapacityFixture",
+      "record": "CapacityFixturePreparation",
+      "tag": "capacity-fixture",
+      "signature": {
+        "path": "Crossing/Tests/ScaledCapacityChecks.cs",
+        "anchorSha256": "0f708b9f4f9676e9ae2ef155e332c5a13e3bb4cdd4810ea22b9810cde6a585fc",
+        "line": 28,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "role",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "count",
+            "type": "int"
+          }
+        ],
+        "returnType": "int[]"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "Role"
+        },
+        {
+          "type": "int",
+          "name": "Count"
+        },
+        {
+          "type": "int[]",
+          "name": "ActorIds"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Role"
+        },
+        {
+          "field": "Count"
+        }
+      ],
+      "returns": {
+        "kind": "ids",
+        "fields": [
+          "ActorIds"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Role",
+          "rule": "enum"
+        },
+        {
+          "field": "Count",
+          "rule": "nonnegative"
+        },
+        {
+          "field": "ActorIds",
+          "rule": "ids"
+        },
+        {
+          "field": "ActorIds",
+          "rule": "length-of",
+          "other": "Count"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "StageExcessTicket",
+      "record": "StageExcessTicketPreparation",
+      "tag": "stage-excess-ticket",
+      "signature": {
+        "path": "Crossing/Tests/RosterWireChecks.cs",
+        "anchorSha256": "fc50855f61d61f7e5d76f21317444aed78bc1389da94e00e928a3f74408beab6",
+        "line": 152,
+        "parameters": [
+          {
+            "name": "host",
+            "type": "int"
+          }
+        ],
+        "returnType": "void"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Host"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Host"
+        }
+      ],
+      "returns": {
+        "kind": "void",
+        "fields": []
+      },
+      "guards": [
+        {
+          "field": "Host",
+          "rule": "positive"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "StageEstuary",
+      "record": "StageEstuaryPreparation",
+      "tag": "stage-estuary",
+      "signature": {
+        "path": "Crossing/Tests/EstuaryAI.cs",
+        "anchorSha256": "e69e2368593c7365c9317ec8ce17b252d14a8d9749a1c8489e7ccf1a01128a4e",
+        "line": 49,
+        "parameters": [
+          {
+            "name": "owner",
+            "type": "int"
+          },
+          {
+            "name": "hull",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "p",
+            "type": "(int X, int Y)"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Owner"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "Hull"
+        },
+        {
+          "type": "int",
+          "name": "PX"
+        },
+        {
+          "type": "int",
+          "name": "PY"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Owner"
+        },
+        {
+          "field": "Hull"
+        },
+        {
+          "tuple": [
+            "PX",
+            "PY"
+          ]
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Owner",
+          "rule": "seat"
+        },
+        {
+          "field": "Hull",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "StageSiege",
+      "record": "StageSiegePreparation",
+      "tag": "stage-siege",
+      "signature": {
+        "path": "Crossing/Tests/RidgeShelterChecks.cs",
+        "anchorSha256": "87b44a51506b54d937130839f97ffe22eac4824d67e870a2200b74ae0f956dd3",
+        "line": 115,
+        "parameters": [
+          {
+            "name": "siteId",
+            "type": "int"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "SiteId"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "SiteId"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "SiteId",
+          "rule": "positive"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "FrontierDepot",
+      "record": "FrontierDepotPreparation",
+      "tag": "frontier-depot",
+      "signature": {
+        "path": "Crossing/Tests/FrontierRoutes.cs",
+        "anchorSha256": "6fc14e1257d2b38b990b292bf047905191ddb8f0cd0d10e4cb0153efae9ccb09",
+        "line": 35,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          }
+        ],
+        "returnType": "global::Crossing.RidgeSite"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "int",
+          "name": "ResultId"
+        },
+        {
+          "type": "int",
+          "name": "ResultSeat"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "ResultKind"
+        },
+        {
+          "type": "int",
+          "name": "ResultX"
+        },
+        {
+          "type": "int",
+          "name": "ResultY"
+        },
+        {
+          "type": "int",
+          "name": "ResultHeading"
+        },
+        {
+          "type": "int",
+          "name": "ResultHalfX"
+        },
+        {
+          "type": "int",
+          "name": "ResultHalfY"
+        },
+        {
+          "type": "int",
+          "name": "ResultLocalHalfX"
+        },
+        {
+          "type": "int",
+          "name": "ResultLocalHalfY"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        }
+      ],
+      "returns": {
+        "kind": "site",
+        "fields": [
+          "ResultId",
+          "ResultSeat",
+          "ResultKind",
+          "ResultX",
+          "ResultY",
+          "ResultHeading",
+          "ResultHalfX",
+          "ResultHalfY",
+          "ResultLocalHalfX",
+          "ResultLocalHalfY"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "ResultId",
+          "rule": "positive"
+        },
+        {
+          "field": "ResultSeat",
+          "rule": "seat"
+        },
+        {
+          "field": "ResultKind",
+          "rule": "enum"
+        }
+      ],
+      "status": "new"
+    },
+    {
+      "helper": "StageEstuaryDock",
+      "record": "StageEstuaryDockPreparation",
+      "tag": "stage-estuary-dock",
+      "signature": {
+        "path": "Crossing/Tests/EstuaryAI.cs",
+        "anchorSha256": "8d903bdf6f99788488f18cfadac0c32ac16b160564fa63d689bd8da317a8a79b",
+        "line": 57,
+        "parameters": [
+          {
+            "name": "owner",
+            "type": "int"
+          },
+          {
+            "name": "shore",
+            "type": "global::Crossing.ShoreSite"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Owner"
+        },
+        {
+          "type": "PreparationShoreSite",
+          "name": "Shore"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Owner"
+        },
+        {
+          "codec": "shore-site",
+          "field": "Shore"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Owner",
+          "rule": "seat"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        },
+        {
+          "field": "Shore",
+          "rule": "nonnull"
+        }
+      ],
+      "status": "new",
+      "note": "Original helper consumes only X,Y,Heading; typed site codec retains all public integer geometry and explicitly rebinds game scale."
+    },
+    {
+      "helper": "StageConvoy",
+      "record": "StageConvoyPreparation",
+      "tag": "stage-convoy",
+      "signature": {
+        "path": "Crossing/Tests/ConvoyChecks.cs",
+        "anchorSha256": "a1fb1c11b09fbe67f24352ad35aef921df8fb8f0b86fe92cf20f9d0502bec2b2",
+        "line": 63,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "exact",
+            "type": "global::System.Func<global::Crossing.RidgeSite, global::Crossing.RidgeSite>"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "nullOnly": true
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "new",
+      "note": "Only absent exact callback can regenerate; nonnull closures retain original execution and prevent semantic export."
+    },
+    {
+      "helper": "AtScreen",
+      "record": "AtScreenPreparation",
+      "tag": "at-screen",
+      "signature": {
+        "path": "Crossing/Tests/RidgeWoodland.cs",
+        "anchorSha256": "68c23e17f15dd0cddab3db029260983cf34057e4cee3527994471814affe7433",
+        "line": 143,
+        "parameters": [
+          {
+            "name": "bank",
+            "type": "int"
+          },
+          {
+            "name": "owner",
+            "type": "int"
+          },
+          {
+            "name": "kind",
+            "type": "global::Crossing.Hull"
+          },
+          {
+            "name": "dx",
+            "type": "int"
+          },
+          {
+            "name": "dy",
+            "type": "int"
+          },
+          {
+            "name": "relay",
+            "type": "bool"
+          },
+          {
+            "name": "lane",
+            "type": "global::Crossing.Duel.WoodlandFace?"
+          }
+        ],
+        "returnType": "int"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Bank"
+        },
+        {
+          "type": "int",
+          "name": "Owner"
+        },
+        {
+          "type": "global::Crossing.Hull",
+          "name": "Kind"
+        },
+        {
+          "type": "int",
+          "name": "Dx"
+        },
+        {
+          "type": "int",
+          "name": "Dy"
+        },
+        {
+          "type": "bool",
+          "name": "Relay"
+        },
+        {
+          "type": "PreparationWoodlandFace?",
+          "name": "Lane"
+        },
+        {
+          "type": "int",
+          "name": "ActorId"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Bank"
+        },
+        {
+          "field": "Owner"
+        },
+        {
+          "field": "Kind"
+        },
+        {
+          "field": "Dx"
+        },
+        {
+          "field": "Dy"
+        },
+        {
+          "field": "Relay"
+        },
+        {
+          "codec": "woodland-face",
+          "field": "Lane"
+        }
+      ],
+      "returns": {
+        "kind": "id",
+        "fields": [
+          "ActorId"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Bank",
+          "rule": "seat"
+        },
+        {
+          "field": "Owner",
+          "rule": "seat"
+        },
+        {
+          "field": "Kind",
+          "rule": "enum"
+        },
+        {
+          "field": "ActorId",
+          "rule": "positive"
+        }
+      ],
+      "status": "new",
+      "note": "Optional face is an exact typed integer origin and basis; no delegate or report serialization."
+    },
+    {
+      "helper": "WatchEdge",
+      "record": "WatchEdgePreparation",
+      "tag": "watch-edge",
+      "signature": {
+        "path": "Crossing/Tests/DetectorService.cs",
+        "anchorSha256": "9b4b7d13c08c8fc0797b0fa42e2b7984931a20664da194433682258f4fa943c0",
+        "line": 13,
+        "parameters": [
+          {
+            "name": "seat",
+            "type": "int"
+          }
+        ],
+        "returnType": "(int Hidden, int Emitter, int Eye, int Guard)"
+      },
+      "fields": [
+        {
+          "type": "int",
+          "name": "Seat"
+        },
+        {
+          "type": "int",
+          "name": "Hidden"
+        },
+        {
+          "type": "int",
+          "name": "Emitter"
+        },
+        {
+          "type": "int",
+          "name": "Eye"
+        },
+        {
+          "type": "int",
+          "name": "Guard"
+        }
+      ],
+      "arguments": [
+        {
+          "field": "Seat"
+        }
+      ],
+      "returns": {
+        "kind": "tuple-ids",
+        "fields": [
+          "Hidden",
+          "Emitter",
+          "Eye",
+          "Guard"
+        ]
+      },
+      "guards": [
+        {
+          "field": "Seat",
+          "rule": "seat"
+        },
+        {
+          "field": "Hidden",
+          "rule": "positive"
+        },
+        {
+          "field": "Emitter",
+          "rule": "positive"
+        },
+        {
+          "field": "Eye",
+          "rule": "positive"
+        },
+        {
+          "field": "Guard",
+          "rule": "positive"
+        }
+      ],
+      "status": "new"
+    }
+  ]
+}

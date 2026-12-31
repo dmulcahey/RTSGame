@@ -125,6 +125,11 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker4ec79b9b7dc75f7f(int West, int FirstHealth, int East, int Period, int Span);
+        internal sealed record RawPreparationMarker9a4d998d74139b67(int Seat, int Worker, int Other, int Gun, int HqId, int HqX, int HqY);
+        internal sealed record RawPreparationMarker5771552a0f6b2e3d(int Seat, int Worker, int Deposit, int Gun, int HqId, int HqX, int HqY);
+        internal sealed record RawPreparationMarkerc98212da68dc6790(int Enemy, int GuardX, int GuardY, int Seat, int Gun, int Pack, int Paid, int Worker);
+
         internal static void MagazineChecks()
         {
             var (d,span) = DeployedFieldDeck("mutual Heavy fire and retreat", new[]
@@ -146,6 +151,8 @@ namespace Crossing
             Advance(d,period-1);
             Require(Actor(d,0,west).Rounds == 1 && Actor(d,1,east).Rounds == 1,
                 "Aiming during cooldown consumed a round");
+            if (Scenario.Situation.WantsPreparationMarker("raw-magazinechecks-4ec79b9b7dc75f7f"))
+                Scenario.Situation.MarkPreparation("raw-magazinechecks-4ec79b9b7dc75f7f",d,new RawPreparationMarker4ec79b9b7dc75f7f(west, first.Health, east, period, span));
             d.Step();
             var last = Actor(d,0,west);
             Require(last.Rounds == 0 && last.Health < first.Health &&
@@ -220,6 +227,8 @@ namespace Crossing
             Adjust(d,GridField("packCost"),20);
             Advance(d,4);
             Require(W().WorkTicks == 1 && W().AmmoPack == 0, "Retune shortened a paid cycle");
+            if (Scenario.Situation.WantsPreparationMarker("raw-courierterms-9a4d998d74139b67"))
+                Scenario.Situation.MarkPreparation("raw-courierterms-9a4d998d74139b67",d,new RawPreparationMarker9a4d998d74139b67(seat, worker, other, gun, hq.Id, hq.X, hq.Y));
             d.Step();
             Require(W().AmmoPack == 4 && G().Rounds == 0 && d.View(seat).Stock == 2,
                 "Pickup changed quote or delivered remotely");
@@ -233,6 +242,8 @@ namespace Crossing
                 RidgeStanding.WorkerGatherEligibility(report,report.ReportedContact(other)!,deposit)=="" &&
                 RidgeStanding.WorkerGatherEligibility(report,report.ReportedContact(worker)!,deposit).Contains("ammunition"),
                 "Expected a live home seam that only the empty hand can gather");
+            if (Scenario.Situation.WantsPreparationMarker("raw-courierterms-5771552a0f6b2e3d"))
+                Scenario.Situation.MarkPreparation("raw-courierterms-5771552a0f6b2e3d",d,new RawPreparationMarker5771552a0f6b2e3d(seat, worker, deposit, gun, hq.Id, hq.X, hq.Y));
             Require(W().AmmoPack == 4 && W().ResupplyId == 0 && d.View(seat).Stock == 2 &&
                 !d.Apply(seat,new Directive(Maneuver.Gather,worker,deposit)),
                 "Stop refunded or dropped a collected pack, or permitted mixed loads");
@@ -374,6 +385,8 @@ namespace Crossing
             Require(held.ResupplyId==0 && held.AmmoPack==pack && held.Duty==Duty.Service &&
                 Gun().Rounds==0 && d.View(seat).Stock==paid && !At(held,(loaded.X,loaded.Y)),
                 "Interrupted shipment stalled at pickup, lost cargo, paid twice or delivered early");
+            if (Scenario.Situation.WantsPreparationMarker("raw-courierduty-c98212da68dc6790"))
+                Scenario.Situation.MarkPreparation("raw-courierduty-c98212da68dc6790",d,new RawPreparationMarkerc98212da68dc6790(enemy, guard.X, guard.Y, seat, gun, pack, paid, worker));
             d.SetObserverFixture(enemy,(guard.X,guard.Y));
             Require(d.View(seat).ReportedContact(enemy)==null,"Courier guard remained visible");
             int clear=d.Tick;

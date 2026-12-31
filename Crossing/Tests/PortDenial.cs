@@ -6,6 +6,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker71ef736ad636eda3(int Seat, int Worker, int QX, int QY, int Cash);
+
         internal static void PortDenial()
         {
             // FreeSupply's one-volley control. The gun can reach over the dry
@@ -107,6 +109,8 @@ namespace Crossing
                 var w = Actor(d, seat, worker);
                 Require(w.Placement && w.PlannedKind == Hull.Dock && (w.PlannedX, w.PlannedY) == (q.X, q.Y) &&
                     d.View(seat).Stock == cash, "Dock order moved or unpaid");
+                if (Scenario.Situation.WantsPreparationMarker("raw-portdenialbank-71ef736ad636eda3"))
+                    Scenario.Situation.MarkPreparation("raw-portdenialbank-71ef736ad636eda3",d,new RawPreparationMarker71ef736ad636eda3(seat, worker, q.X, q.Y, cash));
                 d.Step();
                 int foundationId = Actor(d, seat, worker).FoundationId;
                 var foundation = Actor(d, seat, foundationId);

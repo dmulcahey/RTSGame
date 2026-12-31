@@ -6,6 +6,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker12e83391f5fa0ee4(int ExitX, int ExitY, int Highest);
+
         // Independent reserve oracle. Reconstruct the catalogue from
         // published prices rather than the production role slots, and the
         // physical regions from map IDs rather than the internal weights.
@@ -248,6 +250,8 @@ namespace Crossing
                     "Producer did not reserve a complete job");
                 Advance(d, duration - 1);
                 Require(d.View(0).Units.Length == opening + i, "Instant recruit");
+                if (Scenario.Situation.WantsPreparationMarker("raw-ridgeproduction-12e83391f5fa0ee4"))
+                    Scenario.Situation.MarkPreparation("raw-ridgeproduction-12e83391f5fa0ee4",d,new RawPreparationMarker12e83391f5fa0ee4(exit.X, exit.Y, highest));
                 d.Step();
                 var child = d.View(0).Units.Single(u => At(u, exit));
                 Require(child.Id > highest && child.Kind == Hull.Worker &&

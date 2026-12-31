@@ -83,10 +83,14 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker8d698d0fe3ae651d();
+
         private static void CommitRoster(Duel game)
         {
             for(int i=0;i<game.SeatCount;i++) Require(game.Apply(i,Ready),$"Rejected participant {i}");
             Require(game.AllActiveSeatsReady,"Simultaneous deployment conflict");
+            if (Scenario.Situation.WantsPreparationMarker("raw-commitroster-8d698d0fe3ae651d"))
+                Scenario.Situation.MarkPreparation("raw-commitroster-8d698d0fe3ae651d",game,new RawPreparationMarker8d698d0fe3ae651d());
             game.Step();
             Require(game.Tick==1 && game.Winner==RidgeOutcome.Playing,"Roster did not enter play");
         }

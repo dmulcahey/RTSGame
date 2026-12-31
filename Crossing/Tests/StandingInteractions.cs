@@ -29,6 +29,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker7947522faa734cef(int RivalId, int RivalX, int RivalY, int Seat, int GId, int PostX, int PostY);
+
         internal static void StandingInteractions()
         {
             for (int seat=0;seat<2;seat++)
@@ -118,6 +120,8 @@ namespace Crossing
             d.Step();
             Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
                 "Armed-only guard failed to acquire and strike the rival");
+            if (Scenario.Situation.WantsPreparationMarker("raw-guardsight-7947522faa734cef"))
+                Scenario.Situation.MarkPreparation("raw-guardsight-7947522faa734cef",d,new RawPreparationMarker7947522faa734cef(rival.Id, rival.X, rival.Y, seat, g.Id, post.X, post.Y));
             d.SetObserverFixture(rival.Id,(rival.X,rival.Y));
             Advance(d,Duel.Rate+1);
             var guard=Actor(d,seat,g.Id);

@@ -13,120 +13,9 @@ namespace Crossing
         // The operation describes how to reproduce a fixture edit through
         // its existing semantic helper. The digest is evidence only: it is
         // never loaded into the live world or used to replace game state.
-        [JsonPolymorphic(TypeDiscriminatorPropertyName = "$op", IgnoreUnrecognizedTypeDiscriminators = false)]
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        [JsonDerivedType(typeof(CharterPreparation), "charter")]
-        [JsonDerivedType(typeof(ActorPreparation), "actor")]
-        [JsonDerivedType(typeof(StageReachPreparation), "stage-reach")]
-        [JsonDerivedType(typeof(StrikeSitePreparation), "strike-site")]
-        [JsonDerivedType(typeof(DamagePostPreparation), "damage-post")]
-        [JsonDerivedType(typeof(SetObserverFixturePreparation), "set-observer-fixture")]
-        [JsonDerivedType(typeof(StageCrossingActorPreparation), "stage-crossing-actor")]
-        [JsonDerivedType(typeof(StageScaleActorPreparation), "stage-scale-actor")]
-        [JsonDerivedType(typeof(CivicFixturePreparation), "civic-fixture")]
-        [JsonDerivedType(typeof(FleetActorPreparation), "fleet-actor")]
-        [JsonDerivedType(typeof(StageBeyondBridgePreparation), "stage-beyond-bridge")]
-        [JsonDerivedType(typeof(StageServiceSitePreparation), "stage-service-site")]
-        [JsonDerivedType(typeof(StageFarDeparturePreparation), "stage-far-departure")]
-        [JsonDerivedType(typeof(HarvestRemainderPreparation), "harvest-remainder")]
-        [JsonDerivedType(typeof(FundSiteBidPreparation), "fund-site-bid")]
-        [JsonDerivedType(typeof(CutPublicSpansPreparation), "cut-public-spans")]
-        [JsonDerivedType(typeof(FieldDeliveryPreparation), "field-delivery")]
-        [JsonDerivedType(typeof(FieldPickupPreparation), "field-pickup")]
-        [JsonDerivedType(typeof(StageScaleDuelPreparation), "stage-scale-duel")]
-        [JsonDerivedType(typeof(StageDoorPreparation), "stage-door")]
-        [JsonDerivedType(typeof(StageFatalHitPreparation), "stage-fatal-hit")]
-        [JsonDerivedType(typeof(PatchSitePreparation), "patch-site")]
-        internal abstract record PreparationOperation(int Tick, int InputIndex, string FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record CharterPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, int Branch) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record ActorPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, Hull Kind, int X, int Y, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageReachPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int ActorId, int X, int Y) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StrikeSitePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record DamagePostPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id, int Hp) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record SetObserverFixturePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id, int X, int Y) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageCrossingActorPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, Hull Kind, int X, int Y, bool Ore, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageScaleActorPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, Hull Kind, int X, int Y, int Heading, bool Hold, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record CivicFixturePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, Hull Kind, int X, int Y, int Hits, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record FleetActorPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, Hull Kind, int X, int Y, int Hp, bool Loaded, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageBeyondBridgePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id, int Span, int End) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageServiceSitePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, global::Crossing.Hull Kind, int PointX, int PointY, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageFarDeparturePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record HarvestRemainderPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Node, int Raw) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record FundSiteBidPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record CutPublicSpansPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record FieldDeliveryPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Seat, int Depot, bool Mineral, int Amount) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record FieldPickupPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Worker, int Node) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageScaleDuelPreparation(int Tick, int InputIndex, string FixtureSha256) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageDoorPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int SiteId, int ActorId, int Slot, bool Loaded) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record StageFatalHitPreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Id) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
-        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-        internal sealed record PatchSitePreparation(int Tick, int InputIndex, string FixtureSha256,
-            int Worker, int Target) : PreparationOperation(Tick, InputIndex, FixtureSha256);
-
         // Test-only semantic fixture operations. Unknown fixture edits
         // fail closed until explicitly represented through their real helper.
-        internal static class SemanticSetup
+        internal static partial class SemanticSetup
         {
             private static readonly AsyncLocal<CaptureScope?> active = new();
 
@@ -196,6 +85,13 @@ namespace Crossing
                     VerifyFixtureHistory(existing,prefix);
                     observed[game].AddRange(prefix);
                 }
+
+                // Preserve only actual semantic operations captured from this
+                // original world. Promotion validates the selected prefix;
+                // unsupported later edits need not erase an earlier marker.
+                internal PreparationOperation[] ObservedOperations(Duel game) =>
+                    Multiple && observed!.TryGetValue(game,out var values) ? values.ToArray() :
+                    Array.Empty<PreparationOperation>();
 
                 internal PreparationOperation[] Finish(Duel game, RecordedMatch cut)
                 {
@@ -332,60 +228,7 @@ namespace Crossing
                 foreach (char digit in operation.FixtureSha256)
                     if (!Uri.IsHexDigit(digit))
                         throw new InvalidDataException("Invalid semantic fixture digest.");
-                switch (operation)
-                {
-                    case CharterPreparation charter when (uint)charter.Seat < (uint)seats && charter.Branch is 1 or 2:
-                        return;
-                    case ActorPreparation actor when (uint)actor.Seat < (uint)seats &&
-                        Enum.IsDefined(actor.Kind) && actor.ActorId > 0:
-                        return;
-                    case StageReachPreparation op when op.ActorId > 0:
-                        return;
-                    case StrikeSitePreparation op when op.Id > 0:
-                        return;
-                    case DamagePostPreparation op when op.Id > 0:
-                        return;
-                    case SetObserverFixturePreparation op when op.Id > 0:
-                        return;
-                    case StageCrossingActorPreparation op when (uint)op.Seat < (uint)seats &&
-                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
-                        return;
-                    case StageScaleActorPreparation op when (uint)op.Seat < (uint)seats &&
-                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
-                        return;
-                    case CivicFixturePreparation op when (uint)op.Seat < (uint)seats &&
-                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
-                        return;
-                    case FleetActorPreparation op when (uint)op.Seat < (uint)seats &&
-                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
-                        return;
-                    case StageBeyondBridgePreparation:
-                        return;
-                    case StageServiceSitePreparation op when Enum.IsDefined(op.Kind) && op.ActorId > 0 && (uint)op.Seat < (uint)seats:
-                        return;
-                    case StageFarDeparturePreparation:
-                        return;
-                    case HarvestRemainderPreparation:
-                        return;
-                    case FundSiteBidPreparation:
-                        return;
-                    case CutPublicSpansPreparation:
-                        return;
-                    case FieldDeliveryPreparation op when (uint)op.Seat < (uint)seats:
-                        return;
-                    case FieldPickupPreparation:
-                        return;
-                    case StageScaleDuelPreparation:
-                        return;
-                    case StageDoorPreparation:
-                        return;
-                    case StageFatalHitPreparation:
-                        return;
-                    case PatchSitePreparation:
-                        return;
-                    default:
-                        throw new InvalidDataException("Unsupported semantic fixture operation.");
-                }
+                ValidatePayload(operation,seats);
             }
 
             internal static void ReplayFixture(Duel game, PreparationOperation operation, bool sameOutputVersion = true)
@@ -401,84 +244,7 @@ namespace Crossing
 
                 // Invoke the identical validated helper, not a raw checkpoint
                 // replacement. An illegal placement or wrong identity fails.
-                switch (operation)
-                {
-                    case CharterPreparation charter:
-                        game.StageProjectCharter(charter.Seat, charter.Branch);
-                        break;
-                    case ActorPreparation actor:
-                        int id = game.StageLandmarkActor(actor.Seat, actor.Kind, actor.X, actor.Y);
-                        if (id != actor.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case StageReachPreparation op:
-                        game.StageReach(op.ActorId, (op.X, op.Y));
-                        break;
-                    case StrikeSitePreparation op:
-                        game.StrikeSite(op.Id);
-                        break;
-                    case DamagePostPreparation op:
-                        game.DamagePost(op.Id, op.Hp);
-                        break;
-                    case SetObserverFixturePreparation op:
-                        game.SetObserverFixture(op.Id, (op.X, op.Y));
-                        break;
-                    case StageCrossingActorPreparation op:
-                        if (game.StageCrossingActor(op.Seat, op.Kind, op.X, op.Y, op.Ore) != op.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case StageScaleActorPreparation op:
-                        if (game.StageScaleActor(op.Seat, op.Kind, (op.X, op.Y), op.Heading, op.Hold) != op.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case CivicFixturePreparation op:
-                        if (game.CivicFixture(op.Seat, op.Kind, op.X, op.Y, op.Hits) != op.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case FleetActorPreparation op:
-                        if (game.FleetActor(op.Seat, op.Kind, (op.X, op.Y), op.Hp, op.Loaded) != op.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case StageBeyondBridgePreparation op:
-                        game.StageBeyondBridge(op.Id, op.Span, op.End);
-                        break;
-                    case StageServiceSitePreparation op:
-                        if (game.StageServiceSite(op.Seat, op.Kind, (op.PointX, op.PointY)) != op.ActorId)
-                            throw new InvalidDataException("Changed semantic placement actor identity.");
-                        break;
-                    case StageFarDeparturePreparation op:
-                        game.StageFarDeparture(op.Id);
-                        break;
-                    case HarvestRemainderPreparation op:
-                        game.HarvestRemainder(op.Node, op.Raw);
-                        break;
-                    case FundSiteBidPreparation op:
-                        game.FundSiteBid();
-                        break;
-                    case CutPublicSpansPreparation op:
-                        game.CutPublicSpans();
-                        break;
-                    case FieldDeliveryPreparation op:
-                        game.FieldDelivery(op.Seat, op.Depot, op.Mineral, op.Amount);
-                        break;
-                    case FieldPickupPreparation op:
-                        game.FieldPickup(op.Worker, op.Node);
-                        break;
-                    case StageScaleDuelPreparation op:
-                        game.StageScaleDuel();
-                        break;
-                    case StageDoorPreparation op:
-                        game.StageDoor(op.SiteId, op.ActorId, op.Slot, op.Loaded);
-                        break;
-                    case StageFatalHitPreparation op:
-                        game.StageFatalHit(op.Id);
-                        break;
-                    case PatchSitePreparation op:
-                        game.PatchSite(op.Worker, op.Target);
-                        break;
-                    default:
-                        throw new InvalidDataException("Unsupported semantic fixture operation.");
-                }
+                ReplayPayload(game,operation);
                 string actualDigest = CompletedFixture(game, recorder, operation.Tick, operation.InputIndex);
                 // Binary evidence is tied to the proven output revision. A
                 // deliberate codec requalification still executes the same

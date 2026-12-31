@@ -27,6 +27,16 @@ namespace Crossing
         // Use regular commands for admission, priority, refunds and studies.
         internal int[] CapacityFixture(int seat, Hull role, int count)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = CapacityFixtureSemanticCore(seat, role, count);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CapacityFixturePreparation(tick, cursor, sha, seat, role, count, (int[])__semanticResult.Clone()));
+            return __semanticResult;
+        }
+
+        private int[] CapacityFixtureSemanticCore(int seat, Hull role, int count)
+        {
             using var edit = new Scenario.Edit(this);
             int sign = seat == 0 ? -1 : 1;
             var ids = new int[count];
@@ -161,6 +171,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker1c444eb9b0bad3de();
+
         internal static void ActiveScaleChecks()
         {
             var preset = CapacityRules(("fog", 1), ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue));
@@ -197,6 +209,8 @@ namespace Crossing
         private static void CapacityStart(Duel d)
         {
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Capacity match readiness");
+            if (Scenario.Situation.WantsPreparationMarker("raw-capacitystart-1c444eb9b0bad3de"))
+                Scenario.Situation.MarkPreparation("raw-capacitystart-1c444eb9b0bad3de",d,new RawPreparationMarker1c444eb9b0bad3de());
             d.Step();
         }
 

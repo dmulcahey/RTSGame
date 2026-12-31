@@ -8,6 +8,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerf3a87ff9afebdf3e();
+
         private static void ScenarioPolling()
         {
             var game = DeployedMatch(solo:true);
@@ -53,6 +55,8 @@ namespace Crossing
                 rejected = true;
             }
             Require(rejected, "Actor comparison missed an altered ticket");
+            if (Scenario.Situation.WantsPreparationMarker("raw-scenariopolling-f3a87ff9afebdf3e"))
+                Scenario.Situation.MarkPreparation("raw-scenariopolling-f3a87ff9afebdf3e",game,new RawPreparationMarkerf3a87ff9afebdf3e());
             game.Step();
             Check();
             Order(game,0,Maneuver.Pause,1);

@@ -445,25 +445,27 @@ class Batches(unittest.TestCase):
             parent=Path(outside).resolve();manifest=parent/"markers.json";output=parent/"run"
             args=["fixture","capture-marker-group",str(manifest),"--output",str(output)]
             manifest.write_text('{"M.A":["alpha"],"M.B":["beta"]}')
-            self.assertEqual(scenario.capture_marker_group_inputs(args),(manifest,{"M.A":["alpha"],"M.B":["beta"]},output))
+            self.assertEqual(scenario.capture_marker_group_inputs(args),(manifest,{"M.A":{"fixed":["alpha"],"occurrences":[]},"M.B":{"fixed":["beta"],"occurrences":[]}},output))
             for bad in ('{"M.A":["alpha"],"M.B":["alpha"]}','{"M.A":["../alpha"]}','{"M.A":["alpha"],"M.A":["beta"]}'):
                 manifest.write_text(bad)
                 with self.assertRaises(ValueError):scenario.capture_marker_group_inputs(args)
+            groups={"M.A":{"fixed":[],"occurrences":["alpha"]},"M.B":{"fixed":[],"occurrences":["alpha"]}}
+            manifest.write_text(json.dumps(groups))
+            self.assertEqual(scenario.capture_marker_group_inputs(args),(manifest,groups,output))
             manifest.write_text('{"M.A":["alpha"]}')
             marker=self.root/"Tests/Fixtures/Scenarios/alpha";marker.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError,"cannot redraw"):
                 scenario.capture_marker_group_inputs(args)
 
     def test_marker_status_preserves_red_green_and_unreached(self):
-        folder=self.root/"markers";(folder/"accepted").mkdir(parents=True)
-        accepted=self.situation_bundle(folder/"accepted/catalogue.json","alpha")
-        archive=scenario.digest(accepted/"original.rcm").upper()
-        (accepted/"inputs.json").write_text(json.dumps({"Opening":{"CapturedArchiveSha256":archive}}))
-        (accepted/"source.json").write_text(json.dumps(dict(recipe="alpha",origin="simulator-generated",
-            archiveSha256=archive,inputsSha256=scenario.digest(accepted/"inputs.json").upper(),
-            expectedSha256=scenario.digest(accepted/"expected.json").upper())))
+        folder=self.root/"markers";folder.mkdir()
         evidence=self.root/"actual";complete=evidence/"records/simulator/completed";complete.mkdir(parents=True)
-        (complete/"full.rcm").write_bytes(b"actual original")
+        history=complete/"full.rcm";history.write_bytes(b"actual original")
+        index=folder/"markers.json";archive=scenario.digest(history).upper()
+        raw=[dict(Archive="simulator/completed/full.rcm",ArchiveSha256=archive,Simulation=11,StateVersion=10,ScaleRevision="physical-revision",
+                  RequestedDraw=0,Operations=[],Markers=[dict(Id="alpha",Occurrence=None,Tick=0,Applied=2,State="1"*64,Knowledge="2"*64,
+                  Reports="3"*64,Outputs={"Seat":0},AssertionCursor=1)])]
+        index.write_text(json.dumps(raw))
         sequence=evidence/"records/preparation-assertions/marker-observation-sequence.json"
         sequence.parent.mkdir();sequence.write_text(json.dumps([dict(File="A.cs",Member="A",Line=1,Predicate="x",Passed=True,Failure=None)]))
         log=evidence/"output.log"
@@ -471,24 +473,101 @@ class Batches(unittest.TestCase):
               "MARKER_STATUS alpha accepted\nMARKER_STATUS beta unreached\nMARKER_ASSERTION_CURSOR alpha 1\n"
               "CAPTURE_MARKERS M.A observed=1 rejected=0 unreached=1\n")
         log.write_text(text)
-        row=scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+        row=scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
         self.assertTrue(row["complete"]);self.assertFalse(row["originalRed"])
         self.assertEqual(row["markers"],{"alpha":"accepted","beta":"unreached"})
         self.assertEqual(row["assertionCursors"],{"alpha":1})
         self.assertEqual(row["assertionCount"],1)
         log.write_text(text.replace("CURSOR alpha 1","CURSOR alpha 2"))
         with self.assertRaisesRegex(ValueError,"sequence or cursor"):
-            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+            scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
         log.write_text(text.replace("passed","failed"))
-        self.assertTrue(scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,2)["originalRed"])
+        self.assertTrue(scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,2)["originalRed"])
         with self.assertRaisesRegex(ValueError,"failure was hidden"):
-            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+            scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
         log.write_text(text.replace("MARKER_STATUS beta unreached","MARKER_STATUS alpha accepted"))
         with self.assertRaisesRegex(ValueError,"duplicate"):
-            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
-        log.write_text(text);(accepted/"original.rcm").write_bytes(b"changed")
+            scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
+        log.write_text(text.replace("alpha accepted","alpha@0 accepted").replace("CURSOR alpha 1","CURSOR alpha@0 1"))
+        raw[0]["Markers"][0]["Occurrence"]=0;index.write_text(json.dumps(raw))
+        groups={"fixed":["beta"],"occurrences":["alpha"]}
+        occurrence=scenario.marker_observations("M.A",groups,folder,evidence,0)
+        self.assertEqual(occurrence["assertionCursors"],{"alpha@0":1})
+        log.write_text(log.read_text().replace("alpha@0","alpha@1"))
+        with self.assertRaisesRegex(ValueError,"occurrence marker sequence"):
+            scenario.marker_observations("M.A",groups,folder,evidence,0)
+        raw[0]["Markers"][0]["Occurrence"]=None;index.write_text(json.dumps(raw))
+        log.write_text(text);history.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError,"provenance"):
-            scenario.marker_observations("M.A",["alpha","beta"],folder,evidence,0)
+            scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
+
+    def test_finish_capture_skips_case_local_transport_and_reuses_exact_install(self):
+        catalogue=self.situation_catalogue(self.root,{"M.A":["alpha"],"M.B":["beta"]})
+        self.scenario_sources({})
+        with tempfile.TemporaryDirectory() as outside, patch.object(scenario,"PROJECT",self.root):
+            root=Path(outside).resolve();original=root/"original";case=original/"M.B";case.mkdir(parents=True)
+            fixture=self.situation_bundle(case/"catalogue.json","beta")
+            archive=scenario.digest(fixture/"original.rcm").upper()
+            (fixture/"inputs.json").write_text(json.dumps({"Opening":{"CapturedArchiveSha256":archive}}))
+            (fixture/"source.json").write_text(json.dumps(dict(recipe="beta",origin="simulator-generated",archiveSha256=archive,
+                inputsSha256=scenario.digest(fixture/"inputs.json").upper(),expectedSha256=scenario.digest(fixture/"expected.json").upper())))
+            evidence=case/"evidence";completed=evidence/"records/simulator/completed";completed.mkdir(parents=True)
+            (completed/"full.rcm").write_bytes(b"actual")
+            (evidence/"output.log").write_text("RECORDED B 1 verified, 0 staged\nFAMILY M.B passed elapsed_us=10\nCAPTURED M.B branches=1 commands=1\n")
+            incomplete=original/"worker-evidence/M.A";incomplete.mkdir(parents=True);(incomplete/"output.log").write_text("Transport stopped before family outcome\n")
+            args=["fixture","finish-captured",str(original),"M.A","M.B","--output",str(root/"restored")]
+            selected=scenario.finish_captured_inputs(args)
+            calls=[]
+            def qualify(dll,build,rows,output,*,resume=False):
+                calls.append(([row[0] for row in rows],resume));return 0
+            with patch.object(scenario,"qualify_captured_group",side_effect=qualify),patch("sys.stdout",new_callable=io.StringIO):
+                self.assertEqual(scenario.finish_captured(self.root/"Checks.dll",{},*selected),1)
+                installed=catalogue.parent/"beta"
+                self.assertEqual((installed/"original.rcm").read_bytes(),(fixture/"original.rcm").read_bytes())
+                self.assertFalse((catalogue.parent/"alpha").exists())
+                self.assertEqual(scenario.finish_captured(self.root/"Checks.dll",{},*selected),1)
+                (installed/"original.rcm").write_bytes(b"substituted")
+                with self.assertRaisesRegex(ValueError,"Changed previously installed"):
+                    scenario.finish_captured(self.root/"Checks.dll",{},*selected)
+            self.assertEqual(calls,[(["M.B"],True),(["M.B"],True)])
+
+    def test_qualification_resume_proof_only_and_tamper(self):
+        from contextlib import nullcontext
+        folder=self.root/"restored";old=self.root/"old";cuts=self.root/"cuts";index=self.root/"qualification-state.json"
+        identity="exact-compiled-inputs";scenario.atomic(index,dict(format=1,identity=identity,cases={"M.A":{}}))
+        complete=old/"records/simulator/completed";complete.mkdir(parents=True)
+        (complete/"full.rcm").write_bytes(b"original")
+        (old/"output.log").write_text("RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\nCAPTURED M.A branches=1 commands=1\n")
+        job=dict(key="M.A",suite="M",ticket="F"*64)
+        item=(self.root/"Checks.dll",self.root,"M.A",job,{}, {},("alpha",),cuts,old,False,folder,None,index,identity)
+        calls=[];interrupt=True
+        def invoke(assembly,args,native,**kwargs):
+            nonlocal interrupt
+            calls.append(args[0])
+            if args[0]=="suite":
+                complete=folder/"records/simulator/completed";complete.mkdir(parents=True)
+                (complete/"full.rcm").write_bytes(b"restored")
+                kwargs["stdout"].write(("RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\nSTAGE verified M.A "+job["ticket"]+"\n").encode())
+                return 0
+            if interrupt:
+                interrupt=False
+                raise subprocess.TimeoutExpired("canonical",1)
+            kwargs["stdout"].write(b"CAPTURE_EQUIVALENT M.A/alpha tick=1 operation=1 extraCutFingerprints=0\n")
+            return 0
+        with (patch.object(scenario,"case_process",side_effect=lambda *a,**kw:nullcontext((self.root,{}))),
+              patch.object(scenario.isolation,"slot",return_value=nullcontext({"result":0})),
+              patch.object(scenario.isolation,"owned",return_value="native"),patch.object(scenario,"invoke",invoke)):
+            first=scenario.qualification_worker(item)
+            self.assertEqual((first["ordinary"],first["proof"]),(0,None))
+            state=json.loads(index.read_text());self.assertEqual(state["cases"]["M.A"]["ordinary"],0)
+            second=scenario.qualification_worker(item)
+            self.assertEqual((second["ordinary"],second["proof"]),(0,0))
+            self.assertEqual(calls,["suite","fixture","fixture"])
+            third=scenario.qualification_worker(item)
+            self.assertTrue(third["resumed"]);self.assertEqual(calls,["suite","fixture","fixture"])
+            (folder/"records/simulator/completed/full.rcm").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"Changed retained ordinary"):
+                scenario.qualification_worker(item)
 
     def test_captured_result_reuses_exact_original_recordings_once(self):
         first, restored = self.root / "original", self.root / "restored"

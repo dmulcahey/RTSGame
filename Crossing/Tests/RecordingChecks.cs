@@ -99,6 +99,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkera17623a9c9ddfa21(bool RulesWorksEnabled);
+
         // The recording suite owns this bounded check. Revisit the fill
         // bound if the codec gains primitives wider than its 64-bit fields.
         private sealed class CheckpointSink : MatchOutput
@@ -411,6 +413,8 @@ namespace Crossing
         {
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, deployments:7);
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Traffic deployment");
+            if (Scenario.Situation.WantsPreparationMarker("raw-blockedturn-a17623a9c9ddfa21"))
+                Scenario.Situation.MarkPreparation("raw-blockedturn-a17623a9c9ddfa21",game,new RawPreparationMarkera17623a9c9ddfa21(rules.WorksEnabled));
             game.Step();
             // Stage just the centres on the actual surveyed deck. Avoidance
             // must be produced by the real movement order before the cut.

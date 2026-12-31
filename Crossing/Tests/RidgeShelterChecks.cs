@@ -56,6 +56,16 @@ namespace Crossing
 
         internal int[] PlugDoors(int siteId, bool guardsOnly = false)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = PlugDoorsSemanticCore(siteId, guardsOnly);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.PlugDoorsPreparation(tick, cursor, sha, siteId, guardsOnly, (int[])__semanticResult.Clone()));
+            return __semanticResult;
+        }
+
+        private int[] PlugDoorsSemanticCore(int siteId, bool guardsOnly = false)
+        {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
             // Occupy every usable physical opening. A broad body can
@@ -114,6 +124,16 @@ namespace Crossing
 
         internal int StageSiege(int siteId)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageSiegeSemanticCore(siteId);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageSiegePreparation(tick, cursor, sha, siteId, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageSiegeSemanticCore(int siteId)
+        {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
             // Require an actual unoccupied Heavy footprint and a shot at
@@ -147,6 +167,10 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkerb90cd02232012e5f(int Depot, int Guard, int Worker);
+        internal sealed record RawPreparationMarkerff6436f2975bbb00(int Depot, int A);
+        internal sealed record RawPreparationMarker0f2ae0ffad22bb1f(int A, int Depot);
+
         private static int ShelterKey(string key) =>
             Enumerable.Range(0,RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
 
@@ -327,6 +351,8 @@ namespace Crossing
             Until(d,Rate*4,()=>d.View(0).Residents.Length==2,"Guard and worker admission");
             Require(RidgeShelter.Reduction(0,d.Config)==0 && RidgeShelter.Reduction(3,d.Config)==50,
                 "Protection cap");
+            if (Scenario.Situation.WantsPreparationMarker("raw-shelterfirechecks-b90cd02232012e5f"))
+                Scenario.Situation.MarkPreparation("raw-shelterfirechecks-b90cd02232012e5f",d,new RawPreparationMarkerb90cd02232012e5f(depot, guard, worker));
             int shooter = d.StageSiege(depot);
             Order(d,1,Maneuver.Attack,shooter,depot);
             void Shot(int expected)
@@ -440,12 +466,16 @@ namespace Crossing
             d.Step();
             Require(Actor(d,1,depot).BlockedExit && d.View(1).Residents.Single().Leaving,
                 "Second crew overlapped first evacuee");
+            if (Scenario.Situation.WantsPreparationMarker("raw-trappedresident-ff6436f2975bbb00"))
+                Scenario.Situation.MarkPreparation("raw-trappedresident-ff6436f2975bbb00",d,new RawPreparationMarkerff6436f2975bbb00(depot, a));
             d.StageFatalHit(depot);
             var fork=d.CaptureCheckpoint().Restore();
             d.Step();
             fork.Step();
             Require(d.SaveState().SequenceEqual(fork.SaveState()),
                 "Pending collapse diverged after restoring the occupied depot");
+            if (Scenario.Situation.WantsPreparationMarker("raw-trappedresident-0f2ae0ffad22bb1f"))
+                Scenario.Situation.MarkPreparation("raw-trappedresident-0f2ae0ffad22bb1f",d,new RawPreparationMarker0f2ae0ffad22bb1f(a, depot));
             Require(d.View(1).LostCrew==1 && d.View(1).Residents.Length==0 &&
                 d.View(1).Units.All(c=>c.Id!=a) && d.View(0).LostCrew==0 &&
                 d.Winner<0 && !d.Apply(1,new Directive(Maneuver.Evacuate,depot,0,0)), "Collapse leaked or revived a trapped crew");
@@ -536,6 +566,8 @@ namespace Crossing
             hq = Own(d,0,Hull.Base).Id;
             crew = Own(d,0,Hull.Worker).Id;
             d.StageDoor(hq,crew);
+            if (Scenario.Situation.WantsPreparationMarker("shelter-last-worker-before-admission"))
+                Scenario.Situation.MarkPreparation("shelter-last-worker-before-admission",d,new ShelterLastWorkerMarkerOutputs(hq,crew));
             Order(d,0,Maneuver.Shelter,crew,hq);
             Until(d,Rate*4,()=>d.View(0).Residents.Length==1,"Last worker admission");
             Require(!RidgeEconomy.CanRetrain(d.View(0)) && d.View(0).LostCrew==0 &&

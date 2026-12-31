@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker10f65c086636fbf6(int Backup, int Seat, int Other);
+        internal sealed record RawPreparationMarkera384de63518d4c86(int CfgWorksSeat);
+
         internal sealed record WorksRecoveryInputs(int Seed,int Draw,bool Reversed,int Seat,int Worker,int Sponsor,int Backup,int Heavy);
 
         private static RidgeConfig WorksRecoveryRules() =>
@@ -169,6 +172,8 @@ namespace Crossing
                 Until(d,walk+Duel.Rate,()=>d.View(seat).HomeWorks.Left<cfg.WorksSeat,
                     $"No legal repair contact {map.Code} seat {seat}");
                 Require(d.View(seat).HomeWorks.Left==cfg.WorksSeat-1,"Missed first repair tick");
+                if (Scenario.Situation.WantsPreparationMarker("raw-checkworksrecovery-a384de63518d4c86"))
+                    Scenario.Situation.MarkPreparation("raw-checkworksrecovery-a384de63518d4c86",d,new RawPreparationMarkera384de63518d4c86(cfg.WorksSeat));
                 Advance(d,cfg.WorksSeat-2);
             }
             LastStep();
@@ -208,6 +213,8 @@ namespace Crossing
                 lost.HomeWorks.Radial==active.Radial && lost.HomeWorks.Rack==active.Rack &&
                 lost.Stock==balance-cfg.WorksRecovery && !d.Apply(seat,job),
                 "Rebuilt twice, refilled, relocated, lost the restored site or paid an incorrect amount");
+            if (Scenario.Situation.WantsPreparationMarker("raw-checkworksrecovery-10f65c086636fbf6"))
+                Scenario.Situation.MarkPreparation("raw-checkworksrecovery-10f65c086636fbf6",d,new RawPreparationMarker10f65c086636fbf6(backup, seat, other));
             d.StrikeSite(backup);
             d.Step();
             Require(d.View(seat).Winner==other,"A support facility counted as a surviving command structure");

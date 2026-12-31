@@ -8,6 +8,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkere5529acaca158b78(int Seat, int H, int G, int PHealth);
+        internal sealed record RawPreparationMarkere4e172cce39c8174(int Seat, int Hi, int Lo, int InputX, int Dir);
+
         // Reuse the engineering fixture to isolate armour on a clear, level
         // deck. Only public orders change aim. Compare actual damage from
         // both wire views with the quoted guard counter and one final rounding.
@@ -250,6 +253,8 @@ namespace Crossing
             d.Step();
             var u=Actor(d,seat,h);
             Require((u.X-p.X)*dir>0 && !d.Apply(seat,back),"Parked-only facing interrupted a march");
+            if (Scenario.Situation.WantsPreparationMarker("raw-faceonmove-e5529acaca158b78"))
+                Scenario.Situation.MarkPreparation("raw-faceonmove-e5529acaca158b78",d,new RawPreparationMarkere5529acaca158b78(seat, h, g, p.Health));
             Order(d,seat,Maneuver.Stop,h);
             Order(d,1-seat,Maneuver.Attack,g,h);
             d.Step();
@@ -311,6 +316,8 @@ namespace Crossing
                 ShelterPacket(d,seat).Units.Any(c=>c.Id==lo) && !ShelterPacket(d,1-seat).Units.Any(c=>c.Id==hi) &&
                 !d.Apply(1-seat,new Directive(Maneuver.Attack,lo,hi)),
                 $"Seat {seat} failed asymmetric observation at a legal 20 m slope transect");
+            if (Scenario.Situation.WantsPreparationMarker("raw-crestsight-e4e172cce39c8174"))
+                Scenario.Situation.MarkPreparation("raw-crestsight-e4e172cce39c8174",d,new RawPreparationMarkere4e172cce39c8174(seat, hi, lo, input.X, dir));
             Order(d,seat,Maneuver.Attack,hi,lo);
             d.Step();
             Require(d.View(seat).Events.Length==0 && (input.X-Actor(d,seat,hi).X)*dir>0,

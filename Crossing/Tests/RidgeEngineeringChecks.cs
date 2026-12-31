@@ -235,6 +235,9 @@ namespace Crossing
                 !blind.Layout.Open(i),"Last-seen or fresh deck used the wrong endpoint");
         }
 
+        internal sealed record PreparationMarker8e9273f06823(int East, int Field, int West, int First, int Last, int Gun);
+        internal sealed record PreparationMarker0765280bebaa(int Field, int First, int Last, int Gun, int West);
+
         private static void EngineeringChecks()
         {
             CommissionReach(true);
@@ -374,6 +377,8 @@ namespace Crossing
             Advance(d, 59);
             Require(d.View(1).Passages[field].Left == 1 && d.View(1).Layout.OpenMask.IsEmpty,
                 "New bridge was not one tick short of opening at interruption");
+            if (Scenario.Situation.WantsPreparationMarker("engineering-paid-bridge-before-interruption"))
+                Scenario.Situation.MarkPreparation("engineering-paid-bridge-before-interruption",d,new PreparationMarker8e9273f06823(east, field, west, first, last, gun));
             d.StrikeSite(east);
             d.Step();
             Require(d.View(1).Stock == 850 && d.View(1).Passages[field].Builder == 0 &&
@@ -383,6 +388,8 @@ namespace Crossing
             Advance(d, 89);
             Require(d.View(0).Stock == 880 && d.View(0).Passages[field].Left == 1 &&
                 d.View(0).Layout.OpenMask.IsEmpty, "New bridge inherited old progress");
+            if (Scenario.Situation.WantsPreparationMarker("engineering-paid-bridge-before-reopen"))
+                Scenario.Situation.MarkPreparation("engineering-paid-bridge-before-reopen",d,new PreparationMarker0765280bebaa(field, first, last, gun, west));
             d.Step();
             var link = PermitView(d, 1).Layout;
             Require(link.OpenMask == PassageSet.Only(field) && link.SpanNearY(field)==first && link.SpanFarY(field)==last &&

@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker8cf5418ccb5adb31(int Slow);
+        internal sealed record RawPreparationMarker3c1dcaa546eea3f0();
+
         private static void ScopeEffects()
         {
             var cfg=Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0));
@@ -85,7 +88,11 @@ namespace Crossing
             Advance(travel,Duel.Rate);
             Require(Advanced(slow,-1,600) && Advanced(fast,1,1500),
                 "Speed differs from independent one-second displacement");
+            if (Scenario.Situation.WantsPreparationMarker("raw-scopeeffects-8cf5418ccb5adb31"))
+                Scenario.Situation.MarkPreparation("raw-scopeeffects-8cf5418ccb5adb31",travel,new RawPreparationMarker8cf5418ccb5adb31(slow));
             Require(!travel.Apply(0,new Directive(Maneuver.TuneActor,slow,RidgeScope.Pack(GridField("startAlloy"),500),travel.ConfigRevision)),"Role gained setup control");
+            if (Scenario.Situation.WantsPreparationMarker("raw-scopeeffects-3c1dcaa546eea3f0"))
+                Scenario.Situation.MarkPreparation("raw-scopeeffects-3c1dcaa546eea3f0",travel,new RawPreparationMarker3c1dcaa546eea3f0());
             Require(!travel.Apply(0,new Directive(Maneuver.TuneFuture,GridField("Lead.hp"),350,travel.ConfigRevision)),
                 "Unique lead accepted an unusable future rule");
             Console.WriteLine("PASS scoped 8/9 m gun, 18 HP, 15 tick intervals, independent 600 vs 1500 mm in one simulation second");

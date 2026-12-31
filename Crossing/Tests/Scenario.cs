@@ -610,26 +610,38 @@ namespace Crossing
 
         // A diagnostics observer may report a completed prefix. It cannot
         // skip any check, choose the cursor or change the expected end.
-        internal static MatchCursor VerifyHistory(RecordedMatch history, Action<int,int>? progress, RidgeMap? verifiedTerrain = null)
+        internal static MatchCursor VerifyHistory(RecordedMatch history, Action<int,int>? progress, RidgeMap? verifiedTerrain = null,
+            IReadOnlyList<MatchPosition>? stops = null, Action<MatchCursor>? observe = null)
         {
             using var timing = TimingVerification();
             // Only the checked terrain may be shared. Always reconstruct the
             // opening, replay every command and verify every intervening mark.
             var cursor = verifiedTerrain == null ? new MatchCursor(history)
                 : history.Timeline.Open(history.Timeline.At(history.StartTick, 0), verifiedTerrain);
-            if (progress == null)
+            int next=0;
+            void Advance(int tick,int applied)
             {
-                cursor.Advance(history.EndTick, history.InputCount);
-                return cursor;
+                while (stops != null && next<stops.Count && stops[next].Tick<=tick && stops[next].Applied<=applied)
+                {
+                    var point=stops[next++];
+                    cursor.Advance(point.Tick,point.Applied);
+                    observe!(cursor);
+                }
+                cursor.Advance(tick,applied);
             }
-            int end = history.EndTick;
-            int through = history.StartTick;
-            do
+            if (progress == null) Advance(history.EndTick,history.InputCount);
+            else
             {
-                through += Math.Min(Duel.Rate, end - through);
-                cursor.Advance(through, through == end ? history.InputCount : history.Position(through));
-                progress(cursor.Tick, end);
-            } while (through < end);
+                int end = history.EndTick;
+                int through = history.StartTick;
+                do
+                {
+                    through += Math.Min(Duel.Rate, end - through);
+                    Advance(through, through == end ? history.InputCount : history.Position(through));
+                    progress(cursor.Tick, end);
+                } while (through < end);
+            }
+            if (stops!=null && next!=stops.Count) throw new InvalidDataException("Unverified marker stop.");
             return cursor;
         }
 
@@ -668,12 +680,18 @@ namespace Crossing
                 {
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Snapshot();
-                    if (!trace.Replayed(history))
-                        VerifyHistory(history, reportVerification, trace.VerifiedTerrain ?? trace.OwnedOpeningTerrain);
+                    var terrain=trace.VerifiedTerrain ?? trace.OwnedOpeningTerrain;
+                    if (!Situation.VerifyMarkerHistory(trace.Game,trace.Capture,history,reportVerification,terrain) &&
+                        !trace.Replayed(history))
+                        VerifyHistory(history, reportVerification, terrain);
                     Situation.CheckResult(trace.Game, trace.Capture, history);
                     if (history.Staged) staged++;
                     if (!publish) continue;
-                    if (required) HostRecordings.StoreRequired(directory, history);
+                    if (required)
+                    {
+                        string path=HostRecordings.StoreRequired(directory, history);
+                        Situation.BindMarkerHistory(trace.Game,trace.Capture,history,path);
+                    }
                     else HostRecordings.Store(directory, history, false);
                 }
                 catch (Exception error) { error.Data["Match"] = trace.Game; throw; }
@@ -740,7 +758,11 @@ namespace Crossing
                     string dir = At(focused == null ? hosts.Length + i : i);
                     var trace = ordered[i];
                     Preserve(dir, trace.Game, trace.Capture, name + " · " + trace.Origin,
-                        error, replay, suite == null && i == 0 && !quiet, trace.Sealed, verify:VerifyTrace,
+                        error, replay, suite == null && i == 0 && !quiet, trace.Sealed, verify:history =>
+                        {
+                            if (!Situation.VerifyMarkerHistory(trace.Game,trace.Capture,history,reportVerification,
+                                trace.VerifiedTerrain ?? trace.OwnedOpeningTerrain)) VerifyTrace(history);
+                        },
                         related:focused != null ? trace.Game != focused :
                             count != 1 || native != null || privateHosts.Count != 0);
                 }
@@ -778,7 +800,18 @@ namespace Crossing
                 // mark. Locate the last prefix reproducible from the very start.
                 history = history.VerifiedPrefix();
             }
-            Save(Path.Combine(folder, "history.rcm"), history.Encode());
+            string path=Path.Combine(folder,"history.rcm");
+            Save(path,history.Encode());
+            // A failed recorder may have fallen back to a separately
+            // verified valid prefix. Only that retained recording can own
+            // observations; recheck it once if the attempted one diverged.
+            try
+            {
+                Situation.VerifyMarkerHistory(game,capture,history,null,null);
+                Situation.BindMarkerHistory(game,capture,history,path);
+            }
+            catch (Exception markerError) when (markerError is InvalidDataException or InvalidOperationException or ArgumentException)
+            { Console.Error.WriteLine("Could not verify failed-history markers: "+markerError.Message); }
             Diagnose(folder, history, game, title, error, reproduce, error.Data["Expected"] as string, announce, attempt, related);
         }
     }

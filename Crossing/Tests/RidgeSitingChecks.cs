@@ -7,6 +7,9 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker2956ee5dbce55f22(int ScoutId, int ScoutX, int ScoutY, int PX, int PY, int Rival, int HomeId, int HomeX, int HomeY, int Seat);
+        internal sealed record RawPreparationMarkerf49fad3b741a2f7a(int ScoutId, int ScoutX, int ScoutY, int Rival, int HomeId, int HomeX, int HomeY, int Seat);
+
         internal static void SiteTrial()
         {
             // This opening sends a main patrol past an already paid tower.
@@ -530,11 +533,15 @@ namespace Crossing
                 !d.View(seat).Layout.Blocked(point.X,point.Y) &&
                 d.View(seat).Units.All(c=>Math.Abs(c.X-point.X)>2400 || Math.Abs(c.Y-point.Y)>2400));
             Require(!original.Layout.Blocked(home.X,home.Y),"Hidden site blocked a private route");
+            if (Scenario.Situation.WantsPreparationMarker("raw-freememory-2956ee5dbce55f22"))
+                Scenario.Situation.MarkPreparation("raw-freememory-2956ee5dbce55f22",d,new RawPreparationMarker2956ee5dbce55f22(scout.Id, scout.X, scout.Y, p.X, p.Y, rival, home.Id, home.X, home.Y, seat));
             d.StageReach(scout.Id,p);
             d.Step();
             var seen=ShelterPacket(d,rival);
             Require(seen.Units.Any(u=>u.Id==home.Id) && seen.Layout.Blocked(home.X,home.Y),
                 "Visible site did not enter the navigation record");
+            if (Scenario.Situation.WantsPreparationMarker("raw-freememory-f49fad3b741a2f7a"))
+                Scenario.Situation.MarkPreparation("raw-freememory-f49fad3b741a2f7a",d,new RawPreparationMarkerf49fad3b741a2f7a(scout.Id, scout.X, scout.Y, rival, home.Id, home.X, home.Y, seat));
             d.StageReach(scout.Id,(scout.X,scout.Y));d.Step();
             var lost=ShelterPacket(d,rival);
             Require(lost.Units.All(u=>u.Id!=home.Id) && lost.Layout.Blocked(home.X,home.Y) &&

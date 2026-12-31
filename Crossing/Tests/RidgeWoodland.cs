@@ -142,6 +142,16 @@ namespace Crossing
 
         internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = AtScreenSemanticCore(bank, owner, kind, dx, dy, relay, lane);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.AtScreenPreparation(tick, cursor, sha, bank, owner, kind, dx, dy, relay, Scenario.PreparationWoodlandFace.From(lane), __semanticResult));
+            return __semanticResult;
+        }
+
+        private int AtScreenSemanticCore(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
+        {
             (int x,int y) Site()
             {
                 if(!relay)
@@ -187,6 +197,8 @@ namespace Crossing
     }
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker0a59e303de612e7a(int ObserverId, int ObserverX, int ObserverY, int Bank, int Id, int EdgeX, int EdgeY);
+
         // Destroy one fixed screen, leaving the underlying rock. Isolate
         // the effect at the outer fringe from an adjacent, continuous roof.
         private static void EdgeLoss(RidgeConfig settings,int bank,bool roof)
@@ -282,6 +294,8 @@ namespace Crossing
             Require(updated.Features[id].Seen && updated.Features[id].Health==0 &&
                 updated.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open && known.Features[id].Seen && known.Features[id].Health==0 &&
                 known.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open,"Observed crown loss missed");
+            if (Scenario.Situation.WantsPreparationMarker("raw-rememberscreen-0a59e303de612e7a"))
+                Scenario.Situation.MarkPreparation("raw-rememberscreen-0a59e303de612e7a",game,new RawPreparationMarker0a59e303de612e7a(observer.Id, observer.X, observer.Y, bank, id, edge.X, edge.Y));
             game.SetObserverFixture(observer.Id,(observer.X,observer.Y));
             game.Step();
             var saved=Duel.RestoreState(game.SaveState(),game.Scale);

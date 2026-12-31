@@ -53,6 +53,15 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarkere8c0708708e94594(int Seat, int StartFaceX, int StartFaceY, int StartHeading, global::Crossing.Hull StartKind, int StartX, int StartY, int Car, int Lane, int Far, int SubstationX, int SubstationY);
+        internal sealed record RawPreparationMarker4a36aa2cc79e852f(int Seat, int SubstationX, int SubstationY, int Car, int ParkedY, int StartX, int Lane, int BeforeComputeDemand);
+        internal sealed record RawPreparationMarker800d12bd76eb87ca(int Seat, int Id, int Lot, int Far, int Near);
+        internal sealed record RawPreparationMarker72b0a6feba0c7df1(int Far, int Seat, int Id, int PackLeft, int Near, int Lot);
+        internal sealed record RawPreparationMarker62c9c838ba538c14(int Seat, int Lot, int Id);
+        internal sealed record RawPreparationMarker3336205df4e2be02(int Near, int Seat, int Id, int PackLeft, int PackTotal, int Lot, int CraneX, int CraneY, int Far);
+        internal sealed record RawPreparationMarker44559ad8808a67f9(int Seat, int CraneX, int CraneY, int ReverseLeft, int Lot, int Id, int Near, int Far);
+        internal sealed record RawPreparationMarkerc363e797f3710f51(int Observer, int Seat, int Id, int Lot, global::Crossing.Hull OldKind, int OldY, int Rival);
+
         private const int ServiceLane = 8000, WorkshopApproach = 21000;
 
         private static (Duel Game, int Unit, int Near, int Far, int Lot) ProjectRoad(
@@ -260,6 +269,8 @@ namespace Crossing
             var substation = Actor(d, seat, far);
             int lane = start.Y - ServiceLane;
             Require(!Go(d, seat, car, start.X, lane), "Parked concourse took a route");
+            if (Scenario.Situation.WantsPreparationMarker("raw-concoursecheck-e8c0708708e94594"))
+                Scenario.Situation.MarkPreparation("raw-concoursecheck-e8c0708708e94594",d,new RawPreparationMarkere8c0708708e94594(seat, start.FaceX, start.FaceY, start.Heading, start.Kind, start.X, start.Y, car, lane, far, substation.X, substation.Y));
             int worker = d.StageLandmarkActor(seat, Hull.Worker, start.X + WorkshopApproach, start.Y);
             int hp = Actor(d, seat, worker).Maximum - 4;
             d.DamagePost(worker, hp);
@@ -305,6 +316,8 @@ namespace Crossing
             Until(d, 120, () => d.View(seat).Units.Any(c => c.Id == worker), "Parked exits sealed");
             Require(!d.View(seat).Residents.Any(r => r.Id == worker) &&
                 Actor(d, seat, worker).Health > hp, "Evacuation lost or duplicated the repaired worker");
+            if (Scenario.Situation.WantsPreparationMarker("raw-concoursecheck-4a36aa2cc79e852f"))
+                Scenario.Situation.MarkPreparation("raw-concoursecheck-4a36aa2cc79e852f",d,new RawPreparationMarker4a36aa2cc79e852f(seat, substation.X, substation.Y, car, parked.Y, start.X, lane, before.ComputeDemand));
             d.StageLandmarkActor(seat, Hull.Substation, substation.X, substation.Y);
             Advance(d, 12);
             Require(Actor(d, seat, car).Y == parked.Y, "Restoration replayed a stale order");
@@ -334,6 +347,8 @@ namespace Crossing
             Require(RidgeActions.FarCooling(d.View(seat)) == 2, "Missing secondary cooling before packing");
             Require(RejectProject(d, seat, id, FieldOp.MoveShop, Own(d, seat, Hull.Base).Id),
                 "Packed the founding plant");
+            if (Scenario.Situation.WantsPreparationMarker("raw-partialliftcheck-800d12bd76eb87ca"))
+                Scenario.Situation.MarkPreparation("raw-partialliftcheck-800d12bd76eb87ca",d,new RawPreparationMarker800d12bd76eb87ca(seat, id, lot, far, near));
             Require(d.Apply(seat, new Directive(Maneuver.Operate, id, (int)FieldOp.MoveShop, lot,
                 flags: OrderFlags.Cautious)), "Cautious lift denied at a clear crane");
             Advance(d, 22);
@@ -345,6 +360,8 @@ namespace Crossing
             var crawler = Actor(d, seat, id);
             Require(!Go(d, seat, id, crawler.X, crawler.Y - 1000) && RejectProject(d, seat, id, FieldOp.MoveShop, lot),
                 "An in-progress lift accepted another job");
+            if (Scenario.Situation.WantsPreparationMarker("raw-partialliftcheck-72b0a6feba0c7df1"))
+                Scenario.Situation.MarkPreparation("raw-partialliftcheck-72b0a6feba0c7df1",d,new RawPreparationMarker72b0a6feba0c7df1(far, seat, id, pack.Left, near, lot));
             // A remote outage cannot reverse a local lift. A visible
             // threat at this crane suspends cautious handling without
             // discarding time. Only the player's return reverses the lift.
@@ -368,6 +385,8 @@ namespace Crossing
             Advance(d, reverse.Left - 1);
             Require(Actor(d, seat, lot).Detail.Offline && RidgeActions.FarCooling(d.View(seat)) == 1,
                 "Last secondary yard restarted before unlatching");
+            if (Scenario.Situation.WantsPreparationMarker("raw-partialliftcheck-62c9c838ba538c14"))
+                Scenario.Situation.MarkPreparation("raw-partialliftcheck-62c9c838ba538c14",d,new RawPreparationMarker62c9c838ba538c14(seat, lot, id));
             d.Step();
             Require(!Actor(d, seat, lot).Detail.Offline && RidgeActions.FarCooling(d.View(seat)) == 2 &&
                 Actor(d, seat, id).Detail.Mode == FieldOp.None &&
@@ -587,6 +606,8 @@ namespace Crossing
             Advance(d, 24);
             var pack = Actor(d, seat, id).Detail;
             Require(pack.Mode == FieldOp.Pack && pack.Left < pack.Total, "No lift progress to recover");
+            if (Scenario.Situation.WantsPreparationMarker("raw-localrecoverycheck-3336205df4e2be02"))
+                Scenario.Situation.MarkPreparation("raw-localrecoverycheck-3336205df4e2be02",d,new RawPreparationMarker3336205df4e2be02(near, seat, id, pack.Left, pack.Total, lot, crane.X, crane.Y, far));
             d.DamagePost(near, 0);
             Advance(d, 48);
             var interrupted = Actor(d, seat, id);
@@ -596,6 +617,8 @@ namespace Crossing
             ProjectOp(d, seat, id, FieldOp.Return);
             var reverse = Actor(d, seat, id).Detail;
             Require(reverse.Returning && reverse.Left == pack.Total - pack.Left, "Wrong amount to reverse");
+            if (Scenario.Situation.WantsPreparationMarker("raw-localrecoverycheck-44559ad8808a67f9"))
+                Scenario.Situation.MarkPreparation("raw-localrecoverycheck-44559ad8808a67f9",d,new RawPreparationMarker44559ad8808a67f9(seat, crane.X, crane.Y, reverse.Left, lot, id, near, far));
             d.StageLandmarkActor(seat, Hull.Crane, crane.X, crane.Y);
             Advance(d, reverse.Left);
             Require(!Actor(d, seat, lot).Detail.Offline && Actor(d, seat, id).Detail.Mode == FieldOp.None,
@@ -836,6 +859,8 @@ namespace Crossing
             int observer = Observe(old);
             d.Step();
             Require(d.View(rival).Layout.Structures.Any(s => s.Id == lot), "Observer missed original site");
+            if (Scenario.Situation.WantsPreparationMarker("raw-relocatedsurveycheck-c363e797f3710f51"))
+                Scenario.Situation.MarkPreparation("raw-relocatedsurveycheck-c363e797f3710f51",d,new RawPreparationMarkerc363e797f3710f51(observer, seat, id, lot, old.Kind, old.Y, rival));
             d.DamagePost(observer, 0);
             d.Step();
             DispatchShop(d, seat, id, lot);

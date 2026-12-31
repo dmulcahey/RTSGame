@@ -8,6 +8,8 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        internal sealed record RawPreparationMarker8c05246f7775dcce(int Marker, int SurveyX, int Y, int Seat, int CfgRepairTicks, int ShoeX);
+
         // Funded positions and actors are staged. Commands, refits, surveys,
         // travel, contact, payment, damage and disclosure run on actual ticks.
         public static void SpecialistBridges()
@@ -122,6 +124,8 @@ namespace Crossing
             {
                 Advance(d,3);
                 Require(d.View(seat).Passages[slot].Left==1,"Reels advanced after loss of survey");
+                if (Scenario.Situation.WantsPreparationMarker("raw-specialistbridge-8c05246f7775dcce"))
+                    Scenario.Situation.MarkPreparation("raw-specialistbridge-8c05246f7775dcce",d,new RawPreparationMarker8c05246f7775dcce(marker, surveyX, y, seat, cfg.RepairTicks, shoeX));
                 d.StageReach(marker,(surveyX,y+9000));
                 Order(d,seat,Maneuver.Operate,marker,(int)FieldOp.Survey);
                 Until(d,2*cfg.RepairTicks,()=>RidgeActions.Surveyed(d.View(seat),shoeX,y),
