@@ -1,0 +1,226 @@
+#nullable enable
+using System;
+using System.Linq;
+using static Crossing.RidgeLayout;
+
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal (int Slot,int Stalled,int Nominal,int Body) PortablePickupProbe(int workerId,int lane)
+        {
+            var worker=Find(workerId) ?? throw new InvalidOperationException("Missing authored pickup worker");
+            var p=layout.PickupAt(worker.NodeId,lane);
+            int occupant=0;
+            // Independent of PickupOccupied and the route search. The case
+            // owns these bodies and measures their actual footprint and pose.
+            foreach(var actor in units.ForSeat(worker.Seat).Actors)
+            {
+                if(actor==worker || actor.Health<=0 || actor.Speed<=0 || RidgeStats.Marine(actor.Kind)) continue;
+                long gap=Gap(worker,actor);
+                if(Distance2(actor,p.X,p.Y)>=gap*gap && RidgeSpan(actor.MapX,actor.MapY,p.X,p.Y)>=gap*gap) continue;
+                occupant=actor.Id;
+                break;
+            }
+            return (worker.Slot,worker.Stalled,RidgeLane(worker,worker.NodeId),occupant);
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        private const int PortableFreeLane=2;
+
+        private sealed class PickupSetup
+        {
+            internal readonly Duel Game;
+            internal readonly int Seat, Node, Away, Gap, Carrier, Blocker;
+            internal readonly (int X,int Y)[] Faces;
+            internal readonly (int X,int Y) Contact;
+
+            internal PickupSetup(Duel game,int seat,int node,(int X,int Y)[] faces,
+                int away,int gap,(int X,int Y) contact,int carrier,int blocker)
+            {
+                Game=game;
+                Seat=seat;
+                Node=node;
+                Faces=faces;
+                Away=away;
+                Gap=gap;
+                Contact=contact;
+                Carrier=carrier;
+                Blocker=blocker;
+            }
+        }
+
+        // Materialize the nominal source through the same validated
+        // authority path as SupplyBid, then hold the actual occupied
+        // pre-branch situation. No file or previous run is a test input.
+        private static PickupSetup OpenPortablePickup()
+        {
+            var rules=Preset((GridField("startingWorkers"),1),(GridField("startingGuards"),0),
+                (GridField("fog"),0),(GridField("weatherTicks"),0));
+            var authority=FreezeSupplyGeometry(RidgeMap.Reference);
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:authority,deployments:0);
+            CommitRoster(d);
+            Require(d.Deployment?.RequestedDraw==0 && d.CheckpointTerrain.SameDeposits(authority),
+                "The authored pickup must use the declared synthetic authority and requested opening");
+            foreach(int seat in new[]{0,1})
+            {
+                var opening=d.View(seat);
+                var map=opening.Layout;
+                var founder=Own(d,seat,Hull.Worker);
+                int node=HomeNode(opening.HomePad);
+                var faces=Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(node,i)).ToArray();
+                var seam=map.Site(node);
+                int away=Math.Sign(faces[0].Y-seam.Y);
+                int gap=Duel.Gap(Hull.Worker,Hull.Patrol,map.Scale);
+                if(away==0 || faces.Any(p=>p.Y!=faces[0].Y)) continue;
+                (int X,int Y) Middle(int a,int b) => ((faces[a].X+faces[b].X)/2,(faces[a].Y+faces[b].Y)/2);
+                var contact=Middle(0,1);
+                var farHolder=Middle(3,4);
+                var spare=faces[PortableFreeLane];
+                if(!d.OpenProjectStand(Hull.Patrol,contact.X,contact.Y) ||
+                   !d.OpenProjectStand(Hull.Worker,spare.X,spare.Y) ||
+                   !d.OpenProjectStand(Hull.Worker,farHolder.X,farHolder.Y) ||
+                   !Duel.TargetOverlap(Hull.Worker,faces[0].X,faces[0].Y,Hull.Patrol,contact.X,contact.Y,map.Scale) ||
+                   !Duel.TargetOverlap(Hull.Worker,faces[1].X,faces[1].Y,Hull.Patrol,contact.X,contact.Y,map.Scale) ||
+                   !Duel.TargetOverlap(Hull.Worker,faces[3].X,faces[3].Y,Hull.Worker,farHolder.X,farHolder.Y,map.Scale) ||
+                   !Duel.TargetOverlap(Hull.Worker,faces[4].X,faces[4].Y,Hull.Worker,farHolder.X,farHolder.Y,map.Scale) ||
+                   Duel.TargetOverlap(Hull.Worker,spare.X,spare.Y,Hull.Patrol,contact.X,contact.Y,map.Scale) ||
+                   Duel.TargetOverlap(Hull.Worker,spare.X,spare.Y,Hull.Worker,farHolder.X,farHolder.Y,map.Scale)) continue;
+
+                int outside=Math.Sign(faces[0].X-faces[1].X);
+                bool Clears((int X,int Y) from,(int X,int Y) to,Hull body,int x,int y)
+                {
+                    long radius=Duel.Gap(Hull.Worker,body,map.Scale);
+                    return RidgeFleet.SegmentDistanceSquared(x,y,from.X,from.Y,to.X,to.Y)>=radius*radius;
+                }
+
+                bool ClearSweep((int X,int Y) from,(int X,int Y) to) =>
+                    RidgeConvoy.Clear(map,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                    opening.Units.Where(u=>u.Id!=founder.Id && u.Health>0 && RidgeConvoy.LandMobile(u.Kind))
+                        .All(u=>Clears(from,to,u.Kind,u.X,u.Y)) &&
+                    Clears(from,to,Hull.Worker,farHolder.X,farHolder.Y);
+
+                bool ClearStand((int X,int Y) p)
+                {
+                    if(!d.OpenForStage(founder.Id,p.X,p.Y) || !ClearSweep(p,faces[0]) ||
+                       !Clears(p,p,Hull.Patrol,contact.X,contact.Y) ||
+                       !Clears(p,p,Hull.Worker,spare.X,spare.Y)) return false;
+                    // Require physical room for a bypass even while the
+                    // Patrol still occupies the original two faces.
+                    var turn=(X:spare.X,Y:p.Y);
+                    return ClearSweep(p,turn) && ClearSweep(turn,spare) &&
+                        Clears(p,turn,Hull.Patrol,contact.X,contact.Y) &&
+                        Clears(turn,spare,Hull.Patrol,contact.X,contact.Y);
+                }
+                var stand=(from depth in new[]{3,2,4,5,6}
+                           from flank in new[]{0,1,2,3}
+                           let point=(X:faces[0].X+outside*flank*gap,Y:faces[0].Y+away*depth*gap)
+                           where ClearStand(point)
+                           select point).Select(p=>((int X,int Y)?)p).FirstOrDefault();
+                if(stand is not { } start) continue;
+
+                // The founding worker may be in the pickup apron on this
+                // authored deposit layout. Use it as the carrier instead of
+                // creating a second worker that would queue behind it.
+                int carrier=founder.Id;
+                d.StageReach(carrier,start);
+                d.StageLandmarkActor(seat,Hull.Worker,farHolder.X,farHolder.Y);
+                Scenario.Order(d,seat,new Directive(Maneuver.Gather,carrier,node,flags:OrderFlags.Direct));
+                var started=Actor(d,seat,carrier);
+                Require(started.NodeId==node && (started.TargetX,started.TargetY)==faces[0] &&
+                    d.PortablePickupProbe(carrier,0).Slot==0,"The original pickup was not claimed through ordinary Gather");
+                int blocker=d.StageLandmarkActor(seat,Hull.Patrol,contact.X,contact.Y);
+                Require(d.StagedSource && d.PortablePickupProbe(carrier,1).Body==blocker &&
+                    d.PortablePickupProbe(carrier,PortableFreeLane).Body==0,
+                    "Synthetic origin or common blocked/free geometry was lost");
+                Console.WriteLine($"PICKUP_COMMON draw={d.StartDraw} seat={seat} node={node} start={start} " +
+                    $"fingerprint={RecordedMatch.Hex(MatchRecording.Fingerprint(d))}");
+                return new PickupSetup(d,seat,node,faces,away,gap,contact,carrier,blocker);
+            }
+            throw new InvalidOperationException("The frozen two-seat reference opening offers no legal common pickup control.");
+        }
+
+        // The matched control starts both outcomes from one checked
+        // authored situation, with independent mutable state per branch.
+        private static void PortablePickupRecoveryMatched()
+        {
+            var setup=OpenPortablePickup();
+            var situation=new Scenario.Situation("r55/traffic/pickup-recovery",3,Scenario.Origin.Authored);
+            var input=situation.Capture(setup.Game);
+            var free=situation.Restore(input);
+            var occupied=situation.Restore(input);
+            Require(!ReferenceEquals(free,occupied) && setup.Game.SaveState().SequenceEqual(free.SaveState()) &&
+                free.SaveState().SequenceEqual(occupied.SaveState()),"The two pickup controls did not begin from one identical occupied cut");
+            PortablePickupRecovery(setup,free,allOccupied:false);
+            PortablePickupRecovery(setup,occupied,allOccupied:true);
+        }
+
+        private static void PortablePickupRecovery(PickupSetup setup,Duel d,bool allOccupied)
+        {
+            var map=d.View(setup.Seat).Layout;
+            var (seat,node,faces,away,gap,contact,carrier,blocker)=
+                (setup.Seat,setup.Node,setup.Faces,setup.Away,setup.Gap,setup.Contact,setup.Carrier,setup.Blocker);
+            const int freeLane=PortableFreeLane;
+            if(allOccupied) d.StageLandmarkActor(seat,Hull.Worker,faces[freeLane].X,faces[freeLane].Y);
+
+            int travel=OrderedTravelTicks(d,seat,carrier,faces[0]);
+            Until(d,checked(travel+3*Rate),()=>d.PortablePickupProbe(carrier,0).Stalled>=2*Rate-1,
+                "The paid-work route did not reach the normal obstructed retry");
+            var waiting=Actor(d,seat,carrier);
+            var apron=Enumerable.Range(2,4).SelectMany(n=>new[]{-1,1}.Select(side=>
+                (X:contact.X+side*n*gap,Y:contact.Y+away*n*gap)))
+                .Where(p=>(long)(p.X-contact.X)*(waiting.X-contact.X)+(long)(p.Y-contact.Y)*(waiting.Y-contact.Y)>0 &&
+                    d.OpenProjectStand(Hull.Patrol,p.X,p.Y) && RidgeConvoy.Clear(map,Hull.Patrol,contact.X,contact.Y,p.X,p.Y) &&
+                    faces.All(q=>!Duel.TargetOverlap(Hull.Worker,q.X,q.Y,Hull.Patrol,p.X,p.Y,map.Scale))).ToArray();
+            Require(apron.Length>0,"No legal ordinary release direction for the blocker");
+            var exit=apron[0];
+            Scenario.Order(d,seat,new Directive(Maneuver.March,blocker,exit.X,exit.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+            var disputed=d.PortablePickupProbe(carrier,1);
+            Require(disputed.Slot==0 && disputed.Nominal==1 && disputed.Body==blocker,
+                "The original nominal-but-physically-occupied substitute was not reproduced");
+            for(int lane=1;lane<SlotCount;lane++)
+                Require((d.PortablePickupProbe(carrier,lane).Body!=0)==(allOccupied || lane!=freeLane),
+                    $"Unexpected actual body on authored alternate face {lane}");
+
+            Advance(d,1);
+            Require(d.PortablePickupProbe(carrier,1).Body==blocker,"The nominal alternate unexpectedly cleared before the ordinary retry");
+            var chosen=d.PortablePickupProbe(carrier,freeLane);
+            var current=Actor(d,seat,carrier);
+            if(allOccupied)
+            {
+                Require(chosen.Slot==0 && current.NodeId==node &&
+                    (current.TargetX,current.TargetY)==faces[0] &&
+                    Enumerable.Range(1,SlotCount-1).All(i=>d.PortablePickupProbe(carrier,i).Body!=0),
+                    "A fully occupied retry changed the original real pickup claim");
+                Console.WriteLine($"PASS authored pickup with no vacant face at {d.Tick}");
+                return;
+            }
+            Require(chosen.Slot==freeLane && chosen.Body==0 && current.NodeId==node && (current.TargetX,current.TargetY)==faces[freeLane],
+                "The genuine free face was not selected around current and reserved occupants");
+            int remaining=OrderedTravelTicks(d,seat,carrier,faces[freeLane]);
+            const string expected="The worker did not arrive and begin extraction at the real free substitute face";
+            try
+            {
+                Until(d,checked(remaining+Math.Max(remaining/3,4*Rate)),()=>
+                {
+                    var worker=Actor(d,seat,carrier);
+                    return At(worker,faces[freeLane]) && worker.NodeId==node && worker.State==Work.Gather && worker.WorkTicks>0;
+                },expected);
+            }
+            catch(InvalidOperationException fault) when((string?)fault.Data["Expected"]==expected)
+            {
+                var worker=Actor(d,seat,carrier);
+                var patrol=Actor(d,seat,blocker);
+                string turns=string.Join(" ",d.OrderedNorth(carrier));
+                fault.Data["Actual"]=$"Tick {d.Tick}, worker {carrier} at {(worker.X,worker.Y)}, " +
+                    $"{worker.State} node {worker.NodeId} work {worker.WorkTicks}, target {(worker.TargetX,worker.TargetY)}, " +
+                    $"route {turns}, Patrol {blocker} at {(patrol.X,patrol.Y)} toward {(patrol.TargetX,patrol.TargetY)}";
+                throw;
+            }
+            Require(d.PortablePickupProbe(carrier,freeLane).Slot==freeLane,"The legal pickup oscillated after arrival");
+            Console.WriteLine($"PASS authored alternate pickup opened actual extraction at {d.Tick}");
+        }
+    }
+}

@@ -8,6 +8,14 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal (bool Linear,bool Indexed,bool Physical) IntentPickupBody(int moverId,(int X,int Y) point)
+        {
+            var mover=Find(moverId) ?? throw new InvalidOperationException("Missing pickup observer");
+            var grid=candidates??=new CandidateGrid();
+            grid.BuildSensors(this,null);
+            return (PickupOccupied(mover,point,null),PickupOccupied(mover,point,grid),Conflict(mover,point.X,point.Y,false)!=null);
+        }
+
         // Deliberate staging. Compare the live rank stream to actor fields
         // after each ownership, queue and layout change, including the tail.
         internal void CheckIntentRanks()
@@ -772,24 +780,71 @@ namespace Crossing
         {
             var d = IntentMatch(fog:true);
             using var capture = Scenario.Record(d);
-            int id = d.SpanFixture(0, Hull.Patrol, 0, -7400);
-            int gun = d.SpanFixture(1, Hull.Heavy, 0, 16000);
-            int y = d.View(0).Layout.MainY;
-            int goal = OriginX + 4600;
-            bool Spotted() => d.View(0).Units.Any(c => c.Id == gun);
-            Require(!Spotted() && d.Apply(0, new Directive(Maneuver.March, id, goal, y, flags:Cautious)) &&
-                !d.Apply(0, new Directive(Maneuver.Attack, id, gun, flags:Append | Direct)),
+            var terrain=d.OccupiedFixtureGround;
+            var opening=d.View(0);
+            const int spacing=23400, run=12000;
+            bool Suitable(int cx,int laneY)
+            {
+                int patrolX=cx-spacing/2, targetX=patrolX+run, heavyX=cx+spacing/2;
+                return d.OpenProjectStand(Hull.Patrol,patrolX,laneY) &&
+                    d.OpenProjectStand(Hull.Patrol,targetX,laneY) &&
+                    d.OpenProjectStand(Hull.Heavy,heavyX,laneY) &&
+                    terrain.Overhead(heavyX,laneY)==RidgeMap.Canopy.Open &&
+                    RidgeConvoy.Clear(terrain,Hull.Patrol,patrolX,laneY,targetX,laneY) &&
+                    terrain.FireLine(patrolX,laneY,targetX,laneY) &&
+                    terrain.FireLine(patrolX,laneY,heavyX,laneY) &&
+                    terrain.FireLine(heavyX,laneY,targetX,laneY) &&
+                    !RidgeVision.Current(opening,heavyX,laneY);
+            }
+            // Use a surveyed open lane with three physical stands. Public
+            // span identities and the historical river axis are irrelevant
+            // to the threat and admission rules under test.
+            var (center,y)=OpenStrip(terrain,spacing/2,terrain.Scale.Wall(Hull.Patrol),
+                across:true,accept:Suitable);
+            int from=center-spacing/2, goal=from+run, heavy=center+spacing/2;
+            int id=d.StageCrossingActor(0,Hull.Patrol,from,y);
+            int worker=Own(d,0,Hull.Worker).Id;
+            var face=(heavy,y);
+            var vacant=d.IntentPickupBody(worker,face);
+            int gun=d.StageCrossingActor(1,Hull.Heavy,heavy,y);
+            var weapon=Actor(d,1,gun);
+            var hidden=d.IntentPickupBody(worker,face);
+            Require(spacing>RidgeTactics.MaximumSight(d.Config,d.Config.Sight(Hull.Patrol)) &&
+                run<d.Config.Sight(Hull.Patrol) &&
+                RidgeTargeting.Within(terrain,weapon,goal,y,weapon.Reach),
+                "The physical lane lost the hidden-gun or exposed-goal control");
+
+            bool Spotted() => d.View(0).ReportedContact(gun)!=null;
+            var cautious=new Directive(Maneuver.March,id,goal,y,flags:Cautious);
+            var focus=new Directive(Maneuver.Attack,id,gun,flags:Append|Direct);
+            Require(!Spotted(),"Heavy was already visible before the march");
+            Require(!vacant.Physical && !vacant.Linear && !vacant.Indexed && hidden.Physical &&
+                hidden.Linear==vacant.Linear && hidden.Indexed==vacant.Indexed,
+                "A physically present but undisclosed hull changed pickup eligibility");
+            Require(d.Apply(0,cautious),$"Cautious march rejected surveyed lane {from},{y} to {goal},{y}");
+            Require(!Spotted() && !d.Apply(0,focus) && Actor(d,0,id).Orders.Length==0,
                 "A hidden ID became a legal queued focus");
+
             d.Step();
-            Require(!Spotted() && Actor(d, 0, id).X > OriginX - 7400,
+            Require(!Spotted() && Actor(d,0,id).X>from,
                 "Caution exposed an unseen gun covering the end of the route");
-            Until(d, Rate * 10, () => Actor(d, 0, id).Standby == Standby.Unsafe, "Newly observed threat");
-            int x = Actor(d, 0, id).X;
-            Require(Spotted() && x < goal && d.Apply(0, new Directive(Maneuver.March, id, goal, y, flags:Direct)),
-                "Visible threat or direct replacement failed");
+            Until(d,Rate*10,()=>Actor(d,0,id).Standby==Standby.Unsafe,"Newly observed threat did not hold the march");
+            var held=Actor(d,0,id);
+            Require(Spotted() && held.X>from && held.X<goal && held.TargetX==goal && held.TargetY==y &&
+                held.Flags==Cautious,"Known threat did not hold the original cautious endpoint");
+            var seen=d.IntentPickupBody(worker,face);
+            Require(At(Actor(d,1,gun),face) && seen.Physical && seen.Linear && seen.Indexed,
+                "The same disclosed hull was not an occupied pickup face for both readers");
+            Require(d.Apply(0,focus) && Actor(d,0,id).Orders.SequenceEqual(new[]{focus}),
+                "Visible hostile focus could not be queued");
+            Require(d.Apply(0,new Directive(Maneuver.March,id,goal,y,flags:Direct)),
+                "Direct replacement rejected the same endpoint");
             d.Step();
-            Require(Actor(d, 0, id).X > x, "Direct order retained the voluntary safety hold");
-            Console.WriteLine("PASS caution reacts to a newly visible gun without exposing a hidden actor");
+            var released=Actor(d,0,id);
+            Require(released.X>held.X && released.TargetX==goal && released.TargetY==y &&
+                released.Flags==Direct && released.Orders.Length==0,
+                "Direct order retained the voluntary safety hold or queued focus");
+            Console.WriteLine("PASS caution and pickup occupancy use the same live disclosure while physical occupancy persists");
         }
 
         private static void SpanIntent()

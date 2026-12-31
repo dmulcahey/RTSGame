@@ -1376,6 +1376,7 @@ namespace Crossing
         {
             yield return new("FrontierReceivingTraffic",FrontierReceivingTraffic);
             yield return new("PickupChoice",new HarvestSupplyBid(PickupChoice).Run);
+            yield return new("PickupRecovery",PortablePickupRecoveryMatched);
             yield return new("RareCrewSupply.SplitSeams",new HarvestRareCrew(false).Run);
             yield return new("RareCrewSupply.SingleSeam",new HarvestRareCrew(true).Run);
             yield return new("DistantSupply",new HarvestSupplyBid(DistantSupply).Run);

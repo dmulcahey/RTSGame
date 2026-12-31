@@ -922,29 +922,77 @@ namespace Crossing
             return best;
         }
 
-        private bool ReachPickup(Unit worker,int slot)
+        private bool ReachPickup(Unit worker,int slot,List<(int L,int T,int R,int B)>? parked=null)
         {
             var p=layout.PickupAt(worker.NodeId,slot);
-            if(worker.Duty!=Duty.Off && !SafeTrip(worker,FieldRoute(worker,p.X,p.Y)) ||
-                !NorthRoute(worker,p.X,p.Y)) return false;
+            if(parked==null)
+            {
+                if(worker.Duty!=Duty.Off && !SafeTrip(worker,FieldRoute(worker,p.X,p.Y)) ||
+                    !NorthRoute(worker,p.X,p.Y)) return false;
+            }
+            else
+            {
+                // On replacement, plan around the known local traffic as
+                // well as the ordinary terrain and optional threat rules.
+                bool delegated=worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(worker.X,worker.Y,p.X,p.Y);
+                var path=delegated
+                    ? FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,p.X,p.Y,parked,this)
+                    : RidgeConvoy.Plan(this,PassagePlan(worker,worker.X,worker.Y),worker.Kind,worker.X,worker.Y,p.X,p.Y,parked);
+                if(path==null || worker.Duty!=Duty.Off && !SafeTrip(worker,path)) return false;
+                worker.TargetX=p.X;
+                worker.TargetY=p.Y;
+                ResumeNorth(worker,path);
+            }
             worker.Slot=slot;
             return true;
         }
 
+        private bool PickupOccupied(Unit worker,(int X,int Y) point,CandidateGrid? grid)
+        {
+            Span<uint> rows=grid==null ? default : grid.Selection();
+            if(grid!=null)
+            {
+                var mask=default(CandidateGrid.SweepMask);
+                grid.Obstructions(rows,this,worker,(worker.X,worker.Y),point.X,point.Y,false,ref mask);
+            }
+            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(false));
+            for(int i=scan.Next();i>=0;i=scan.Next())
+            {
+                var other=units[i];
+                if(other==worker || other.Health<=0 || other.Speed<=0 || RidgeStats.Marine(other.Kind)) continue;
+                long gap=Gap(worker,other);
+                if(Distance2(other,point.X,point.Y)>=gap*gap && RidgeSpan(other.MapX,other.MapY,point.X,point.Y)>=gap*gap) continue;
+                // An undisclosed body cannot rule out a pickup slot. Actual
+                // travel still checks every body along its physical sweep.
+                if(other.Seat==worker.Seat || RidgeVisible(worker.Seat,other)) return true;
+            }
+            return false;
+        }
+
         // Construction can close a reserved pickup after the carrier has
-        // left it. Retain the same deposit and owner. Try available berths
-        // in normal order using only this seat's traffic and terrain.
-        private bool AlternatePickup(Unit worker)
+        // left it. Retain the same deposit and owner. A stalled approach
+        // also checks for present bodies and a route around known traffic.
+        private bool AlternatePickup(Unit worker,bool stalled=false)
         {
             if(!layout.FreePlacement || worker.Kind!=Hull.Worker || worker.NodeId<0 ||
                 worker.Slot<0 || worker.Cargo!=0) return false;
+            if(!stalled) return ChoosePickup(worker,null,null);
+            using var lease=new DetourScratch(this);
+            var grid=PositionCandidates();
+            Parked(worker,worker.X,worker.Y,grid,lease.Boxes,keepDestination:false);
+            return ChoosePickup(worker,lease.Boxes,grid);
+        }
+
+        private bool ChoosePickup(Unit worker,List<(int L,int T,int R,int B)>? parked,CandidateGrid? grid)
+        {
             Span<bool> tried=stackalloc bool[RidgeLayout.SlotCount];
             tried.Clear();
             while(true)
             {
                 int slot=RidgeLane(worker,worker.NodeId,tried);
                 if(slot<0) return false;
-                if(ReachPickup(worker,slot)) return true;
+                if((parked==null || !PickupOccupied(worker,layout.PickupAt(worker.NodeId,slot),grid)) &&
+                   ReachPickup(worker,slot,parked)) return true;
                 tried[slot]=true;
             }
         }
@@ -1065,6 +1113,11 @@ namespace Crossing
                 if(layout.FreePlacement && worker.Returning)
                 {
                     if(!Committed(worker)) RidgeReturn(worker,true);
+                    return;
+                }
+                if(layout.FreePlacement)
+                {
+                    AlternatePickup(worker,stalled:true);
                     return;
                 }
                 int alternate = RidgeLane(worker, worker.NodeId);
