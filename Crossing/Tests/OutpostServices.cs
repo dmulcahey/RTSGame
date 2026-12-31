@@ -58,7 +58,13 @@ namespace Crossing
                 "The Heavy must be damaged and out of rounds before field service");
             Require((Gun().TargetX,Gun().TargetY)==goal,$"Rally {goal} diverted to {Gun().TargetX},{Gun().TargetY} from {Gun().X},{Gun().Y}");
             int travel=OrderedTravelTicks(d,seat,fresh.Id,goal);
-            Until(d,travel+Duel.Rate,()=>At(Gun(),goal),"Heavy did not reach its rally");
+            // Reported coordinates can round to the rally point one tick
+            // before movement consumes the final waypoint. Service needs a settled hull.
+            Until(d,travel+Duel.Rate,()=>
+            {
+                var gun=Gun();
+                return At(gun,goal) && gun.State==Work.Idle && d.OrderedNorth(gun.Id).Length==0;
+            },"Heavy did not settle at its rally");
             int cash=V().Stock;
             Order(d,seat,Maneuver.Resupply,worker,fresh.Id);
             Order(d,seat,Maneuver.Resupply,worker,fresh.Id);
