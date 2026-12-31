@@ -99,6 +99,12 @@ namespace Crossing
                             verifyHistory:(d,cut) => DuelChecks.VerifyFactionDenialHistory(d, cut, fast, seat)));
                 foreach (int seat in new[] { 0, 1 })
                 {
+                    foreach (int branch in new[] { 1, 2 })
+                        recipes.Add($"doctrine-funded-{seat}-{branch}",
+                            Define(() => DuelChecks.AuthorDoctrineProgression(seat, branch),
+                                "Paid depot, veteran worker and delivered rare before research",
+                                (d, x) => DuelChecks.AtDoctrineProgressionCut(d, x, seat, branch),
+                                verifyHistory:DuelChecks.VerifyDoctrineProgressionHistory, historyCursor:x => x.Applied));
                     recipes.Add($"field-project-{seat}", Define(() => DuelChecks.AuthorFieldProject(seat),
                         "Paired field-project opening before readiness and civic commission",
                         (d, x) => DuelChecks.AtFieldProjectCut(d, x, seat)));

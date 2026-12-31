@@ -103,6 +103,7 @@ namespace Crossing
         {
             SaveRuleReference();
             foreach (var probe in FocusProbes()) Scenario.Probe(probe);
+            Scenario.Probe(CheckAllDoctrines);
         }
 
         // The host keeps its ordered session and privileged reference export.
@@ -112,7 +113,6 @@ namespace Crossing
             yield return RuleCatalogue;
             foreach (var probe in RidgeSystems()) yield return probe;
             yield return RidgeRepairs;
-            yield return CheckAllDoctrines;
         }
 
         private static IEnumerable<Action> RidgeSystems()

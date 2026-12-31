@@ -1,0 +1,16 @@
+{
+  "Seat": 0,
+  "Branch": 2,
+  "Home": 3,
+  "Worker": 5,
+  "Builder": 13,
+  "Lab": 21,
+  "LotX": -1039900,
+  "LotY": -1081100,
+  "RareNode": 7,
+  "InitialSpeed": 1500,
+  "InitialShot": 22,
+  "FaceX": -1041700,
+  "FaceY": -1086400,
+  "Applied": 14
+}

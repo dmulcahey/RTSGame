@@ -233,7 +233,23 @@
     ],
     "RIDGE_FOCUS.DuelChecks.RidgeFocus": [
       "field-project-0",
-      "field-project-1"
+      "field-project-1",
+      "doctrine-funded-0-1",
+      "doctrine-funded-0-2",
+      "doctrine-funded-1-1",
+      "doctrine-funded-1-2"
+    ],
+    "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
+      "doctrine-funded-0-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine2": [
+      "doctrine-funded-0-2"
+    ],
+    "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine1": [
+      "doctrine-funded-1-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
+      "doctrine-funded-1-2"
     ],
     "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
       "field-project-0",
@@ -404,6 +420,18 @@
     ],
     "RIDGE_ROLES.mine-worker": [
       "industrial-mine-worker"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
+      "doctrine-funded-0-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat0.Doctrine2": [
+      "doctrine-funded-0-2"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine1": [
+      "doctrine-funded-1-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
+      "doctrine-funded-1-2"
     ],
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
@@ -739,6 +767,12 @@
     ],
     "SIGHT_SHOT.SightShot": [
       "sight-shot-approach"
+    ],
+    "STANDARD.DuelChecks.CheckAllDoctrines": [
+      "doctrine-funded-0-1",
+      "doctrine-funded-0-2",
+      "doctrine-funded-1-1",
+      "doctrine-funded-1-2"
     ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"

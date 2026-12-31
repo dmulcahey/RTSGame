@@ -27,11 +27,42 @@ namespace Crossing
         internal int SeamStock(int node) => remaining[node];
         internal int MarchSpeed(int id) => Find(id)!.Speed;
         internal int ShotStrength(int id) => Find(id)!.Damage;
-        internal (int Gun,int Target) EarnKill(int seat)
+        internal const int GuardCreditDistance=2200;
+
+        internal string? GuardCreditShotIssue(int patrol,int x,int y)
+        {
+            if(Find(patrol) is not { Kind:Hull.Patrol,Fire:FirePolicy.Free } guard ||
+                guard.Health<=0 || guard.BuildTicks!=0 || guard.Damage==0 || guard.AttackId>0) return "guard readiness";
+            var map=CurrentPassages;
+            int ty=y+GuardCreditDistance, rival=1-guard.Seat;
+            var line=new RidgeShotLine(x,y,x,ty);
+            var reach=LiveFireRange(guard);
+            if(!reach.Within(Config,map,x,y,line)) return "weapon range or fire line";
+            if(Config.Fog)
+            {
+                // Use the actual field sensor from the proposed ground pose.
+                // A clear centreline alone says nothing about crown disclosure.
+                var eye=new SensorOrigin(x,y,FieldSensor(guard));
+                if(!GroundSight(eye,x,ty)) return "ground sight";
+                var cover=map.Overhead(x,ty);
+                if(cover!=RidgeMap.Canopy.Open && !CrownAllows(cover,
+                    new Unit(0,rival,Hull.Worker,x,ty,sides[rival]),x,y,x,ty,eye.Sight,true)) return "canopy disclosure";
+            }
+            var round=new GuardRound
+            {
+                Seat=guard.Seat,StationX=x,StationY=y,Reach=reach.Radius(Config,map,x,y,line),
+                FaceX=guard.FaceX,FaceY=guard.FaceY,AimX=x,AimY=ty,
+                AimZ=map.SupportGrade(x,ty)+Scale.For(sides[rival],Hull.Worker).Height/2
+            };
+            if(!FitGuard(map,round,out var path)) return "fitted launch path";
+            return path.AimInTravel(round.Reach,round.AimX,round.AimY,round.AimZ) ? null : "flight envelope";
+        }
+
+        internal (int Gun,int Target) EarnKill(int seat,int? patrol=null)
         {
             using var edit = new Scenario.Edit(this);
-            var striker=units.First(u=>u.Seat==seat && u.Kind==Hull.Patrol);
-            var p=RidgeAdd(1-seat,Hull.Worker,(Round(striker.X),Round(striker.Y)+2200));
+            var striker=patrol.HasValue ? Find(patrol.Value)! : units.First(u=>u.Seat==seat && u.Kind==Hull.Patrol);
+            var p=RidgeAdd(1-seat,Hull.Worker,(Round(striker.X),Round(striker.Y)+GuardCreditDistance));
             p.Health=1;
             striker.Cooldown=0;
             return (striker.Id,p.Id);
@@ -41,15 +72,21 @@ namespace Crossing
     {
         // A second staged kill may occur while the previous flight is
         // still in history. Tie this credit to the new launch and victim.
-        private static void EarnGuardCredit(Duel game,int seat)
+        private static void EarnGuardCredit(Duel game,int seat,string? timingBranch=null,int? patrol=null)
         {
-            var (gun,target)=game.EarnKill(seat);
+            var (gun,target)=game.EarnKill(seat,patrol);
             int credits=Actor(game,seat,gun).Crew.Credits;
+            using var gameplay=timingBranch==null ? default : Scenario.TimedGameplay(game,timingBranch);
             game.Step();
-            var launch=game.View(seat).Events.Single(e=>e.Source==gun && e.Tick==game.Tick &&
-                e.Phase==RidgeEventPhase.Launch);
+            var view=game.View(seat);
+            var launches=view.Events.Where(e=>e.Source==gun && e.Tick==game.Tick &&
+                e.Phase==RidgeEventPhase.Launch).ToArray();
+            Require(launches.Length==1,$"Guard {gun} launched {launches.Length} flights against {target} on {view.Layout.Code} at tick {game.Tick}");
+            var launch=launches[0];
             Require(Actor(game,seat,gun).Crew.Credits==credits && launch.Target==-1 && launch.Damage==0,
                 "Premature Guard credit");
+            Require(game.View(1-seat).ReportedContact(target) is { Health:1 },
+                $"Guard {gun} target {target} did not survive its launch tick {game.Tick}");
             Until(game,RidgeFlightPath.LongestLife,()=>game.View(seat).Events.Any(e=>
                 e.LaunchSerial==launch.Serial && e.Phase==RidgeEventPhase.Impact),
                 $"Guard {gun} failed to reach {target}");
@@ -862,23 +899,59 @@ namespace Crossing
                 $"foundSeconds={Time(found)} arrivedSeconds={Time(d.Tick-start)}");
         }
 
-        private static void CheckAllDoctrines()
+        internal sealed record DoctrineProgressionInputs(int Seat,int Branch,int Home,int Worker,int Builder,
+            int Lab,int LotX,int LotY,int RareNode,int InitialSpeed,int InitialShot,int FaceX,int FaceY,int Applied);
+
+        internal static IEnumerable<Checks.Family> CheckAllDoctrineFamilies()
         {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            for(int branch=1;branch<=2;branch++)
             {
-                Progression(seat,1,true); Progression(seat,1,false); Progression(seat,2,false);
+                int owner=seat,level=branch;
+                string name=$"DuelChecks.CheckAllDoctrines.Seat{owner}.Doctrine{level}";
+                yield return Checks.Family.Probe(()=>CheckDoctrine(owner,level),name);
             }
         }
 
-        private static void Progression(int seat, int branch, bool casualty)
+        private static void CheckAllDoctrines()
+        {
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            for(int branch=1;branch<=2;branch++) CheckDoctrine(seat,branch);
+        }
+
+        private static void CheckDoctrine(int seat,int branch)
+        {
+            string key=$"doctrine-funded-{seat}-{branch}";
+            var (game,inputs)=Scenario.Situation.Load<DoctrineProgressionInputs>(key,startGameplay:false);
+            Require(AtDoctrineProgressionCut(game,inputs,seat,branch),"Changed funded doctrine situation");
+            if(branch==2)
+            {
+                Progression(game,inputs,casualty:false);
+                return;
+            }
+
+            // Both runs start from the same sealed paid state. Actor rows and
+            // seat knowledge then evolve independently in the two outcomes.
+            var intact=game.CaptureCheckpoint().Restore();
+            intact.RestoreKnowledge(game.CaptureKnowledge());
+            using var recording=Scenario.Record(intact,openingTerrain:game.CheckpointTerrain);
+            Scenario.Situation.CompareBranch(key,intact,"intact");
+            Progression(game,inputs,casualty:true);
+            Progression(intact,inputs,casualty:false);
+        }
+
+        private static RidgeConfig DoctrineProgressionRules() =>
+            Preset((0,1500),(1,200),(2,50),(5,50),(89,60),(90,20),(91,5),
+                (94,90),(95,30),(96,10),(100,1),(101,1));
+
+        internal static (Duel Game,DoctrineProgressionInputs Inputs) AuthorDoctrineProgression(int seat,int branch)
         {
             // Accelerated job durations and reduced, nonzero delivery thresholds.
             // Opening cash alone cannot authorize the field upgrade.
-            var cfg=Preset((0,1500),(1,200),(2,50),(5,50),(89,60),(90,20),(91,5),
-                (94,90),(95,30),(96,10),(100,1),(101,1));
-            var receiver=new SeatReceiver();
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,seat==0,
-                RidgeMap.Generate(163+seat+branch),seat==0?branch:3*branch);
+            var cfg=DoctrineProgressionRules();
+            var chart=Scenario.Situation.Proposals(RidgeMap.Generate(163+seat+branch));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,seat==0,chart,seat==0?branch:3*branch);
+            var recording=d.Recording??Scenario.Record(d);
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"ready for research");
             Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission); // FS deliveries require a commissioned kiln.
             var v=d.View(seat);
@@ -894,12 +967,11 @@ namespace Crossing
             int budget=4*RidgeHomestead.Radius*Duel.Rate/d.MarchSpeed(builder)+cfg.Duration(Hull.Depot);
             Until(d,budget,()=>d.View(seat).Units.Any(u=>u.Kind==Hull.Depot && u.BuildTicks==0) &&
                 d.View(seat).Delivered>=30 && Actor(d,seat,worker).Veteran==2,"study site or initial veteran delivery incomplete");
+            // The placement order can first send a builder to an inspection
+            // point. Capture the actual finished work face before Gather.
+            var placement=Actor(d,seat,builder);
             int id=Own(d,seat,Hull.Depot).Id;
-            var choose=new Directive(Maneuver.Research,id,branch);
-            var heavy=new Directive(Maneuver.Train,id,(int)Hull.Heavy);
-            var siege=new Directive(Maneuver.Research,id,3);
-            Require(!d.Apply(1-seat,choose) && !d.Apply(seat,new Directive(Maneuver.Research,h,branch)) &&
-                !d.Apply(seat,choose) && !d.Apply(seat,heavy) && !d.Apply(seat,siege),"study prerequisite bypass");
+            CheckDoctrinePrerequisites(d,seat,branch,h,id);
             var delivered=d.View(seat);
             Require(delivered.Delivered>=30 && delivered.DeliveredRare==0 && Actor(d,seat,worker).Veteran==2,
                 "home delivery did not advance veteran worker");
@@ -911,74 +983,219 @@ namespace Crossing
             Until(d,1300+haul,()=>d.View(seat).DeliveredRare>=10,"rare delivery threshold");
             Order(d,seat,Maneuver.Stop,builder);
             Order(d,seat,Maneuver.Stop,worker);
-            var funded=d.View(seat);
-            Require(d.Apply(seat,choose) && !d.Apply(seat,choose) &&
-                !d.Apply(seat,new Directive(Maneuver.Train,id,(int)Hull.Worker)) &&
-                d.View(seat).Stock==funded.Stock-cfg.ProjectAlloy(branch) &&
-                d.View(seat).Rare==funded.Rare-cfg.ProjectRare(branch) && d.View(1-seat).Research==0,
-                "improper study quote, visibility or occupation");
-            receiver.Read(d.View(seat));
-            if(seat==0)
+            return (d,new DoctrineProgressionInputs(seat,branch,h,worker,builder,id,lab.X,lab.Y,
+                rareNode,initial,gun,placement.X,placement.Y,recording.InputCount));
+        }
+
+        private static void CheckDoctrinePrerequisites(Duel d,int seat,int branch,int home,int lab)
+        {
+            var choose=new Directive(Maneuver.Research,lab,branch);
+            Require(!d.Apply(1-seat,choose) && !d.Apply(seat,new Directive(Maneuver.Research,home,branch)) &&
+                !d.Apply(seat,choose) && !d.Apply(seat,new Directive(Maneuver.Train,lab,(int)Hull.Heavy)) &&
+                !d.Apply(seat,new Directive(Maneuver.Research,lab,3)),"study prerequisite bypass");
+        }
+
+        internal static bool AtDoctrineProgressionCut(Duel d,DoctrineProgressionInputs inputs,int seat,int branch)
+        {
+            bool Refuse(string reason)
             {
-                Adjust(d,87,320);
-                Adjust(d,88,35);
-                Adjust(d,89,120);
-                Require(d.View(0).ResearchTotal==60,"research duration changed after purchase");
-                Order(d,0,Maneuver.Pause,1);
-                d.Step();Require(d.View(seat).ResearchTicks==60,"paused project advanced");
-                Order(d,0,Maneuver.Step,0); d.Step(); Require(d.View(seat).ResearchTicks==59,"bad single step");
-                Order(d,0,Maneuver.Pause,0);
+                Console.Error.WriteLine($"Doctrine seat {seat} branch {branch}, tick {d.Tick}: {reason}.");
+                return false;
             }
+            // The author requests a specific draw. Production may choose a
+            // viable pair on that same survey after rejecting the request.
+            if(inputs.Seat!=seat || inputs.Branch!=branch || (uint)seat>=RidgeCapacity.PairedSeats ||
+                branch is <1 or >2 || d.SourceSeed!=163+seat+branch ||
+                !d.AllActiveSeatsReady || d.Paused || d.Solo!=(seat==0) || !d.Config.Equals(DoctrineProgressionRules()) ||
+                inputs.Builder==inputs.Worker || inputs.Applied<8) return Refuse("wrong funded opening identity, roles or rules");
+            var v=d.View(seat);
+            if(v.Research!=0 || v.Doctrine!=0 || v.Siege || v.Delivered<30 ||
+                v.DeliveredRare<10 || v.Stock<d.Config.ProjectAlloy(branch) || v.Rare<d.Config.ProjectRare(branch))
+                return Refuse($"wrong funding or study state, delivered {v.Delivered}/{v.DeliveredRare}, available {v.Stock}/{v.Rare}");
+            if(
+                v.ReportedContact(inputs.Home) is not { Kind:Hull.Base } home || home.Seat!=seat ||
+                v.ReportedContact(inputs.Worker) is not { Kind:Hull.Worker,Veteran:2 } worker || worker.Seat!=seat ||
+                v.ReportedContact(inputs.Builder) is not { Kind:Hull.Worker } builder || builder.Seat!=seat ||
+                v.ReportedContact(inputs.Lab) is not { Kind:Hull.Depot,BuildTicks:0 } lab || lab.Seat!=seat ||
+                (lab.X,lab.Y)!=(inputs.LotX,inputs.LotY)) return Refuse("wrong HQ, veteran, builder or completed depot");
+            if(inputs.InitialSpeed!=d.Config.Speed(Hull.Worker,v.Own) || inputs.InitialShot!=d.ShotStrength(inputs.Home))
+                return Refuse("wrong initial movement or shot strength");
+            var map=v.Layout;
+            return (StudyRare(map,d.Config,inputs.RareNode) || Refuse($"node {inputs.RareNode} is not active inland rare")) &&
+                (StudyWorkFace(map,new RidgeSite(lab),inputs.FaceX,inputs.FaceY) ||
+                    Refuse($"work face {inputs.FaceX},{inputs.FaceY} does not fit completed depot {lab.Id} at {lab.X},{lab.Y}"));
+        }
+
+        private static bool StudyRare(RidgeMap map,RidgeConfig rules,int node) =>
+            (uint)node<(uint)map.DrySites && !map.CoastNode(node) && map.Active(rules,node) &&
+            IsRare(map.DepositClass(node).Type);
+
+        private static bool StudyWorkFace(RidgeMap map,RidgeSite lab,int x,int y)
+        {
+            if(!RidgeConvoy.Fits(map,Hull.Worker,x,y)) return false;
+            var ground=map.WithSites(map.Structures.Where(site=>site.Id!=lab.Id).ToArray(),map.Supports);
+            return RidgeSiting.WorkFaces(ground,lab).Any(p=>Math.Abs((long)p.X-x)+Math.Abs((long)p.Y-y)<=1);
+        }
+
+        internal static void VerifyDoctrineProgressionHistory(Duel game,RecordedMatch prefix)
+        {
+            // The funded cut retains the five actual failed orders before
+            // Gather and the two Stop orders after delivered rare.
+            int first=prefix.InputCount-8;
+            Require(first>=0,"Missing doctrine funding commands");
+            var choose=prefix.Input(first);
+            int seat=1-choose.Seat,branch=choose.Order.X;
+            Require((uint)seat<RidgeCapacity.PairedSeats && branch is >=1 and <=2 &&
+                prefix.Input(first+5).Order.Action==Maneuver.Gather &&
+                prefix.Input(first+6).Order.Action==Maneuver.Stop &&
+                prefix.Input(first+7).Order.Action==Maneuver.Stop,"Changed doctrine funding order sequence");
+            for(int i=0;i<8;i++)
+                Require(prefix.Input(first+i).Origin==InputOrigin.Player &&
+                    prefix.Input(first+i).Accepted==(i>=5),"Changed doctrine funding order result");
+            var before=prefix.Timeline.Open(prefix.Timeline.At(choose.Tick,first),
+                game.CheckpointTerrain.DepositGround()).VerifiedGame;
+            var prior=before.View(seat);
+            int home=Own(before,seat,Hull.Base).Id,lab=Own(before,seat,Hull.Depot).Id;
+            var gather=prefix.Input(first+5).Order;
+            int worker=prefix.Input(first+7).Order.Unit;
+            var expected=new (int Seat,Directive Order)[] {
+                (1-seat,new Directive(Maneuver.Research,lab,branch)),
+                (seat,new Directive(Maneuver.Research,home,branch)),
+                (seat,new Directive(Maneuver.Research,lab,branch)),
+                (seat,new Directive(Maneuver.Train,lab,(int)Hull.Heavy)),
+                (seat,new Directive(Maneuver.Research,lab,3)),
+                (seat,new Directive(Maneuver.Gather,gather.Unit,gather.X)),
+                (seat,new Directive(Maneuver.Stop,gather.Unit)),
+                (seat,new Directive(Maneuver.Stop,worker))
+            };
+            for(int i=0;i<expected.Length;i++)
+            {
+                var step=prefix.Input(first+i);
+                Require(step.Seat==expected[i].Seat && step.Order.Same(expected[i].Order) &&
+                    (i>=6 ? step.Tick==prefix.EndTick : step.Tick==choose.Tick),"Changed doctrine funding command");
+            }
+            var builder=Actor(before,seat,gather.Unit);
+            Require(before.StartDraw==game.StartDraw && prior.Delivered>=30 && prior.DeliveredRare==0 &&
+                gather.Unit!=worker && StudyRare(prior.Layout,before.Config,gather.X) &&
+                StudyWorkFace(prior.Layout,new RidgeSite(Actor(before,seat,lab)),builder.X,builder.Y) &&
+                Actor(before,seat,worker).Veteran==2,"Changed pre-rare doctrine witness");
+            CheckDoctrinePrerequisites(before,seat,branch,home,lab);
+        }
+
+        private static void Progression(Duel d,DoctrineProgressionInputs inputs,bool casualty)
+        {
+            int seat=inputs.Seat,branch=inputs.Branch,h=inputs.Home,worker=inputs.Worker,builder=inputs.Builder,id=inputs.Lab;
+            int initial=inputs.InitialSpeed,gun=inputs.InitialShot;
+            var lab=(X:inputs.LotX,Y:inputs.LotY);
+            var cfg=d.Config;
+            var receiver=new SeatReceiver();
+            var choose=new Directive(Maneuver.Research,id,branch);
+            var heavy=new Directive(Maneuver.Train,id,(int)Hull.Heavy);
+            var siege=new Directive(Maneuver.Research,id,3);
             var stop=new Directive(Maneuver.CancelResearch,id);
-            Require(!d.Apply(1-seat,stop)&&d.Apply(seat,stop)&&!d.Apply(seat,stop) &&
-                d.View(seat).Stock==funded.Stock && d.View(seat).Rare==funded.Rare,
-                "research refund must use paid quote");
-            if(seat==0){ Adjust(d,87,160); Adjust(d,88,20); Adjust(d,89,60); }
-            Require(d.Apply(seat,choose),
-                "double cancellation, duplicate or missing refund");
-            Advance(d,59);
+            string mode=casualty ? "casualty" : "intact";
+            var funded=d.View(seat);
+            using(Scenario.TimedGameplay(d,mode+"-purchase-refund-and-funded-study"))
+            {
+                Require(d.Apply(seat,choose) && !d.Apply(seat,choose) &&
+                    !d.Apply(seat,new Directive(Maneuver.Train,id,(int)Hull.Worker)) &&
+                    d.View(seat).Stock==funded.Stock-cfg.ProjectAlloy(branch) &&
+                    d.View(seat).Rare==funded.Rare-cfg.ProjectRare(branch) && d.View(1-seat).Research==0,
+                    "improper study quote, visibility or occupation");
+                receiver.Read(d.View(seat));
+                if(seat==0)
+                {
+                    Adjust(d,87,320);
+                    Adjust(d,88,35);
+                    Adjust(d,89,120);
+                    Require(d.View(0).ResearchTotal==60,"research duration changed after purchase");
+                    Order(d,0,Maneuver.Pause,1);
+                    d.Step();Require(d.View(seat).ResearchTicks==60,"paused project advanced");
+                    Order(d,0,Maneuver.Step,0); d.Step(); Require(d.View(seat).ResearchTicks==59,"bad single step");
+                    Order(d,0,Maneuver.Pause,0);
+                }
+                Require(!d.Apply(1-seat,stop)&&d.Apply(seat,stop)&&!d.Apply(seat,stop) &&
+                    d.View(seat).Stock==funded.Stock && d.View(seat).Rare==funded.Rare,
+                    "research refund must use paid quote");
+                if(seat==0){ Adjust(d,87,160); Adjust(d,88,20); Adjust(d,89,60); }
+                Require(d.Apply(seat,choose),
+                    "double cancellation, duplicate or missing refund");
+                Advance(d,59);
+            }
             if(casualty) d.StrikeSite(id);
-            d.Step();
-            if(casualty)
+            using(Scenario.TimedGameplay(d,mode+"-completion-and-next-paid-work"))
             {
-                Require(d.View(seat).Research==0 && d.View(seat).Doctrine==0 &&
-                    d.View(seat).Stock==funded.Stock-cfg.ProjectAlloy(branch) && !d.Apply(seat,stop),
-                    "destroyed study completed or refunded");
-                RebuildStudy(d,seat,lab,builder,id,branch);
-                return;
-            }
-            Require(d.View(seat).Doctrine==branch && !d.Apply(seat,new Directive(Maneuver.Research,id,3-branch)) &&
-                !d.Apply(seat,heavy) && d.Apply(seat,siege),"permanent branch or siege eligibility");
-            if(seat==0) Require(branch==1 ? d.MarchSpeed(worker)>initial : d.ShotStrength(h)>gun,"Far Shore effect");
-            else if(branch==2)
-            {
-                Order(d,seat,Maneuver.Train,h,(int)Hull.Patrol);
-                var guard=Actor(d,seat,h);
-                Require(guard.QueueTotal<cfg.Duration(Hull.Patrol),"local reserve did not accelerate guards");
-                // Production wins the default compute allocation. Count only
-                // funded research ticks, then verify that the guard resumes.
-                int left=d.View(seat).ResearchTicks;
                 d.Step();
-                Require(Actor(d,seat,id).GridHeld==RidgeGrid.Compute &&
-                    d.View(seat).ResearchTicks==left && Actor(d,seat,h).QueueTicks==guard.QueueTicks-1,
-                    "guard and research both advanced under contention");
-                Order(d,seat,Maneuver.Grid,0,RidgeGrid.Research);
-                Require(Actor(d,seat,h).GridHeld==RidgeGrid.Compute,"siege priority did not hold the guard");
+                if(casualty)
+                {
+                    Require(d.View(seat).Research==0 && d.View(seat).Doctrine==0 &&
+                        d.View(seat).Stock==funded.Stock-cfg.ProjectAlloy(branch) && !d.Apply(seat,stop),
+                        "destroyed study completed or refunded");
+                    RebuildStudy(d,seat,lab,builder,id,branch);
+                    return;
+                }
+                Require(d.View(seat).Doctrine==branch && !d.Apply(seat,new Directive(Maneuver.Research,id,3-branch)) &&
+                    !d.Apply(seat,heavy) && d.Apply(seat,siege),"permanent branch or siege eligibility");
+                if(seat==0) Require(branch==1 ? d.MarchSpeed(worker)>initial : d.ShotStrength(h)>gun,"Far Shore effect");
+                else if(branch==2)
+                {
+                    Order(d,seat,Maneuver.Train,h,(int)Hull.Patrol);
+                    var guard=Actor(d,seat,h);
+                    Require(guard.QueueTotal<cfg.Duration(Hull.Patrol),"local reserve did not accelerate guards");
+                    // Production wins the default compute allocation. Count only
+                    // funded research ticks, then verify that the guard resumes.
+                    int left=d.View(seat).ResearchTicks;
+                    d.Step();
+                    Require(Actor(d,seat,id).GridHeld==RidgeGrid.Compute &&
+                        d.View(seat).ResearchTicks==left && Actor(d,seat,h).QueueTicks==guard.QueueTicks-1,
+                        "guard and research both advanced under contention");
+                    Order(d,seat,Maneuver.Grid,0,RidgeGrid.Research);
+                    Require(Actor(d,seat,h).GridHeld==RidgeGrid.Compute,"siege priority did not hold the guard");
+                }
+                Advance(d,cfg.ProjectTicks(3)-1);
+                Require(!d.View(seat).Siege && d.View(seat).ResearchTicks==1,"siege unlocked before its last funded tick");
+                d.Step();
+                Require(d.View(seat).Siege && d.Apply(seat,heavy) && d.View(1-seat).Doctrine==0 &&
+                    !d.View(1-seat).Siege,"private siege unlock");
+                receiver.Read(d.View(seat));
+                Advance(d,cfg.Duration(Hull.Heavy));
+                if(seat==1 && branch==2)
+                    Require(Actor(d,seat,h).Queued==0,"local reserve guard did not resume after research");
+                Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Heavy && c.Seat==seat),"no first heavy");
             }
-            Advance(d,cfg.ProjectTicks(3)-1);
-            Require(!d.View(seat).Siege && d.View(seat).ResearchTicks==1,"siege unlocked before its last funded tick");
-            d.Step();
-            Require(d.View(seat).Siege && d.Apply(seat,heavy) && d.View(1-seat).Doctrine==0 &&
-                !d.View(1-seat).Siege,"private siege unlock");
-            receiver.Read(d.View(seat));
-            Advance(d,cfg.Duration(Hull.Heavy));
-            if(seat==1 && branch==2)
-                Require(Actor(d,seat,h).Queued==0,"local reserve guard did not resume after research");
-            Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Heavy && c.Seat==seat),"no first heavy");
-            d.CrewLane(Own(d,seat,Hull.Patrol).Id,0);
-            EarnGuardCredit(d,seat);
+            int patrol=Own(d,seat,Hull.Patrol).Id;
+            var view=d.View(seat);
+            var field=view.Layout;
+            const int creditRange=Duel.GuardCreditDistance;
+            // A clear shot near the HQ still lets its instant-fire defense
+            // kill the Worker on the Patrol's launch tick. Keep competing
+            // weapons outside range without changing their orders or fire.
+            var otherWeapons=view.Units.Where(u=>u.Seat==seat && u.Id!=patrol && u.Damage>0).ToArray();
+            bool Isolated(int x,int y) => otherWeapons.All(weapon=>
+                Battlefield.Length(weapon.X-x,weapon.Y-y)>weapon.Reach+RidgeBody.Bound(weapon.Kind,field.Scale)+
+                    field.Scale.Wall(Hull.Worker)+(double)weapon.Speed/Duel.Rate &&
+                !RidgeTargeting.Within(view,weapon,x,y));
+            bool rejected=false;
+            bool Fits(int x,int y)
+            {
+                if(!d.OpenForStage(patrol,x,y) || !d.OpenProjectStand(Hull.Worker,x,y+creditRange) ||
+                    !field.FireLine(x,y,x,y+creditRange) || !Isolated(x,y+creditRange)) return false;
+                var issue=d.GuardCreditShotIssue(patrol,x,y);
+                if(issue==null) return true;
+                if(!rejected)
+                {
+                    Console.WriteLine($"Guard {patrol} lane {field.Code} at {x},{y} rejected before staging: {issue}");
+                    rejected=true;
+                }
+                return false;
+            }
+            var lane=OpenStrip(field,creditRange,Clearance,anchor:field.Pad(view.HomePad),accept:Fits);
+            d.StageReach(patrol,lane);
+            EarnGuardCredit(d,seat,mode+"-guard-credit",patrol);
             Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Patrol && c.Veteran==1),"guard veteran did not advance");
-            d.StrikeSite(id); d.Step();
+            d.StrikeSite(id);
+            using(Scenario.TimedGameplay(d,mode+"-completed-upgrade-survives-loss"))
+                d.Step();
             Require(d.View(seat).Siege && d.View(seat).Doctrine==branch,"upgrade lost with lab");
             var fresh=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg).View(seat);
             Require(fresh.Research==0 && !fresh.Siege && fresh.Doctrine==0 && fresh.Delivered==0 &&
@@ -992,9 +1209,10 @@ namespace Crossing
             var host=game.ResourceFixtureMap;
             var depot=host.Scale.Site(Hull.Depot);
             int pitch=RidgeMap.ReliefPitch;
-            for(int node=basis;node<host.DrySites;node++)
+            var sources=Enumerable.Range(0,host.DrySites).Where(node=>StudyRare(host,game.Config,node))
+                .OrderBy(node=>host.ReserveBase(node)!=basis);
+            foreach(int node in sources)
             {
-                if(host.CoastNode(node) || host.ReserveBase(node)!=basis || !host.Active(game.Config,node)) continue;
                 // Stage only the surveyor. Every placement and order below
                 // uses the resulting legal report, including nearby deposits.
                 var source=host.PickupAt(node,SlotCount/2);
@@ -1004,12 +1222,13 @@ namespace Crossing
                 var map=v.Layout;
                 if(!v.Observed(node) || v.Remaining[node]<=0 || !map.TrySite(node,out var seen) ||
                     seen!=host.Site(node) || map.PickupAt(node,SlotCount/2)!=source) continue;
+                foreach(int bank in new[]{1,-1})
                 for(int ring=0;ring<=RidgeHomestead.Radius/pitch;ring++)
                 for(int column=-ring;column<=ring;column++)
                 {
-                    int x=source.X+column*pitch,y=source.Y+depot.HalfY+2*Clearance+ring*pitch;
+                    int x=source.X+column*pitch,y=source.Y+bank*(depot.HalfY+2*Clearance+ring*pitch);
                     var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y);
-                    var door=site.Delivery(SlotCount/2,true);
+                    var door=site.Delivery(SlotCount/2,bank>0);
                     if(!map.Fits(site) || RidgeSiting.InUse(v,site,worker) ||
                         !RidgeConvoy.Clear(map,Hull.Worker,source.X,source.Y,door.X,door.Y) ||
                         !RidgeSiting.WorkFaces(map,site).Any() ||
@@ -1019,7 +1238,7 @@ namespace Crossing
                     return ((x,y),node);
                 }
             }
-            throw new InvalidOperationException($"No supported depot facing seam {basis} on {host.Code}");
+            throw new InvalidOperationException($"No supported depot facing an inland rare seam on {host.Code}, seat {seat}, preferred seam {basis}");
         }
 
         // Current inland fields split each production budget over linked

@@ -65,6 +65,7 @@ internal static partial class Checks
 
     private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
         .Concat(DuelChecks.PowerCutFamilies()).ToArray();
+    private static readonly Family[] DoctrineCases = DuelChecks.CheckAllDoctrineFamilies().ToArray();
     private static readonly Family[] MatchStateCases = DuelChecks.MatchStateFamilies().ToArray();
     private static readonly Family[] ActorCases = DuelChecks.ActorStateFamilies().ToArray();
     private static readonly Family[] DenialCases = DuelChecks.FactionDenialFamilies().ToArray();
@@ -74,6 +75,7 @@ internal static partial class Checks
     {
         "SCENARIOS" => ProjectCases.Concat(DenialCases).Concat(ActorCases).Concat(MatchStateCases),
         "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases).Concat(TargetCases),
+        "RIDGE_SCENARIOS" or "RIDGE_MANAGED" => DoctrineCases,
         "RIDGE_OPENINGS" => OpponentCases,
         _ => Array.Empty<Family>()
     };
@@ -370,11 +372,11 @@ internal static partial class Checks
         new("TACTICS", Policy.Managed, "supply jamming", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
         new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
         new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunFamilies("RIDGE_SCENARIOS"),
-            () => ProbeFamilies(RidgeScenarioProbes(), originalTitle:true)),
+            () => ProbeFamilies(RidgeScenarioProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_SCENARIOS"))),
         new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
         new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey),
         new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunFamilies("RIDGE_MANAGED"),
-            () => ProbeFamilies(RidgeManagedProbes(), originalTitle:true)),
+            () => ProbeFamilies(RidgeManagedProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_MANAGED"))),
         new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run, DuelChecks.MatchFamilies),
         new("LAYOUT", Policy.Managed, "interface", () => RunFamilies("LAYOUT"), LayoutFamilies),
         new("NETWORK", Policy.Host, "network", NetworkChecks.Run, NetworkChecks.Families),

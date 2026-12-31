@@ -160,7 +160,7 @@ class Dispatch(unittest.TestCase):
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     catalogue["managedProbeChildren"].get(owner, [owner])]
-            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 65}
+            counts = {"RIDGE_SCENARIOS": 68, "RIDGE_MANAGED": 73, "RIDGE_ROLES": 65}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

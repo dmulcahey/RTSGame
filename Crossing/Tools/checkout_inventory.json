@@ -693,7 +693,10 @@
       "DuelChecks.RidgeHarvest",
       "DuelChecks.RidgeProduction",
       "DuelChecks.RidgeRepairs",
-      "DuelChecks.CheckAllDoctrines"
+      "DuelChecks.CheckAllDoctrines.Seat0.Doctrine1",
+      "DuelChecks.CheckAllDoctrines.Seat0.Doctrine2",
+      "DuelChecks.CheckAllDoctrines.Seat1.Doctrine1",
+      "DuelChecks.CheckAllDoctrines.Seat1.Doctrine2"
     ],
     "DuelChecks.MatchStateChecks": [
       "DuelChecks.MatchStateChecks.Watch",
