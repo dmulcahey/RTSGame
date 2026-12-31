@@ -23,8 +23,15 @@ namespace Crossing
             var match = RecordedMatch.Read(recording.Capture().Encode());
             Require(match.Staged && match.Seed == ProjectSeed && match.EndTick == live.Tick,
                 $"{scenario} lost fixture, seed or final tick");
-            match.Verify();
-            var cursor = match.Open(tick, applied);
+            // Verify the whole decoded journal from cold. Only its validated
+            // ground is shared with the independent intermediate restore.
+            var cold = new MatchCursor(match);
+            cold.Advance(match.EndTick, match.InputCount);
+            var ground = cold.VerifiedGame.CheckpointTerrain.DepositGround();
+            var cursor = match.Timeline.Open(match.Timeline.At(tick, applied), ground);
+            Require(ReferenceEquals(cursor.VerifiedGame.CheckpointSurvey, ground.Survey) &&
+                !ReferenceEquals(cursor.VerifiedGame, cold.VerifiedGame),
+                $"{scenario} did not reuse verified ground in an independent replay world");
             Require(cursor.RestoredTick > match.StartTick && cursor.RestoredTick <= tick,
                 $"{scenario} did not restore an intermediate checkpoint at tick {tick}");
             // Seek(end) could skip the critical event by picking a later snapshot.

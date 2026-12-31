@@ -1972,7 +1972,7 @@ namespace Crossing
 
             // Only the selected pair starts a journal and issues orders.
             // Both Guards must reach the actual deck by ordinary marching.
-            Scenario.Record(d,seed:SightShotSeed);
+            Scenario.Record(d,seed:SightShotSeed,openingTerrain:d.CheckpointTerrain);
             Scenario.Order(d,0,new Directive(Maneuver.FoundHome,west,a.X,a.Y,flags:OrderFlags.Exact));
             Scenario.Order(d,1,new Directive(Maneuver.FoundHome,east,b.X,b.Y,flags:OrderFlags.Exact));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Guard deployment failed");
@@ -2059,8 +2059,31 @@ namespace Crossing
                 host=d.View(0);
                 Require(Rival(host).SameSighting(Rival(first)) && Rival(host).InSighting(shot),"ordinary host lost first shot");
             }
-            var history=journal.Capture();
-            using(Scenario.TimingVerification()) history.Verify();
+            // Scenario verifies the full tracked journal from its opening.
+            // Short playback and each branch retain the verified approach
+            // boundary and its permitted knowledge, including the pending March.
+            var ground=d.CheckpointTerrain.DepositGround();
+            RecordedMatch history,encounter;
+            using(Scenario.TimingVerification())
+            {
+                history=journal.Freeze().Export(ground);
+                int before=history.Position(approach,true);
+                encounter=history.Window(approach,history.EndTick,ground,first:before);
+                Require(encounter.StartTick==approach && encounter.EndTick==history.EndTick &&
+                    before==history.InputCount-1 && encounter.InputCount==1 &&
+                    encounter.Input(0).Order.Same(new Directive(Maneuver.March,west,centre.X,centre.Y)) &&
+                    encounter.Input(0).Tick==approach && encounter.Input(0).Seat==0 &&
+                    encounter.Input(0).Origin==InputOrigin.Player && encounter.Input(0).Accepted &&
+                    encounter.FinalFingerprint==history.FinalFingerprint,
+                    "Sight playback lost its exact pre-March boundary or confirmed outcome");
+            }
+
+            Duel BranchAt(int tick,bool practice=false)
+            {
+                using var verification=Scenario.TimingVerification();
+                var cursor=encounter.Timeline.Open(encounter.Timeline.At(tick),ground);
+                return practice ? encounter.Practice(tick,verified:cursor) : cursor.VerifiedGame;
+            }
 
             void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false,bool deferred=false)
             {
@@ -2095,8 +2118,8 @@ namespace Crossing
             // Replay the same legal approach with normal downhill vision.
             // The higher Guard shoots first. Withdraw before the round lands
             // so neither seat can use the impact to track a hidden opponent.
-            var slope=history.Practice(approach);
-            using(var hillside=Scenario.Record(slope))
+            var slope=BranchAt(approach,practice:true);
+            using(var hillside=Scenario.Record(slope,openingTerrain:ground))
             {
                 Scenario.Situation.CompareBranch(SightShotRecipe,slope,"downhill-visibility");
                 using var gameplay=Scenario.TimedGameplay(slope,"sight-shot-downhill");
@@ -2136,16 +2159,16 @@ namespace Crossing
             }
 
             Check(history,host,shot,true,"single steps",true);
-            Check(history,host,shot,true,"8x march");
-            Check(history,host,shot,true,"8x before first display",deferred:true);
+            Check(encounter,host,shot,true,"8x march");
+            Check(encounter,host,shot,true,"8x before first display",deferred:true);
 
             // Exercise sighting time for a newly visible shooter and a
             // newly visible rival while only the observer fires. No launch
             // may disclose the intended target.
             foreach (int hold in new[] {0,1})
             {
-                var one=history.Fork(shot.Tick-1);
-                using var record=Scenario.Record(one);
+                var one=BranchAt(shot.Tick-1);
+                using var record=Scenario.Record(one,openingTerrain:ground);
                 string mode=hold==0 ? "shooter" : "target";
                 Scenario.Situation.CompareBranch(SightShotRecipe,one,mode);
                 using var gameplay=Scenario.TimedGameplay(one,$"sight-shot-single-{mode}");
@@ -2156,33 +2179,34 @@ namespace Crossing
                 Require(lone.Phase==RidgeEventPhase.Launch && lone.Source==(hold==0?east:west) && lone.Target==-1,
                     "one-way launch exposed a target or named the wrong shooter");
                 one.Step();
-                Check(record.Capture(),one.View(0),lone,true,mode);
+                Check(record.Freeze().Export(ground),one.View(0),lone,true,mode);
             }
 
             // An unrelated same-tick order must not exclude the new hit.
             // Walking out of sight for one whole tick must exclude it.
-            var branch=history.Fork(shot.Tick-1);
-            using var orders=Scenario.Record(branch);
+            var branch=BranchAt(shot.Tick-1);
+            using var orders=Scenario.Record(branch,openingTerrain:ground);
             Scenario.Situation.CompareBranch(SightShotRecipe,branch,"retreat-and-return");
             using(Scenario.TimedGameplay(branch,"sight-shot-retreat"))
             {
                 branch.Step();
                 Require(Rival(branch.View(0)).InSighting(shot),"branch did not repeat first shot");
                 Order(branch,0,Maneuver.Reserve,0,20,10);
-                Check(orders.Capture(),branch.View(0),shot,true,"Reserve");
+                Check(orders.Freeze().Export(ground),branch.View(0),shot,true,"Reserve");
                 March(branch,0,west,left);
                 branch.Step();
                 Require(Hidden(branch.View(0)),"retreat did not lose sight");
                 March(branch,0,west,centre);
                 branch.Step();
-                Check(orders.Capture(),branch.View(0),shot,false,"retreat and return");
-                Check(orders.Capture(),branch.View(0),shot,false,"unread retreat and return",deferred:true);
+                var returned=orders.Freeze().Export(ground);
+                Check(returned,branch.View(0),shot,false,"retreat and return");
+                Check(returned,branch.View(0),shot,false,"unread retreat and return",deferred:true);
             }
 
             // Stop one step short and open sight with the live solo rules.
             // Narrow and reopen after the volley on the very same tick.
-            var paused=history.Practice(shot.Tick-1);
-            using var edits=Scenario.Record(paused);
+            var paused=BranchAt(shot.Tick-1,practice:true);
+            using var edits=Scenario.Record(paused,openingTerrain:ground);
             Scenario.Situation.CompareBranch(SightShotRecipe,paused,"paused-visibility");
             using var pausedGameplay=Scenario.TimedGameplay(paused,"sight-shot-paused");
             Order(paused,0,Maneuver.Stop,west);
@@ -2195,8 +2219,9 @@ namespace Crossing
             Order(paused,0,Maneuver.Tune,sight,50,paused.ConfigRevision);
             Require(Hidden(paused.View(0)),"paused sight did not narrow");
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
-            Check(edits.Capture(),paused.View(0),hit,false,"paused loss");
-            Check(edits.Capture(),paused.View(0),hit,false,"unread paused loss",deferred:true);
+            var narrowed=edits.Freeze().Export(ground);
+            Check(narrowed,paused.View(0),hit,false,"paused loss");
+            Check(narrowed,paused.View(0),hit,false,"unread paused loss",deferred:true);
             Console.WriteLine("PASS first launches survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
         }
 
