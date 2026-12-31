@@ -173,6 +173,11 @@ namespace Crossing
                     "Occupied allied Worker group before the first shared March", DuelChecks.AtSharedFormationCut));
                 recipes.Add("roster-team-delegated-orders", Define(DuelChecks.AuthorDelegatedOrders,
                     "Two deployed Patrols before delegated Attack and queue boundary", DuelChecks.AtDelegatedOrdersCut));
+                recipes.Add("combat-wire-thimble-service", Define(DuelChecks.AuthorCombatWireThimbleService,
+                    "Damaged Thimble at a cold workshop entrance before Repair", DuelChecks.AtCombatWireThimbleServiceCut));
+                recipes.Add("combat-wire-transit-ready", Define(DuelChecks.AuthorCombatWireTransit,
+                    "Both seats Ready on the same fog-off transit survey before any publication",
+                    DuelChecks.AtCombatWireTransitCut, historyInputs: 2, verifyHistory: DuelChecks.VerifyCombatWireTransitHistory));
                 recipes.Add("service-event-age", Define(DuelChecks.AuthorServiceEventAge,
                     "Private service notification before its first aging tick", DuelChecks.AtServiceEventAgeCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,

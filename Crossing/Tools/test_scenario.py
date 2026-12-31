@@ -1280,6 +1280,7 @@ class Batches(unittest.TestCase):
             "ROSTER_LIFETIME": {"DuelChecks.EventLifetime": ["service-event-age", "interrupted-watch"]},
             "ROSTER_AI_ORDERS": {"DuelChecks.RosterAIOrders": ["ControllerReadiness", "BotFocus"]},
             "HARVEST_LANES": {"DuelChecks.HarvestLaneChecks": ["FrontierReceivingTraffic", "ReservationOrders"]},
+            "COMBAT_WIRE": {"DuelChecks.CombatWire": ["repair-wire", "impact-wire", "transit-wire"]},
             "ROSTER_TOOLS": {"DuelChecks.RosterReplayTools": ["controller-replay"]},
             "HARVEST_SIGHT": {"DuelChecks.HarvestSightChecks": ["SurveySeatChecks", "GatherFog"]},
             "ROSTER_FINAL": {"DuelChecks.PairedFinal": ["loser-0", "loser-1"]},

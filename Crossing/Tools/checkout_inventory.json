@@ -895,6 +895,11 @@
     ],
     "DuelChecks.RosterReplayTools": [
       "controller-replay"
+    ],
+    "DuelChecks.CombatWire": [
+      "repair-wire",
+      "impact-wire",
+      "transit-wire"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

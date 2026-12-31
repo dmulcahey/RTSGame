@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -7,13 +8,16 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private const string ThimbleServiceSituation="combat-wire-thimble-service";
+        private const int ServiceSeat=1, ServiceLoss=1;
+
+        internal sealed record CombatWireThimbleInputs(int Actor,int DoorX,int DoorY,int Stock);
+
         // Stage only the injured Thimble at a real cold workshop entrance.
-        // Its accepted service order must survive both event codecs even
-        // when the source and patient share an ID. Keep the rival out.
-        private static void ThimbleService()
+        internal static (Duel Game,CombatWireThimbleInputs Inputs) AuthorCombatWireThimbleService()
         {
-            const int seat=1, loss=1;
-            var board=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            const int seat=ServiceSeat;
+            var board=Scenario.Situation.Proposals(RidgeMap.Generate(ScenarioRules.DefaultSeed));
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:board);
             CapacityStart(game);
             var opening=game.View(seat);
@@ -22,7 +26,33 @@ namespace Crossing
             var door=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(lot,Hull.Thimble,i))
                 .First(p=>RidgeConvoy.Fits(opening.Layout,Hull.Thimble,p.X,p.Y) &&
                     RidgeActions.AtColdWorkshop(opening.Layout,seat,shop,p.X,p.Y));
-            int id=game.StageFar(seat,Hull.Thimble,door,loss);
+            int id=game.StageFar(seat,Hull.Thimble,door,ServiceLoss);
+            return (game,new CombatWireThimbleInputs(id,door.X,door.Y,opening.Stock));
+        }
+
+        internal static bool AtCombatWireThimbleServiceCut(Duel game,CombatWireThimbleInputs inputs)
+        {
+            const int seat=ServiceSeat;
+            if(game.SourceSeed!=ScenarioRules.DefaultSeed || game.Tick!=1 || !game.StagedSource || game.Solo ||
+                !game.AllActiveSeatsReady || game.Winner!=RidgeOutcome.Playing || game.ActiveMask!=game.Participants.All ||
+                !game.Participants.SameAs(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) ||
+                !game.Config.Equals(RidgeConfig.Standard)) return false;
+            var view=game.View(seat);
+            return view.Stock==inputs.Stock && view.Events.Length==0 &&
+                view.ReportedContact(inputs.Actor) is Contact actor && actor.Seat==seat && actor.Kind==Hull.Thimble &&
+                (actor.X,actor.Y)==(inputs.DoorX,inputs.DoorY) && actor.Health==actor.Maximum-ServiceLoss &&
+                actor.Detail.Mode==FieldOp.None && actor.Orders.Length==0 &&
+                RidgeConvoy.Fits(view.Layout,Hull.Thimble,actor.X,actor.Y) &&
+                RidgeActions.AtColdWorkshop(view.Layout,seat,view.HomeWorks,actor.X,actor.Y);
+        }
+
+        // Keep the actual service order and both codecs live. The same actor
+        // sources and receives the event, and the rival must not learn it.
+        private static void ThimbleService()
+        {
+            const int seat=ServiceSeat,loss=ServiceLoss;
+            var (game,inputs)=Scenario.Situation.Load<CombatWireThimbleInputs>(ThimbleServiceSituation);
+            int id=inputs.Actor;
             int health=Actor(game,seat,id).Health;
             Order(game,seat,Maneuver.Operate,id,(int)FieldOp.Repair);
             Advance(game,game.Config.RepairTicks);
@@ -31,7 +61,7 @@ namespace Crossing
             Require(patch.Source==id && patch.Tick==game.Tick && patch.Repaired==loss &&
                 patch.Damage==0 && !patch.Lethal && patch.Outcome==RidgeImpactOutcome.None &&
                 (patch.X,patch.Y)==(patch.TX,patch.TY) && Actor(game,seat,id).Health==health+loss &&
-                view.Stock==opening.Stock,"Cold self-service did not restore exactly its loss");
+                view.Stock==inputs.Stock,"Cold self-service did not restore exactly its loss");
             var saved=game.SaveState();
             var resumed=Duel.RestoreState(saved);
             var bytes=SeatPacket(view,out var copy);
@@ -46,28 +76,41 @@ namespace Crossing
             Console.WriteLine("PASS staged damaged Thimble, self-service, save and private packet");
         }
 
+        internal static void CombatWire() => Checks.RunFamilies("COMBAT_WIRE");
+
+        internal static IEnumerable<Checks.Family> CombatWireFamilies()
+        {
+            yield return Checks.Family.Probe(ThimbleService,"repair-wire");
+            yield return Checks.Family.Probe(ImpactWire,"impact-wire");
+            yield return Checks.Family.Probe(TransitWire,"transit-wire");
+        }
+
         // Link owns the physical seat packet. Start from real gameplay, then
         // mutate detached event rows to check the writer and reader independently.
         // Revisit the expected offsets when the protocol changes.
-        internal static void CombatWire()
+        private static void ImpactWire()
         {
             NetworkChecks.CheckWireLabel();
-            TransitWire();
             var first=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore).View(0);
-            var quiet=SeatPacket(first,out var opening);
+            var quiet=SeatPacket(first,out var opening,previous:null);
+            var survey=opening.Layout.Survey;
             Require(opening.Events.Length==0 && opening.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial,
                 "Quiet opening lost the configured projectile speed");
+            Require(survey.DepositProposal && !survey.HasPrivateDeposits && survey.SameSurvey(first.Layout.Survey) &&
+                !ReferenceEquals(survey,first.Layout.Survey),"Impact wire did not independently read the public survey");
+            RejectRecording(()=>SeatPacket(first,out _,preparedSurvey:survey,corruptSurveyStamp:true),
+                "wrong impact survey stamp");
 
             static void Write(DuelView view)
             {
                 using var output=new BinaryWriter(Stream.Null);
                 DuelWire.WriteView(output,view);
             }
-            static void Read(byte[] data,DuelView? previous=null)
+            void Read(byte[] data,DuelView? previous=null,bool cold=false)
             {
                 using var input=new BinaryReader(new MemoryStream(data,false));
                 Require(input.ReadByte()==DuelWire.Playing,"combat packet marker");
-                _=DuelWire.ReadView(input,previous);
+                _=DuelWire.ReadView(input,previous,opening.Layout.Scale,preparedSurvey:cold ? null : survey);
             }
             Read(quiet,opening);
 
@@ -95,8 +138,9 @@ namespace Crossing
             stopped.Outcome=RidgeImpactOutcome.ZeroHull;
             RejectRecording(()=>Write(opening.WithEvents(new[]{hit})),"writer inferred a missing event cursor");
             var mixed=Events(hit,repair,stopped);
-            var full=SeatPacket(mixed,out var copy);
+            var full=SeatPacket(mixed,out var copy,preparedSurvey:survey);
             Require(full.Length==quiet.Length+3*row && copy.Events.SequenceEqual(mixed.Events) &&
+                ReferenceEquals(copy.Layout.Survey,survey) && !ReferenceEquals(copy.Layout,opening.Layout) &&
                 full[quiet.Length+outcomeOffset]==(byte)RidgeImpactOutcome.Hull &&
                 full[quiet.Length+row+outcomeOffset]==(byte)RidgeImpactOutcome.None &&
                 full[quiet.Length+2*row+outcomeOffset]==(byte)RidgeImpactOutcome.ZeroHull,
@@ -109,11 +153,11 @@ namespace Crossing
             RejectRecording(()=>Write(Events(wrong)),"repair carrying an impact outcome");
 
             // Mutate an accepted wire row independently of the writer.
-            void Corrupt(int index,byte value,string label)
+            void Corrupt(int index,byte value,string label,bool cold=false)
             {
                 var bytes=(byte[])full.Clone();
                 bytes[index]=value;
-                RejectRecording(()=>Read(bytes),label);
+                RejectRecording(()=>Read(bytes,cold:cold),label);
             }
             foreach(var outcome in new[]{RidgeImpactOutcome.None,RidgeImpactOutcome.Hull,(RidgeImpactOutcome)byte.MaxValue})
             {
@@ -123,7 +167,7 @@ namespace Crossing
                 Corrupt(full.Length-row+outcomeOffset,(byte)outcome,"zero damage read as "+outcome);
             }
             Corrupt(quiet.Length+row+outcomeOffset,(byte)RidgeImpactOutcome.Hull,"repair with impact outcome");
-            Corrupt(quiet.Length+outcomeOffset,(byte)RidgeImpactOutcome.ZeroHull,"hull damage as zero");
+            Corrupt(quiet.Length+outcomeOffset,(byte)RidgeImpactOutcome.ZeroHull,"hull damage as zero",cold:true);
             var leaked=stopped;
             leaked.X^=1;
             RejectRecording(()=>Write(Events(leaked)),"disclosed hidden muzzle");
@@ -131,7 +175,6 @@ namespace Crossing
             Corrupt(x,(byte)(full[x]^1),"disclosed hidden muzzle in report");
             Corrupt(full.Length-row+sizeof(long)+8*sizeof(int),1,"lethal zero hull");
             Corrupt(full.Length-row,0,"broken event order");
-            ThimbleService();
             Console.WriteLine($"PASS {NetworkChecks.WireLabel} Grounded impacts, repair and endpoint privacy");
         }
     }

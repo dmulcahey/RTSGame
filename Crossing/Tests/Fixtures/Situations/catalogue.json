@@ -52,6 +52,12 @@
     "CARGO_PROJECTION.SoloStandingSalvage": [
       "cargo-projection-solo"
     ],
+    "COMBAT_WIRE.repair-wire": [
+      "combat-wire-thimble-service"
+    ],
+    "COMBAT_WIRE.transit-wire": [
+      "combat-wire-transit-ready"
+    ],
     "DEPOT_STATE.CapacityLabs": [
       "capacity-labs"
     ],
