@@ -151,9 +151,12 @@ def inventory(catalogue, providers):
     blocked = {row[0]: "requires a local case route" for row in catalogue["managedRoutes"]
                if row[4] in portable and row[1] not in selected}
     gameplay = reviewed_gameplay(catalogue, admissions)
-    gameplay["dispatchCoverage"] = managed_dispatch_coverage(catalogue, providers, gameplay["reviewedRoots"])
+    supplemental = gameplay["supplemental"]
+    gameplay["dispatchCoverage"] = managed_dispatch_coverage(
+        catalogue, providers, gameplay["reviewedRoots"] + supplemental["reviewedRoots"])
     gameplay["openingCoverage"] = opening_inventory(catalogue, official)
     account_gameplay_timing(gameplay, {})
+    account_gameplay_timing(supplemental, {})
     return selected, held, blocked, gameplay
 
 
@@ -257,6 +260,24 @@ def reviewed_probe_suffix(owner, predicate, children):
     return owner if predicate in (owner, owner.rsplit(".", 1)[-1]) else None
 
 
+RETAKE_PRESSURE = "RetakeChecks.RETAKE_PRESSURE"
+REVIEWED_RETAKE_OUTCOMES = {
+    "RetakeChecks.CONTEST_FIRST": "PASS seat 0: private recovery race, interruption, exact payment and second destruction",
+    "RetakeChecks.CONTEST_SECOND": "PASS seat 1: private recovery race, interruption, exact payment and second destruction",
+    "RetakeChecks.RETAKE_RACE": "PASS stripping prevented assembly and paid eight alloy once after local unloading",
+    "RetakeChecks.RETAKE_CAP": "PASS occupied release and paid capacity hold preserved the frame and balance",
+    "RetakeChecks.RETAKE_SIEGE": "PASS qualified depot did not bypass locked siege technology",
+    "RetakeChecks.RETAKE_HEAVY": "PASS paid Heavy recovery preserved first-contact price and empty magazine",
+    "RetakeChecks.RETAKE_CASH": "PASS unfunded recovery left the hull and balance unchanged",
+    "RetakeChecks.RECOVERY_FIRST": "PASS seat 0: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
+    "RetakeChecks.RECOVERY_SECOND": "PASS seat 1: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
+}
+for bank, seat in (("FIRST", 0), ("SECOND", 1)):
+    for phase, interrupted in (("INTERRUPTED", True), ("COMMITTED", False)):
+        REVIEWED_RETAKE_OUTCOMES[f"RetakeChecks.REFIT_{bank}_{phase}"] = (
+            f"PASS recovered Heavy on seat {seat}, interrupted={interrupted}, one debit, no ammunition, delayed hit")
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -274,8 +295,11 @@ def reviewed_gameplay(catalogue, admissions):
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
     cases = mapped + fixed + additional + whole
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
+    retake_owners = REVIEWED_RETAKE_OUTCOMES.keys() | {RETAKE_PRESSURE}
+    retake_roots = {f"case:public/RETAKE/{owner}" for owner in retake_owners}
     routes = {row[0]: row for row in catalogue["managedRoutes"]}
-    workspace.require(all(root in frozen and admissions[root] == "ordinary" and isinstance(name, str)
+    workspace.require(retake_roots.isdisjoint(frozen), "Supplemental Retake cases entered the original denominator")
+    workspace.require(all(root in frozen | retake_roots and admissions.get(root) == "ordinary" and isinstance(name, str)
                           and bool(name) and kind in classes
                               for root, name, kind in cases)
                       and not ({root for root, _, _ in whole} & {root for root, _, _ in mapped + fixed + additional}),
@@ -289,8 +313,10 @@ def reviewed_gameplay(catalogue, admissions):
         identity = (counterpart if same_owner else root, name.casefold())
         workspace.require(identity not in identities, "Duplicate or misbound original gameplay case")
         identities.add(identity)
-    counts = {"eligibleCandidates": sum(kind == eligible for _, _, kind in cases),
-              "shortDirect": sum(kind == short for _, _, kind in cases)}
+    originals = [case for case in cases if case[0] in frozen]
+    supplemental = [case for case in cases if case[0] in retake_roots]
+    counts = {"eligibleCandidates": sum(kind == eligible for _, _, kind in originals),
+              "shortDirect": sum(kind == short for _, _, kind in originals)}
     workspace.require(all(type(review[key]) is int and review[key] == total for key, total in counts.items()),
                       "Missing or reclassified reviewed gameplay case")
     route = "case:public/SHARED_ROUTE/SharedRouteChecks.Run"
@@ -307,9 +333,21 @@ def reviewed_gameplay(catalogue, admissions):
               "RosterTruce/hq-loss": "RosterTruce.HqLoss", "RosterTruce/pending-shot": "RosterTruce.PendingShot"}
     roster_providers = {selector.split(".", 1)[0] for selector in REVIEWED_ROSTER_OUTCOMES}
     roster_fixed = [case for case in fixed if case[0].split("/")[1] in roster_providers]
-    for root, name, _ in additional + roster_fixed:
+    retake_cases = set()
+    for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
         if provider not in scenario.RECORDED_CASE_SUITES:
+            continue
+        if provider == "RETAKE":
+            workspace.require(root == f"case:public/RETAKE/{owner}" and owner == f"RetakeChecks.{name}"
+                              and owner in retake_owners,
+                              f"Unknown reviewed Retake case for {root}/{name}")
+            retake_cases.add(owner)
+            # The current control asserts that a legal 51st wreck vanishes.
+            if owner == RETAKE_PRESSURE:
+                workspace.require(kind == eligible, "Retake pressure must remain in the eligible denominator")
+                continue
+            expected.append((root, name, f"RETAKE.{owner}"))
             continue
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
             expansion = catalogue["managedProbeChildren"].get(owner, ())
@@ -337,6 +375,8 @@ def reviewed_gameplay(catalogue, admissions):
         workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
                           f"Unregistered reviewed gameplay selector for {root}/{name}")
         expected.append((root, name, f"{provider}.{suffix}"))
+    workspace.require(retake_cases == retake_owners,
+                      "Missing reviewed Retake case")
     workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == set(expected),
                       "Missing, duplicate or misbound reviewed gameplay case selector")
     predicates_by_selector = {}
@@ -365,17 +405,22 @@ def reviewed_gameplay(catalogue, admissions):
                               for pair in contention["shiftedPairs"]),
                       "Invalid reviewed Contention evidence binding")
     bindings.update({(root, name): root.split("/")[1] for (root, name, _), match in zip(whole, pairs, strict=True) if match})
-    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(bindings),
-                wholeSelectorOnly=len(whole) - len(pairs), unboundChildren=len(cases) - len(bindings),
-                caseBindings=[dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
-                                   execution="not-selected" if (root, name) in bindings else "unbound")
-                              for root, name, kind in cases],
-                reviewedRoots=sorted({root for root, _, _ in cases}),
+
+    def report(group):
+        case_bindings = [dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
+                              execution="not-selected" if (root, name) in bindings else "unbound")
+                         for root, name, kind in group]
+        exact = sum((root, name) in bindings for root, name, _ in group)
+        return dict(reviewed=len(group), exactSelectorAndPredicates=exact, unboundChildren=len(group) - exact,
+                    caseBindings=case_bindings, reviewedRoots=sorted({root for root, _, _ in group}),
+                    allDueResolved=False)
+
+    return dict(**report(originals), **counts, wholeSelectorOnly=len(whole) - len(pairs),
+                supplemental=report(supplemental),
                 heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
                 dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
                 crossRouteOverlapCandidates=sum(bool(ref and ref != key)
-                                               for key, _, _, _, _, ref in catalogue["managedRoutes"]),
-                allDueResolved=False)
+                                               for key, _, _, _, _, ref in catalogue["managedRoutes"]))
 
 
 def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
@@ -715,6 +760,13 @@ def verify_reviewed_probe_outcomes(path, selector):
                             rf"warning={'0' if friend else '[1-9][0-9]*'} open={friend} at [1-9][0-9]*")
             expected.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
         expected.append(re.escape(f"PASS {suffix} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"))
+    elif selector == f"RETAKE.{RETAKE_PRESSURE}":
+        raise ValueError("Retake pressure still suppresses legal salvage and cannot qualify")
+    elif selector.startswith("RETAKE.") and suffix in REVIEWED_RETAKE_OUTCOMES:
+        prefix = ("PASS seat ", "PASS stripping prevented assembly", "PASS occupied release",
+                  "PASS qualified depot", "PASS paid Heavy recovery", "PASS unfunded recovery",
+                  "PASS recovered Heavy", "PASS visible wreck pool")
+        expected = (re.escape(REVIEWED_RETAKE_OUTCOMES[suffix]),)
     else:
         return
     witnesses = [line for line in path.read_text().splitlines() if line.startswith(prefix)]
@@ -864,7 +916,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             verify_contention_readback(Path(results[provider]["evidence"]), provider, review["contentionReadback"])
             verified_whole.add(provider)
     if reviewed is not None:
-        for case in reviewed["caseBindings"]:
+        reports = (reviewed, reviewed["supplemental"]) if "supplemental" in reviewed else (reviewed,)
+        for case in (case for report in reports for case in report["caseBindings"]):
             selector = case["selector"]
             case["execution"] = "not-selected" if selector else "unbound"
             if selector in verified_whole:
@@ -873,7 +926,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 provider = case["root"].split("/")[1]
                 if provider in managed_execution:
                     case["execution"] = managed_execution[provider]["cases"][selector]["status"]
-        account_gameplay_timing(reviewed, managed_execution or {})
+        for report in reports:
+            account_gameplay_timing(report, managed_execution or {})
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
                     "passed" if row["provider"] in results else "not-selected")

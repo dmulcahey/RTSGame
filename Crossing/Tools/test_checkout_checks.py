@@ -297,6 +297,72 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Changed denial planning interval"):
                 verify(selector, mismatched)
 
+        retake = "case:public/RETAKE/RetakeChecks."
+        supplemental = reviewed["supplemental"]
+        self.assertEqual((supplemental["reviewed"], supplemental["exactSelectorAndPredicates"],
+                          supplemental["unboundChildren"]), (14, 13, 1))
+        self.assertEqual((supplemental["timingCoverage"]["eligibleCases"],
+                          supplemental["timingCoverage"]["shortDirectCases"]), (10, 4))
+        self.assertFalse(set(reviewed["reviewedRoots"]) & set(supplemental["reviewedRoots"]))
+        selectors = {(row["root"], row["predicate"]): row["selector"] for row in supplemental["caseBindings"]}
+        outcomes = {
+            "CONTEST_FIRST": "seat 0: private recovery race, interruption, exact payment and second destruction",
+            "CONTEST_SECOND": "seat 1: private recovery race, interruption, exact payment and second destruction",
+            "RETAKE_RACE": "stripping prevented assembly and paid eight alloy once after local unloading",
+            "RETAKE_CAP": "occupied release and paid capacity hold preserved the frame and balance",
+            "RETAKE_SIEGE": "qualified depot did not bypass locked siege technology",
+            "RETAKE_HEAVY": "paid Heavy recovery preserved first-contact price and empty magazine",
+            "RETAKE_CASH": "unfunded recovery left the hull and balance unchanged",
+            "RECOVERY_FIRST": "seat 0: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
+            "RECOVERY_SECOND": "seat 1: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
+        }
+        for seat, bank in enumerate(("FIRST", "SECOND")):
+            for phase in ("INTERRUPTED", "COMMITTED"):
+                outcomes[f"REFIT_{bank}_{phase}"] = (
+                    f"recovered Heavy on seat {seat}, interrupted={phase == 'INTERRUPTED'}, one debit, no ammunition, delayed hit")
+        for suffix, outcome in outcomes.items():
+            selector = selectors[retake + suffix, suffix]
+            self.assertEqual(selector, f"RETAKE.RetakeChecks.{suffix}")
+            line = "PASS " + outcome
+            verify(selector, [line])
+            wrong = next("PASS " + value for name, value in outcomes.items()
+                         if name != suffix and name.rsplit("_", 1)[0] == suffix.rsplit("_", 1)[0])
+            for changed in ([], [line, line], [wrong], [line, wrong]):
+                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    verify(selector, changed)
+            if suffix.startswith("REFIT_"):
+                other_seat = line.replace("seat 0", "seat 1") if "seat 0" in line else line.replace("seat 1", "seat 0")
+                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    verify(selector, [other_seat])
+
+        pressure_suffix = "RETAKE_PRESSURE"
+        pressure_selector = "RETAKE.RetakeChecks." + pressure_suffix
+        pressure_case, = [row for row in supplemental["caseBindings"] if row["root"] == retake + pressure_suffix]
+        self.assertEqual(pressure_case["classification"], "eligible-candidate")
+        self.assertIsNone(pressure_case["selector"])
+        with self.assertRaisesRegex(ValueError, "pressure still suppresses legal salvage"):
+            verify(pressure_selector, ["PASS visible wreck pool retained unique sites and cleared the severed deck"])
+        wrong_binding = deepcopy(catalogue)
+        wrong_binding["reviewedGameplayDue"]["childSelectors"].append(
+            [retake + pressure_suffix, pressure_suffix, pressure_selector])
+        with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
+            checkout.inventory(wrong_binding, items)
+        lost_pressure = deepcopy(catalogue)
+        due = lost_pressure["reviewedGameplayDue"]
+        due["unbound"] = [row for row in due["unbound"] if row[0] != retake + pressure_suffix]
+        with self.assertRaisesRegex(ValueError, "Missing reviewed Retake case"):
+            checkout.inventory(lost_pressure, items)
+        promoted = deepcopy(catalogue)
+        promoted["originalManagedAdmissions"]["ordinary"].append(retake + pressure_suffix)
+        with self.assertRaisesRegex(ValueError, "Supplemental Retake cases entered the original denominator"):
+            checkout.inventory(promoted, items)
+        swapped = deepcopy(catalogue)
+        first, second = [next(row for row in swapped["reviewedGameplayDue"]["childSelectors"]
+                              if row[0] == retake + branch) for branch in ("RECOVERY_FIRST", "RECOVERY_SECOND")]
+        first[2], second[2] = second[2], first[2]
+        with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
+            checkout.inventory(swapped, items)
+
     def check_reviewed_roster_outcomes(self, catalogue, items):
         combat, lifetime = "ROSTER_COMBAT", "ROSTER_LIFETIME"
         witnesses = {
