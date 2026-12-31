@@ -36,6 +36,7 @@ namespace Crossing
         }
 
         private static readonly AsyncLocal<Scenario?> current = new();
+        private static readonly AsyncLocal<ScenarioRecent?> isolatedProgress = new();
         private readonly string name, reproduce;
         private readonly string? suite;
         private string? family;
@@ -66,12 +67,20 @@ namespace Crossing
 
         // Negative controls own their capture roots, failures and selectors.
         // An unexpected exception still reaches the enclosing suite.
-        internal static void Isolated(Action test)
+        internal static void Isolated(Action test, bool observeRecording = false)
         {
             var outer = current.Value;
+            var previous = isolatedProgress.Value;
+            // A detached case owns its recorder. It can report bounded
+            // progress without publishing a trace into the parent journal.
+            isolatedProgress.Value = observeRecording ? outer?.recent : null;
             current.Value = null;
             try { test(); }
-            finally { current.Value = outer; }
+            finally
+            {
+                current.Value = outer;
+                isolatedProgress.Value = previous;
+            }
         }
 
         // Codec and boundary checks deliberately operate raw recorders and
@@ -347,6 +356,7 @@ namespace Crossing
                 recording.OnClose = trace.Seal;
                 if (active.recent != null) recording.ObserveRecent(active.recent);
             }
+            else if (isolatedProgress.Value is ScenarioRecent sink) recording.ObserveRecent(sink);
             return recording;
         }
 

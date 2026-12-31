@@ -2057,7 +2057,7 @@ internal sealed class SharedRouteChecks
             Battlefield.ColdRoutes();
             try
             {
-                if(Detached) Scenario.Isolated(Body);
+                if(Detached) Scenario.Isolated(Body,observeRecording:true);
                 else Body();
             }
             finally { Battlefield.ColdRoutes(); }

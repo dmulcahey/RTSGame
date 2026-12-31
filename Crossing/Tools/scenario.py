@@ -1226,7 +1226,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                     raise ValueError("Inputs changed during the case")
         except subprocess.TimeoutExpired:
             code = 124
-            stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound. Simulation progress unknown.\n".encode())
+            stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound.\n".encode())
         except (OSError, ValueError, SystemExit) as exc:
             if fragment or getattr(opts, "purpose", "local") == "official" or (
                     isinstance(exc, SystemExit) and not isinstance(exc.code, str)):
