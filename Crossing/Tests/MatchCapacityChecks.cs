@@ -45,9 +45,9 @@ namespace Crossing
         // for the full formation. A raw sample is never a recording source.
         internal int SampleWorkerBytes()
         {
-            var sample=RestoreState(SaveState());
+            var sample=RestoreState(SaveState(),Scale);
             int before=sample.ActorBytes().Length;
-            sample.StorageSlots(0,Hull.Worker,1);
+            sample.StorageWorkers(0,1);
             return sample.ActorBytes().Length-before;
         }
 
@@ -367,20 +367,96 @@ namespace Crossing
             Console.WriteLine($"PASS grants at {before}/{after}, {packets.Count} private packets, interrupted suffix rejected");
         }
 
-        internal static void MatchCapacityChecks()
+        // Keep transport and the authored storage envelope independently retryable.
+        internal static void MatchCapacityChecks() => Scenario.Isolated(CapacityEnvelope);
+        internal static void StorageInputs() => Scenario.Isolated(VerifyStorageInputs);
+        internal static void CapacityTransportEnvelope() => Scenario.Isolated(VerifyTransportEnvelope);
+
+        // These fixtures use production deployment and physical clearance.
+        // Authoring may use the tower's source footprint. The stock cold
+        // transport independently requires the installed catalogue.
+        private static Duel StorageGame(RidgeConfig config,bool stockGeometry)
         {
-            Scenario.Isolated(CapacityEnvelope);
-            CapacityDecisions();
+            var host=config;
+            if(!stockGeometry)
+            {
+                int coverKey=GridField("coverCount");
+                Require(config.TrySet(coverKey,RidgeConfig.Setting(coverKey).Min,out host),"Invalid storage cover");
+            }
+            Require(RidgeMap.TryRollBoard(ScenarioRules.DefaultSeed,false,host.CoverCount,null,out var survey),
+                "Missing playable storage survey");
+            if(!stockGeometry)
+            {
+                var tower=survey.Scale.For(Side.Custodians,Hull.Tower);
+                survey=survey.WithScale(survey.Scale.With(new RidgeScaleEdit(tower.Key,tower.SourceWidth,tower.SourceDepth)));
+            }
+            return CapacityGame(host,solo:false,survey:survey);
         }
 
-        // The whole-roster checks need both banks on a current playable
-        // survey. Use the same spread formation as the movement controls.
-        private static Duel FullStorageGame(RidgeConfig config)
+        private static Duel FullStorageGame(RidgeConfig config,bool stockGeometry=false)
         {
-            var game=MarchingField(config,dense:false,perSeat:RidgeCapacity.Mobile);
-            Require(!game.Solo && game.Participants.Paired && game.Config.Capacity==RidgeCapacity.Mobile,
-                "Storage fixture requires the full two-bank population");
-            return game;
+            Require(config.TrySet(GridField("capacity"),RidgeCapacity.Mobile,out var host) &&
+                host.TrySet(GridField("siteLimit"),RidgeCapacity.Sites,out host) &&
+                host.TrySet(GridField("towerLimit"),RidgeCapacity.Sites,out host) &&
+                RidgeCapacity.Admits(RidgeCapacity.PairedSeats,host,RidgeCapacity.Default),
+                "Full storage rules did not admit the intended mixed roster");
+            return StorageGame(host,stockGeometry);
+        }
+
+        private static (DuelView Report,long Raw,long Packed) ColdStorageReport(DuelView view)
+        {
+            using var body = new MemoryStream();
+            using var writer = new BinaryWriter(body);
+            DuelTransport.WriteReport(writer,1,1,view,view.Events.ToArray(),0,Array.Empty<(long, RidgeOrderResult)>());
+            using var packed = new MemoryStream();
+            var delivery=DuelTransport.Pack(body,packed);
+            delivery.Position=0;
+            using var reader = new BinaryReader(delivery);
+            using var receiver = new DuelTransport.Receiver();
+            var report=reader.ReadByte() switch
+            {
+                DuelTransport.Gzip => receiver.Unpack(reader,null,out _),
+                DuelTransport.Report => receiver.Read(reader,null,out _),
+                _ => throw new InvalidDataException("Unexpected recovery frame")
+            };
+            return (report,body.Length,delivery.Length);
+        }
+
+        private static void VerifyStorageInputs()
+        {
+            const int depth=1, sites=2;
+            int mobile=RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+1;
+            int cover=RidgeConfig.Setting(GridField("coverCount")).Min;
+            var rules=CapacityRules(("fog",0),("siteLimit",sites),("towerLimit",sites),
+                ("capacity",mobile),("coverCount",cover));
+            foreach(bool stockGeometry in new[]{true,false})
+            {
+                var d=StorageGame(rules,stockGeometry);
+                CapacityStart(d);
+                var opening=d.SaveState();
+                bool refused=false;
+                try { d.FillStorage(); }
+                catch(InvalidOperationException e) when(e.Message.StartsWith("Full storage requires",StringComparison.Ordinal))
+                { refused=true; }
+                Require(refused && d.SaveState().SequenceEqual(opening),"Full storage accepted an undersized policy or changed its actors");
+                d.FillConfiguredStorage();
+                d.StageCapacityQueues(depth);
+                var state=d.SaveState();
+                Require(Duel.RestoreState(state,d.Scale).SaveState().SequenceEqual(state),"Storage fixture restore changed its occupants");
+                for(int seat=0;seat<d.SeatCount;++seat)
+                {
+                    var report=d.View(seat);
+                    var decoded=stockGeometry ? ColdStorageReport(report).Report : ShelterPacket(d,seat);
+                    Require(decoded.Units.Length==d.SeatCount*(mobile+sites) &&
+                        decoded.Layout.Structures.Length==d.SeatCount*sites && RidgeCapacity.SiteCount(decoded)==sites &&
+                        RidgeRecruitment.From(decoded).Live==mobile && decoded.Units.All(u=>
+                            u.Orders.Length==(u.Seat==seat && RidgeStats.Mobile(u.Kind) ? depth : 0)),
+                        $"Storage fixture lost occupied rows or leaked queues for seat {seat}");
+                    if(!stockGeometry)
+                        RejectRecording(()=>ColdStorageReport(report),"an authored catalogue through stock cold transport");
+                }
+            }
+            Console.WriteLine("PASS bounded storage input, stock cold transport, authored catalogue refusal and private queue restore");
         }
 
         private static void CapacityEnvelope()
@@ -405,38 +481,21 @@ namespace Crossing
                 $"Full staged checkpoint needs {expected}/{Duel.StateLimit} bytes and {opening}/{RecordedMatch.MaximumBytes} archive bytes");
             game.StageCapacityQueues(queue);
             byte[] full = game.SaveState();
-            Require(full.Length == State(live, queue) && Duel.RestoreState(full).SaveState().SequenceEqual(full),
+            Require(full.Length == State(live, queue) && Duel.RestoreState(full,game.Scale).SaveState().SequenceEqual(full),
                 "Maximum pending orders lost on checkpoint restore");
             using (var recording = game.Record())
             {
-                var archive = RecordedMatch.Read(recording.Capture().Encode());
+                var archive = RecordedMatch.Read(recording.Capture().Encode(),game.Scale);
                 archive.Verify();
                 Require(archive.Staged && archive.Fork(game.Tick).SaveState().SequenceEqual(full),
                     "Full roster replay drift");
             }
             Require(game.Recording==null,"Full roster recorder retained a closed session");
-            var view = game.View(0);
-            using var body = new MemoryStream();
-            using var writer = new BinaryWriter(body);
-            DuelTransport.WriteReport(writer, 1, 1, view, view.Events.ToArray(), 0, Array.Empty<(long, RidgeOrderResult)>());
-            using var packed = new MemoryStream();
-            var delivery = DuelTransport.Pack(body, packed);
-            delivery.Position = 0;
-            using var reader = new BinaryReader(delivery);
-            var receiver = new DuelTransport.Receiver();
-            var restored = reader.ReadByte() switch
-            {
-                DuelTransport.Gzip => receiver.Unpack(reader, null, out _),
-                DuelTransport.Report => receiver.Read(reader, null, out _),
-                _ => throw new InvalidDataException("Unexpected recovery frame")
-            };
-            Require(restored.Units.Length == RidgeCapacity.Contacts &&
-                restored.Units.Sum(u => u.Orders.Length) == RidgeCapacity.Mobile * queue &&
-                restored.Units.All(u => u.Seat == 0 || u.Orders.Length == 0), "Recovery lost or leaked a queue");
+            var view=game.View(0);
             game.StageCapacityQueues(queue + 1);
             RejectRecording(() => game.SaveState(), "oversized actor queue");
             Console.WriteLine($"PASS staged {live} mobiles, {view.Units.Length} contacts, worker {worker}, " +
-                $"actors {roster}, state {baseline}, full {full.Length}, recovery {body.Length}/{delivery.Length}, " +
+                $"actors {roster}, state {baseline}, full {full.Length}, " +
                 $"order {DirectiveCodec.Size}, input {entry}, rejected {queue + 1}");
             // Fixed map, fixed sites, added workers. These are projections,
             // independent of available deployment, terrain and active routes.
@@ -447,6 +506,27 @@ namespace Crossing
                     $"full {State(n, queue)}, queue depth by bytes {Math.Min(queue, depth)}, " +
                     $"one order per mobile costs {(long)n * entry} bytes, {n} input entries");
             }
+        }
+
+        // The installed transport has its own catalogue gate. Keep the full
+        // contact and queue checks on foundations of the installed sizes.
+        private static void VerifyTransportEnvelope()
+        {
+            var game=FullStorageGame(CapacityRules(("fog",0),("queueLimit",RidgeCapacity.Queue)),stockGeometry:true);
+            CapacityStart(game);
+            game.FillStorage();
+            const int queue=DirectiveCodec.QueueLimit;
+            game.StageCapacityQueues(queue);
+            var (report,raw,packed)=ColdStorageReport(game.View(0));
+            CheckRecoveredQueues(report,queue);
+            Console.WriteLine($"PASS stock recovery for {report.Units.Length} contacts, {raw}/{packed} bytes");
+        }
+
+        private static void CheckRecoveredQueues(DuelView restored,int queue)
+        {
+            Require(restored.Units.Length == RidgeCapacity.Contacts &&
+                restored.Units.Sum(u => u.Orders.Length) == RidgeCapacity.Mobile * queue &&
+                restored.Units.All(u => u.Seat == 0 || u.Orders.Length == 0), "Recovery lost or leaked a queue");
         }
 
         // Test-only byte splice. An empty block reuses the previous decision
@@ -477,7 +557,7 @@ namespace Crossing
             return next;
         }
 
-        private static void CapacityDecisions()
+        internal static void CapacityDecisions()
         {
             var game = CapacityGame(CapacityRules(("thinkTicks", 60), ("reactionTicks", 15)), solo:false);
             using var recording = Scenario.Record(game, MatchRecording.DefaultSnapshotEvery,

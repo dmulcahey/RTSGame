@@ -36,7 +36,8 @@ internal static partial class Checks
     {
         MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
         DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
-        DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
+        DuelChecks.MatchStorageChecks, DuelChecks.StorageInputs, DuelChecks.MatchCapacityChecks,
+        DuelChecks.CapacityDecisions, DuelChecks.CapacityTransportEnvelope,
         DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
         DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
         DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,

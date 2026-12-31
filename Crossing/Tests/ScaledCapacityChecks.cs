@@ -88,41 +88,73 @@ namespace Crossing
                     throw new InvalidOperationException($"Obstructed staged {u.Kind} {u.Id} at {u.MapX},{u.MapY}.");
         }
 
-        private void StorageSlots(int seat,Hull kind,int count)
+        private void StorageWorkers(int seat,int count)
         {
             using var edit=new Scenario.Edit(this);
-            if(kind==Hull.Worker)
-            {
-                foreach(var point in StagedBank(seat,kind,count,0)) RidgeAdd(seat,kind,point);
-                return;
-            }
-            var size=Scale.Site(kind);
+            foreach(var point in StagedBank(seat,Hull.Worker,count,0))
+                RidgeAdd(seat,Hull.Worker,point);
+        }
+
+        // One grid for the whole field. The pitch separates every staged
+        // footprint, including the boundary between the two owners. A short
+        // survey fails before it can write a partial roster to the recorder.
+        private (int X,int Y)[] StorageTowerLots(int count)
+        {
+            var map=CurrentPassages;
+            var size=Scale.Site(Hull.Tower);
             int gap=Scale.Gap(Hull.Worker,Hull.Worker);
-            int sign=seat==0 ? -1 : 1;
-            var crew=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
-            // Distinct lots are a worker gap apart. Existing mobile crews
-            // must remain clear when the physical obstacles are published.
-            for(int y=layout.Bottom-size.HalfY; y>=layout.Top+size.HalfY && count>0; y-=2*size.HalfY+gap)
-            for(int dx=layout.Margin-size.HalfX; dx>=size.HalfX-layout.Margin && count>0; dx-=2*size.HalfX+gap)
+            var crews=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
+            var lots=new (int X,int Y)[count];
+            int found=0;
+            for(int y=map.Bottom-size.HalfY; y>=map.Top+size.HalfY && found<count; y-=2*size.HalfY+gap)
+            for(int x=RidgeLayout.OriginX-map.Margin+size.HalfX;
+                x<=RidgeLayout.OriginX+map.Margin-size.HalfX && found<count; x+=2*size.HalfX+gap)
             {
-                int x=RidgeLayout.OriginX+sign*dx;
-                var site=RidgeSiting.Site(layout,0,seat,kind,x,y);
-                if(!CurrentPassages.Fits(site) || crew.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
-                RidgeAdd(seat,kind,(x,y));
-                --count;
+                var site=RidgeSiting.Site(map,0,0,Hull.Tower,x,y);
+                if(!map.Fits(site) || crews.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
+                lots[found++]=(x,y);
             }
-            if(count!=0) throw new InvalidOperationException($"Missing {count} clear {kind} lots for seat {seat}.");
-            RefreshBuildings();
+            if(found!=count)
+                throw new InvalidOperationException($"Only {found}/{count} clear Tower lots on full storage survey {map.Code}.");
+            return lots;
         }
 
         internal void FillStorage()
         {
-            for(int seat=0;seat<Capacity.PairedSeats;++seat)
+            if(!Participants.Paired || Config.Capacity!=Capacity.Mobile || Config.SiteLimit!=Capacity.Sites)
+                throw new InvalidOperationException("Full storage requires the paired maximum mobile and site rules.");
+            FillConfiguredStorage();
+        }
+
+        // Fill the admitted policy on physical ground. Focused stock cases
+        // use smaller rules, while FillStorage independently requires every
+        // installed mobile and site slot before calling this same fixture.
+        internal void FillConfiguredStorage()
+        {
+            if(!Participants.Paired || !AllActiveSeatsReady || Config.Fog ||
+                Config.BuildingLimit(Hull.Tower)<Config.SiteLimit)
+                throw new InvalidOperationException("Storage fixture requires two ready seats, full visibility and admitted tower lots.");
+
+            var sites=new int[SeatCount];
+            var workers=new int[SeatCount];
+            for(int seat=0;seat<SeatCount;++seat)
             {
                 var view=View(seat);
-                StorageSlots(seat,Hull.Tower,Capacity.Sites-Capacity.SiteCount(view));
-                StorageSlots(seat,Hull.Worker,Capacity.Mobile-RidgeRecruitment.From(view).Live);
+                var crew=RidgeRecruitment.From(view);
+                sites[seat]=Config.SiteLimit-Capacity.SiteCount(view);
+                workers[seat]=Config.Capacity-crew.Live;
+                if(sites[seat]<0 || workers[seat]<0 || crew.Occupied!=crew.Live)
+                    throw new InvalidOperationException($"Invalid opening roster claims for storage seat {seat}.");
             }
+            var lots=StorageTowerLots(checked(sites[0]+sites[1]));
+            using var edit=new Scenario.Edit(this);
+            int next=0;
+            for(int seat=0;seat<SeatCount;++seat)
+                for(int i=0;i<sites[seat];++i)
+                    RidgeAdd(seat,Hull.Tower,lots[next++]);
+            RefreshBuildings();
+            for(int seat=0;seat<SeatCount;++seat)
+                StorageWorkers(seat,workers[seat]);
             CheckStagedBanks();
         }
     }
@@ -170,7 +202,7 @@ namespace Crossing
 
         private static Duel CapacityReplay(MatchRecording recorder, Duel d)
         {
-            var history = RecordedMatch.Read(recorder.Capture().Encode());
+            var history = RecordedMatch.Read(recorder.Capture().Encode(),d.Scale);
             history.Verify();
             var fork = history.Fork(d.Tick);
             Require(fork.SaveState().SequenceEqual(d.SaveState()), "Restored capacity state differs");
@@ -763,9 +795,7 @@ namespace Crossing
 
         private static void CapacityStorage()
         {
-            var d = MarchingField(CapacityRules(("fog", 0), ("startAlloy", 2000),
-                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue),
-                ("siteLimit", Capacity.Sites), ("towerLimit", Capacity.Sites)),dense:false);
+            var d = FullStorageGame(CapacityRules(("fog",0),("startAlloy",2000),("queueLimit",Capacity.Queue)));
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             d.FillStorage();
@@ -780,7 +810,7 @@ namespace Crossing
                     $"Full seat {seat} lost contacts or admitted extra work");
             }
             CapacityReplay(history,d);
-            Console.WriteLine($"PASS staged full storage and restored views for {Capacity.Contacts} contacts across both seats");
+            Console.WriteLine($"PASS authored full storage and restored views for {Capacity.Contacts} contacts across both seats");
         }
     }
 }
