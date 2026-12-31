@@ -2088,6 +2088,9 @@ namespace Crossing.Editor
             River(false);
         }
 
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public static void VerifyBurst()
         {
             CompareSweeps(false,true);

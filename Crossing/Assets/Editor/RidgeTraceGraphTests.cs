@@ -100,6 +100,9 @@ namespace Crossing.Editor
             Require(batch.Count==0, "empty prefix after expiry");
         }
 
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public static void CheckCapacity()
         {
             int n = RidgeEffects.TracePool.BatchLimit;
@@ -114,6 +117,15 @@ namespace Crossing.Editor
         {
             Require(Application.isBatchMode && !Application.isPlaying, "offscreen Editor");
             CheckCapacity();
+            VerifyGraphics();
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyGraphics()
+        {
+            Require(Application.isBatchMode && !Application.isPlaying, "offscreen Editor");
             var t = typeof(RidgeTraceSample);
             Require(Marshal.SizeOf(t) == 48, "stride");
             string[] names = { "Start", "Width", "End", "Duration", "Seed", "Serial", "Tick", "Profile" };

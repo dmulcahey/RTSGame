@@ -802,6 +802,70 @@ class BatchEditor(unittest.TestCase):
                 Editor(self.project).test_role(role, requested)
         self.launch.assert_not_called()
 
+    def test_static_editor_modes_join_shared_leaves_only_after_their_own_roles_pass(self):
+        leaf_prefix = "tool:public/test/nunit/"
+        mode_prefix = "tool:public/test/editor-static/"
+        cpu, metal = "unity-editmode", "unity-editmode-metal"
+        capacity = leaf_prefix + "RidgeTraceGraphTests.CheckCapacity"
+        trace = leaf_prefix + "RidgeTraceGraphTests.VerifyGraphics"
+        valley = leaf_prefix + "ValleyCompositeTests.VerifyGraphics"
+        burst = leaf_prefix + "RidgeProjectionTests.VerifyBurst"
+        routes = {mode_prefix + name: cases for name, cases in (
+            ("RidgeTraceGraphTests.CheckCapacity", [capacity]),
+            ("RidgeTraceGraphTests.Run", [capacity, trace]),
+            ("RidgeProjectionTests.VerifyBurst", [burst]),
+            ("RiverMirrorFormatTests.VerifyTargetLifetimes", [valley]),
+            ("ValleyCompositeTests.VerifyGraphics", [valley]),
+        )}
+        rows = []
+        for leaf, role in ((capacity, cpu), (trace, metal), (valley, metal), (burst, metal)):
+            method = leaf.removeprefix(leaf_prefix)
+            source = self.project / "Assets/Editor" / (method.split(".")[0] + ".cs")
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.touch()
+            rows.append([leaf, "Crossing.Editor." + method, str(source.relative_to(self.project.parent)),
+                         role, [], "ordinary"])
+        catalogue = dict(schema=1, editorColumns=editor_pipeline.EDITOR_COLUMNS, editorTests=rows,
+                         scope=dict(portable=["ordinary"], held=[]),
+                         originalR4ModeIds=dict.fromkeys(routes, "staticEditor"),
+                         editorStaticRoutes=list(routes.items()))
+        manifest = self.project / "Tools/checkout_inventory.json"
+        manifest.parent.mkdir()
+        manifest.write_text(json.dumps(catalogue))
+        outcomes = {}
+        for role, device in ((cpu, "Null"), (metal, "Metal")):
+            selected, _ = editor_pipeline.editor_selection(self.project, role)
+            cases = []
+            for name in selected:
+                owner, method = name.rsplit(".", 1)
+                cases.append(f'<test-case fullname="{name}" classname="{owner}" methodname="{method}" result="Passed"/>')
+            self.report = self.nunit("".join(cases), len(cases)).replace(
+                'type="Assembly"', 'type="Assembly" testcasecount="4"')
+            self.log_extra = f"Forcing GfxDevice: {device}\n"
+            if role == metal:
+                self.log_extra += "Initializing Metal device caps: fixture\n"
+            Editor(self.project).test_role(role, ())
+            outcomes[role] = json.loads(self.output.getvalue().splitlines()[-1])
+            self.assertEqual(outcomes[role]["caseIds"], [case for case, _ in selected.values()])
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertEqual(set(editor_pipeline.editor_static_outcomes(catalogue, outcomes).values()), {"passed"})
+        unrun = editor_pipeline.editor_static_outcomes(catalogue, {cpu: outcomes[cpu]})
+        self.assertEqual([mode for mode, result in unrun.items() if result == "passed"],
+                         [mode_prefix + "RidgeTraceGraphTests.CheckCapacity"])
+        bad = dict(outcomes[metal], caseIds=[trace, valley, valley])
+        with self.assertRaisesRegex(ValueError, "duplicate or foreign"):
+            editor_pipeline.editor_static_outcomes(catalogue, {cpu: outcomes[cpu], metal: bad})
+        omitted = dict(catalogue, editorStaticRoutes=catalogue["editorStaticRoutes"][:-1])
+        with self.assertRaisesRegex(ValueError, "Missing original static Editor bindings"):
+            editor_pipeline.editor_static_routes(omitted)
+        unknown = dict(catalogue, editorStaticRoutes=[*catalogue["editorStaticRoutes"][:-1],
+                       (mode_prefix + "ValleyCompositeTests.VerifyGraphics", [leaf_prefix + "Missing.Run"])])
+        with self.assertRaisesRegex(ValueError, "unsupported static Editor binding"):
+            editor_pipeline.editor_static_routes(unknown)
+        self.report = self.report.replace('result="Passed"/>', 'result="Skipped"/>', 1)
+        with self.assertRaisesRegex(ValueError, "did not pass"):
+            Editor(self.project).test_role(metal, ())
+
     def test_performance_writer_must_finish_in_scratch_if_active(self):
         def write(*args, **kwargs):
             self.write_result(*args, **kwargs)

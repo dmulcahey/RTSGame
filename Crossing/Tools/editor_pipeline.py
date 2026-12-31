@@ -187,6 +187,40 @@ def editor_selection(project, role, requested=()):
     return selected, count
 
 
+def editor_static_routes(catalogue):
+    """Resolve the original static checks to already registered NUnit leaves."""
+    originals = {key for key, category in catalogue["originalR4ModeIds"].items() if category == "staticEditor"}
+    registered = {row[0] for row in catalogue["editorTests"]}
+    require(originals and all(key.startswith("tool:public/test/editor-static/") for key in originals),
+            "Missing or invalid original static Editor inventory.")
+    routes = {}
+    for original, cases in catalogue["editorStaticRoutes"]:
+        require(original in originals and original not in routes and isinstance(cases, list) and cases
+                and all(isinstance(case, str) and case in registered for case in cases)
+                and len(cases) == len(set(cases)), "Duplicate or unsupported static Editor binding.")
+        routes[original] = tuple(cases)
+    require(routes.keys() == originals, "Missing original static Editor bindings.")
+    return routes
+
+
+def editor_static_outcomes(catalogue, role_outcomes):
+    """Join original obligations to actual verified NUnit completions without extra execution."""
+    routes = editor_static_routes(catalogue)
+    portable = set(catalogue["scope"]["portable"])
+    by_role = {role: [] for role in EDITOR_ROLES}
+    for case, _, _, role, _, classification in catalogue["editorTests"]:
+        if classification in portable:
+            by_role[role].append(case)
+    passed = set()
+    for role, result in role_outcomes.items():
+        require(role in by_role and result.get("selection") == role and by_role[role]
+                and result.get("caseIds") == by_role[role] and not passed.intersection(by_role[role]),
+                f"Missing, duplicate or foreign Editor completions for {role}.")
+        passed.update(by_role[role])
+    return {original: ("passed" if passed.issuperset(cases) else "blocked")
+            for original, cases in routes.items()}
+
+
 def verify_nunit(path, selection, project, pid, *, inventory=None, denominator=None):
     try:
         root = ElementTree.parse(path).getroot()

@@ -331,8 +331,10 @@ namespace Crossing.Editor
 
         // Offscreen graphics test. Compare every channel of every retained
         // mip, including zero coverage and the seam between real shelf tiles.
-        // Invoke separately with -batchmode -force-metal -executeMethod.
-        // The normal EditMode launcher uses a null graphics device.
+        // The ordinary checkout runner selects this body only on Metal.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public static void VerifyGraphics()
         {
             Check(SystemInfo.supportsAsyncGPUReadback && SystemInfo.supportedRenderTargetCount>=2 &&

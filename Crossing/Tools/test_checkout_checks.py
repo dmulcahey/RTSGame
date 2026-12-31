@@ -1467,6 +1467,28 @@ class Dispatch(unittest.TestCase):
 
 
 class EditorOutcome(unittest.TestCase):
+    def test_real_static_obligations_require_every_bound_role(self):
+        project = Path(__file__).resolve().parents[1]
+        catalogue = json.loads((project / "Tools/checkout_inventory.json").read_bytes())
+        roles = checkout.editor_plan(catalogue, project)
+        rows = {key: dict(selection=key, caseIds=row["cases"]) for key, row in roles.items()}
+        resolve = checkout.editor_pipeline.editor_static_outcomes
+        prefix = "tool:public/test/editor-static/"
+        self.assertEqual(set(resolve(catalogue, rows).values()), {"passed"})
+        no_gpu = dict(rows)
+        del no_gpu["unity-editmode-metal"]
+        actual = resolve(catalogue, no_gpu)
+        self.assertEqual(actual[prefix + "RidgeTraceGraphTests.CheckCapacity"], "passed")
+        for name in ("RidgeTraceGraphTests.Run", "RiverMirrorFormatTests.VerifyTargetLifetimes",
+                     "ValleyCompositeTests.VerifyGraphics", "RidgeProjectionTests.VerifyBurst"):
+            self.assertEqual(actual[prefix + name], "blocked")
+        no_cpu = dict(rows)
+        del no_cpu["unity-editmode"]
+        self.assertEqual(resolve(catalogue, no_cpu)[prefix + "RidgeTraceGraphTests.Run"], "blocked")
+        catalogue["editorStaticRoutes"].pop()
+        with self.assertRaisesRegex(ValueError, "Missing original static"):
+            checkout.editor_plan(catalogue, project)
+
     def setUp(self):
         scratch = TemporaryDirectory()
         self.addCleanup(scratch.cleanup)

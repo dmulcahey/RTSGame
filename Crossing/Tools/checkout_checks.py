@@ -1732,6 +1732,9 @@ def editor_plan(catalogue, project):
     ordinary = [row[0] for row in catalogue["editorTests"] if row[5] in portable]
     workspace.require(len(ordinary) == len(exact_ids) and set(ordinary) == exact_ids,
                       "Incomplete or duplicate ordinary Editor role inventory")
+    routes = editor_pipeline.editor_static_routes(catalogue)
+    workspace.require(all(set(cases) <= exact_ids for cases in routes.values()),
+                      "A static Editor check has no ordinary execution route")
     return roles
 
 
@@ -1776,6 +1779,10 @@ def main():
     workspace.require(set(opts.editor_role) <= editor_roles.keys(), "Selected Editor role has no ordinary cases")
     for role in editor_roles.keys() - set(opts.editor_role):
         blocked.update({case: role + " runner not selected" for case in editor_roles[role]["cases"]})
+    for original, cases in editor_pipeline.editor_static_routes(catalogue).items():
+        missing = [case for case in cases if case in blocked]
+        if missing:
+            blocked[original] = "Unselected Editor prerequisites: " + ", ".join(missing)
     report = dict(revision=opts.revision, portableSelectors=portable, heldSelectors=held,
                   blocked=blocked, nonSuiteRoutes=routes, editorRoles=editor_roles, catalogue=catalogue,
                   reviewedGameplay=gameplay)
@@ -1819,11 +1826,14 @@ def main():
                                                     managed_execution=coverage["execution"], reviewed=gameplay)
     if opts.editor_role:
         report["editorOutcomes"] = run_editor_roles(root, opts.editor_role, env, opts.run_dir)
+    report["editorStaticOutcomes"] = editor_pipeline.editor_static_outcomes(
+        catalogue, report.get("editorOutcomes", {}))
     workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during execution")
 
     if opts.mode == "portable":
         editor_outcomes = report["editorOutcomes"]
         workspace.require(editor_outcomes.keys() == editor_roles.keys()
+                          and all(state == "passed" for state in report["editorStaticOutcomes"].values())
                           and all(editor_outcomes[role]["caseIds"] == editor_roles[role]["cases"]
                                   and editor_outcomes[role]["tests"] == dict(
                                       total=editor_roles[role]["leaves"], passed=editor_roles[role]["leaves"])
