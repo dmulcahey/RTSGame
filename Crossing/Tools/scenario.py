@@ -188,6 +188,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
                            "DuelChecks.FactionOpponent")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
+        if owner == "DuelChecks.TacticalIntegration":
+            pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"
         if owner == "DuelChecks.IndustrialHarvest":
             pattern = r"[a-z][a-z-]*"
         if (parent not in expected or not isinstance(children, list) or not children

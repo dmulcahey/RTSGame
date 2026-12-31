@@ -335,6 +335,19 @@ namespace Crossing
                     "All eight Watch seats committed before detached shelter reports", DuelChecks.AtShelterReportRosterCut));
                 recipes.Add("actor-state-freight", Define(DuelChecks.AuthorActorStateFreight,
                     "Commissioned Mover and both cranes before packing the deployed Radiator", DuelChecks.AtActorStateFreightCut));
+                foreach (int bank in new[] { 0, 1 })
+                {
+                    recipes.Add($"tactical-target-broadside-{bank}", Define(() => DuelChecks.AuthorTacticalBroadside(bank),
+                        "Matched parked broadside and guard before pursuit",
+                        (d, x) => DuelChecks.AtTacticalBroadsideCut(d, x, bank), historyInputs: 4,
+                        verifyHistory: DuelChecks.VerifyTacticalTargetHistory));
+                    foreach (var kind in new[] { Hull.Procession, Hull.Hall })
+                        recipes.Add($"tactical-target-sweep-{bank}-{kind.ToString().ToLowerInvariant()}",
+                            Define(() => DuelChecks.AuthorTacticalSweep(bank, kind),
+                                "Legal Eccentric firing face before automatic approach",
+                                (d, x) => DuelChecks.AtTacticalSweepCut(d, x, bank, kind), historyInputs: 4,
+                                verifyHistory: DuelChecks.VerifyTacticalTargetHistory));
+                }
                 recipes.Add("engagement-order-batches", Define(DuelChecks.AuthorOrderBatches,
                     "Staged AI crossfire through launch, casualty and reacquisition with both opening cursors",
                     DuelChecks.AtOrderBatchesCut, historyInputs:413, verifyHistory:DuelChecks.VerifyOrderBatchesHistory));

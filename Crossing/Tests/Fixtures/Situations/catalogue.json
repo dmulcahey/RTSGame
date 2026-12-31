@@ -289,6 +289,24 @@
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
     ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Broadside.0": [
+      "tactical-target-broadside-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Broadside.1": [
+      "tactical-target-broadside-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Sweep.0.Hall": [
+      "tactical-target-sweep-0-hall"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Sweep.0.Procession": [
+      "tactical-target-sweep-0-procession"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Sweep.1.Hall": [
+      "tactical-target-sweep-1-hall"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalTargets.Sweep.1.Procession": [
+      "tactical-target-sweep-1-procession"
+    ],
     "RIDGE_ROLES.industrial-east-lethal-arrival": [
       "industrial-east-lethal-arrival"
     ],

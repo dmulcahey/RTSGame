@@ -141,11 +141,19 @@ class Dispatch(unittest.TestCase):
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     catalogue["managedProbeChildren"].get(owner, [owner])]
-            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 59}
+            counts = {"RIDGE_SCENARIOS": 65, "RIDGE_MANAGED": 70, "RIDGE_ROLES": 65}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
                 children = catalogue["managedProbeChildren"][parent]
+                if provider == "RIDGE_ROLES":
+                    for suffix in ("Broadside.2", "Sweep.0.Worker", "Sweep.0.Hall.extra"):
+                        bad = "DuelChecks.TacticalTargets." + suffix
+                        damaged = deepcopy(catalogue)
+                        damaged["managedProbeChildren"][parent].append(bad)
+                        also_bad = [*jobs, dict(suite=provider, key=f"{provider}.{bad}")]
+                        with self.assertRaisesRegex(ValueError, "invalid probe expansion"):
+                            checkout.scenario.verify_recorded_cases(also_bad, damaged, provider)
                 for bad in ([], children[:-1], children + [children[0]], children + [parent],
                             children + ["DuelChecks.WatchParity"], children + [None]):
                     damaged = deepcopy(catalogue)

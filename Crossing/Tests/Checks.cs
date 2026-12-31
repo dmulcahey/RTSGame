@@ -58,6 +58,7 @@ internal static partial class Checks
 
     // Keep these parameterized delegates stable for validation of both seat
     // branches. They capture only immutable seat numbers, never a live duel.
+    private static readonly Family[] TargetCases = DuelChecks.TacticalTargetFamilies().ToArray();
     private static readonly Family[] ScoutCases = DuelChecks.ScoutOrderFamilies().ToArray();
     private static readonly Family[] IndustrialCases =
         FromProbe(DuelChecks.IndustrialHarvest, DuelChecks.IndustrialHarvestFamilies()).ToArray();
@@ -70,7 +71,7 @@ internal static partial class Checks
     private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch
     {
         "SCENARIOS" => ProjectCases.Concat(DenialCases),
-        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases),
+        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases).Concat(TargetCases),
         "RIDGE_OPENINGS" => OpponentCases,
         _ => Array.Empty<Family>()
     };

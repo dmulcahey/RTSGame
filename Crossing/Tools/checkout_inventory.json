@@ -697,6 +697,12 @@
     ],
     "DuelChecks.TacticalIntegration": [
       "DuelChecks.TacticalTargets",
+      "DuelChecks.TacticalTargets.Broadside.0",
+      "DuelChecks.TacticalTargets.Sweep.0.Procession",
+      "DuelChecks.TacticalTargets.Sweep.0.Hall",
+      "DuelChecks.TacticalTargets.Broadside.1",
+      "DuelChecks.TacticalTargets.Sweep.1.Procession",
+      "DuelChecks.TacticalTargets.Sweep.1.Hall",
       "DuelChecks.TacticalCrew",
       "DuelChecks.TacticalSignals",
       "DuelChecks.TacticalScoutReports",

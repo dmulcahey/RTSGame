@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -11,7 +12,7 @@ namespace Crossing
         {
             // A seed fixes terrain only. Hold the authority's deposit draw
             // fixed across both sides of each firing boundary as well.
-            var board=RidgeMap.Generate(68231).WithPrivateDeposits();
+            var board=TacticalTargetSurvey();
             for(int bank=0;bank<2;bank++)
             {
                 Duel Start(Side side)=>TargetBoard(board,bank,side);
@@ -23,14 +24,27 @@ namespace Crossing
                     {
                         StationaryGun(Start(Side.Custodians),bank,kind,margin);
                         SweepFace(Start(Side.Custodians),bank,kind,margin,false);
-                        SweepFace(Start(Side.Custodians),bank,kind,margin,true);
+                        if(margin!=0) SweepFace(Start(Side.Custodians),bank,kind,margin,true);
                     }
                 TurnCarrier(Start(Side.Custodians),bank);
-                Broadside(Start(Side.Custodians),bank);
                 CancelSweep(Start(Side.FarShore),bank);
-                Console.WriteLine($"PASS bank {bank} large contact, 1 mm boundary, turning and broadside pursuit, player and AI sweep, cancellation.");
+                Console.WriteLine($"PASS bank {bank} large contact, 1 mm boundary, turning, player and rejected AI sweep, cancellation.");
             }
         }
+
+        internal static IEnumerable<Checks.Family> TacticalTargetFamilies()
+        {
+            const string prefix="DuelChecks.TacticalTargets.";
+            foreach(int bank in new[]{0,1})
+            {
+                yield return Checks.Family.Probe(()=>RunTacticalBroadside(bank),prefix+$"Broadside.{bank}");
+                foreach(var kind in new[]{Hull.Procession,Hull.Hall})
+                    yield return Checks.Family.Probe(()=>RunTacticalSweep(bank,kind),prefix+$"Sweep.{bank}.{kind}");
+            }
+        }
+
+        private static RidgeMap TacticalTargetSurvey() =>
+            Scenario.Situation.Proposals(RidgeMap.Generate(68231));
 
         private static Duel TargetBoard(RidgeMap board,int seat,Side side)
         {
@@ -161,8 +175,11 @@ namespace Crossing
             Require((impact.TX,impact.TY)==(edge,y),"Round missed the turned broadside");
         }
 
-        private static void Broadside(Duel d,int bank)
+        internal sealed record TacticalBroadsideInputs(int Bank,int Ship,int Gun,int X,int Y);
+
+        internal static (Duel Game,TacticalBroadsideInputs Inputs) AuthorTacticalBroadside(int bank)
         {
+            var d=TargetBoard(TacticalTargetSurvey(),bank,Side.Custodians);
             var map=d.TestPhysicalDeposits;
             int gap=d.Scale.Gap(Hull.Patrol,Hull.Procession);
             int run=gap+200;
@@ -171,6 +188,23 @@ namespace Crossing
                 map.FireLine(a,b+run,a,b) && map.Overhead(a,b)==RidgeMap.Canopy.Open);
             int ship=d.StageLandmarkActor(bank,Hull.Procession,x,y);
             int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,x,y+run);
+            return (d,new TacticalBroadsideInputs(bank,ship,gun,x,y));
+        }
+
+        internal static bool AtTacticalBroadsideCut(Duel d,TacticalBroadsideInputs input,int bank)
+        {
+            if(input.Bank!=bank || !IsTacticalTargetStart(d,bank)) return false;
+            return d.View(bank).ReportedContact(input.Ship) is { Kind:Hull.Procession } ship &&
+                ship.Seat==bank && (ship.X,ship.Y)==(input.X,input.Y) &&
+                d.View(1-bank).ReportedContact(input.Gun) is { Kind:Hull.Patrol } guard &&
+                guard.Seat==1-bank && (guard.X,guard.Y)==(input.X,input.Y+d.Scale.Gap(Hull.Patrol,Hull.Procession)+200);
+        }
+
+        private static void RunTacticalBroadside(int bank)
+        {
+            var (d,input)=Scenario.Situation.Load<TacticalBroadsideInputs>($"tactical-target-broadside-{bank}");
+            int ship=input.Ship,gun=input.Gun,x=input.X,y=input.Y;
+            int gap=d.Scale.Gap(Hull.Patrol,Hull.Procession),run=gap+200;
             var hull=new RidgeSite(Actor(d,bank,ship));
             int wall=d.Scale.Wall(Hull.Patrol);
             var previous=(X:x,Y:y+run);
@@ -211,19 +245,80 @@ namespace Crossing
             {
                 d.Step();
                 CheckPass();
-                if(i%Duel.Rate==0 && Actor(d,bank,ship).Health<health) return;
+                if(i%Duel.Rate==0 && Actor(d,bank,ship).Health<health)
+                {
+                    Console.WriteLine($"PASS bank {bank}: settled broadside, clear pursuit and actual Patrol hit");
+                    return;
+                }
             }
             throw new InvalidOperationException($"No legal approach from the side {d.PassageLocation(gun)}");
         }
 
         // The Eccentric orbits the pivot but fires at the near face. The AI
         // must stop a legal approach and reacquire on its next decision.
-        private static void SweepFace(Duel d,int bank,Hull kind,int margin,bool automatic)
+        internal sealed record TacticalSweepInputs(int Bank,Hull Kind,int Margin,int Gun,int Target,int X,int Y,int Edge);
+
+        private static TacticalSweepInputs PlaceTacticalSweep(Duel d,int bank,Hull kind,int margin)
         {
             int other=1-bank,dir=2*other-1;
             var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Eccentric,dir,margin);
             int gun=d.StageLandmarkActor(other,Hull.Eccentric,sx,y);
             int target=d.StageLandmarkActor(bank,kind,x,y);
+            return new TacticalSweepInputs(bank,kind,margin,gun,target,x,y,edge);
+        }
+
+        internal static (Duel Game,TacticalSweepInputs Inputs) AuthorTacticalSweep(int bank,Hull kind)
+        {
+            var d=TargetBoard(TacticalTargetSurvey(),bank,Side.Custodians);
+            return (d,PlaceTacticalSweep(d,bank,kind,0));
+        }
+
+        internal static bool AtTacticalSweepCut(Duel d,TacticalSweepInputs input,int bank,Hull kind)
+        {
+            if(input.Bank!=bank || input.Kind!=kind || input.Margin!=0 || !IsTacticalTargetStart(d,bank)) return false;
+            var view=ShelterPacket(d,1-bank);
+            if(view.ReportedContact(input.Gun) is not { Kind:Hull.Eccentric } gun || gun.Seat!=1-bank ||
+                view.ReportedContact(input.Target) is not {} target || target.Kind!=kind || target.Seat!=bank ||
+                (target.X,target.Y)!=(input.X,input.Y)) return false;
+            var line=RidgeTargeting.Shot(view,gun,target);
+            return (line.TX,line.TY)==(input.Edge,input.Y) &&
+                Math.Abs(line.X-line.TX)==d.Config.Range(Hull.Eccentric);
+        }
+
+        private static bool IsTacticalTargetStart(Duel d,int bank) =>
+            d.Tick==0 && d.AllActiveSeatsReady && !d.Solo && d.StagedSource && d.Config.WeatherTicks==0 &&
+            d.View(bank).Own==Side.Custodians && d.View(1-bank).Own==Side.FarShore;
+
+        internal static void VerifyTacticalTargetHistory(Duel d,RecordedMatch cut)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==0 && d.Tick==0 && cut.InputCount==4 &&
+                cut.Staged && !cut.StagedAtStart,"Tactical target lost the recorded deployment and placement prefix");
+            for(int seat=0;seat<2;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Missing original tactical target readiness");
+                var placement=cut.Input(seat+2);
+                Require(placement.Origin==InputOrigin.Fixture && placement.Seat==-1 && placement.Tick==0 &&
+                    placement.Accepted && placement.Data!=null,"Missing original tactical target placement");
+            }
+        }
+
+        private static void RunTacticalSweep(int bank,Hull kind)
+        {
+            var (d,input)=Scenario.Situation.Load<TacticalSweepInputs>($"tactical-target-sweep-{bank}-{kind.ToString().ToLowerInvariant()}");
+            SweepFace(d,input,true);
+            Console.WriteLine($"PASS bank {bank}: AI approach and legal sweep at {kind} firing boundary");
+        }
+
+        private static void SweepFace(Duel d,int bank,Hull kind,int margin,bool automatic) =>
+            SweepFace(d,PlaceTacticalSweep(d,bank,kind,margin),automatic);
+
+        private static void SweepFace(Duel d,TacticalSweepInputs input,bool automatic)
+        {
+            int other=1-input.Bank,gun=input.Gun,target=input.Target;
+            int x=input.X,y=input.Y,edge=input.Edge,margin=input.Margin;
+            var kind=input.Kind;
             var initial=ShelterPacket(d,other);
             var line=RidgeTargeting.Shot(initial,initial.Units.Single(c=>c.Id==gun),initial.Units.Single(c=>c.Id==target));
             Require((line.TX,line.TY)==(edge,y) && Math.Abs(line.X-edge)==d.Config.Range(Hull.Eccentric)+margin,
