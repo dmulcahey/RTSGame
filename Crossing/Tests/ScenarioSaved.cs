@@ -432,8 +432,8 @@ namespace Crossing
                     {
                         var isolated = game.CaptureCheckpoint().Restore();
                         isolated.RestoreKnowledge(game.CaptureKnowledge());
-                        using var recording = id == "queued-intent" ? isolated.Record(7, 3, seed:prefix.Seed) :
-                            isolated.Record(seed:prefix.Seed);
+                        using var recording = isolated.Record(prefix.SnapshotEvery, prefix.FingerprintEvery,
+                            seed:prefix.Seed);
                         cut = recording.Capture();
                     }
                     if (cut.EndTick != prefix.EndTick || cut.FinalFingerprint != prefix.FinalFingerprint ||
