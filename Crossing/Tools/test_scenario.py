@@ -1238,6 +1238,8 @@ class Batches(unittest.TestCase):
                               "DuelChecks.ShoreAgreement": ["shore.dispatch"],
                               "DuelChecks.CarryingChecks": ["carrying.W.throughput"]},
             "ROSTER_WIRE": {"DuelChecks.RosterWire": ["paid-field-production", "paired-live-128"]},
+            "DEPOT_STATE": {"DuelChecks.FieldProjectChecks": ["FieldProjectChecks.Seat0", "FieldProjectChecks.Seat1"],
+                            "DuelChecks.CapacityLabs": ["CapacityLabs"]},
         }
         routes = [[f"case:public/{suite}/{owner}", suite, owner] for suite, groups in bindings.items() for owner in groups]
         catalogue = dict(managedRoutes=routes, originalManagedAdmissions={"ordinary": [row[0] for row in routes]},

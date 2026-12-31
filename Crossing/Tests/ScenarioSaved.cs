@@ -44,6 +44,9 @@ namespace Crossing
                             (d,x) => DuelChecks.AtCarryingThroughputCut(d, x, compact, full)));
                 foreach (int seat in new[] { 0, 1 })
                 {
+                    recipes.Add($"field-project-{seat}", Define(() => DuelChecks.AuthorFieldProject(seat),
+                        "Paired field-project opening before readiness and civic commission",
+                        (d, x) => DuelChecks.AtFieldProjectCut(d, x, seat)));
                     recipes.Add($"action-query-courier-{seat}", Define(() => DuelChecks.AuthorCourierQuery(seat),
                         "Ready before buying the courier's ammunition pack", (d,x) => DuelChecks.AtCourierQueryCut(d, x, seat)));
                     foreach (bool compact in new[] { false, true })

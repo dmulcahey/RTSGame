@@ -298,7 +298,7 @@ internal static partial class Checks
         new("DRILL_MANAGED", Policy.ManagedDrill, "movement", DrillScenarios.Managed),
         new("ROLE_HOST", Policy.Host, "network", () => NetworkChecks.RoleHost(Host)),
         new("DEPOT_STATE", Policy.Managed, "research grid network interface",
-            () => RunProbes(DuelChecks.FieldProjectChecks, DuelChecks.CapacityLabs, DuelChecks.StudyWithdrawal)),
+            DuelChecks.DepotStateChecks, DuelChecks.DepotStateFamilies),
         new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid",
             () => RunFamilies("RIDGE_ROLES"), () => ProbeFamilies(RoleProbes(), originalTitle:true)),
         new("RIDGE_OPENINGS", Policy.Managed, "movement coast", () => RunProbes(DuelChecks.FactionOpponent, DuelChecks.CoastExpedition)),

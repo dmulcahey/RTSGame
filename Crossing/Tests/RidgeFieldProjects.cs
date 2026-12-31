@@ -9,6 +9,10 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Keep one cold control, then read later cuts against its private host survey.
+        internal static Duel RestoreFieldProjectCheckpoint(byte[] state,RidgeMap terrain) =>
+            RestoreState(state,terrain.Scale,state.Length,staged:null,seed:null,survey:terrain);
+
         // Stage existing sites and returning loads. The normal receiving face,
         // stock ledger, study, sight and service code still resolve the work.
         internal int FieldDepot(int seat, bool forward)
@@ -189,9 +193,8 @@ namespace Crossing
             RejectSeat(()=>DuelWire.WriteContact(writer,view,worker),"link on a worker");
         }
 
-        internal static void FieldProjectChecks()
-        {
-            var cfg=Preset((GridField("fog"),1),(GridField("startAlloy"),2000),
+        private static RidgeConfig FieldProjectRules() =>
+            Preset((GridField("fog"),1),(GridField("startAlloy"),2000),
                 (GridField("startRare"),500),(GridField("worksSeat"),30),(GridField("doctrine.ticks"),30),
                 (GridField("doctrine.requiredAlloy"),10),(GridField("doctrine.requiredRare"),5),
                 (GridField("fit.ticks"),30),(GridField("fit.alloy"),100),(GridField("fit.rare"),10),
@@ -200,27 +203,75 @@ namespace Crossing
                 (GridField("network.requiredAlloy"),30),(GridField("network.requiredRare"),15),
                 (GridField("repairTicks"),30),(GridField("toolsPercent"),25),
                 (GridField("opticsPercent"),25),(GridField("networkPercent"),25));
-            var map=RidgeMap.Generate(68231);
-            for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+
+        private const int FieldProjectSeed=68231;
+        internal sealed record FieldProjectInputs(int Seat);
+
+        internal static (Duel Game,FieldProjectInputs Inputs) AuthorFieldProject(int seat)
+        {
+            if((uint)seat>=RidgeCapacity.PairedSeats) throw new ArgumentOutOfRangeException(nameof(seat));
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(FieldProjectSeed));
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,FieldProjectRules(),survey:survey);
+            return (game,new FieldProjectInputs(seat));
+        }
+
+        internal static bool AtFieldProjectCut(Duel game,FieldProjectInputs inputs,int seat)
+        {
+            if((uint)seat>=RidgeCapacity.PairedSeats || inputs.Seat!=seat || game.Map!=Arena.Ridge || game.Tick!=0 ||
+                game.Paused || game.Solo || game.StagedSource ||
+                game.ActiveMask!=game.Participants.All || game.Winner!=RidgeOutcome.Playing ||
+                !game.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)) ||
+                game.RulePlan(0)!=0 || game.RulePlan(1)!=0 || game.SourceSeed!=FieldProjectSeed)
+                return false;
+            var rules=FieldProjectRules();
+            return game.Config.Equals(rules) && game.CheckpointTerrain.MatchesDraw(FieldProjectSeed,false,rules.CoverCount);
+        }
+
+        internal static void DepotStateChecks() => Checks.RunFamilies("DEPOT_STATE");
+
+        internal static IEnumerable<Checks.Family> DepotStateFamilies()
+        {
+            var field=Enumerable.Range(0,RidgeCapacity.PairedSeats).Select(seat =>
+                Checks.Family.Probe(() => RunFieldProjects(seat),$"FieldProjectChecks.Seat{seat}"));
+            return Checks.FromProbe(FieldProjectChecks,field)
+                .Concat(Checks.FromProbe(CapacityLabs,new[]{Checks.Family.Probe(CapacityLabs)}))
+                .Concat(Checks.FromProbe(StudyWithdrawal,new[]{Checks.Family.Probe(StudyWithdrawal)}));
+        }
+
+        internal static void FieldProjectChecks() => RunFieldProjects();
+
+        private static void RunFieldProjects(int? savedSeat=null)
+        {
+            var cfg=FieldProjectRules();
+            var seats=savedSeat is int selected ? new[]{selected} : Enumerable.Range(0,RidgeCapacity.PairedSeats);
+            RidgeMap? freshSurvey=null;
+            foreach(int seat in seats)
             {
                 // Stage completed buildings on surveyed lots. Support, delivery
                 // credit, research and service still use ordinary game rules.
                 int Depot(Duel game)
                 {
                     int builder=Own(game,seat,Hull.Worker).Id;
-                    var p=LotPoint(game,seat,builder,Hull.Depot,seat==0?1:-1);
+                    // The Far Shore depot needs a legal local lot, not an east-facing home.
+                    // Search the whole occupied district there; keep the tested Custodian approach.
+                    var p=LotPoint(game,seat,builder,Hull.Depot,seat==0?0:-1);
                     return game.StageLandmarkActor(seat,Hull.Depot,p.X,p.Y);
                 }
-                (Duel Game,int Lab) Start()
+                Duel d;
+                if(savedSeat.HasValue)
                 {
-                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-                    Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Field readiness");
-                    Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-                    Advance(game,cfg.WorksSeat);
-                    Require(game.View(seat).HomeWorks.Online,"Field supply not commissioned");
-                    return (game,Depot(game));
+                    var (game,inputs)=Scenario.Situation.Load<FieldProjectInputs>($"field-project-{seat}");
+                    Require(AtFieldProjectCut(game,inputs,seat),"Changed field-project opening");
+                    d=game;
                 }
-                var (d,lab)=Start();
+                else
+                    d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,
+                        freshSurvey??=RidgeMap.Generate(FieldProjectSeed));
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Field readiness");
+                Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                Advance(d,cfg.WorksSeat);
+                Require(d.View(seat).HomeWorks.Online,"Field supply not commissioned");
+                int lab=Depot(d);
                 int branch=seat+1;
                 DuelView V() => d.View(seat);
                 bool Study(int project) => d.Apply(seat,new Directive(Maneuver.Research,lab,project));
@@ -229,11 +280,19 @@ namespace Crossing
                     d.FieldDelivery(seat,lab,false,alloy);
                     d.FieldDelivery(seat,lab,true,rare);
                 }
-                var (uncommitted,paid)=Start();
+                // The main recording retains readiness, commission and the depot edit.
+                // The negative control starts from that same private occupied cut.
+                var situation=new Scenario.Situation($"field-project/commissioned-depot/{seat}",1,Scenario.Origin.Authored);
+                var cut=situation.Capture(d);
+                var uncommitted=situation.Restore(cut);
+                Require(d.SaveState().SequenceEqual(uncommitted.SaveState()) &&
+                    Enumerable.Range(0,d.SeatCount).All(viewer =>
+                        ObservationBytes(d.View(viewer)).SequenceEqual(ObservationBytes(uncommitted.View(viewer)))),
+                    "Commissioned depot cut changed state or seat knowledge");
                 Depot(uncommitted);
                 var empty=uncommitted.View(seat);
-                uncommitted.FieldDelivery(seat,paid,false,30);
-                uncommitted.FieldDelivery(seat,paid,true,15);
+                uncommitted.FieldDelivery(seat,lab,false,30);
+                uncommitted.FieldDelivery(seat,lab,true,15);
                 var supplied=uncommitted.View(seat);
                 // A live Custodian rack adds raw alloy to each worker return.
                 int receipts=30+empty.HomeWorks.Rack-supplied.HomeWorks.Rack;
@@ -241,7 +300,7 @@ namespace Crossing
                     supplied.Stock==empty.Stock+receipts && supplied.Rare==empty.Rare+15,
                     "Uncommitted doctrine control lacked paid deliveries or a partner");
                 foreach(int project in new[]{4,5,6})
-                    Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,paid,project)),
+                    Require(!uncommitted.Apply(seat,new Directive(Maneuver.Research,lab,project)),
                         "Completed sites and deliveries bypassed permanent doctrine");
                 Supply(10,5);
                 Require(!Study(4) && !Study(5) && !Study(6) && Study(branch),"Field prerequisites");
@@ -294,6 +353,7 @@ namespace Crossing
                 partner=Depot(d);
                 var journal=d.Recording ?? throw new InvalidOperationException("Missing project recording");
                 var phases=new List<(int Tick,int Applied,int Id,byte Phase,int Left,byte[] Digest)>();
+                RidgeMap? checkpointTerrain=null;
                 void CheckViews(DuelView owner,DuelView rival,int id,byte expected,int left)
                 {
                     var primary=owner.Units.Single(c=>c.Id==id);
@@ -325,7 +385,16 @@ namespace Crossing
                     DepotPacket(observed,report,site.Id,expected,expected==2);
                     CheckViews(snapshot,other,site.Id,expected,live.ResearchTicks);
                     var state=d.SaveState();
-                    var restored=Duel.RestoreState(state,d.Scale);
+                    if(checkpointTerrain==null)
+                    {
+                        var cold=Duel.RestoreState(state,d.Scale);
+                        Require(cold.SaveState().SequenceEqual(state),"Cold depot save changed on restore");
+                        CheckViews(cold.View(seat),cold.View(1-seat),site.Id,expected,live.ResearchTicks);
+                        checkpointTerrain=cold.CheckpointTerrain;
+                        RejectSeat(()=>Duel.RestoreFieldProjectCheckpoint(state,other.Layout),
+                            "a public report as the authority for a private depot checkpoint");
+                    }
+                    var restored=Duel.RestoreFieldProjectCheckpoint(state,checkpointTerrain);
                     Require(restored.SaveState().SequenceEqual(state),"Depot save changed on restore");
                     CheckViews(restored.View(seat),restored.View(1-seat),site.Id,expected,live.ResearchTicks);
                     phases.Add((d.Tick,journal.InputCount,site.Id,expected,live.ResearchTicks,
@@ -409,7 +478,8 @@ namespace Crossing
                     CheckViews(cursor.Observe(seat),cursor.Observe(1-seat),phase.Id,phase.Phase,phase.Left);
                 }
             }
-            Console.WriteLine("PASS both field fits, quoted cancellation, physical sight and gathering, " +
+            string scope=savedSeat is int seatIndex ? $"seat {seatIndex}" : "both seats";
+            Console.WriteLine($"PASS field projects for {scope}: fits, quoted cancellation, physical sight and gathering, " +
                 "network losses, suspension, reactivation and faction service");
         }
     }

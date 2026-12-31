@@ -699,6 +699,16 @@
       "seat-seven-recovery",
       "paired-settlement",
       "solo-channel"
+    ],
+    "DuelChecks.FieldProjectChecks": [
+      "FieldProjectChecks.Seat0",
+      "FieldProjectChecks.Seat1"
+    ],
+    "DuelChecks.CapacityLabs": [
+      "CapacityLabs"
+    ],
+    "DuelChecks.StudyWithdrawal": [
+      "StudyWithdrawal"
     ]
   },
   "managedRouteColumns": ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"],

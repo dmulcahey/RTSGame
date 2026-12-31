@@ -28,6 +28,12 @@
       "shore-dispatch-compact-0",
       "shore-dispatch-compact-1"
     ],
+    "DEPOT_STATE.FieldProjectChecks.Seat0": [
+      "field-project-0"
+    ],
+    "DEPOT_STATE.FieldProjectChecks.Seat1": [
+      "field-project-1"
+    ],
     "ROSTER_WIRE.explicit-live-rows": [
       "roster-wire-explicit-live-rows"
     ],
