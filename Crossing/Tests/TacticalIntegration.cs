@@ -189,6 +189,18 @@ namespace Crossing
             return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
         }
 
+        internal bool BlockedTreadExit(int workerId)
+        {
+            var worker=Find(workerId)!;
+            var stride=new Stride(worker.X,worker.Y,worker.Path!.Peek(),worker.Speed);
+            int x=worker.MapX,y=worker.MapY,tx=Round(stride.X),ty=Round(stride.Y);
+            bool Drops(RidgeMap ground) =>
+                ground.TidalSupport(x,y,out int tread) && !ground.TidalSupport(tx,ty,out _) &&
+                tread-ground.Grade(tx,ty)>RidgeMap.CliffRise &&
+                !RidgeConvoy.Clear(ground,worker.Kind,worker.X,worker.Y,stride.X,stride.Y);
+            return Drops(TravelFor(worker.Seat)) && Drops(CurrentPassages);
+        }
+
         internal void CheckEscortRangeBoundary(int workerId,int guardId)
         {
             var fork=CaptureCheckpoint().Restore();
@@ -518,7 +530,14 @@ namespace Crossing
             var crew=Actor(game,seat,expected.Guard).Crew;
             Require(expected.Remote<0 || crew.Rank>0,"The earned veteran is missing from its detour cut");
             if(expected.Profile=="convoy") game.CheckEscortRangeBoundary(expected.Worker,expected.Guard);
+            // Two saved routes leave the side of an elevated deck. Distance
+            // along that shortcut cannot measure progress on a fitted ramp.
+            bool obstructed=expected.Profile is "first-fog" or "unsafe";
+            Require(!obstructed || game.BlockedTreadExit(expected.Worker),
+                "Expected a known, physically unsupported stride before escort recovery");
             double remaining=Length(expected.Carrier,first);
+            var previous=expected.Carrier;
+            bool recovered=false;
             using var evidence=Scenario.Record(game,origin:id);
             Scenario.StartTimedGameplay(game);
             for(int elapsed=0;elapsed<=2*Duel.Rate;elapsed++)
@@ -529,6 +548,29 @@ namespace Crossing
                 var worker=view.ReportedContact(expected.Worker);
                 var guard=view.ReportedContact(expected.Guard);
                 var ground=game.OccupiedFixtureGround;
+                var point=(sample.X,sample.Y);
+                if(obstructed)
+                {
+                    Require(Math.Abs(ground.SupportGrade(point.X,point.Y)-ground.SupportGrade(previous.X,previous.Y))<=RidgeMap.CliffRise,
+                        $"The escorted worker jumped off a deck on tick {game.Tick}");
+                    if(!recovered && elapsed>0)
+                    {
+                        var ordered=game.OrderedNorth(expected.Worker);
+                        Require(point==expected.Carrier && ordered.Length>0 && ordered[^1]==first[^1],
+                            "An obstructed carrier moved before replanning or lost its receiver");
+                        if(ordered[0]!=first[0])
+                        {
+                            Require(RidgeConvoy.Clear(ground,Hull.Worker,point.X,point.Y,ordered[0].X,ordered[0].Y) &&
+                                RidgeConvoy.Clear(view.Layout,Hull.Worker,point.X,point.Y,ordered[0].X,ordered[0].Y),
+                                "Escort recovery did not start on a supported leg");
+                            // Freeze the first legal route exactly once, before
+                            // any movement. Keep the original 60-tick window.
+                            remaining=Length(point,ordered);
+                            recovered=true;
+                        }
+                    }
+                    previous=point;
+                }
                 bool intact=game.Tick==expected.Tick+elapsed && sample.Escort==expected.Worker && sample.InSight && sample.Free &&
                     sample.Cargo==cargo && sample.Stock==expected.Stock && view.Delivered==0 &&
                     worker is { Kind:Hull.Worker, HasOwnerFacts:true } && worker.State==expected.CarrierWork &&
@@ -546,6 +588,7 @@ namespace Crossing
                 }
             }
             var after=game.CrewStepSample(expected.Worker,expected.Guard);
+            Require(!obstructed || recovered,"An invalid escort leg never obtained a replacement");
             double progress=remaining-Length((after.X,after.Y),game.OrderedNorth(expected.Worker));
             if(DistanceSquared(before.X,before.Y,after.X,after.Y)<600L*600 ||
                 (before.GX,before.GY)==(after.GX,after.GY) || progress<=0)

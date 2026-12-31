@@ -166,6 +166,17 @@ namespace Crossing
                 // A guard can still screen from its actual position while
                 // unsafe or unable to move. Its route status cannot release
                 // a carrier into a blind stride.
+                // The screen hold precedes RidgeMove. Give an invalid known
+                // carrier leg the normal route retry while the pair stays
+                // covered, even though no movement was attempted.
+                if(!displacement.HasValue && worker.Speed>0 && worker.Retry<=Tick &&
+                    !RidgeConvoy.Clear(PassagePlan(worker,worker.X,worker.Y),worker.Kind,
+                        worker.X,worker.Y,proposed.X,proposed.Y) && Detour(worker))
+                {
+                    guard.CheckAt=Tick;
+                    TraceEscort(guard,worker,"carrier replans an obstructed leg under the screen");
+                    return true;
+                }
                 TraceEscort(guard,worker,guard.Stalled>0 ? "carrier holds behind a blocked screen" :
                     "carrier holds before a blind stride");
                 if (!waiting && !(guard.Path?.Count > 0)) guard.CheckAt = Tick;
