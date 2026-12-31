@@ -212,7 +212,7 @@ namespace Crossing
                 (exhausted ? rig.Detail.Partner!=0 || mover.Detail.Partner!=0 : mover.Detail.Partner!=rig.Id))
                 throw new InvalidOperationException($"Missing occupied rear retry witness, exhausted={exhausted}.");
 
-            var retry=PlanDetour(mover,mover.X,mover.Y,false,Tick,out bool rejoined);
+            var retry=PlanDetour(mover,mover.X,mover.Y,false,Tick,out bool rejoined,departure:null);
             if(rejoined || retry is not {Count:>0} || retry.Last()!=(mover.TargetX,mover.TargetY))
                 throw new InvalidOperationException("Rear retry did not find the assigned receiver through the real traffic planner.");
             var first=retry.Peek();

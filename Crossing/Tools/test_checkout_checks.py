@@ -142,6 +142,7 @@ class Dispatch(unittest.TestCase):
                             "DuelChecks.EscortBoundaryConvoy",
                             "DuelChecks.EscortBoundaryFirstFog", "DuelChecks.EscortBoundaryFirstOpen",
                             "DuelChecks.EscortBoundaryUnsafe",
+                            "DuelChecks.FerryBoardingEarly", "DuelChecks.FerryBoardingLate",
                             "DuelChecks.DecisionOrder", "DuelChecks.RaidRecovery",
                             "DuelChecks.ScoutOrders.PrivateLanding", "DuelChecks.ScoutOrders.BlockedLanding.0",
                             "DuelChecks.ScoutOrders.Remembered.1", "DuelChecks.ScoutOrders.LegacyRemembered.0",
@@ -163,7 +164,7 @@ class Dispatch(unittest.TestCase):
                     if suite == provider for name in
                     ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 93}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 95}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

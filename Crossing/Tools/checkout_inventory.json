@@ -112,6 +112,18 @@
         "original.rcm",
         "source.json"
       ]
+    },
+    "RIDGE_ROLES.DuelChecks.FerryBoardingEarly": {
+      "ferry-boarding-9606": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.FerryBoardingLate": {
+      "ferry-boarding-15006": [
+        "original.rcm",
+        "source.json"
+      ]
     }
   },
   "inventory": {
@@ -818,6 +830,8 @@
       "DuelChecks.EscortBoundaryFirstFog",
       "DuelChecks.EscortBoundaryFirstOpen",
       "DuelChecks.EscortBoundaryUnsafe",
+      "DuelChecks.FerryBoardingEarly",
+      "DuelChecks.FerryBoardingLate",
       "DuelChecks.TacticalVolley"
     ],
     "DuelChecks.BoardLibraryChecks": [
