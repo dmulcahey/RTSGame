@@ -26,6 +26,15 @@ namespace Crossing
     {
         internal void StageReach(int actorId,(int X,int Y) p)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            StageReachSemanticCore(actorId, p);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.StageReachPreparation(tick, cursor, sha, actorId, p.X, p.Y));
+        }
+
+        private void StageReachSemanticCore(int actorId,(int X,int Y) p)
+        {
             using var edit = new Scenario.Edit(this);
             var a=Find(actorId)!;
             if(!RidgeOpen(a,p.X,p.Y)) throw new Exception($"Reach staging obstructed id {actorId} at {p}");

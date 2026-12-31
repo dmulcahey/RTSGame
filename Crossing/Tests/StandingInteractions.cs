@@ -10,6 +10,15 @@ namespace Crossing
     {
         internal void SetObserverFixture(int id, (int X,int Y) p)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            SetObserverFixtureSemanticCore(id, p);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.SetObserverFixturePreparation(tick, cursor, sha, id, p.X, p.Y));
+        }
+
+        private void SetObserverFixtureSemanticCore(int id, (int X,int Y) p)
+        {
             using var edit = new Scenario.Edit(this);
             var u=Find(id)!;
             if (layout.Blocked(p.X,p.Y)) throw new InvalidOperationException("Fixture point is blocked");

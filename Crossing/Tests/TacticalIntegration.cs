@@ -713,30 +713,22 @@ namespace Crossing
             Console.WriteLine($"PASS tactical signal bank {bank}, hidden control, active scan loss and guard response.");
         }
 
+        internal sealed record ScoutReportOutputs(int Other, int LaneHereX, int LaneHereY, int LaneOutsideX, int LaneOutsideY, int LaneLimitX, int LaneLimitY, int LaneAwayX, int LaneAwayY, int Scout, int Rival);
+
         private static void ScoutReport(int bank)
         {
-            var cfg=Preset((GridField("Scout.sightMm"),10000),(GridField("opticsPercent"),30),
-                (GridField("weatherTicks"),300),(GridField("rainSight"),50));
-            var d=DeployedMatch(cfg);
-            int other=1-bank;
-            var map=d.OccupiedFixtureGround;
-            var lane=(from here in TacticalStands(d,bank)
-                      from dir in TacticalDirections
-                      let outside=(X:here.X+dir.X*13001,Y:here.Y+dir.Y*13001)
-                      let limit=(X:here.X+dir.X*13000,Y:here.Y+dir.Y*13000)
-                      let away=(X:here.X-dir.X*2000,Y:here.Y-dir.Y*2000)
-                      where OpenGround(d,Hull.Scout,here) && OpenGround(d,Hull.Worker,outside) &&
-                          OpenGround(d,Hull.Worker,limit) && OpenGround(d,Hull.Scout,away) &&
-                          RidgeConvoy.Clear(map,Hull.Scout,here.X,here.Y,away.X,away.Y) &&
-                          map.SupportGrade(here.X,here.Y)<=map.SupportGrade(limit.X,limit.Y) &&
-                          map.SupportGrade(here.X,here.Y)<=map.SupportGrade(outside.X,outside.Y) &&
-                          d.TacticalProbeUnseen(bank,other,Hull.Worker,limit) &&
-                          d.TacticalProbeUnseen(bank,other,Hull.Worker,outside) &&
-                          d.TacticalProbeSight(bank,Hull.Scout,here,other,Hull.Worker,limit,deployed:true) &&
-                          d.TacticalProbeSight(other,Hull.Worker,limit,bank,Hull.Scout,here)
-                      select (Here:here,Outside:outside,Limit:limit,Away:away)).First();
-            int scout=d.StageLandmarkActor(bank,Hull.Scout,lane.Here.X,lane.Here.Y);
-            int rival=d.StageLandmarkActor(other,Hull.Worker,lane.Outside.X,lane.Outside.Y);
+            string __preparedRecipe=bank switch
+            {
+                0 => "tactical-scout-report-0",
+                1 => "tactical-scout-report-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<ScoutReportOutputs>(__preparedRecipe);
+            var cfg=d.Config;
+            var other=values.Other;
+            var lane=(Here:(X:values.LaneHereX,Y:values.LaneHereY),Outside:(X:values.LaneOutsideX,Y:values.LaneOutsideY),Limit:(X:values.LaneLimitX,Y:values.LaneLimitY),Away:(X:values.LaneAwayX,Y:values.LaneAwayY));
+            var scout=values.Scout;
+            var rival=values.Rival;
             void Check(bool active,int expected,bool seen)
             {
                 var report=ShelterPacket(d,bank);

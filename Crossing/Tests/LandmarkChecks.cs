@@ -15,31 +15,39 @@ namespace Crossing
         // Movement, occupation, grid allocation and all orders use the game.
         internal int StageLandmarkActor(int seat, Hull kind, int x, int y)
         {
-            using var edit = new Scenario.Edit(this);
-            if (RidgeStats.Mobile(kind))
+            var semantic = Scenario.SemanticSetup.Before(this);
+            int id;
+            using (new Scenario.Edit(this))
             {
-                if (!OpenProjectStand(kind, x, y))
-                    throw new InvalidOperationException($"No clearance for {kind} at {x},{y}");
+                if (RidgeStats.Mobile(kind))
+                {
+                    if (!OpenProjectStand(kind, x, y))
+                        throw new InvalidOperationException($"No clearance for {kind} at {x},{y}");
+                }
+                else
+                {
+                    var site = new RidgeSite(0, seat, kind, x, y, scale: Scale);
+                    if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
+                        sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
+                        throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
+                }
+                var u = RidgeAdd(seat, kind, (x, y));
+                // Match ordinary vehicle release before the first march. The
+                // doorway and the swept hull must agree at rest as well.
+                if (RidgeConvoy.Large(kind)) u.Heading = TravelHeading(u);
+                if (!RidgeStats.Mobile(kind)) RefreshBuildings();
+                id = u.Id;
             }
-            else
-            {
-                var site = new RidgeSite(0, seat, kind, x, y, scale: Scale);
-                if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
-                    sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
-                    throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
-            }
-            var u = RidgeAdd(seat, kind, (x, y));
-            // Match ordinary vehicle release before the first march. The
-            // doorway and the swept hull must agree at rest as well.
-            if (RidgeConvoy.Large(kind)) u.Heading = TravelHeading(u);
-            if (!RidgeStats.Mobile(kind)) RefreshBuildings();
-            return u.Id;
+            Scenario.SemanticSetup.RecordActor(semantic, this, seat, kind, x, y, id);
+            return id;
         }
 
         internal void StageProjectCharter(int seat, int branch)
         {
-            using var edit = new Scenario.Edit(this);
-            study[seat].Branch = branch;
+            var semantic = Scenario.SemanticSetup.Before(this);
+            using (new Scenario.Edit(this))
+                study[seat].Branch = branch;
+            Scenario.SemanticSetup.RecordCharter(semantic, this, seat, branch);
         }
     }
 

@@ -71,6 +71,15 @@ namespace Crossing
 
         internal void DamagePost(int id, int hp)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            DamagePostSemanticCore(id, hp);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.DamagePostPreparation(tick, cursor, sha, id, hp));
+        }
+
+        private void DamagePostSemanticCore(int id, int hp)
+        {
             using var edit = new Scenario.Edit(this);
             Find(id)!.Health = hp;
         }

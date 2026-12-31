@@ -14,6 +14,16 @@ namespace Crossing
 
         internal int StageCrossingActor(int seat,Hull kind,int x,int y,bool ore=false)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            int id = StageCrossingActorSemanticCore(seat, kind, x, y, ore);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.StageCrossingActorPreparation(tick, cursor, sha, seat, kind, x, y, ore, id));
+            return id;
+        }
+
+        private int StageCrossingActorSemanticCore(int seat,Hull kind,int x,int y,bool ore=false)
+        {
             using var edit = new Scenario.Edit(this);
             var u = RidgeAdd(seat,kind,(x,y));
             if (RidgeStanding.Armed(kind)) u.Fire = FirePolicy.Hold;

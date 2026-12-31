@@ -19,6 +19,15 @@ namespace Crossing
         }
         internal void StrikeSite(int id)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            StrikeSiteSemanticCore(id);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.StrikeSitePreparation(tick, cursor, sha, id));
+        }
+
+        private void StrikeSiteSemanticCore(int id)
+        {
             using var edit = new Scenario.Edit(this);
             Find(id)!.Health=0;
         }
