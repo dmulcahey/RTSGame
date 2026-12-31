@@ -175,6 +175,18 @@ namespace Crossing
         internal bool TacticalProbeUnseen(int observer,int owner,Hull kind,(int X,int Y) point) =>
             !RidgeVisible(observer,TacticalProbeActor(owner,kind,point));
 
+        // A direct ray witness for the worker's pending travel step. It uses
+        // the actual path and seat geometry without asking the escort policy
+        // whether movement should proceed.
+        internal bool VeteranScreenedStride(int workerId,int guardId)
+        {
+            var worker=Find(workerId)!;
+            var guard=Find(guardId)!;
+            if(worker.Path is not { Count:>0 }) return true;
+            var stride=new Stride(worker.X,worker.Y,worker.Path.Peek(),worker.Speed);
+            return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
+        }
+
         // Only the starting tick, health and cooldown are staged. Damage,
         // repair and withdrawal still go through normal simulation turns.
         internal void StageRain(int gun,int health)
@@ -747,7 +759,7 @@ namespace Crossing
             Order(d,bank,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Advance(d,warning.Passages[entry].Warning-1);
             Order(d,bank,Maneuver.Gather,load,HomeNode(warning.HomePad));
-            int guardCross=0,loadCross=0,arrival=0,stalls=0;
+            int guardCross=0,loadCross=0,arrival=0,stalls=0,blindHolds=0;
             int Approach(int side)
             {
                 var far=map.BridgeAnchor(remote,side);
@@ -763,8 +775,18 @@ namespace Crossing
             var previous=d.CrewStepSample(load,guard);
             for(int tick=0;tick<outbound;tick++)
             {
+                long priorX=(long)previous.GX-previous.X,priorY=(long)previous.GY-previous.Y;
+                bool blind=previous.Cargo==7 && previous.Status==Standby.NoLane && previous.InSight &&
+                    priorX*priorX+priorY*priorY<=(long)cfg.EscortGap*cfg.EscortGap &&
+                    !d.VeteranScreenedStride(load,guard);
                 d.Step();
                 var p=d.CrewStepSample(load,guard);
+                if(blind && (p.GX,p.GY)==(previous.GX,previous.GY))
+                {
+                    Require((p.X,p.Y)==(previous.X,previous.Y),
+                        $"Carrier moved into a known blind step while its escort had no lane at tick {d.Tick}");
+                    blindHolds++;
+                }
                 if(!((p.Cargo==7 ? p.Stock==cfg.StartAlloy : p.Cargo==0 && p.Stock==cfg.StartAlloy+7)
                     && p.Escort==load && p.Free && p.InSight))
                 {
@@ -850,7 +872,8 @@ namespace Crossing
                 reply.Units.Single(c=>c.Id==gun).Rounds==cfg.Magazine-1 && reply.Stock==ready.Stock,
                 "No return fire after the single paid dispatch");
             Console.WriteLine($"PASS {name} bank {bank} fog={fog}, detour cargo/guard ticks {loadCross}/{guardCross}, " +
-                $"regroup {arrival}, stalls {stalls}, delivery, evacuation, paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
+                $"regroup {arrival}, blind holds {blindHolds}, stalls {stalls}, delivery, evacuation, " +
+                $"paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
         }
 
         private static ((int X,int Y) Eye,(int X,int Y) Start,(int X,int Y) End) RainCrest(Duel d)

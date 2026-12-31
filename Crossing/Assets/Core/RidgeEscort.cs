@@ -82,7 +82,7 @@ namespace Crossing
         private static int EscortInterval => Math.Max(1, Rate / 5);
 
         // A delegated haul can wait for its close escort. March, player
-        // targets and a distant, threatened or held guard never gate travel.
+        // targets and a distant, threatened or stalled guard never gate travel.
         // A closed river crossing can force the same blind bends as a
         // frontier climb. Apply the rendezvous rule on either map.
         private static bool ConvoyLeg(Unit u) => u.Kind == Hull.Worker &&
@@ -107,14 +107,19 @@ namespace Crossing
             while(link!=0)
             {
                 var guard=units.TravelActor(ref link);
-                if (guard.EscortId != worker.Id || guard.Health <= 0 || guard.Standby != Standby.Ready ||
+                if (guard.EscortId != worker.Id || guard.Health <= 0 ||
+                    guard.Standby is not (Standby.Ready or Standby.NoLane) ||
                     guard.Stalled > 0) continue;
                 int x = worker.MapX, y = worker.MapY, gap = Config.EscortGap;
                 long reach = gap + (worker.Speed + guard.Speed) * EscortInterval / Rate;
                 double distance = Distance2(guard, x, y);
                 if (distance > reach*reach || !RidgeSees(guard, x, y, FieldSight(guard))) continue;
                 var step = EscortPreview(worker, 1);
-                bool closing = Distance2(guard, step.X, step.Y) < distance;
+                // NoLane leaves a live screen without a reachable shoulder.
+                // Let the haul move inside that screen, but never let it
+                // cross the next known blind lip while the guard replans.
+                bool waiting = guard.Standby == Standby.NoLane;
+                bool closing = !waiting && Distance2(guard, step.X, step.Y) < distance;
                 // Yield one stride to a lead screen turning out of the
                 // aisle. Use the same rounding allowance as movement.
                 if (closing && guard.Path?.Count > 0)
@@ -122,12 +127,12 @@ namespace Crossing
                     long separation = Gap(guard, worker) + 2;
                     if (Distance2(guard, step.X, step.Y) < separation * separation) return true;
                 }
-                if ((closing || distance <= (long)gap*gap) &&
+                if ((waiting || closing || distance <= (long)gap*gap) &&
                     TravelFor(guard.Seat).FireLine(guard.MapX, guard.MapY, step.X, step.Y))
                     continue;
                 // Wake steering immediately. Keep the carrier's existing
-                // path, load, job and reservations through this movement tick.
-                if (!(guard.Path?.Count > 0)) guard.CheckAt = Tick;
+                // state intact and retain the retry cadence for a missing lane.
+                if (!waiting && !(guard.Path?.Count > 0)) guard.CheckAt = Tick;
                 return true;
             }
             return false;
