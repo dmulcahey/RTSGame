@@ -154,6 +154,20 @@ class Batches(unittest.TestCase):
             self.assertEqual(files("CombatIssues"), issues)
             with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
                 files("LiveFlightArchive")
+            # A regression added after the original suite split still needs
+            # its journal when the ordinary worker receives just this case.
+            roster = "ROSTER_AI_ORDERS"
+            haul = {"key": roster + ".SharedHaulBoundary"}
+            families[haul["key"]] = {"issues": ["original.rcm", "source.json"]}
+            self.scenario_sources(families)
+            rows = {**names, roster: entry(roster)}
+            def selected(job):
+                return list(scenario.runtime_files(["suite", roster], rows, False, job))
+            self.assertEqual(selected(haul), issues)
+            self.assertEqual(selected({"key": roster + ".ControllerReadiness"}), [])
+            (projects / "issues/original.rcm").unlink()
+            with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
+                selected(haul)
 
     def test_saved_situation_scope_and_frozen_companions(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "N.C": ["unused"]})

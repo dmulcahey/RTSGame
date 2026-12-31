@@ -1,12 +1,85 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal static void CheckSharedHaulBoundary(Duel game)
+        {
+            const int start=388,end=420,seat=1,node=11;
+            var loaded=game.Find(14) ?? throw new InvalidOperationException("Missing original loaded worker.");
+            var empty=game.Find(17) ?? throw new InvalidOperationException("Missing original empty worker.");
+            var other=game.Find(7) ?? throw new InvalidOperationException("Missing the other crew's mining worker.");
+            var corner=(X:904092,Y:1008);
+            var backTurn=(X:904092,Y:-3508);
+            var home=(X:906100,Y:-11950);
+            var pickup=(X:904300,Y:1150);
+            Check(game.Tick==start && game.SeatCount==8 && game.AllActiveSeatsReady && game.SourceSeed==68231 &&
+                game.CurrentPassages.SurveyStamp==0x3E30B2F3B5B68536UL,"The occupied shared haul cut changed");
+            Check((loaded.MapX,loaded.MapY)==(904753,1055) && (empty.MapX,empty.MapY)==(903480,-81) &&
+                loaded.Path is { Count:3 } inbound && inbound.ToArray().SequenceEqual(new[]{corner,backTurn,home}) &&
+                empty.Path is { Count:2 } outbound && outbound.ToArray().SequenceEqual(new[]{corner,pickup}),
+                "The original loaded and empty routes no longer meet at the same physical bend");
+            Check(game.layout.PickupAt(node,0)==pickup && game.Find(12) is { Kind:Hull.Base, Seat:seat } &&
+                other.Seat==0 && other.Kind==Hull.Worker && other.NodeId==node &&
+                other.State==Work.Gather && other.WorkTicks==2 && other.Cargo==0,
+                "Missing the exact receiving face or the other crew's legitimate extraction");
+
+            int deposit=game.remaining[node],stock=game.stock[seat];
+            int delivered=game.StudyStatus(seat).Delivered,otherLoad=game.Config.Load(rare:false);
+            for(int tick=start;tick<=end;tick++)
+            {
+                var a=(loaded.X,loaded.Y);
+                var b=(empty.X,empty.Y);
+                if(tick>start) game.Step();
+                Check(game.Tick==tick &&
+                    loaded.Seat==seat && loaded.Kind==Hull.Worker && loaded.State==Work.Return &&
+                    loaded.NodeId==node && loaded.Slot==1 && loaded.Receiver==12 && loaded.Cargo==8 &&
+                    (loaded.TargetX,loaded.TargetY)==home && !loaded.RouteHeld &&
+                    empty.Seat==seat && empty.Kind==Hull.Worker && empty.State==Work.Gather &&
+                    empty.NodeId==node && empty.Slot==0 && empty.Receiver<0 && empty.Cargo==0 &&
+                    (empty.TargetX,empty.TargetY)==pickup && !empty.RouteHeld,
+                    $"A shared haul lost its task, claim or physical load at tick {tick}");
+                Check(game.stock[seat]==stock && game.StudyStatus(seat).Delivered==delivered &&
+                    game.remaining[node]==deposit-(tick>=start+2 ? otherLoad : 0),
+                    $"A worker debited the seam or credited the HQ out of order at tick {tick}");
+                Check(OneStride(loaded,a) && OneStride(empty,b),
+                    $"A shared hauler exceeded its physical stride at tick {tick}");
+                if((tick-start)%4==0)
+                    Console.WriteLine($"CHECK shared throat t={tick} " +
+                        $"loaded=({loaded.MapX},{loaded.MapY}) first={loaded.Path?.Count}:{(loaded.Path?.Count>0 ? loaded.Path.Peek() : home)} " +
+                        $"stalled={loaded.Stalled} retry={loaded.Retry} " +
+                        $"empty=({empty.MapX},{empty.MapY}) first={empty.Path?.Count}:{(empty.Path?.Count>0 ? empty.Path.Peek() : pickup)} " +
+                        $"stalled={empty.Stalled} retry={empty.Retry}");
+            }
+
+            Check(loaded.MapY<corner.Y && loaded.Path is { Count:>0 } && empty.Path is { Count:>0 } &&
+                !(BlocksNext(loaded,empty) && BlocksNext(empty,loaded)),
+                $"The crews still contest the bend at tick {game.Tick}, " +
+                $"loaded ({loaded.MapX},{loaded.MapY}), empty ({empty.MapX},{empty.MapY})");
+
+            bool BlocksNext(Unit mover,Unit blocker)
+            {
+                var step=new Stride(mover.X,mover.Y,mover.Path!.Peek(),mover.Speed);
+                return RidgeFleet.Obstructs(blocker.X,blocker.Y,mover.X,mover.Y,step.X,step.Y,game.Gap(mover,blocker));
+            }
+            static bool OneStride(Unit worker,(double X,double Y) before)
+            {
+                double dx=worker.X-before.X,dy=worker.Y-before.Y;
+                double bound=(double)worker.Speed/Rate+2;
+                return dx*dx+dy*dy<=bound*bound;
+            }
+            static void Check(bool condition,string failure)
+            {
+                if(!condition) throw Scenario.Assertion(failure,
+                    "The loaded worker clears the recorded encounter through live travel with both legal claims");
+            }
+        }
+
         // Hold the selected bay out of a real loaded worker's retry. A
         // clear nearby lane must beat even the straight-line lower bound
         // for going around to the opposite door with that slot number.
@@ -457,11 +530,42 @@ namespace Crossing
             Require(conflict.AllActiveSeatsReady,"AI failed to recommit after a joint conflict");
         }
 
+        // Synthetic fork of the ordinary shared opening, before either crew blocked the bend.
+        private static void SharedHaulBoundary()
+        {
+            const string id="shared-opening-haul";
+            var dir=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
+            ScenarioCase.RequireUnlinked(dir);
+            var leaves=dir.GetFileSystemInfos();
+            if(leaves.Any(f=>(f.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0) ||
+                !leaves.Select(f=>f.Name).OrderBy(name=>name,StringComparer.Ordinal)
+                    .SequenceEqual(new[]{"original.rcm","source.json"}))
+                throw new InvalidDataException("Incomplete or unlisted shared opening boundary source.");
+            byte[] bytes=ScenarioFiles.Read(Path.Combine(dir.FullName,"original.rcm"),1<<20);
+            var expected=ScenarioFiles.Json(new
+            {
+                format=1,origin="simulator-generated",recipe=id,seed=68231,tick=388,
+                parent="ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned",applied=147,
+                archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
+            });
+            if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(dir.FullName,"source.json"),1<<20))!=expected)
+                throw new InvalidDataException("Changed shared opening boundary source.");
+            var cut=RecordedMatch.Read(bytes);
+            Require(!cut.Staged && cut.StartTick==388 && cut.EndTick==388 && cut.InputCount==0,
+                "Shared opening boundary must be a pure single-cursor cut");
+            var game=cut.Open(388,0).VerifiedGame;
+            using var evidence=Scenario.Record(game,origin:id);
+            Scenario.StartTimedGameplay(game);
+            Duel.CheckSharedHaulBoundary(game);
+            Console.WriteLine("PASS Shared opening bend from tick 388 through 420 with both active claims and paid cargo intact");
+        }
+
         internal static void RosterAIOrders() => Checks.RunFamilies("ROSTER_AI_ORDERS");
 
         internal static IEnumerable<Checks.Family> RosterAIOrderFamilies()
         {
             yield return new("ControllerReadiness",ControllerReadiness);
+            yield return new("SharedHaulBoundary",SharedHaulBoundary);
             yield return new("OpeningIncome",OpeningIncome);
             yield return new("RosterOpeningOrders",RosterOpeningOrders);
             yield return new("BotFocus",BotFocus);
