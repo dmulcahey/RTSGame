@@ -136,7 +136,7 @@ namespace Crossing
                 {
                     // Both destinations share the complete capture. The
                     // first consumer expands the retained inputs off-clock.
-                    var frozen=new Lazy<RecordedMatch>(match.Export);
+                    var frozen=new Lazy<RecordedMatch>(() => match.Export());
                     if (owner != null && game.AllActiveSeatsReady && game.Tick > 0 && !AbandonedSolo(match))
                     {
                         string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
@@ -152,7 +152,7 @@ namespace Crossing
             if (game.Winner != -1) owner?.Warn(DuelSession.ReplayUnavailable);
             if (directory == null) return;
             var prefix=recording.LastValidPrefix();
-            pending=Write(directory,new Lazy<RecordedMatch>(prefix.Export),
+            pending=Write(directory,new Lazy<RecordedMatch>(() => prefix.Export()),
                 $"Interrupted at tick {game.Tick}, input {recording.InputCount}. " +
                 $"Replay through tick {prefix.End.Tick}, input {prefix.End.Applied}. " +
                 $"Last checkpoint {recording.LastCheckpoint}. {recording.Error}",freeSpace);

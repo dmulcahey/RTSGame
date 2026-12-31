@@ -100,6 +100,9 @@ namespace Crossing
             internal RidgeDeployment? Deployment;
             internal RidgeRoster? Roster;
             internal RidgeMap.Layers.Origin? Terrain;
+            // A pair has no fixed deployment. Keep the decoded private layer,
+            // never the caller's occupied map, when its survey is reused.
+            internal RidgeMap? PairedTerrain;
             internal int Speed, PairedDraw;
         }
 
@@ -113,7 +116,7 @@ namespace Crossing
         }
 
         internal static int InspectCheckpoint(BinaryReader input,RidgeScaleSnapshot scale,
-            RidgeConfig? expectedRules,ref CheckpointIdentity opening)
+            RidgeConfig? expectedRules,ref CheckpointIdentity opening,RidgeMap? openingTerrain=null)
         {
             var io = new MatchStream(input);
             int version = Header(io,null,scale,out _,out int speed);
@@ -124,7 +127,7 @@ namespace Crossing
             {
                 opening.Roster=roster;
                 opening.Speed=speed;
-                opening.Terrain=new RidgeMap.Layers.Origin(io);
+                opening.Terrain=new RidgeMap.Layers.Origin(io,openingTerrain);
                 if(roster.Paired)
                 {
                     opening.PairedDraw=io.Number();
@@ -151,7 +154,9 @@ namespace Crossing
             // layout before the clock.
             if(!roster.Paired) ClockState(io,null,roster);
             if(originalRoster==null && starts!=null)
-                opening.Deployment=DeploymentFor(roster,opening.Terrain!.Restore(scale),rules,starts);
+                opening.Deployment=DeploymentFor(roster,opening.Terrain!.Restore(scale,openingTerrain),rules,starts);
+            else if(originalRoster==null && openingTerrain!=null)
+                opening.PairedTerrain=opening.Terrain!.Restore(scale,openingTerrain);
             return version;
         }
 

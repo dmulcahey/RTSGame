@@ -172,10 +172,11 @@ namespace Crossing
             return new BinaryReader(Savings==0 ? (Stream)source : new RecordedMatch.InflatedBody(source,StateBytes));
         }
 
-        internal int Inspect(RidgeScaleSnapshot scale,RidgeConfig? expectedRules,ref Duel.CheckpointIdentity opening)
+        internal int Inspect(RidgeScaleSnapshot scale,RidgeConfig? expectedRules,ref Duel.CheckpointIdentity opening,
+            RidgeMap? openingTerrain=null)
         {
             using var reader=Open();
-            return Duel.InspectCheckpoint(reader,scale,expectedRules,ref opening);
+            return Duel.InspectCheckpoint(reader,scale,expectedRules,ref opening,openingTerrain);
         }
 
         internal byte[] Digest()
@@ -958,7 +959,7 @@ namespace Crossing
             return Prefix(game.Tick,inputs.Count,current);
         }
 
-        public RecordedMatch Capture() => Freeze().Export();
+        public RecordedMatch Capture() => Freeze().Export(game.Participants.Paired ? null : game.CheckpointTerrain);
 
         // Implemented only by the checks assembly for explicitly scoped runs.
         partial void CheckFixtureComplete();

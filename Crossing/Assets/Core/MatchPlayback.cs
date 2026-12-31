@@ -255,7 +255,7 @@ namespace Crossing
 
         // Only a displayed, unsealed issue prefix may lack a final digest.
         // Manual saves and terminal exports carry the owner's exact digest.
-        internal RecordedMatch Export()
+        internal RecordedMatch Export(RidgeMap? openingTerrain=null)
         {
             var rows=packed ? MatchRecording.Snapshot(inputs) : inputs;
             var last=Marks[Marks.Count-1];
@@ -264,11 +264,12 @@ namespace Crossing
             Marks.CopyTo(marks);
             if(append)
             {
-                var hash=finalHash??MatchRecording.Fingerprint(Open(End).VerifiedGame);
+                var hash=finalHash??MatchRecording.Fingerprint(Open(End,openingTerrain).VerifiedGame);
                 marks[marks.Length-1]=new MatchMark(End.Tick,End.Applied,hash,null);
             }
             // Only a hash-only tail can have been appended above.
-            return new RecordedMatch(rows,marks,interval,frequency,Seed,openingStaged,Scale,Knowledge,Checkpoints);
+            return new RecordedMatch(rows,marks,interval,frequency,Seed,openingStaged,Scale,Knowledge,Checkpoints,
+                openingTerrain);
         }
     }
 
@@ -517,14 +518,15 @@ namespace Crossing
 
         internal RecordedMatch(MatchInputs inputs, MatchMark[] marks, int interval, int frequency, int? seed,
             bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null,
-            ReadOnlyMemory<int>? checkpoints=null)
+            ReadOnlyMemory<int>? checkpoints=null,RidgeMap? openingTerrain=null)
             : this(inputs,marks,interval,frequency,seed,stagedAtStart,scale??RidgeScale.Default,knowledge,
-                InspectOpening(marks[0],scale??RidgeScale.Default),checkpoints) { }
+                InspectOpening(marks[0],scale??RidgeScale.Default,openingTerrain),checkpoints) { }
 
-        private static (int Version,int Speed) InspectOpening(MatchMark mark,RidgeScaleSnapshot scale)
+        private static (int Version,int Speed) InspectOpening(MatchMark mark,RidgeScaleSnapshot scale,
+            RidgeMap? openingTerrain)
         {
             Duel.CheckpointIdentity opening=default;
-            int version=mark.Inspect(scale,null,ref opening);
+            int version=mark.Inspect(scale,null,ref opening,openingTerrain);
             return (version,opening.Speed);
         }
 

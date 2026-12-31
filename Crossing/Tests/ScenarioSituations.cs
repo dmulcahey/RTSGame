@@ -440,6 +440,16 @@ namespace Crossing
                 var other = survey.WithPrivateDeposits();
                 Require(field.Code == other.Code && field.SameSurvey(other) && !field.SameDeposits(other),
                     "Missing same-survey private-placement contrast.");
+                var paired = continued;
+                Require(paired.Timeline.Knowledge.WindowBytes == 0 && control.Participants.Paired,
+                    "The paired no-window control needs an ordinary founding history.");
+                var pairedBytes = paired.Encode();
+                var warmPair = RecordedMatch.Read(pairedBytes, field.Scale, out var detached, rules, field);
+                Require(detached != null && !ReferenceEquals(detached, field) && detached.SameDeposits(field) &&
+                    ReferenceEquals(detached.Survey, field.Survey) && warmPair.Encode().SequenceEqual(pairedBytes),
+                    "Paired replay must reconstruct its own private layer on the verified public survey.");
+                Reject<InvalidDataException>(() => RecordedMatch.Read(pairedBytes, field.Scale, out _, rules, other),
+                    "A paired archive borrowed an unrelated realization on the same survey.");
                 var reused = RecordedMatch.Read(original.Bytes, field.Scale, out var terrain);
                 Require(terrain != null && terrain.SameDeposits(field), "Decoded cut lost its verified private terrain.");
                 Reject<InvalidDataException>(() => reused.Timeline.Open(reused.Timeline.End, other),
@@ -457,6 +467,8 @@ namespace Crossing
                     .Fork(input, () => PaidOn(field, Side.FarShore)), "Published a swapped faction.");
                 Reject<InvalidDataException>(() => new Situation("r55/wrong-private", 1, Origin.Recorded)
                     .Fork(input, () => PaidOn(other)), "Published an independently realized private table.");
+                Reject<InvalidDataException>(() => RecordedMatch.Read(original.Bytes, control.Scale, out _,
+                    openingTerrain:other), "Warm archive accepted another private table on the same survey.");
                 Reject<InvalidDataException>(() => (original with { Terrain = other }).Restore(original.Key),
                     "The production reader accepted mismatched hidden deposits.");
                 Require(rules.TrySet(RidgeConfig.IndexOf("startAlloy"), 500, out var revised),
@@ -552,8 +564,10 @@ namespace Crossing
                 {
                     Require(source.Tick == 0 && source.Revision == 0 && source.StagedSource == staged,
                         "Opening knowledge control missed tick zero, revision zero or its source origin.");
-                    var cut = RecordedMatch.Read(recorder.Capture().Encode(), source.Scale, out var terrain,
-                        source.Config);
+                    var bytes = recorder.Capture().Encode();
+                    Require(bytes.SequenceEqual(recorder.Freeze().Export().Encode()),
+                        "Author terrain changed the independently exported recording.");
+                    var cut = RecordedMatch.Read(bytes, source.Scale, out var terrain, source.Config);
                     var window = cut.Timeline.Knowledge;
                     Require(cut.StartTick == 0 && cut.EndTick == 0 && cut.InputCount == 0 && cut.Staged == staged,
                         "Opening knowledge round trip changed the archive origin or cursor.");
@@ -571,6 +585,13 @@ namespace Crossing
                         "Opening terrain was not reused by a separate cursor.");
                     VerifyEquivalent("tick-zero opening", source, cold);
                     VerifyEquivalent("tick-zero opening with shared terrain", cold, shared);
+                    var sibling = RecordedMatch.Read(bytes, source.Scale, out var repeated, source.Config,
+                        openingTerrain:source.CheckpointTerrain);
+                    var restored = sibling.Timeline.Open(sibling.Timeline.End, repeated).VerifiedGame;
+                    Require(repeated != null && ReferenceEquals(repeated.Survey, source.CheckpointSurvey) &&
+                        !ReferenceEquals(repeated, source.CheckpointTerrain) && bytes.SequenceEqual(sibling.Encode()),
+                        "Sibling archive lost verified geography or retained the live private map.");
+                    VerifyEquivalent("warm archive and cold opening", cold, restored);
                 }
                 static Duel Begin(Duel game)
                 {

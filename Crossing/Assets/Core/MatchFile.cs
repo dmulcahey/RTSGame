@@ -419,10 +419,10 @@ namespace Crossing
         // The immediate caller can seed a separate cursor with the terrain
         // just validated during decoding. The archive retains no live world.
         internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, out RidgeMap? checkpointTerrain,
-            RidgeConfig? expectedRules = null)
+            RidgeConfig? expectedRules = null,RidgeMap? openingTerrain=null)
         {
             using var source=new MemoryStream(file,false);
-            return Read(source,scale,out checkpointTerrain,expectedRules);
+            return Read(source,scale,out checkpointTerrain,expectedRules,openingTerrain);
         }
 
         // A library slot contains a summary followed by the same envelope
@@ -475,7 +475,7 @@ namespace Crossing
         }
 
         private static RecordedMatch Read(Stream source,RidgeScaleSnapshot scale,out RidgeMap? checkpointTerrain,
-            RidgeConfig? expectedRules)
+            RidgeConfig? expectedRules,RidgeMap? openingTerrain=null)
         {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
             using var section=new ArchiveSection(source);
@@ -487,7 +487,7 @@ namespace Crossing
             byte flags=io.Byte();
             MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
             return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0,expanded,
-                out checkpointTerrain);
+                out checkpointTerrain,openingTerrain);
         }
 
         private static BinaryReader OpenBody(ArchiveSection section,BinaryReader reader,out long expanded)
@@ -593,7 +593,7 @@ namespace Crossing
 
         private static RecordedMatch ReadHistory(BinaryReader input, bool staged,
             RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window,long expanded,
-            out RidgeMap? checkpointTerrain)
+            out RidgeMap? checkpointTerrain,RidgeMap? openingTerrain)
         {
             int length = (int)input.BaseStream.Length;
             var io = new MatchStream(input);
@@ -638,14 +638,15 @@ namespace Crossing
                 MatchStream.Check(i > 0 || mark.HasState && applied == 0, "Incomplete opening checkpoint.");
                 if(mark.HasState)
                     MatchStream.Check(mark.Digest().SequenceEqual(hash) &&
-                        mark.Inspect(scale,i==0 ? expectedRules : null,ref opening)==Duel.StateFormat,
+                        mark.Inspect(scale,i==0 ? expectedRules : null,ref opening,
+                            i==0 ? openingTerrain : null)==Duel.StateFormat,
                         "Damaged or incompatible checkpoint.");
                 marks[i]=mark;
                 lastTick = tick;
                 lastPosition = applied;
             }
             MatchStream.Check(canonical==expanded,"Invalid expanded match size.");
-            var priorTerrain=opening.Deployment?.Map;
+            var priorTerrain=opening.Deployment?.Map??opening.PairedTerrain;
             checkpointTerrain=priorTerrain;
             var knowledge=window ? MatchKnowledge.ReadWindow(Exact(input,
                 checked((int)(input.BaseStream.Length-input.BaseStream.Position))),marks[0],scale,

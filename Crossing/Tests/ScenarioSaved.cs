@@ -144,9 +144,9 @@ namespace Crossing
                 }));
 
             private static (Duel Game, object Values, RecordedMatch Cut) ReadSaved(string id, string directory,
-                byte[]? original = null, byte[]? authored = null)
+                byte[]? original = null, byte[]? authored = null, RidgeMap? openingTerrain = null)
             {
-                try { return Decode(id, directory, original, authored); }
+                try { return Decode(id, directory, original, authored, openingTerrain); }
                 catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
                 {
                     throw new InvalidDataException($"Missing or malformed saved situation {id}.", error);
@@ -154,7 +154,7 @@ namespace Crossing
             }
 
             private static (Duel Game, object Values, RecordedMatch Cut) Decode(string id, string directory,
-                byte[]? original, byte[]? authored)
+                byte[]? original, byte[]? authored, RidgeMap? prior)
             {
                 var recipe = ResolveRecipe(id);
                 var folder = new DirectoryInfo(Path.GetFullPath(directory));
@@ -179,7 +179,7 @@ namespace Crossing
                     !metadata.RootElement.TryGetProperty("archiveSha256", out var sha) ||
                     sha.ValueKind != JsonValueKind.String || sha.GetString() != Hash(bytes))
                     throw new InvalidDataException($"Changed situation archive for {id}.");
-                var cut = RecordedMatch.Read(bytes, recipe.Scale?.Invoke() ?? RidgeScale.Default, out var openingTerrain);
+                var cut = RecordedMatch.Read(bytes, recipe.Scale?.Invoke() ?? RidgeScale.Default, out var openingTerrain, openingTerrain: prior);
                 if (cut.Staged && cut.StartTick == 0 && cut.InputCount == 0 && cut.Timeline.Knowledge.WindowBytes == 0)
                     throw new InvalidDataException($"Staged opening {id} lacks original seat knowledge.");
                 if (!source.SequenceEqual(Source(id, cut, bytes, inputs, expected)) ||
@@ -303,7 +303,8 @@ namespace Crossing
                 Console.WriteLine($"EQUIVALENT {key} branches={restored.Results.Count} commands={restored.Results.Sum(r => r.Commands)}");
             }
 
-            internal static (Duel Game, T Inputs) Load<T>(string id, bool startGameplay = true) where T : class
+            internal static (Duel Game, T Inputs) Load<T>(string id, bool startGameplay = true,
+                RidgeMap? openingTerrain = null) where T : class
             {
                 var recipe = ResolveRecipe(id);
                 if (recipe.Shape != typeof(T)) throw new InvalidDataException($"Wrong inputs for {id}.");
@@ -319,11 +320,16 @@ namespace Crossing
                 }
                 else
                 {
-                    var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id));
+                    var saved = ReadSaved(id, Path.Combine("Tests", "Fixtures", "Situations", id),
+                        openingTerrain: openingTerrain);
                     game = saved.Game;
                     values = saved.Values;
                     recording = Register(game, game.Continue(saved.Cut), id, game.CheckpointTerrain);
                 }
+                // The first sibling remains cold. On subsequent author runs
+                // preserve the same independent plan and deposit checks in replay.
+                if (run?.Author == true && openingTerrain != null && current.Value is Scenario active)
+                    active.matches.Single(t => ReferenceEquals(t.Capture, recording)).VerifiedTerrain = openingTerrain;
                 run?.Begin(id, game, values, recording);
                 if (startGameplay) Scenario.StartTimedGameplay(game);
                 return (game, (T)values);

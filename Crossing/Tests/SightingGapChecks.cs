@@ -2272,7 +2272,8 @@ namespace Crossing
                     int target,eye,active;
                     if(saved)
                     {
-                        var cut=Scenario.Situation.Load<MatchedSightInputs>(MatchedSightRecipe(sparse,variant));
+                        var cut=Scenario.Situation.Load<MatchedSightInputs>(MatchedSightRecipe(sparse,variant),
+                            startGameplay:false,openingTerrain:ground);
                         game=cut.Game;
                         (target,eye,active)=(cut.Inputs.Target,cut.Inputs.Eye,cut.Inputs.Active);
                         game.PrepareKnowledge();
@@ -2306,6 +2307,7 @@ namespace Crossing
                     Require(!game.CanSeeThrough(0,viewer) && game.CanSeeThrough(viewer,0)==grant &&
                         game.KnowsActor(viewer,target)==grant,"Missing unilateral sight control.");
                     if(!grant) continue;
+                    using var grantPlay=Scenario.TimedGameplay(game,MatchedSightRecipe(sparse,variant));
                     var held=game.View(viewer);
                     var frozen=SeatPacket(held);
                     var donor=Actor(game,viewer,eye);
