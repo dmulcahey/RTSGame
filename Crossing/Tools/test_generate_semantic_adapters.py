@@ -24,6 +24,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(runtime(OPS),(CATALOG.parents[1]/"Tests/ScenarioPreparationOperationCatalogue.g.cs").read_text())
     def test_generated_catalogue_current(self):
         self.assertEqual(changes(CATALOG.parents[2],CATALOG,OPS),{})
+        # The catalogue may still be legal after a wire tag edit. The
+        # runtime reader must change with it before this check passes.
+        doc=json.loads(CATALOG.read_text())
+        doc["operations"][0]["tag"]+="-altered"
+        with tempfile.TemporaryDirectory() as temp:
+            changed=Path(temp)/CATALOG.name
+            changed.write_text(json.dumps(doc))
+            stale=changes(CATALOG.parents[2],changed,load(changed))
+            self.assertIn("Crossing/Tests/ScenarioPreparationOperationCatalogue.g.cs",stale)
     def test_bad_signature(self):
         base=json.loads(CATALOG.read_text())
         for kind in ("duplicate","field","parameter","result","codec","unknown"):

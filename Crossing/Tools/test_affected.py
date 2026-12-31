@@ -61,7 +61,24 @@ class Routing(unittest.TestCase):
                 for name in expected:
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                         affected.selection([path], {}, {k: v for k, v in inventory.items() if k != name})
+        # Check both compiler inputs and the live consumer. A changed
+        # helper must still be routed to its original checks as well.
+        runtime = checks.inventory({"SCENARIOS": dict(execution="managed")})
+        adapters = "Tools/test_generate_semantic_adapters.py"
+        required = {"SCENARIOS", "Tools/test_scenario.py", adapters}
+        for path in ("Tools/preparation_operations.json", "Tools/generate_semantic_adapters.py",
+                     "Tests/ScenarioPreparationOperationCatalogue.g.cs", "Tests/ScenarioSemanticSetup.cs",
+                     "Tools/preparation_source.py", "Tests/RidgeShelterChecks.cs"):
+            with self.subTest(preparation=path):
+                plan = affected.selection(["Crossing/" + path], {}, runtime)
+                self.assertLessEqual(required, set(plan["checks"]))
+                if path.endswith("RidgeShelterChecks.cs"):
+                    self.assertIn("boundary", plan["areas"])
+                for name in required:
+                    with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+                        affected.selection([path], {}, {k: v for k, v in runtime.items() if k != name})
         prose = affected.selection(["Tests/SCENARIOS.md"], {}, inventory)
+        self.assertNotIn(adapters, prose["checks"])
         self.assertIn("skill-shell", prose["checks"])
         self.assertNotIn("scenario-examples", prose["checks"])
         both = affected.selection(["Tests/SCENARIOS.md", "Tools/scenario_examples.sh"], {}, inventory)

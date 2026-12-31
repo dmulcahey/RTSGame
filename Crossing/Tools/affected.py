@@ -15,6 +15,7 @@ from Atlas.evidence import revisions
 GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkdn", ".mdtxt", ".rmd", ".qmd"}
 EXAMPLES = "Tools/scenario_examples.sh"
 ROUTING = "Tools/affected.py"
+OPERATIONS = "Tools/preparation_operations.json"
 VERIFIER = "Crossing/" + ROUTING
 SKILLS = ".agents/skills/"
 SKILL_TESTS = {
@@ -71,6 +72,9 @@ def owner(path):
         return "synthetic"
     if path.startswith("Tests/Fixtures/PositionIssue/") or path == "Tests/PositionIssueFixture.cs":
         return "position issue"
+    if path in (OPERATIONS, "Tools/generate_semantic_adapters.py", "Tools/preparation_source.py",
+                "Tests/ScenarioPreparationOperationCatalogue.g.cs", "Tests/ScenarioSemanticSetup.cs"):
+        return "preparation"
     if path == EXAMPLES:
         return "examples"
     if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
@@ -189,6 +193,11 @@ def owner_checks(area, paths):
             required.update(VISUAL.get(path, ()))
         needs.append("Recheck affected private Atlas recipes and dependent views against their declared inputs. "
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
+    elif area == "preparation":
+        required.update(("SCENARIOS", "Tools/test_scenario.py", "Tools/test_generate_semantic_adapters.py"))
+        if "Tools/preparation_source.py" in paths:
+            required.update(("Tools/test_generate_preparation_markers.py",
+                             "Tools/test_generate_preparation_partitions.py"))
     elif area == "synthetic":
         required.update(("SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"))
         if any(p.startswith("Tests/Fixtures/Scenarios/position-issue-authority/") for p in paths):
@@ -276,6 +285,13 @@ def selection(changed, capabilities, items):
     by_area = {}
     for path in paths:
         by_area.setdefault(owner(path) or "boundary", []).append(path)
+    # A helper still owns its gameplay checks when the compiler also
+    # consumes its exact signature. Read the same catalogue as the adapter.
+    if any(p.startswith("Tests/") and p.endswith(".cs") for p in paths):
+        from generate_semantic_adapters import load
+        helpers = {op["signature"]["path"].removeprefix("Crossing/") for op in load(PROJECT / OPERATIONS)}
+        for helper in sorted(helpers.intersection(paths)):
+            by_area.setdefault("preparation", []).append(helper)
     required, tags, needs, unclassified = set(), {}, [], []
     for area, owned_paths in sorted(by_area.items()):
         if area == "boundary":
