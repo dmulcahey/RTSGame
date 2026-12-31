@@ -588,6 +588,18 @@
     ]
   },
   "managedProbeChildren": {
+    "DuelChecks.IndustrialHarvest": [
+      "mine-worker",
+      "industrial-west-sluice",
+      "industrial-west-blocked-sifter",
+      "industrial-west-sifter",
+      "industrial-east-sluice",
+      "industrial-east-sifter",
+      "industrial-standing-thimble",
+      "industrial-lethal-arrival",
+      "industrial-east-standing-thimble",
+      "industrial-east-lethal-arrival"
+    ],
     "DuelChecks.ScoutOrders": [
       "DuelChecks.ScoutOrders.PrivateLanding",
       "DuelChecks.ScoutOrders.Approaches.0",
@@ -3394,7 +3406,7 @@
     "scenario-examples/solo-admin": {"producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "283236d4b762b6418b2f7bffb78be5f3919f04e1c0bf4fcde4f29f3cab8cdc4f", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 86,
+    "eligibleCandidates": 96,
     "shortDirect": 89,
     "migratedEligible": ["GatherWhileCarrying/seat-0", "GatherWhileCarrying/seat-1"],
     "migratedShortDirect": ["FreightFieldActions", "ServiceFieldAction", "FellingQuery", "FormationQuery"],
@@ -3424,7 +3436,8 @@
       ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", ["PrivateLanding", "Approaches/seat-0", "Landing/seat-0", "Defended/seat-0", "Priority/seat-0", "Remembered/seat-0", "LegacyRemembered/seat-0", "Approaches/seat-1", "Landing/seat-1", "Defended/seat-1", "Priority/seat-1", "Remembered/seat-1", "LegacyRemembered/seat-1"], ["BlockedLanding/seat-0", "BlockedLanding/seat-1"]],
       ["case:public/SCENARIOS/DuelChecks.PowerCut", ["clinic/seat-0/doctrine-1", "clinic/seat-0/doctrine-2", "clinic/seat-1/doctrine-1", "clinic/seat-1/doctrine-2", "kiln/seat-0/doctrine-1", "kiln/seat-0/doctrine-2", "kiln/seat-1/doctrine-1", "kiln/seat-1/doctrine-2"], []],
       ["case:public/SCENARIOS/DuelChecks.BayTraffic", ["procession/seat-0", "procession/seat-1", "mover/seat-0", "mover/seat-1"], []],
-      ["case:public/SCENARIOS/DuelChecks.FactionDenial", ["normal/seat-0", "normal/seat-1", "fast/seat-0", "fast/seat-1"], []]
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", ["normal/seat-0", "normal/seat-1", "fast/seat-0", "fast/seat-1"], []],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", ["mine-worker", "industrial-west-sluice", "industrial-west-blocked-sifter", "industrial-west-sifter", "industrial-east-sluice", "industrial-east-sifter", "industrial-standing-thimble", "industrial-lethal-arrival", "industrial-east-standing-thimble", "industrial-east-lethal-arrival"], []]
     ],
     "childSelectors": [
       ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
@@ -3588,7 +3601,17 @@
       ["case:public/SCENARIOS/DuelChecks.FactionDenial", "normal/seat-0", "SCENARIOS.DuelChecks.FactionDenial.Normal.0"],
       ["case:public/SCENARIOS/DuelChecks.FactionDenial", "normal/seat-1", "SCENARIOS.DuelChecks.FactionDenial.Normal.1"],
       ["case:public/SCENARIOS/DuelChecks.FactionDenial", "fast/seat-0", "SCENARIOS.DuelChecks.FactionDenial.Fast.0"],
-      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "fast/seat-1", "SCENARIOS.DuelChecks.FactionDenial.Fast.1"]
+      ["case:public/SCENARIOS/DuelChecks.FactionDenial", "fast/seat-1", "SCENARIOS.DuelChecks.FactionDenial.Fast.1"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "mine-worker", "SCALE_HARVEST.mine-worker"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-west-sluice", "SCALE_HARVEST.industrial-west-sluice"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-west-blocked-sifter", "SCALE_HARVEST.industrial-west-blocked-sifter"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-west-sifter", "SCALE_HARVEST.industrial-west-sifter"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-east-sluice", "SCALE_HARVEST.industrial-east-sluice"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-east-sifter", "SCALE_HARVEST.industrial-east-sifter"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-standing-thimble", "SCALE_HARVEST.industrial-standing-thimble"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-lethal-arrival", "SCALE_HARVEST.industrial-lethal-arrival"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-east-standing-thimble", "SCALE_HARVEST.industrial-east-standing-thimble"],
+      ["case:public/SCALE_HARVEST/DuelChecks.IndustrialHarvest", "industrial-east-lethal-arrival", "SCALE_HARVEST.industrial-east-lethal-arrival"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

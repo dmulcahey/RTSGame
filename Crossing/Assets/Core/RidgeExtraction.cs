@@ -143,17 +143,28 @@ namespace Crossing
             // Straight distance bounds the rest, with stable ties in offer order.
             options.Sort();
             var departure=source==null && options.Count>0 ? v.Departure(mover) : null;
+            bool unsafeDeparture=false;
+            if(!risk && departure is RidgeSite departureRig)
+            {
+                // All real routes from inside the chute must reverse through
+                // exactly this first segment before selecting a destination.
+                // Use the normal authorized safety predicate on that segment.
+                var prefix=new Stack<(int X,int Y)>(1);
+                prefix.Push(ChuteExit(board,departureRig).Lead);
+                unsafeDeparture=!v.Safe(mover.Speed,mover.X,mover.Y,prefix);
+            }
             HarvestLeg best=default;
             double length=double.PositiveInfinity;
             bool blocked=false;
             foreach(var p in options)
             {
                 if(best.Path!=null && (p.RearBlocked!=blocked || p.Bound>=length*length)) break;
+                bool checkSafety=!risk && FrontierCampus.Applies(mover.X,mover.Y,p.X,p.Y);
+                if(checkSafety && unsafeDeparture) continue;
                 var path=v.Approach(board,mover,source,departure,p.X,p.Y);
                 if(path==null) continue;
                 double cost=RidgeStanding.RouteLength(mover.X,mover.Y,path);
-                if(cost>=length || !risk && FrontierCampus.Applies(mover.X,mover.Y,p.X,p.Y) &&
-                    !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
+                if(cost>=length || checkSafety && !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
                 length=cost;
                 blocked=p.RearBlocked;
                 best=new HarvestLeg(p.Host,p.Face,p.X,p.Y,path);
@@ -165,6 +176,12 @@ namespace Crossing
         // to enter the last leg straight, even after diverting around traffic.
         private static (int X,int Y) ChuteLead(RidgeSite rig,int gap) =>
             rig.ToWorld(0,(int)Math.Ceiling(Math.Sqrt(2)*gap)+2);
+
+        private static (int Gap,(int X,int Y) Lead) ChuteExit(RidgeMap board,RidgeSite rig)
+        {
+            int gap=board.Scale.Gap(rig.Kind,Hull.Thimble)+2;
+            return (gap,ChuteLead(rig,gap));
+        }
 
         internal static Stack<(int X,int Y)>? ToChute(Duel? game,RidgeMap board,RidgeSite rig,Hull kind,
             double x,double y,int tx,int ty,int heading,List<(int L,int T,int R,int B)>? traffic)
@@ -199,8 +216,7 @@ namespace Crossing
         internal static Stack<(int X,int Y)>? FromChute(Duel? game,RidgeMap board,RidgeSite rig,
             double x,double y,int heading,int tx,int ty,List<(int L,int T,int R,int B)>? traffic=null)
         {
-            int gap=board.Scale.Gap(rig.Kind,Hull.Thimble)+2;
-            var lead=ChuteLead(rig,gap);
+            var (gap,lead)=ChuteExit(board,rig);
             if(!RidgeHeading.SameAxis(RidgeConvoy.Bearing(lead.X-x,lead.Y-y),heading) ||
                 !RidgeConvoy.Clear(board,Hull.Thimble,x,y,lead.X,lead.Y,heading)) return null;
             var source=(rig.X-gap,rig.Y-gap,rig.X+gap,rig.Y+gap);

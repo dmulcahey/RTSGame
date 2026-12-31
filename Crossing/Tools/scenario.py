@@ -150,12 +150,13 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
                                      "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
                                      "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
-                                     "COMBAT_WIRE", "ENGAGEMENT",
+                                     "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT",
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial"),
-    "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders"),
+    "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
+                    "DuelChecks.IndustrialHarvest"),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
@@ -187,6 +188,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
                            "DuelChecks.FactionOpponent")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
+        if owner == "DuelChecks.IndustrialHarvest":
+            pattern = r"[a-z][a-z-]*"
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
                        or not re.fullmatch(pattern, name)

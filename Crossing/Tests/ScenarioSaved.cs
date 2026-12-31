@@ -220,6 +220,26 @@ namespace Crossing
                     "Occupied allied Worker group before the first shared March", DuelChecks.AtSharedFormationCut));
                 recipes.Add("roster-team-delegated-orders", Define(DuelChecks.AuthorDelegatedOrders,
                     "Two deployed Patrols before delegated Attack and queue boundary", DuelChecks.AtDelegatedOrdersCut));
+                recipes.Add("industrial-mine-worker", Define(DuelChecks.AuthorIndustrialMineWorker,
+                    "Committed worker at witnessed inland ore before measurement or extraction", DuelChecks.AtIndustrialMineWorkerCut,
+                    historyInputs:3, verifyHistory:DuelChecks.VerifyIndustrialMineWorkerHistory));
+                foreach (string id in DuelChecks.IndustrialCollectorSituations)
+                    recipes.Add(id, Define(() => DuelChecks.AuthorIndustrialCollector(id),
+                        "Surveyed mine and paid trained collector before the first extraction order",
+                        (d, x) => DuelChecks.AtIndustrialCollectorCut(d, x, id),
+                        historyInputs: DuelChecks.IndustrialCollectorHistoryCount(id),
+                        verifyHistory: (d, cut) => DuelChecks.VerifyIndustrialCollectorHistory(d, cut, id)));
+                recipes.Add("industrial-standing-thimble", Define(() => DuelChecks.AuthorIndustrialLate(rare:false),
+                    "Certified Thimble before surveying alloy, after the prior rare deliveries",
+                    (d,x) => DuelChecks.AtIndustrialLateCut(d,x,rare:false)));
+                recipes.Add("industrial-lethal-arrival", Define(() => DuelChecks.AuthorIndustrialLate(rare:true),
+                    "Sluice loaded for its last approach to the surviving yard before hostile orders",
+                    (d,x) => DuelChecks.AtIndustrialLateCut(d,x,rare:true)));
+                recipes.Add("industrial-east-standing-reroute", Define(DuelChecks.AuthorEastIndustrialReroute,
+                    "Loaded east Thimble before destruction of its assigned paid receiver", DuelChecks.AtEastIndustrialRerouteCut));
+                recipes.Add("industrial-east-lethal-arrival", Define(() => DuelChecks.AuthorIndustrialLate(rare:true, seat:1),
+                    "East Sluice loaded for its last approach to the surviving yard before hostile orders",
+                    (d,x) => DuelChecks.AtIndustrialLateCut(d,x,rare:true, seat:1)));
                 recipes.Add("combat-wire-thimble-service", Define(DuelChecks.AuthorCombatWireThimbleService,
                     "Damaged Thimble at a cold workshop entrance before Repair", DuelChecks.AtCombatWireThimbleServiceCut));
                 recipes.Add("combat-wire-transit-ready", Define(DuelChecks.AuthorCombatWireTransit,

@@ -59,6 +59,8 @@ internal static partial class Checks
     // Keep these parameterized delegates stable for validation of both seat
     // branches. They capture only immutable seat numbers, never a live duel.
     private static readonly Family[] ScoutCases = DuelChecks.ScoutOrderFamilies().ToArray();
+    private static readonly Family[] IndustrialCases =
+        FromProbe(DuelChecks.IndustrialHarvest, DuelChecks.IndustrialHarvestFamilies()).ToArray();
 
     private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
         .Concat(DuelChecks.PowerCutFamilies()).ToArray();
@@ -68,7 +70,7 @@ internal static partial class Checks
     private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch
     {
         "SCENARIOS" => ProjectCases.Concat(DenialCases),
-        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases),
+        "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases),
         "RIDGE_OPENINGS" => OpponentCases,
         _ => Array.Empty<Family>()
     };
@@ -85,7 +87,7 @@ internal static partial class Checks
         DuelChecks.EscortBoundaryUnsafe,
         DuelChecks.TacticalVolley,
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
-        DuelChecks.IndustrialHarvest, DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
+        DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
         DuelChecks.FabricationChecks,
         DuelChecks.Endings, DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
         DuelChecks.RaidRecovery
@@ -328,7 +330,8 @@ internal static partial class Checks
         new("ACTIVE_ROSTER", Policy.ExplicitRecorder, "movement combat network interface", DuelChecks.ActiveRosterChecks),
         new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", ScaleOpening, () => DuelChecks.OpeningDeliveryFamilies()),
-        new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.IndustrialHarvest),
+        new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", () => RunFamilies("SCALE_HARVEST"),
+            () => IndustrialCases),
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("TRACE_REQUIRED", Policy.ExplicitRecorder, "movement", ScenarioHarnessChecks.RequiredControlRetention),
         new("SYNTHETIC_INPUT", Policy.Managed, "production", DuelChecks.CheckoutFixtures),

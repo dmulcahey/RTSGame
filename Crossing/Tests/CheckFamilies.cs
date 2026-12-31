@@ -108,6 +108,12 @@ internal static partial class Checks
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
+        if (suite is "RIDGE_ROLES" or "SCALE_HARVEST")
+        {
+            if (IndustrialCases.Any(expected => !families.Contains(expected)) ||
+                (suite == "SCALE_HARVEST" && families.Length != IndustrialCases.Length))
+                throw new InvalidDataException("A collector case lost or exchanged its source, hull or admission.");
+        }
         IEnumerable<Action>? probes=suite switch
         {
             "SCENARIOS" => ScenarioProbes(),
@@ -151,6 +157,13 @@ internal static partial class Checks
                     Reject(suite, cases.Where(f => f.Finish != finish).ToArray());
                 ValidateFamilies(suite, cases.Select(f => f.Finish == true ? f with { Name = "Renamed" } : f)
                     .Append(new Family("Added", () => { })).ToArray());
+            }
+            if (suite is "RIDGE_ROLES" or "SCALE_HARVEST")
+            {
+                var open = cases.Single(c => c.Name == "industrial-west-sifter");
+                var blocked = cases.Single(c => c.Name == "industrial-west-blocked-sifter");
+                Reject(suite, cases.Where(c => c != open).ToArray());
+                Reject(suite, cases.Select(c => c == open ? c with { Test = blocked.Test } : c).ToArray());
             }
             if (suite == "RIDGE_ROLES")
             {

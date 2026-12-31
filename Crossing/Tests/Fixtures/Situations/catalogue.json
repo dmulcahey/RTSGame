@@ -268,6 +268,36 @@
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
     ],
+    "RIDGE_ROLES.industrial-east-lethal-arrival": [
+      "industrial-east-lethal-arrival"
+    ],
+    "RIDGE_ROLES.industrial-east-sifter": [
+      "industrial-east-sifter"
+    ],
+    "RIDGE_ROLES.industrial-east-sluice": [
+      "industrial-east-sluice"
+    ],
+    "RIDGE_ROLES.industrial-east-standing-thimble": [
+      "industrial-east-standing-reroute"
+    ],
+    "RIDGE_ROLES.industrial-lethal-arrival": [
+      "industrial-lethal-arrival"
+    ],
+    "RIDGE_ROLES.industrial-standing-thimble": [
+      "industrial-standing-thimble"
+    ],
+    "RIDGE_ROLES.industrial-west-blocked-sifter": [
+      "industrial-west-blocked-sifter"
+    ],
+    "RIDGE_ROLES.industrial-west-sifter": [
+      "industrial-west-sifter"
+    ],
+    "RIDGE_ROLES.industrial-west-sluice": [
+      "industrial-west-sluice"
+    ],
+    "RIDGE_ROLES.mine-worker": [
+      "industrial-mine-worker"
+    ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -385,8 +415,50 @@
     "RULE_PREREQUISITES.StudyQuote": [
       "prerequisite-study-quote"
     ],
+    "SCALE.IndustrialHarvest": [
+      "industrial-mine-worker",
+      "industrial-west-sluice",
+      "industrial-west-blocked-sifter",
+      "industrial-west-sifter",
+      "industrial-east-sluice",
+      "industrial-east-sifter",
+      "industrial-standing-thimble",
+      "industrial-lethal-arrival",
+      "industrial-east-standing-reroute",
+      "industrial-east-lethal-arrival"
+    ],
     "SCALE.ScaledCapacityChecks": [
       "capacity-labs"
+    ],
+    "SCALE_HARVEST.industrial-east-lethal-arrival": [
+      "industrial-east-lethal-arrival"
+    ],
+    "SCALE_HARVEST.industrial-east-sifter": [
+      "industrial-east-sifter"
+    ],
+    "SCALE_HARVEST.industrial-east-sluice": [
+      "industrial-east-sluice"
+    ],
+    "SCALE_HARVEST.industrial-east-standing-thimble": [
+      "industrial-east-standing-reroute"
+    ],
+    "SCALE_HARVEST.industrial-lethal-arrival": [
+      "industrial-lethal-arrival"
+    ],
+    "SCALE_HARVEST.industrial-standing-thimble": [
+      "industrial-standing-thimble"
+    ],
+    "SCALE_HARVEST.industrial-west-blocked-sifter": [
+      "industrial-west-blocked-sifter"
+    ],
+    "SCALE_HARVEST.industrial-west-sifter": [
+      "industrial-west-sifter"
+    ],
+    "SCALE_HARVEST.industrial-west-sluice": [
+      "industrial-west-sluice"
+    ],
+    "SCALE_HARVEST.mine-worker": [
+      "industrial-mine-worker"
     ],
     "SCENARIOS.DuelChecks.BayTraffic.Mover.0": [
       "bay-traffic-0-mover"
