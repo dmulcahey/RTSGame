@@ -3976,21 +3976,37 @@ internal sealed class SharedRouteChecks
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
         // A cliff or tree sends the march through the terrain solver before
         // the corner search. Only the staged cut should obstruct this lane.
-        var survey=game.View(1).Layout;
+        var survey=game.TestTravelDeposits(1);
         var home=survey.Pad(game.View(1).HomePad);
-        int cy=home.Y;
-        (int Centre,int Start,int Goal) DeliveryLane()
+        const int leg=6000,cutDepth=1400;
+        (int Centre,int Start,int Goal,int Y) DeliveryLane()
         {
+            // The hidden home draw changes which shoulder is buildable. Keep
+            // the 12 m trip and allow a worker-width shift along either side.
+            int wall=survey.Scale.Wall(Hull.Worker),stride=2*wall+1;
+            int around=cutDepth+wall+1;
+            int distance=survey.Scale.Gap(Hull.Sifter,Hull.Thimble);
+            int arrival=(int)Math.Ceiling(Math.Sqrt(2)*distance)+2;
+            foreach(int y in new[]{home.Y,home.Y-stride,home.Y+stride})
+            for(int offset=0;offset<=leg;offset+=stride)
+            foreach(int delta in offset==0 ? new[]{0} : new[]{offset,-offset})
             foreach(int side in new[]{1,-1})
             {
-                int centre=home.X+side*16000,start=centre+side*6000,goal=centre-side*6000;
-                if(RidgeConvoy.Clear(survey,Hull.Worker,start,cy,goal,cy)) return (centre,start,goal);
+                int centre=home.X+side*(16000+delta),start=centre+side*leg,goal=centre-side*leg;
+                if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y) ||
+                    !RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y-arrival)) continue;
+                foreach(int laneY in new[]{y-around,y+around})
+                    if(RidgeConvoy.Clear(survey,Hull.Worker,start,y,start,laneY) &&
+                        RidgeConvoy.Clear(survey,Hull.Worker,start,laneY,goal,laneY) &&
+                        RidgeConvoy.Clear(survey,Hull.Worker,goal,laneY,goal,y))
+                        return (centre,start,goal,y);
             }
-            throw new InvalidOperationException("Missing clear 12 m delivery lane beside the home base");
+            throw new InvalidOperationException($"Missing clear 12 m delivery lane at {home.X},{home.Y} on {survey.Code}");
         }
         var lane=DeliveryLane();
+        int cy=lane.Y;
         int worker=game.StageScaleActor(1,Hull.Worker,(lane.Start,cy));
-        var (hostCut,cut)=game.StageRouteCut(1,lane.Centre,cy);
+        var (hostCut,cut)=game.StageRouteCut(1,lane.Centre,cy,cutDepth);
         try
         {
             game.StageRouteCutReport(1,cut);
