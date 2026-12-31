@@ -8,8 +8,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // A full report must exercise sight. Only starting a scout's
-        // service can legitimately need new observations during the order.
+        // A full report exercises sight. Preview uses that report alone.
+        // Only an accepted change to scout service can change optics.
         internal void CheckCrewOperations(int seat,Hull kind)
         {
             int depth=ScreenDistance(kind,Config.EdgeDepth);
@@ -30,12 +30,28 @@ namespace Crossing
                 PrepareKnowledge();
                 grid.Probes=0;
                 var view=RidgeView(seat);
+                int reportProbes=grid.Probes;
                 var actor=view.Units.Single(c=>c.Id==u.Id);
                 bool offered=RidgeActions.Need(view,actor,order)=="";
-                if(grid.Probes==0) throw new InvalidOperationException("Missing report sight control");
+                if(reportProbes==0 || grid.Probes!=reportProbes)
+                    throw new InvalidOperationException("Missing report sight or preview repeated its work");
+                bool stopping=legal && kind==Hull.Scout && op==FieldOp.StandDown;
+                long full=KnowledgeWork.Full, origins=KnowledgeIndexWork.Origins;
                 grid.Probes=0;
                 bool accepted=Apply(seat,order);
-                if(grid.Probes!=0 && !(legal && op==FieldOp.Service))
+                if(stopping)
+                {
+                    int sight=Config.Sight(kind), gain=Config.OpticsPercent;
+                    int fit=view.Fit==RidgeAdvance.Optics ? gain : 0;
+                    int light=RidgeTactics.Light(Config,Tick);
+                    int withService=RidgeTactics.Lit((sight*(100+fit+gain)+50)/100,light);
+                    int withoutService=RidgeTactics.Lit((sight*(100+fit)+50)/100,light);
+                    if(withService<=withoutService || RidgeAdvance.Sight(view,actor)!=withService ||
+                        FieldSensor(u).Radius!=withoutService || KnowledgeWork.Full!=full ||
+                        KnowledgeIndexWork.Origins!=origins+1)
+                        throw new InvalidOperationException("Scout stand-down did not replace only its changed sight origin");
+                }
+                else if(grid.Probes!=0 && !(legal && op==FieldOp.Service))
                     throw new InvalidOperationException($"{kind} {op} target={target} flags={flags} " +
                         $"state={actor.State} expected={legal} accepted={accepted} surveyed the field in {grid.Probes} probes");
                 var expected=legal ? (op==start ? start : FieldOp.None) : actor.Detail.Mode;
