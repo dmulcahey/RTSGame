@@ -25,7 +25,21 @@ namespace Crossing
         {
             public const int Thickness=1227;
             public readonly int X,Y,TX,TY,HalfWidth,StartHeight,EndHeight;
-            private long Square=>(long)(TX-X)*(TX-X)+(long)(TY-Y)*(TY-Y);
+            private long Square
+            {
+                get
+                {
+                    long dx=(long)TX-X,dy=(long)TY-Y;
+                    return checked(dx*dx+dy*dy);
+                }
+            }
+            internal bool HasRoomForBreach=>Square>4L*BrokenLip*BrokenLip;
+
+            // The current passage record orders the endpoints by X and slices
+            // surviving sections on the integral X grid. Each section needs
+            // positive projected length after its lip is removed.
+            internal bool FitsBrokenSections=>HasRoomForBreach && ((long)TX-X)/2>BrokenLip;
+
             internal double Length=>Math.Sqrt(Square);
             internal double Cos=>(TX-X)/Length;
             internal double Sin=>(TY-Y)/Length;

@@ -19,7 +19,7 @@ namespace Crossing
         // Use the full surveyed shoulder, not a particular seat's obstacles.
         // A field installation does not grade a new road underneath a crew.
         private bool SupportedPair(in TidalSpan deck)=>
-            deck.TX-deck.X>2*BrokenLip &&
+            deck.FitsBrokenSections &&
             Contains(deck.X,deck.Y,BridgeHalfWidth) && Contains(deck.TX,deck.TY,BridgeHalfWidth) &&
             Math.Abs((long)deck.EndHeight-deck.StartHeight)*ReliefPitch<=
                 Math.Min(RoadRise,TurnGrade(Hull.Thimble))*deck.Length && FieldProfile(deck);

@@ -97,7 +97,7 @@ namespace Crossing
             var linked=new HashSet<(int,int)>();
             bool Fits(TidalSpan trial)
             {
-                if((trial.TX-trial.X)/2<=BrokenLip) return false;
+                if(!trial.FitsBrokenSections) return false;
                 var body=new BridgeBody(trial,BridgeHalfWidth);
                 foreach(var installed in tidalSpans)
                     if(body.Meets(new BridgeBody(installed,Math.Max(BridgeHalfWidth,installed.HalfWidth)))) return false;
