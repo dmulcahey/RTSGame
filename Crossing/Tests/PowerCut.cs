@@ -88,10 +88,9 @@ namespace Crossing
                 {
                     var setup = Start(far: false);
                     using var source = RecordProject(setup);
-                    Require(setup.Apply(0, Ready) && setup.Apply(1, Ready), "Clinic readiness");
-                    var (x, y) = CivicGround(setup.View(seat), 28000, 18000,
-                        (Hull.Clinic, -12500, 0), (Hull.Clinic, 12500, 0),
-                        (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000));
+                    Require(setup.Apply(0, Ready) && setup.Apply(1, Ready) && setup.AllActiveSeatsReady,
+                        "Clinic readiness");
+                    var (x, y) = PowerCutGround(setup, seat, far: false);
                     int clinic = setup.CivicFixture(seat, Hull.Clinic, x - 12500, y);
                     int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
                     Compare(setup, source, Shift);
@@ -172,7 +171,8 @@ namespace Crossing
                 {
                     var setup = Start(far: true);
                     using var source = RecordProject(setup);
-                    Require(setup.Apply(0, Ready) && setup.Apply(1, Ready), "Kiln readiness");
+                    Require(setup.Apply(0, Ready) && setup.Apply(1, Ready) && setup.AllActiveSeatsReady,
+                        "Kiln readiness");
                     // Use the surveyed home footprint for the fixed cooling slot.
                     // ReachOrders covers travel to a separate prime berth.
                     var opening = setup.View(seat);
@@ -182,7 +182,7 @@ namespace Crossing
                     var live = setup.View(seat);
                     Require(live.HomeWorks.Online && live.HomeWorks.Committed && RidgeActions.FarCooling(live) == 1,
                         "Commissioned kiln needs one fixed cooling slot");
-                    var (x, y) = KilnGround(live);
+                    var (x, y) = PowerCutGround(setup, seat, far: true);
                     int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
                     Compare(setup, source, Kiln);
 
@@ -248,6 +248,45 @@ namespace Crossing
                 Clinics();
                 Cooling();
             }
+        }
+
+        private static (int X, int Y) PowerCutGround(Duel game, int seat, bool far)
+        {
+            var ground = game.OccupiedFixtureGround;
+            int home = game.View(seat).HomePad;
+            Hull site = far ? Hull.Workshop : Hull.Clinic;
+            Hull support = far ? Hull.Radiator : Hull.Depot;
+            foreach (var (x, y) in ground.MainlandSites(home))
+            {
+                int halfWidth = far ? 22000 : 28000;
+                var service = new RidgeSite(-999, seat, Hull.Worker, x, y, halfWidth, 18000, scale: ground.Scale);
+                if (!ground.SiteObstaclesClear(service) ||
+                    !ground.GroundBox(x, y, service.HalfX, service.HalfY, ground.TurnGrade(Hull.Worker)))
+                    continue;
+                var first = new RidgeSite(0, seat, site, x - 12500, y, scale: ground.Scale);
+                var second = new RidgeSite(0, seat, site, x + 12500, y, scale: ground.Scale);
+                var lab = new RidgeSite(0, seat, Hull.Depot, x - 10000, y + 21000, scale: ground.Scale);
+                var reserve = new RidgeSite(0, seat, support, x + 10000, y + 21000, scale: ground.Scale);
+                // Check the same occupied authority as CivicFixture. The seat
+                // report omits obstacles, and the lab follows the first clinic.
+                var fixtures = new[] { first, second, lab, reserve };
+                if (fixtures.Any(fixture => !ground.Fits(fixture)) ||
+                    fixtures.Where((fixture, index) => fixtures.Take(index).Any(fixture.Overlaps)).Any())
+                    continue;
+
+                if (!far)
+                {
+                    var completed = ground.WithSites(ground.Structures.Concat(fixtures).ToArray(), ground.Supports);
+                    var door = first.Approach(0);
+                    bool Stand(Hull kind, int px, int py) =>
+                        game.OpenProjectStand(kind, px, py) && RidgeConvoy.Fits(completed, kind, px, py);
+                    if (!Stand(Hull.Worker, door.X, door.Y) || !Stand(Hull.Worker, x - 12500, y - 12500) ||
+                        !Stand(Hull.Worker, x - 18000, y - 12500) || !Stand(Hull.Scout, x - 25500, y - 4000))
+                        continue;
+                }
+                return (x, y);
+            }
+            throw new InvalidOperationException($"No supported power-cut fixture on {ground.Code} for seat {seat}, {site}");
         }
     }
 }
