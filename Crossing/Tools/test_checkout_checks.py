@@ -101,9 +101,18 @@ class Dispatch(unittest.TestCase):
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (185, 96, 89))
+                         (806, 466, 340))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (185, 0, 0, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (185, 0, 621, False))
+        # A whole-suite pass has no per-predicate timing. Both restored and
+        # procedural cases remain due until their own invocation is bound.
+        leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
+        for root, predicate in (("SCENARIOS/DuelChecks.ActorStateChecks", "packed-workshop"),
+                                ("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
+                                ("WATCH_PRESSURE/DuelChecks.WatchPressure", "HeldVolleys/installed-reserve")):
+            case = leaves["case:public/" + root, predicate]
+            self.assertIsNone(case["selector"])
+            self.assertEqual(case["execution"], "unbound")
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
