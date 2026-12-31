@@ -173,6 +173,60 @@ namespace Crossing
             return false;
         }
 
+        // A nearby guard can pivot its sight around a lip without reaching
+        // a full shoulder on the worker-centred ring. Search only its local
+        // swept approaches on the same authorized map, at escort cadence.
+        private bool TryEscortSidestep(Unit guard, Unit worker, RidgeMap plan, (int X,int Y) next,
+            double heading, int interval)
+        {
+            if (guard.Speed <= 0 || !RidgeConvoy.Clear(plan, worker.Kind, worker.X, worker.Y, next.X, next.Y))
+                return false;
+            int clearance = Gap(guard, worker) + 2;
+            int cadence = Math.Max(1, (guard.Speed * interval + Rate - 1) / Rate);
+            int limit = Math.Max(cadence, clearance);
+            long leash = (long)Config.EscortGap * Config.EscortGap;
+            int wx = worker.MapX, wy = worker.MapY;
+            double stride = (double)guard.Speed / Rate;
+            const int directions = 16;
+            Span<(int X,int Y)> route = stackalloc (int,int)[1];
+            for (int offset = cadence;; offset = Math.Min(limit, offset + cadence))
+            {
+                for (int i = 0; i < directions; i++)
+                {
+                    double angle = heading + i * (2 * Math.PI / directions);
+                    int px = Round(guard.X + offset * Math.Cos(angle));
+                    int py = Round(guard.Y + offset * Math.Sin(angle));
+                    if (RidgeSpan(wx,wy,px,py) > leash ||
+                        RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,px,py,clearance) ||
+                        RidgeFleet.Obstructs(px,py,worker.X,worker.Y,next.X,next.Y,clearance) ||
+                        !plan.FireLine(px,py,wx,wy) || !plan.FireLine(px,py,next.X,next.Y) ||
+                        !RidgeConvoy.Clear(plan, guard.Kind, guard.X, guard.Y, px, py) || Assigned(guard, px, py)) continue;
+
+                    // Keep the carrier in sight at each ordinary guard
+                    // position on the straight approach to this offset.
+                    double dx = px - guard.X, dy = py - guard.Y;
+                    double length = Math.Sqrt(dx*dx + dy*dy);
+                    bool screened = true;
+                    for (double step = stride; step < length; step += stride)
+                    {
+                        if (plan.FireLine(Round(guard.X + dx*step/length),Round(guard.Y + dy*step/length),wx,wy))
+                            continue;
+                        screened = false;
+                        break;
+                    }
+                    if (!screened || !SafeTrip(guard,new RouteSteps((px,py),null,1),guard.MapX,guard.MapY)) continue;
+                    route[0] = (px,py);
+                    guard.SetPreparedPath(route);
+                    guard.TargetX = px;
+                    guard.TargetY = py;
+                    guard.State = Work.Move;
+                    guard.Standby = Standby.Ready;
+                    return true;
+                }
+                if (offset == limit) return false;
+            }
+        }
+
         private void FollowEscort(Unit guard, Unit target)
         {
             int x = target.MapX, y = target.MapY;
@@ -237,6 +291,12 @@ namespace Crossing
             bool unsafeTrip = false;
             long reach2 = (long)Config.EscortGap * Config.EscortGap;
             bool screening = convoy && Distance2(guard, x, y) <= reach2;
+            if (!direct && screening && blind)
+            {
+                var next = EscortPreview(target, 1);
+                if (!plan.FireLine(guard.MapX,guard.MapY,next.X,next.Y) &&
+                    TryEscortSidestep(guard,target,plan,next,heading,interval)) return;
+            }
             const int slots = 16;
             // At a turnaround in a one-wide loading aisle, take point
             // straight ahead, then around a bend before trying either side.
