@@ -47,7 +47,7 @@ namespace Crossing
 
         private void SaveMatch()
         {
-            if(!CanSaveMatch || view==null) return;
+            if(!CanSaveMatch || view==null || !PlannedNotice()) return;
             string title=matchName.Trim();
             session!.Save(title.Length==0 ? DefaultSaveName(view) : title, planning ? plans : null);
             matchName=lastSave="";

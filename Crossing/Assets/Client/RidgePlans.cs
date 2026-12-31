@@ -49,14 +49,16 @@ namespace Crossing
 
         private readonly List<PlanRow> plans=new List<PlanRow>(PlanRow.Limit);
         private long planVersion;
-        private bool planning,addingPlan,resumeRequested;
+        private bool planning,resumeRequested;
+        private PlanRow? pendingGesture;
         private int planSent,planSkipped;
         private Directive plannedResume;
 
         private void ClearPlans()
         {
             if (planning) adminPending=null;
-            planning=addingPlan=resumeRequested=false;
+            planning=resumeRequested=false;
+            pendingGesture=null;
             planSent=planSkipped=0;
             plannedResume=default;
             planVersion++;
@@ -85,7 +87,7 @@ namespace Crossing
         {
             var v=view;
             if (v==null || !SoloAdmin(v) || !CanCommand || !v.Paused || resumeRequested) return false;
-            if (addingPlan) PlannedNotice();
+            if (!PlannedNotice()) return false;
             var batch=new List<Directive>();
             int skipped=0;
             foreach (var plan in plans)
@@ -127,6 +129,8 @@ namespace Crossing
         {
             var v=view;
             if (v==null || !SoloAdmin(v) || !CanCommand || !v.Paused || resumeRequested) return false;
+            if (pendingGesture!=null && (pendingGesture.Orders[0].Action!=order.Action || pendingGesture.Orders.Exists(d=>d.Unit==order.Unit)) &&
+                !PlannedNotice()) return false;
             if (order.Action==Maneuver.CancelJob && CancellationPlanned(order.Unit,order.X)) return false;
             if ((order.Action is Maneuver.Research or Maneuver.CancelResearch) &&
                 plans.Exists(p=>p.Orders.Exists(d=>d.Action==order.Action &&
@@ -134,85 +138,32 @@ namespace Crossing
             { Notice("Remove the pending research order before changing it."); return false; }
             if ((order.Action is Maneuver.Engineer or Maneuver.SiteBridge) && PlannedEngineer(order.X)>0)
             { Notice("Remove the earlier bridge order before changing workers."); return false; }
-            if (addingPlan && plans[plans.Count-1].Orders.Exists(d=>d.Unit==order.Unit || d.Action!=order.Action))
-                PlannedNotice();
-            int used=0;
-            foreach (var item in plans) used+=item.Orders.Count;
-            bool extend=addingPlan && plans.Count>0 && plans[plans.Count-1].Orders[0].Action==order.Action;
-            bool canReplace=ReplacesRoute(order);
-            if (!canReplace && (used>=RidgeCapacity.Command.Orders || !extend && plans.Count>=PlanRow.Limit))
-            {
-                // Never leave a partially staged formation on the list.
-                if (extend) plans.RemoveAt(plans.Count-1);
-                addingPlan=false;
-                Notice("Plan full. Remove an order or resume before adding this command.");
-                return false;
-            }
-            if (!extend) plans.Add(new PlanRow { Revision=v.ConfigRevision,
+            pendingGesture ??= new PlanRow { Revision=v.ConfigRevision,
                 Foundation=order.Action==Maneuver.Build ? RidgeBuilding(v,order.X)?.Id ?? 0 :
                     order.Action==Maneuver.CancelResearch &&
                     RidgeSelection.Find(v,order.Unit) is Contact lab ? RidgeAdvance.StudyAt(v,lab).Id :
                     order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0 ?
-                    v.PackedBuildingId(RidgeSelection.Find(v,order.Unit)) : 0 });
-            plans[plans.Count-1].Orders.Add(order);
-            planVersion++;
-            addingPlan=true;
+                    v.PackedBuildingId(RidgeSelection.Find(v,order.Unit)) : 0 };
+            pendingGesture.Orders.Add(order);
             return true;
         }
 
-        private static bool RouteOrder(Maneuver action) => RidgeSiting.IsPlacement(action) ||
-            action is Maneuver.March or Maneuver.Land or Maneuver.Gather or Maneuver.ResumeSite or
-            Maneuver.Build or Maneuver.Attack or Maneuver.Shelter or Maneuver.Repair or Maneuver.Recover or
-            Maneuver.Breach or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
-
-        private static bool PlannedRoute(Directive order) => RouteOrder(order.Action) ||
-            order.Action==Maneuver.SiteWorks || order.Action==Maneuver.Found && order.Unit!=0 ||
-            order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0;
-
-        private static bool ReplacesRoute(Directive order) =>
-            (order.Flags&OrderFlags.Append)==0 && (PlannedRoute(order) || order.Action==Maneuver.Stop);
-
-        private void PlannedNotice()
+        private bool RefusePlanGesture(string reason)
         {
-            if (!addingPlan) return;
-            addingPlan=false;
-            if (!MergePlan(plans,out int replaced))
-            { Notice("Plan full. Earlier orders kept. Remove an order or resume first."); return; }
-            Notice(replaced>0 ? $"Replaced {replaced} earlier routes   ·   {plans.Count} pending" :
-                $"Plan {plans.Count} pending   ·   {Shortcut(RidgeKey.Plan)} sends your orders and resumes.");
+            pendingGesture=null;
+            Notice(reason);
+            return false;
         }
 
-        // Append preserves every earlier leg for that ID. A replacement
-        // can reclaim a full plan slot only if it empties its old row.
-        private static bool MergePlan(List<PlanRow> plans,out int replaced)
+        private bool PlannedNotice()
         {
-            var newest=plans[plans.Count-1].Orders;
-            replaced=0;
-            if (ReplacesRoute(newest[0]))
-            {
-                var actors=new HashSet<int>();
-                foreach (var next in newest) actors.Add(next.Unit);
-                bool Replace(Directive previous) =>
-                    PlannedRoute(previous) && actors.Contains(previous.Unit);
-                int slots=1,orders=newest.Count;
-                for (int i=plans.Count-2;i>=0;i--)
-                {
-                    int keep=0;
-                    foreach (var prior in plans[i].Orders) if (!Replace(prior)) keep++;
-                    if (keep>0) { slots++; orders+=keep; }
-                }
-                if (slots>PlanRow.Limit || orders>RidgeCapacity.Command.Orders)
-                {
-                    plans.RemoveAt(plans.Count-1);
-                    return false;
-                }
-                for (int i=plans.Count-2;i>=0;i--)
-                {
-                    var older=plans[i].Orders;
-                    replaced+=older.RemoveAll(Replace);
-                    if (older.Count==0) plans.RemoveAt(i);
-                }
-            }
+            if (pendingGesture==null) return true;
+            if (view==null || !PlanRow.TryMerge(plans,pendingGesture,view.Layout.Scale.Profile.PlanBudget,out int replaced))
+                return RefusePlanGesture("Plan full. This order was not added. Remove an order or resume.");
+            pendingGesture=null;
+            planVersion++;
+            Notice(replaced>0 ? $"Replaced {replaced} earlier routes   ·   {plans.Count} pending" :
+                $"Plan {plans.Count} pending   ·   {Shortcut(RidgeKey.Plan)} sends your orders and resumes.");
             return true;
         }
 
@@ -221,7 +172,7 @@ namespace Crossing
             if (!planning || !CanCommand || (uint)index>=plans.Count) return;
             plans.RemoveAt(index);
             planVersion++;
-            addingPlan=false;
+            pendingGesture=null;
             painted=Sheet.None;
             Notice($"Removed order {index+1}   ·   {plans.Count} pending.");
         }

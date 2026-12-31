@@ -101,11 +101,11 @@ namespace Crossing
                 aimHeading??0,Travel);
             string reason=CampusReport.Preview(v,d.Unit,x,y,d.Heading);
             if(reason.Length!=0) { Notice(reason); return false; }
-            if(!Send(d)) return false;
+            if(!Send(d) || planning && !PlannedNotice()) return false;
             ClearCampusSite();
             ResetAim();
             painted=Sheet.None;
-            if (planning) { PlannedNotice(); return true; }
+            if (planning) return true;
             campusRequest=d;
             Acknowledge(d.Unit==0?"Foundry move requested.":$"Plant requested for worker #{d.Unit}.");
             campusNotice=message;

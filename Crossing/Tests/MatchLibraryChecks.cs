@@ -952,8 +952,37 @@ namespace Crossing
             finally { temporary.Delete(true); }
         }
 
+        private static void PendingGestureChecks()
+        {
+            static Directive March(int id,bool append=false) =>
+                new Directive(Maneuver.March,id,-81000,2300,flags:OrderFlags.Direct |
+                    (append ? OrderFlags.Append : OrderFlags.None));
+            var first=new PlanRow {Orders={March(5),March(6)}};
+            var next=new PlanRow {Orders={March(6,true)}};
+            var rows=new List<PlanRow> {first,next};
+            var saved=PlanRow.Encode(rows);
+            // One replacement reclaims one order. The other member cannot
+            // fit. Neither the earlier route nor the appended leg may change.
+            var extra=new PlanRow {Orders={March(5),March(7)}};
+            Require(!PlanRow.TryMerge(rows,extra,3,out int removed) && removed==0 &&
+                PlanRow.Encode(rows).SequenceEqual(saved), "Rejected formation changed its predecessors");
+            Require(!PlanRow.TryMerge(rows,new PlanRow {Orders={March(6,true)}},3,out removed) &&
+                removed==0 && PlanRow.Encode(rows).SequenceEqual(saved), "Append reclaimed an earlier route");
+            Require(PlanRow.TryMerge(rows,extra,4,out removed) && removed==1 &&
+                rows.SequenceEqual(new[]{first,next,extra}) && first.Orders.SequenceEqual(new[]{March(6)}) &&
+                next.Orders.Single().Equals(March(6,true)), "Replacement changed a different member");
+            var stop=new PlanRow {Orders={new Directive(Maneuver.Stop,6)}};
+            Require(PlanRow.TryMerge(rows,stop,3,out removed) && removed==2 &&
+                rows.SequenceEqual(new[]{extra,stop}), "Stop did not replace both legs");
+            var restored=PlanRow.Read(new BinaryReader(new MemoryStream(PlanRow.Encode(rows))));
+            Require(restored.Length==2 && restored[0].Orders.SequenceEqual(new[]{March(5),March(7)}) &&
+                restored[1].Orders.Single().Equals(new Directive(Maneuver.Stop,6)), "Plan merge did not survive storage");
+            Console.WriteLine("Verified whole pending gestures, replacements, appended legs, refusal and restore");
+        }
+
         internal static void MatchLibraryChecks()
         {
+            PendingGestureChecks();
             static void Reject<T>(Action action, string label) where T : Exception
             {
                 try { action(); }

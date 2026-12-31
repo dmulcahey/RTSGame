@@ -277,7 +277,7 @@ namespace Crossing
             if(watch!=null || view==null || ridge==null) return;
             if(order.Action!=Maneuver.March)
             {
-                if(ReplacesRoute(order)) marchIntent.Remove(order.Unit);
+                if(PlanRow.ReplacesRoute(order)) marchIntent.Remove(order.Unit);
                 return;
             }
             var actor=RidgeSelection.Find(view,order.Unit);

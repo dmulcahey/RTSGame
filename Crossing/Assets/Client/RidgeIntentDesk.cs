@@ -86,12 +86,13 @@ namespace Crossing
                 if (planning)
                     foreach (var row in plans)
                         foreach (var d in row.Orders)
-                            if (d.Unit==order.Unit && (PlannedRoute(d) || d.Action==Maneuver.Stop))
+                            if (d.Unit==order.Unit && (PlanRow.PlannedRoute(d) || d.Action==Maneuver.Stop))
                                 pending=(d.Flags&OrderFlags.Append)!=0 ? pending+1 : 0;
                 if (pending>=DirectiveCodec.QueueLimit)
                 {
-                    if (addingPlan) { plans.RemoveAt(plans.Count-1); addingPlan=false; }
-                    Notice($"Queue full for #{order.Unit}. Replace its route or stop it first.");
+                    string reason=$"Queue full for #{order.Unit}. Replace its route or stop it first.";
+                    if (planning) return RefusePlanGesture(reason+" This gesture was not added.");
+                    Notice(reason);
                     return false;
                 }
             }

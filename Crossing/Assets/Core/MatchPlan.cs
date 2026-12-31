@@ -23,6 +23,55 @@ namespace Crossing
             action is not (Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Step or
                 Maneuver.Pause or Maneuver.FoundHome or Maneuver.Commit or Maneuver.Concede);
 
+        private static bool RouteOrder(Maneuver action) => RidgeSiting.IsPlacement(action) ||
+            action is Maneuver.March or Maneuver.Land or Maneuver.Gather or Maneuver.ResumeSite or
+            Maneuver.Build or Maneuver.Attack or Maneuver.Shelter or Maneuver.Repair or Maneuver.Recover or
+            Maneuver.Breach or Maneuver.Engineer or Maneuver.SiteBridge or Maneuver.Escort or Maneuver.Resupply or Maneuver.ClearSite;
+
+        public static bool PlannedRoute(Directive order) => RouteOrder(order.Action) ||
+            order.Action==Maneuver.SiteWorks || order.Action==Maneuver.Found && order.Unit!=0 ||
+            order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0;
+
+        public static bool ReplacesRoute(Directive order) =>
+            (order.Flags&OrderFlags.Append)==0 && (PlannedRoute(order) || order.Action==Maneuver.Stop);
+
+        // The player edits one gesture at a time. Only commit a whole gesture
+        // if its surviving rows can be saved and submitted on this profile.
+        public static bool TryMerge(List<PlanRow> committed,PlanRow gesture,int budget,out int replaced)
+        {
+            replaced=0;
+            int limit=Math.Min(budget,RidgeCapacity.Command.Orders);
+            if (gesture.Orders.Count==0 || gesture.Orders.Count>limit ||
+                gesture.Revision<0 || gesture.Foundation<0 || committed.Contains(gesture)) return false;
+            var actors=new HashSet<int>();
+            foreach (var order in gesture.Orders)
+            {
+                if (!Valid(order) || order.Action!=gesture.Orders[0].Action) return false;
+                // Appended legs never replace the actor's earlier route.
+                if (ReplacesRoute(order)) actors.Add(order.Unit);
+            }
+            bool Replace(Directive prior) => actors.Contains(prior.Unit) && PlannedRoute(prior);
+            int remaining=limit-gesture.Orders.Count,rows=1;
+            foreach (var row in committed)
+            {
+                int kept=row.Orders.Count;
+                if (actors.Count!=0)
+                    foreach (var prior in row.Orders)
+                        if (Replace(prior)) kept--;
+                if (kept>0 && (++rows>Limit || kept>remaining)) return false;
+                remaining-=kept;
+            }
+            if (actors.Count!=0)
+                for (int i=committed.Count-1;i>=0;i--)
+                {
+                    var orders=committed[i].Orders;
+                    replaced+=orders.RemoveAll(Replace);
+                    if (orders.Count==0) committed.RemoveAt(i);
+                }
+            committed.Add(gesture);
+            return true;
+        }
+
         private static void Check(bool ok)
         {
             if(!ok) throw new InvalidDataException("Invalid private plan.");

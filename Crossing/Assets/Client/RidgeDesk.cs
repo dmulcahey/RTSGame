@@ -518,7 +518,7 @@ namespace Crossing
                 ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,
                     planning ? null : SendFormation,localSettings,route)
                 : RidgeOrders.Issue(v,selected,order,SendIntent,preferences:localSettings,route:route);
-            if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return false;
+            if (n<order.Eligible && planning && pendingGesture==null && (message,until)!=priorNotice) return false;
             if (n==0)
             {
                 // A full private plan or failed send supplies a specific reason.
@@ -531,6 +531,7 @@ namespace Crossing
                         "No orders sent. Check the selection and target.");
                 return false;
             }
+            if (planning && !PlannedNotice()) return false;
             placement=null;
             ResetAim();
             fieldGesture=FieldGesture.Context;
@@ -627,7 +628,7 @@ namespace Crossing
 
         private void RidgeInput(Vector2 pointer)
         {
-            addingPlan=false;
+            if (!PlannedNotice()) return;
             var v=view;
             if (KeyboardInput()) return;
             pointer=Pointer;
