@@ -489,42 +489,128 @@ namespace Crossing
             Console.WriteLine("PASS rejected changed held step, decision and fixture results");
         }
 
+        private const int ControllerHistorySeed=68231;
+        private static readonly string[] ControllerHistoryModes={"normal","wide-base","slow-guard"};
+        private static readonly Lazy<RidgeScaleSnapshot> ControllerHistoryWideScale=
+            new(() => RidgeScale.Default.With(new RidgeScaleEdit("CU-Base",width:16010)));
+        internal sealed record ControllerHistoryInputs(string Mode,int Tick,int Applied,int ChangedWithoutOrders);
+
+        internal static RidgeScaleSnapshot ControllerHistoryScale(string mode) => mode switch
+        {
+            "normal" or "slow-guard" => RidgeScale.Default,
+            "wide-base" => ControllerHistoryWideScale.Value,
+            _ => throw new ArgumentException("Unknown controller history arm.",nameof(mode)),
+        };
+
+        private static int ControllerHistorySpeed(string mode) =>
+            mode=="slow-guard" ? Duel.GuardProjectileSpeed.Min : Duel.GuardProjectileSpeed.Initial;
+
+        private static RidgeConfig ControllerHistoryRules() =>
+            CapacityRules(("thinkTicks",60),("reactionTicks",15));
+
+        private sealed class ControllerHistoryProgress
+        {
+            private readonly byte[][] prior=new byte[RidgeCapacity.PairedSeats][];
+            internal int ChangedWithoutOrders { get; private set; }
+
+            internal void Observe(int seat,byte[] state,bool quiet)
+            {
+                if(quiet && prior[seat]!=null && !state.SequenceEqual(prior[seat])) ++ChangedWithoutOrders;
+                prior[seat]=state;
+            }
+
+            internal static ControllerHistoryProgress FromPrefix(int count,Func<int,MatchInput> read)
+            {
+                var progress=new ControllerHistoryProgress();
+                MatchInput? previous=null;
+                for(int i=0;i<count;i++)
+                {
+                    var input=read(i);
+                    if(input.Origin==InputOrigin.Decision)
+                    {
+                        bool issued=previous is MatchInput order && order.Origin==InputOrigin.Controller &&
+                            order.Tick==input.Tick && order.Seat==input.Seat;
+                        progress.Observe(input.Seat,input.Data!,quiet:!issued);
+                    }
+                    previous=input;
+                }
+                return progress;
+            }
+        }
+
+        private static void PlayControllerHistory(Duel game,MatchRecording recording,ControllerHistoryProgress? progress)
+        {
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                int first=recording.InputCount;
+                game.Think(seat);
+                if(progress==null || recording.InputCount==first) continue;
+                var input=recording.Input(recording.InputCount-1);
+                if(input.Origin!=InputOrigin.Decision) continue;
+                var state=game.OpponentBytes(seat);
+                Require(input.Seat==seat && state.SequenceEqual(input.Data!), "Live controller snapshot drift");
+                progress.Observe(seat,state,quiet:recording.InputCount==first+1);
+            }
+            game.Step();
+        }
+
+        internal static (Duel Game,ControllerHistoryInputs Inputs) AuthorControllerHistory(string mode)
+        {
+            var scale=ControllerHistoryScale(mode);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(ControllerHistorySeed).WithScale(scale));
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,ControllerHistoryRules(),false,survey,
+                guardProjectileSpeed:ControllerHistorySpeed(mode));
+            var recording=Scenario.Record(game,MatchRecording.DefaultSnapshotEvery,MatchRecording.DefaultFingerprintEvery,
+                seed:ControllerHistorySeed);
+            var progress=new ControllerHistoryProgress();
+            for(int tick=0;tick<MatchRecording.DefaultSnapshotEvery;tick++) PlayControllerHistory(game,recording,progress);
+            return (game,new ControllerHistoryInputs(mode,game.Tick,recording.InputCount,progress.ChangedWithoutOrders));
+        }
+
+        internal static bool AtControllerHistoryCut(Duel game,ControllerHistoryInputs inputs,string mode) =>
+            inputs.Mode==mode && inputs.Tick==MatchRecording.DefaultSnapshotEvery && game.Tick==inputs.Tick &&
+            inputs.Applied>0 && inputs.ChangedWithoutOrders>=0 && game.SourceSeed==ControllerHistorySeed &&
+            game.Map==Arena.Ridge && !game.StagedSource && !game.Solo && !game.Paused && game.AllActiveSeatsReady &&
+            game.Winner==RidgeOutcome.Playing && game.Participants.SameAs(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) &&
+            game.Config.Equals(ControllerHistoryRules()) && game.Scale.PhysicalRevision==ControllerHistoryScale(mode).PhysicalRevision &&
+            game.GuardSpeedMmPerSecond==ControllerHistorySpeed(mode) &&
+            game.CheckpointTerrain.MatchesDraw(ControllerHistorySeed,false,game.Config.CoverCount);
+
+        internal static void VerifyControllerHistoryPrefix(Duel game,RecordedMatch tape,string mode)
+        {
+            var last=tape.Marks[^1];
+            Require(!tape.Staged && tape.Seed==ControllerHistorySeed && tape.StartTick==0 &&
+                tape.EndTick==game.Tick && tape.CheckpointCount==2 && last.HasState &&
+                last.Tick==game.Tick && last.Applied==tape.InputCount &&
+                tape.SnapshotEvery==MatchRecording.DefaultSnapshotEvery &&
+                tape.FingerprintEvery==MatchRecording.DefaultFingerprintEvery &&
+                tape.Scale.PhysicalRevision==ControllerHistoryScale(mode).PhysicalRevision &&
+                tape.GuardSpeedMmPerSecond==ControllerHistorySpeed(mode) &&
+                tape.Inputs.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision),
+                "Controller setup lost its exact first checkpoint or input history");
+            Require(tape.InputCount>RidgeCapacity.PairedSeats,"Controller setup did not reach its real decisions");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=tape.Input(seat);
+                Require(ready.Tick==0 && ready.Seat==seat && ready.Origin==InputOrigin.Controller &&
+                    ready.Accepted && ready.Order.Same(Ready),"Controller deployment order changed");
+            }
+        }
+
         internal static void ControllerHistory()
         {
-            const int seed = 68231;
-            var rules = CapacityRules(("thinkTicks", 60), ("reactionTicks", 15));
-            var survey = RidgeMap.Generate(seed);
             // Exercise default dimensions, a distinct physical revision and a
             // launch speed edit under the same current controller protocol.
-            foreach (var (scale, speed) in new[] {
-                (RidgeScale.Default, Duel.GuardProjectileSpeed.Initial),
-                (RidgeScale.Default.With(new RidgeScaleEdit("CU-Base", width:16010)), Duel.GuardProjectileSpeed.Initial),
-                (RidgeScale.Default, Duel.GuardProjectileSpeed.Min) })
+            foreach(string mode in ControllerHistoryModes)
             {
-                var map = survey.WithScale(scale);
-                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, false, map,
-                    guardProjectileSpeed:speed);
-                using var recording = game.Record(seed:seed);
-                int changedWithoutOrders = 0;
-                var prior = new byte[RidgeCapacity.PairedSeats][];
-                void Play(Duel d)
-                {
-                    for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
-                    {
-                        int first = recording.InputCount;
-                        d.Think(seat);
-                        if (d != game || recording.InputCount == first) continue;
-                        var input = recording.Input(recording.InputCount - 1);
-                        if (input.Origin != InputOrigin.Decision) continue;
-                        var state = d.OpponentBytes(seat);
-                        Require(input.Seat == seat && state.SequenceEqual(input.Data!), "Live controller snapshot drift");
-                        if (recording.InputCount == first + 1 && prior[seat] != null &&
-                            !state.SequenceEqual(prior[seat])) ++changedWithoutOrders;
-                        prior[seat] = state;
-                    }
-                    d.Step();
-                }
-                for (int tick = 0; tick < MatchRecording.DefaultSnapshotEvery; ++tick) Play(game);
+                var (game,inputs)=Scenario.Situation.Load<ControllerHistoryInputs>("controller-history-"+mode,
+                    startGameplay:false);
+                using var recording=game.Recording!;
+                var scale=game.Scale;
+                int speed=ControllerHistorySpeed(mode);
+                var progress=ControllerHistoryProgress.FromPrefix(recording.InputCount,recording.Input);
+                Require(recording.InputCount==inputs.Applied && progress.ChangedWithoutOrders==inputs.ChangedWithoutOrders,
+                    "Controller continuation lost its exact prior decisions or quiet memory changes");
                 var bytes = CheckedArchive(recording.Capture());
                 var history = RecordedMatch.Decode(bytes, scale);
                 history.Verify();
@@ -534,10 +620,13 @@ namespace Crossing
                 var fork = history.Fork(history.EndTick);
                 using var loaded = fork.Continue(history);
                 Require(loaded.Capture().Encode().SequenceEqual(bytes), "History changed on Continue");
-                for (int t = 0; t < MatchRecording.DefaultSnapshotEvery; ++t)
+                // Preserve the original Think and Step interleaving across independent worlds.
+                for(int t=0;t<MatchRecording.DefaultSnapshotEvery;t++)
                 {
-                    Play(game);
-                    Play(fork);
+                    using(Scenario.TimedGameplay(game,$"controller-{mode}-source-{t}"))
+                        PlayControllerHistory(game,recording,progress);
+                    using(Scenario.TimedGameplay(fork,$"controller-{mode}-continued-{t}"))
+                        PlayControllerHistory(fork,loaded,null);
                 }
                 var end = recording.Capture();
                 var file = end.Encode();
@@ -553,19 +642,22 @@ namespace Crossing
                 int inputWidth = RecordedMatch.InputBytes + DirectiveCodec.Size;
                 int budget = full + end.InputCount * inputWidth +
                     end.Marks.Sum(m => RecordedMatch.MarkBytes + (m.State?.Length ?? 0));
-                Require(changedWithoutOrders > 0 && blocks.Length < decisions.Length && retained < full &&
+                Require(progress.ChangedWithoutOrders > 0 && blocks.Length < decisions.Length && retained < full &&
                     decisions.Select(i => end.Input(i).Data).Distinct().Count() == decisions.Length &&
                     decisions.All(i => !ReferenceEquals(end.Input(i).Data, recording.ControllerBlock(i))) &&
                     decisions.Where(i => i < history.InputCount).All(i =>
                         !ReferenceEquals(history.Input(i).Data, loaded.ControllerBlock(i))) &&
                     recording.CapturedBytes == budget && loaded.CapturedBytes == budget,
                     "Missing idle memory, mutable alias, unchanged storage or incorrect canonical cost");
-                Console.WriteLine($"PASS v{history.SourceVersion} speed {speed} {decisions.Length} decisions, {changedWithoutOrders} changed " +
+                Console.WriteLine($"PASS v{history.SourceVersion} speed {speed} {decisions.Length} decisions, {progress.ChangedWithoutOrders} changed " +
                     $"without orders, {full} canonical, {retained} retained in {blocks.Length} blocks");
                 Console.WriteLine($"Controller v{history.SourceVersion} prior {RecordedMatch.Hex(MatchRecording.Fingerprint(bytes))} " +
                     $"complete {RecordedMatch.Hex(MatchRecording.Fingerprint(file))}");
-                Play(game);
-                Play(game);
+                using(Scenario.TimedGameplay(game,$"controller-{mode}-unsealed"))
+                {
+                    PlayControllerHistory(game,recording,progress);
+                    PlayControllerHistory(game,recording,progress);
+                }
                 Require(recording.InputCount > end.InputCount, "Expected unsealed decision");
                 RejectControllerChanges(recording, end.InputCount, decisions, file);
                 recording.Dispose();

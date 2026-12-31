@@ -60,6 +60,12 @@ namespace Crossing
                             if (!DuelChecks.AtTimelineHistory(cut, interval, tick))
                                 throw new InvalidDataException("Changed timeline readiness or checkpoint cadence.");
                         }));
+                foreach (string mode in new[] { "normal", "wide-base", "slow-guard" })
+                    recipes.Add($"controller-history-{mode}", Define(() => DuelChecks.AuthorControllerHistory(mode),
+                        "Original controller history through its first scheduled checkpoint",
+                        (d, x) => DuelChecks.AtControllerHistoryCut(d, x, mode),
+                        verifyHistory: (d, tape) => DuelChecks.VerifyControllerHistoryPrefix(d, tape, mode),
+                        scale: () => DuelChecks.ControllerHistoryScale(mode), historyCursor: x => x.Applied));
                 recipes.Add("packet-deposit-projection", Define(PacketChangeChecks.AuthorDepositProjection,
                     "Before projecting private deposits to the observer", PacketChangeChecks.AtDepositProjectionCut));
                 recipes.Add("packet-production", Define(PacketChangeChecks.AuthorProduction,

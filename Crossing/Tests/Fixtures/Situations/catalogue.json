@@ -472,6 +472,11 @@
     "SCENARIOS.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
     ],
+    "SCENARIOS.DuelChecks.ControllerHistory": [
+      "controller-history-normal",
+      "controller-history-wide-base",
+      "controller-history-slow-guard"
+    ],
     "SCENARIOS.DuelChecks.FactionDenial.Fast.0": [
       "faction-denial-fast-0"
     ],
