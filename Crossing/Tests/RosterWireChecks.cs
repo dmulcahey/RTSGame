@@ -1121,8 +1121,12 @@ namespace Crossing
             var first=Read(full,null)!;
             Require(full[0]==DuelTransport.Gzip && receiver.Acknowledge==1 &&
                 bytes.SequenceEqual(SeatPacket(first)),"last seat anchor changed disclosure");
-            var all=new RidgeWatch(game).Observe(RidgeWatch.All);
-            Require(all.IsAllSeatsObserver,"missing local full report");
+            // Open the local audience on a detached copy of this exact world.
+            // An active private recorder must never acquire an all-seat audience.
+            var observer=game.CaptureCheckpoint().Restore();
+            var all=new RidgeWatch(observer).Observe(RidgeWatch.All);
+            Require(all.IsAllSeatsObserver && all.Tick==opening.Tick && !game.CanWatch,
+                "Local full report missing or attached to a private recorder");
             Reject(()=>Frame(all,2),"local full observation");
             Reject(()=>Frame(foreign,2,sender,1),"sender changed participant");
             Reject(()=>Read(Frame(foreign,2),first),"receiver changed participant");
