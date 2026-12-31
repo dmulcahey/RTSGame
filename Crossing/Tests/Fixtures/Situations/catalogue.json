@@ -576,6 +576,20 @@
       "roster-ai-ready-mixed",
       "roster-ai-ready-conflict"
     ],
+    "ROSTER_AI_ORDERS.OpeningIncome.IndependentAssigned": [
+      "roster-ai-income-independent-assigned"
+    ],
+    "ROSTER_AI_ORDERS.OpeningIncome.IndependentReversed": [
+      "roster-ai-income-independent-reversed",
+      "roster-ai-income-independent-assigned"
+    ],
+    "ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned": [
+      "roster-ai-income-shared-assigned"
+    ],
+    "ROSTER_AI_ORDERS.OpeningIncome.SharedReversed": [
+      "roster-ai-income-shared-reversed",
+      "roster-ai-income-shared-assigned"
+    ],
     "ROSTER_AI_ORDERS.RosterOpeningOrders": [
       "roster-ai-opening-guard",
       "roster-ai-opening-bots",

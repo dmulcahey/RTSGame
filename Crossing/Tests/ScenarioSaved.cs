@@ -310,6 +310,12 @@ namespace Crossing
                 recipes.Add("sight-volley-gap", Define(DuelChecks.AuthorSightVolley,
                     "Staged repair volley before its first launch with the original service order", DuelChecks.AtSightVolleyCut,
                     historyInputs:2, verifyHistory:DuelChecks.VerifySightVolleyHistory));
+                foreach (bool shared in new[] { false, true })
+                    foreach (bool reversed in new[] { false, true })
+                        recipes.Add($"roster-ai-income-{(shared ? "shared" : "independent")}-{(reversed ? "reversed" : "assigned")}",
+                            Define(() => DuelChecks.AuthorRosterAiIncome(shared, reversed),
+                                "Occupied survey before any opening controller decision",
+                                (d, x) => DuelChecks.AtRosterAiIncomeCut(d, x, shared, reversed)));
                 foreach (string mode in new[] { "solo", "mixed", "conflict" })
                     recipes.Add($"roster-ai-ready-{mode}", Define(() => DuelChecks.AuthorRosterAiReadiness(mode),
                         "Before the first Ready controller decision", (d, x) => DuelChecks.AtRosterAiReadinessCut(d, x, mode)));

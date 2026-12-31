@@ -336,77 +336,37 @@ namespace Crossing
                 private readonly int local;
                 private readonly (int Node,int Lanes,int X,int Y) shared;
 
-                // Predict traffic only from allied bodies and yards visible on this
-                // report. Other players' home choices, orders, destinations
-                // and retained claims are private even when a worker is seen.
-                // The known pickup row is horizontal. Start at the end away
-                // from neighbouring yards and leave them room to work.
+                private readonly PickupFrontage homeFrontage;
+
+                // Visible workers influence the number of shifts, independently
+                // of the physical frontage or its receiving apron. An allied
+                // yard stays shared after our first payout even if its crew
+                // is temporarily out of sight.
                 private (int Node,int Lanes,int X,int Y) HomeTraffic()
                 {
-                    if(view.Paired || view.HomePad<0 || plan.Base==null ||
-                        (view.FriendlyMask & ~(1<<view.Seat))==0) return default;
+                    if(!homeFrontage.Shared) return default;
                     int node=HomeNode(view.HomePad);
                     if(!seams.Contains(node)) return default;
                     var deposit=view.Layout.Site(node);
-                    if(Distance(plan.Base,deposit.X,deposit.Y)>Squared(RidgeHomestead.Radius)) return default;
+                    uint neighbours=homeFrontage.Yards&~(1u<<view.Seat);
                     Span<int> hands=stackalloc int[RidgeCapacity.Participants];
-                    Span<long> across=stackalloc long[RidgeCapacity.Participants];
-                    hands.Clear(); across.Clear();
-                    int receiver=0,west=0,near=0;
-                    var centre=view.Layout.PickupAt(node,SlotCount/2);
-                    long reach=Distance(plan.Base,centre.X,centre.Y);
-                    foreach(var c in view.Units)
+                    hands.Clear();
+                    if(view.Delivered!=0)
+                        foreach(var body in view.Units)
+                            if(body.Kind==Hull.Worker && (neighbours&(1u<<body.Seat))!=0 &&
+                                Distance(body,deposit.X,deposit.Y)<=Squared(RidgeHomestead.Radius))
+                                hands[body.Seat]++;
+                    int lanes=SlotCount,share=0;
+                    int allowance=(SlotCount+homeFrontage.YardCount-1)/homeFrontage.YardCount;
+                    for(uint seats=neighbours;seats!=0;)
                     {
-                        if(c.Seat==view.Seat || c.Kind is not (Hull.Worker or Hull.Base) ||
-                            !view.Friendly(c.Seat) || Distance(c,deposit.X,deposit.Y)>Squared(RidgeHomestead.Radius))
-                            continue;
-                        if(c.Kind==Hull.Worker)
-                        {
-                            hands[c.Seat]++;
-                            across[c.Seat]+=c.X;
-                            continue;
-                        }
-                        // Workers can still be behind a visible allied yard.
-                        // Use its approach while shuttles move, breaking ties
-                        // by position, never by seat or decision order.
-                        int bit=1<<c.Seat;
-                        if((receiver&bit)!=0) continue;
-                        receiver|=bit;
-                        bool leftSide=c.X<plan.Base.X || c.X==plan.Base.X && c.Y<plan.Base.Y;
-                        if(leftSide) west|=bit;
-                        long leg=Distance(c,centre.X,centre.Y);
-                        if(leg<reach || leg==reach && leftSide) near|=bit;
+                        int other=RidgeBits.TakeBit(ref seats);
+                        lanes-=Math.Min(view.Delivered==0 ? SlotCount : hands[other],allowance);
                     }
-                    int yards=1,left=0,closer=0;
-                    for(int seat=0;seat<view.SeatCount;seat++)
-                    {
-                        int bit=1<<seat;
-                        bool yard=(receiver&bit)!=0;
-                        if(yard && view.Tick<=view.Config.GatherTicks) hands[seat]=SlotCount;
-                        if(hands[seat]==0) continue;
-                        yards++;
-                        if(yard)
-                        {
-                            if((west&bit)!=0) left++;
-                            if((near&bit)!=0) closer++;
-                            continue;
-                        }
-                        if(across[seat]<(long)plan.Base.X*hands[seat]) left++;
-                        long offset=across[seat]-(long)deposit.X*hands[seat];
-                        if(Math.Abs(offset)<Math.Abs((long)plan.Base.X-deposit.X)*hands[seat]) closer++;
-                    }
-                    if(yards==1) return default;
-                    // A lightly staffed neighbour does not tie up a full
-                    // share. Always offer one turn at an otherwise full row.
-                    int lanes=SlotCount;
-                    for(int i=0;i<view.SeatCount;i++)
-                        lanes-=Math.Min(hands[i],(SlotCount+yards-1)/yards);
-                    // Start spare lanes on the approaches nearest the centre.
-                    int share=SlotCount/yards+(closer<SlotCount%yards ? 1 : 0);
+                    if(homeFrontage.YardCount<=SlotCount)
+                        for(uint preferred=homeFrontage.Preferred;preferred!=0;preferred&=preferred-1) share++;
                     lanes=Math.Max(Math.Max(1,share),lanes);
-                    int index=(SlotCount-1)*left/(yards-1);
-                    if(view.Layout.PickupAt(node,0).X>deposit.X) index=SlotCount-1-index;
-                    var start=view.Layout.PickupAt(node,index);
+                    var start=view.Layout.PickupAt(node,homeFrontage.ApproachSlot);
                     return (node,lanes,start.X,start.Y);
                 }
 
@@ -414,18 +374,23 @@ namespace Crossing
                     -Distance(c,shared.X,shared.Y) : Distance(c,x,y);
 
                 // A neighbouring yard can become visible after an entire
-                // shift has left. Give up only excess, empty approaches on
-                // the far side, never interrupting harvest or a loaded trip.
+                // shift has left. Yield excess empty approaches entering
+                // from its side. The slot at the end of a route does not
+                // tell us which side an already dispatched worker is using.
                 internal bool YieldApproach(Contact worker, int[] assigned)
                 {
                     if(shared.Lanes==0 || worker.NodeId!=shared.Node ||
                         assigned[shared.Node]<=shared.Lanes || worker.State!=Work.Gather ||
                         worker.WorkTicks!=0 || worker.Cargo!=0 || worker.Duty!=Duty.Off) return false;
+                    var centre=view.Layout.PickupAt(shared.Node,SlotCount/2);
+                    long ownSide=(long)shared.X-centre.X;
+                    if(ownSide!=0 && ((long)worker.X-centre.X)*ownSide>=0) return false;
                     long assignedSpan=RidgeSpan(worker.TargetX,worker.TargetY,shared.X,shared.Y);
                     int nearer=0;
                     for(int i=0;i<SlotCount;i++)
                     {
                         var q=view.Layout.PickupAt(shared.Node,i);
+                        if(q==(worker.TargetX,worker.TargetY) && (homeFrontage.Preferred&(1u<<i))!=0) return false;
                         if(RidgeSpan(q.X,q.Y,shared.X,shared.Y)<assignedSpan) nearer++;
                     }
                     return nearer>=shared.Lanes &&
@@ -437,6 +402,7 @@ namespace Crossing
                 internal readonly bool LocalAlloy;
                 internal readonly int Mills, Wanted;
                 internal readonly (int X, int Y) Forward;
+                internal int SharedHome => homeFrontage.Shared ? RidgeHomestead.InitialHQ(view.Seat,view.Paired) : 0;
 
                 // One dispatch precedes all pickup surveys. Overlay its
                 // confirmed destination on the frozen owner report without
@@ -532,6 +498,7 @@ namespace Crossing
                     // with one shift before the first depot is operational.
                     LocalAlloy=work>0;
                     localRare=rare>0;
+                    homeFrontage=view.HomePad>=0 ? SharedPickupFrontage(view,HomeNode(view.HomePad)) : default;
                     shared=HomeTraffic();
                     int shifts=Math.Max(work,1)*SlotCount;
                     if(shared.Lanes>0 && haul[shared.Node].Direct<=local) shifts-=SlotCount-shared.Lanes;
@@ -1454,26 +1421,93 @@ namespace Crossing
 
             // One frozen seat report plus the guard marches accepted since
             // that report. A later guard can wrap onto the same station.
-            private sealed class GuardBerths
+            internal sealed class GuardBerths
             {
                 private readonly DuelView view;
                 private readonly bool priorSurvey;
+                private readonly int sharedHome;
                 private readonly List<RidgeSite>? projects;
                 private readonly Dictionary<(Hull,int,int),(bool Occupied,int Reserved)> slots=new();
                 private readonly List<(Hull Kind,int X,int Y)> claims=new();
                 private readonly Dictionary<int,List<Contact>> nearby=new();
+                private ((int X,int Y) Door,(int X,int Y) End)[]? receiving;
                 internal readonly int Clearance;
 
-                internal GuardBerths(DuelView view,bool priorSurvey)
+                internal GuardBerths(DuelView view,bool priorSurvey,int sharedHome=0)
                 {
                     this.view=view;
                     this.priorSurvey=priorSurvey;
+                    this.sharedHome=sharedHome;
                     projects=RidgeSiting.PlannedSites(view);
                     Clearance=view.Layout.Scale.MaximumLandGap;
                 }
 
                 private bool Overlaps(Hull kind,(int X,int Y) p,Hull other,int x,int y) =>
                     RidgeSpan(p.X,p.Y,x,y)<Squared(view.Layout.Scale.Gap(kind,other));
+
+                private ((int X,int Y) Door,(int X,int Y) End)[] ReceivingApron(RidgeSite site)
+                {
+                    var map=view.Layout;
+                    var pickup=map.PickupAt(HomeNode(view.HomePad),SlotCount/2);
+                    bool north=site.ToLocal(pickup.X,pickup.Y).Y<0;
+                    var front=site.Muster(north ? 3 : 2);
+                    int end=Round(site.ToLocal(front.X,front.Y).Y);
+                    var lanes=new List<((int X,int Y) Door,(int X,int Y) End)>(SlotCount);
+                    for(int slot=0;slot<SlotCount;slot++)
+                    {
+                        var door=site.Delivery(slot,north);
+                        var outer=site.ToWorld(RidgeMap.Lane(slot,north),end);
+                        if(RidgeConvoy.Clear(map,Hull.Worker,door.X,door.Y,outer.X,outer.Y))
+                            lanes.Add((door,outer));
+                    }
+                    return lanes.ToArray();
+                }
+
+                internal bool BlocksReceiving(RidgeSite site,Hull kind,(int X,int Y) p)
+                {
+                    if(sharedHome<=0 || site.Id!=sharedHome) return false;
+                    var local=site.ToLocal(p.X,p.Y);
+                    long gap=Squared(view.Layout.Scale.Gap(kind,Hull.Worker));
+                    foreach(var lane in receiving??=ReceivingApron(site))
+                    {
+                        var door=site.ToLocal(lane.Door.X,lane.Door.Y);
+                        var end=site.ToLocal(lane.End.X,lane.End.Y);
+                        double x=local.X-door.X;
+                        double y=local.Y-Math.Clamp(local.Y,Math.Min(door.Y,end.Y),Math.Max(door.Y,end.Y));
+                        if(x*x+y*y<gap) return true;
+                    }
+                    return false;
+                }
+
+                internal bool SharedBerthApproach(RidgeSite site,Contact guard,(int X,int Y) p)
+                {
+                    if(sharedHome<=0 || site.Id!=sharedHome || (guard.X,guard.Y)==p) return true;
+                    // An elective muster should not route a guard around
+                    // the building through the loaded workers' approach.
+                    if(!RidgeConvoy.Clear(view.Layout,guard.Kind,guard.X,guard.Y,p.X,p.Y))
+                        return false;
+                    var from=site.ToLocal(guard.X,guard.Y);
+                    var to=site.ToLocal(p.X,p.Y);
+                    double dx=to.X-from.X,dy=to.Y-from.Y;
+                    int gap=view.Layout.Scale.Gap(guard.Kind,Hull.Worker);
+                    foreach(var lane in receiving??=ReceivingApron(site))
+                    {
+                        var door=site.ToLocal(lane.Door.X,lane.Door.Y);
+                        var end=site.ToLocal(lane.End.X,lane.End.Y);
+                        double left=door.X-gap,right=door.X+gap;
+                        double near=Math.Min(door.Y,end.Y)-gap,far=Math.Max(door.Y,end.Y)+gap;
+                        double enter=0,leave=1;
+                        if(!Battlefield.Clip(from.X,dx,left,right,ref enter,ref leave) ||
+                            !Battlefield.Clip(from.Y,dy,near,far,ref enter,ref leave)) continue;
+                        // An already parked guard can leave the lane on
+                        // its own side, including from the lane centre.
+                        if(enter==0 && (to.X<left && from.X<=door.X || to.X>right && from.X>=door.X ||
+                            to.Y<near && from.Y<=Math.Min(door.Y,end.Y) ||
+                            to.Y>far && from.Y>=Math.Max(door.Y,end.Y))) continue;
+                        return false;
+                    }
+                    return true;
+                }
 
                 // Keep only this survey's contacts. Bound all rotated
                 // stations from the actual site, then test exact gaps
@@ -1505,7 +1539,7 @@ namespace Crossing
                 private (bool Occupied,int Reserved) Inspect(in RidgeSite site,Hull kind,(int X,int Y) p)
                 {
                     if(RidgeSiting.Claimed(projects,kind,p.X,p.Y) ||
-                        !RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y)) return (true,-1);
+                        !RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y) || BlocksReceiving(site,kind,p)) return (true,-1);
                     bool occupied=false;
                     int reserved=0;
                     foreach(var c in Candidates(site))
@@ -1555,6 +1589,16 @@ namespace Crossing
                 private bool Find(Contact guard,Contact producer,int index,out (int X,int Y) point)
                 {
                     var site=ReportedSite(view,producer);
+                    if(site.Id==sharedHome)
+                    {
+                        var here=(guard.X,guard.Y);
+                        for(int i=0;i<BerthCount;i++)
+                            if(site.Muster(i)==here && Available(site,guard,here,false))
+                            {
+                                point=here;
+                                return true;
+                            }
+                    }
                     bool substitute=false;
                     for(int slot=0;slot<BerthCount;slot++)
                     {
@@ -1562,7 +1606,7 @@ namespace Crossing
                         if(view.Layout.Blocked(p.X,p.Y)) continue;
                         // Keep the original first open centre when legal.
                         // Only new substitutes must avoid passing traffic.
-                        if(Available(site,guard,p,substitute))
+                        if(Available(site,guard,p,substitute) && SharedBerthApproach(site,guard,p))
                         {
                             point=p;
                             return true;
@@ -1575,7 +1619,8 @@ namespace Crossing
                         if(!substitute && (settled || guard.State==Work.Move || guard.Detail.Deployed))
                         {
                             for(int i=0;i<BerthCount;i++)
-                                if(site.Muster(i)==current && Available(site,guard,current,false))
+                                if(site.Muster(i)==current && Available(site,guard,current,false) &&
+                                    SharedBerthApproach(site,guard,current))
                                 {
                                     point=current;
                                     return true;

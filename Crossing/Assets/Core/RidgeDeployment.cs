@@ -128,7 +128,7 @@ namespace Crossing
         // a blocked final haul, cannot poison an alternative assignment.
         internal static SearchResult Reserve(BitArray[] eligible,int[] selected,int budget,
             Func<int,int,int,int,bool> compatible,Func<bool> working,
-            Func<int,int,(int Used,long Distance,int Ticks)> rank)
+            Func<int,int,(int Used,long Distance,int Ticks)> rank,bool preferFirstHaul=false)
         {
             if(eligible.Length!=selected.Length || selected.Length==0 || budget<0)
                 throw new ArgumentException("Invalid opening search.");
@@ -146,9 +146,15 @@ namespace Crossing
                     if(count==0) return false;
                     if(count<fewest) { seat=i; fewest=count; }
                 }
-                var choices=new List<((int Used,long Distance,int Ticks) Key,int Index)>(fewest);
+                var choices=new List<((int Used,long First,long Second) Key,int Index)>(fewest);
                 for(int k=0;k<open[seat].Length;k++)
-                    if(open[seat][k]) choices.Add((rank(seat,k),k));
+                {
+                    if(!open[seat][k]) continue;
+                    var (used,distance,ticks)=rank(seat,k);
+                    long first=preferFirstHaul ? ticks : distance;
+                    long second=preferFirstHaul ? distance : ticks;
+                    choices.Add(((used,first,second),k));
+                }
                 choices.Sort();
                 var next=new BitArray[open.Length];
                 foreach(var choice in choices)
@@ -211,7 +217,10 @@ namespace Crossing
                 // One pass per founder, public district and offered
                 // placement. Never base a search outcome on elapsed time.
                 int budget=checked(rows.Length*Map.Capacity*choices.Count);
-                return Reserve(eligible,selected,budget,Compatible,Ready,Rank);
+                // An explicitly undersupplied map makes some founders share
+                // a pickup. Prefer a usable early haul among those choices
+                // after the same footprint, hostile separation and service checks.
+                return Reserve(eligible,selected,budget,Compatible,Ready,Rank,preferFirstHaul:shared);
             }
             bool Compatible(int a,int k,int b,int l)
             {
@@ -238,19 +247,22 @@ namespace Crossing
                     var q=choices[selected[j]];
                     if(p.Pad==q.Pad) used++;
                     if(shared)
-                        for(int i=0;i<j;i++)
-                            if(selected[i]>=0 && choices[selected[i]].Pad==q.Pad) { required--; break; }
+                    {
+                        int occupants=0;
+                        for(int i=0;i<j && occupants<2;i++)
+                            if(selected[i]>=0 && choices[selected[i]].Pad==q.Pad) occupants++;
+                        if(occupants==1) required--;
+                    }
                     if((Roster.HostileMask(seat)&(1<<j))==0) continue;
                     long dx=(long)p.X-q.X,dy=(long)p.Y-q.Y;
                     nearest=Math.Min(nearest,dx*dx+dy*dy);
                 }
                 if(shared && required>0)
                 {
-                    // An authored shortage of districts forces at least one
-                    // shared frontage. Close a viable pair before spending
-                    // the last free districts on single occupants. Opening
-                    // candidates without a partner stay legal alternatives.
-                    if(used>0) used=-2;
+                    // Form distinct shared pickup rows before adding more
+                    // crews to the same row. More crowded rows remain legal
+                    // when there is no viable second frontage.
+                    if(used==1) used=-2;
                     else
                         for(int j=0;j<rows.Length && used==0;j++)
                         {
@@ -282,8 +294,8 @@ namespace Crossing
                         nearest=Math.Min(nearest,farthest);
                     }
                 }
-                // Distance orders legal opportunities only. The measured
-                // swept worker trip ranks otherwise equal approaches.
+                // Both preferences order legal opportunities. Working
+                // still verifies the occupied ground at the end of the search.
                 int speed=Config.Speed(Hull.Worker,Roster[seat].Faction);
                 int ticks=Config.GatherTicks+checked((int)Math.Ceiling(rows[seat][k].Haul*Duel.Rate/speed));
                 return (used,-nearest,ticks);

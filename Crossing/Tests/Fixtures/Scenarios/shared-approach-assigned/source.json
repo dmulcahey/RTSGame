@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "shared-approach-assigned",
+  "seed": 68231,
+  "tick": 366,
+  "parent": "ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned",
+  "applied": 142,
+  "archiveSha256": "d4a0383b90880c99496c6e0e0f63576ad49b3568410c2b604257e4bf1338259c"
+}

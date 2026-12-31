@@ -2431,7 +2431,10 @@ namespace Crossing
                     bool blocked=false;
                     if(defend && free)
                     {
-                        berths??=new GuardBerths(view,priorSurvey);
+                        // Keep the near service lanes available when this
+                        // headquarters is sharing a pickup row. The report
+                        // predates the Gather orders issued above.
+                        berths??=new GuardBerths(view,priorSurvey,logistics.SharedHome);
                         berths.Assign(unit,guard ? baseWorks ?? wave.Site : wave.Site,i,apply);
                         continue;
                     }

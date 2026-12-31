@@ -2,6 +2,18 @@
   "schema": 1,
   "baseline": "14d9240fc9718720e31ccf9b76755d1893fe1f8c",
   "scenarioInputs": {
+    "ROSTER_AI_ORDERS.SharedApproachAssigned": {
+      "shared-approach-assigned": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROSTER_AI_ORDERS.SharedApproachReversed": {
+      "shared-approach-reversed": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "ROSTER_AI_ORDERS.SharedReturnBend": {
       "shared-return-bend": [
         "original.rcm",
@@ -1047,7 +1059,12 @@
       "ControllerReadiness",
       "SharedHaulBoundary",
       "SharedReturnBend",
-      "OpeningIncome",
+      "SharedApproachAssigned",
+      "SharedApproachReversed",
+      "OpeningIncome.IndependentAssigned",
+      "OpeningIncome.IndependentReversed",
+      "OpeningIncome.SharedAssigned",
+      "OpeningIncome.SharedReversed",
       "RosterOpeningOrders",
       "RosterOpeningOrders.Yard",
       "BotFocus"
@@ -3889,7 +3906,10 @@
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.matched-density", "SIGHTING_GAP.sight.matched-density"],
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.volley-gap", "SIGHTING_GAP.sight.volley-gap"],
       ["case:public/SIGHTING_GAP/DuelChecks.SightingGapChecks", "sight.jammed-scan", "SIGHTING_GAP.sight.jammed-scan"],
-      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome.IndependentAssigned"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome.IndependentReversed"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned"],
+      ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "OpeningIncome", "ROSTER_AI_ORDERS.OpeningIncome.SharedReversed"],
       ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "RosterOpeningOrders", "ROSTER_AI_ORDERS.RosterOpeningOrders"],
       ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "RosterOpeningOrders", "ROSTER_AI_ORDERS.RosterOpeningOrders.Yard"],
       ["case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders", "ControllerReadiness", "ROSTER_AI_ORDERS.ControllerReadiness"],

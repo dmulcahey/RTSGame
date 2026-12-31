@@ -832,6 +832,22 @@ namespace Crossing
             // entitles this worker to a new lane or another pickup.
             bool deliveryOnly=layout.FreePlacement && worker.Cargo>0 && !SupplyKnown(worker.Seat,node);
             int slot=deliveryOnly ? -1 : RidgeLane(worker,node);
+            if(worker.Cargo==0 && slot>=0)
+            {
+                // A geometrically valid face can still have no legal
+                // approach. Try the rest of the row without changing its
+                // task or reservations until a route actually succeeds.
+                Span<bool> tried=stackalloc bool[RidgeLayout.SlotCount];
+                tried.Clear();
+                while(slot>=0)
+                {
+                    var pickup=layout.PickupAt(node,slot);
+                    if(NorthRoute(worker,pickup.X,pickup.Y)) break;
+                    if(!layout.FreePlacement) return false;
+                    tried[slot]=true;
+                    slot=RidgeLane(worker,node,tried);
+                }
+            }
             if(slot<0 && layout.FreePlacement && worker.Cargo>0)
             {
                 ReleaseTask(worker);
@@ -841,8 +857,6 @@ namespace Crossing
                 return true;
             }
             if (slot < 0) return false;
-            var pickup = layout.PickupAt(node, slot);
-            if (worker.Cargo == 0 && !NorthRoute(worker, pickup.X, pickup.Y)) return false;
             ReleaseTask(worker);
             worker.NodeId = node;
             worker.Slot = slot;
@@ -857,6 +871,123 @@ namespace Crossing
         // A positive hint is never an answer. Revalidate ownership, current
         // destination and retained pickup even if the slot was just reused.
         partial void PickupScan(bool reused);
+
+        private const uint AllPickupLanes=(1u<<RidgeLayout.SlotCount)-1;
+        private readonly struct PickupYard
+        {
+            internal readonly int Seat,X,Y;
+            internal readonly long Distance;
+            internal PickupYard(int seat,int x,int y,long distance) =>
+                (Seat,X,Y,Distance)=(seat,x,y,distance);
+        }
+
+        internal readonly struct PickupFrontage
+        {
+            internal readonly uint Yards,Preferred;
+            internal readonly int YardCount,ApproachSlot;
+            internal bool Shared => YardCount>1;
+            internal PickupFrontage(uint yards,int yardCount,uint preferred,int approachSlot) =>
+                (Yards,YardCount,Preferred,ApproachSlot)=(yards,yardCount,preferred,approachSlot);
+        }
+
+        // Both callers supply only authorized contacts. The physical
+        // radius begins at the pickup row and ends at the completed
+        // founding yard's facing service door, never at its centre.
+        private static bool TryPickupYard(in RidgeSite site,int expectedSeat,bool paired,int health,int buildTicks,
+            (int X,int Y) middle,out PickupYard yard)
+        {
+            yard=default;
+            if(site.Seat!=expectedSeat || site.Id!=RidgeHomestead.InitialHQ(expectedSeat,paired) ||
+                site.Kind!=Hull.Base || health<=0 || buildTicks!=0) return false;
+            bool north=site.ToLocal(middle.X,middle.Y).Y<0;
+            var door=site.Delivery(ReceivingLane(site,middle,north,RidgeLayout.SlotCount/2),north);
+            if(RidgeSpan(middle.X,middle.Y,door.X,door.Y)>
+                (long)RidgeHomestead.Radius*RidgeHomestead.Radius) return false;
+            yard=new PickupYard(expectedSeat,site.X,site.Y,RidgeSpan(middle.X,middle.Y,site.X,site.Y));
+            return true;
+        }
+
+        private static PickupFrontage OrderPickupFrontage(RidgeMap map,int node,int seat,Span<PickupYard> yards)
+        {
+            uint members=0;
+            for(int i=0;i<yards.Length;i++)
+            {
+                var entry=yards[i];
+                members|=1u<<entry.Seat;
+                int at=i;
+                while(at>0 && (entry.X<yards[at-1].X || entry.X==yards[at-1].X && entry.Y<yards[at-1].Y))
+                {
+                    yards[at]=yards[at-1];
+                    at--;
+                }
+                yards[at]=entry;
+            }
+            int count=yards.Length;
+            if(count<2 || (members&(1u<<seat))==0) return new(0,0,AllPickupLanes,RidgeLayout.SlotCount/2);
+            bool reversed=map.PickupAt(node,0).X>map.PickupAt(node,RidgeLayout.SlotCount-1).X;
+
+            int remainder=RidgeLayout.SlotCount%count,first=0;
+            for(int i=0;i<count;i++)
+            {
+                int nearer=0;
+                for(int j=0;j<count;j++)
+                    if(yards[j].Distance<yards[i].Distance || yards[j].Distance==yards[i].Distance && j<i)
+                        nearer++;
+                int width=RidgeLayout.SlotCount/count+(nearer<remainder ? 1 : 0);
+                if(yards[i].Seat==seat)
+                {
+                    int approach=(RidgeLayout.SlotCount-1)*i/(count-1);
+                    if(count<=RidgeLayout.SlotCount) approach=Math.Clamp(approach,first,first+width-1);
+                    if(reversed) { first=RidgeLayout.SlotCount-first-width; approach=RidgeLayout.SlotCount-1-approach; }
+                    uint preferred=count<=RidgeLayout.SlotCount ? ((1u<<width)-1)<<first : AllPickupLanes;
+                    return new(members,count,preferred,approach);
+                }
+                first+=width;
+            }
+            return new(0,0,AllPickupLanes,RidgeLayout.SlotCount/2);
+        }
+
+        internal static PickupFrontage SharedPickupFrontage(DuelView view,int node)
+        {
+            view.RequireControllerView();
+            uint allies=(uint)(view.FriendlyMask&view.ActiveMask&~(1<<view.Seat));
+            if(!view.Layout.FreePlacement || view.Paired || view.HomePad<0 || allies==0 ||
+                !view.KnownSeam(node) || RidgeLayout.HomeNode(view.HomePad)!=node)
+                return new(0,0,AllPickupLanes,RidgeLayout.SlotCount/2);
+            var middle=view.Layout.PickupAt(node,RidgeLayout.SlotCount/2);
+            Span<PickupYard> yards=stackalloc PickupYard[RidgeCapacity.Participants];
+            int count=0;
+            for(uint seats=allies|(1u<<view.Seat);seats!=0;)
+            {
+                int other=RidgeBits.TakeBit(ref seats);
+                if(view.ReportedContact(RidgeHomestead.InitialHQ(other,view.Paired)) is Contact building &&
+                    TryPickupYard(new RidgeSite(building),other,view.Paired,building.Health,building.BuildTicks,middle,out var yard))
+                    yards[count++]=yard;
+            }
+            return OrderPickupFrontage(view.Layout,node,view.Seat,yards.Slice(0,count));
+        }
+
+        // A reservation consumes the same frontage as the reported plan,
+        // with live sight in place of the seat report's contact projection.
+        private uint SharedPickupLanes(Unit worker,int node)
+        {
+            int seat=worker.Seat;
+            uint allies=(uint)(Participants.FriendlyMask(seat)&ActiveMask&~(1<<seat));
+            if(!layout.FreePlacement || allies==0 || !AllActiveSeatsReady ||
+                RidgeLayout.HomeNode(homePads[seat])!=node) return AllPickupLanes;
+            var middle=layout.PickupAt(node,RidgeLayout.SlotCount/2);
+            Span<PickupYard> yards=stackalloc PickupYard[RidgeCapacity.Participants];
+            int count=0;
+            for(uint seats=allies|(1u<<seat);seats!=0;)
+            {
+                int other=RidgeBits.TakeBit(ref seats);
+                if(Find(RidgeHomestead.InitialHQ(other,Participants.Paired)) is Unit building &&
+                    (other==seat || RidgeVisible(seat,building)) &&
+                    TryPickupYard(SiteOf(building),other,Participants.Paired,building.Health,building.BuildTicks,middle,out var yard))
+                    yards[count++]=yard;
+            }
+            return OrderPickupFrontage(layout,node,seat,yards.Slice(0,count)).Preferred;
+        }
 
         // A worker keeps its physical pickup while returning cargo.
         // Two different deposits can share an approach but never a slot ID.
@@ -882,10 +1013,14 @@ namespace Crossing
             var lanes=PreparedLanes();
             var hints=lanes!=null ? lanes.Hints(this,worker.Seat,node) : default;
             int best = -1;
+            bool preferred=false;
             double score = double.PositiveInfinity;
+            uint frontage=SharedPickupLanes(worker,node);
             for (int i = 0; i < RidgeLayout.SlotCount; i++)
             {
-                if (worker.NodeId == node && i == worker.Slot || !tried.IsEmpty && tried[i]) continue;
+                bool inFrontage=(frontage&(1u<<i))!=0;
+                if (preferred && !inFrontage || worker.NodeId == node && i == worker.Slot ||
+                    !tried.IsEmpty && tried[i]) continue;
                 var point = layout.PickupAt(node, i);
                 if(lanes!=null && lanes.Hint(hints[i]) is Unit hint && Blocks(hint,i,point))
                 {
@@ -915,8 +1050,10 @@ namespace Crossing
                 else blocker=Scan(i,point);
                 if(blocker!=null) continue;
                 double cost=Distance2(worker,point.X,point.Y);
-                if (cost >= score) continue;
+                if (inFrontage==preferred && cost>=score || !inFrontage && PickupOccupied(worker,point,PositionCandidates()))
+                    continue;
                 best = i;
+                preferred=inFrontage;
                 score = cost;
             }
             return best;
@@ -1055,6 +1192,40 @@ namespace Crossing
             // one can be rebuilt or the player issues a different command.
             worker.Receiver = -1;
             RidgeStop(worker);
+        }
+
+        // A different berth may have been necessary at loading. At the last
+        // turn, take the original berth if it is now free and offers a shorter
+        // direct leg to the same producer. This check runs only at the turn.
+        private void PreferReleasedReceivingLane(Unit worker)
+        {
+            if(!layout.FreePlacement || worker.Kind!=Hull.Worker || !worker.Returning ||
+                worker.State!=Work.Return || worker.RouteHeld || worker.Cargo<=0 ||
+                worker.DropOnly || worker.Scrap>0 || worker.NodeId<0 || worker.Slot<0 ||
+                Find(worker.Receiver) is not Unit receiver || !CanReceiveSeam(worker,receiver)) return;
+            var site=SiteOf(receiver);
+            var pickup=layout.PickupAt(worker.NodeId,worker.Slot);
+            bool north=site.ToLocal(pickup.X,pickup.Y).Y<0;
+            int lane=ReceivingLane(site,pickup,north,worker.Slot);
+            var door=site.Delivery(lane,north);
+            if(Distance2(worker,door.X,door.Y)>=Distance2(worker,worker.DeliveryX,worker.DeliveryY) ||
+                Assigned(worker,door.X,door.Y)) return;
+            var map=PassagePlan(worker,worker.X,worker.Y);
+            if(!StandClear(AccessFor(map,site),map,site,RidgeSite.Faces+2*lane+(north?1:0),door.X,door.Y) ||
+                !map.TurnClear(worker.Kind,worker.X,worker.Y,door.X,door.Y)) return;
+            using var lease=new DetourScratch(this);
+            var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
+            Parked(worker,worker.X,worker.Y,grid,lease.Boxes,keepDestination:false);
+            foreach(var box in lease.Boxes)
+                if(TrafficHit(worker.X,worker.Y,door.X,door.Y,box)) return;
+            var path=new Stack<(int X,int Y)>(1);
+            path.Push(door);
+            if(worker.Duty!=Duty.Off ? !SafeTrip(worker,path) :
+                !Committed(worker) && FrontierCampus.Applies(worker.X,worker.Y,door.X,door.Y) &&
+                !HarvestSafe(worker.Seat,map,worker.Speed,worker.MapX,worker.MapY,path)) return;
+            worker.TargetX=worker.DeliveryX=door.X;
+            worker.TargetY=worker.DeliveryY=door.Y;
+            worker.SetPath(path);
         }
 
         private void RidgeWork(Unit worker)

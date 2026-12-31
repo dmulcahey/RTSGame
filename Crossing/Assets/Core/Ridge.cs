@@ -1552,6 +1552,8 @@ namespace Crossing
                 turns.MoveNext();
                 var after=turns.MoveNext() ? turns.Current : stop;
                 if (ClearIncoming(u.X,u.Y)) return false;
+                if(immediate && path.Count==2 && incoming.Count>1 && u.Slot!=v.Slot && next==stop &&
+                    SharedDelivery(u,v) && PassSharedTurn()) return true;
                 // Reversing on the approach can leave the empty worker
                 // beside the busy leg. First offer the nearest shoulder of
                 // the actual turn, then the reverse of its own approach.
@@ -1567,6 +1569,34 @@ namespace Crossing
                 }
                 return Shoulder(out target) && TakeYield(target) ||
                     Retreat(dx,dy,out target) && TakeYield(target);
+
+                bool PassSharedTurn()
+                {
+                    var outbound=path.GetEnumerator();
+                    outbound.MoveNext();
+                    outbound.MoveNext();
+                    var pickup=outbound.Current;
+                    double ax=after.X-stop.X,ay=after.Y-stop.Y;
+                    double leg=Battlefield.Length(ax,ay);
+                    if(leg<1 || v.Speed<=0 || u.Speed<=0 ||
+                        (pickup.X-stop.X)*ax+(pickup.Y-stop.Y)*ay>0 ||
+                        Battlefield.Length(pickup.X-stop.X,pickup.Y-stop.Y)>gap) return false;
+                    double nx=ay/leg,ny=-ax/leg;
+                    double lateral=(u.X-stop.X)*nx+(u.Y-stop.Y)*ny;
+                    if(lateral<0) { nx=-nx; ny=-ny; lateral=-lateral; }
+                    // Keep advancing along the open shoulder instead of
+                    // turning back into the occupied waypoint. Leave enough
+                    // lateral room to clear the returning hull on entry.
+                    double clearance=gap+2+Math.Max(0,gap-lateral)/3;
+                    if(clearance<=lateral) return false;
+                    var shoulder=(X:Round(stop.X+nx*clearance),Y:Round(stop.Y+ny*clearance));
+                    double travel=Battlefield.Length(shoulder.X-u.X,shoulder.Y-u.Y);
+                    double entry=travel*Math.Max(0,gap+2-lateral)/(clearance-lateral);
+                    if(travel>LocalReach ||
+                        entry/u.Speed>=Battlefield.Length(stop.X-v.X,stop.Y-v.Y)/v.Speed ||
+                        !ClearIncoming(shoulder.X,shoulder.Y)) return false;
+                    return TakeYield(shoulder,pickup);
+                }
 
                 bool ClearIncoming(double px,double py) =>
                     !RidgeFleet.Obstructs(px,py,v.X,v.Y,stop.X,stop.Y,gap+2) &&
@@ -1589,11 +1619,12 @@ namespace Crossing
             }
             return TakeYield(target);
 
-            bool TakeYield((int X,int Y) point)
+            bool TakeYield((int X,int Y) point,(int X,int Y)? bypass=null)
             {
+                var rejoin=bypass??next;
                 var known=PassagePlan(u,u.X,u.Y);
                 if (!known.TurnClear(u.Kind,u.X,u.Y,point.X,point.Y) ||
-                    !known.TurnClear(u.Kind,point.X,point.Y,next.X,next.Y) ||
+                    !known.TurnClear(u.Kind,point.X,point.Y,rejoin.X,rejoin.Y) ||
                     RidgeFleet.Obstructs(v.X,v.Y,u.X,u.Y,point.X,point.Y,gap)) return false;
                 using var lease=new DetourScratch(this);
                 var boxes=lease.Boxes;
@@ -1604,10 +1635,11 @@ namespace Crossing
                 if (!Committed(u))
                 {
                     var turn=new Stack<(int X,int Y)>(2);
-                    turn.Push(next);
+                    turn.Push(rejoin);
                     turn.Push(point);
                     if (north ? !HarvestSafe(u.Seat,known,u.Speed,u.MapX,u.MapY,turn) : !SafeTrip(u,turn)) return false;
                 }
+                if(bypass.HasValue) path.Pop();
                 path.Push(point);
                 return true;
             }
@@ -1721,7 +1753,9 @@ namespace Crossing
             // two hulls meet. Yield while there is still room to leave the
             // lane. GiveWay checks both live jobs and the return corridor,
             // and spends the same budget as an ordinary local detour.
-            if(v.Path is { Count:1 } && SharedDelivery(u,v) && GiveWayToDelivery(u,v)) return true;
+            if(SharedDelivery(u,v) &&
+                (v.Path!.Count==1 || u.Slot!=v.Slot && u.Path!.Count>1 && u.Path.Peek()==v.Path.Peek()) &&
+                GiveWayToDelivery(u,v)) return true;
             if (!HoldsPosition(u,v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
@@ -2251,6 +2285,36 @@ namespace Crossing
                 if (distance > look && (Tick + u.Id) % 6 == 0 &&
                     ParkedAhead(u,u.X+look*vx,u.Y+look*vy,march,index,in blockers)) return false;
             }
+            // An internal turn does not consume a whole tick of a worker's
+            // return when its remaining stride has a clear line past it.
+            // Check the actual chord against live terrain and moving traffic.
+            if(u.Kind==Hull.Worker && u.State==Work.Return && u.Returning && u.Receiver>0 && u.Cargo>0 &&
+                path.Count>1 && distance<speed)
+            {
+                var turns=path.GetEnumerator();
+                turns.MoveNext();
+                turns.MoveNext();
+                var next=turns.Current;
+                double rest=speed-distance,dx=next.X-p.X,dy=next.Y-p.Y;
+                double nextLength=Battlefield.Length(dx,dy);
+                if(nextLength>0)
+                {
+                    bool arrives=nextLength<=rest;
+                    double throughX=arrives ? next.X : p.X+rest*dx/nextLength;
+                    double throughY=arrives ? next.Y : p.Y+rest*dy/nextLength;
+                    var sweep=default(CandidateGrid.SweepMask);
+                    if(Walkable(u,throughX,throughY) &&
+                        Conflict(u,throughX,throughY,ref sweep,before,-1,blockers:in blockers)==null &&
+                        EscortAllowsDisplacement(u,throughX,throughY,alternate:true))
+                    {
+                        u.CompleteStride(throughX,throughY);
+                        path.Pop();
+                        if(arrives) path.Pop();
+                        else if(path.Count==1 && u.Returning) PreferReleasedReceivingLane(u);
+                        return false;
+                    }
+                }
+            }
             bool open=prepared ? proof.Clear : march?.OpenGround(index)==true;
 #if CROSSING_SPATIAL_SHADOW
             if((open || prepared) && open!=Walkable(u,x,y))
@@ -2354,7 +2418,11 @@ namespace Crossing
                 return false;
             }
             u.CompleteStride(x,y);
-            if (stride.End && x == p.X && y == p.Y) { path.Pop(); }
+            if(stride.End && x==p.X && y==p.Y)
+            {
+                path.Pop();
+                if(path.Count==1 && u.Returning) PreferReleasedReceivingLane(u);
+            }
             if(covered) { mx=x; my=y; }
             return covered;
         }

@@ -79,6 +79,159 @@ namespace Crossing
             return dx*dx+dy*dy<=bound*bound;
         }
 
+        internal void CheckSharedReceivingClaim()
+        {
+            const int hauler=17, claimant=14, receiver=12, node=11;
+            var game=CaptureCheckpoint().Restore();
+            var loaded=game.Find(hauler) ?? throw new InvalidOperationException("Missing the loaded berth control");
+            var reserved=game.Find(claimant) ?? throw new InvalidOperationException("Missing the berth claimant");
+            var yard=game.Find(receiver) ?? throw new InvalidOperationException("Missing the founding receiver");
+            var site=game.SiteOf(yard);
+            var preferred=(X:904300,Y:-11950);
+            var alternate=site.Delivery(RidgeLayout.SlotCount-1,north:false);
+            if((loaded.TargetX,loaded.TargetY)!=preferred || reserved.Seat!=loaded.Seat ||
+                Distance2(loaded,alternate.X,alternate.Y)<=Distance2(loaded,preferred.X,preferred.Y))
+                throw Scenario.Assertion("The recorded return no longer offers a shorter founding berth",
+                    "The bounded receiving control distinguishes a claimed berth from a released berth");
+
+            var requested=(reserved.TargetX,reserved.TargetY);
+            (reserved.TargetX,reserved.TargetY)=preferred;
+            (loaded.TargetX,loaded.TargetY)=alternate;
+            (loaded.DeliveryX,loaded.DeliveryY)=alternate;
+            var route=new Stack<(int X,int Y)>();
+            route.Push(alternate);
+            loaded.SetPath(route);
+            game.PreferReleasedReceivingLane(loaded);
+            Check(alternate,"A same-seat claimant was displaced from the shorter berth");
+
+            (reserved.TargetX,reserved.TargetY)=requested;
+            game.PreferReleasedReceivingLane(loaded);
+            Check(preferred,"The shorter legal berth was not restored after releasing its claim");
+
+            void Check((int X,int Y) door,string failure)
+            {
+                if(loaded.Receiver!=receiver || loaded.LoadNode!=node || loaded.NodeId!=node ||
+                    loaded.Slot!=0 || loaded.Cargo!=8 || !loaded.Returning || loaded.State!=Work.Return ||
+                    (loaded.TargetX,loaded.TargetY)!=door || (loaded.DeliveryX,loaded.DeliveryY)!=door ||
+                    loaded.Path is not { Count:1 } path || path.Peek()!=door)
+                    throw Scenario.Assertion(failure,
+                        "The bounded receiving control distinguishes a claimed berth from a released berth");
+            }
+        }
+
+        internal static void CheckSharedHaulApproach(Duel game,bool reversed)
+        {
+            const int start=366,node=11;
+            int seat=reversed ? 6 : 1;
+            int homeId=RidgeHomestead.InitialHQ(seat,paired:false);
+            var home=game.Find(homeId) ?? throw new InvalidOperationException("Missing the shared founding receiver.");
+            var first=game.Find(homeId+2) ?? throw new InvalidOperationException("Missing the first loaded hauler.");
+            var second=game.Find(homeId+5) ?? throw new InvalidOperationException("Missing the second opening hauler.");
+            var corner=(X:904092,Y:1008);
+            var pickup=(X:904300,Y:1150);
+            Check(game.Tick==start && game.SeatCount==8 && game.AllActiveSeatsReady &&
+                game.SourceSeed==68231 && game.CurrentPassages.SurveyStamp==0x3E30B2F3B5B68536UL &&
+                home.Kind==Hull.Base && home.Seat==seat && (home.MapX,home.MapY)==(907900,-19250) &&
+                first.Seat==seat && first.Kind==Hull.Worker && first.NodeId==node && first.Slot==1 &&
+                first.State==Work.Return && first.Receiver==homeId && first.Cargo==8 &&
+                second.Seat==seat && second.Kind==Hull.Worker && second.NodeId==node && second.Slot==0 &&
+                second.State==Work.Gather && second.Receiver<0 && second.Cargo==0 &&
+                first.Path is { Count:>1 } inbound && inbound.Peek()==corner &&
+                second.Path is { Count:>1 } outbound && outbound.Peek()==corner &&
+                game.layout.PickupAt(node,0)==pickup && (second.TargetX,second.TargetY)==pickup,
+                "The original loaded and empty routes no longer converge before the recorded bend");
+
+            var site=game.SiteOf(home);
+            var doors=Enumerable.Range(0,RidgeLayout.SlotCount)
+                .SelectMany(i=>new[]{site.Delivery(i,true),site.Delivery(i,false)})
+                .Concat(Enumerable.Range(0,RidgeSite.Faces).Select(site.Approach)).ToArray();
+            int slowest=Enumerable.Range(0,game.SeatCount).Min(s=>game.Config.Speed(Hull.Worker,game.Participants[s].Faction));
+            int deadline=game.Config.GatherTicks+checked((2*RidgeHomestead.Radius*Rate+slowest-1)/slowest);
+            double nearestDoor=doors.Min(p=>Battlefield.Length(p.X-pickup.X,p.Y-pickup.Y));
+            int fastestReturn=(int)Math.Ceiling(Math.Max(0,nearestDoor-1)*Rate/second.Speed);
+            int workStart=-1,loadedAt=-1,firstPaid=-1,secondPaid=-1;
+            int returnStops=0,firstStop=-1;
+            string returnRoute="unloaded";
+            (int Tick,int X,int Y)? firstDetour=null;
+            var firstStart=(first.MapX,first.MapY);
+            while(game.Tick<deadline && (firstPaid<0 || secondPaid<0))
+            {
+                int tick=game.Tick;
+                var a=(first.X,first.Y);
+                var b=(second.X,second.Y);
+                var firstDoor=(first.TargetX,first.TargetY);
+                var secondDoor=(second.TargetX,second.TargetY);
+                int firstCargo=first.Cargo,secondCargo=second.Cargo;
+                int beforeCredit=game.StudyStatus(seat).Delivered;
+                game.WatchTick();
+                Check(game.Tick==tick+1 && SharedHaulStride(first,a) && SharedHaulStride(second,b),
+                    $"A hauler exceeded its physical stride at tick {game.Tick}");
+                int credit=game.StudyStatus(seat).Delivered-beforeCredit;
+                if(firstPaid<0 && first.Cargo==0)
+                    firstPaid=Paid(first,firstDoor,firstCargo,credit);
+                if(secondPaid<0 && secondCargo>0 && second.Cargo==0)
+                    secondPaid=Paid(second,secondDoor,secondCargo,credit);
+                if(secondPaid<0 && secondCargo>0 && (second.X,second.Y)==b)
+                {
+                    returnStops++;
+                    if(firstStop<0) firstStop=game.Tick;
+                }
+                Check(firstPaid>=0 || ReturningHome(first,slot:1),
+                    $"The first hauler lost its original claim or legal return at tick {game.Tick}");
+                Check(secondPaid>=0 || (second.Cargo>0 ? ReturningHome(second,slot:0) :
+                    second.NodeId==node && second.Slot==0 && second.State==Work.Gather &&
+                    (second.TargetX,second.TargetY)==pickup && !second.RouteHeld),
+                    $"The second hauler lost its original claim or legal return at tick {game.Tick}");
+                if(firstDetour==null && second.Cargo==0 && second.Path is { Count:>1 } travel)
+                {
+                    var next=travel.Peek();
+                    if(next!=corner) firstDetour=(game.Tick,next.X,next.Y);
+                }
+                if(workStart<0 && second.WorkTicks>0)
+                {
+                    Check(second.State==Work.Gather && second.Cargo==0 && Distance2(second,pickup.X,pickup.Y)<=1,
+                        "The second hauler started extraction away from its assigned face");
+                    workStart=game.Tick;
+                }
+                if(loadedAt<0 && second.Cargo>0)
+                {
+                    Check(workStart>=0 && Distance2(second,pickup.X,pickup.Y)<=1 && second.LoadNode==node,
+                        "The second hauler acquired cargo outside its original extraction face");
+                    loadedAt=game.Tick;
+                    if(second.Path is {} route)
+                        returnRoute=$"{route.Count} turns {string.Join(" ",route.Take(4))}";
+                }
+                if(loadedAt<0 && (game.Tick+Math.Max(1,second.WorkTicks)+fastestReturn>deadline)) break;
+            }
+            Check((first.MapX,first.MapY)!=firstStart && first.MapY<corner.Y && workStart>=0 &&
+                loadedAt>=workStart && firstPaid>=0 && secondPaid>=0 && firstPaid!=secondPaid,
+                $"Seat {seat} at tick {game.Tick}: extraction began {workStart}, load at {loadedAt}, " +
+                $"credited home returns at {firstPaid} and {secondPaid}, deadline {deadline}. " +
+                $"First detour {firstDetour}; loaded ({first.MapX},{first.MapY}); empty ({second.MapX},{second.MapY}), " +
+                $"work remaining {second.WorkTicks}. Second return {returnRoute}, {returnStops} stopped ticks " +
+                $"starting at {firstStop}, final target ({second.TargetX},{second.TargetY}).");
+            Console.WriteLine($"PASS shared approach seat {seat}, extraction began {workStart}, loaded {loadedAt}, " +
+                $"home deliveries at {firstPaid} and {secondPaid}");
+
+            bool ReturningHome(Unit worker,int slot) => worker.NodeId==node && worker.Slot==slot &&
+                worker.State==Work.Return && worker.Returning && worker.LoadNode==node && worker.Cargo==8 &&
+                worker.Receiver==homeId && doors.Contains((worker.TargetX,worker.TargetY)) && !worker.RouteHeld;
+
+            int Paid(Unit worker,(int X,int Y) door,int priorCargo,int credit)
+            {
+                Check(priorCargo==8 && worker.Receiver<0 && worker.LoadNode<0 && !worker.Returning &&
+                    doors.Contains(door) && Distance2(worker,door.X,door.Y)<=1 && credit>0,
+                    $"Hauler {worker.Id} lost its load without paying at the founding receiver at tick {game.Tick}");
+                return game.Tick;
+            }
+
+            static void Check(bool condition,string failure)
+            {
+                if(!condition) throw Scenario.Assertion(failure,
+                    "Both recorded haulers keep their claims, extract and credit separate home deliveries by the opening deadline");
+            }
+        }
+
         internal static void CheckSharedHaulBoundary(Duel game)
         {
             const int start=388,end=420,seat=1,node=11;
@@ -138,6 +291,104 @@ namespace Crossing
                 if(!condition) throw Scenario.Assertion(failure,
                     "The loaded worker clears the recorded encounter through live travel with both legal claims");
             }
+        }
+
+        internal void CheckSharedOpeningLanes(int first,int second,int node)
+        {
+            int Claims(int seat)
+            {
+                int slots=0;
+                foreach(var worker in units)
+                    if(worker.Seat==seat && worker.Kind==Hull.Worker && worker.NodeId==node && worker.Slot>=0)
+                        slots|=1<<worker.Slot;
+                return slots;
+            }
+            int a=Claims(first),b=Claims(second);
+            if(a==0 || b==0 || (a&b)!=0)
+                throw Scenario.Assertion($"Shared opening {node} assigned pickup masks {a} and {b} to seats {first}/{second}",
+                    "Both visible allied crews hold different physical pickup faces after their first dispatch");
+        }
+
+        internal void CheckSharedFrontageReport(int seat,int ally,int node)
+        {
+            const uint all=(1u<<RidgeLayout.SlotCount)-1;
+            var view=View(seat);
+            int alliedYard=RidgeHomestead.InitialHQ(ally,view.Paired);
+            uint pair=(1u<<seat)|(1u<<ally);
+            var complete=SharedPickupFrontage(view,node);
+            if(view.ReportedContact(alliedYard) is not { Kind:Hull.Base } || !complete.Shared ||
+                (complete.Yards&pair)!=pair || complete.Preferred==0 || complete.Preferred==all ||
+                (complete.Preferred&(1u<<complete.ApproachSlot))==0)
+                throw Scenario.Assertion("The occupied opening did not offer a distinct shared pickup approach",
+                    "A visible completed allied founding yard participates in the authorized pickup frontage");
+
+            var rows=view.Units.ToArray();
+            view.Units=rows.Where(c=>c.Seat==seat || c.Kind!=Hull.Worker).ToArray();
+            if(!SharedPickupFrontage(view,node).Equals(complete))
+                throw Scenario.Assertion("Removing foreign workers changed an otherwise identical yard report",
+                    "Hidden workers and their tasks do not influence the pickup frontage");
+
+            view.Units=rows.Where(c=>c.Seat==seat || c.Kind!=Hull.Base).ToArray();
+            var unseen=SharedPickupFrontage(view,node);
+            if(view.ReportedContact(alliedYard)!=null || unseen.Shared || unseen.Yards!=0 || unseen.Preferred!=all)
+                throw Scenario.Assertion("An unreported founding yard influenced the pickup frontage",
+                    "Visible foreign workers alone do not disclose a hidden shared yard");
+        }
+
+        internal void CheckSharedGuardApron(int seat,int guardId,(int X,int Y) from,(int X,int Y) crossed)
+        {
+            var view=View(seat);
+            var guard=view.ReportedContact(guardId) ?? throw new InvalidOperationException("Missing the opening guard");
+            var site=Deployment!.Home(seat).Site;
+            var berth=new RidgeOpponent.GuardBerths(view,true,site.Id);
+            var middle=view.Layout.PickupAt(RidgeLayout.HomeNode(view.HomePad),RidgeLayout.SlotCount/2);
+            bool north=site.ToLocal(middle.X,middle.Y).Y<0;
+            var planned=RidgeSiting.Site(view.Layout,0,seat,Hull.Base,site.X,site.Y,site.Heading);
+            var center=site.Delivery(RidgeLayout.SlotCount/2,north);
+            if(site.Id<=0 || planned.Id!=0 || !berth.BlocksReceiving(site,guard.Kind,center) ||
+                new RidgeOpponent.GuardBerths(view,true).BlocksReceiving(planned,guard.Kind,center))
+                throw Scenario.Assertion("A real shared receiving apron and an id-zero foundation were not distinguished",
+                    "Only the established shared receiver reserves its apron from guard stations");
+
+            var position=guard.Fork();
+            (position.X,position.Y)=from;
+            if(berth.SharedBerthApproach(site,position,crossed))
+                throw Scenario.Assertion("The guard still accepted its blocked cross-frontage shortcut",
+                    "A blocked guard shortcut is refused before issuing a march");
+            position=guard.Fork();
+            var route=Find(guardId)?.Path?.ToArray() ?? Array.Empty<(int X,int Y)>();
+            foreach(var waypoint in route)
+            {
+                if(!berth.SharedBerthApproach(site,position,waypoint))
+                    throw Scenario.Assertion($"The installed guard route entered the receiving apron at {waypoint}",
+                        "The accepted guard march leaves the actual worker approach available");
+                (position.X,position.Y)=waypoint;
+            }
+            if((position.X,position.Y)!=(guard.TargetX,guard.TargetY))
+                throw Scenario.Assertion("The guard route failed to reach the accepted muster station",
+                    "The accepted guard march leaves the actual worker approach available");
+        }
+
+        internal void TraceSharedOpeningHaul(int workerId,bool cut,
+            System.Collections.Generic.HashSet<(int Worker,Work Job)> firstStalls)
+        {
+            var worker=Find(workerId);
+            if(worker==null || !cut && (worker.NodeId<0 || worker.Stalled<Rate/2 ||
+                !firstStalls.Add((worker.Id,worker.State)))) return;
+            var route=worker.Path;
+            var next=route is { Count:>0 } ? route.Peek() : (X:worker.MapX,Y:worker.MapY);
+            string blocker="none";
+            if(worker.Stalled>0 && route is { Count:>0 })
+            {
+                var step=new Stride(worker.X,worker.Y,next,worker.Speed);
+                if(Conflict(worker,step.X,step.Y) is Unit current)
+                    blocker=$"{current.Id}/{current.Seat}/{current.Kind}@({current.MapX},{current.MapY})";
+            }
+            Console.WriteLine($"CHECK shared haul {(cut ? "cut" : "first stall")} t={Tick} seat={worker.Seat} " +
+                $"worker={worker.Id} {worker.State}/{worker.Standby}@({worker.MapX},{worker.MapY}) " +
+                $"node={worker.NodeId} slot={worker.Slot} target=({worker.TargetX},{worker.TargetY}) " +
+                $"turns={route?.Count ?? 0} first={next} work={worker.WorkTicks} cargo={worker.Cargo} " +
+                $"receiver={worker.Receiver} stalled={worker.Stalled} avoid={worker.AvoidId} nextBlocker={blocker}");
         }
 
         // Hold the selected bay out of a real loaded worker's retry. A
@@ -398,51 +649,105 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private const int IncomeSeed=68231;
+        private const int IncomeSeed=68231, IncomeSharedSeams=2;
+
+        internal sealed record RosterAiIncomeInputs(bool Shared,bool Reversed);
+
+        private static string RosterAiIncomeId(bool shared,bool reversed) =>
+            $"roster-ai-income-{(shared ? "shared" : "independent")}-{(reversed ? "reversed" : "assigned")}";
+
+        private static RidgeRoster IncomeRoster(bool reversed)
+        {
+            const int count=RidgeCapacity.Participants;
+            var people=MatchFixtures.People(count,computers:true,teamSize:count/2);
+            return new RidgeRoster(reversed ? people.Reverse().Select((p,i)=>
+                new RidgeParticipant(i,p.Team,p.Faction,p.Controller)).ToArray() : people);
+        }
+
+        internal static (Duel Game,RosterAiIncomeInputs Inputs) AuthorRosterAiIncome(bool shared,bool reversed)
+        {
+            const int count=RidgeCapacity.Participants;
+            var rules=MatchFixtures.Rules(count);
+            Require(RidgeMap.TryRollBoard(IncomeSeed,true,rules.CoverCount,null,out var map) && map.AcceptsRoster(count),
+                "Opening survey lacks room for independent founders");
+            var survey=Scenario.Situation.Proposals(shared ? map.WithCapacity(count-IncomeSharedSeams) : map);
+            var assigned=new RidgeDeployment(IncomeRoster(false),survey,rules);
+            var host=reversed ? RidgeDeployment.Restore(IncomeRoster(true),assigned.Map,rules,
+                Enumerable.Range(0,count).Reverse().Select(i=>assigned[i]).ToArray()) : assigned;
+            var game=new Duel(host);
+            Scenario.Record(game,watch:true,seed:IncomeSeed);
+            return (game,new RosterAiIncomeInputs(shared,reversed));
+        }
+
+        internal static bool AtRosterAiIncomeCut(Duel game,RosterAiIncomeInputs inputs,bool shared,bool reversed) =>
+            inputs.Shared==shared && inputs.Reversed==reversed && game.Tick==0 && !game.StagedSource &&
+            !game.Solo && !game.AllActiveSeatsReady && game.CanWatch && game.SourceSeed==IncomeSeed &&
+            game.Winner==RidgeOutcome.Playing && game.ActiveMask==game.Participants.All &&
+            game.Participants.SameAs(IncomeRoster(reversed)) && game.Config.Equals(MatchFixtures.Rules(RidgeCapacity.Participants)) &&
+            game.Deployment is RidgeDeployment host && host.Map.AutomaticDistricts!=shared &&
+            host.Map.Capacity>=(shared ? RidgeCapacity.Participants-IncomeSharedSeams : RidgeCapacity.Participants) &&
+            (!shared || host.Map.Capacity==RidgeCapacity.Participants-IncomeSharedSeams);
 
         // The late founders on this compact survey once went 1,800 ticks
         // without useful income. Exercise the ordinary opening and the
         // deliberately crowded six-district game, each in both seat orders.
         // Revisit this short witness if opening traffic or rates change.
-        private static void OpeningIncome()
+        private static void OpeningIncome(bool shared,bool reversed)
         {
-            const int count=RidgeCapacity.Participants,seed=IncomeSeed;
+            const int count=RidgeCapacity.Participants;
             var seats=Enumerable.Range(0,count).ToArray();
             var rules=MatchFixtures.Rules(count);
-            Require(RidgeMap.TryRollBoard(seed,true,rules.CoverCount,null,out var map) && map.AcceptsRoster(count),
-                "Opening survey lacks room for independent founders");
             var people=MatchFixtures.People(count,computers:true,teamSize:count/2);
-            var roster=new RidgeRoster(people);
-            var reversed=new RidgeRoster(people.Reverse().Select((p,i)=>
-                new RidgeParticipant(i,p.Team,p.Faction,p.Controller)).ToArray());
             int slowest=people.Min(p=>rules.Speed(Hull.Worker,p.Faction));
             int deadline=rules.GatherTicks+checked((2*RidgeHomestead.Radius*Duel.Rate+slowest-1)/slowest);
             int Node(RidgeStart start)=>RidgeLayout.HomeNode(start.Pad);
-            const int sharedSeams=2;
-            foreach(bool shared in new[]{false,true})
+            var id=RosterAiIncomeId(shared,reversed);
+            var (openingGame,_)=Scenario.Situation.Load<RosterAiIncomeInputs>(id,startGameplay:false);
+            var selected=openingGame.Deployment!;
+            var starts=seats.Select(i=>selected[i]).ToArray();
+            if(shared)
+                Require(!selected.Map.AutomaticDistricts && selected.Map.Capacity==count-IncomeSharedSeams &&
+                    starts.GroupBy(Node).Count(g=>g.Count()>1)>=IncomeSharedSeams &&
+                    starts.Select(s=>(s.X,s.Y)).Distinct().Count()==count,
+                    "The explicit district limit did not exercise two shared work areas with separate HQs");
+            else CheckIndependentDistricts(selected);
+            if(shared) CheckSharedTrip(selected,reversed ? "reversed" : "assigned");
+            if(reversed)
             {
-                var survey=shared ? map.WithCapacity(count-sharedSeams) : map;
-                var assigned=new RidgeDeployment(roster,survey,rules);
-                var starts=seats.Select(i=>assigned[i]).ToArray();
-                if(shared)
-                    Require(!assigned.Map.AutomaticDistricts && assigned.Map.Capacity==count-sharedSeams &&
-                        starts.GroupBy(Node).Count(g=>g.Count()>1)>=sharedSeams &&
-                        starts.Select(s=>(s.X,s.Y)).Distinct().Count()==count,
-                        "The explicit district limit did not exercise two shared work areas with separate HQs");
-                else CheckIndependentDistricts(assigned);
-                var reverse=RidgeDeployment.Restore(reversed,assigned.Map,rules,starts.Reverse().ToArray());
-                Require(assigned.Map.SameSurvey(reverse.Map) && assigned.Map.SameDeposits(reverse.Map) &&
-                    seats.All(i=>reverse[i].Equals(starts[count-1-i])),
-                    "Reversing seat order changed the occupied opening");
-                Run(assigned,shared,"assigned");
-                Run(reverse,shared,"reversed");
+                string companion=RosterAiIncomeId(shared,false);
+                var (original,inputs)=Scenario.Situation.Load<RosterAiIncomeInputs>(companion,startGameplay:false,
+                    openingTerrain:openingGame.CheckpointTerrain,compareRecording:false);
+                Scenario.Situation.CompareDirect(companion,inputs,original,"occupied-opening-pair",()=>
+                {
+                    var assigned=original.Deployment!;
+                    Require(assigned.Map.SameSurvey(selected.Map) && assigned.Map.SameDeposits(selected.Map) &&
+                        seats.All(i=>assigned[i].Equals(starts[count-1-i])),
+                        "Reversing seat order changed the occupied opening");
+                    return (BitConverter.GetBytes(assigned.Map.SurveyStamp),0);
+                },validEndReport:true);
+            }
+            Run(openingGame);
+
+            void CheckSharedTrip(RidgeDeployment host,string order)
+            {
+                // An unobstructed first return is a necessary condition for
+                // the existing live deadline. Traffic and paid delivery still
+                // need the actual run and can make it slower.
+                foreach(int seat in seats)
+                {
+                    double distance=host.Home(seat).Haul;
+                    int speed=rules.Speed(Hull.Worker,host.Roster[seat].Faction);
+                    double ticks=rules.GatherTicks+Math.Ceiling(distance*Duel.Rate/speed);
+                    Require(ticks<=deadline,$"{IncomeSeed}C shared {order} seat {seat} at {Node(host[seat])} " +
+                        $"has a {distance:F0} mm opening haul taking {ticks:F0} ticks before shared traffic, deadline {deadline}");
+                }
             }
 
-            void Run(RidgeDeployment host,bool shared,string order)
+            void Run(Duel game)
             {
-                string label=$"{seed}C {(shared ? "shared" : "independent")} {order}";
-                var game=new Duel(host);
-                using var journal=Scenario.Record(game,watch:true,seed:seed);
+                string label=$"{IncomeSeed}C {(shared ? "shared" : "independent")} {(reversed ? "reversed" : "assigned")}";
+                var host=game.Deployment!;
+                using var journal=game.Recording!;
                 var nodes=seats.Select(i=>Node(host[i])).ToArray();
                 var crews=seats.Select(seat=>
                 {
@@ -452,16 +757,34 @@ namespace Crossing
                     return view.Units.Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
                 }).ToArray();
                 var returning=new System.Collections.Generic.HashSet<int>();
+                var firstLoad=new System.Collections.Generic.Dictionary<int,(int Tick,int Face)>();
+                var firstStalls=new System.Collections.Generic.HashSet<(int Worker,Work Job)>();
                 bool checkedRetry=false;
                 var receivedHome=new bool[count];
                 var last=new int[count];
                 var paid=new int[count];
                 var halfway=new int[count];
                 const int minute=60*Duel.Rate;
+                using(Scenario.TimedGameplay(game,RosterAiIncomeId(shared,reversed)))
                 while(game.Winner==RidgeOutcome.Playing && (shared ? game.Tick<minute :
                     game.Tick<deadline && (paid.Any(n=>n<2) || receivedHome.Any(done=>!done))))
                 {
                     game.WatchTick();
+                    if(shared && game.Tick==2)
+                    {
+                        int first=reversed ? count-1 : 0, second=reversed ? count-2 : 1;
+                        Require(nodes[first]==nodes[second],"The exact shared opening no longer shares a pickup");
+                        game.CheckSharedOpeningLanes(first,second,nodes[first]);
+                        using(Scenario.TimingVerification())
+                            game.CheckSharedFrontageReport(second,first,nodes[second]);
+                    }
+                    if(shared && !reversed && game.Tick<=deadline)
+                    {
+                        bool cut=game.Tick is 2 or 419 or 420;
+                        for(int seat=0;seat<2;seat++)
+                            foreach(int worker in crews[seat]) game.TraceSharedOpeningHaul(worker,cut,firstStalls);
+                        if(game.Tick==2) CheckSharedApron(game);
+                    }
                     if(shared && !checkedRetry && game.Tick>=rules.GatherTicks && game.Tick<=deadline)
                         checkedRetry=game.CheckDeliveryRetry();
                     foreach(int seat in seats)
@@ -476,7 +799,9 @@ namespace Crossing
                             {
                                 var load=game.HarvestSample(worker);
                                 if(load.Cargo>0 && load.Source==nodes[seat] && load.Receiver==host.Home(seat).Site.Id)
-                                    returning.Add(worker);
+                                {
+                                    if(returning.Add(worker)) firstLoad.TryAdd(worker,(game.Tick,load.Face));
+                                }
                                 else if(returning.Remove(worker) && load.Cargo==0) unloaded=true;
                             }
                         }
@@ -488,8 +813,36 @@ namespace Crossing
                         if(game.Tick==minute/2) halfway[seat]=now;
                         last[seat]=now;
                     }
+                    if(game.Tick==deadline)
+                    {
+                        for(int seat=0;seat<count;seat++)
+                        {
+                            if(receivedHome[seat] && paid[seat]>=2) continue;
+                            var view=game.View(seat);
+                            var workers=view.Units.Where(c=>crews[seat].Contains(c.Id)).Select(c=>
+                            {
+                                var load=game.HarvestSample(c.Id);
+                                var route=game.OrderedNorth(c.Id);
+                                string arrival=firstLoad.TryGetValue(c.Id,out var picked) ? $" first load={picked}" : "";
+                                return $"{c.Id}:{c.State}({c.Standby})@{c.X},{c.Y}>{c.TargetX},{c.TargetY} " +
+                                    $"node={c.NodeId} face={load.Face} cargo={load.Cargo} receiver={load.Receiver} work={load.WorkTicks}" +
+                                    $"{arrival} route {route.Length} turns {string.Join(" ",route.Take(4))}";
+                            });
+                            var expected=host.Home(seat);
+                            var failure=Scenario.Assertion($"{label} seat {seat} at {nodes[seat]} home={receivedHome[seat]}, " +
+                                $"{paid[seat]} delivery ticks by {deadline}. " +
+                                $"Occupied survey trip {expected.Haul:F0} mm by worker slot {expected.Hauler}, " +
+                                $"pickup {expected.Pickup} to {expected.Receiver}. {string.Join(" | ",workers)}",
+                                "Fixed opening deadline with two deliveries and a paid home return");
+                            failure.Data["Match"]=game;
+                            throw failure;
+                        }
+                    }
                 }
-                var match=journal.Capture();
+                using var verification=Scenario.TimingVerification();
+                // Verify every recorded decision from the opening once. Finish will
+                // reuse that replay only if the final exported bytes still match.
+                var (match,replay)=Scenario.ReplayExport(game,journal,game.CheckpointTerrain.DepositGround());
                 Require(!shared || checkedRetry,$"{label} missing loaded worker with two open alternate receiving faces");
                 Require(!match.Staged && journal.Error==null,$"{label} recording");
                 foreach(int seat in seats)
@@ -504,9 +857,34 @@ namespace Crossing
                         $"{label} seat {seat} stalled after first deliveries, alloy {halfway[seat]} to {last[seat]} at {game.Tick}");
                 }
                 Console.WriteLine($"{label} at tick {game.Tick} delivered {string.Join(",",last)}");
-                match.Verify();
-                Require(match.Fork(game.Tick).SaveState().SequenceEqual(game.SaveState()),
+                var liveOpening=game.SaveState();
+                Require(replay.Tick==game.Tick && replay.Applied==match.InputCount &&
+                    replay.VerifiedGame.SaveState().SequenceEqual(liveOpening),
+                    $"{label} full replay diverged from the live opening");
+                Require(match.Fork(game.Tick).SaveState().SequenceEqual(liveOpening),
                     $"{label} yard heading, opening economy or controller replay changed");
+            }
+
+            static void CheckSharedApron(Duel game)
+            {
+                // This guard used to take the first cyclic station across
+                // the headquarters just as the two freight crews left.
+                const int seat=1, patrol=20;
+                var ground=game.OccupiedFixtureGround;
+                var guard=game.View(seat).ReportedContact(patrol);
+                var site=game.Deployment!.Home(seat).Site;
+                var from=(X:921800,Y:-14650);
+                var crossed=(X:894000,Y:-14650);
+                Require(ground.SurveyStamp==0x3E30B2F3B5B68536UL &&
+                    guard is { Kind:Hull.Patrol, HasOwnerFacts:true } &&
+                    !RidgeConvoy.Clear(ground,Hull.Patrol,from.X,from.Y,crossed.X,crossed.Y),
+                    "The exact shared opening no longer exercises the blocked cross-frontage guard order");
+                var destination=(X:guard!.TargetX,Y:guard.TargetY);
+                Require(destination!=crossed && Enumerable.Range(0,RidgeLayout.BerthCount).Any(i=>site.Muster(i)==destination) &&
+                    RidgeConvoy.Clear(ground,Hull.Patrol,from.X,from.Y,destination.X,destination.Y),
+                    "Shared-opening defense sent the guard around the HQ instead of retaining a legal flank approach");
+                using(Scenario.TimingVerification())
+                    game.CheckSharedGuardApron(seat,patrol,from,crossed);
             }
         }
 
@@ -614,7 +992,8 @@ namespace Crossing
         }
 
         // Synthetic forks of the ordinary shared opening before each obstruction.
-        private static Duel OpenSharedHaulBoundary(string id,int tick,int applied)
+        private static Duel OpenSharedHaulBoundary(string id,int tick,int applied,
+            string parent="ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned")
         {
             var dir=new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests","Fixtures","Scenarios",id)));
             ScenarioCase.RequireUnlinked(dir);
@@ -627,7 +1006,7 @@ namespace Crossing
             var expected=ScenarioFiles.Json(new
             {
                 format=1,origin="simulator-generated",recipe=id,seed=68231,tick,
-                parent="ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned",applied,
+                parent,applied,
                 archiveSha256=ScenarioFiles.Hash(bytes).ToLowerInvariant()
             });
             if(ScenarioFiles.Text(ScenarioFiles.Read(Path.Combine(dir.FullName,"source.json"),1<<20))!=expected)
@@ -648,10 +1027,26 @@ namespace Crossing
             Console.WriteLine("PASS Shared opening bend from tick 388 through 420 with both active claims and paid cargo intact");
         }
 
+        private static void SharedApproach(bool reversed)
+        {
+            string id=reversed ? "shared-approach-reversed" : "shared-approach-assigned";
+            string parent=reversed ? "ROSTER_AI_ORDERS.OpeningIncome.SharedReversed" :
+                "ROSTER_AI_ORDERS.OpeningIncome.SharedAssigned";
+            var game=OpenSharedHaulBoundary(id,366,142,parent);
+            using var evidence=Scenario.Record(game,watch:true,origin:id);
+            Scenario.StartTimedGameplay(game);
+            Duel.CheckSharedHaulApproach(game,reversed);
+            using var verification=Scenario.TimingVerification();
+            Require(evidence.Capture().Inputs.Any(row=>row.Origin==InputOrigin.Decision &&
+                row.Seat==(reversed ? 6 : 1) && row.Tick>366),
+                "The shared approach missed the fresh controller's scheduled decisions");
+        }
+
         private static void SharedReturnBend()
         {
             const string id="shared-return-bend";
             var game=OpenSharedHaulBoundary(id,748,205);
+            using(Scenario.TimingVerification()) game.CheckSharedReceivingClaim();
             using var evidence=Scenario.Record(game,origin:id);
             Scenario.StartTimedGameplay(game);
             Duel.CheckSharedReturnBend(game);
@@ -665,7 +1060,12 @@ namespace Crossing
             yield return new("ControllerReadiness",ControllerReadiness);
             yield return new("SharedHaulBoundary",SharedHaulBoundary);
             yield return new("SharedReturnBend",SharedReturnBend);
-            yield return new("OpeningIncome",OpeningIncome);
+            yield return new("SharedApproachAssigned",()=>SharedApproach(reversed:false));
+            yield return new("SharedApproachReversed",()=>SharedApproach(reversed:true));
+            yield return new("OpeningIncome.IndependentAssigned",()=>OpeningIncome(shared:false,reversed:false));
+            yield return new("OpeningIncome.IndependentReversed",()=>OpeningIncome(shared:false,reversed:true));
+            yield return new("OpeningIncome.SharedAssigned",()=>OpeningIncome(shared:true,reversed:false));
+            yield return new("OpeningIncome.SharedReversed",()=>OpeningIncome(shared:true,reversed:true));
             yield return new("RosterOpeningOrders",RosterOpeningOrders);
             yield return new("RosterOpeningOrders.Yard",RosterYardOpeningOrders);
             yield return new("BotFocus",BotFocus);
