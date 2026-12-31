@@ -547,7 +547,7 @@ namespace Crossing
             {
                 var other=units[i];
                 if(other==worker || other.Health<=0 || other.Speed<=0 ||
-                   RidgeStats.Marine(other.Kind) || !Waiting(other)) continue;
+                   RidgeStats.Marine(other.Kind) || !HoldsPosition(worker,other)) continue;
                 int gap=Gap(worker,other);
                 if(Distance2(other,x,y)<(long)gap*gap &&
                    (other.Seat==worker.Seat || RidgeVisible(worker.Seat,other))) return true;

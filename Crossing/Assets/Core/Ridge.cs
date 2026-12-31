@@ -1301,7 +1301,11 @@ namespace Crossing
             return grid==null && !sea ? RampObstruction(u,x,y,sweep) : null;
         }
 
-        private static bool Waiting(Unit u) => !(u.Path?.Count > 0) || u.Stalled >= Rate / 2;
+        // Traffic can anticipate another member of its own column moving.
+        // A foreign body occupies its current footprint until it moves.
+        // Only the owner can inspect its path, target or stall counter.
+        private static bool HoldsPosition(Unit mover,Unit body) =>
+            body.Seat!=mover.Seat || !(body.Path?.Count>0) || body.Stalled>=Rate/2;
 
         // In a narrow aisle a mover can be outside the clearance disc but
         // inside its planning square. If neither tangent escapes, step back
@@ -1417,13 +1421,12 @@ namespace Crossing
             for(int i=scan.Next();i>=0 && i<units.Count;i=scan.Next())
             {
                 var v=units[i];
-                if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
+                if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !HoldsPosition(u,v)) continue;
                 int gap=Gap(u,v), r=gap+2, x=v.MapX, y=v.MapY;
                 int extra = sea ? 0 : Math.Max(0, r - MixedGap - 2);
                 if (Math.Abs(v.X-u.X)>dx+extra || Math.Abs(v.Y-u.Y)>dy+extra ||
                     (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;
-                // Only our own column can share intent. Waiting already
-                // excludes actors still progressing along their routes.
+                // Only our own column can share its destination.
                 bool together=final && v.Seat==u.Seat && v.State==Work.Move &&
                     v.Path is { Count:>0 } && v.TargetX==u.TargetX && v.TargetY==u.TargetY;
                 if (keepDestination && Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r)
@@ -1568,7 +1571,7 @@ namespace Crossing
             // long vehicle's turning circle. Both need room to back out
             // before either can follow the detour around the other's body.
             if (trappedBy != null && u.Stalled >= Rate / 2 &&
-                (!(trappedBy.Path?.Count > 0) || Waiting(trappedBy) &&
+                (trappedBy.Seat!=u.Seat || !(trappedBy.Path?.Count > 0) || HoldsPosition(u,trappedBy) &&
                     (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Large(trappedBy.Kind))) &&
                 (trappedBy.Seat == u.Seat || RidgeVisible(u.Seat, trappedBy)))
                 exit = LeaveSquare(u, trappedBy);
@@ -1642,7 +1645,7 @@ namespace Crossing
         {
             // An out-of-box preview takes the ordinary grid query.
             var v=Conflict(u,x,y,marchIndex:march==null ? -1 : index,blockers:in blockers);
-            if (v == null || !Waiting(v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
+            if (v == null || !HoldsPosition(u,v) || (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) return false;
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
                 Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= edge) return false;
@@ -1675,7 +1678,7 @@ namespace Crossing
             {
                 u.AvoidId = other.Id;
                 u.Turn = nx * vy - ny * vx > 0 ? 1 : -1;
-                if (!RidgeStats.Marine(u.Kind) && Waiting(other) && Math.Abs(nx) > .001)
+                if (!RidgeStats.Marine(u.Kind) && HoldsPosition(u,other) && Math.Abs(nx) > .001)
                 {
                     // Choose a rail only when the parked vehicle actually
                     // occupies one of this seat's known deck corridors.
@@ -1693,7 +1696,7 @@ namespace Crossing
                     }
                 }
             }
-            bool yieldEarly=!Waiting(other) && u.Stalled<Rate/2;
+            bool yieldEarly=!HoldsPosition(u,other) && u.Stalled<Rate/2;
             for (int side = 0; side < 2; side++)
             {
                 mask.Last=side==1 || yieldEarly;
@@ -2228,7 +2231,7 @@ namespace Crossing
                 // A shared endpoint stays pending and recovers as soon as the
                 // owner leaves or dies. Never push an idle neighbour aside.
                 if (path.Count == 1 && Distance2(blocker, p.X, p.Y) < (long)gap * gap &&
-                    (!(blocker.Path?.Count > 0) ||
+                    (blocker.Seat!=u.Seat || !(blocker.Path?.Count > 0) ||
                     (long)(blocker.TargetX - p.X) * (blocker.TargetX - p.X) +
                     (long)(blocker.TargetY - p.Y) * (blocker.TargetY - p.Y) < (long)gap * gap))
                 {
@@ -2237,7 +2240,7 @@ namespace Crossing
                 }
                 // Queue briefly behind traffic going the same way. Do not
                 // queue forever behind a slow or stationary convoy.
-                if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
+                if (!HoldsPosition(u,blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return false;
                 bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank,in blockers,covered);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
