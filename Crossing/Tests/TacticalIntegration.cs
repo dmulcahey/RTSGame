@@ -12,7 +12,13 @@ namespace Crossing
         // service can legitimately need new observations during the order.
         internal void CheckCrewOperations(int seat,Hull kind)
         {
-            var u=Find(AtScreen(seat,seat,kind,Config.EdgeDepth,0))!;
+            int depth=ScreenDistance(kind,Config.EdgeDepth);
+            var lane=ScreenFace(seat,face=>
+            {
+                var (x,y)=face.At(depth);
+                return RidgeOpen(new Unit(0,seat,kind,x,y,sides[seat]),x,y);
+            });
+            var u=Find(AtScreen(seat,seat,kind,Config.EdgeDepth,0,lane:lane))!;
             var start=kind==Hull.Scout ? FieldOp.Service : FieldOp.Deploy;
             var end=kind==Hull.Scout ? FieldOp.StandDown : FieldOp.Pack;
             var grid=candidates??=new CandidateGrid();
@@ -39,9 +45,9 @@ namespace Crossing
             }
             try
             {
-                u.State=Work.Move;
+                using (new Scenario.Edit(this)) u.State=Work.Move;
                 Check(start,false);
-                u.State=Work.Idle;
+                using (new Scenario.Edit(this)) u.State=Work.Idle;
                 Check(end,false);
                 Check(start,false,u.Id);
                 Check(start,false,flags:OrderFlags.Exact);
@@ -173,6 +179,7 @@ namespace Crossing
         internal static void TacticalCrew()
         {
             var field=CapacityGame(CapacityRules(("fog",1)),false);
+            using var recording=Scenario.Record(field);
             CapacityStart(field);
             field.StageScaleDuel();
             for(int seat=0;seat<2;seat++)
@@ -222,11 +229,19 @@ namespace Crossing
 
         internal static void TacticalVolley()
         {
+            var survey=RidgeMap.Generate(68231).WithPrivateDeposits();
+            byte[]? opening=null;
             foreach(bool survive in new[]{false,true})
             {
-                var normal=RainVolley(10,survive);
+                var normal=RainVolley(survey,10,survive);
+                opening??=normal.Opening;
+                Require(opening.SequenceEqual(normal.Opening),"Volley survival branches changed the occupied opening");
                 foreach(int speed in new[]{37,80})
-                    Require(RainVolley(speed,survive).SequenceEqual(normal),"Playback changed the volley or service");
+                {
+                    var fast=RainVolley(survey,speed,survive);
+                    Require(opening.SequenceEqual(fast.Opening),"Playback speed changed the occupied opening");
+                    Require(fast.Packets.SequenceEqual(normal.Packets),"Playback changed the volley or service");
+                }
             }
             Console.WriteLine("PASS matched Watch 1x/3.7x/8x crest, rain, simultaneous last rounds, private repairs, lethal and surviving crews.");
         }
@@ -804,14 +819,16 @@ namespace Crossing
                 $"regroup {arrival}, stalls {stalls}, delivery, evacuation, paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
         }
 
-        private static byte[] RainVolley(int speed,bool survive)
+        private static (byte[] Opening,byte[] Packets) RainVolley(RidgeMap board,int speed,bool survive)
         {
             var cfg=Preset((GridField("weatherTicks"),300),(GridField("rainSight"),50),
                 (GridField("repairTicks"),3),(GridField("magazine"),1),(GridField("Heavy.damage"),20));
-            var board=RidgeMap.Generate(68231);
             var watch=Scenario.Watch(Side.Custodians,cfg,board,0, speed:speed);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Rain deployment");
+            Require(board.SameSurvey(d.CheckpointTerrain) && board.SameDeposits(d.CheckpointTerrain),
+                "Rain deployment changed the private survey or its deposits");
+            var opening=d.SaveState();
             var guns=new int[2];
             var hands=new int[2];
             int shot=(cfg.Shot(Hull.Heavy,Hull.Heavy,cfg.Damage(Hull.Heavy))*(100-cfg.FrontalGuard)+50)/100;
@@ -876,7 +893,7 @@ namespace Crossing
                     "Crew loss or resurrection on a lethal repair tick");
                 packets.Write(SeatPacket(report));
             }
-            return packets.ToArray();
+            return (opening,packets.ToArray());
         }
     }
 }
