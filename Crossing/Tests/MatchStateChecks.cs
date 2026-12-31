@@ -514,21 +514,36 @@ namespace Crossing
                 int size = 0, checks = 0;
                 foreach (int target in new[] {0, 1, 31, 301, 911, ticks})
                 {
-                    while (d.Tick < target && d.Winner < 0) Move(d);
+                    string branch = $"match-state-{label}-{target}";
+                    if (d.Tick < target && d.Winner < 0)
+                    {
+                        using var before = Scenario.TimedGameplay(d, branch + "-prefix");
+                        while (d.Tick < target && d.Winner < 0) Move(d);
+                    }
                     var checkpoint = d.CaptureCheckpoint();
                     var state = checkpoint.State;
                     var other = checkpoint.Restore();
                     CheckSurveyRestore(d.CheckpointSurvey,other.CheckpointSurvey);
-                    using var restored = Scenario.Record(other);
+                    // Keep the source journal cold. Reuse its inspected terrain
+                    // only for sibling reads, with a separate mutable world,
+                    // archive, observation window and full replay for each.
+                    using var restored = Scenario.Record(other, openingTerrain:d.CheckpointTerrain);
                     Require(state.SequenceEqual(other.SaveState()) && other.StagedSource==d.StagedSource, $"Restore {label} tick {d.Tick}");
                     size = Math.Max(size, state.Length);
-                    for (int n = 0; n < 63 && other.Winner < 0; n++)
+                    using (Scenario.TimedGameplay(other, branch + "-restored"))
                     {
-                        _ = watch ? other.WatchReport(n % 3 - 1) : other.View(n & 1);
-                        Move(other);
+                        for (int n = 0; n < 63 && other.Winner < 0; n++)
+                        {
+                            _ = watch ? other.WatchReport(n % 3 - 1) : other.View(n & 1);
+                            Move(other);
+                        }
                     }
                     Require(state.SequenceEqual(d.SaveState()), "Restored graph mutated its source");
-                    while (d.Tick < other.Tick && d.Winner < 0) Move(d);
+                    if (d.Tick < other.Tick && d.Winner < 0)
+                    {
+                        using var continuation = Scenario.TimedGameplay(d, branch + "-source");
+                        while (d.Tick < other.Tick && d.Winner < 0) Move(d);
+                    }
                     Require(d.SaveState().SequenceEqual(other.SaveState()), $"Continuation {label} tick {d.Tick}");
                     checks++;
                 }
@@ -546,16 +561,17 @@ namespace Crossing
 
             Require((byte)Arena.Ridge == 2 && Enum.GetValues<Arena>().SequenceEqual(new[]{Arena.Ridge}),
                 "Ridge archive identity changed");
+            // Each malformed state changes one field of the same valid opening.
+            var original = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians).SaveState();
             foreach (byte code in new byte[] { 0, 1, 3, byte.MaxValue })
             {
                 try { _ = new Duel((Arena)code, Side.FarShore, Side.Custodians); throw new Exception("Invalid arena opened"); }
                 catch (ArgumentOutOfRangeException ex) when (ex.ParamName == "map") { }
-                var state = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians).SaveState();
+                var state = original.ToArray();
                 Duel.ReplaceArena(state, code);
                 RejectRecording(()=>Duel.RestoreState(state), "invalid arena");
             }
 
-            var original = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians).SaveState();
             for (int version=0;version<Duel.StateFormat;++version)
             {
                 var retired=original.ToArray();
