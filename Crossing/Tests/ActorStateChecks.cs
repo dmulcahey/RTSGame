@@ -361,6 +361,11 @@ namespace Crossing
                 donor.Kind!=Hull.Patrol || donorRow!=ticket+6*sizeof(int)+sizeof(byte))
                 throw new InvalidOperationException("Wrong returning refit control.");
             var ground=CheckpointTerrain.DepositGround();
+            // Both clocks are already zero on a returning donor. Only the
+            // paid term distinguishes this invalid ticket from a legal hold.
+            var noTerm=state.ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(noTerm.AsSpan(ticket+2*sizeof(int)),0);
+            RejectSavedActorState(noTerm,"Invalid training ticket.","zero refit duration",unexpectedlyAccepted,ground);
 
             foreach(var (offset,value,subject) in new[]
             {
