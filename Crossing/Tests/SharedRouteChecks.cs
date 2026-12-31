@@ -66,21 +66,22 @@ namespace Crossing
                     if(!RidgeConvoy.Fits(roomy,Hull.Worker,deck.X,deck.Y) ||
                         RidgeConvoy.Fits(closed,Hull.Worker,deck.X,deck.Y) ||
                         !RidgeConvoy.Fits(closed,Hull.Worker,b.X,b.Y)) continue;
-                    foreach(var start in new[]{(X:a.X-spacing,Y:a.Y),(X:a.X,Y:a.Y-spacing),(X:a.X,Y:a.Y+spacing)})
+                    int sx=a.X-spacing;
+                    var start=(X:sx,Y:(int)Math.Round(roomy.SpanYAt(id,sx)));
+                    bool Witness(RidgeMap map,(int X,int Y) p)
                     {
-                        if(!RidgeConvoy.Clear(roomy,Hull.Worker,start.X,start.Y,a.X,a.Y) ||
-                            !RidgeConvoy.Fits(closed,Hull.Worker,a.X,a.Y) ||
-                            !RidgeConvoy.Fits(closed,Hull.Worker,start.X,start.Y)) continue;
-                        bool Witness(RidgeMap map,(int X,int Y) p)
-                        {
-                            var path=RidgeConvoy.Plan(map,Hull.Worker,p.X,p.Y,b.X,b.Y);
-                            return path!=null && Duel.CrossesDeck(map,id,p.X,p.Y,path) &&
-                                RidgeConvoy.PlanLeg(null,map.WithPassages(default),Hull.Worker,p.X,p.Y,b.X,b.Y)
-                                    .Resolution==Battlefield.RouteResolution.Unreachable;
-                        }
-                        if(Witness(roomy,a) && Witness(roomy,start) && Witness(survey,a) && Witness(survey,start))
-                            return (id,start,a,b);
+                        // The restored open case tests the writer's adjacent
+                        // destination cache. A detour tests a planner-owned
+                        // goal in a new batch instead of warming that cache.
+                        var shut=map.WithPassages(default);
+                        return RidgeConvoy.Fits(shut,Hull.Worker,p.X,p.Y) &&
+                            RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,b.X,b.Y) &&
+                            Duel.CrossesDeck(map,id,p.X,p.Y,new[]{b}) &&
+                            RidgeConvoy.PlanLeg(null,shut,Hull.Worker,p.X,p.Y,b.X,b.Y)
+                                .Resolution==Battlefield.RouteResolution.Unreachable;
                     }
+                    if(Witness(roomy,a) && Witness(roomy,start) && Witness(survey,a) && Witness(survey,start))
+                        return (id,start,a,b);
                 }
                 throw new InvalidOperationException($"No surveyed worker crossing that closes on {survey.Code}");
             }
@@ -1371,52 +1372,50 @@ namespace Crossing
             int wall=Scale.Wall(Hull.Worker),tile=1<<RidgeTileRanges.Shift;
             var raster=new Battlefield.TurnTiles.Raster(ground);
             var walkers=units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
-            // Use the actual ranks to locate a supported obstacle and three
-            // compatible goals. Select by geometry and detached routes before
-            // staging the tower or testing any prepared field.
-            (RidgeSite Tower,int X,int Y,Unit[] Group) Course()
+            // Keep the Watch deployment and mixed roster. Author one legally
+            // spaced worker rank on the same survey so enough approaches meet
+            // the obstruction even when the natural ranks land elsewhere.
+            var group=walkers.TakeLast(size).ToArray();
+            Require(group.Length==size,"Watch opening lacks the required worker rank");
+            var remaining=units.Where(u=>RidgeStats.Mobile(u.Kind) && !group.Contains(u)).ToArray();
+            int rows=(int)Math.Ceiling(Math.Sqrt(size));
+            const int reach=13000,cutDepth=3000;
+            (int X,int Y) Start(int cx,int cy,int i) =>
+                (cx-reach-i/rows*pitch,cy+(2*(i%rows)+1-rows)*pitch/2);
+            int GoalX(int cx)=>cx+RouteCutHalfWidth+wall+1;
+            bool Supports(int cx,int cy)
             {
-                int most=0;
-                var clusters=walkers.GroupBy(u=>raster.Cell(u.MapX,u.MapY))
-                    .OrderByDescending(g=>g.Count()).Take(8);
-                foreach(var cluster in clusters)
+                int target=GoalX(cx);
+                int[] goals={cy-pitch,cy,cy+pitch};
+                if(raster.Cell(target,goals[0])!=raster.Cell(target,goals[^1]) ||
+                    !CurrentPassages.Fits(new RidgeSite(0,seat,Hull.Base,cx,cy,RouteCutHalfWidth,cutDepth,scale:Scale))) return false;
+                int side=RouteCutHalfWidth+wall,end=cutDepth+wall;
+                var central=new[]{(cx-side,cy-end,cx+side,cy+end)};
+                for(int i=0;i<size;i++)
                 {
-                    var row=cluster.OrderBy(u=>u.MapX).ToArray();
-                    var middle=row[row.Length/2];
-                    foreach(int distance in new[]{tile/2,tile,2*tile})
-                    foreach(int direction in new[]{-1,1})
-                    foreach(int offset in new[]{0,-pitch,pitch,-2*pitch,2*pitch})
-                    {
-                        var candidate=new RidgeSite(0,seat,Hull.Tower,middle.MapX+direction*distance,middle.MapY+offset,scale:Scale);
-                        int goalX=candidate.X+direction*(candidate.HalfX+wall+pitch),goalY=candidate.Y-pitch;
-                        if(!ground.Contains(goalX,goalY) || !ground.Contains(goalX,goalY+2*pitch) ||
-                            raster.Cell(goalX,goalY)!=raster.Cell(goalX,goalY+2*pitch) || !CurrentPassages.Fits(candidate) ||
-                            units.Any(u=>RidgeStats.Mobile(u.Kind) &&
-                                Math.Abs(u.X-candidate.X)<=candidate.HalfX+Scale.Wall(u.Kind) &&
-                                Math.Abs(u.Y-candidate.Y)<=candidate.HalfY+Scale.Wall(u.Kind))) continue;
-                        var cut=ground.WithSites(ground.Structures.Append(candidate).ToArray(),ground.Supports);
-                        int[] goals={goalY,goalY+pitch,goalY+2*pitch};
-                        if(goals.Any(ty=>!RidgeConvoy.Fits(cut,Hull.Worker,goalX,ty))) continue;
-                        var detours=walkers.Where(u=>goals.All(ty=>
-                            ground.GroundPassage(u.X,u.Y,goalX,ty,wall,wall) &&
-                            !RidgeConvoy.Clear(cut,Hull.Worker,u.X,u.Y,goalX,ty))).ToArray();
-                        most=Math.Max(most,detours.Length);
-                        if(detours.Length<size) continue;
-                        var eligible=detours.Where(u=>goals.All(ty=>
-                        {
-                            Battlefield.ColdRoutes();
-                            return FieldRoute(u.X,u.Y,goalX,ty,cut) is {Count:>1};
-                        })).Take(size).ToArray();
-                        if(eligible.Length==size) return (candidate,goalX,goalY,eligible);
-                    }
+                    var p=Start(cx,cy,i);
+                    if(remaining.Any(u=>Distance2(u,p.X,p.Y)<(long)Scale.Gap(Hull.Worker,u.Kind)*Scale.Gap(Hull.Worker,u.Kind)) ||
+                        goals.Any(ty=>!RidgeConvoy.Clear(ground,Hull.Worker,p.X,p.Y,target,ty) ||
+                            Battlefield.Clear(central,p.X,p.Y,target,ty))) return false;
                 }
-                throw new InvalidOperationException($"No fitted Watch course on {ground.Code}: {most}/{walkers.Length} eligible detours");
+                return true;
             }
-            var (tower,x,y,group)=Course();
-            int obstruction=StageScaleActor(seat,Hull.Tower,(tower.X,tower.Y));
-            var map=TravelFor(seat);
-            Require(map.Structures.Any(site=>site.Id==obstruction),"Watch owner did not observe the staged obstruction");
+            var (courseX,courseY)=SharedRouteChecks.CourseCenter(ground,Supports);
+            int x=GoalX(courseX),y=courseY-pitch;
             var points=new[]{y,y+pitch,y+2*pitch};
+            using(var edit=new Scenario.Edit(this))
+            {
+                for(int i=0;i<size;i++)
+                {
+                    (group[i].X,group[i].Y)=Start(courseX,courseY,i);
+                    RidgeStop(group[i]);
+                    group[i].State=Work.Idle;
+                }
+                InvalidateDerived();
+                RefreshBuildings();
+                GridAllocate();
+            }
+            var (_,map)=StageRouteCut(seat,courseX,courseY,halfDepth:cutDepth);
             // Re-price the installed course without a batch or retained graph.
             var paths=new Dictionary<(int Id,int Y),Path>();
             foreach(var u in group)
@@ -1520,6 +1519,8 @@ namespace Crossing
             RefreshTravelDeposits(seat);
             return TravelFor(seat);
         }
+        private const int RouteCutHalfWidth=800;
+
         internal (RidgeMap Source,RidgeMap Route) StageRouteCut(int seat,int x,int y,int halfDepth=1400,
             bool closed=false)
         {
@@ -1532,7 +1533,7 @@ namespace Crossing
                 sites.Add(new RidgeSite(AllocateId(seat),seat,Hull.Base,px,py,width,height,scale:current.Scale));
             for(int i=-2;i<=2;i++)
                 foreach(int side in new[]{-1,1}) Add(x+i*4000,y+side*6500,500,500);
-            Add(x,y,800,halfDepth);
+            Add(x,y,RouteCutHalfWidth,halfDepth);
             var source=current.WithSites(sites,current.Supports);
             if(closed) source=source.WithPassages(default);
             return (source,StageRouteCutReport(seat,source));
@@ -1696,8 +1697,11 @@ namespace Crossing
                             work.EndpointTests-prior.EndpointTests==pair.Length &&
                         (accepted || work.NoPath==prior.NoPath+pair.Length &&
                             work.GoalTests==prior.GoalTests+1 && work.GoalHits==prior.GoalHits+1),
-                        $"March goal {goal} mask={layer.OpenMask} wall={Scale.Wall(Hull.Worker)} " +
-                        $"used={work.Used-prior.Used} tests={work.GoalTests-prior.GoalTests} hits={work.GoalHits-prior.GoalHits}");
+                        $"March goal {goal} open={layer==open} restored={restored} accepted={accepted} wall={Scale.Wall(Hull.Worker)} " +
+                        $"used={work.Used-prior.Used}/{installs} prepared={work.Prepared-prior.Prepared} groups={work.Groups-prior.Groups} " +
+                        $"separated={work.Disconnected-prior.Disconnected}/{separated} noPath={work.NoPath-prior.NoPath} " +
+                        $"endpoint={work.EndpointTests-prior.EndpointTests}/{work.EndpointHits-prior.EndpointHits}/{work.PreparedFits-prior.PreparedFits} " +
+                        $"goal={work.GoalTests-prior.GoalTests}/{work.GoalHits-prior.GoalHits} stale={work.Stale-prior.Stale}");
                 }
                 finally { EndPreparedMarch(); }
                 if(accepted) foreach(int id in pair)
