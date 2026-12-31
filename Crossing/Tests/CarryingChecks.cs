@@ -49,13 +49,13 @@ namespace Crossing
                 yield return Checks.Family.Probe(() => CheckCarryingSurvey(CarryingSurvey(compact),compact),prefix+"survey");
                 yield return Checks.Family.Probe(() => FieldRelief(FieldReliefSurvey(compact)),prefix+"field-relief");
                 yield return Checks.Family.Probe(() => CarryingThroughput(compact),prefix+"throughput");
-                yield return Checks.Family.Probe(() => CarryingLeads(CarryingSurvey(compact)),prefix+"leads");
+                yield return Checks.Family.Probe(() => CarryingLeads(compact),prefix+"leads");
                 foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
                     yield return Checks.Family.Probe(() => CarryingArea(CarryingSurvey(compact).ForDeployment(),kind),
                         prefix+"hull."+kind);
                 yield return Checks.Family.Probe(() => CarryingDetours(CarryingSurvey(compact).ForDeployment()),prefix+"detours");
                 yield return Checks.Family.Probe(() => CarryingEvacuation(CarryingSurvey(compact)),prefix+"evacuation");
-                yield return Checks.Family.Probe(() => CarryingExits(CarryingSurvey(compact)),prefix+"exits");
+                yield return Checks.Family.Probe(() => CarryingExits(compact),prefix+"exits");
             }
         }
 
@@ -71,12 +71,12 @@ namespace Crossing
                 var map=survey.ForDeployment();
                 FieldRelief(FieldReliefSurvey(compact));
                 CarryingThroughput(compact);
-                CarryingLeads(survey);
+                CarryingLeads(compact);
                 foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
                     CarryingArea(map,kind);
                 CarryingDetours(map);
                 CarryingEvacuation(survey);
-                CarryingExits(survey);
+                CarryingExits(compact);
                 Console.WriteLine($"PASS carrying controls {survey.Code} seed={survey.SourceSeed} rules={RidgeConfig.Standard.Digest:X8}");
             }
         }
@@ -742,15 +742,70 @@ namespace Crossing
                 $"homeBankTick={d.Tick} cargo={load} return={(back==null?"denied":"land")}");
         }
 
-        private static void CarryingExits(RidgeMap survey)
+        internal static string CarryingExitRecipe(bool compact) => $"carrying-exits-{(compact ? "compact" : "wide")}";
+        internal static string CarryingLeadRecipe(bool compact) => $"carrying-leads-{(compact ? "compact" : "wide")}";
+
+        private static Duel OpenCarryingCase(bool compact)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey);
+            var ground=Scenario.Situation.Proposals(CarryingSurvey(compact));
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,survey:ground);
             CapacityStart(d);
+            return d;
+        }
+
+        private static bool AtCarryingOpening(Duel d,bool compact) =>
+            d.Map==Arena.Ridge && !d.Solo && !d.Paused && d.Tick==1 && d.AllActiveSeatsReady &&
+            d.Config.Equals(RidgeConfig.Standard) &&
+            d.Participants.SameAs(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false)) &&
+            (d.CheckpointTerrain.Span!=0)==compact && d.CheckpointTerrain.HasPrivateDeposits;
+
+        private static void VerifyCarryingOpening(Duel d,RecordedMatch cut,bool staged)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==1 && d.Tick==1 && !cut.StagedAtStart &&
+                cut.Staged==staged && cut.InputCount==(staged ? 3 : 2),
+                "Carrying case lost its original opening prefix");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Carrying case lost a readiness order");
+            }
+        }
+
+        internal sealed record CarryingExitInputs(int Host,int HomePad,int Stock,int[] InitialScouts);
+
+        internal static (Duel Game,CarryingExitInputs Inputs) AuthorCarryingExits(bool compact)
+        {
+            var d=OpenCarryingCase(compact);
+            var view=d.View(0);
+            return (d,new CarryingExitInputs(Own(d,0,Hull.Base).Id,view.HomePad,view.Stock,CarryingScoutIds(view)));
+        }
+
+        private static int[] CarryingScoutIds(DuelView view) =>
+            view.Units.Where(u=>u.Seat==view.Seat && u.Kind==Hull.Scout).Select(u=>u.Id).ToArray();
+
+        internal static bool AtCarryingExitCut(Duel d,CarryingExitInputs input,bool compact)
+        {
+            if(!AtCarryingOpening(d,compact) || d.StagedSource || input.InitialScouts==null) return false;
+            var view=d.View(0);
+            return view.HomePad==input.HomePad && view.Stock==input.Stock &&
+                input.Stock>=2*d.Config.Price(Hull.Scout) &&
+                view.ReportedContact(input.Host) is { Kind:Hull.Base,Seat:0,Queued:0 } host &&
+                host.Jobs.Length==0 && CarryingScoutIds(view).SequenceEqual(input.InitialScouts);
+        }
+
+        internal static void VerifyCarryingExitHistory(Duel d,RecordedMatch cut) =>
+            VerifyCarryingOpening(d,cut,staged:false);
+
+        private static void CarryingExits(bool compact)
+        {
+            var (d,input)=Scenario.Situation.Load<CarryingExitInputs>(CarryingExitRecipe(compact),startGameplay:false);
+            var survey=d.CheckpointTerrain;
             const Hull kind=Hull.Scout;
-            int host=Own(d,0,Hull.Base).Id;
-            int Count()=>d.View(0).Units.Count(u=>u.Seat==0 && u.Kind==kind);
+            int host=input.Host;
+            int Count()=>CarryingScoutIds(d.View(0)).Length;
             int before=Count();
+            using var gameplay=Scenario.TimedGameplay(d,$"carrying.{(compact ? "C" : "W")}.exits");
             Order(d,0,Maneuver.Train,host,(int)kind);
             Order(d,0,Maneuver.Train,host,(int)kind);
             var jobs=Actor(d,0,host).Jobs;
@@ -764,6 +819,7 @@ namespace Crossing
             Until(d,budget,()=>Actor(d,0,host).Queued==0,$"{survey.Code} failed to clear HQ");
             Require(Count()==before+jobs.Length,$"{survey.Code} wrong deployments after clearance");
             Console.WriteLine($"EXIT {survey.Code} blockedTicks={Duel.Rate} released={jobs.Length} afterTicks={d.Tick-release}");
+            Console.WriteLine($"PASS carrying.{(compact ? "C" : "W")}.exits");
         }
 
         private const int ThroughputOrders=RidgeSite.ExitCount+2;
@@ -1048,45 +1104,93 @@ namespace Crossing
             Console.WriteLine($"PASS {survey.Code} open cadence, occupied exits and recovery");
         }
 
-        // Both unique leads use their original actors, one per seat and deck.
-        // There is no legal column of duplicate commanders to load-test.
-        private static void CarryingLeads(RidgeMap survey)
+        internal sealed record CarryingLeadLane(int Lead,int Span,int Y,int West,int East);
+        internal sealed record CarryingLeadInputs(CarryingLeadLane First,CarryingLeadLane Second,int SecondStartX,int SecondStartY);
+
+        internal static (Duel Game,CarryingLeadInputs Inputs) AuthorCarryingLeads(bool compact)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
-                survey:survey);
-            CapacityStart(d);
+            var d=OpenCarryingCase(compact);
             var map=d.View(0).Layout;
             var pair=CarryingPair(map);
-            var rows=new (int Y,int West,int East)[RidgeCapacity.PairedSeats];
+            CarryingLeadLane Lane(int seat)
+            {
+                int span=pair[seat],reach=map.SpanHalfLength(span)+map.Scale.Wall(Hull.Lead);
+                return new CarryingLeadLane(Own(d,seat,Hull.Lead).Id,span,CarryingLine(map,span,Hull.Lead,reach),
+                    map.SpanX(span)-reach,map.SpanX(span)+reach);
+            }
+            var first=Lane(0);
+            var second=Lane(1);
+            var standby=Actor(d,1,second.Lead);
+            d.SetObserverFixture(first.Lead,(first.East,first.Y));
+            return (d,new CarryingLeadInputs(first,second,standby.X,standby.Y));
+        }
+
+        internal static bool AtCarryingLeadCut(Duel d,CarryingLeadInputs input,bool compact)
+        {
+            if(!AtCarryingOpening(d,compact) || !d.StagedSource || input.First==null || input.Second==null)
+                return false;
+            var view=d.View(0);
+            var map=view.Layout;
+            var pair=CarryingPair(map);
+            bool LegalLane(CarryingLeadLane row,int span)
+            {
+                int reach=map.SpanHalfLength(span)+map.Scale.Wall(Hull.Lead);
+                return row.Span==span && row.West==map.SpanX(span)-reach && row.East==map.SpanX(span)+reach &&
+                    Math.Abs((long)row.Y-map.SpanY(span))<=map.LaneClearance(span) &&
+                    !map.Blocked(row.West,row.Y) && !map.Blocked(row.East,row.Y) &&
+                    RidgeConvoy.Fits(map,Hull.Lead,row.West,row.Y) && RidgeConvoy.Fits(map,Hull.Lead,row.East,row.Y) &&
+                    RidgeConvoy.Clear(map,Hull.Lead,row.West,row.Y,row.East,row.Y);
+            }
+            return pair.Length==2 && LegalLane(input.First,pair[0]) && LegalLane(input.Second,pair[1]) &&
+                view.ReportedContact(input.First.Lead) is { Kind:Hull.Lead,Seat:0,State:Work.Idle } first &&
+                At(first,(input.First.East,input.First.Y)) &&
+                d.View(1).ReportedContact(input.Second.Lead) is { Kind:Hull.Lead,Seat:1 } second &&
+                At(second,(input.SecondStartX,input.SecondStartY));
+        }
+
+        internal static void VerifyCarryingLeadHistory(Duel d,RecordedMatch cut)
+        {
+            VerifyCarryingOpening(d,cut,staged:true);
+            var placement=cut.Input(2);
+            Require(placement.Origin==InputOrigin.Fixture && placement.Seat==-1 && placement.Tick==1 &&
+                placement.Accepted && placement.Data!=null,"Carrying Lead lost its initial placement");
+        }
+
+        // Both unique leads use their original actors, one per seat and deck.
+        // There is no legal column of duplicate commanders to load-test.
+        private static void CarryingLeads(bool compact)
+        {
+            var (d,input)=Scenario.Situation.Load<CarryingLeadInputs>(CarryingLeadRecipe(compact),startGameplay:false);
+            var survey=d.CheckpointTerrain;
+            var rows=new[]{input.First,input.Second};
             int finish=0;
+            using var gameplay=Scenario.TimedGameplay(d,$"carrying.{(compact ? "C" : "W")}.leads");
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var lead=Own(d,seat,Hull.Lead);
-                int span=pair[seat],reach=map.SpanHalfLength(span)+map.Scale.Wall(Hull.Lead);
-                int y=CarryingLine(map,span,Hull.Lead,reach);
-                int west=map.SpanX(span)-reach,east=map.SpanX(span)+reach;
-                rows[seat]=(y,west,east);
-                d.SetObserverFixture(lead.Id,(east,y));
-                March(d,seat,lead.Id,(west,y));
-                finish=Math.Max(finish,(int)Math.Ceiling((east-west)*(double)Duel.Rate/lead.Speed));
+                var row=rows[seat];
+                var lead=Actor(d,seat,row.Lead);
+                if(seat==1) d.SetObserverFixture(lead.Id,(row.East,row.Y));
+                March(d,seat,lead.Id,(row.West,row.Y));
+                finish=Math.Max(finish,(int)Math.Ceiling((row.East-row.West)*(double)Duel.Rate/lead.Speed));
             }
             int window=CarryingSeconds*Duel.Rate;
             Advance(d,window);
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                var lead=Own(d,seat,Hull.Lead);
                 var row=rows[seat];
+                var lead=Actor(d,seat,row.Lead);
                 int remaining=Math.Max(0,row.East-row.West-CarryingSeconds*lead.Speed);
                 Require(At(lead,(row.West+remaining,row.Y)),
                     $"{survey.Code} lead {seat} lost ground at {lead.X},{lead.Y}");
-                Console.WriteLine($"TRAFFIC {survey.Code} Lead seat={seat} span={pair[seat]} "+
+                Console.WriteLine($"TRAFFIC {survey.Code} Lead seat={seat} span={row.Span} "+
                     $"seconds={CarryingSeconds} shortOfGoalMm={remaining}");
             }
             // A long span can take more than one minute even at full speed.
             Advance(d,Math.Max(0,finish-window)+1);
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-                Require(At(Own(d,seat,Hull.Lead),(rows[seat].West,rows[seat].Y)),
+                Require(At(Actor(d,seat,rows[seat].Lead),(rows[seat].West,rows[seat].Y)),
                     $"Lead {seat} failed to reach the opposite landing");
+            Console.WriteLine($"PASS carrying.{(compact ? "C" : "W")}.leads");
         }
 
         // A supported straight lane must stay supported when split where

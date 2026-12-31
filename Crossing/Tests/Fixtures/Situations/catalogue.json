@@ -6,8 +6,20 @@
     "ACTION_QUERY.GatherWhileCarrying.Seat1": [
       "action-query-courier-1"
     ],
+    "BOARD_LIBRARY.carrying.C.exits": [
+      "carrying-exits-compact"
+    ],
+    "BOARD_LIBRARY.carrying.C.leads": [
+      "carrying-leads-compact"
+    ],
     "BOARD_LIBRARY.carrying.C.throughput": [
       "carrying-throughput-compact-offered"
+    ],
+    "BOARD_LIBRARY.carrying.W.exits": [
+      "carrying-exits-wide"
+    ],
+    "BOARD_LIBRARY.carrying.W.leads": [
+      "carrying-leads-wide"
     ],
     "BOARD_LIBRARY.carrying.W.throughput": [
       "carrying-throughput-wide-offered",

@@ -1,0 +1,18 @@
+{
+  "First": {
+    "Lead": 1,
+    "Span": 3,
+    "Y": -56000,
+    "West": -183150,
+    "East": -132850
+  },
+  "Second": {
+    "Lead": 2,
+    "Span": 5,
+    "Y": -88000,
+    "West": -27150,
+    "East": 37150
+  },
+  "SecondStartX": 1171100,
+  "SecondStartY": -791000
+}

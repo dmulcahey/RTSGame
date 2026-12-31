@@ -85,6 +85,19 @@ namespace Crossing
                             throw new InvalidDataException("Changed deployment, Hold orders or staged Patrol encounter.");
                     }));
                 foreach (bool compact in new[] { false, true })
+                {
+                    recipes.Add(DuelChecks.CarryingExitRecipe(compact),
+                        Define(() => DuelChecks.AuthorCarryingExits(compact),
+                            "Both seats Ready before two paid Scout tickets",
+                            (d,x) => DuelChecks.AtCarryingExitCut(d,x,compact), historyInputs:2,
+                            verifyHistory:DuelChecks.VerifyCarryingExitHistory));
+                    recipes.Add(DuelChecks.CarryingLeadRecipe(compact),
+                        Define(() => DuelChecks.AuthorCarryingLeads(compact),
+                            "First existing Lead at its ordered deck approach before the first March",
+                            (d,x) => DuelChecks.AtCarryingLeadCut(d,x,compact), historyInputs:3,
+                            verifyHistory:DuelChecks.VerifyCarryingLeadHistory));
+                }
+                foreach (bool compact in new[] { false, true })
                 foreach (bool full in new[] { false, true })
                     recipes.Add($"carrying-throughput-{(compact ? "compact" : "wide")}-{(full ? "full" : "offered")}",
                         Define(() => DuelChecks.AuthorCarryingThroughput(compact, full),
