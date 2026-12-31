@@ -225,7 +225,14 @@ namespace Crossing
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,RidgeMap.Generate(68231));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Siege readiness");
-            var lot=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Depot,seat==0?1:-1);
+            var worker=Own(d,seat,Hull.Worker);
+            var field=d.OccupiedFixtureGround;
+            // Shelter and siege use the occupied depot's exits and faces.
+            // Look on either flank for a supported lot with a reachable work face.
+            var lot=LotPoint(d,seat,worker.Id,Hull.Depot,direction:0,suitable:site=>
+                field.Fits(site) && RidgeSiting.WorkFaces(field,site).Any(face=>
+                    d.OpenForStage(worker.Id,face.X,face.Y) &&
+                    Duel.FieldRoute(worker.X,worker.Y,face.X,face.Y,field,worker.Kind)!=null));
             return (d,d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y));
         }
 

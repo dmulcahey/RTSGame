@@ -141,7 +141,6 @@ namespace Crossing
             yield return LastWatch;
             yield return MagazineChecks;
             yield return RetakeChecks;
-            yield return LastRefit;
             yield return OpponentDecisions;
             yield return RememberedConstruction;
             yield return ElevatedDefence;

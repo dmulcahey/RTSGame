@@ -58,7 +58,8 @@ class Dispatch(unittest.TestCase):
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks", "DuelChecks.RecordingChecks"),
-            "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE"),
+            "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
+                       "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
             jobs = [dict(suite=suite, key=f"{suite}.{owner}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider]

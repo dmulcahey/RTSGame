@@ -1542,7 +1542,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
     if not status and markers != [f"STAGE verified {key} {ticket}".encode()]:
         raise ValueError("Missing check family ticket")
     # A missing declaration and a missing history otherwise agree at zero.
-    # These ten single-duel probes stage one match each in both dispatch modes.
+    # These single-duel probes stage one match each in both dispatch modes.
     provider, _, case = key.partition(".")
     if not status and provider in ("RETAKE", "DUEL_MANAGED") and case.startswith("RetakeChecks."):
         records, drills = case_histories(part.parent)

@@ -76,7 +76,7 @@ namespace Crossing
         internal static void RetakeChecks()
         {
             foreach (var item in RetakeFamilies()) Scenario.Probe(item.Test, item.Name);
-            Console.WriteLine("PASS both banks: neutral wreck, private competing claims, interrupted assembly, new crew, paid salvage basis, strip exclusion, deployment, heavy checks, bounded pool and deck loss");
+            Console.WriteLine("PASS both banks: neutral wreck, private competing claims, interrupted assembly, new crew, paid salvage basis, strip exclusion, deployment, heavy checks, bounded pool, deck loss and workshop loss either side of commissioning");
         }
 
         internal static void RetakeSuite() => Checks.RunFamilies("RETAKE");
@@ -95,8 +95,16 @@ namespace Crossing
             yield return Checks.Family.Probe(RecoveryFirst, "RetakeChecks.RECOVERY_FIRST");
             yield return Checks.Family.Probe(RecoverySecond, "RetakeChecks.RECOVERY_SECOND");
             yield return Checks.Family.Probe(RetakePressure, "RetakeChecks.RETAKE_PRESSURE");
+            yield return Checks.Family.Probe(InterruptFirst, "RetakeChecks.REFIT_FIRST_INTERRUPTED");
+            yield return Checks.Family.Probe(CommitFirst, "RetakeChecks.REFIT_FIRST_COMMITTED");
+            yield return Checks.Family.Probe(InterruptSecond, "RetakeChecks.REFIT_SECOND_INTERRUPTED");
+            yield return Checks.Family.Probe(CommitSecond, "RetakeChecks.REFIT_SECOND_COMMITTED");
         }
 
+        private static void InterruptFirst() => LastRefit(0, true);
+        private static void CommitFirst() => LastRefit(0, false);
+        private static void InterruptSecond() => LastRefit(1, true);
+        private static void CommitSecond() => LastRefit(1, false);
         private static void ContestFirst() => RetakeContested(0);
         private static void ContestSecond() => RetakeContested(1);
         private static void RecoveryFirst() => RecoverySelection(0);
@@ -116,7 +124,11 @@ namespace Crossing
                 ("RETAKE_RACE",StripRace), ("RETAKE_CAP",RetakeReleaseCapacity),
                 ("RETAKE_SIEGE",RetakeLockedSiege), ("RETAKE_HEAVY",RetakePaidHeavy),
                 ("RETAKE_CASH",RetakeUnfunded), ("RECOVERY_FIRST",RecoveryFirst),
-                ("RECOVERY_SECOND",RecoverySecond), ("RETAKE_PRESSURE",RetakePressure)
+                ("RECOVERY_SECOND",RecoverySecond), ("RETAKE_PRESSURE",RetakePressure),
+                ("REFIT_FIRST_INTERRUPTED",InterruptFirst),
+                ("REFIT_FIRST_COMMITTED",CommitFirst),
+                ("REFIT_SECOND_INTERRUPTED",InterruptSecond),
+                ("REFIT_SECOND_COMMITTED",CommitSecond)
             };
             foreach (var (key,body) in required)
             {
