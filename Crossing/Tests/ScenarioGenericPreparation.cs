@@ -96,7 +96,7 @@ namespace Crossing
                 return true;
             }
 
-            private static OpeningInputs CaptureOpeningInputs(RecordedMatch cut, byte[] bytes,
+            private static OpeningInputs CaptureOpeningInputs(RecordedMatch cut, string archiveHash,
                 RidgeMap ground, Duel game, int requestedDraw)
             {
                 if (!game.Participants.Paired || game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
@@ -110,7 +110,7 @@ namespace Crossing
                     return new StoredDeposit(i, site.X, site.Y, ground.DepositYield(i));
                 }).ToArray();
                 return new OpeningInputs(1, Duel.SimulationVersion, Duel.StateFormat, RidgeConfig.Version,
-                    RidgeMap.Version, Hash(bytes), survey, cut.Seed, ground.Span != 0, ground.CoverCount,
+                    RidgeMap.Version, archiveHash, survey, cut.Seed, ground.Span != 0, ground.CoverCount,
                     ground.Blueprint(), game.Config.ToArray(), game.Participants[0].Faction, game.Participants[1].Faction,
                     game.Solo, requestedDraw, game.StartDraw, game.CheckpointTerrain.FreePlacement, rows, new[] { 0, 1 });
             }
@@ -162,7 +162,7 @@ namespace Crossing
                         throw new InvalidDataException("Changed original paired readiness.");
                 }
                 cursor.Advance(0, RidgeCapacity.PairedSeats);
-                var opening = CaptureOpeningInputs(cut, cut.Encode(), ground, cursor.VerifiedGame,requestedDraw);
+                var opening = CaptureOpeningInputs(cut, Hash(cut.Encode()), ground, cursor.VerifiedGame,requestedDraw);
                 return (opening,timeline);
             }
 
@@ -200,9 +200,9 @@ namespace Crossing
                         CaptureTimeline = original != null || captureFromCaller || markerCapture,
                         MarkerCapture = markerCapture,
                         MarkerLocals = markerCapture ? values => ((TimelineInputs<T>)values).Outputs : null,
-                        MarkerInputs = markerCapture ? (opening,timeline,outputs) => new TimelineInputs<T>(opening,timeline,
+                        TimelineValues = (opening,timeline,outputs) => new TimelineInputs<T>(opening,timeline,
                             JsonSerializer.Deserialize<T>(outputs.GetRawText(),Shapes) ??
-                                throw new InvalidDataException("Missing typed marker inputs.")) : null,
+                                throw new InvalidDataException("Missing typed preparation inputs.")),
                         InheritedCapture = captureFromCaller || inheritedCapture,
                         AssertionTrace = assertionTrace,
                         CaptureOriginal = original == null ? null : () =>
@@ -479,45 +479,63 @@ namespace Crossing
                     throw new InvalidDataException("Actual live marker differs from production replay.");
             }
 
-            private static (ObservedWorld World,RawMarker Marker,RecordedMatch History,object Outputs)
-                ReadRawMarker(string id,string directory,string records,int? occurrence = null)
+            private static ObservedWorld[] ReadRawIndex(string directory)
             {
-                var recipe=ResolveRecipe(id);
-                if (!recipe.MarkerCapture)
-                    throw new InvalidDataException("Expected a registered observation marker.");
-                var indexFolder=new DirectoryInfo(Path.GetFullPath(directory));
-                var recordsFolder=new DirectoryInfo(Path.GetFullPath(records));
-                ScenarioCase.RequireUnlinked(indexFolder);
-                ScenarioCase.RequireUnlinked(recordsFolder);
-                string index=Path.Combine(indexFolder.FullName,"markers.json");
+                var folder=new DirectoryInfo(Path.GetFullPath(directory));
+                ScenarioCase.RequireUnlinked(folder);
+                string index=Path.Combine(folder.FullName,"markers.json");
                 if ((File.GetAttributes(index)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
                     throw new InvalidDataException("Linked marker index.");
-                var worlds=JsonSerializer.Deserialize<ObservedWorld[]>(Read(index)) ??
+                using var input=File.OpenRead(index);
+                var worlds=JsonSerializer.Deserialize<ObservedWorld[]>(input) ??
                     throw new InvalidDataException("Missing observation index.");
-                var selected=worlds.SelectMany(world => world.Markers.Select(marker => (World:world,Marker:marker)))
-                    .Where(row => row.Marker.Id==id && row.Marker.Occurrence==occurrence).ToArray();
-                if (selected.Length!=1) throw new InvalidDataException("Missing or duplicate actual observation.");
-                var row=selected[0];
-                string path=Path.GetFullPath(Path.Combine(recordsFolder.FullName,row.World.Archive));
+                if (worlds.Any(world => world==null || world.Markers==null || world.Operations==null ||
+                    world.Markers.Any(marker => marker==null)) ||
+                    worlds.Select(world => world.Archive).Distinct(StringComparer.Ordinal).Count()!=worlds.Length ||
+                    worlds.SelectMany(world => world.Markers).GroupBy(marker => marker.Key,StringComparer.Ordinal).Any(group => group.Count()!=1))
+                    throw new InvalidDataException("Duplicate or incomplete observation index.");
+                return worlds;
+            }
+
+            private static RecordedMatch ReadObservedWorld(ObservedWorld world,string records)
+            {
+                var recordsFolder=new DirectoryInfo(Path.GetFullPath(records));
+                ScenarioCase.RequireUnlinked(recordsFolder);
+                string path=Path.GetFullPath(Path.Combine(recordsFolder.FullName,world.Archive));
                 string relative=Path.GetRelativePath(recordsFolder.FullName,path);
-                if (Path.IsPathFullyQualified(row.World.Archive) || relative!=row.World.Archive ||
+                if (Path.IsPathFullyQualified(world.Archive) || relative!=world.Archive ||
                     relative==".." || relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal) ||
-                    row.World.Simulation!=Duel.SimulationVersion || row.World.StateVersion!=Duel.StateFormat ||
-                    row.World.ScaleRevision!=RidgeScale.Default.PhysicalRevision)
+                    world.Simulation!=Duel.SimulationVersion || world.StateVersion!=Duel.StateFormat ||
+                    world.ScaleRevision!=RidgeScale.Default.PhysicalRevision)
                     throw new InvalidDataException("Stale observation or unsupported scale authority.");
                 ScenarioCase.RequireUnlinked(new DirectoryInfo(Path.GetDirectoryName(path)!));
                 if ((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
                     throw new InvalidDataException("Linked observed recording.");
                 var bytes=Read(path,RecordedMatch.FileLimit);
-                if (Hash(bytes)!=row.World.ArchiveSha256) throw new InvalidDataException("Changed observed archive.");
-                var history=RecordedMatch.Read(bytes);
+                if (Hash(bytes)!=world.ArchiveSha256) throw new InvalidDataException("Changed observed archive.");
+                return RecordedMatch.Read(bytes);
+            }
+
+            private static object RawOutputs(RawMarker marker)
+            {
+                var recipe=ResolveRecipe(marker.Id);
+                if (!recipe.MarkerCapture) throw new InvalidDataException("Expected a registered observation marker.");
                 var shape=recipe.Shape.GetGenericArguments().Single();
-                object outputs=JsonSerializer.Deserialize(row.Marker.Outputs.GetRawText(),shape,Shapes) ??
+                object outputs=JsonSerializer.Deserialize(marker.Outputs.GetRawText(),shape,Shapes) ??
                     throw new InvalidDataException("Missing typed observed locals.");
                 if (!JsonSerializer.SerializeToUtf8Bytes(outputs,shape,Shapes).SequenceEqual(
-                    JsonSerializer.SerializeToUtf8Bytes(row.Marker.Outputs,Shapes)))
+                    JsonSerializer.SerializeToUtf8Bytes(marker.Outputs,Shapes)))
                     throw new InvalidDataException("Changed typed observed locals.");
-                return (row.World,row.Marker,history,outputs);
+                return outputs;
+            }
+
+            private static (ObservedWorld World,RawMarker Marker,RecordedMatch History,object Outputs)
+                ReadRawMarker(string id,string directory,string records,int? occurrence = null)
+            {
+                var row=ReadRawIndex(directory).SelectMany(world => world.Markers.Select(marker => (World:world,Marker:marker)))
+                    .SingleOrDefault(row => row.Marker.Id==id && row.Marker.Occurrence==occurrence);
+                if (row.Marker==null) throw new InvalidDataException("Missing exact actual observation.");
+                return (row.World,row.Marker,ReadObservedWorld(row.World,records),RawOutputs(row.Marker));
             }
 
             internal static void VerifyRawMarker(string id,string directory,string records,int tick,int applied,string? output,
@@ -551,58 +569,216 @@ namespace Crossing
                 if (atMarker) Console.WriteLine("MARKER_LOCALS "+JsonSerializer.Serialize(saved.Outputs,saved.Outputs.GetType()));
             }
 
-            // Only promotion materializes a standalone preparation. Raw
-            // observations with unsupported semantic edits remain useful
-            // replay points but are not ordinary regenerative fixtures.
-            internal static void PromoteRawMarker(string id,string directory,string records,string destination)
+            // A compiler-selected target is a normal recipe only if its
+            // exact owning case already names it. Earlier cuts cannot reuse
+            // later marker locals: this first mechanical projection supports
+            // only an empty DTO, with immutable config rebuilt from the Duel.
+            [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
+            private sealed record PromotionSelection(string Site,int? Occurrence,string Recipe,int? Tick,int? Applied);
+            private sealed record PromotionRequest(RawMarker Marker,string Id,Recipe Recipe,int Tick,int Applied,
+                JsonElement Outputs,string Destination);
+            private sealed record PromotionCandidate(PromotionRequest Request,OpeningInputs Opening,
+                PreparationTimeline Timeline,object Values,RecordedMatch Cut,byte[] Bytes,Comparison.Endpoint State);
+            private static void WritePromotion(PromotionCandidate candidate,Duel authored,RecordedMatch actual,byte[] bytes)
             {
-                var saved=ReadRawMarker(id,directory,records);
-                var recipe=ResolveRecipe(id);
-                if (saved.World.RequestedDraw is not int draw || recipe.MarkerInputs==null ||
-                    saved.World.Operations==null)
-                    throw new InvalidDataException("No regenerative opening authority for this marker.");
-                var marker=saved.Marker;
-                var history=saved.History;
-                var live=history.Timeline.Open(history.Timeline.At(history.StartTick,0));
-                live.Advance(marker.Tick,marker.Applied);
-                CheckRawEndpoint(marker,live.VerifiedGame);
-                // Verify the actual whole retained history independently;
-                // this one explicit promotion is not the observation hot path.
-                var cut=history.Window(history.StartTick,marker.Tick,0,marker.Applied);
-                var cutGame=cut.Timeline.Open(cut.Timeline.End).VerifiedGame;
-                VerifyEquivalent(id,live.VerifiedGame,cutGame);
-                live.Advance(history.EndTick,history.InputCount);
-                var operations=saved.World.Operations.Where(op => op.InputIndex<marker.Applied).ToArray();
-                var (opening,timeline)=CaptureTimelineInputs(cut,operations,draw);
+                var request=candidate.Request;
+                var recipe=request.Recipe;
+                var endpoint=Comparison.State(authored,Array.Empty<byte>());
+                if (endpoint!=candidate.State || !bytes.SequenceEqual(candidate.Bytes) ||
+                    !recipe.AtBoundary(authored,candidate.Values))
+                    throw new InvalidDataException("Changed regenerated observed preparation.");
+                recipe.VerifyHistory?.Invoke(authored,actual,candidate.Values);
+                string final=Path.GetFullPath(request.Destination);
+                if (Directory.Exists(final) || File.Exists(final) ||
+                    Path.GetFileName(Path.TrimEndingDirectorySeparator(final))!=request.Id)
+                    throw new IOException("Use a fresh named marker preparation directory.");
+                DirectoryFor(final);
+                var inputs=Details(recipe,candidate.Values);
+                var expected=Expected(recipe,candidate.Values);
+                Save(Path.Combine(final,"original.rcm"),bytes);
+                Save(Path.Combine(final,"inputs.json"),inputs);
+                Save(Path.Combine(final,"expected.json"),expected);
+                Save(Path.Combine(final,"source.json"),Source(request.Id,candidate.Cut,bytes,inputs,expected));
+                Console.WriteLine($"PROMOTED_MARKER {request.Marker.Key} recipe={request.Id} tick={request.Tick} operation={request.Applied} archive={Hash(bytes)}");
+            }
+
+            private static int PromoteWorld(ObservedWorld world,RecordedMatch history,PromotionRequest[] requests)
+            {
+                if (world.RequestedDraw is not int draw || history.StartTick!=0 || history.StagedAtStart ||
+                    history.InputCount<RidgeCapacity.PairedSeats)
+                    throw new InvalidDataException("No regenerative ordinary opening authority for these markers.");
+                for (int seat=0;seat<RidgeCapacity.PairedSeats;++seat)
+                {
+                    var row=history.Input(seat);
+                    if (row.Origin!=InputOrigin.Player || row.Seat!=seat || row.Tick!=0 || !row.Accepted ||
+                        !row.Order.Same(new Directive(Maneuver.Commit,1)))
+                        throw new InvalidDataException("Changed observed paired readiness.");
+                }
+                var cursor=history.Timeline.Open(history.Timeline.At(0,0));
+                var ground=cursor.VerifiedGame.CheckpointTerrain.DepositGround();
+                cursor.Advance(0,RidgeCapacity.PairedSeats);
+                var opening=CaptureOpeningInputs(history,world.ArchiveSha256,ground,cursor.VerifiedGame,draw);
                 if (opening.Solo) throw new InvalidDataException("No supported regenerative solo preparation.");
-                object values=recipe.MarkerInputs(opening,timeline,marker.Outputs);
+                var candidates=new List<PromotionCandidate>();
+                var targets=requests.Select(request => (Tick:request.Tick,Applied:request.Applied))
+                    .Concat(requests.Select(request => (request.Marker.Tick,request.Marker.Applied)))
+                    .Distinct().OrderBy(point => point.Tick).ThenBy(point => point.Applied);
+                void Refuse(PromotionRequest request,string reason) =>
+                    Console.Error.WriteLine($"PROMOTION_REFUSED {request.Marker.Key} recipe={request.Id}: {reason}");
+                foreach (var point in targets)
+                {
+                    history.Timeline.Check(history.Timeline.At(point.Tick,point.Applied));
+                    cursor.Advance(point.Tick,point.Applied);
+                    foreach (var marker in requests.Select(request => request.Marker).Distinct()
+                        .Where(marker => marker.Tick==point.Tick && marker.Applied==point.Applied))
+                        CheckRawEndpoint(marker,cursor.VerifiedGame);
+                    var atPoint=requests.Where(request => request.Tick==point.Tick && request.Applied==point.Applied).ToArray();
+                    if (atPoint.Length==0) continue;
+                    try
+                    {
+                        var cut=history.PreparedPrefix(cursor);
+                        var bytes=cut.Encode();
+                        var authority=opening with { CapturedArchiveSha256=Hash(bytes) };
+                        var operations=world.Operations.Where(op => op.InputIndex<point.Applied).ToArray();
+                        var timeline=PreparationTimeline.Capture(cut,operations);
+                        var state=Comparison.State(cursor.VerifiedGame,Array.Empty<byte>());
+                        foreach (var request in atPoint)
+                        {
+                            try
+                            {
+                                object values=request.Recipe.TimelineValues!(authority,timeline,request.Outputs);
+                                if (!request.Recipe.AtBoundary(cursor.VerifiedGame,values))
+                                    throw new InvalidDataException("Unexpected compiler-selected preparation boundary.");
+                                candidates.Add(new PromotionCandidate(request,authority,timeline,values,cut,bytes,state));
+                            }
+                            catch (Exception error) when (error is InvalidDataException or ArgumentException or JsonException)
+                            { Refuse(request,error.Message); }
+                        }
+                    }
+                    catch (Exception error) when (error is InvalidDataException or ArgumentException or InvalidOperationException)
+                    { foreach (var request in atPoint) Refuse(request,error.Message); }
+                }
+                cursor.Advance(history.EndTick,history.InputCount);
+                if (candidates.Count==0) return 0;
+                // Every candidate shares this exact opening. Replay the
+                // longest supported data timeline once and certify each
+                // materialized prefix at its sorted stable cursor.
+                var longest=candidates[candidates.Count-1];
+                int next=0,accepted=0;
                 var outer=current.Value;
                 try
                 {
-                    current.Value=new Scenario(id,"Explicit observed marker promotion",null,true,null);
-                    var authored=CreateOpening(opening);
-                    timeline.Replay(authored,sameOutputVersion:true);
-                    VerifyEquivalent(id,cutGame,authored);
-                    var actual=authored.Recording?.Capture() ??
-                        throw new InvalidDataException("Missing regenerated preparation recording.");
-                    timeline.Verify(actual,sameOutputVersion:true);
-                    byte[] bytes=cut.Encode();
-                    if (!actual.Encode().SequenceEqual(bytes) || !recipe.AtBoundary(cutGame,values))
-                        throw new InvalidDataException("Changed regenerated observed preparation.");
-                    string final=Path.GetFullPath(destination);
-                    if (Directory.Exists(final) || File.Exists(final) ||
-                        Path.GetFileName(Path.TrimEndingDirectorySeparator(final))!=id)
-                        throw new IOException("Use a fresh named marker preparation directory.");
-                    DirectoryFor(final);
-                    var inputs=Details(recipe,values);
-                    var expected=Expected(recipe,values);
-                    Save(Path.Combine(final,"original.rcm"),bytes);
-                    Save(Path.Combine(final,"inputs.json"),inputs);
-                    Save(Path.Combine(final,"expected.json"),expected);
-                    Save(Path.Combine(final,"source.json"),Source(id,cut,bytes,inputs,expected));
-                    Console.WriteLine($"PROMOTED_MARKER {id} tick={marker.Tick} operation={marker.Applied} archive={Hash(bytes)}");
+                    current.Value=new Scenario("raw-promotion","Explicit observed marker promotion",null,true,null);
+                    var authored=CreateOpening(longest.Opening);
+                    longest.Timeline.Replay(authored,sameOutputVersion:true,observe:(game,applied) =>
+                    {
+                        if (next>=candidates.Count || candidates[next].Request.Tick!=game.Tick ||
+                            candidates[next].Request.Applied!=applied) return;
+                        var actual=game.Recording?.Capture() ??
+                            throw new InvalidDataException("Missing regenerated preparation recording.");
+                        byte[] bytes=actual.Encode();
+                        while (next<candidates.Count && candidates[next].Request.Tick==game.Tick &&
+                            candidates[next].Request.Applied==applied)
+                        {
+                            var candidate=candidates[next++];
+                            try { WritePromotion(candidate,game,actual,bytes); ++accepted; }
+                            catch (Exception error) when (error is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
+                            { Refuse(candidate.Request,error.Message); }
+                        }
+                    });
                 }
+                catch (Exception error) when (error is InvalidDataException or ArgumentException or InvalidOperationException)
+                { Console.Error.WriteLine("Regenerative timeline stopped: "+error.Message); }
                 finally { current.Value=outer; }
+                while (next<candidates.Count) Refuse(candidates[next++].Request,"unreached regenerative boundary");
+                return accepted;
+            }
+
+            internal static void PromoteRawMarker(string id,string directory,string records,string destination,
+                int? occurrence = null)
+            {
+                var saved=ReadRawMarker(id,directory,records,occurrence);
+                var marker=saved.Marker;
+                var request=new PromotionRequest(marker,id,ResolveRecipe(id),marker.Tick,marker.Applied,
+                    marker.Outputs,destination);
+                if (PromoteWorld(saved.World,saved.History,new[]{request})!=1)
+                    throw new InvalidDataException("Observed preparation was not promoted.");
+            }
+
+            internal static void PromoteRawGroup(string key,string directory,string records,string selection,string destination)
+            {
+                var pieces=key.Split('.',2);
+                if (pieces.Length!=2 || !Checks.CanRecordCase(pieces[0],pieces[1]))
+                    throw new InvalidDataException("Expected the exact original local case owner.");
+                string originalLog=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(records))!,"output.log");
+                string[] lines=File.ReadAllLines(originalLog);
+                if (lines.Count(line => line.StartsWith("CAPTURE_MARKERS "+key+" ",StringComparison.Ordinal))!=1 ||
+                    lines.Count(line => line.StartsWith("FAMILY "+key+" ",StringComparison.Ordinal))!=1)
+                    throw new InvalidDataException("Substituted marker case evidence.");
+                using var catalogue=JsonDocument.Parse(Read(Path.Combine("Tests","Fixtures","Situations","catalogue.json"),1<<20));
+                catalogue.RootElement.GetProperty("cases").TryGetProperty(key,out var owners);
+                using var selectionInput=File.OpenRead(selection);
+                var plans=JsonSerializer.Deserialize<PromotionSelection[]>(selectionInput) ??
+                    throw new InvalidDataException("Missing compiler-selected observation promotions.");
+                if (plans.Length==0 || plans.Any(plan => plan==null) ||
+                    plans.GroupBy(plan => (plan.Site,plan.Occurrence,plan.Recipe)).Any(group => group.Count()!=1))
+                    throw new InvalidDataException("Duplicate or empty compiler promotion selection.");
+                string root=Path.GetFullPath(destination);
+                if (Directory.Exists(root) || File.Exists(root)) throw new IOException("Use a fresh promotion output.");
+                var worlds=ReadRawIndex(directory);
+                var groups=new Dictionary<ObservedWorld,List<PromotionRequest>>();
+                foreach (var plan in plans)
+                {
+                    var selected=worlds.SelectMany(world => world.Markers.Select(marker => (World:world,Marker:marker)))
+                        .SingleOrDefault(row => row.Marker.Id==plan.Site && row.Marker.Occurrence==plan.Occurrence);
+                    if (selected.Marker==null) throw new InvalidDataException("Unobserved compiler-selected marker.");
+                    var marker=selected.Marker;
+                    if (lines.Count(line => line=="MARKER_STATUS "+marker.Key+" accepted")!=1)
+                        throw new InvalidDataException("Missing actual accepted marker status.");
+                    _=RawOutputs(marker);
+                    var recipe=ResolveRecipe(plan.Recipe);
+                    bool earlier=plan.Tick.HasValue || plan.Applied.HasValue;
+                    int tick=plan.Tick??marker.Tick,applied=plan.Applied??marker.Applied;
+                    if (recipe.TimelineValues==null || plan.Tick.HasValue!=plan.Applied.HasValue ||
+                        tick<0 || applied<RidgeCapacity.PairedSeats || tick>marker.Tick || applied>marker.Applied ||
+                        (plan.Recipe!=plan.Site && (recipe.MarkerCapture || owners.ValueKind!=JsonValueKind.Array ||
+                            !owners.EnumerateArray().Any(row => row.GetString()==plan.Recipe))))
+                        throw new InvalidDataException("Missing exact compiler destination authority.");
+                    var shape=recipe.Shape.GetGenericArguments().Single();
+                    JsonElement outputs=marker.Outputs;
+                    if (earlier)
+                    {
+                        if (plan.Recipe==plan.Site || shape.GetProperties().Length!=0 || shape.GetFields().Length!=0)
+                            throw new InvalidDataException("Earlier cut requires a compiler-proven empty live-out projection.");
+                        outputs=JsonSerializer.SerializeToElement(new object());
+                    }
+                    else
+                    {
+                        object projected=JsonSerializer.Deserialize(outputs.GetRawText(),shape,Shapes) ??
+                            throw new InvalidDataException("Missing compiler-selected named locals.");
+                        if (!JsonSerializer.SerializeToUtf8Bytes(projected,shape,Shapes).SequenceEqual(
+                            JsonSerializer.SerializeToUtf8Bytes(outputs,Shapes)))
+                            throw new InvalidDataException("Named cut typed live-out projection changed.");
+                    }
+                    var request=new PromotionRequest(marker,plan.Recipe,recipe,tick,applied,outputs,
+                        Path.Combine(root,marker.Key,plan.Recipe));
+                    if (!groups.TryGetValue(selected.World,out var rows))
+                        groups.Add(selected.World,rows=new List<PromotionRequest>());
+                    rows.Add(request);
+                }
+                DirectoryFor(root);
+                int accepted=0;
+                foreach (var group in groups)
+                {
+                    try { accepted+=PromoteWorld(group.Key,ReadObservedWorld(group.Key,records),group.Value.ToArray()); }
+                    catch (Exception error) when (error is InvalidDataException or IOException or ArgumentException or InvalidOperationException)
+                    {
+                        foreach (var request in group.Value)
+                            Console.Error.WriteLine($"PROMOTION_REFUSED {request.Marker.Key} recipe={request.Id}: {error.Message}");
+                    }
+                }
+                Console.WriteLine($"PROMOTION_SETTLED {key} accepted={accepted} requested={plans.Length}");
+                if (accepted!=plans.Length) throw new InvalidDataException("Some observed preparations were not promoted.");
             }
 
             private static (Duel Game,object Values,RecordedMatch Cut,byte[] Bytes,byte[]? ReplayedDigest)

@@ -578,6 +578,31 @@ namespace Crossing
             RejectRaw();
         }
 
+        private static void PreparedPrefixOrigin()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:RidgeMap.Generate(68231));
+            using var history=Scenario.Record(game,3,2);
+            Ready(game);
+            var own=game.View(0).Units;
+            int hq=own.First(actor => actor.Seat==0 && actor.Kind==Hull.Base).Id;
+            int crew=own.First(actor => actor.Seat==0 && actor.Kind==Hull.Worker).Id;
+            game.StageDoor(hq,crew);
+            var expected=history.Capture();
+            game.Step();
+            var full=history.Capture();
+            var cursor=full.Timeline.Open(full.Timeline.At(full.StartTick,0));
+            cursor.Advance(expected.EndTick,expected.InputCount);
+            var prefix=full.PreparedPrefix(cursor);
+            Require(prefix.Staged && !prefix.StagedAtStart && prefix.Encode().SequenceEqual(expected.Encode()),
+                "Preparation prefix changed initial authority or exact original journal.");
+            try
+            {
+                _=full.PreparedPrefix(expected.Timeline.Open(expected.Timeline.End));
+                throw new Exception("Preparation prefix accepted a foreign cursor.");
+            }
+            catch (ArgumentException) { }
+        }
+
         // Running a split suite directly still reports both failures. Each
         // retry must replay just its own history and original assertions.
         private static void RegressPrerequisites(string root)
@@ -620,6 +645,7 @@ namespace Crossing
             Scenario.Isolated(() =>
             {
                 CheckpointOrigin();
+                PreparedPrefixOrigin();
                 ExerciseEnvironment(Histories);
             });
             Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix and private retention");

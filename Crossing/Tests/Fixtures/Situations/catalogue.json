@@ -174,6 +174,12 @@
     "ENGAGEMENT.VolleyRanks": [
       "engagement-ready-roster"
     ],
+    "ESTUARY.DuelChecks.DockOrders": [
+      "dock-ready-wide-0",
+      "dock-ready-wide-1",
+      "dock-ready-compact-0",
+      "dock-ready-compact-1"
+    ],
     "FLIGHT_CONTACTS.brace.native": [
       "flight-posture-brace-native"
     ],
@@ -441,6 +447,9 @@
       "works-recovery-reversed-seat-0",
       "works-recovery-reversed-seat-1"
     ],
+    "RIDGE_MANAGED.DuelChecks.RidgeProduction": [
+      "ridge-production-ready"
+    ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
@@ -636,6 +645,9 @@
       "ending-terminal-volley-1-simultaneous",
       "ending-terminal-volley-1-one-short",
       "ending-terminal-volley-1-complete"
+    ],
+    "RIDGE_ROLES.DuelChecks.FieldReports": [
+      "fieldreports-foreign-ready"
     ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.BlockedLandingCheck.0": [
       "landmark-blocked-landing-check-0"
@@ -907,6 +919,9 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.MixedPassage.MixedPassageArm.1.true": [
       "mixed-passage-arm-1-true"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
+      "ridge-production-ready"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"

@@ -152,11 +152,12 @@ namespace Crossing
                     throw new InvalidDataException("Missing semantic preparation edits.");
             }
 
-            internal void Replay(Duel game, bool sameOutputVersion)
+            internal void Replay(Duel game, bool sameOutputVersion, Action<Duel,int>? observe = null)
             {
                 if (Format != 1 || Steps == null || game.Recording is not MatchRecording recording ||
                     game.Tick != 0 || recording.InputCount != 0 || game.Solo)
                     throw new InvalidDataException("Expected a fresh paired preparation recorder.");
+                observe?.Invoke(game,recording.InputCount);
                 foreach (var step in Steps)
                 {
                     if (step == null || step.Tick != game.Tick || step.InputIndex != recording.InputCount)
@@ -171,6 +172,7 @@ namespace Crossing
                             game.Step();
                             if (game.Tick != before + 1 || recording.InputCount != step.InputIndex)
                                 throw new InvalidDataException("Advance emitted unexpected preparation input.");
+                            observe?.Invoke(game,recording.InputCount);
                         }
                         continue;
                     }
@@ -191,6 +193,7 @@ namespace Crossing
                     if (game.Tick != step.Tick || recording.InputCount != checked(step.InputIndex + 1))
                         throw new InvalidDataException("Changed preparation operation cursor.");
                     VerifyInput(step, recording.Input(step.InputIndex), sameOutputVersion);
+                    observe?.Invoke(game,recording.InputCount);
                 }
                 if (game.Tick != EndTick || recording.InputCount != Applied)
                     throw new InvalidDataException("Changed preparation endpoint.");

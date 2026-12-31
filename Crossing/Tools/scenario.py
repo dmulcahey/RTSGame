@@ -1689,6 +1689,103 @@ def original_capture_case(original, key, catalogue):
     return recipes, cuts, evidence, red
 
 
+def observed_qualification_inputs(args):
+    """Qualify exact retained marker observations, without inventing a capture result."""
+    from workspace import unique,SITUATION_FILES,SITUATION_CATALOGUE
+    if len(args)!=5 or args[:2]!=["fixture","qualify-observed"] or args[-2]!="--output":
+        raise ValueError("Expected exact observed qualification manifest and output")
+    manifest,output=Path(args[2]),Path(args[-1])
+    if not manifest.is_absolute():raise ValueError("Use absolute observation manifest")
+    require_case_directory(manifest.parent);require_case_file(manifest)
+    if output.exists():require_case_directory(output)
+    else:capture_destination(output)
+    plan=json.loads(manifest.read_bytes(),object_pairs_hook=unique)
+    if not isinstance(plan,list) or not plan:raise ValueError("Expected observation qualification cases")
+    rows=[];keys=set();ids=set();witnesses={manifest:digest(manifest)}
+    catalogue=situation_catalogue()
+    source=PROJECT/Path(SITUATION_CATALOGUE).relative_to("Crossing")
+    def directory(value):
+        p=Path(value)
+        if not p.is_absolute():raise ValueError("Use absolute original observation evidence")
+        require_case_directory(p);return p
+    def pin(p):
+        require_case_directory(p.parent);require_case_file(p,nonempty=False)
+        witnesses[p]=digest(p);return p
+    for row in plan:
+        if set(row)!={"case","original","projected","cuts","markerIndex","group","markers"}:
+            raise ValueError("Unknown observed qualification plan field")
+        key=row["case"];require_scope("local",{key.partition(".")[0]})
+        if key not in catalogue or key in keys:raise ValueError("Duplicate or unknown observed owner")
+        keys.add(key);original=directory(row["original"]);projected=directory(row["projected"]);cuts=directory(row["cuts"])
+        capture_result(original,key,original=False)
+        log=pin(original/"output.log")
+        trace=pin(original/"records/preparation-assertions/marker-observation-sequence.json")
+        assertions=json.loads(trace.read_bytes(),object_pairs_hook=unique)
+        actual,drills=case_histories(original);sliced,extra=case_histories(projected)
+        if drills or extra or {p.name:digest(p) for p in actual}!={p.name:digest(p) for p in sliced}:
+            raise ValueError("Projected original complete histories differ")
+        for p in actual:pin(p)
+        if row["markerIndex"] is not None:
+            index=Path(row["markerIndex"]);pin(index)
+            parsed=marker_observations(key,row["group"],index.parent,original,0)
+            if parsed["originalRed"]:raise ValueError("Expected actual green original observation")
+            worlds=json.loads(index.read_bytes(),object_pairs_hook=unique)
+            point_rows={(m["Id"] if m["Occurrence"] is None else f'{m["Id"]}@{m["Occurrence"]}'):m for w in worlds for m in w["Markers"]}
+            marker_cursors=parsed["assertionCursors"]
+        else:
+            # Earlier same-version materialized marker capture, not a reconstructed result.
+            lines=log.read_text(errors="replace").splitlines()
+            marker_cursors={}
+            for line in lines:
+                if line.startswith("MARKER_ASSERTION_CURSOR "):
+                    _,token,cursor=line.split()
+                    if token in marker_cursors or f"MARKER_STATUS {token} accepted" not in lines:
+                        raise ValueError("Ambiguous original fixed marker status")
+                    marker_cursors[token]=int(cursor)
+            if [l for l in lines if l.startswith("CAPTURE_MARKERS ")]!=[f"CAPTURE_MARKERS {key} observed={len(marker_cursors)} rejected=0 unreached=0"]:
+                raise ValueError("Missing exact original fixed marker verdict")
+            point_rows=None
+        recipes=[]
+        for item in row["markers"]:
+            if set(item)!={"recipe","token","start","end","earlier"}:raise ValueError("Unknown observed marker binding field")
+            recipe,token,start,end,earlier=(item[x] for x in ("recipe","token","start","end","earlier"))
+            if (recipe in ids or recipe not in catalogue[key] or token not in marker_cursors
+                    or type(start) is not int or type(end) is not int or not 0<=start<end<=len(assertions)
+                    or type(earlier) is not bool or not earlier and start!=marker_cursors[token]
+                    or earlier and (point_rows is None or token not in point_rows or start>=marker_cursors[token])):
+                raise ValueError("Substituted marker, owner or assertion slice")
+            ids.add(recipe);recipes.append(recipe)
+            trace_slice=projected/"records/preparation-assertions"/(recipe+".json")
+            require_case_file(trace_slice)
+            if json.loads(trace_slice.read_bytes(),object_pairs_hook=unique)!=assertions[start:end]:
+                raise ValueError("Projected assertion slice differs from actual observations")
+            original_cut=cuts/recipe
+            require_case_directory(original_cut)
+            if {p.name for p in original_cut.iterdir()}!=set(SITUATION_FILES):raise ValueError("Incomplete promoted preparation")
+            for leaf in SITUATION_FILES:
+                source_leaf=pin(original_cut/leaf)
+                installed=source.parent/recipe/leaf;require_case_file(installed)
+                if digest(source_leaf)!=digest(installed):raise ValueError("Promoted and installed preparation differ")
+            meta=json.loads((original_cut/"source.json").read_bytes(),object_pairs_hook=unique)
+            if meta["recipe"]!=recipe or meta["archiveSha256"]!=digest(original_cut/"original.rcm").upper():
+                raise ValueError("Promoted marker fixture identity changed")
+            if point_rows is not None and not earlier and meta["EndTick"]!=point_rows[token]["Tick"]:
+                raise ValueError("Promoted marker endpoint changed")
+        if not recipes or set(recipes)!=set(catalogue[key]):raise ValueError("Incomplete exact restored marker owner binding")
+        # Keep the actual log, not a synthesized CAPTURED declaration.
+        projected_log=projected/"output.log"
+        if projected_log.exists():
+            require_case_file(projected_log)
+            if digest(projected_log)!=digest(log):raise ValueError("Projected ordinary log changed")
+        else:freeze(log,projected_log,digest(log))
+        if capture_result(projected,key,original=False)!=capture_result(original,key,original=False):
+            raise ValueError("Projected ordinary evidence differs")
+        runtime={source:digest(source),**{p:digest(p) for p in situation_files({key:recipes})},
+                 **{p:digest(p) for p in scenario_sources(catalogue[key])}}
+        rows.append((key,runtime,recipes,cuts,projected,False))
+    return rows,output,witnesses
+
+
 def qualification_inputs(args):
     if len(args)<6 or args[:2] not in (["fixture","qualify-captured"],["fixture","qualify-retired"]) or args[-2]!="--output":
         raise ValueError("Expected original capture root, registered cases and fresh output")
@@ -1885,7 +1982,8 @@ def qualification_index(path,identity):
 
 
 def qualification_worker(item):
-    assembly,frozen,key,job,names,runtime,recipes,cuts,original,red,folder,relocation,index,identity = item
+    assembly,frozen,key,job,names,runtime,recipes,cuts,original,red,folder,relocation,index,identity,*extra = item
+    observed=bool(extra and extra[0])
     log=folder/"output.log";proof=folder/"canonical.log";records=folder/"records"
     with qualification_index(index,identity) as state:
         prior=state["cases"][key]
@@ -1936,7 +2034,7 @@ def qualification_worker(item):
                 try:
                     if bool(status)==red:
                         if not red:
-                            before,assertions_a=capture_result(original,key,original=True)
+                            before,assertions_a=capture_result(original,key,original=not observed)
                             after,assertions_b=capture_result(folder,key,original=False)
                             if assertions_a!=assertions_b:
                                 raise ValueError("Original and restored executable assertion membership differs")
@@ -1989,7 +2087,7 @@ def qualification_worker(item):
     return dict(case=key,originalRed=red,ordinary=status,proof=result,recipes=recipes,evidence=str(folder),reason=reason,outcome=outcome)
 
 
-def qualify_captured_group(dll,build,selected,output,relocation=None,*,resume=False):
+def qualify_captured_group(dll,build,selected,output,relocation=None,*,resume=False,observed_witnesses=None):
     if output.exists():
         if not resume:raise ValueError("Use a fresh qualification output")
         require_case_directory(output)
@@ -2005,6 +2103,9 @@ def qualify_captured_group(dll,build,selected,output,relocation=None,*,resume=Fa
             jobs.update({j["key"]:dict(j,command=["--suite-jobs",suite])
                          for j in discover_jobs(dll,["--suite-jobs",suite],env=case_environment())})
         union={}; items=[]; witnesses={}
+        for number,(path,sha) in enumerate((observed_witnesses or {}).items()):
+            target=frozen/"observation-authority"/str(number)/path.name
+            freeze(path,target,sha);witnesses[path]=(target,sha)
         frozen_relocation=None
         if relocation:
             from workspace import unique
@@ -2065,7 +2166,7 @@ def qualify_captured_group(dll,build,selected,output,relocation=None,*,resume=Fa
         else:
             if any(output.iterdir()):raise ValueError("Missing exact prior qualification state")
             atomic(index,dict(format=1,identity=identity,cases={row[2]:{} for row in items}))
-        items=[(*row,index,identity) for row in items]
+        items=[(*row,index,identity,True) if observed_witnesses else (*row,index,identity) for row in items]
         width=min(len(items),submissions.width(None,"native"))
         outcomes={}
         print(f"QUALIFY_GROUP {len(items)} independent cases width={width}",flush=True)
@@ -3829,6 +3930,7 @@ def main(argv):
         print(usage[1].replace('""', '"'))
         print("Tools/scenario.sh fixture capture SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER (one fresh candidate subdirectory per case when grouped)\n"
               "Tools/scenario.sh fixture capture-marker-group MANIFEST --output NEW_FOLDER\n"
+              "Tools/scenario.sh fixture qualify-observed MANIFEST --output NEW_FOLDER\n"
               "Tools/scenario.sh fixture qualify-captured ORIGINAL_ROOT SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
               "Tools/scenario.sh fixture qualify-retired ORIGINAL_ROOT --relocation MAP SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
               "Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output NEW_FOLDER\n"
@@ -3843,23 +3945,25 @@ def main(argv):
     convert = argv[:2] == ["fixture", "convert-batch"]
     marker = capture_marker_group_inputs(argv) if argv[:2] == ["fixture","capture-marker-group"] else None
     finish = finish_captured_inputs(argv) if argv[:2] == ["fixture","finish-captured"] else None
+    observed = observed_qualification_inputs(argv) if argv[:2] == ["fixture","qualify-observed"] else None
     qualification = qualification_inputs(argv) if qualify else None
     conversion = convert_batch_inputs(argv) if convert else None
     group = comparison_group_inputs(argv) if compare and len(argv) > 3 else None
     capture_group = capture_group_inputs(argv) if capture and len(argv) > 5 else None
     comparison = (capture_inputs(argv) if capture and capture_group is None else
                   comparison_inputs(argv) if compare and group is None else None)
-    if (compare or capture or qualify or convert or marker is not None or finish is not None) and (opts.purpose != "local" or menu_digest is not None):
+    if (compare or capture or qualify or convert or marker is not None or finish is not None or observed is not None) and (opts.purpose != "local" or menu_digest is not None):
         raise ValueError("Saved case comparisons and captures are local checks only")
     with isolation.producer("scenario", PROJECT) as owner, release_source(opts.purpose):
-        if argv[0] == "suite" or compare or capture or qualify or convert or marker is not None or finish is not None:
+        if argv[0] == "suite" or compare or capture or qualify or convert or marker is not None or finish is not None or observed is not None:
             isolation.require_counter_access("native")
         if menu_digest is not None and not isolation._inherited():
             code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)
         else:
             with prepare() as (dll, build):
                 names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-            code = (finish_captured(dll,build,*finish) if finish is not None else
+            code = (qualify_captured_group(dll,build,observed[0],observed[1],resume=True,observed_witnesses=observed[2]) if observed is not None else
+                    finish_captured(dll,build,*finish) if finish is not None else
                     capture_marker_group(dll,build,*marker) if marker is not None else
                     convert_batch(dll, build, *conversion) if conversion is not None else
                     qualify_captured_group(dll, build, *qualification) if qualification is not None else

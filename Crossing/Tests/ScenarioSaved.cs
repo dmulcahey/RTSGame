@@ -20,7 +20,7 @@ namespace Crossing
                 Action<Duel, RecordedMatch, object>? VerifyHistory, Func<RidgeScaleSnapshot>? Scale, bool CaptureTimeline = false,
                 Func<(Duel Game, object Values)>? CaptureOriginal = null, bool AssertionTrace = false, bool MarkerCapture = false, bool InheritedCapture = false,
                 Func<object,object>? MarkerLocals = null,
-                Func<OpeningInputs,PreparationTimeline,JsonElement,object>? MarkerInputs = null);
+                Func<OpeningInputs,PreparationTimeline,JsonElement,object>? TimelineValues = null);
             private static Recipe Define<T>(Func<(Duel Game, T Values)> author,
                 string boundary, Func<Duel, T, bool> atBoundary, int? historyInputs = null,
                 Action<Duel, RecordedMatch>? verifyHistory = null, Func<RidgeScaleSnapshot>? scale = null,
@@ -664,13 +664,13 @@ namespace Crossing
                 recipes.Add("landmark-return-trip-check-1", DefineTimeline<global::Crossing.DuelChecks.ReturnTripCheckOutputs>("landmark-return-trip-check-1",
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 recipes.Add("dock-ready-wide-0", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-wide-0",
-                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                    "After original both-seat coastal Ready assertion; before first Step", assertionTrace:true));
                 recipes.Add("dock-ready-wide-1", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-wide-1",
-                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                    "After original both-seat coastal Ready assertion; before first Step", assertionTrace:true));
                 recipes.Add("dock-ready-compact-0", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-compact-0",
-                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                    "After original both-seat coastal Ready assertion; before first Step", assertionTrace:true));
                 recipes.Add("dock-ready-compact-1", DefineTimeline<global::Crossing.DuelChecks.DockReadyMarkerOutputs>("dock-ready-compact-1",
-                    "After original both-seat coastal Ready assertion; before first Step", markerCapture:true));
+                    "After original both-seat coastal Ready assertion; before first Step", assertionTrace:true));
                 recipes.Add("shelter-last-worker-admitted", DefineTimeline<global::Crossing.DuelChecks.ShelterLastWorkerMarkerOutputs>("shelter-last-worker-admitted",
                     "After original last worker admission and fresh recovery assertion; before damage-triggered evacuation", markerCapture:true));
                 recipes.Add("mixed-passage-arm-0-false", DefineTimeline<global::Crossing.DuelChecks.MixedPassageArmOutputs>("mixed-passage-arm-0-false",
@@ -885,6 +885,10 @@ namespace Crossing
                     "After original assertion before next original world operation", markerCapture:true));
                 recipes.Add("shelter-last-worker-before-admission", DefineTimeline<global::Crossing.DuelChecks.ShelterLastWorkerMarkerOutputs>("shelter-last-worker-before-admission",
                     "After original last-worker Door staging; before Shelter order", markerCapture:true));
+                recipes.Add("fieldreports-foreign-ready", DefineTimeline<global::Crossing.DuelChecks.RawPreparationMarker603aedaaaa67bd4c>("fieldreports-foreign-ready",
+                    "After exact original foreign-order paired deployment", assertionTrace:true));
+                recipes.Add("ridge-production-ready", DefineTimeline<global::Crossing.DuelChecks.RidgeProductionReadyOutputs>("ridge-production-ready",
+                    "After exact original paid-production paired deployment", assertionTrace:true));
                 return recipes;
             }
 

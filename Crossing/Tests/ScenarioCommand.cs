@@ -255,10 +255,23 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             string id=a.Word(), bundle=a.Word();
                             string records=a.Flag("records") ?? throw new ArgumentException("Specify actual retained records.");
                             string output=a.Flag("output") ?? throw new ArgumentException("Specify a fresh preparation directory.");
+                            int occurrence=a.Number("occurrence",-1);
                             a.End();
                             if (!Path.IsPathFullyQualified(output) || !Path.IsPathFullyQualified(records))
                                 throw new ArgumentException("Use absolute marker paths.");
-                            Scenario.Situation.PromoteRawMarker(id,bundle,records,output);
+                            Scenario.Situation.PromoteRawMarker(id,bundle,records,output,occurrence<0 ? null : occurrence);
+                        }
+                        else if (action == "promote-observations")
+                        {
+                            string key=a.Word(), bundle=a.Word();
+                            string records=a.Flag("records") ?? throw new ArgumentException("Specify actual retained records.");
+                            string selection=a.Flag("selection") ?? throw new ArgumentException("Specify exact compiler selection.");
+                            string output=a.Flag("output") ?? throw new ArgumentException("Specify fresh promotion output.");
+                            a.End();
+                            if (!Path.IsPathFullyQualified(output) || !Path.IsPathFullyQualified(records) ||
+                                !Path.IsPathFullyQualified(selection))
+                                throw new ArgumentException("Use absolute promotion paths.");
+                            Scenario.Situation.PromoteRawGroup(key,bundle,records,selection,output);
                         }
                         else if (action is "compare-captured" or "compare-retired")
                         {

@@ -501,6 +501,50 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"provenance"):
             scenario.marker_observations("M.A",{"fixed":["alpha","beta"],"occurrences":[]},folder,evidence,0)
 
+    def test_observed_qualification_preserves_raw_truth_and_exact_slice(self):
+        catalogue=self.situation_catalogue(self.root,{"M.A":["alpha"]})
+        self.scenario_sources({})
+        with tempfile.TemporaryDirectory() as outside, patch.object(scenario,"PROJECT",self.root):
+            root=Path(outside).resolve();raw=root/"raw";raw.mkdir()
+            original=root/"actual";projected=root/"projected";cuts=root/"cuts";cuts.mkdir()
+            for folder in (original,projected):
+                history=folder/"records/simulator/completed/full.rcm";history.parent.mkdir(parents=True);history.write_bytes(b"actual original")
+                (folder/"records/preparation-assertions").mkdir()
+            assertion=lambda n:dict(File="A.cs",Member="A",Line=n,Predicate="x",Passed=True,Failure=None)
+            trace=[assertion(1),assertion(2),assertion(3)]
+            (original/"records/preparation-assertions/marker-observation-sequence.json").write_text(json.dumps(trace))
+            slice_file=projected/"records/preparation-assertions/alpha.json";slice_file.write_text(json.dumps(trace[1:]))
+            log=original/"output.log";text=("RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
+                "MARKER_STATUS site@0 accepted\nMARKER_ASSERTION_CURSOR site@0 1\nCAPTURE_MARKERS M.A observed=1 rejected=0 unreached=0\n")
+            log.write_text(text)
+            point=dict(Id="site",Occurrence=0,Tick=0,Applied=2,State="1"*64,Knowledge="2"*64,Reports="3"*64,Outputs={},AssertionCursor=1)
+            index=raw/"markers.json";index.write_text(json.dumps([dict(Archive="simulator/completed/full.rcm",
+                ArchiveSha256=scenario.digest(original/"records/simulator/completed/full.rcm").upper(),Simulation=11,StateVersion=10,
+                ScaleRevision="revision",RequestedDraw=0,Operations=[],Markers=[point])]))
+            cut=self.situation_bundle(cuts/"catalogue.json","alpha")
+            (cut/"source.json").write_text(json.dumps(dict(recipe="alpha",archiveSha256=scenario.digest(cut/"original.rcm").upper(),EndTick=0)))
+            installed=catalogue.parent/"alpha";installed.mkdir()
+            for leaf in cut.iterdir(): (installed/leaf.name).write_bytes(leaf.read_bytes())
+            manifest=root/"manifest.json";manifest.write_text(json.dumps([dict(case="M.A",original=str(original),projected=str(projected),
+                cuts=str(cuts),markerIndex=str(index),group=dict(fixed=[],occurrences=["site"]),
+                markers=[dict(recipe="alpha",token="site@0",start=1,end=3,earlier=False)])]))
+            args=["fixture","qualify-observed",str(manifest),"--output",str(root/"result")]
+            rows,output,witnesses=scenario.observed_qualification_inputs(args)
+            self.assertEqual([row[0] for row in rows],["M.A"]);self.assertIn(index,witnesses)
+            self.assertEqual((projected/"output.log").read_text(),text)
+            self.assertNotIn("CAPTURED",text)
+            slice_file.write_text(json.dumps(trace[0:2]))
+            with self.assertRaisesRegex(ValueError,"assertion slice differs"):
+                scenario.observed_qualification_inputs(args)
+            slice_file.write_text(json.dumps(trace[1:]))
+            (installed/"original.rcm").write_bytes(b"substituted")
+            with self.assertRaisesRegex(ValueError,"installed preparation differ"):
+                scenario.observed_qualification_inputs(args)
+            (installed/"original.rcm").write_bytes((cut/"original.rcm").read_bytes())
+            log.write_text(text.replace("passed","failed"))
+            with self.assertRaisesRegex(ValueError,"passing capture"):
+                scenario.observed_qualification_inputs(args)
+
     def test_finish_capture_skips_case_local_transport_and_reuses_exact_install(self):
         catalogue=self.situation_catalogue(self.root,{"M.A":["alpha"],"M.B":["beta"]})
         self.scenario_sources({})

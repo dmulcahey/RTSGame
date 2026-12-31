@@ -319,12 +319,12 @@ namespace Crossing
                 // compact cove has one. Keep both occupied construction
                 // challenges there and use the open east coast for two yards.
                 if(compact==(seat==0)) FleetProduction(seat,land);
-                var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,land);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coastal readiness");
                 string __marker = compact ? (seat==0 ? "dock-ready-compact-0" : "dock-ready-compact-1") :
                     (seat==0 ? "dock-ready-wide-0" : "dock-ready-wide-1");
-                if (Scenario.Situation.WantsPreparationMarker(__marker))
-                    Scenario.Situation.MarkPreparation(__marker,d,new DockReadyMarkerOutputs(seat,compact));
+                var (d,values)=Scenario.Situation.LoadTimeline<DockReadyMarkerOutputs>(__marker);
+                if (values.Seat!=seat || values.Compact!=compact || !d.Config.Equals(cfg))
+                    throw new System.IO.InvalidDataException("Saved coastal opening changed its exact variant.");
+                using var __assertions=Scenario.Situation.PreparationAssertions(__marker);
                 d.Step();
                 var opening=d.View(seat);
                 int hq=Own(d,seat,Hull.Base).Id;

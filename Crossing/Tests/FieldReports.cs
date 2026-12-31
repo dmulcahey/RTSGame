@@ -91,12 +91,12 @@ namespace Crossing
 
             // The issuing seat never gains access to the opposite faction's
             // training line. Nor may an untrusted byte enter any role lookup.
-            var board=RidgeMap.Generate(68231,false);
-            var battle=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
-                Preset((GridField("worksEnabled"),0),(GridField("fog"),0)),false,board);
-            Require(battle.Apply(0,Ready) && battle.Apply(1,Ready),"Deployment failed");
-            if (Scenario.Situation.WantsPreparationMarker("raw-fieldreports-603aedaaaa67bd4c"))
-                Scenario.Situation.MarkPreparation("raw-fieldreports-603aedaaaa67bd4c",battle,new RawPreparationMarker603aedaaaa67bd4c());
+            var cfg=Preset((GridField("worksEnabled"),0),(GridField("fog"),0));
+            var (battle,_)=Scenario.Situation.LoadTimeline<RawPreparationMarker603aedaaaa67bd4c>("fieldreports-foreign-ready");
+            if (!battle.Config.Equals(cfg) || battle.Solo)
+                throw new System.IO.InvalidDataException("Saved report opening changed its authority.");
+            using var __assertions=Scenario.Situation.PreparationAssertions("fieldreports-foreign-ready");
+
             battle.Step();
             for(int seat=0;seat<2;seat++)
             {
