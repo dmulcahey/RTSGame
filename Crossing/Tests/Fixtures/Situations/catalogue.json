@@ -431,6 +431,16 @@
       "roster-ai-ready-mixed",
       "roster-ai-ready-conflict"
     ],
+    "ROSTER_AI_ORDERS.RosterOpeningOrders": [
+      "roster-ai-opening-guard",
+      "roster-ai-opening-bots",
+      "roster-ai-opening-mixed"
+    ],
+    "ROSTER_AI_ORDERS.RosterOpeningOrders.Yard": [
+      "roster-ai-opening-yard",
+      "roster-ai-opening-bots",
+      "roster-ai-opening-mixed"
+    ],
     "ROSTER_COMBAT.EscortRelations": [
       "roster-combat-escort-relations"
     ],

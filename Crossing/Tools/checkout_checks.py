@@ -397,6 +397,16 @@ ORDER_BATCH_CASES = {
     "ENGAGEMENT.OrderBatchesPursuitStep":
         (3, "PASS Pursuit handoff, joined combat and all private seat reports"),
 }
+ROSTER_AI_PROVIDER = "ROSTER_AI_ORDERS"
+ROSTER_AI_OWNER = "DuelChecks.RosterAIOrders"
+ROSTER_AI_ROOT = f"case:public/{ROSTER_AI_PROVIDER}/{ROSTER_AI_OWNER}"
+ROSTER_AI_ARMS = {
+    "OpeningIncome": ("OpeningIncome.IndependentAssigned", "OpeningIncome.IndependentReversed",
+                      "OpeningIncome.SharedAssigned", "OpeningIncome.SharedReversed"),
+    "RosterOpeningOrders": ("RosterOpeningOrders", "RosterOpeningOrders.Yard"),
+}
+ROSTER_AI_BUNDLES = {(ROSTER_AI_ROOT, predicate): tuple(f"{ROSTER_AI_PROVIDER}.{arm}" for arm in arms)
+                     for predicate, arms in ROSTER_AI_ARMS.items()}
 
 
 def reviewed_gameplay(catalogue, admissions):
@@ -471,6 +481,11 @@ def reviewed_gameplay(catalogue, admissions):
               "RosterTruce/hq-loss": "RosterTruce.HqLoss", "RosterTruce/pending-shot": "RosterTruce.PendingShot"}
     roster_providers = {selector.split(".", 1)[0] for selector in REVIEWED_ROSTER_OUTCOMES}
     roster_fixed = [case for case in fixed if case[0].split("/")[1] in roster_providers]
+    roster_ai = {(root, name): kind for root, name, kind in additional if root == ROSTER_AI_ROOT}
+    workspace.require(all(roster_ai.get(key) == eligible for key in ROSTER_AI_BUNDLES)
+                      and all((ROSTER_AI_ROOT, arm) not in roster_ai for name, arms in ROSTER_AI_ARMS.items()
+                              for arm in arms if arm != name),
+                      "Missing, split or reclassified original roster AI predicate")
     retake_cases = set()
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
@@ -494,6 +509,19 @@ def reviewed_gameplay(catalogue, admissions):
             workspace.require(name not in expansion and all(registered.count(selector) == 1 for selector in ORDER_BATCH_CASES),
                               "Missing, duplicated or retired order batch probe expansion")
             expected.extend((root, name, selector) for selector in ORDER_BATCH_CASES)
+            continue
+        if (root, name) in ROSTER_AI_BUNDLES:
+            expansion = catalogue["managedProbeChildren"].get(owner, ())
+            arms = ROSTER_AI_ARMS[name]
+            observed = tuple(arm for arm in arms if arm in expansion)
+            if name in expansion and not any(arm != name for arm in observed):
+                observed = (name,)
+            else:
+                workspace.require(observed == arms and (name in arms or name not in expansion),
+                                  f"Incomplete or overlapping roster AI expansion for {name}")
+            workspace.require(all(expansion.count(arm) == 1 for arm in observed),
+                              f"Duplicate roster AI probe for {name}")
+            expected.extend((root, name, f"{provider}.{arm}") for arm in observed)
             continue
         if provider not in scenario.OWNER_BOUND_CASE_SUITES:
             expansion = catalogue["managedProbeChildren"].get(owner, ())
@@ -1014,6 +1042,41 @@ def order_batch_timing(outcomes):
                 setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
 
 
+def verify_roster_ai_captures(folder, outcome, members):
+    histories = scenario.simulation(folder, outcome["native"], outcome["recorded"])
+    workspace.require(histories == outcome.get("simulation")
+                      and all(histories.get("families", {}).get(member, {}).get("count", 0) > 0
+                              for member in members),
+                      "Missing or changed roster AI captures")
+
+
+def roster_ai_timing(outcomes, members):
+    setup_ticks = live_ticks = live_us = 0
+    for selector in members:
+        result = outcomes.get(selector)
+        if result is None:
+            return dict(disposition="no-current-evidence", selector=selector)
+        if result["status"] != "passed":
+            disposition = "reused" if result["status"] == "reused" else "unsuccessful"
+            return dict(disposition=disposition, selector=selector)
+        row = result.get("timing")
+        if row is None:
+            return dict(disposition="missing-timing", selector=selector)
+        if row.get("CaseId") != selector or row.get("Passed") is not True:
+            return dict(disposition="unmatched-timing", selector=selector)
+        if row.get("Complete") is not True:
+            return dict(disposition="incomplete-timing", selector=selector, reason=row.get("Reason"))
+        if (any(type(row.get(key)) is not int for key in ("SetupTicks", "LiveTicks", "LiveUs"))
+                or row["SetupTicks"] < 0 or row["LiveTicks"] <= 0 or row["LiveUs"] <= 0):
+            return dict(disposition="invalid-timing", selector=selector)
+        setup_ticks += row["SetupTicks"]
+        live_ticks += row["LiveTicks"]
+        live_us += row["LiveUs"]
+    meets = live_ticks * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * live_us
+    return dict(disposition="at-or-above-threshold" if meets else "below-threshold",
+                setupTicks=setup_ticks, liveTicks=live_ticks, liveUs=live_us)
+
+
 def verify_partition_transitions(selector, owners, by_name):
     def require_span(span, *, ticks=None, minimum=1, accepted=None, rejected=None, stable_rows=False):
         moved = span["LiveTicks"]
@@ -1133,6 +1196,26 @@ def account_gameplay_timing(reviewed, managed_execution):
             continue
         if "selectors" in case:
             members = case["selectors"]
+            identity = (case["root"], case["predicate"])
+            if identity in ROSTER_AI_BUNDLES:
+                required = ROSTER_AI_BUNDLES[identity]
+                workspace.require(eligible and selector is None and len(members) == len(required)
+                                  and set(members) == set(required),
+                                  "Invalid roster AI timing selectors")
+                independent = all(selectors[member.casefold()] == 1 for member in required)
+                timing = (roster_ai_timing(outcomes, required) if independent
+                          else dict(disposition="shared-selector"))
+                case["timing"] = timing
+                disposition = timing["disposition"]
+                statuses = {outcomes.get(member, {}).get("status") for member in required}
+                totals["fresh"] += independent and statuses == {"passed"}
+                totals["reused"] += independent and statuses <= {"passed", "reused"} and "reused" in statuses
+                if disposition in {"at-or-above-threshold", "below-threshold"}:
+                    totals["covered"] += 1
+                    totals["atOrAboveThreshold"] += disposition == "at-or-above-threshold"
+                    for key in ("setupTicks", "liveTicks", "liveUs"):
+                        totals[key] += timing[key]
+                continue
             workspace.require((case["root"], case["predicate"]) == ORDER_BATCH_IDENTITY and short_direct
                               and selector is None and len(members) == len(ORDER_BATCH_CASES)
                               and set(members) == ORDER_BATCH_CASES.keys(),
@@ -1243,6 +1326,10 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
             scenario.verify_families(path.parent / provider, jobs, outcome)
+            if provider == ROSTER_AI_PROVIDER:
+                members = {selector for root, predicate, selector in review["childSelectors"]
+                           if (root, predicate) in ROSTER_AI_BUNDLES}
+                verify_roster_ai_captures(path.parent / provider, outcome, members)
             for job in jobs:
                 selector = job["key"]
                 log = path.parent / provider / "parts" / selector / "output.log"
@@ -1285,7 +1372,7 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     if members:
                         states = {outcomes.get(member, {}).get("status") for member in members}
                         case["execution"] = ("passed" if states == {"passed"} else
-                                             "reused" if "reused" in states else "incomplete")
+                                             "reused" if states <= {"passed", "reused"} and "reused" in states else "incomplete")
                     else:
                         case["execution"] = outcomes[selector]["status"]
         account_gameplay_timing(reviewed, managed_execution or {})

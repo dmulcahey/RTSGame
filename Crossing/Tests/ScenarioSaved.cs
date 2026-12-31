@@ -327,6 +327,10 @@ namespace Crossing
                             "Before any human Ready or autonomous controller decision",
                             (d, x) => DuelChecks.AtRosterControllersCut(d, x, mixed), historyInputs:0,
                             verifyHistory:DuelChecks.VerifyRosterControllersHistory));
+                foreach (string mode in new[] { "yard", "guard", "bots", "mixed" })
+                    recipes.Add($"roster-ai-opening-{mode}", Define(() => DuelChecks.AuthorRosterAiOpening(mode),
+                        "Before fresh opening orders or decisions", (d, x) => DuelChecks.AtRosterAiOpeningCut(d, x, mode),
+                        scale:() => DuelChecks.RosterAiOpeningScale(mode)));
                 recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
                     "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
                 recipes.Add("sight-shot-approach", Define(DuelChecks.AuthorSightShot,

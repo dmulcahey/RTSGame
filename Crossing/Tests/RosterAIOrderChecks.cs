@@ -202,6 +202,27 @@ namespace Crossing
         internal void CheckBuilderClaims(DuelView view,Contact prior,int node,int free) =>
             RidgeOpponent.CheckBuilderClaims(this,view,prior,node,free);
 
+        internal void CheckBuilderPickupThreat(int seat,int id,int node,int hostile)
+        {
+            var worker=Find(id)!;
+            var view=View(seat);
+            if(!SupplyKnown(seat,node,worker) || view.ReportedContact(hostile) is not Contact enemy)
+                throw new InvalidOperationException("Missing legal home knowledge or observed patrol on the pickup refusal");
+            int slot=RidgeLane(worker,node);
+            if(slot<0) throw new InvalidOperationException("Every physical pickup face was reserved before the threat check");
+            var goal=layout.PickupAt(node,slot);
+            var ground=TravelFor(seat);
+            var clear=ground.PickupApproach(this,Hull.Worker,worker.X,worker.Y,goal.X,goal.Y);
+            if(clear==null) throw new InvalidOperationException($"No physical approach to pickup {node}/{slot} before checking threats");
+            // The staged patrol alone covers the otherwise passable route.
+            // The actual order still uses the full authorized threat report.
+            view.Units=new[]{enemy};
+            if(FrontierCampus.Safe(view,worker.Speed,worker.X,worker.Y,clear) ||
+                FrontierCampus.Plan(NorthReport(worker,ground),worker.Speed,worker.X,worker.Y,goal.X,goal.Y,game:this)!=null ||
+                Apply(seat,new Directive(Maneuver.Gather,id,node)))
+                throw new InvalidOperationException($"Exposed pickup {node}/{slot} remained actionable after the builder and the patrol");
+        }
+
         private sealed partial class RidgeOpponent
         {
             // Put the old target on an otherwise open pickup. Exercise both
@@ -377,13 +398,15 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private const int IncomeSeed=68231;
+
         // The late founders on this compact survey once went 1,800 ticks
         // without useful income. Exercise the ordinary opening and the
         // deliberately crowded six-district game, each in both seat orders.
         // Revisit this short witness if opening traffic or rates change.
         private static void OpeningIncome()
         {
-            const int count=RidgeCapacity.Participants,seed=68231;
+            const int count=RidgeCapacity.Participants,seed=IncomeSeed;
             var seats=Enumerable.Range(0,count).ToArray();
             var rules=MatchFixtures.Rules(count);
             Require(RidgeMap.TryRollBoard(seed,true,rules.CoverCount,null,out var map) && map.AcceptsRoster(count),
@@ -644,30 +667,57 @@ namespace Crossing
             yield return new("SharedReturnBend",SharedReturnBend);
             yield return new("OpeningIncome",OpeningIncome);
             yield return new("RosterOpeningOrders",RosterOpeningOrders);
+            yield return new("RosterOpeningOrders.Yard",RosterYardOpeningOrders);
             yield return new("BotFocus",BotFocus);
+        }
+
+        private static void RosterYardOpeningOrders()
+        {
+            var (yard,yardInputs)=Scenario.Situation.Load<RosterAiOpeningInputs>(RosterAiOpeningId("yard"),startGameplay:false);
+            var yardHistory=OrderHistory(yard,yardInputs,2);
+            BuilderPickupOrders(yard.Deployment!,yardHistory,yardInputs);
+            OccupiedOpening(yard);
+            string companion=RosterAiOpeningId("bots");
+            var (bots,inputs)=Scenario.Situation.Load<RosterAiOpeningInputs>(companion,startGameplay:false,
+                openingTerrain:yard.CheckpointTerrain,compareRecording:false);
+            Scenario.Situation.CompareDirect(companion,inputs,bots,"yard-opening-pair",()=>
+            {
+                SameOpening(yard.Deployment!,bots.Deployment!);
+                return (BitConverter.GetBytes(bots.CheckpointTerrain.SurveyStamp),0);
+            },validEndReport:true);
         }
 
         private static void RosterOpeningOrders()
         {
-            var host=OrderHomes();
-            YardBuilder(host);
-            GuardBerthOrders(host);
-            const int seats=RidgeCapacity.Participants;
-            var opening=OrderHistory(host,100,2);
+            var (guard,guardInputs)=Scenario.Situation.Load<RosterAiOpeningInputs>(RosterAiOpeningId("guard"),startGameplay:false);
+            GuardBerthOrders(guard,guardInputs);
+            var (bots,botInputs)=Scenario.Situation.Load<RosterAiOpeningInputs>(RosterAiOpeningId("bots"),startGameplay:false);
+            var opening=OrderHistory(bots,botInputs,2);
             CheckControllerOrders(opening,allBots:true);
             // Repeat the same legal starts with human and computer seats.
-            var people=MatchFixtures.People(seats,mixed:true,teamSize:seats/2);
-            var mixed=new Duel(RidgeDeployment.Restore(new RidgeRoster(people),host.Map,host.Config,
-                people.Select(p=>host[p.Id]).ToArray()));
-            using(var history=Scenario.Record(mixed,watch:true))
+            var (mixed,_)=Scenario.Situation.Load<RosterAiOpeningInputs>(RosterAiOpeningId("mixed"),startGameplay:false,
+                openingTerrain:bots.CheckpointTerrain);
+            SameOpening(bots.Deployment!,mixed.Deployment!);
+            using(var history=mixed.Recording!)
             {
-                ReadyHumans(mixed);
-                mixed.WatchTick();
-                mixed.WatchTick();
+                using(Scenario.TimedGameplay(mixed,"opening-mixed"))
+                {
+                    ReadyHumans(mixed);
+                    mixed.WatchTick();
+                    mixed.WatchTick();
+                }
+                using var verification=Scenario.TimingVerification();
                 CheckControllerOrders(history.Capture(),allBots:false);
             }
 
             Console.WriteLine("PASS 100 active mobiles across eight AI seats, mixed controllers and private orders");
+        }
+
+        private static void SameOpening(RidgeDeployment first,RidgeDeployment second)
+        {
+            Require(first.Map.SameSurvey(second.Map) && first.Map.SameDeposits(second.Map) &&
+                Enumerable.Range(0,first.Roster.Count).All(i=>first[i].Equals(second[i])),
+                "Opening variants changed the original occupied survey");
         }
 
         private static void BotFocus()
@@ -680,36 +730,93 @@ namespace Crossing
             Console.WriteLine("PASS multi-hostile focus, actual strike, and unchanged private orders and memory under hidden movement");
         }
 
-        private static void YardBuilder(RidgeDeployment host)
-        {
-            var opening=OrderHistory(host,MixedOpeningMobiles,2);
-            BuilderPickupOrders(host,opening);
-            OccupiedOpening(opening);
-        }
-
         // Drive order checks with a compact live opening. Use the same
         // current deployment and both controllers' real knowledge. Only the
         // mixed traffic and the explicitly identified control actors are staged.
         private const int MixedOpeningMobiles=32*RidgeCapacity.Participants;
-        private static RidgeDeployment OrderHomes()
+        private const int GuardPreferredBerth=3;
+
+        internal sealed record RosterAiOpeningInputs(string Mode,int Mobiles,int GuardSeat);
+
+        private static string RosterAiOpeningId(string mode) => $"roster-ai-opening-{mode}";
+
+        // Preparation reuses the just-authored survey only with its exact
+        // immutable scale instance. Cold reads use the same declared scale.
+        private static readonly Lazy<RidgeScaleSnapshot> GuardOpeningScale=
+            new(()=>RidgeScale.Default.With(new RidgeScaleEdit("FS-Patrol",depth:1700)));
+
+        internal static RidgeScaleSnapshot RosterAiOpeningScale(string mode) =>
+            mode=="guard" ? GuardOpeningScale.Value : RidgeScale.Default;
+
+        private static RidgeConfig OpeningOrderRules()
         {
             const int n=RidgeCapacity.Participants;
             var init=MatchFixtures.Rules(n);
             Require(init.TrySet(RidgeConfig.IndexOf("capacity"),MixedOpeningMobiles/n,out var cfg),"Mixed order capacity");
-            var actors=MatchFixtures.People(n,computers:true,teamSize:n/2);
-            Require(RidgeMap.TryRollBoard(68231,true,cfg.CoverCount,null,out var map),"Order survey");
-            return new RidgeDeployment(new RidgeRoster(actors),map,cfg);
+            return cfg;
         }
 
-        private static RecordedMatch OrderHistory(RidgeDeployment host,int active,int ticks)
+        private static RidgeRoster OpeningOrderRoster(bool mixed)
         {
+            const int count=RidgeCapacity.Participants;
+            return new RidgeRoster(MatchFixtures.People(count,mixed:mixed,computers:!mixed,teamSize:count/2));
+        }
+
+        private static int OpeningOrderMobiles(string mode) => mode switch
+        {
+            "yard" or "guard" => MixedOpeningMobiles,
+            "bots" => 100,
+            "mixed" => 0,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+
+        internal static (Duel Game,RosterAiOpeningInputs Inputs) AuthorRosterAiOpening(string mode)
+        {
+            int active=OpeningOrderMobiles(mode);
+            var rules=OpeningOrderRules();
+            Require(RidgeMap.TryRollBoard(IncomeSeed,true,rules.CoverCount,null,out var map),"Order survey");
+            var host=new RidgeDeployment(OpeningOrderRoster(false),Scenario.Situation.Proposals(map),rules);
+            if(mode=="guard")
+            {
+                var (opening,seat)=GuardOpening(host,active);
+                Scenario.Record(opening,watch:true);
+                return (opening,new RosterAiOpeningInputs(mode,active,seat));
+            }
+            if(mode=="mixed") host=RidgeDeployment.Restore(OpeningOrderRoster(true),host.Map,rules,
+                Enumerable.Range(0,host.Roster.Count).Select(i=>host[i]).ToArray());
             var game=new Duel(host);
-            game.WatchTick();
-            game.StageWatchRoster(active,false);
-            game.CheckWatchOpening(active);
+            if(active>0)
+            {
+                game.WatchTick();
+                game.StageWatchRoster(active,false);
+            }
+            if(mode=="yard") ArrangeBuilderWitness(game);
+            Scenario.Record(game,watch:true);
+            return (game,new RosterAiOpeningInputs(mode,active,-1));
+        }
+
+        internal static bool AtRosterAiOpeningCut(Duel game,RosterAiOpeningInputs inputs,string mode)
+        {
+            bool staged=mode!="mixed";
+            if(inputs.Mode!=mode || inputs.Mobiles!=OpeningOrderMobiles(mode) || game.Tick!=(staged ? 1 : 0) ||
+                game.StagedSource!=staged || game.AllActiveSeatsReady!=staged || game.Solo || !game.CanWatch ||
+                game.SourceSeed!=IncomeSeed || game.Winner!=RidgeOutcome.Playing || game.ActiveMask!=game.Participants.All ||
+                !game.Participants.SameAs(OpeningOrderRoster(!staged)) || !game.Config.Equals(OpeningOrderRules()) ||
+                game.Scale.PhysicalRevision!=RosterAiOpeningScale(mode).PhysicalRevision) return false;
+            return mode=="guard"
+                ? game.IsParticipantSeat(inputs.GuardSeat) && game.Participants[inputs.GuardSeat].Faction==Side.FarShore &&
+                    GuardBerthWitness(game.View(inputs.GuardSeat),game.Deployment!.Home(inputs.GuardSeat).Site)
+                : inputs.GuardSeat==-1;
+        }
+
+        private static RecordedMatch OrderHistory(Duel game,RosterAiOpeningInputs inputs,int ticks,string? branch=null)
+        {
+            game.CheckWatchOpening(inputs.Mobiles);
             long damage=game.WatchDamage;
-            using var trace=Scenario.Record(game,watch:true);
-            for(int i=0;i<ticks;i++) game.WatchTick();
+            using var trace=game.Recording!;
+            using(Scenario.TimedGameplay(game,branch??"opening-"+inputs.Mode))
+                for(int i=0;i<ticks;i++) game.WatchTick();
+            using var verification=Scenario.TimingVerification();
             var match=trace.Capture();
             Require(match.StagedAtStart && match.StartTick==1 && match.EndTick==1+ticks &&
                 game.WatchDamage>damage && match.Inputs.All(r=>r.Origin is InputOrigin.Controller or InputOrigin.Decision),
@@ -718,27 +825,87 @@ namespace Crossing
             return match;
         }
 
-        // The home deposit is independently visible to its founder. Force
-        // one more request while the usable faces are booked. Stage an
-        // otherwise idle worker at an alternate seam to prove the other order
-        // succeeds from the same state under ordinary discovery rules.
-        private static void BuilderPickupOrders(RidgeDeployment host,RecordedMatch history)
+        private static int BuilderFreePickups(DuelView view,Contact worker)
+        {
+            var ground=view.Layout;
+            int seam=RidgeLayout.HomeNode(view.HomePad);
+            long gap=ground.Scale.Gap(Hull.Worker,Hull.Worker);
+            return Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>ground.PickupAt(seam,i))
+                .Count(p=>!ground.Blocked(p.X,p.Y) &&
+                    (long)(p.X-worker.TargetX)*(p.X-worker.TargetX)+(long)(p.Y-worker.TargetY)*(p.Y-worker.TargetY)>=gap*gap);
+        }
+
+        // The nominal ore draw can put every defensive tower's construction
+        // stand outside the working row. Move one existing hostile Patrol to
+        // a lawful approach to exercise defending the intake. A disposable
+        // fork qualifies the paid builder's physical stand only. The saved
+        // situation stays before the decision and must still prove the actual
+        // dispatch, Gather count and all refusals in the live case.
+        private static void ArrangeBuilderWitness(Duel game)
+        {
+            var checkpoint=game.CaptureCheckpoint();
+            var reports=Enumerable.Range(0,game.SeatCount).Select(game.View).ToArray();
+            bool WorkFaces(Duel fork)
+            {
+                var before=Enumerable.Range(0,fork.SeatCount).Select(fork.View).ToArray();
+                using var decision=fork.Record();
+                fork.ThinkControllers(watch:true);
+                for(int i=0;i<decision.InputCount;i++)
+                {
+                    var row=decision.Input(i);
+                    if(!row.Accepted || row.Origin!=InputOrigin.Controller || row.Order.Action!=Maneuver.PlaceTower) continue;
+                    var report=before[row.Seat];
+                    var worker=report.ReportedContact(row.Order.Unit)!;
+                    var builder=fork.View(row.Seat).ReportedContact(row.Order.Unit)!;
+                    if(BuilderFreePickups(report,worker)==RidgeLayout.SlotCount &&
+                        BuilderFreePickups(report,builder) is >0 and <RidgeLayout.SlotCount) return true;
+                }
+                return false;
+            }
+            bool TryStand(int foe=0,(int X,int Y) point=default)
+            {
+                bool overlaps=false;
+                Scenario.Isolated(()=>
+                {
+                    var trial=checkpoint.Restore();
+                    if(foe!=0) trial.StageReach(foe,point);
+                    overlaps=WorkFaces(trial);
+                });
+                return overlaps;
+            }
+            if(TryStand()) return;
+
+            int range=game.Config.Reach(Hull.Patrol);
+            var actors=reports.SelectMany(v=>v.Units.Where(c=>c.Seat==v.Seat && c.Kind==Hull.Patrol)).ToArray();
+            foreach(var report in reports)
+            {
+                var home=game.Deployment!.Home(report.Seat).Site;
+                int node=RidgeLayout.HomeNode(report.HomePad);
+                var pickup=report.Layout.PickupAt(node,RidgeLayout.SlotCount/2);
+                int facing=Math.Sign(pickup.Y-home.Y);
+                if(facing==0) facing=1;
+                var foe=actors.Where(c=>report.Hostile(c.Seat))
+                    .OrderBy(c=>Battlefield.Length(c.X-home.X,c.Y-home.Y)).First();
+                foreach(int dx in new[]{range,-range,range*3/2,-range*3/2})
+                foreach(int y in new[]{home.Y+facing*range/2,home.Y+facing*range,
+                    pickup.Y+facing*range,pickup.Y+facing*(range*3/2)}.Distinct())
+                {
+                    var point=(X:home.X+dx,Y:y);
+                    if(!game.PressureStand(foe.Id,point.X,point.Y) || !TryStand(foe.Id,point)) continue;
+                    game.StageReach(foe.Id,point);
+                    return;
+                }
+            }
+            throw new InvalidOperationException("No lawful defensive approach put the tower builder across part of a home pickup row.");
+        }
+
+        private static (MatchInput Row,int Index,Contact Builder) PickupTower(RidgeDeployment host,RecordedMatch history)
         {
             // A seat number says nothing about the work stand. Find an
             // opening order that actually places a builder across a pickup.
             var opening=history.Inputs.Select((r,i)=>(r,i)).Where(p=>p.r.Tick==history.StartTick &&
                 p.r.Origin==InputOrigin.Controller).ToArray();
-            int Free(DuelView view,Contact c)
-            {
-                var ground=view.Layout;
-                int seam=RidgeLayout.HomeNode(view.HomePad);
-                long gap=ground.Scale.Gap(Hull.Worker,Hull.Worker);
-                return Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>ground.PickupAt(seam,i))
-                    .Count(p=>!ground.Blocked(p.X,p.Y) &&
-                        (long)(p.X-c.TargetX)*(p.X-c.TargetX)+(long)(p.Y-c.TargetY)*(p.Y-c.TargetY)>=gap*gap);
-            }
             var reader=history.Open(history.StartTick,0);
-            int seat=-1;
             foreach(var (row,index) in opening)
             {
                 if(row.Order.Action!=Maneuver.PlaceTower || !row.Accepted) continue;
@@ -746,41 +913,132 @@ namespace Crossing
                 var prior=reader.Game.View(row.Seat);
                 reader.Seek(history.StartTick,index+1);
                 var stand=reader.Game.View(row.Seat).ReportedContact(row.Order.Unit)!;
-                int available=Free(prior,stand);
-                if(available>0 && available<RidgeLayout.SlotCount) { seat=row.Seat; break; }
+                var original=prior.ReportedContact(row.Order.Unit)!;
+                int available=BuilderFreePickups(prior,stand);
+                if(BuilderFreePickups(prior,original)==RidgeLayout.SlotCount &&
+                    available>0 && available<RidgeLayout.SlotCount) return (row,index,stand);
             }
-            Require(seat>=0,$"No opening tower stand intersects usable work faces on {host.Map.Code}");
+            throw new InvalidOperationException($"No opening tower stand intersects usable work faces on {host.Map.Code}");
+        }
+
+        // Preserve the overrun witness. On the same ground, reinforce the
+        // intake without moving the enemy, builder, site or pickup faces.
+        private static void BuilderPickupOrders(RidgeDeployment host,RecordedMatch overrun,RosterAiOpeningInputs inputs)
+        {
+            var blocked=PickupTower(host,overrun);
+            int seat=blocked.Row.Seat;
+            var defended=overrun.Fork(overrun.StartTick,0);
+            var view=defended.View(seat);
+            int home=RidgeLayout.HomeNode(view.HomePad);
+            var deposit=view.Layout.Site(home);
+            var ordersAtRisk=overrun.Inputs.Where(row=>row.Tick==overrun.StartTick &&
+                row.Origin==InputOrigin.Controller && row.Seat==seat).ToArray();
+            bool AnsweredThreat(MatchInput row)
+            {
+                if(!row.Accepted || row.Order.Action!=Maneuver.Attack ||
+                    view.ReportedContact(row.Order.X) is not Contact enemy ||
+                    !view.Hostile(enemy.Seat) || enemy.Kind!=Hull.Patrol) return false;
+                int range=view.Config.Reach(enemy.Kind)+
+                    FrontierCampus.ReactionSeconds*view.Config.Speed(enemy.Kind,view.FactionOf(enemy.Seat));
+                return RidgeTargeting.PointLine(enemy,deposit.X,deposit.Y).Square<=(long)range*range;
+            }
+            Require(ordersAtRisk.Any(AnsweredThreat) &&
+                ordersAtRisk.All(row=>row.Order.Action!=Maneuver.Gather || row.Order.X!=home),
+                "An observed armed threat did not suppress gathering at the overrun home");
+            var attack=overrun.Inputs.Select((row,index)=>(row,index))
+                .First(p=>p.row.Tick==overrun.StartTick && p.row.Seat==seat &&
+                    p.row.Origin==InputOrigin.Controller && AnsweredThreat(p.row) &&
+                    view.ReportedContact(p.row.Order.Unit) is { Speed: >0 });
+            int hostile=attack.row.Order.X;
+            var enemy=view.ReportedContact(hostile)!;
+            var armed=overrun.Fork(overrun.StartTick,attack.index+1).View(seat);
+            Require(view.ReportedContact(attack.row.Order.Unit)!.AttackId!=hostile &&
+                armed.ReportedContact(attack.row.Order.Unit) is { State:Work.Attack } attacker &&
+                attacker.AttackId==hostile && armed.ReportedContact(hostile)!=null,
+                "The dense opening did not turn a visible hostile into an actual attack assignment");
+
+            int side=Math.Sign(deposit.X-blocked.Row.Order.X);
+            if(side==0) side=1;
+            int guardRange=view.Config.Reach(Hull.Patrol);
+            var escort=view.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol)
+                .OrderBy(c=>Battlefield.Length(c.X-deposit.X,c.Y-deposit.Y)).Take(2).ToArray();
+            Require(escort.Length==2,"Missing guards to defend the home pickup");
+            for(int i=0;i<escort.Length;i++)
+            {
+                int x=deposit.X+side*(guardRange*5/3),y=deposit.Y+guardRange/2+i*guardRange/3;
+                Require(defended.PressureStand(escort[i].Id,x,y),"No lawful flank for the defending guards");
+                defended.StageReach(escort[i].Id,(x,y));
+            }
+            _=Scenario.Record(defended,watch:true);
+            Scenario.Situation.CompareBranch(RosterAiOpeningId("yard"),defended,"defended-pickup");
+            var covered=OrderHistory(defended,inputs,2,"defended-pickup");
+            var coveredTower=PickupTower(host,covered);
+            Require(SameTower(coveredTower),"Reinforcing the home pickup changed the accepted tower or its work stand");
+            var exposed=covered.Inputs.Select((row,index)=>(row,index)).Where(p=>p.row.Tick==covered.StartTick &&
+                p.row.Seat==seat && p.row.Order.Action==Maneuver.Gather && p.row.Order.X==home).ToArray();
+            Require(exposed.Length>0 && exposed.All(p=>!p.row.Accepted),
+                "A supported but still exposed pickup did not exercise the host refusal");
+            var refusal=covered.Fork(covered.StartTick,exposed[0].index);
+            using(var control=Scenario.Record(refusal,watch:true))
+            {
+                Scenario.Situation.CompareBranch(RosterAiOpeningId("yard"),refusal,"threatened-pickup-refusal");
+                using(Scenario.TimedGameplay(refusal,"threatened-pickup-refusal"))
+                    refusal.CheckBuilderPickupThreat(seat,exposed[0].row.Order.Unit,home,hostile);
+            }
+
+            // Move the same hostile along the same flank. Workers and the
+            // accepted tower stay put while the pickup approach can clear.
+            var clear=covered.Fork(covered.StartTick,0);
+            var direction=Math.Sign(enemy.X-host.Home(seat).Site.X);
+            if(direction==0) direction=side;
+            clear.StageReach(hostile,(enemy.X+direction*guardRange,enemy.Y));
+            Require(clear.View(seat).ReportedContact(hostile)!=null,"The relocated patrol disappeared from the seat report");
+            _=Scenario.Record(clear,watch:true);
+            Scenario.Situation.CompareBranch(RosterAiOpeningId("yard"),clear,"clear-pickup");
+            var history=OrderHistory(clear,inputs,2,"clear-pickup");
+            var tower=PickupTower(host,history);
+            Require(SameTower(tower),"Clearing the approach changed the accepted tower or its work stand");
+            bool SameTower((MatchInput Row,int Index,Contact Builder) found) =>
+                found.Row.Seat==seat && found.Row.Order.Same(blocked.Row.Order) &&
+                (found.Builder.TargetX,found.Builder.TargetY)==(blocked.Builder.TargetX,blocked.Builder.TargetY);
+            var opening=history.Inputs.Select((r,i)=>(r,i)).Where(p=>p.r.Tick==history.StartTick &&
+                p.r.Origin==InputOrigin.Controller).ToArray();
             var orders=opening.Where(p=>p.r.Seat==seat).ToArray();
             var towers=orders.Where(p=>p.r.Order.Action==Maneuver.PlaceTower).ToArray();
             Require(towers.Length==1,
                 $"Seat {seat} on {host.Map.Code} expected one tower order, found {towers.Length} in "+
                 string.Join(",",orders.Select(p=>p.r.Order.Action).Distinct()));
-            var tower=towers[0];
-            reader.Seek(history.StartTick,tower.i);
+            var reader=history.Open(history.StartTick,tower.Index);
             var before=reader.Game.View(seat);
-            var worker=before.ReportedContact(tower.r.Order.Unit)!;
-            reader.Seek(history.StartTick,tower.i+1);
+            var worker=before.ReportedContact(tower.Row.Order.Unit)!;
+            reader.Seek(history.StartTick,tower.Index+1);
             var game=reader.Game;
             var builder=game.View(seat).ReportedContact(worker.Id)!;
             int node=RidgeLayout.HomeNode(before.HomePad);
-            int free=Free(before,builder);
-            Require(tower.r.Accepted && worker.State!=Work.Build && builder.State==Work.Build &&
-                Free(before,worker)==RidgeLayout.SlotCount && free>0 && free<Free(before,worker),
-                $"Missing tower stand across home pickups {node} {Free(before,worker)} {free}");
+            int free=BuilderFreePickups(before,builder);
+            Require(tower.Row.Accepted && worker.State!=Work.Build && builder.State==Work.Build &&
+                BuilderFreePickups(before,worker)==RidgeLayout.SlotCount && free>0 && free<BuilderFreePickups(before,worker),
+                $"Missing tower stand across home pickups {node} {BuilderFreePickups(before,worker)} {free}");
             var gathers=orders.Where(p=>p.r.Order.Action==Maneuver.Gather && p.r.Order.X==node).ToArray();
-            Require(gathers.Length==free && gathers.All(p=>p.i>tower.i && p.r.Accepted),
-                "AI requested a pickup already occupied by its accepted builder");
+            Require(gathers.Length==free && gathers.All(p=>p.i>tower.Index && p.r.Accepted),
+                $"Defended home {node} expected {free} accepted pickup orders after the builder claim, found " +
+                $"{gathers.Count(p=>p.r.Accepted)} accepted of {gathers.Length} requested");
             var ids=Enumerable.Range(0,host.Roster.Count);
             int teammate=ids.First(i=>i!=seat && host.Roster[i].Team==host.Roster[seat].Team);
             game.CheckBuilderAccess(before,worker,teammate,false);
             game.CheckBuilderClaims(before,worker,node,free);
             reader.Seek(history.StartTick,gathers[^1].i+1);
             var full=reader.Game;
-            var spare=full.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.State==Work.Idle);
+            var unobserved=full.View(seat);
+            // All founding hands can be booked when exactly one face is
+            // blocked. The staged reserve marches hold no harvest or paid job.
+            var spare=unobserved.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker &&
+                c.NodeId<0 && c.Cargo==0 && !c.Placement && c.State is Work.Idle or Work.Move)
+                .OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>c.Id).FirstOrDefault() ??
+                throw new InvalidOperationException("No unbooked reserve worker for the extra pickup request");
             // Only the staging authority may locate an undiscovered deposit.
             // The worker still has to see it before the seat can order work.
             var field=full.ResourceFixtureMap;
-            var unobserved=full.View(seat);
             var alternate=(from id in Enumerable.Range(0,field.DrySites)
                 let type=field.DepositClass(id).Type
                 where type!=0 && !RidgeLayout.IsRare(type) && field.Active(full.Config,id) &&
@@ -790,15 +1048,22 @@ namespace Crossing
                 where full.OpenForStage(spare.Id,p.X,p.Y)
                 select (id,p)).First();
             full.StageReach(spare.Id,alternate.p);
+            Require(full.View(seat).ReportedContact(spare.Id) is { State: Work.Idle, NodeId: -1, Cargo: 0 },
+                "The extra worker arrived with a prior claim");
             using(var probe=Scenario.Record(full,watch:true))
             {
-                full.Step();
-                var seen=full.View(seat);
-                Require(seen.Observed(alternate.id) && RidgeStanding.SupplyReason(seen,alternate.id).Length==0 &&
-                    seen.ReportedContact(worker.Id)!.State==Work.Build &&
-                    !full.Apply(seat,new Directive(Maneuver.Gather,spare.Id,node)) &&
-                    full.Apply(seat,new Directive(Maneuver.Gather,spare.Id,alternate.id)),
-                    "Builder pickup changed host acceptance or alternate visibility");
+                Scenario.Situation.CompareBranch(RosterAiOpeningId("yard"),full,"alternate-pickup");
+                using(Scenario.TimedGameplay(full,"alternate-pickup"))
+                {
+                    full.Step();
+                    var seen=full.View(seat);
+                    Require(seen.Observed(alternate.id) && RidgeStanding.SupplyReason(seen,alternate.id).Length==0 &&
+                        seen.ReportedContact(worker.Id)!.State==Work.Build &&
+                        !full.Apply(seat,new Directive(Maneuver.Gather,spare.Id,node)) &&
+                        full.Apply(seat,new Directive(Maneuver.Gather,spare.Id,alternate.id)),
+                        "Builder pickup changed host acceptance or alternate visibility");
+                }
+                using var verification=Scenario.TimingVerification();
                 probe.Capture().Verify();
             }
             var people=ids.Select(i=>{
@@ -809,22 +1074,34 @@ namespace Crossing
             var setup=RidgeDeployment.Restore(new RidgeRoster(people.ToArray()),host.Map,host.Config,ids.Select(i=>host[i]).ToArray());
             var allies=new Duel(setup);
             using var shared=Scenario.Record(allies);
+            Scenario.Situation.CompareBranch(RosterAiOpeningId("yard"),allies,"shared-builder");
             CommitRoster(allies);
             var own=allies.View(seat);
-            Require(allies.Apply(seat,tower.r.Order),"Missing shared construction control");
-            allies.CheckBuilderAccess(own,own.ReportedContact(worker.Id)!,teammate,true);
+            using(Scenario.TimedGameplay(allies,"shared-builder"))
+            {
+                Require(allies.Apply(seat,tower.Row.Order),"Missing shared construction control");
+                allies.CheckBuilderAccess(own,own.ReportedContact(worker.Id)!,teammate,true);
+            }
+            using var sharedVerification=Scenario.TimingVerification();
             shared.Capture().Verify();
             Console.WriteLine($"PASS shared work stand blocks {RidgeLayout.SlotCount-free} pickups, accepted alternate {alternate.id}");
         }
 
-        // Keep the real opening above. On a separate branch of its first
-        // decision, park three founding workers in the guards' preferred
-        // berths. A productive opening normally musters them at the seam.
-        private static void OccupiedOpening(RecordedMatch match)
+        // Use the same occupied ground with the ordinary founding cohort.
+        // The dense attack roster already exceeds the launch strength.
+        // Put three founding workers in the local guards' preferred berths.
+        private static void OccupiedOpening(Duel yard)
         {
-            var game=match.Fork(match.StartTick,0);
+            var (game,_)=Scenario.Situation.Load<RosterAiOpeningInputs>(RosterAiOpeningId("mixed"),
+                startGameplay:false,openingTerrain:yard.CheckpointTerrain);
+            SameOpening(yard.Deployment!,game.Deployment!);
+            using var trace=game.Recording!;
+            ReadyHumans(game);
+            game.WatchTick();
+            Require(game.Tick==1 && game.AllActiveSeatsReady,"Missing ordinary deployed garrison");
             int seat=Enumerable.Range(0,game.SeatCount).First(i=>
             {
+                if(game.Participants[i].Controller!=RidgeController.Computer) return false;
                 var home=game.Deployment!.Home(i);
                 var first=home.Crew[RidgeLayout.SlotCount+1];
                 return first==home.Site.Muster(1) && Enumerable.Range(2,game.Config.StartingGuards-1)
@@ -847,6 +1124,9 @@ namespace Crossing
             // Independent scan of the frozen bodies. Subsequent guards
             // must skip the previous guards' accepted orders as well.
             var view=game.View(seat);
+            var roster=RidgeRecruitment.From(view);
+            Require(roster.Occupied<roster.MobileLimit,
+                "Local garrison fixture started with the assault roster");
             var open=Enumerable.Range(1,RidgeLayout.BerthCount-1).Where(slot=>
             {
                 var p=site.Muster(slot);
@@ -858,15 +1138,16 @@ namespace Crossing
                     });
             }).Take(guards.Length).ToArray();
             Require(open.Length==guards.Length && open[0]>guards.Length,"Missing clear substitute berths");
-            using var trace=Scenario.Record(game,watch:true);
-            game.ThinkSelectedControllers(new[]{seat});
+            using(Scenario.TimedGameplay(game,"occupied-berths"))
+                game.ThinkSelectedControllers(new[]{seat});
+            using var verification=Scenario.TimingVerification();
             var response=trace.Capture();
             response.Verify();
             for(int i=0;i<guards.Length;i++)
             {
                 int preferred=i+1,id=guards[i].Id;
                 var target=site.Muster(open[i]);
-                var orders=response.Inputs.Where(r=>r.Tick==match.StartTick && r.Seat==seat &&
+                var orders=response.Inputs.Where(r=>r.Tick==game.Tick && r.Seat==seat &&
                     r.Origin==InputOrigin.Controller && r.Order.Unit==id && r.Order.Action==Maneuver.March).ToArray();
                 Require(view.Units.Any(c=>c.Id==workers[i].Id && c.State==Work.Idle &&
                         (c.X,c.Y)==site.Muster(preferred)) && orders.Length==1 && orders[0].Accepted &&
@@ -881,17 +1162,18 @@ namespace Crossing
         // the deposit by one millimetre at point clearance. A turning patrol
         // needs more room. The board and authority still validate the entire
         // occupied proposal, including distinct working pickup/return lanes.
-        private static (RidgeDeployment Setup,int Seat) GuardHomes(RidgeDeployment host,int preferred)
+        private static (Duel Game,int Seat) GuardOpening(RidgeDeployment host,int active)
         {
             // With stock dimensions the wall and point clearances coincide.
             // A 1.7 m Far Shore hull makes a 1.2 m wall sweep while the
             // standard 2.3 m muster spacing still admits both guards.
-            var scale=host.Map.Scale.With(new RidgeScaleEdit("FS-Patrol",depth:1700));
+            var scale=RosterAiOpeningScale("guard");
             Require(scale.Wall(Hull.Patrol)>RidgeLayout.Clearance,"Missing larger patrol control");
             var field=FixtureDeposits(host.Map,host.Map.Survey.WithScale(scale));
             var assigned=new RidgeDeployment(host.Roster,field,host.Config);
             var ground=assigned.Map.WithActiveDeposits(host.Config);
             var starts=Enumerable.Range(0,host.Roster.Count).Select(i=>assigned[i]).ToArray();
+            const int preferred=GuardPreferredBerth,startBerth=5,next=6;
             for(int seat=0;seat<starts.Length;seat++)
             {
                 if(host.Roster[seat].Faction!=Side.FarShore) continue;
@@ -901,21 +1183,57 @@ namespace Crossing
                 var home=new RidgeSite(assigned.Home(seat).Site.Id,seat,Hull.Base,ore.X,ore.Y,scale:scale);
                 int depth=Math.Abs(home.Muster(preferred).Y-home.Y);
                 int offset=scale.DryOre(ore.Type).HalfY+RidgeLayout.Clearance+1;
-                var start=new RidgeStart(pad,ore.X,ore.Y+face*(depth+offset),face>0 ? 0 : RidgeHeading.HalfTurn);
-                var proposal=RidgeHomestead.Survey(ground,seat,pad,host.Config,start.X,start.Y,start.Heading,home.Id);
-                if(!proposal.Allowed || !proposal.Crew.Contains(proposal.Site.Muster(preferred+1)) ||
-                    !proposal.Crew.Contains(proposal.Site.Muster(preferred+2))) continue;
-                starts[seat]=start;
-                return (RidgeDeployment.Restore(host.Roster,assigned.Map,host.Config,starts),seat);
+                // Keep the clearance discriminator at the same depth.
+                // Translating along the pickup row can leave the opposite
+                // berth outside an unrelated bank or obstruction.
+                foreach(int slot in Enumerable.Range(0,RidgeLayout.SlotCount).OrderBy(i=>Math.Abs(i-RidgeLayout.SlotCount/2)))
+                {
+                    var start=new RidgeStart(pad,ore.X+RidgeMap.Lane(slot,north:false),
+                        ore.Y+face*(depth+offset),face>0 ? 0 : RidgeHeading.HalfTurn);
+                    var proposal=RidgeHomestead.Survey(ground,seat,pad,host.Config,start.X,start.Y,start.Heading,home.Id);
+                    var site=proposal.Site;
+                    if(!proposal.Allowed || !proposal.Crew.Skip(1+RidgeLayout.SlotCount).Contains(site.Muster(preferred+1)) ||
+                        !proposal.Crew.Skip(1+RidgeLayout.SlotCount).Contains(site.Muster(startBerth)) ||
+                        proposal.Crew.Contains(site.Muster(next)) ||
+                        !RidgeConvoy.Fits(ground,Hull.Patrol,site.Muster(next).X,site.Muster(next).Y)) continue;
+                    starts[seat]=start;
+                    RidgeDeployment setup;
+                    try { setup=RidgeDeployment.Restore(host.Roster,assigned.Map,host.Config,starts); }
+                    catch(ArgumentException) { continue; }
+                    finally { starts[seat]=assigned[seat]; }
+
+                    var game=new Duel(setup);
+                    game.WatchTick();
+                    game.StageWatchRoster(active,false);
+                    var view=game.View(seat);
+                    if(GuardBerthWitness(view,setup.Home(seat).Site)) return (game,seat);
+                }
             }
             throw new Exception("No legal Far Shore opening for the guard wall clearance control");
         }
 
-        private static void GuardBerthOrders(RidgeDeployment host)
+        private static bool GuardBerthWitness(DuelView view,RidgeSite site)
         {
-            const int preferred=3,start=5,next=6,earlier=2;
-            var (setup,seat)=GuardHomes(host,preferred);
-            var history=OrderHistory(setup,MixedOpeningMobiles,host.Config.ThinkTicks+1);
+            const int preferred=GuardPreferredBerth,start=5,next=6,earlier=2,sheltered=8;
+            var bad=site.Muster(preferred);
+            var goal=site.Muster(next);
+            var origin=site.Muster(start);
+            bool OwnGuard((int X,int Y) p)=>view.Units.Any(c=>c.Seat==view.Seat &&
+                c.Kind==Hull.Patrol && (c.X,c.Y)==p);
+            bool Fits((int X,int Y) p)=>RidgeConvoy.Fits(view.Layout,Hull.Patrol,p.X,p.Y);
+            return view.Config.Fog && !view.Layout.Blocked(bad.X,bad.Y) && !Fits(bad) &&
+                OwnGuard(site.Muster(preferred+1)) && OwnGuard(origin) &&
+                view.Units.All(c=>(c.X,c.Y)!=goal) && Fits(goal) && Fits(site.Muster(earlier)) &&
+                Fits(site.Muster(sheltered)) &&
+                RidgeConvoy.Plan(view.Layout,Hull.Patrol,origin.X,origin.Y,goal.X,goal.Y)!=null;
+        }
+
+        private static void GuardBerthOrders(Duel opening,RosterAiOpeningInputs inputs)
+        {
+            const int preferred=GuardPreferredBerth,start=5,next=6,earlier=2;
+            int seat=inputs.GuardSeat;
+            string recipe=RosterAiOpeningId("guard");
+            var history=OrderHistory(opening,inputs,opening.Config.ThinkTicks+1);
             var game=history.Fork(history.StartTick,0);
             var view=game.View(seat);
             var site=game.Deployment!.Home(seat).Site;
@@ -923,30 +1241,25 @@ namespace Crossing
             var bad=site.Muster(preferred);
             var goal=site.Muster(next);
             bool Taken(int slot) => view.Units.Any(c=>(c.X,c.Y)==site.Muster(slot));
-            Require(view.Config.Fog && !view.Layout.Blocked(bad.X,bad.Y) &&
-                !RidgeConvoy.Fits(view.Layout,guard.Kind,bad.X,bad.Y) &&
-                Taken(preferred+1) && Taken(start) && !Taken(next) &&
-                RidgeConvoy.Fits(view.Layout,guard.Kind,goal.X,goal.Y),
+            Require(GuardBerthWitness(view,site),
                 $"Guard berth {bad} wall={game.Scale.Wall(guard.Kind)} blocked={view.Layout.Blocked(bad.X,bad.Y)} "+
                 $"fits={RidgeConvoy.Fits(view.Layout,guard.Kind,bad.X,bad.Y)} "+
                 $"occupied={Taken(preferred+1)}/{Taken(start)}/{Taken(next)}, goal={goal} "+
                 $"fits={RidgeConvoy.Fits(view.Layout,guard.Kind,goal.X,goal.Y)}");
             var issued=history.Inputs.Where(row=>row.Origin==InputOrigin.Controller && row.Seat==seat &&
-                row.Order.Unit==guard.Id && row.Order.Action==Maneuver.March).ToArray();
+                row.Tick==history.StartTick && row.Order.Unit==guard.Id && row.Order.Action==Maneuver.March).ToArray();
             Require(issued.Length==1 && issued[0].Tick==history.StartTick && issued[0].Accepted && (issued[0].Order.X,issued[0].Order.Y)==goal,
                 $"Expected accepted guard march to berth {next}, got "+
                 string.Join(",",issued.Select(row=>$"{row.Order.X}/{row.Order.Y}/{row.Accepted}")));
             var neighbor=view.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol &&
                 (c.X,c.Y)==site.Muster(preferred+1));
             var prior=history.Inputs.Where(row=>row.Origin==InputOrigin.Controller && row.Seat==seat &&
-                row.Order.Unit==neighbor.Id && row.Order.Action==Maneuver.March).ToArray();
+                row.Tick==history.StartTick && row.Order.Unit==neighbor.Id && row.Order.Action==Maneuver.March).ToArray();
             Require(prior.Length==1 && prior[0].Accepted && prior[0].Tick==history.StartTick &&
                 (prior[0].Order.X,prior[0].Order.Y)==site.Muster(earlier),"Legal guard destination displaced");
             var after=history.Fork(history.StartTick).View(seat).ReportedContact(guard.Id)!;
             Require((after.TargetX,after.TargetY)==goal && after.State==Work.Move,"Guard march did not install");
-            var continuing=history.Fork(history.EndTick).View(seat).ReportedContact(guard.Id)!;
-            Require((continuing.X,continuing.Y)!=(guard.X,guard.Y) &&
-                (continuing.TargetX,continuing.TargetY)==goal,"Guard reversed while marching to its substitute");
+            GuardReconsideration(history,site,recipe,guard,neighbor,goal,site.Muster(earlier));
             GuardArrival(history,guard,goal,contested:true);
             const int sheltered=8;
             GuardArrival(history,guard,site.Muster(sheltered),contested:false);
@@ -956,12 +1269,87 @@ namespace Crossing
             var signals=new System.Collections.Generic.List<RidgeRouteSignal>();
             game.RouteObserved+=(id,signal)=>{ if(id==guard.Id) signals.Add(signal); };
             using var control=Scenario.Record(game,watch:true);
-            Require(!game.Apply(seat,new Directive(Maneuver.March,guard.Id,bad.X,bad.Y)) &&
-                signals.Contains(RidgeRouteSignal.DestinationInvalid) &&
-                game.Apply(seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y)),
-                "Guard fix changed march validation");
+            Scenario.Situation.CompareBranch(recipe,game,"guard-berth-admission");
+            using(Scenario.TimedGameplay(game,"guard-berth-admission"))
+                Require(!game.Apply(seat,new Directive(Maneuver.March,guard.Id,bad.X,bad.Y)) &&
+                    signals.Contains(RidgeRouteSignal.DestinationInvalid) &&
+                    game.Apply(seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y)),
+                    "Guard fix changed march validation");
+            using var verification=Scenario.TimingVerification();
             control.Capture().Verify();
             Console.WriteLine($"PASS guard clearance and occupied alternatives, berth {preferred} refused, {next} accepted");
+        }
+
+        private static void GuardReconsideration(RecordedMatch history,RidgeSite site,string recipe,Contact guard,
+            Contact neighbor,(int X,int Y) goal,(int X,int Y) earlier)
+        {
+            int seat=guard.Seat, tick=history.EndTick-1;
+            var orders=history.Inputs.Select((row,index)=>(row,index));
+            var first=orders.First(x=>x.row.Tick==tick && x.row.Seat==seat &&
+                x.row.Origin is InputOrigin.Controller or InputOrigin.Decision);
+            var tower=history.Inputs.Single(row=>row.Tick==history.StartTick && row.Seat==seat &&
+                row.Origin==InputOrigin.Controller && row.Order.Action==Maneuver.PlaceTower && row.Accepted);
+            var clear=history.Fork(tick,first.index);
+            var before=clear.View(seat);
+            int builderId=tower.Order.Unit;
+            var builder=before.ReportedContact(builderId);
+            Require(builder is { Placement:true, FoundationId:0, PlannedKind:Hull.Tower, PaidAlloy:>0 } &&
+                (builder.PlannedX,builder.PlannedY)==(tower.Order.X,tower.Order.Y),
+                "Missing the original unseated paid Tower that competes with the guard berths");
+            var project=RidgeSiting.Site(before.Layout,0,seat,Hull.Tower,
+                builder!.PlannedX,builder.PlannedY,builder.PlannedHeading);
+            Require(Claimed(before,goal) && Claimed(before,earlier),
+                "The accepted Tower no longer claims both pending guard berths");
+            Require(RidgeConvoy.Fits(before.Layout,guard.Kind,goal.X,goal.Y) &&
+                RidgeConvoy.Fits(before.Layout,neighbor.Kind,earlier.X,earlier.Y) &&
+                OnLeg(before,guard,goal) && OnLeg(before,neighbor,earlier),
+                "A guard never began the original legal march before the competing project");
+
+            var displaced=history.Fork(history.EndTick).View(seat);
+            CheckFallback(displaced,guard,5);
+            CheckFallback(displaced,neighbor,4);
+
+            using var control=Scenario.Record(clear,watch:true);
+            Scenario.Situation.CompareBranch(recipe,clear,"clear-guard-berth");
+            using(Scenario.TimedGameplay(clear,"clear-guard-berth"))
+            {
+                Scenario.Order(clear,seat,new Directive(Maneuver.Stop,builderId));
+                var released=clear.View(seat);
+                Require(released.ReportedContact(builderId) is { Placement:false } &&
+                    !RidgeSiting.Claimed(RidgeSiting.PlannedSites(released),guard.Kind,goal.X,goal.Y) &&
+                    !RidgeSiting.Claimed(RidgeSiting.PlannedSites(released),neighbor.Kind,earlier.X,earlier.Y) &&
+                    OnLeg(released,guard,goal) && OnLeg(released,neighbor,earlier),
+                    "Cancelling the unseated Tower did not release both guard berths");
+                clear.ThinkSelectedControllers(new[]{seat});
+                clear.Step();
+            }
+            using var verification=Scenario.TimingVerification();
+            var continued=control.Capture();
+            continued.Verify();
+            Require(continued.Inputs.Any(row=>row.Tick==tick && row.Seat==seat && row.Origin==InputOrigin.Decision) &&
+                !continued.Inputs.Any(row=>row.Origin==InputOrigin.Controller && row.Seat==seat &&
+                    row.Order.Action==Maneuver.March && (row.Order.Unit==guard.Id || row.Order.Unit==neighbor.Id)) &&
+                OnLeg(clear.View(seat),guard,goal) && OnLeg(clear.View(seat),neighbor,earlier),
+                "A guard reversed while marching to its still-legal substitute");
+
+            bool Claimed(DuelView view,(int X,int Y) p) =>
+                RidgeConvoy.Blocks(project,guard.Kind,p.X,p.Y) &&
+                RidgeSiting.Claimed(RidgeSiting.PlannedSites(view),guard.Kind,p.X,p.Y);
+            static bool OnLeg(DuelView view,Contact initial,(int X,int Y) p) =>
+                view.ReportedContact(initial.Id) is { State:Work.Move, RouteHeld:false } actor &&
+                (actor.X,actor.Y)!=(initial.X,initial.Y) && (actor.TargetX,actor.TargetY)==p;
+            void CheckFallback(DuelView view,Contact initial,int berth)
+            {
+                var fallback=site.Muster(berth);
+                var moves=history.Inputs.Where(row=>row.Tick==tick && row.Seat==seat &&
+                    row.Origin==InputOrigin.Controller && row.Order.Unit==initial.Id &&
+                    row.Order.Action==Maneuver.March).ToArray();
+                Require(moves.Length==1 && moves[0].Accepted &&
+                    (moves[0].Order.X,moves[0].Order.Y)==fallback &&
+                    !Claimed(view,fallback) && RidgeConvoy.Fits(view.Layout,initial.Kind,fallback.X,fallback.Y) &&
+                    view.ReportedContact(initial.Id) is { State:Work.Move } actor && (actor.TargetX,actor.TargetY)==fallback,
+                    $"Guard {initial.Id} did not install the legal fallback after the paid Tower claimed its berth");
+            }
         }
 
         // Stage a short final approach after the opening assignment. Let
@@ -990,13 +1378,20 @@ namespace Crossing
                 game.StageReach(other.Id,spot);
             }
             using var control=Scenario.Record(game,watch:true);
-            Scenario.Order(game,seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y));
-            Scenario.Advance(game,game.Config.ThinkTicks);
-            var view=game.View(seat);
-            var before=view.ReportedContact(guard.Id)!;
-            Require(before.State==Work.Idle && (before.X,before.Y)==goal && (before.TargetX,before.TargetY)==goal &&
-                !before.Detail.Deployed,"Guard never arrived at the substitute");
-            game.ThinkSelectedControllers(new[]{seat});
+            string branch=contested ? "contested-arrival" : "sheltered-arrival";
+            Scenario.Situation.CompareBranch(RosterAiOpeningId("guard"),game,branch);
+            DuelView view;
+            using(Scenario.TimedGameplay(game,branch))
+            {
+                Scenario.Order(game,seat,new Directive(Maneuver.March,guard.Id,goal.X,goal.Y));
+                Scenario.Advance(game,game.Config.ThinkTicks);
+                view=game.View(seat);
+                var before=view.ReportedContact(guard.Id)!;
+                Require(before.State==Work.Idle && (before.X,before.Y)==goal && (before.TargetX,before.TargetY)==goal &&
+                    !before.Detail.Deployed,"Guard never arrived at the substitute");
+                game.ThinkSelectedControllers(new[]{seat});
+            }
+            using var verification=Scenario.TimingVerification();
             var match=control.Capture();
             match.Verify();
             var orders=match.Inputs.Where(i=>i.Origin==InputOrigin.Controller && i.Seat==seat &&
@@ -1026,10 +1421,13 @@ namespace Crossing
             changed.StageReach(move.Id,(move.X,move.Y));
             Require(changed.View(seat).ReportedContact(move.Id)==null &&
                 SeatPacket(view).SequenceEqual(SeatPacket(changed.View(seat))),"Hidden guard control changed the seat report");
-            MatchInputs Think(Duel branch)
+            MatchInputs Think(Duel branch,string name)
             {
                 using var record=Scenario.Record(branch,watch:true);
-                branch.ThinkSelectedControllers(new[]{seat});
+                Scenario.Situation.CompareBranch(RosterAiOpeningId("guard"),branch,name);
+                using(Scenario.TimedGameplay(branch,name))
+                    branch.ThinkSelectedControllers(new[]{seat});
+                using var verification=Scenario.TimingVerification();
                 var match=record.Capture();
                 match.Verify();
                 Require(match.Inputs.Any(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
@@ -1037,7 +1435,7 @@ namespace Crossing
                     (i.Order.X,i.Order.Y)==goal),"Missing fresh guard choice");
                 return match.Inputs;
             }
-            var a=Think(first); var b=Think(changed);
+            var a=Think(first,"guard-privacy-control"); var b=Think(changed,"guard-hidden-relocation");
             Require(a.Length==b.Length && a.Zip(b,(x,y)=>SameReceipt(x,y)).All(x=>x) &&
                 first.OpponentBytes(seat).SequenceEqual(changed.OpponentBytes(seat)),
                 "Concealed patrol changed guard assignments, acceptance or controller memory");

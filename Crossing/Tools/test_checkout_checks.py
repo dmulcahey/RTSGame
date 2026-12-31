@@ -1101,6 +1101,138 @@ class Dispatch(unittest.TestCase):
             self.verify()
 
 
+    def test_roster_ai_bundle_preserves_frozen_obligations_and_requires_each_ticket(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        admissions = {row[0]: row[4] for row in catalogue["managedRoutes"]}
+        root = "case:public/ROSTER_AI_ORDERS/DuelChecks.RosterAIOrders"
+        provider = "ROSTER_AI_ORDERS"
+        income = tuple(f"{provider}.OpeningIncome.{variant}" for variant in (
+            "IndependentAssigned", "IndependentReversed", "SharedAssigned", "SharedReversed"))
+        aggregate_income = f"{provider}.OpeningIncome"
+        orders = (f"{provider}.RosterOpeningOrders", f"{provider}.RosterOpeningOrders.Yard")
+        complete = {"OpeningIncome": income, "RosterOpeningOrders": orders}
+        owner = "DuelChecks.RosterAIOrders"
+        common_probes = {"ControllerReadiness", "BotFocus"}
+
+        def obligations(data):
+            report = checkout.reviewed_gameplay(data, admissions)
+            rows = {case["predicate"]: case for case in report["caseBindings"] if case["root"] == root}
+            self.assertEqual(set(rows), {"ControllerReadiness", "BotFocus", *complete})
+            self.assertTrue(all(rows[key]["classification"] == "eligible-candidate" for key in complete))
+            return {key: rows[key] for key in complete}
+
+        production_income = ((aggregate_income,) if "OpeningIncome" in catalogue["managedProbeChildren"][owner]
+                             else income)
+        production_rows = obligations(catalogue)
+        self.assertEqual(tuple(production_rows["RosterOpeningOrders"]["selectors"]), orders)
+        if production_income == income:
+            self.assertEqual(tuple(production_rows["OpeningIncome"]["selectors"]), income)
+        else:
+            self.assertEqual(production_rows["OpeningIncome"]["selector"], aggregate_income)
+
+        # Keep unrelated probes, and exchange only the dispatch arms and
+        # bindings for the original income obligation.
+        alternate = deepcopy(catalogue)
+        alternate_income = (aggregate_income,) if production_income == income else income
+        probes = alternate["managedProbeChildren"][owner]
+        for selector in production_income:
+            probes.remove(selector.split(".", 1)[1])
+        probes.extend(selector.split(".", 1)[1] for selector in alternate_income)
+        bindings = alternate["reviewedGameplayDue"]["childSelectors"]
+        bindings[:] = [line for line in bindings if line[:2] != [root, "OpeningIncome"]]
+        bindings.extend([root, "OpeningIncome", selector] for selector in alternate_income)
+
+        for data, expected_income in ((catalogue, production_income), (alternate, alternate_income)):
+            probe_names = set(data["managedProbeChildren"][owner])
+            self.assertLessEqual(common_probes, probe_names)
+            roster_probes = {name for name in probe_names
+                             if name.split(".", 1)[0] in ("OpeningIncome", "RosterOpeningOrders")}
+            expected = (*expected_income, *orders)
+            self.assertEqual(roster_probes, {selector.split(".", 1)[1] for selector in expected})
+            keys = (*expected, *(f"{provider}.{name}" for name in sorted(probe_names - roster_probes)))
+            cases = [dict(suite=provider, owner=owner, key=key) for key in keys]
+            checkout.scenario.verify_recorded_cases(cases, data, provider)
+            for selector in expected:
+                with self.subTest(missing=selector, income=expected_income):
+                    with self.assertRaisesRegex(ValueError, "differ from the checkout inventory"):
+                        checkout.scenario.verify_recorded_cases(
+                            [case for case in cases if case["key"] != selector], data, provider)
+
+        full, staged = (catalogue, alternate) if production_income == income else (alternate, catalogue)
+        bound = obligations(full)
+        self.assertEqual({key: tuple(row["selectors"]) for key, row in bound.items()}, complete)
+        staged_rows = obligations(staged)
+        self.assertEqual(staged_rows["OpeningIncome"]["selector"], aggregate_income)
+        self.assertEqual(tuple(staged_rows["RosterOpeningOrders"]["selectors"]), orders)
+
+        for fault in ("missing-binding", "duplicate-binding", "missing-probe", "overlapping-income"):
+            damaged = deepcopy(full)
+            children = damaged["reviewedGameplayDue"]["childSelectors"]
+            income_probe = [root, "OpeningIncome", income[-1]]
+            probes = damaged["managedProbeChildren"][owner]
+            if fault == "missing-binding":
+                children.remove(income_probe)
+            elif fault == "duplicate-binding":
+                children.append(income_probe)
+            elif fault == "missing-probe":
+                probes.remove(income[-1].split(".", 1)[1])
+            else:
+                probes.append("OpeningIncome")
+            with self.assertRaisesRegex(ValueError, "case selector|roster AI expansion"):
+                checkout.reviewed_gameplay(damaged, admissions)
+
+        results = {selector: dict(status="passed", timing=dict(CaseId=selector, Passed=True, Complete=True,
+                                                               SetupTicks=2, LiveTicks=4, LiveUs=10_000))
+                   for members in (*complete.values(), (aggregate_income,)) for selector in members}
+
+        def measure(rows, evidence):
+            sample = dict(caseBindings=deepcopy(list(rows.values())), allDueResolved=False)
+            checkout.account_gameplay_timing(sample, {provider: dict(cases=evidence)})
+            obligations = {row["predicate"]: row["timing"] for row in sample["caseBindings"]}
+            return obligations, sample["timingCoverage"]
+
+        timing, totals = measure(bound, results)
+        self.assertEqual((totals["eligibleCases"], totals["covered"], totals["atOrAboveThreshold"],
+                          totals["setupTicks"], totals["liveTicks"], totals["liveUs"]), (2, 2, 2, 12, 24, 60_000))
+        self.assertEqual(timing["OpeningIncome"]["liveTicks"], 16)
+        self.assertEqual(timing["RosterOpeningOrders"]["liveTicks"], 8)
+        _, totals = measure(staged_rows, results)
+        self.assertEqual((totals["eligibleCases"], totals["covered"], totals["liveTicks"]), (2, 2, 12))
+        for change, disposition in (
+                (None, "no-current-evidence"), ({"status": "reused"}, "reused"),
+                ({"status": "failed"}, "unsuccessful"), ({"status": "skipped"}, "unsuccessful"),
+                ({"status": "passed"}, "missing-timing")):
+            evidence = results.copy()
+            if change is None:
+                evidence.pop(orders[0])
+            else:
+                evidence[orders[0]] = change
+            timing, totals = measure(bound, evidence)
+            self.assertEqual(timing["RosterOpeningOrders"]["disposition"], disposition)
+            self.assertEqual((totals["covered"], totals["atOrAboveThreshold"], totals["liveTicks"]), (1, 1, 16))
+
+        # Check retained recording bytes through the same reader as the
+        # ordinary checkout join. A missing capture cannot hide behind a
+        # matching ticket, including if its receipt declaration disappears.
+        folder = self.folder / provider
+        fixture = Path(checkout.__file__).parent.parent / "Tests/Fixtures/Situations"
+        for selector, source in zip(orders, ("roster-ai-opening-guard", "roster-ai-opening-yard"), strict=True):
+            completed = folder / "parts" / selector / "records/simulator/completed"
+            completed.mkdir(parents=True)
+            (completed / "capture.rcm").write_bytes((fixture / source / "original.rcm").read_bytes())
+        declarations = [f"RECORDED {selector.removeprefix(provider + '.')} 1 verified, 1 staged" for selector in orders]
+        outcome = dict(native=False, recorded=declarations,
+                       simulation=checkout.scenario.simulation(folder, False, declarations))
+        checkout.verify_roster_ai_captures(folder, outcome, orders)
+        (completed / "capture.rcm").unlink()
+        with self.assertRaisesRegex(ValueError, "verified histories"):
+            checkout.verify_roster_ai_captures(folder, outcome, orders)
+        skipped = dict(native=False, recorded=declarations[:1],
+                       simulation=checkout.scenario.simulation(folder, False, declarations[:1]))
+        with self.assertRaisesRegex(ValueError, "roster AI captures"):
+            checkout.verify_roster_ai_captures(folder, skipped, orders)
+
+
 class EditorOutcome(unittest.TestCase):
     def setUp(self):
         scratch = TemporaryDirectory()
