@@ -694,7 +694,10 @@ namespace Crossing
             // from the survey and deployment. Keep them in the drift review.
             // Guest.RampMm owns the existing Int32 at the work-progress
             // position for ferry guests. ProfileGangway checks both roles.
-            const string expected = "E6ACADC107E2EDDDF58F1D65FCB31A0BF09E9BAAAB3C54CF99E836CE49E967C6";
+            // PassageSet.tail extends the immutable in-memory words. State 10
+            // still writes exactly ceil(survey slots / 64) little-endian words.
+            // CheckPassageWords independently constructs those bytes.
+            const string expected = "9D50260567B0BC7A160846C20AAF5E818C4B42E7DB0ECCE6F1EE239A5EC8A0AB";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             return schema.Count;
