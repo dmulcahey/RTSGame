@@ -1456,8 +1456,14 @@ namespace Crossing
         {
             var current=HostRoute(seat);
             var sites=current.Structures.ToList();
-            void Add(int px,int py,int width,int height)=>
-                sites.Add(new RidgeSite(-sites.Count-1,seat,Hull.Base,px,py,width,height));
+            // These are staged buildings. Negative IDs denote equipment in
+            // the real terrain codec. Keep the live actor allocator untouched.
+            int nextSite=int.MaxValue;
+            void Add(int px,int py,int width,int height)
+            {
+                while(sites.Any(s=>s.Id==nextSite) || Find(nextSite)!=null) nextSite--;
+                sites.Add(new RidgeSite(nextSite--,seat,Hull.Base,px,py,width,height,scale:current.Scale));
+            }
             for(int i=-2;i<=2;i++)
                 foreach(int side in new[]{-1,1}) Add(x+i*4000,y+side*6500,500,500);
             Add(x,y,800,halfDepth);
@@ -4238,8 +4244,11 @@ internal sealed class SharedRouteChecks
                 $"Missing a cold route beyond the district, turns={far?.Count}, passes={string.Join(",",passes)}");
             int farCount=passes[1].Count;
             queue[0]=shortQueue;
-            passes.Clear();
+            // The live deployment computes its own routes. Observe only
+            // the supplied query on the same cold traffic layer.
             var owner=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            Require(layer.Forward==null,"Deployment warmed the tested traffic layer");
+            passes.Clear();
             var activeRoute=Around(owner);
             Require(layer.Forward!=null && activeRoute!=null && activeRoute.SequenceEqual(expected!) &&
                 passes.Count==2 && passes.All(p=>p.Local && p.Count<full),
