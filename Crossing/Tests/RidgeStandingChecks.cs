@@ -830,8 +830,11 @@ namespace Crossing
             yield return Checks.Family.Probe(CheckStandingServiceReserve,prefix+"ServiceReserveOverride");
         }
 
-        private static Duel StandingServiceMatch() =>
+        internal static Duel AuthorStandingServiceMatch() =>
             CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Reference),RidgeConfig.Standard);
+
+        private static Duel StandingServiceMatch() =>
+            Scenario.Situation.LoadPreparation("standing-service-opening");
 
         private static void CheckStandingServiceSight(int seat)
         {

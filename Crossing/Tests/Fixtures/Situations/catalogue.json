@@ -408,8 +408,38 @@
     "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Repair.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Repair.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Ammunition.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Ammunition.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Repair.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Repair.1": [
+      "standing-service-opening"
+    ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceReserveOverride": [
       "standing-service-reserve"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceSight.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceSight.1": [
+      "standing-service-opening"
     ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.StandingDefence": [
       "standing-defence"
@@ -731,8 +761,38 @@
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Repair.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Repair.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Ammunition.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Ammunition.1": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Repair.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Repair.1": [
+      "standing-service-opening"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceReserveOverride": [
       "standing-service-reserve"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceSight.0": [
+      "standing-service-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceSight.1": [
+      "standing-service-opening"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.StandingDefence": [
       "standing-defence"

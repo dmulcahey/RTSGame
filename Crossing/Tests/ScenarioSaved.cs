@@ -35,6 +35,17 @@ namespace Crossing
                     values => historyCursor == null ? historyInputs ?? 0 : historyCursor((T)values), verifyHistory, scale);
             }
 
+            private sealed record PreparationInputs();
+
+            private static Recipe DefinePreparation(Func<Duel> author, string boundary,
+                Func<Duel, bool> atBoundary, int? historyInputs = null,
+                Action<Duel, RecordedMatch>? verifyHistory = null) =>
+                Define(() => (author(), new PreparationInputs()), boundary,
+                    (game, _) => atBoundary(game), historyInputs, verifyHistory);
+
+            internal static Duel LoadPreparation(string id, bool startGameplay = true) =>
+                Load<PreparationInputs>(id, startGameplay).Game;
+
             private static readonly Dictionary<string, Recipe> Recipes = RegisterRecipes();
             private static Dictionary<string, Recipe> RegisterRecipes()
             {
@@ -575,6 +586,11 @@ namespace Crossing
                             (d,x) => DuelChecks.AtTerminalVolleyCut(d,x,seat,mode),
                             historyInputs:mode=="simultaneous" ? 3 : 5,
                             verifyHistory:(d,cut) => DuelChecks.VerifyTerminalVolleyHistory(d,cut,seat,mode)));
+                recipes.Add("standing-service-opening", DefinePreparation(DuelChecks.AuthorStandingServiceMatch,
+                    "Standard paired standing service opening after both Ready commands",
+                    d => d.Tick==0 && !d.StagedSource && !d.Solo && d.AllActiveSeatsReady &&
+                        d.Config.Equals(RidgeConfig.Standard) && d.SourceSeed==RidgeMap.Reference.SourceSeed &&
+                        d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)), historyInputs:2, verifyHistory:DuelChecks.VerifyStandingDefenceHistory));
                 return recipes;
             }
 
