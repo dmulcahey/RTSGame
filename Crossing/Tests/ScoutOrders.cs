@@ -5,6 +5,50 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates(int seat) =>
+            opponents[seat]!.ScoutGoalDates();
+
+        internal ((int X,int Y) Goal,Directive Order)[] ScoutGoalOrders(int seat,
+            (int X,int Y) older,(int X,int Y) recent)
+        {
+            // Observe on a disposable fork using the controller's own seat cut.
+            // No goal, report date, claim or live order is written by this check.
+            var fork=CaptureCheckpoint().Restore();
+            return fork.opponents[seat]!.ScoutGoalOrders(fork.ControllerView(seat).Rules,older,recent);
+        }
+
+        private sealed partial class RidgeOpponent
+        {
+            internal ((int X,int Y) Point,int Tick)[] ScoutGoalDates() =>
+                search.Where(goal=>goal.BuildingId==0).Select(goal=>(goal.Point,goal.Last)).ToArray();
+
+            internal ((int X,int Y) Goal,Directive Order)[] ScoutGoalOrders(DuelView report,
+                (int X,int Y) older,(int X,int Y) recent)
+            {
+                using var plan=new Decision(report,null);
+                Survey(report,plan.Seen,plan);
+                var ignored=Enumerable.Range(0,search.Count).Where(i=>search[i].BuildingId!=0 ||
+                    search[i].Point!=older && search[i].Point!=recent).ToHashSet();
+                var claims=new System.Collections.Generic.HashSet<int>();
+                var orders=new ((int X,int Y) Goal,Directive Order)[plan.Scouts.Length];
+                for(int i=0;i<plan.Scouts.Length;i++)
+                {
+                    var scout=plan.Scouts[i];
+                    int first=Destination(report,scout,unavailable:ignored);
+                    if(first<0 || search[first].Point!=older)
+                        throw new InvalidOperationException($"Scout {scout.Id} did not prefer the older observation {older} over {recent}");
+                    var selected=ScoutChoice(report,scout,claims,default,out var order);
+                    if(selected.Goal<0 || selected.Slot<0 || search[selected.Goal].BuildingId!=0)
+                        throw new InvalidOperationException($"Scout {scout.Id} did not order a live public objective");
+                    orders[i]=(search[selected.Goal].Point,order);
+                }
+                return orders;
+            }
+        }
+    }
+
     public static partial class DuelChecks
     {
         internal static void ScoutOrders()
@@ -21,100 +65,119 @@ namespace Crossing
                 Require(empty.SequenceEqual(hidden),$"Seat {seat} changed orders for an unseen patrol");
                 ScoutLanding(map,seat,1);
             }
-            Console.WriteLine("PASS both seats, distinct scout assignments on stale sites and remembered depots, " +
+            Console.WriteLine("PASS both seats, stale public areas, distinct scout orders and remembered depots, " +
                 "AI bridge refit, opposed siting, traversal and spotter release under fog");
         }
 
-        // Stage observers while the bot builds its own memory. Survey two
-        // sites per planning interval. Both scouts end near the river
-        // and prefer the same post unless they reserve different sites.
+        // Observe real public goals with two scouts on the deployed board. Read
+        // the controller's dates, but let only a normal planning tick set them.
         private static void SplitScoutOrders(int seat)
         {
             var cfg=Preset((GridField("fog"),1),(GridField("thinkTicks"),15),(GridField("startAlloy"),0));
-            // This control exercises the exact-pad ranking used by fixed starts.
-            // A generated survey must support industrial service at both pads.
-            int draw=-1;
-            var survey=PassageBoard(map=>
-            {
-                for(int i=0;i<map.PairedDrawCount;i++)
-                {
-                    var (first,second)=map.PairedHomes(i);
-                    if(!CampusReport.TryOpening(map,first,Side.FarShore,cfg,out _) ||
-                        !CampusReport.TryOpening(map,second,Side.Custodians,cfg,out _)) continue;
-                    var (west,east)=(map.Pad(first),map.Pad(second));
-                    if(RidgeBridgePermit.EndOf(map,0,west.X,west.Y)==
-                        RidgeBridgePermit.EndOf(map,0,east.X,east.Y)) continue;
-                    draw=i;
-                    return true;
-                }
-                return false;
-            },"fixed scout starts with viable industrial approaches");
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,
-                deployments:draw,freePlacement:false);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Scout ranking readiness");
-            var opening=d.View(seat);
+            var (d,span)=DeployedFieldDeck("scout approaches",new[]
+                { (Hull.Scout,-6000,0), (Hull.Scout,-3500,0), (Hull.Scout,3500,0), (Hull.Scout,6000,0) },cfg);
+            SurveyPendingScoutDeposits(d,seat);
+            var opening=ShelterPacket(d,seat);
             var map=opening.Layout;
-            var basePoint=map.Pad(opening.HomePad);
-            int end=RidgeBridgePermit.EndOf(map,0,basePoint.X,basePoint.Y);
-            var apron=map.Approach(0,end);
-            int sign=end==0 ? -1 : 1;
-            int step=map.Scale.Gap(Hull.Scout,Hull.Scout);
-            var start=(X:apron.X+sign*step,Y:apron.Y);
-            var next=(X:start.X+sign*step,Y:start.Y);
-            int first=d.StageCrossingActor(seat,Hull.Scout,start.X,start.Y);
-            int second=d.StageCrossingActor(seat,Hull.Scout,next.X,next.Y);
-            d.Step();
-            int oldest=map.Homelands.ToArray().First(pad=>pad!=opening.HomePad &&
-                pad!=d.View(1-seat).HomePad && !RidgeVision.Current(opening,map.Pad(pad).X,map.Pad(pad).Y));
-            int post=HomePost(oldest);
-            bool Local(int id)=>opening.Units.Any(c=>c.Seat==seat && c.Pad==id && !RidgeStats.Mobile(c.Kind));
-            int[] last=new int[map.ActivePads];
-            void Show(int scout,int id)
+            var hq=Own(d,seat,Hull.Base);
+            int direction=RidgeBridgePermit.EndOf(map,span,hq.X,hq.Y)==0 ? -1 : 1;
+            int first=FieldDeckActor(d,seat,Hull.Scout,span,direction*3500);
+            int second=FieldDeckActor(d,seat,Hull.Scout,span,direction*6000);
+            (int X,int Y) Point(int actor)
             {
-                var p=map.Pad(id);
-                for(int r=cfg.Sight(Hull.Scout)*3/4;r>=step;r-=step)
-                foreach(var q in new[]{(X:p.X+r,Y:p.Y),(X:p.X-r,Y:p.Y),(X:p.X,Y:p.Y+r),(X:p.X,Y:p.Y-r)})
+                var contact=Actor(d,seat,actor);
+                return (contact.X,contact.Y);
+            }
+            var start=Point(first);
+            var next=Point(second);
+            var rival=Own(d,1-seat,Hull.Base);
+            Require(opening.HomeFor(1-seat)<0 && opening.ReportedContact(rival.Id)==null,
+                $"Seat {seat} learned the rival headquarters before scouting");
+
+            DuelView Plan()
+            {
+                Until(d,cfg.ThinkTicks,()=>cfg.PlanDue(d.Tick),"Scout planning interval");
+                var report=ShelterPacket(d,seat);
+                d.Think(seat);
+                return report;
+            }
+            d.Step();
+            var initial=Plan();
+            var goals=d.ScoutGoalDates(seat);
+            var districts=map.Homelands.ToArray().Select(map.Survey.Pad)
+                .Select(p=>initial.ProspectArea(p.X,p.Y)).Distinct().ToArray();
+            Require(districts.All(p=>goals.Count(g=>g.Point==p)==1),
+                $"Seat {seat} opening reconnaissance omitted or duplicated a public district");
+            var pending=districts.Where(p=>goals.Any(g=>g.Point==p && g.Tick==0))
+                .OrderByDescending(p=>Battlefield.Length(start.X-p.X,start.Y-p.Y)).ToArray();
+            Require(pending.Length>=2,$"Seat {seat} needs two unseen public areas to compare");
+            var stale=new[]{pending[0],pending[1]};
+
+            void Show(int scout,(int X,int Y) goal)
+            {
+                var report=ShelterPacket(d,seat);
+                var sensor=RidgeAdvance.Observe(report,Actor(d,seat,scout)) ??
+                    throw new InvalidOperationException($"Seat {seat} does not own observing scout {scout}");
+                foreach(var p in SurveyStands(map,goal).TakeWhile(p=>
+                    Math.Max(Math.Abs(p.X-goal.X),Math.Abs(p.Y-goal.Y))<=sensor.Range.Limit))
                 {
-                    if(!d.OpenProjectStand(Hull.Scout,q.X,q.Y) || !map.FireLine(q.X,q.Y,p.X,p.Y)) continue;
-                    d.StageReach(scout,q);
+                    if(!d.OpenForStage(scout,p.X,p.Y) ||
+                        !new RidgeVision.Source(scout,p.X,p.Y,sensor).Covers(report,goal.X,goal.Y)) continue;
+                    d.StageReach(scout,p);
                     return;
                 }
-                throw new Exception($"Scout {scout} lacks a supported observation of lot {id}");
+                throw new InvalidOperationException($"Seat {seat} has no legal sampled scout observation of public area {goal}");
             }
-            void Survey(int a,int b)
+
+            // Put both previously unknown districts under live observation in
+            // the same decision. The seat report independently proves sight.
+            Advance(d,cfg.ThinkTicks);
+            Show(first,stale[0]);
+            Show(second,stale[1]);
+            var seen=Plan();
+            Require(stale.All(p=>RidgeVision.Current(seen,p.X,p.Y)) &&
+                stale.All(p=>d.ScoutGoalDates(seat).Any(g=>g.Point==p && g.Tick==seen.Tick+1)),
+                $"Seat {seat} did not date two independently observed public areas together");
+            foreach(var fresh in districts.Where(p=>!stale.Contains(p)))
             {
-                Show(first,a);
-                if(a!=b) Show(second,b);
-                var v=ShelterPacket(d,seat);
-                for(int id=0;id<map.ActivePads;id++)
-                {
-                    var p=map.Pad(id);
-                    if(RidgeVision.Current(v,p.X,p.Y)) last[id]=v.Tick;
-                }
-                d.Think(seat);
                 Advance(d,cfg.ThinkTicks);
+                Show(first,fresh);
+                var reading=Plan();
+                Require(RidgeVision.Current(reading,fresh.X,fresh.Y) &&
+                    d.ScoutGoalDates(seat).Any(g=>g.Point==fresh && g.Tick==reading.Tick+1),
+                    $"Seat {seat} did not refresh the public area {fresh}");
             }
-            Survey(oldest,post);
-            var newer=Enumerable.Range(0,map.ActivePads).Where(id=>id!=oldest && id!=post && !Local(id)).ToArray();
-            for(int i=0;i<newer.Length;i+=2) Survey(newer[i],newer[Math.Min(i+1,newer.Length-1)]);
+            Advance(d,cfg.ThinkTicks);
             d.StageReach(first,start);
             d.StageReach(second,next);
             var current=ShelterPacket(d,seat);
-            var target=map.Pad(oldest);
-            var tower=map.Pad(post);
-            Require(last[oldest]==1 && last[post]==1 && !RidgeVision.Current(current,tower.X,tower.Y) &&
-                !RidgeVision.Current(current,target.X,target.Y) && Enumerable.Range(0,map.ActivePads).All(id=>
-                    Local(id) || id==oldest || id==post || last[id]>1),
-                $"Seat {seat} did not have two equally stale sites");
-            d.Think(seat);
+            var recalled=d.ScoutGoalDates(seat);
+            Require(stale.All(p=>!RidgeVision.Current(current,p.X,p.Y) &&
+                recalled.Any(g=>g.Point==p && g.Tick>=seen.Tick+1 && g.Tick<current.Tick+1)),
+                $"Seat {seat} refreshed a stale public area after its scouts withdrew");
+            double Range((int X,int Y) from,(int X,int Y) to)=>Battlefield.Length(from.X-to.X,from.Y-to.Y);
+            int oldest=recalled.Single(p=>p.Point==stale[0]).Tick;
+            var fresher=recalled.Where(g=>districts.Contains(g.Point) && !stale.Contains(g.Point) &&
+                g.Tick>oldest && Range(start,g.Point)<Range(start,stale[0]) &&
+                Range(next,g.Point)<Range(next,stale[0])).OrderByDescending(g=>g.Tick).FirstOrDefault();
+            Require(fresher.Tick>oldest,$"Seat {seat} needs a newer public goal nearer to both recalled scouts");
+            var expected=d.ScoutGoalOrders(seat,stale[0],fresher.Point);
+            Require(expected.Length==2 && expected[0].Goal!=expected[1].Goal,
+                $"Seat {seat} assigned both scouts the same public goal after recall");
+            Plan();
+            var resolved=d.ScoutGoalDates(seat);
+            Require(stale.All(p=>resolved.Single(g=>g.Point==p).Tick==recalled.Single(g=>g.Point==p).Tick),
+                $"Seat {seat} gave a newer date to an out-of-sight public goal");
             var a=Actor(d,seat,first);
             var b=Actor(d,seat,second);
-            bool Checks(Contact u,(int X,int Y) site)=>u.State==Work.Move && u.TargetY==site.Y &&
-                Math.Abs(u.TargetX-site.X)<=cfg.Sight(Hull.Scout) &&
-                map.FireLine(u.TargetX,u.TargetY,site.X,site.Y);
-            Require((a.TargetX,a.TargetY)!=(b.TargetX,b.TargetY) &&
-                (Checks(a,tower) && Checks(b,target) || Checks(b,tower) && Checks(a,target)),
-                $"Seat {seat} tick {d.Tick} failed to split distinct stale home and post orders " +
+            bool Assigned(Contact scout)
+            {
+                var march=expected.Single(g=>g.Order.Unit==scout.Id).Order;
+                return march.Action==Maneuver.March && scout.State==Work.Move &&
+                    (scout.TargetX,scout.TargetY)==(march.X,march.Y);
+            }
+            Require(Assigned(a) && Assigned(b) && (a.TargetX,a.TargetY)!=(b.TargetX,b.TargetY),
+                $"Seat {seat} tick {d.Tick} failed to split its scouts after the observation sweep: " +
                 $"{a.State} {a.TargetX},{a.TargetY} and {b.State} {b.TargetX},{b.TargetY}");
         }
 
