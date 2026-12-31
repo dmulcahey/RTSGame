@@ -24,6 +24,25 @@ internal static partial class Checks
         RunProbes(cases);
     }
 
+    // Each original probe owned a separate Scenario.Run scope. Keep all
+    // dependent transitions inside that scope in both serial and ticket runs.
+    private static IEnumerable<Family> ScenarioFamilies()
+    {
+        foreach (var probe in ScenarioProbes())
+            yield return Family.Probe(probe, $"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}");
+    }
+
+    private static Action[] ScenarioProbes() => new Action[]
+    {
+        MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
+        DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
+        DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
+        DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
+        DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
+        DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
+        Scenario.SituationChecks, DuelChecks.PendingGestureChecks
+    };
+
     private static void RunProbes(params Action[] cases)
     {
         var failures = new System.Collections.Generic.List<Exception>();
@@ -223,13 +242,7 @@ internal static partial class Checks
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("TRACE_REQUIRED", Policy.ExplicitRecorder, "movement", ScenarioHarnessChecks.RequiredControlRetention),
         new("SYNTHETIC_INPUT", Policy.Managed, "production", DuelChecks.CheckoutFixtures),
-        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
-                DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
-                DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
-                DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
-                DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
-                DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
-                Scenario.SituationChecks)),
+        new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), ScenarioFamilies),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),

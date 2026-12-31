@@ -93,6 +93,13 @@ internal static partial class Checks
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
+        if (suite == "SCENARIOS")
+        {
+            var expected=ScenarioProbes();
+            if (families.Length!=expected.Length || expected.Any(probe=>families.Count(f=>
+                f.Nested && f.Test==probe && f.Name==$"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}")!=1))
+                throw new InvalidDataException("A recorded scenario lost or exchanged its scoped test.");
+        }
     }
 
     // Run at schema admission and on job listings, including when a caller
@@ -134,6 +141,13 @@ internal static partial class Checks
                     .Append(new Family("Added", () => { })).ToArray());
             }
             if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
+            if (suite == "SCENARIOS")
+            {
+                Reject(suite,cases.Skip(1).ToArray());
+                Reject(suite,cases.Select((f,i)=>i==0 ? f with { Test=cases[1].Test } : f).ToArray());
+                Reject(suite,cases.Select((f,i)=>i==0 ? f with { Nested=false } : f).ToArray());
+                ValidateFamilies(suite,cases.Reverse().ToArray());
+            }
             if (suite == "HARVEST_LANES")
             {
                 var paid = cases.Single(item => item.Name == "PaidSite");

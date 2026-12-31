@@ -612,6 +612,8 @@
     ["case:public/SCENARIOS/ScenarioHarnessChecks.Run", "SCENARIOS", "ScenarioHarnessChecks.Run", "Crossing/Tests/ScenarioHarnessChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/DuelChecks.ReplayWatchChecks", "SCENARIOS", "DuelChecks.ReplayWatchChecks", "Crossing/Tests/ReplayWatchChecks.cs", "ordinary", null],
     ["case:public/SCENARIOS/DuelChecks.MatchLibraryChecks", "SCENARIOS", "DuelChecks.MatchLibraryChecks", "Crossing/Tests/MatchLibraryChecks.cs", "ordinary", null],
+    ["case:public/SCENARIOS/Scenario.SituationChecks", "SCENARIOS", "Scenario.SituationChecks", "Crossing/Tests/ScenarioSituations.cs", "ordinary", null],
+    ["case:public/SCENARIOS/DuelChecks.PendingGestureChecks", "SCENARIOS", "DuelChecks.PendingGestureChecks", "Crossing/Tests/MatchLibraryChecks.cs", "ordinary", null],
     ["case:public/SCENARIO_LIMITS/DuelChecks.ScenarioLimits", "SCENARIO_LIMITS", "DuelChecks.ScenarioLimits", "Crossing/Tests/ScenarioCaseChecks.cs", "ordinary", null],
     ["case:public/SCENARIO_LIMITS/DuelChecks.MatchStorageLimits", "SCENARIO_LIMITS", "DuelChecks.MatchStorageLimits", "Crossing/Tests/MatchStorageChecks.cs", "ordinary", null],
     ["case:public/HISTORY_HOST/DuelChecks.HistoryHost", "HISTORY_HOST", "DuelChecks.HistoryHost", "Crossing/Tests/ActiveRosterChecks.cs", "ordinary", null],

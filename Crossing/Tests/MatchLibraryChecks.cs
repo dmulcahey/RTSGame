@@ -952,7 +952,7 @@ namespace Crossing
             finally { temporary.Delete(true); }
         }
 
-        private static void PendingGestureChecks()
+        internal static void PendingGestureChecks()
         {
             static Directive March(int id,bool append=false) =>
                 new Directive(Maneuver.March,id,-81000,2300,flags:OrderFlags.Direct |
@@ -982,7 +982,6 @@ namespace Crossing
 
         internal static void MatchLibraryChecks()
         {
-            PendingGestureChecks();
             static void Reject<T>(Action action, string label) where T : Exception
             {
                 try { action(); }
