@@ -4422,16 +4422,38 @@ internal sealed class SharedRouteChecks
         Require(RidgeConvoy.Fits(closed,Hull.Worker,X,Y) &&
             goals.All(tx=>RidgeConvoy.Fits(closed,Hull.Worker,tx,Y) &&
                 RidgeConvoy.Clear(open,Hull.Worker,X,Y,tx,Y)),"Missing supported pickup endpoints");
+        // The ring can use the entire work budget even though no path
+        // leaves it. Only a completed denial can enter the pickup cache.
+        Battlefield.RouteResolution Probe(int goal) =>
+            closed.PickupLeg(null,Hull.Worker,X,Y,goal,Y).Resolution;
+        RidgeMap.PickupFailures=RidgeMap.RepeatedPickups=0;
+        var cold=goals.Select(Probe).ToArray();
+        int incomplete=cold.Count(r=>r==Battlefield.RouteResolution.Incomplete);
+        Require(incomplete>0 && cold.All(r=>r!=Battlefield.RouteResolution.Found) &&
+            RidgeMap.PickupFailures==goals.Length && RidgeMap.RepeatedPickups==0,
+            $"Expected fitted but unresolved pickups, got {string.Join(",",cold)}");
+        var warm=goals.Select(Probe).ToArray();
+        Require(warm.All(r=>r!=Battlefield.RouteResolution.Found) &&
+            RidgeMap.PickupFailures==goals.Length+incomplete && RidgeMap.RepeatedPickups==goals.Length-incomplete,
+            $"Pickup retry converted unresolved work into a cached refusal: {RidgeMap.PickupFailures} reads, " +
+            $"{RidgeMap.RepeatedPickups} cached, {incomplete} incomplete");
+
+        // Obstruct the receiving footprint itself for a separate definitive
+        // refusal. Retain the same worker, survey and endpoint coordinates.
+        var hard=closed.WithSites(closed.Structures.Append(new RidgeSite(-5,0,Hull.Base,X-6500,Y,1500,4000))
+            .Append(new RidgeSite(-6,0,Hull.Base,X+6500,Y,1500,4000)).ToArray());
+        Require(RidgeConvoy.Fits(hard,Hull.Worker,X,Y) &&
+            goals.All(tx=>!RidgeConvoy.Fits(hard,Hull.Worker,tx,Y)),"Missing physically closed worker endpoints");
         RidgeMap.PickupFailures=RidgeMap.RepeatedPickups=0;
         for(int pass=0;pass<2;pass++)
             foreach(int tx in goals)
-                Require(Plan(closed,X,tx)==null,"Escaped the closed worker pad");
+                Require(Plan(hard,X,tx)==null,"Reached an occupied worker endpoint");
         Require(RidgeMap.PickupFailures==goals.Length && RidgeMap.RepeatedPickups==goals.Length,
-            "Repeated a terrain search or conflated distinct worker pickups");
+            "Repeated a proven terrain refusal or conflated distinct worker pickups");
         int goal=goals[^1];
-        Require(Plan(closed,X+0.25,goal)==null && RidgeMap.PickupFailures==goals.Length+1,
+        Require(Plan(hard,X+0.25,goal)==null && RidgeMap.PickupFailures==goals.Length+1,
             "Rounded worker position reused a neighboring rejection");
-        Require(Plan(closed,X,goal)==null && RidgeMap.RepeatedPickups==goals.Length+1,
+        Require(Plan(hard,X,goal)==null && RidgeMap.RepeatedPickups==goals.Length+1,
             "The closed survey no longer holds its original pickup");
         var traffic=new List<Box>{(goal-1,Y-1,goal+1,Y+1)};
         Require(Plan(open,X,goal,traffic)==null && Plan(open,X,goal)?.Peek()==(goal,Y),

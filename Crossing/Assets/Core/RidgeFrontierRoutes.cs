@@ -134,7 +134,9 @@ namespace Crossing
         // Only an exact static failure can be reused. Traffic, stand
         // reservations, threats and access rules remain with the caller.
         internal Stack<(int X,int Y)>? PickupApproach(Duel? game,Hull kind,double x,double y,
-            int tx,int ty,int heading=-1)
+            int tx,int ty,int heading=-1) => PickupLeg(game,kind,x,y,tx,ty,heading).AsStack();
+
+        internal Battlefield.Leg PickupLeg(Duel? game,Hull kind,double x,double y,int tx,int ty,int heading=-1)
         {
             var trip=(kind,heading,x,y,tx,ty);
             bool worker=kind==Hull.Worker;
@@ -145,18 +147,19 @@ namespace Crossing
                     if(Volatile.Read(ref slots[i]) is { } miss && miss.Trip==trip)
                     {
                         PickupMiss(true);
-                        return null;
+                        return default;
                     }
-            var path=RidgeConvoy.Plan(game,this,kind,x,y,tx,ty,heading:heading);
-            if(path!=null) return path;
+            var leg=RidgeConvoy.PlanLeg(game,this,kind,x,y,tx,ty,heading:heading);
+            if(leg.Resolution==Battlefield.RouteResolution.Found) return leg;
+            PickupMiss(false);
+            if(leg.Resolution==Battlefield.RouteResolution.Incomplete) return leg;
 
             // Reports can be read concurrently. Publish the whole key at once.
             slots??=PublishGeometry(ref owner,new FailedPickup?[worker ? RecentPickups : RecentPickups*RidgeSite.Faces]);
             int next=worker ? Interlocked.Increment(ref pickupCursor) : Interlocked.Increment(ref faceCursor);
             int slot=(int)(unchecked((uint)next)%slots.Length);
             Volatile.Write(ref slots[slot],new FailedPickup(trip));
-            PickupMiss(false);
-            return null;
+            return leg;
         }
     }
 

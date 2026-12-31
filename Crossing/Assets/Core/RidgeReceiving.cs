@@ -8,6 +8,7 @@ namespace Crossing
     {
         partial void ApproachRead(bool reused);
         partial void DeliverySearch(bool survey);
+        partial void DeliveryResolution(ref Battlefield.Leg leg);
 
         // One seat's current immutable travel map. A changed wall, bridge
         // mask or owner report replaces it. A site move or rotation changes
@@ -35,7 +36,7 @@ namespace Crossing
             // belong to the live order.
             internal bool?[]? Clear;
             internal List<(int X,int Y)>? Construction;
-            // At most one failed origin per physical stand and footprint.
+            // At most one proven unreachable origin per physical stand and footprint.
             // Duplicate lane/face coordinates share a search. No path,
             // reservation, weapon or actor survives in this table.
             internal Dictionary<(int X,int Y,bool Survey),(int X,int Y)>? Misses;
@@ -74,7 +75,7 @@ namespace Crossing
         // A stranded crew retries every receiving lane and work face.
         // The warning uses the public survey clearance, which can give a
         // different answer from the worker's swept footprint. Keep both
-        // failures separate and retry every successful leg from scratch.
+        // failures separate. Never retain a path or an incomplete search.
         private Stack<(int X,int Y)>? DeliveryRoute(Frontage? access,RidgeMap map,int x,int y,
             int tx,int ty,bool survey)
         {
@@ -82,9 +83,13 @@ namespace Crossing
             if(access?.Misses is { } rows && rows.TryGetValue(key,out var origin) && origin==(x,y))
                 return null;
             DeliverySearch(survey);
-            var leg=survey ? map.Route(x,y,tx,ty,game:this) : FieldRoute(x,y,tx,ty,map,game:this);
-            if(leg==null && access!=null) (access.Misses??=new())[key]=(x,y);
-            return leg;
+            var leg=survey ? map.RouteLeg(x,y,tx,ty,game:this) :
+                RidgeConvoy.PlanLeg(this,map,Hull.Worker,x,y,tx,ty);
+            DeliveryResolution(ref leg);
+            if(access!=null && leg.Resolution==Battlefield.RouteResolution.Unreachable)
+                (access.Misses??=new())[key]=(x,y);
+            var path=leg.AsStack();
+            return path!=null && !survey && UsesTrafficLanes(map) ? TrafficLanes(path,x,y,map,Hull.Worker) : path;
         }
 
         // Keep distinct row lanes on parallel frontages. At a transverse
@@ -131,7 +136,7 @@ namespace Crossing
             if(lease.Boxes.Count!=0 || skipTerminal)
             {
                 bool found=ChooseReceiver(worker,node,slot,x,y,lease.Boxes,skipTerminal,
-                    out id,out dest,out path,out length);
+                    out id,out dest,out path,out length,advisory:skipTerminal);
                 if(found || skipTerminal) return found;
             }
             // Keep a viable static approach when the only route must queue.
@@ -140,7 +145,7 @@ namespace Crossing
 
         private bool ChooseReceiver(Unit worker,int node,int slot,int x,int y,
             List<(int L,int T,int R,int B)>? traffic,bool skipTerminal,out int id,out (int X,int Y) dest,
-            out Stack<(int X,int Y)>? path,out double length)
+            out Stack<(int X,int Y)>? path,out double length,bool advisory=true)
         {
             id=-1;
             dest=default;
@@ -172,6 +177,7 @@ namespace Crossing
             receivers.Sort((a,b)=>a.Bound!=b.Bound ? a.Bound.CompareTo(b.Bound) :
                 a.Site.Id.CompareTo(b.Site.Id));
             var choices=new List<(int X,int Y,double Bound)>();
+            List<(Frontage? Access,int Receiver,int X,int Y)>? warnings=null;
             foreach(var receiver in receivers)
             {
                 if(receiver.Bound>length*length) break;
@@ -225,10 +231,9 @@ namespace Crossing
                                 report??=NorthReport(worker,map);
                                 route=FrontierCampus.AvoidThreats(report.Value,worker.Speed,x,y,p.X,p.Y,route,traffic,this);
                             }
-                            // Keep a destination for the visible warning and
-                            // later retry only when no active leg is available.
-                            if(route==null && id<=0 && DeliveryRoute(access,map,x,y,p.X,p.Y,survey:true)!=null)
-                            { id=site.Id; dest=(p.X,p.Y); }
+                            // An advisory route is only useful when no real
+                            // receiving lane succeeds. Keep its original order.
+                            if(advisory && route==null && id<=0) (warnings??=new()).Add((access,site.Id,p.X,p.Y));
                         }
                         else if(automatic && !SafeTrip(worker,route,x,y)) continue;
                         if(route==null) continue;
@@ -247,6 +252,14 @@ namespace Crossing
                     if(usable && !preferredDetoured || pass==1 && preferredDetoured) break;
                 }
             }
+            if(path==null && warnings!=null)
+                foreach(var warning in warnings)
+                {
+                    if(DeliveryRoute(warning.Access,map,x,y,warning.X,warning.Y,survey:true)==null) continue;
+                    id=warning.Receiver;
+                    dest=(warning.X,warning.Y);
+                    break;
+                }
             // id<0: no working receiver. id==0: receiver without a clear
             // lane. id>0 on failure: manual northern job awaiting safe travel.
             return path!=null;

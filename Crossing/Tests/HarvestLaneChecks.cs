@@ -103,6 +103,15 @@ namespace Crossing
             if(survey) deliverySurveys++;
             else deliveryWalks++;
         }
+        [ThreadStatic] private static bool interruptDelivery;
+        partial void DeliveryResolution(ref Battlefield.Leg leg)
+        {
+            if(!interruptDelivery) return;
+            interruptDelivery=false;
+            if(leg.Resolution!=Battlefield.RouteResolution.Found)
+                throw new InvalidOperationException("The delivery interruption control requires a genuine open route");
+            leg=Battlefield.Leg.Incomplete;
+        }
         partial void HarvestVisit() => collectorVisits++;
         [ThreadStatic] private static int landingVisits;
         partial void LandingVisit() => landingVisits++;
@@ -256,6 +265,20 @@ namespace Crossing
                 if(Trip(map,host.X,host.Y,survey) || !Trip(map,stand.X,stand.Y,survey) ||
                     Trip(sealedMap,stand.X,stand.Y,survey) || !Trip(map,stand.X,stand.Y,survey))
                     throw new InvalidOperationException("Stale delivery origin or travel map");
+
+                // Interrupt the resolver result at the receiving boundary.
+                // An exact repeat must read the resolver and recover the route.
+                deliveryWalks=deliverySurveys=0;
+                interruptDelivery=true;
+                try
+                {
+                    if(Trip(map,stand.X,stand.Y,survey) || interruptDelivery)
+                        throw new InvalidOperationException("Incomplete delivery installed a route or missed the resolver");
+                }
+                finally { interruptDelivery=false; }
+                if(!Trip(map,stand.X,stand.Y,survey) || deliveryWalks!=(survey ? 0 : 2) ||
+                    deliverySurveys!=(survey ? 2 : 0))
+                    throw new InvalidOperationException($"Incomplete delivery poisoned the warm {(survey ? "survey" : "worker")} query");
             }
         }
 
