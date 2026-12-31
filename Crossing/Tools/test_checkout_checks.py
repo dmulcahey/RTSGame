@@ -24,6 +24,7 @@ class Dispatch(unittest.TestCase):
         self.key = "Tools/test_guard.py"
         self.log = self.folder / "check.log"
         self.expected = dict(profile="targeted", purpose="local", build="build", assembly="assembly",
+                             workspace=workspace.sha(self.root / workspace.SEAL), invocation=str(self.folder),
                              selected=[self.key], inventory={self.key: {"provider": "python"}},
                              pythonCases={self.key: ["test_guard.Guard.test_actual"]})
         self.digest = workspace.sha(source)
@@ -49,6 +50,33 @@ class Dispatch(unittest.TestCase):
 
     def verify(self):
         return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
+
+    def test_managed_case_contract_survives_provider_dispatch(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        items = catalogue["inventory"]
+        checkout.inventory(catalogue, items)
+        first = next(row for row in catalogue["managedRoutes"] if row[1] == "DUEL_MANAGED")
+        for fault in ("omit", "duplicate", "reclassify"):
+            with self.subTest(fault=fault):
+                candidate = deepcopy(catalogue)
+                routes = candidate["managedRoutes"]
+                if fault == "omit":
+                    routes.remove(first)
+                elif fault == "duplicate":
+                    routes.append(first)
+                else:
+                    next(row for row in routes if row[4] == "ordinary")[4] = "signed-installed-operation"
+                with self.assertRaisesRegex(ValueError, "managed case"):
+                    checkout.inventory(candidate, items)
+
+    def test_missing_seal_or_different_invocation(self):
+        for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):
+            expected = self.expected.copy()
+            self.expected[field] = value
+            self.outcomes()
+            self.expected = expected
+            with self.assertRaisesRegex(ValueError, "checkout execution"):
+                self.verify()
 
     def test_exact_current_python_result(self):
         self.outcomes()

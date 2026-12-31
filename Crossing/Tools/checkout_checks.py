@@ -105,6 +105,9 @@ def non_suite_inventory(catalogue, providers, selected, files, *, allow_native):
             blocked[route] = "native-checks runner not selected"
         elif provider not in selected:
             blocked[route] = f"required local provider {provider} is not selectable"
+    originals = {key for key in catalogue["originalR4ModeIds"]
+                 if key.startswith(("tool:public/scenarios/", "tool:public/dispatch/X/CheckFamilies/"))}
+    workspace.require(originals == routes.keys(), "Missing or extra non-suite scenario routes")
     return routes, blocked
 
 
@@ -122,6 +125,19 @@ def inventory(catalogue, providers):
                       and all(row[5] in known_classes for row in catalogue["editorTests"])
                       and all(row[3] in known_classes for row in catalogue["nonSuiteRoutes"]),
                       "Unknown portable or held checkout classification")
+    # Frozen pre-conversion cases are independent of today's provider list.
+    # Losing a subcase must fail even when another case still uses its parent.
+    rows = catalogue["managedRoutes"]
+    admissions = {row[0]: row[4] for row in rows}
+    workspace.require(len(admissions) == len(rows) and all(
+        key.startswith("case:public/" + provider + "/") and owner and source.startswith("Crossing/")
+        and (mode == "official-aggregate-held") == (provider in official)
+        for key, provider, owner, source, mode, _ in rows), "Invalid or duplicate managed case")
+    frozen = catalogue["originalManagedAdmissions"]
+    ids = [key for keys in frozen.values() for key in keys]
+    workspace.require(ids and len(ids) == len(set(ids)) and all(
+        admissions.get(key) == mode for mode, keys in frozen.items() for key in keys),
+        "Missing or reclassified original managed case")
     suite_keys = {key for key, row in providers.items() if row["provider"] in {"managed", "native"}}
     workspace.require({row[1] for row in catalogue["managedRoutes"]} == suite_keys,
                       "Missing or substituted compiled suite classifications")
@@ -143,7 +159,8 @@ def verify_dispatch(folder, expected, root, seal):
     seal_id = workspace.sha(root / workspace.SEAL)
     workspace.require(all(dispatch[k] == expected[k] for k in ("profile", "purpose", "inventory",
                                                              "selected", "build", "assembly", "pythonCases"))
-                      and dispatch.get("workspace", seal_id) == seal_id
+                      and dispatch.get("workspace") == seal_id == expected.get("workspace")
+                      and expected.get("invocation") == dispatch.get("invocation") == str(folder)
                       and dispatch.get("affected") == expected.get("affected")
                       and dispatch.get("capabilities") == expected.get("capabilities")
                       and summary["plan"] == workspace.sha(folder / "plan.json")
@@ -346,6 +363,7 @@ def main():
         # Make the runner reconcile against this invocation's complete discovery
         # even for tools-only focused dispatches.
         discovery = opts.run_dir / "plan.json"
+        discovered.update(workspace=seal_id, invocation=str(opts.run_dir / "checks"))
         scenario.atomic(discovery, discovered)
         args += ["--expect", discovery]
         expected = plan(root, args, env)

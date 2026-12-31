@@ -1386,6 +1386,15 @@ def _dispatch(opts):
         if opts.audit_selection:
             plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
+    if opts.expect:
+        request = runner.read(opts.expect)
+        if "invocation" in request:
+            invocation = str(opts.expect.parent / "checks")
+            sealed = PROJECT.parent / workspace.SEAL
+            if (request["invocation"] != invocation or not opts.plan and str(opts.out) != invocation
+                    or not sealed.is_file() or workspace.sha(sealed) != request.get("workspace")):
+                raise ValueError("Changed checkout invocation or source")
+            plan.update(invocation=invocation, workspace=request["workspace"])
     if not opts.plan:
         # Recheck expanded tags and the final admitted set. Changed-path plans
         # retain held IDs; explicit scoped requests still fail at the gate.
