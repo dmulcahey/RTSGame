@@ -691,6 +691,14 @@
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
     ],
+    "RIDGE_ROLES.DuelChecks.TacticalCrests": [
+      "tactical-walking-crest-0",
+      "tactical-walking-crest-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalScoutReports": [
+      "tactical-scout-report-0",
+      "tactical-scout-report-1"
+    ],
     "RIDGE_ROLES.DuelChecks.TacticalTargets": [
       "tactical-target-near-0-procession",
       "tactical-target-near-0-mover",

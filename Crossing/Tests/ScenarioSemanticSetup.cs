@@ -21,6 +21,10 @@ namespace Crossing
         [JsonDerivedType(typeof(StrikeSitePreparation), "strike-site")]
         [JsonDerivedType(typeof(DamagePostPreparation), "damage-post")]
         [JsonDerivedType(typeof(SetObserverFixturePreparation), "set-observer-fixture")]
+        [JsonDerivedType(typeof(StageCrossingActorPreparation), "stage-crossing-actor")]
+        [JsonDerivedType(typeof(StageScaleActorPreparation), "stage-scale-actor")]
+        [JsonDerivedType(typeof(CivicFixturePreparation), "civic-fixture")]
+        [JsonDerivedType(typeof(FleetActorPreparation), "fleet-actor")]
         internal abstract record PreparationOperation(int Tick, int InputIndex, string FixtureSha256);
 
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -46,6 +50,22 @@ namespace Crossing
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
         internal sealed record SetObserverFixturePreparation(int Tick, int InputIndex, string FixtureSha256,
             int Id, int X, int Y) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageCrossingActorPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, Hull Kind, int X, int Y, bool Ore, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record StageScaleActorPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, Hull Kind, int X, int Y, int Heading, bool Hold, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record CivicFixturePreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, Hull Kind, int X, int Y, int Hits, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        internal sealed record FleetActorPreparation(int Tick, int InputIndex, string FixtureSha256,
+            int Seat, Hull Kind, int X, int Y, int Hp, bool Loaded, int ActorId) : PreparationOperation(Tick, InputIndex, FixtureSha256);
 
         // Narrow, test-only adapter for ProjectRoad preparation. All other
         // fixture operations remain unsupported until explicitly represented.
@@ -237,6 +257,18 @@ namespace Crossing
                         return;
                     case SetObserverFixturePreparation op when op.Id > 0:
                         return;
+                    case StageCrossingActorPreparation op when (uint)op.Seat < (uint)seats &&
+                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
+                        return;
+                    case StageScaleActorPreparation op when (uint)op.Seat < (uint)seats &&
+                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
+                        return;
+                    case CivicFixturePreparation op when (uint)op.Seat < (uint)seats &&
+                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
+                        return;
+                    case FleetActorPreparation op when (uint)op.Seat < (uint)seats &&
+                        Enum.IsDefined(op.Kind) && op.ActorId > 0:
+                        return;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");
                 }
@@ -276,6 +308,22 @@ namespace Crossing
                         break;
                     case SetObserverFixturePreparation op:
                         game.SetObserverFixture(op.Id, (op.X, op.Y));
+                        break;
+                    case StageCrossingActorPreparation op:
+                        if (game.StageCrossingActor(op.Seat, op.Kind, op.X, op.Y, op.Ore) != op.ActorId)
+                            throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case StageScaleActorPreparation op:
+                        if (game.StageScaleActor(op.Seat, op.Kind, (op.X, op.Y), op.Heading, op.Hold) != op.ActorId)
+                            throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case CivicFixturePreparation op:
+                        if (game.CivicFixture(op.Seat, op.Kind, op.X, op.Y, op.Hits) != op.ActorId)
+                            throw new InvalidDataException("Changed semantic placement actor identity.");
+                        break;
+                    case FleetActorPreparation op:
+                        if (game.FleetActor(op.Seat, op.Kind, (op.X, op.Y), op.Hp, op.Loaded) != op.ActorId)
+                            throw new InvalidDataException("Changed semantic placement actor identity.");
                         break;
                     default:
                         throw new InvalidDataException("Unsupported semantic fixture operation.");

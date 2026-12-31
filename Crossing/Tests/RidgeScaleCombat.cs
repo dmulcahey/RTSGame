@@ -11,6 +11,16 @@ namespace Crossing
         // are staged. Movement, visibility, orders and damage run normally.
         internal int StageScaleActor(int seat,Hull kind,(int X,int Y) position,int heading=0,bool hold=false)
         {
+            var point = Scenario.SemanticSetup.Before(this);
+            int id = StageScaleActorSemanticCore(seat, kind, position, heading, hold);
+            if (point != null)
+                Scenario.SemanticSetup.RecordGenerated(point, this, (tick, cursor, sha) =>
+                    new Scenario.StageScaleActorPreparation(tick, cursor, sha, seat, kind, position.X, position.Y, heading, hold, id));
+            return id;
+        }
+
+        private int StageScaleActorSemanticCore(int seat,Hull kind,(int X,int Y) position,int heading=0,bool hold=false)
+        {
             // Owner packets and Stance reject a fire policy on unarmed hulls.
             // Fail before opening a fixture edit or allocating an actor ID.
             if(hold && !RidgeStanding.Armed(kind))

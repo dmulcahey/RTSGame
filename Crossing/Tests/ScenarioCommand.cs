@@ -20,6 +20,7 @@ namespace Crossing
                   fixture compare SUITE.CASE [SUITE.CASE ...]
                   fixture compare-failure SUITE.CASE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
                   fixture compare-aggregate-failure SUITE.CASE RECIPE OLD_FAILURE RESTORED_FAILURE OLD_CUT RESTORED_FIXTURE
+                  fixture compare-captured SUITE.CASE OLD_COMPLETED NEW_COMPLETED OLD_CUT_ROOT RECIPE [RECIPE ...]
                   fixture verify BUNDLE
                   fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
@@ -262,6 +263,22 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             string oldCut = a.Word(), newCut = a.Word();
                             a.End();
                             CompareFailureEvidence(key, original, restored, oldCut, newCut, member);
+                        }
+                        else if (action == "compare-captured")
+                        {
+                            string key = a.Word(), original = a.Word(), restored = a.Word(), cuts = a.Word();
+                            var ids = new List<string> { a.Word() };
+                            while (a.HasWord) ids.Add(a.Word());
+                            a.End();
+                            var pieces = key.Split('.',2);
+                            using var catalogue = JsonDocument.Parse(Read(Path.Combine("Tests","Fixtures","Situations","catalogue.json"),Limit));
+                            if (pieces.Length != 2 || !Checks.CanRecordCase(pieces[0],pieces[1]) ||
+                                !catalogue.RootElement.GetProperty("cases").TryGetProperty(key,out var group) ||
+                                ids.Count != ids.Distinct(StringComparer.Ordinal).Count() ||
+                                !ids.All(id => Scenario.Situation.Known(id) && group.EnumerateArray().Any(row => row.GetString() == id)) ||
+                                Physical(new DirectoryInfo(Path.GetFullPath(original))) == Physical(new DirectoryInfo(Path.GetFullPath(restored))))
+                                throw new InvalidDataException("Expected distinct captures and exact registered members.");
+                            Scenario.Situation.CompareCapturedMembers(key,original,restored,cuts,ids.ToArray());
                         }
                         else if (action == "compare")
                         {

@@ -116,6 +116,188 @@ def convert(source, registry, catalogue, plan):
     return updated, registry, {**catalogue, "cases": dict(sorted(cases_updated.items()))}
 
 
+SCALAR_TYPE = re.compile(r"(?:[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*")
+PROPERTY = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
+LITERAL = re.compile(r"(?:true|false|null|-?\d+[uUlL]*|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
+
+
+def split_fields(text):
+    """Split immediate named value-tuple/anonymous fields, not nested fields."""
+    depth, start, result = 0, 0, []
+    for i, ch in enumerate(text):
+        if ch in "({":
+            depth += 1
+        elif ch in ")}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("Unbalanced compiler projection")
+        elif ch == "," and depth == 0:
+            result.append(text[start:i].strip())
+            start = i + 1
+    if depth:
+        raise ValueError("Unbalanced compiler projection")
+    result.append(text[start:].strip())
+    return result
+
+
+def typed_binding(expression, names, game):
+    """Only direct captured fields, structural projection and immutable rules."""
+    if expression == game + ".Config":
+        return []
+    match = re.fullmatch(r"values\.([A-Za-z_]\w*)", expression)
+    if match:
+        if match[1] not in names:
+            raise ValueError("Projection references uncaptured field")
+        return [match[1]]
+    if expression.startswith("(") and expression.endswith(")"):
+        body, separator = expression[1:-1], ":"
+        min_fields = 2
+    elif expression.startswith("new {") and expression.endswith("}"):
+        body, separator = expression[5:-1], "="
+        min_fields = 1
+    else:
+        raise ValueError("Unsupported compiler binding")
+    fields = split_fields(body)
+    if len(fields) < min_fields:
+        raise ValueError("Incomplete compiler projection")
+    used, labels = [], set()
+    for field in fields:
+        label, sep, value = field.partition(separator)
+        label = label.strip()
+        if not sep or not IDENTIFIER.fullmatch(label) or label in labels:
+            raise ValueError("Invalid compiler projection field")
+        labels.add(label)
+        used += typed_binding(value.strip(), names, game)
+    return used
+
+
+def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
+    """Install/retire compiler-described preparation cuts; the unchanged
+    suffix compiles with exact typed projections. Unknown variants remain
+    ordinary original code until a complete caller-domain proof is supplied."""
+    method, game, declaring = (plan[k] for k in ("method", "gameLocal", "declaringType"))
+    if not IDENTIFIER.fullmatch(method) or not IDENTIFIER.fullmatch(game) or not SCALAR_TYPE.fullmatch(declaring):
+        raise ValueError("Invalid compiler method owner")
+    original, header = (plan[k] for k in ("exactOriginal", "exactHeader"))
+    if (not original.startswith(header) or not original.endswith(";\n") or
+            sha256(original.encode()).lower() != plan["prefixSha256"].lower()):
+        raise ValueError("Changed compiler prefix digest")
+    parameters, variants, outputs, bindings = (plan[k] for k in ("parameters", "variants", "outputs", "bindings"))
+    params = [row["name"] for row in parameters]
+    types = [row["type"] for row in parameters]
+    if (len(set(params)) != len(params) or game in params or "values" in params or
+            not all(IDENTIFIER.fullmatch(n) for n in params) or not all(SCALAR_TYPE.fullmatch(t) for t in types)):
+        raise ValueError("Unsupported compiler parameters")
+    signature = ", ".join(f"{t} {n}" for t,n in zip(types,params,strict=True))
+    if not re.fullmatch(r"\s*(?:private|internal|public)\s+static\s+void\s+" + re.escape(method) +
+                        r"\s*\(\s*" + r"\s*,\s*".join(re.escape(t) + r"\s+" + re.escape(n)
+                                                        for t,n in zip(types,params,strict=True)) +
+                        r"\s*\)\s*\{\s*", header):
+        raise ValueError("Header disagrees with compiler parameters")
+    recipes = [row["recipe"] for row in variants]
+    args = [tuple(row["args"]) for row in variants]
+    if (not variants or catalogue["version"] != 1 or len(set(recipes)) != len(recipes) or
+            not all(RECIPE.fullmatch(r) for r in recipes) or len(set(args)) != len(args) or
+            any(len(a) != len(params) or not all(LITERAL.fullmatch(v) for v in a) for a in args)):
+        raise ValueError("Invalid compiler variant mapping")
+    for row in variants:
+        cases = row["cases"]
+        if not cases or len(set(cases)) != len(cases) or not all("." in k for k in cases):
+            raise ValueError("Invalid compiler case ownership")
+        if not row.get("originalRoot") or not row.get("originalPredicate"):
+            raise ValueError("Missing frozen original predicate")
+    names = [o["name"] for o in outputs]
+    if (len(set(names)) != len(names) or not all(IDENTIFIER.fullmatch(n) for n in names) or
+            not all(SCALAR_TYPE.fullmatch(o["type"]) and PROPERTY.fullmatch(o["expression"]) for o in outputs)):
+        raise ValueError("Unsupported typed compiler output")
+    used, locals_, rebuilt = [], {game,"values","__preparedRecipe",*params}, []
+    for binding in bindings:
+        local, expression = binding["local"], binding["expression"]
+        if local in locals_ or not IDENTIFIER.fullmatch(local):
+            raise ValueError("Conflicting compiler reconstruction")
+        locals_.add(local)
+        used += typed_binding(expression, names, game)
+        rebuilt.append(f"            var {local}={expression};\n")
+    if set(used) != set(names) or len(used) != len(names):
+        raise ValueError("Missing or repeated captured output binding")
+    typ, author = method + "Outputs", "Author" + method
+    owner = "global::" + declaring
+    declaration = (f"        internal sealed record {typ}(" +
+                   ", ".join(o["type"] + " " + o["name"] for o in outputs) + ");\n\n")
+    setup = (f"        internal static (Duel Game,{typ} Outputs) {author}({signature})\n        {{\n" +
+             original.removeprefix(header) + f"            return ({game},new {typ}(" +
+             ",".join(o["expression"] for o in outputs) + "));\n        }\n\n")
+
+    def wrapper(selected, *, fallback):
+        chosen = [row for row in variants if row["recipe"] in selected]
+        if not chosen:
+            return header + original.removeprefix(header)
+        if not params:
+            if len(chosen) != 1:
+                raise ValueError("Parameterless method has ambiguous variants")
+            return (header + f'            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>("{chosen[0]["recipe"]}");\n' +
+                    "".join(rebuilt))
+        key = params[0] if len(params) == 1 else "(" + ",".join(params) + ")"
+        arms = []
+        for row in chosen:
+            pattern = row["args"][0] if len(params)==1 else "(" + ",".join(row["args"]) + ")"
+            arms.append(f'                {pattern} => "{row["recipe"]}",\n')
+        arms.append("                _ => " + ("null" if fallback else 'throw new ArgumentOutOfRangeException("prepared variant")') + "\n")
+        mapping = f"            string{'?' if fallback else ''} __preparedRecipe={key} switch\n            {{\n" + "".join(arms) + "            };\n"
+        if fallback:
+            load = (f"            var ({game},values)=__preparedRecipe is string prepared\n" +
+                    f"                ? Scenario.Situation.LoadTimeline<{typ}>(prepared)\n" +
+                    f"                : {author}({','.join(params)});\n")
+        else:
+            load = f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe);\n"
+        return header + mapping + load + "".join(rebuilt)
+
+    def registration(row, original):
+        recipe = row["recipe"]
+        line = (f'                recipes.Add("{recipe}", DefineTimeline<{owner}.{typ}>("{recipe}",\n'
+                f'                    {json.dumps(plan["boundary"])}')
+        if original:
+            line += f", original:() => {owner}.{author}({','.join(row['args'])})"
+        return line + "));\n"
+
+    before = catalogue["cases"]
+    updated = dict(before)
+    if retire:
+        qualified = plan.get("qualified", recipes)
+        if not qualified or len(set(qualified)) != len(qualified) or not set(qualified).issubset(recipes):
+            raise ValueError("Unknown qualified compiler variant")
+        for row in variants:
+            recipe = row["recipe"]
+            if {k for k,ids in before.items() if recipe in ids} != set(row["cases"]):
+                raise ValueError("Changed compiler variant owner")
+            registry = one(registry, registration(row, True), registration(row,False) if recipe in qualified else "")
+            if recipe not in qualified:
+                for key in row["cases"]:
+                    updated[key] = [r for r in updated[key] if r != recipe]
+                    if not updated[key]:
+                        del updated[key]
+        complete = plan.get("completeVariants") is True and set(qualified) == set(recipes)
+        if complete:
+            caller = plan.get("callerAnchors", [])
+            if not caller or any(source.count(anchor) != 1 for anchor in caller):
+                raise ValueError("Missing exact caller-domain proof")
+        source = one(source,wrapper(recipes,fallback=True),wrapper(qualified,fallback=not complete))
+        if complete:
+            source = one(source,setup,"")
+    else:
+        if author in source or any(json.dumps(r) in registry for r in recipes):
+            raise ValueError("Conflicting compiler recipe or author")
+        # Explicitly exclude direct independent oracles from the retired prefix.
+        if re.search(r"\b(?:Require|Assert|Check|Expect)\s*\(", original.removeprefix(header)):
+            raise ValueError("Compiler prefix contains an independent test oracle")
+        source = one(source,original,declaration+setup+wrapper(recipes,fallback=True))
+        registry = one(registry,MARKER,"".join(registration(row,True) for row in variants)+MARKER)
+        for row in variants:
+            for key in row["cases"]:
+                updated[key] = [*updated.get(key,[]), row["recipe"]]
+    return source, registry, {**catalogue,"cases":dict(sorted(updated.items()))}
+
+
 def timeline_prefix(source, registry, catalogue, plan, retire=False):
     """Exact shared two-seat prefix extraction. Live-outs are reviewed scalars;
     no syntax guesses, hidden branch edits, or alternate setup logic."""
@@ -496,6 +678,21 @@ def batch(project, plans):
         path = project / "Tests" / source_name
         if path not in original:
             original[path] = changed[path] = path.read_text()
+        if plan.get("timelinePrefix") and "exactOriginal" in plan:
+            retire = plan.get("retireGenericTimeline", False)
+            if retire:
+                for row in plan["variants"]:
+                    recipe = row["recipe"]
+                    folder = catalogue_path.parent / recipe
+                    if recipe in plan.get("qualified", [v["recipe"] for v in plan["variants"]]):
+                        validate_final_timeline(folder, recipe)
+                    elif folder.exists() or folder.is_symlink():
+                        raise ValueError("Preserve unqualified captures outside checkout before rollback")
+            elif sha256(original[path].encode()).lower() != plan["sourceSha256"].lower():
+                raise ValueError("Changed compiler input source")
+            changed[path], changed[registry_path], catalogue = compiler_timeline(
+                changed[path], changed[registry_path], catalogue, plan, retire=retire)
+            continue
         if plan.get("timelinePrefix"):
             retire = plan.get("retireGenericTimeline", False)
             if retire:

@@ -224,7 +224,7 @@ namespace Crossing
             // The temporary author is the exact original prefix. Its first real
             // execution produces the final canonical recipe; no second draw,
             // provisional shape, metadata rewrite or family-specific replay.
-            private static Recipe DefineTimeline<T>(string id, string boundary, Func<Duel,T,bool> atBoundary,
+            private static Recipe DefineTimeline<T>(string id, string boundary, Func<Duel,T,bool>? atBoundary = null,
                 Func<(Duel Game,T Outputs)>? original = null) where T : class =>
                 Define<TimelineInputs<T>>(() =>
                 {
@@ -267,7 +267,7 @@ namespace Crossing
                 }, boundary,
                     (game, inputs) => inputs.Opening != null && inputs.Timeline != null && inputs.Outputs != null &&
                         game.Tick == inputs.Timeline.EndTick && AtOpeningAuthority(game, inputs.Opening) &&
-                        atBoundary(game, inputs.Outputs),
+                        (atBoundary == null || atBoundary(game, inputs.Outputs)),
                     historyCursor:inputs => inputs.Timeline.Applied,
                     verifyTypedHistory:(game, cut, inputs) =>
                     {
@@ -963,6 +963,14 @@ namespace Crossing
                 recipes.Add("project-road-relocated-survey-check-1", DefineProjectRoadTimeline("project-road-relocated-survey-check-1",1,Hull.Mover,fog:true));
                 recipes.Add("standing-interactions-guard-sight-0", DefineTimeline<DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-0",
                     "Placed guard and rival before the first tested step", (game, values) => DuelChecks.AtGuardSightCut(game, values, 0)));
+                recipes.Add("tactical-scout-report-0", DefineTimeline<global::Crossing.DuelChecks.ScoutReportOutputs>("tactical-scout-report-0",
+                    "Before first original tested order/assertion"));
+                recipes.Add("tactical-scout-report-1", DefineTimeline<global::Crossing.DuelChecks.ScoutReportOutputs>("tactical-scout-report-1",
+                    "Before first original tested order/assertion"));
+                recipes.Add("tactical-walking-crest-0", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-0",
+                    "Before first original tested order/assertion"));
+                recipes.Add("tactical-walking-crest-1", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-1",
+                    "Before first original tested order/assertion"));
                 return recipes;
             }
 
