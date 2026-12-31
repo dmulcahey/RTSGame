@@ -3992,22 +3992,23 @@ internal sealed class SharedRouteChecks
         // A cliff or tree sends the march through the terrain solver before
         // the corner search. Only the staged cut should obstruct this lane.
         var survey=game.TestTravelDeposits(1);
-        var home=survey.Pad(game.View(1).HomePad);
+        var home=survey.Structures.ToList().Single(site=>site.Seat==1 && site.Kind==Hull.Base);
         const int leg=6000,cutDepth=1400;
         (int Centre,int Start,int Goal,int Y) DeliveryLane()
         {
-            // The hidden home draw changes which shoulder is buildable. Keep
-            // the 12 m trip and allow a worker-width shift along either side.
+            // Search both flanks of the actual receiver, not its suggested
+            // pad. The trip, staged cut and cold route assertions stay fixed.
             int wall=survey.Scale.Wall(Hull.Worker),stride=2*wall+1;
             int around=cutDepth+wall+1;
             int distance=survey.Scale.Gap(Hull.Sifter,Hull.Thimble);
             int arrival=(int)Math.Ceiling(Math.Sqrt(2)*distance)+2;
-            foreach(int y in new[]{home.Y,home.Y-stride,home.Y+stride})
-            for(int offset=0;offset<=leg;offset+=stride)
-            foreach(int delta in offset==0 ? new[]{0} : new[]{offset,-offset})
+            for(int shift=0;shift<=home.HalfY;shift+=stride)
+            foreach(int y in shift==0 ? new[]{home.Y} : new[]{home.Y-shift,home.Y+shift})
+            for(int offset=0;offset<=2*home.HalfX;offset+=stride)
             foreach(int side in new[]{1,-1})
             {
-                int centre=home.X+side*(16000+delta),start=centre+side*leg,goal=centre-side*leg;
+                int centre=home.X+side*(home.HalfX+leg+stride+offset);
+                int start=centre+side*leg,goal=centre-side*leg;
                 if(!RidgeConvoy.Clear(survey,Hull.Worker,start,y,goal,y) ||
                     !RidgeConvoy.Clear(survey,Hull.Thimble,start,y+1,start,y-arrival)) continue;
                 foreach(int laneY in new[]{y-around,y+around})
