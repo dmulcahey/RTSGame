@@ -531,7 +531,8 @@ namespace Crossing
         // Keep the sea walk independent. On the joined run the walking
         // worker occupied the nominal tower site at the first delivery.
         private static void WalkSlips(Duel game,RidgeMap survey,string label,int requiredBerths,
-            Dictionary<string,Lazy<(int id,(int X,int Y)[] moves)>> plans)
+            Dictionary<string,Lazy<(int id,(int X,int Y)[] moves)>> plans,
+            (int X,int Y)[]? originalFirstTurns=null)
         {
             var seats=Enumerable.Range(0,game.SeatCount).ToArray();
             foreach(int seat in seats) Require(game.Apply(seat,Ready),"Sea readiness "+label);
@@ -551,6 +552,9 @@ namespace Crossing
                 return ready.Value;
             }
             var jobs=seats.Select(Plan).ToArray();
+            if(originalFirstTurns!=null)
+                Require(jobs.Select(job=>job.moves[0]).SequenceEqual(originalFirstTurns),
+                    "The restored slip walk changed its first legal turns.");
             var homes=seats.Select(i=>Actor(game,i,jobs[i].id)).Select(c=>(c.X,c.Y)).ToArray();
             var targets=jobs.Select(job=>job.moves[^1]).ToArray();
             bool shared=Duel.TargetOverlap(Hull.Worker,targets[0].X,targets[0].Y,
@@ -1072,7 +1076,17 @@ namespace Crossing
         internal static OpeningDeliveryReplay? DeliveryReplay(string family,string? origin,string digest,RecordedMatch source,
             RidgeMap terrain)
         {
-            if(!ReadDeliveryFamily(family,out int draw,out int slot) || source.StartTick!=0) return null;
+            if(source.StartTick!=0) return null;
+            if(!ReadDeliveryFamily(family,out int draw,out int slot))
+            {
+                var design=ReadOpportunityFamily(family,out draw,out bool walk);
+                if(design==null || source.InputCount<3*RidgeCapacity.PairedSeats) return null;
+                string identity=CheckedOpportunityOrigin(origin,design,draw,walk);
+                // Keep the original full setup for a failure during dispatch.
+                for(int i=0;i<3*RidgeCapacity.PairedSeats;i++)
+                    if(!source.Input(i).Accepted) return null;
+                return new OpeningDeliveryReplay(family,identity,digest,source,terrain,0);
+            }
             // The match stores the assigned homes. Distinct requests may legally
             // resolve to those same homes, so recover the actual request from the trace.
             origin=CheckedDeliveryOrigin(origin,draw,slot);
@@ -1088,10 +1102,16 @@ namespace Crossing
 
         internal static Checks.Family ReplayOpeningDelivery(OpeningDeliveryReplay replay,string family)
         {
-            if(replay.Family!=family || !ReadDeliveryFamily(family,out int draw,out int slot))
-                throw new ArgumentException("The verified opening must belong to this exact delivery case.");
-            return OpeningFamily(family,()=>ContinueOpeningDelivery(replay.Source,replay.Origin,replay.Sha256,draw,slot,
-                replay.Readiness,replay.Terrain));
+            if(replay.Family!=family)
+                throw new ArgumentException("The verified opening must belong to this exact case.");
+            if(ReadDeliveryFamily(family,out int draw,out int slot))
+                return OpeningFamily(family,()=>ContinueOpeningDelivery(replay.Source,replay.Origin,replay.Sha256,draw,slot,
+                    replay.Readiness,replay.Terrain));
+            var design=ReadOpportunityFamily(family,out draw,out bool walk);
+            if(design==null || replay.Readiness!=0)
+                throw new ArgumentException("The verified opportunity must start before readiness.");
+            return OpeningFamily(family,()=>ContinueOpeningOpportunity(replay.Source,replay.Origin,replay.Sha256,
+                design,draw,walk,replay.Terrain));
         }
 
         internal static IEnumerable<Checks.Family> OpeningDeliveryFamilies(string? familyName=null,
@@ -1099,9 +1119,18 @@ namespace Crossing
         {
             if(saved!=null)
             {
-                if(familyName!=saved.Family || !ReadDeliveryFamily(saved.Family,out int draw,out int slot))
-                    throw new ArgumentException("The saved opening must belong to one selected delivery family.");
-                yield return OpeningFamily(saved.Family,()=>RunSavedOpeningDelivery(saved,draw,slot));
+                if(familyName!=saved.Family)
+                    throw new ArgumentException("The saved opening must belong to one selected family.");
+                if(ReadDeliveryFamily(saved.Family,out int draw,out int slot))
+                    yield return OpeningFamily(saved.Family,()=>RunSavedOpeningDelivery(saved,draw,slot));
+                else
+                {
+                    var design=ReadOpportunityFamily(saved.Family,out draw,out bool walk);
+                    if(design==null) throw new ArgumentException("The saved opening must belong to a delivery, walk or journey.");
+                    yield return OpeningFamily(saved.Family,()=>ContinueOpeningOpportunity(
+                        ReadSavedOpening(saved),saved.Origin,saved.Sha256,design,draw,walk,
+                        stamp:saved.SurveyStamp,assigned:saved.AssignedDraw));
+                }
                 yield break;
             }
             if(familyName==null)
@@ -1131,6 +1160,14 @@ namespace Crossing
 
         private static string DeliveryName(int draw,int slot)=>$"{DeliveryFamily}.request-{draw}.slot-{slot}";
         private static string DeliveryIdentity(int draw,int slot)=>$"case:r55/delivery/68231W/request-{draw}/slot-{slot}";
+        private static string OpportunityKind(bool walk)=>walk ? "walk" : "journey";
+        private static string OpportunityIdentity(OpeningSurvey design,int draw,bool walk)=>
+            $"case:r55/opportunity/{design.Label}/request-{draw}/{OpportunityKind(walk)}";
+        private static string OpportunityLabel(OpeningSurvey design,RidgeMap survey,int draw)=>
+            $"seed={design.Seed} compact={design.Compact} code={survey.Code} v={RidgeMap.Version} draw={draw}";
+        private static string CheckedOpportunityOrigin(string? origin,OpeningSurvey design,int draw,bool walk) =>
+            origin!=null && origin==OpportunityIdentity(design,draw,walk) ? origin :
+                throw new InvalidDataException("Changed opening request or opportunity in recorded case.");
         private static string BoardLabel(int seed,bool compact)=>$"{seed}{(compact ? "C" : "W")}";
         private static bool ReadOpeningDraw(string name,out int draw)
         {
@@ -1157,14 +1194,23 @@ namespace Crossing
         private static OpeningSurvey? OpeningCaseSurvey(string name)
         {
             if(ReadDeliveryFamily(name,out _,out _)) return DeliverySurvey;
+            var design=ReadOpportunityFamily(name,out _,out _);
+            return design ?? Array.Find(OpportunitySurveys,board=>name==$"{OpportunityFamily}.{board.Label}.header");
+        }
+
+        private static OpeningSurvey? ReadOpportunityFamily(string name,out int draw,out bool walk)
+        {
+            draw=-1;
+            walk=false;
             foreach(var board in OpportunitySurveys)
             {
                 string prefix=$"{OpportunityFamily}.{board.Label}.";
                 if(!name.StartsWith(prefix,StringComparison.Ordinal)) continue;
                 string[] suffix=name[prefix.Length..].Split('.');
-                bool valid=suffix.Length==1 && suffix[0]=="header" ||
-                    suffix.Length==2 && ReadOpeningDraw(suffix[0],out _) && suffix[1] is ("walk" or "journey");
-                return valid ? board : null;
+                if(suffix.Length!=2 || !ReadOpeningDraw(suffix[0],out draw) ||
+                    suffix[1] is not ("walk" or "journey")) return null;
+                walk=suffix[1]=="walk";
+                return board;
             }
             return null;
         }
@@ -1175,13 +1221,63 @@ namespace Crossing
 
         private static Directive Commission=>new(Maneuver.Found,0,(int)WorksAction.Commission);
 
-        private static Duel RunSavedOpeningDelivery(OpeningDeliveryArchive input,int draw,int slot)
+        private static RecordedMatch ReadSavedOpening(OpeningDeliveryArchive input)
         {
             var bytes=(byte[])input.Bytes.Clone();
             Require(string.Equals(ScenarioFiles.Hash(bytes),input.Sha256,StringComparison.OrdinalIgnoreCase),
-                "The saved delivery differs from its qualified case input.");
-            return ContinueOpeningDelivery(RecordedMatch.Read(bytes),input.Origin,input.Sha256,draw,slot,
+                "The saved opening differs from its qualified case input.");
+            return RecordedMatch.Read(bytes);
+        }
+
+        private static Duel RunSavedOpeningDelivery(OpeningDeliveryArchive input,int draw,int slot) =>
+            ContinueOpeningDelivery(ReadSavedOpening(input),input.Origin,input.Sha256,draw,slot,
                 RidgeCapacity.PairedSeats,stamp:input.SurveyStamp,assigned:input.AssignedDraw);
+
+        private static bool OpeningInput(RecordedMatch source,int index,int seat,Directive order)
+        {
+            var row=source.Input(index);
+            return row.Tick==0 && row.Seat==seat && row.Origin==InputOrigin.Player &&
+                row.Accepted && row.Order.Same(order);
+        }
+
+        private static void ContinueOpeningOpportunity(RecordedMatch source,string origin,string digest,OpeningSurvey design,
+            int draw,bool walk,RidgeMap? verifiedTerrain=null,ulong? stamp=null,int? assigned=null)
+        {
+            string identity=CheckedOpportunityOrigin(origin,design,draw,walk);
+            int seats=RidgeCapacity.PairedSeats;
+            Require(!source.Staged && source.StartTick==0 && source.InputCount>=3*seats &&
+                (!source.Seed.HasValue || source.Seed==design.Seed),
+                "The saved opportunity has a different production origin.");
+            var game=source.Timeline.Open(source.Timeline.At(0,0),verifiedTerrain).VerifiedGame;
+            var map=game.CheckpointTerrain;
+            Require(game.Tick==0 && !game.AllActiveSeatsReady && game.SeatCount==seats &&
+                game.Map==Arena.Ridge && game.Participants.Paired && !game.Solo &&
+                game.View(0).Own==Side.Custodians && game.View(1).Own==Side.FarShore &&
+                (uint)draw<(uint)map.PairedDrawCount &&
+                (!assigned.HasValue || game.StartDraw==assigned.Value) &&
+                (!stamp.HasValue || map.SurveyStamp==stamp.Value) && map.FreePlacement && map.HasPrivateDeposits &&
+                map.MatchesDraw(design.Seed,design.Compact,RidgeConfig.Standard.CoverCount) &&
+                game.Config.Equals(RidgeConfig.Standard),"The saved opportunity changed its survey, assignment or rules.");
+            var originalFirstTurns=walk ? new (int X,int Y)[seats] : null;
+            for(int seat=0;seat<seats;seat++)
+            {
+                var next=source.Input(2*seats+seat).Order;
+                int worker=RidgeHomestead.OpeningId(seat,walk ? SlotCount-1 : 1);
+                var intent=walk ? new Directive(Maneuver.March,worker,next.X,next.Y,flags:OrderFlags.Direct|OrderFlags.Exact)
+                    : new Directive(Maneuver.Gather,worker,HomeNode(game.View(seat).HomePad));
+                Require(OpeningInput(source,seat,seat,Ready) && OpeningInput(source,seats+seat,seat,Commission) &&
+                    OpeningInput(source,2*seats+seat,seat,intent),
+                    "The saved opportunity changed readiness, commission, or the selected worker order.");
+                if(originalFirstTurns!=null) originalFirstTurns[seat]=(next.X,next.Y);
+            }
+            Scenario.Record(game,seed:source.Seed,origin:identity);
+            Console.WriteLine($"OPENING CASE {identity} requested={draw} assigned={game.StartDraw} " +
+                $"homes={game.View(0).HomePad},{game.View(1).HomePad} survey={map.SurveyStamp:X16} " +
+                $"scale={map.Scale.PhysicalRevision} capacity={map.Scale.Profile.Identity} rules={game.Config.Digest} " +
+                $"source={digest} cursor=0/0");
+            string label=OpportunityLabel(design,map,draw);
+            if(walk) WalkSlips(game,map,label,design.Berths,new(),originalFirstTurns);
+            else OpportunityJourney(game,true,label);
         }
 
         private static Duel ContinueOpeningDelivery(RecordedMatch source,string origin,string digest,int draw,int slot,
@@ -1194,18 +1290,13 @@ namespace Crossing
                 "The saved delivery has a different production origin.");
             // Verify the genuine selected worker before replaying the prefix.
             // Run commission, gather and the first-load assertions anew.
-            var orders=Enumerable.Range(0,source.InputCount).Select(source.Input).ToArray();
             for(int seat=0;seat<seats;seat++)
             {
-                bool Accepted(int index,Directive order)
-                {
-                    var row=orders[index+seat];
-                    return row.Tick==0 && row.Seat==seat && row.Origin==InputOrigin.Player &&
-                        row.Accepted && row.Order.Same(order);
-                }
-                var gather=orders[readyCursor+seats+seat].Order;
-                Require((readyCursor==0 || Accepted(0,Ready)) && Accepted(readyCursor,Commission) &&
-                    Accepted(readyCursor+seats,new Directive(Maneuver.Gather,RidgeHomestead.OpeningId(seat,slot),gather.X)),
+                int gatherIndex=readyCursor+seats+seat;
+                var gather=source.Input(gatherIndex).Order;
+                Require((readyCursor==0 || OpeningInput(source,seat,seat,Ready)) &&
+                    OpeningInput(source,readyCursor+seat,seat,Commission) &&
+                    OpeningInput(source,gatherIndex,seat,new Directive(Maneuver.Gather,RidgeHomestead.OpeningId(seat,slot),gather.X)),
                     "The saved delivery changed readiness, commission or the selected worker.");
             }
             var cut=source.Timeline.At(0,readyCursor);
@@ -1220,7 +1311,7 @@ namespace Crossing
                 map.MatchesDraw(DeliverySeed,false,RidgeConfig.Standard.CoverCount) &&
                 game.Config.Equals(RidgeConfig.Standard),"The saved delivery changed its survey, assignment or rules.");
             for(int seat=0;seat<seats;seat++)
-                Require(orders[readyCursor+seats+seat].Order.X==HomeNode(game.View(seat).HomePad),
+                Require(source.Input(readyCursor+seats+seat).Order.X==HomeNode(game.View(seat).HomePad),
                     "The saved delivery changed the retained opening seam.");
             Scenario.Record(game,seed:source.Seed,origin:identity);
             Console.WriteLine($"OPENING CASE {identity} requested={draw} assigned={game.StartDraw} " +
@@ -1288,6 +1379,26 @@ namespace Crossing
                 Refuses(ReplayOpeningDelivery(verified with { Terrain=stale },name).Test,
                     "Private deposits changed during replay");
 
+                string journeyFamily=$"{OpportunityFamily}.{DeliverySurvey.Label}.request-{draw}.journey";
+                string journeyOrigin=OpportunityIdentity(DeliverySurvey,draw,walk:false);
+                var wrongOpportunity=new OpeningDeliveryArchive(journeyFamily,identity,digest,bytes,
+                    field.SurveyStamp,natural.StartDraw);
+                Refuses(OpeningDeliveryFamilies(journeyFamily,wrongOpportunity).Single().Test,
+                    "Changed opening request or opportunity");
+                string walkFamily=$"{OpportunityFamily}.{DeliverySurvey.Label}.request-{draw}.walk";
+                var wrongWalk=wrongOpportunity with { Family=walkFamily, Origin=OpportunityIdentity(DeliverySurvey,draw,walk:true) };
+                Refuses(OpeningDeliveryFamilies(walkFamily,wrongWalk).Single().Test,"selected worker order");
+                var otherWorker=history.Timeline.Open(history.Timeline.At(0,0),verified.Terrain).VerifiedGame;
+                var wrongWorkerCapture=Scenario.Record(otherWorker,seed:DeliverySeed,origin:journeyOrigin);
+                ReadyDeliveryOpening(otherWorker);
+                for(int seat=0;seat<otherWorker.SeatCount;seat++) Order(otherWorker,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                for(int seat=0;seat<otherWorker.SeatCount;seat++)
+                    Order(otherWorker,seat,Maneuver.Gather,RidgeHomestead.OpeningId(seat,slot+1),HomeNode(otherWorker.View(seat).HomePad));
+                byte[] wrongWorkerBytes=wrongWorkerCapture.Capture().Encode();
+                var wrongWorker=wrongOpportunity with { Origin=journeyOrigin, Bytes=wrongWorkerBytes,
+                    Sha256=ScenarioFiles.Hash(wrongWorkerBytes) };
+                Refuses(OpeningDeliveryFamilies(journeyFamily,wrongWorker).Single().Test,"selected worker order");
+
                 var interrupted=OpenPairedCase(field,draw,identity+"/interrupted",DeliverySeed);
                 ReadyDeliveryOpening(interrupted);
                 var negative=new FirstLoads(interrupted,slot,"checkout stopped worker");
@@ -1326,7 +1437,6 @@ namespace Crossing
                 string prefix=$"{OpportunityFamily}.{board}";
                 if(!Includes(prefix)) continue;
                 var survey=design.Public.Value;
-                string identity=$"case:r55/opportunity/{board}";
                 string header=prefix+".header";
                 if(Matches(header))
                     yield return new OpeningCase(header,()=>SurveyHeader(survey,seed,compact),
@@ -1336,16 +1446,15 @@ namespace Crossing
                 {
                     int draw=index;
                     string name=$"{prefix}.request-{draw}";
-                    string request=$"{identity}/request-{draw}";
-                    string label=$"seed={seed} compact={compact} code={survey.Code} v={RidgeMap.Version} draw={draw}";
+                    string label=OpportunityLabel(design,survey,draw);
                     if(Matches(name+".walk"))
                         yield return new OpeningCase(name+".walk",
-                            ()=>WalkSlips(OpenPairedCase(survey,draw,request+"/walk"),survey,label,berths,
+                            ()=>WalkSlips(OpenPairedCase(survey,draw,OpportunityIdentity(design,draw,walk:true)),survey,label,berths,
                                 serialPlans ?? new()),
                             "SLIP FAILED "+label);
                     if(Matches(name+".journey"))
                         yield return new OpeningCase(name+".journey",
-                            ()=>OpportunityJourney(OpenPairedCase(survey,draw,request+"/journey"),true,label),
+                            ()=>OpportunityJourney(OpenPairedCase(survey,draw,OpportunityIdentity(design,draw,walk:false)),true,label),
                             "OPPORTUNITY FAILED "+label);
                 }
             }
