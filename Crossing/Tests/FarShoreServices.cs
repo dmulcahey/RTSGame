@@ -21,6 +21,15 @@ namespace Crossing
         }
         internal void StageFarDeparture(int id)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageFarDepartureSemanticCore(id);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageFarDeparturePreparation(tick, cursor, sha, id));
+        }
+
+        private void StageFarDepartureSemanticCore(int id)
+        {
             using var edit = new Scenario.Edit(this);
             var u=Find(id)!;
             ReleaseTask(u);

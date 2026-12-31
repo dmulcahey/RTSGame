@@ -142,6 +142,16 @@ namespace Crossing
 
         internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = AtScreenSemanticCore(bank, owner, kind, dx, dy, relay, lane);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.AtScreenPreparation(tick, cursor, sha, bank, owner, kind, dx, dy, relay, Scenario.PreparationWoodlandFace.From(lane), __semanticResult));
+            return __semanticResult;
+        }
+
+        private int AtScreenSemanticCore(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
+        {
             (int x,int y) Site()
             {
                 if(!relay)

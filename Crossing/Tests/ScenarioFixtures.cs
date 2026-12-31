@@ -210,6 +210,28 @@ namespace Crossing
 
     public sealed partial class RecordedMatch
     {
+        // Exact opening-to-marker prefix, not a later practice clip. The
+        // cursor must have verified this very journal from its original
+        // opening. Preserve its original initial authority and marks.
+        internal RecordedMatch PreparedPrefix(MatchCursor cursor)
+        {
+            var point=cursor.Position;
+            Timeline.Check(point);
+            if (cursor.LoadedMark!=0)
+                throw new InvalidDataException("Preparation prefix requires forward verification from the original opening.");
+            var marks=Marks.TakeWhile(mark => mark.Tick<=point.Tick && mark.Applied<=point.Applied).ToList();
+            if (marks.Count==0 || cursor.VerifiedMarks!=marks.Count)
+                throw new InvalidDataException("Unverified preparation prefix marks.");
+            var digest=MatchRecording.Fingerprint(cursor.VerifiedGame);
+            var last=marks[marks.Count-1];
+            if (last.Tick!=point.Tick || last.Applied!=point.Applied)
+                marks.Add(new MatchMark(point.Tick,point.Applied,digest,null));
+            else if (!last.Hash.SequenceEqual(digest))
+                throw new InvalidDataException("Changed preparation prefix endpoint.");
+            return new RecordedMatch(Inputs.Slice(0,point.Applied),marks.ToArray(),SnapshotEvery,
+                FingerprintEvery,Seed,StagedAtStart,scale:Scale,knowledge:Timeline.Knowledge.Fork());
+        }
+
         // For a failed test only. Never certify a divergent mark by seeking
         // past it. Each candidate prefix replays from its original first tick.
         internal RecordedMatch VerifiedPrefix() => VerifiedPrefix(out _);

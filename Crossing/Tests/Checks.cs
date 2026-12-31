@@ -62,6 +62,7 @@ internal static partial class Checks
         DuelChecks.CapacityDecisions, DuelChecks.CapacityTransportEnvelope,
         DuelChecks.RecordedCrossings,
         DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run, ScenarioHarnessChecks.ArchiveControls,
+        ScenarioHarnessChecks.PreparationFramework,
         ScenarioRecentChecks.Progress, ScenarioRecentChecks.TimingBoundaries,
         DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
         Scenario.SituationChecks, DuelChecks.PendingGestureChecks, DuelChecks.QueuedIntentBoundary

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -601,6 +602,19 @@ ROSTER_AI_BUNDLES = {(ROSTER_AI_ROOT, predicate): tuple(f"{ROSTER_AI_PROVIDER}.{
                      for predicate, arms in ROSTER_AI_ARMS.items()}
 
 
+def compiler_partition_parent(root, predicate):
+    """The frozen admission and predicate, never the proposed selector, own the leaf."""
+    owner = root.rsplit("/", 1)[-1]
+    family, separator, _ = predicate.partition("/")
+    return "DuelChecks." + family if separator and owner == "DuelChecks.RidgeFocus" else owner
+
+
+def compiler_partition_suffix(root, predicate):
+    parent = compiler_partition_parent(root, predicate)
+    digest = hashlib.sha256((root + "\0" + predicate).encode("utf-8")).hexdigest()[:20]
+    return f"{parent}.Original.{digest}"
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -661,6 +675,23 @@ def reviewed_gameplay(catalogue, admissions):
               "shortDirect": sum(kind == short for _, _, kind in originals)}
     route = "case:public/SHARED_ROUTE/SharedRouteChecks.Run"
     children = review["childSelectors"]
+    partitions = review.get("compilerPartitions", [])
+    workspace.require(isinstance(partitions, list) and all(isinstance(row, list) and len(row) == 4 and
+                      all(isinstance(value, str) for value in row) for row in partitions),
+                      "Malformed compiler partitions")
+    compiler_rows = {(root, predicate): suffix for root, predicate, suffix, parent in partitions}
+    known_originals = {(root, name) for root, name, _ in additional}
+    workspace.require(len(compiler_rows) == len(partitions) and compiler_rows.keys() <= known_originals and
+                      all(parent == compiler_partition_parent(root, predicate)
+                          and suffix == compiler_partition_suffix(root, predicate)
+                          for root, predicate, suffix, parent in partitions),
+                      "Missing, duplicated or misbound compiler partition original")
+    partition_groups = {(root, parent) for root, _, _, parent in partitions}
+    for root, parent in partition_groups:
+        original_group = {(original_root, predicate) for original_root, predicate in known_originals
+                          if original_root == root and compiler_partition_parent(root, predicate) == parent}
+        workspace.require(original_group <= compiler_rows.keys(),
+                          "Incomplete compiler partition original group")
     shared = [(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route]
     supplied_shared = [tuple(row) for row in children if row[0] == route]
     workspace.require(len(supplied_shared) == len(shared) and set(supplied_shared) == set(shared),
@@ -707,6 +738,12 @@ def reviewed_gameplay(catalogue, admissions):
                       "Missing or reclassified original Trail convoy case")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in compiler_rows:
+            suffix = compiler_rows[root, name]
+            workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
+                              "Compiler partition is not registered")
+            expected.append((root, name, f"{provider}.{suffix}"))
+            continue
         if (root, name) in FLIGHT_TRAIL_BINDINGS:
             selector = FLIGHT_TRAIL_BINDINGS[root, name]
             workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
@@ -2089,6 +2126,8 @@ def main():
 
     seal, seal_id = check_sealed(root, opts.revision)
     catalogue = record(root / CATALOGUE)
+    from generate_preparation_partitions import verify_partition_source
+    verify_partition_source(root, catalogue)
     check_recording_inputs(catalogue, seal["files"])
     discovered = plan(root, ["full"], env)
     portable, held, blocked, gameplay = inventory(catalogue, discovered["inventory"])

@@ -151,6 +151,15 @@ namespace Crossing
         // already refused the same purchase. Preserve the real ticket shape.
         internal void StageExcessTicket(int host)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageExcessTicketSemanticCore(host);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageExcessTicketPreparation(tick, cursor, sha, host));
+        }
+
+        private void StageExcessTicketSemanticCore(int host)
+        {
             using var edit=new Scenario.Edit(this);
             var site=Find(host)!;
             var kind=Hull.Worker;

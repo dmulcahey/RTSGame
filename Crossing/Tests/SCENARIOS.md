@@ -4,13 +4,97 @@ Reproduce a failure at its last known good cursor. Start from the tracked input 
 
 ## Track test inputs
 
-Commit every simulator-generated recording used by a test or required control. Keep the `.rcm`, all required companions, the versioned setup and independent expectations together under `Tests/Fixtures/Scenarios/<case-id>/`. Share inputs only when their state and scope match. Preserve the commands, seat, cursor and original assertions. Regenerate a stale checkpoint from its recipe.
+Commit every simulator-generated recording used by a test or required control. Keep the recording, required companions, versioned setup and independent expectations together under `Tests/Fixtures/Scenarios/<case-id>/` or `Tests/Fixtures/Situations/<recipe>/`, as applicable. Share inputs only when their state and scope match. Preserve the commands, seat, cursor and original assertions. Regenerate stale checkpoints from their recipes. Routine run outputs are not test inputs: keep them in the private run directory and retain only needed diagnoses.
 
 Use `Tools/scenario.sh fixture verify Tests/Fixtures/Scenarios/watch-clock` or the `solo-admin` folder to verify either scenario. Run `Tools/check.sh targeted SYNTHETIC_INPUT scenario-examples --out "$run"` with a fresh absolute output path. The same run exercises the issue reader’s three-file format in [PositionIssue](Fixtures/PositionIssue). [PositionIssueFixture.cs](PositionIssueFixture.cs) produces that synthetic Solo capture through the game recorder. Keep its `match.rcm`, `issue.json` and `steps.json` together. The checks require the recorded West headquarters and reject a changed perspective or command.
 
 Check schema, origin, decoded content and the rights and data allowlist automatically before staging, sharing or writing CI artifacts. Apply those checks to every companion, even opaque files. Include deliberately invalid synthetic inputs only as explicit rejection controls. Limit shared diagnostics to sanitized failure details. Independently review the exact staged bundle with the change. No additional per-record approval is needed. Refuse unknown, protected or secret-bearing inputs. For an actual player incident, keep the original private and prove a synthetic regression reproduces the behavior. Keep the case open until it does.
 
 Run ordinary tests with checkout-relative inputs and declared tools. A current assertion determines the result. A prior run, private archive or installed game cannot be a prerequisite. Keep routine outputs in the run directory and retain only needed diagnoses. Genuine historical playback and official qualification keep their own authorization.
+
+## Choose and maintain a saved preparation
+
+Start a gameplay test from a saved preparation when reaching its actual assertion requires a costly repeatable opening. The ordinary test restores that exact situation and executes the behavior being tested through the current game code; its independent assertions determine success. Keep inexpensive pure logic, schemas and validation checks direct. Exercise fresh generation, fresh AI decisions, network peers, playback behavior, visual controls and performance through the paths those claims actually require. A recorded decision cannot prove that a fresh AI chooses it.
+
+### Create or convert a case
+
+1. Use the existing game, Admin or simulator to reach a legal state. Label deliberate test staging. For an existing procedural case, take the cut before the behavior under test, using the compiler-discovered owning case, exact source boundary and typed live-out values. Preserve every independent assertion and the original draw. Do not hand-build another desired world merely to make a failing test pass.
+2. Register the exact preparation and owning case in the saved-situation catalogue. From an isolated `Crossing` checkout with the declared toolchain, run the original and restored case with the scheduled launcher. Use fresh absolute output paths outside the checkout. Test a representative case after changing capture or runner interfaces before submitting a larger independent cohort.
+
+   ```bash
+   Tools/scenario.sh fixture convert-batch SUITE.CASE [SUITE.CASE ...] --output "$run_root/conversion"
+   ```
+
+   Use the exact independent case IDs, not repeated aliases. This captures the actual original execution, installs its exact generated preparation companions and executes the restored case and deterministic comparator. Inspect the per-case original, restored and proof outcomes. A red original with a matching restored failure is a qualified **red** conversion, not a passing regression. A cut not reached, missing evidence or an infrastructure failure must remain unqualified. Preserve the original failure and fix gameplay separately; do not redraw for a pass.
+
+3. Retire the procedural setup only when its replacement is proved for every affected case and variant. Remove unused author code, duplicate bindings and fallback paths in the same change. Keep an original path only while an unresolved case genuinely requires it. Run the affected ordinary tests against the retired implementation, from checkout inputs rather than private conversion evidence.
+
+### Keep preparations current
+
+A saved situation contains `original.rcm`, `inputs.json`, `expected.json` and `source.json`. Commit the exact four companions, case-to-recipe binding, typed recipe and affected tests together. Inputs describe the original opening, semantic operations and typed values; the recording retains the verified boundary. Preserve the independent gameplay assertions in the test body; a matching fixture boundary is not a gameplay result.
+
+Use the registered recipe to rebuild an affected preparation on the current simulation, state, terrain and rules, then verify it before replacing tracked inputs:
+
+```bash
+Tools/scenario.sh fixture prepare RECIPE --output "$run_root/recreated"
+Tools/scenario.sh fixture verify BUNDLE
+```
+
+Use the exact prepared bundle directory printed by the first command as `BUNDLE`. Recheck the owning cases and independent negative controls. Do not change assertions or expected values solely to accommodate a failed reproduction, edit recorded version fields to force playback, or retain obsolete game readers for routine fixtures. Review a deliberate gameplay change separately.
+
+### Recover or inspect a conversion
+
+When a case has multiple possible boundaries or repeats part of its setup, observe the actual original execution instead of rewriting each arm. For registered marker sites, use a private JSON manifest of exact owning cases, for example:
+
+```json
+{"SUITE.CASE":{"fixed":["named-marker"],"occurrences":["repeated-site"]}}
+```
+
+```bash
+Tools/scenario.sh fixture capture-marker-group MANIFEST --output "$run_root/observed"
+```
+
+Use the absolute manifest path. Fixed markers have one identity; repeated sites record separate zero-based occurrences. Read the actual per-owner marker index and statuses: accepted observations identify the world, tick, applied inputs, typed locals and assertion cursor; rejected or unreached markers are not substitute checkpoints.
+
+To inspect a raw observed point, use the exact owner directory containing `markers.json` as `INDEX`, and that owner's corresponding `worker-evidence/<case>/records` directory as `RECORDS`:
+
+```bash
+Tools/scenario.sh fixture fork-marker SITE INDEX --records RECORDS --occurrence N --output "$run_root/cut.rcm"
+```
+
+Omit `--occurrence` for a fixed marker. Supply both `--at T --applied N` for an earlier verified cursor; the recorded typed locals belong only to the exact observed cut.
+
+To materialize selected points as ordinary preparation candidates, first register the exact typed recipe and compiler-described source/case binding. Supply an absolute selection JSON file (array of rows), such as:
+
+```json
+[{"Site":"repeated-site","Occurrence":0,"Recipe":"prepared-case","Tick":null,"Applied":null}]
+```
+
+```bash
+Tools/scenario.sh fixture promote-observations OWNER INDEX --records RECORDS --selection SELECTION --output "$run_root/candidates"
+```
+
+Use null tick and applied fields for the exact named cut; an earlier cursor requires both exact numbers and a registered recipe that does not depend on unavailable marker locals. Use `"Occurrence":null` for a fixed site. Promotion reconstructs the preparation with the current recorder and emits candidate companions in the output directory under `<site>@<occurrence>/<recipe>/` (or `<site>/<recipe>/` for a fixed marker). It does not prove the original test's suffix or convert an assertion; install only verified candidates, bind their owning case and run the ordinary replacement and deterministic equivalence checks before retiring setup.
+
+For a promoted observation from a passing original case, qualify the ordinary replacement using an absolute JSON manifest (array of cases). Each row has `case`, `original` (the actual owner evidence directory), `cuts` (the parent of the exact promoted recipe directories), `markerIndex` (actual `markers.json`), `group` (the original owner's marker selection) and `markers`. Each marker binding gives `recipe`, exact reached `token` (site or site@occurrence), zero-based assertion slice bounds `start` (inclusive) and `end` (exclusive), and boolean `earlier`. The launcher derives the required assertion slices from the actual retained sequence and binds the complete original histories automatically. Do not create a separate projected evidence folder, synthesize a passing declaration or substitute another run's history. This raw qualification path requires an actually passing original; keep red observations visible and use the direct conversion path when its equivalent-red proof is applicable.
+
+```bash
+Tools/scenario.sh fixture qualify-observed QUALIFICATION --output "$run_root/restored"
+```
+
+Do not rerun a valid original capture because restored verification was interrupted. For a direct conversion, continue from its intact original capture root:
+
+```bash
+Tools/scenario.sh fixture finish-captured ORIGINAL_ROOT SUITE.CASE [SUITE.CASE ...] --output "$run_root/restored"
+```
+
+For either qualification, rerun the same command with the same exact prior output directory to resume an interruption. The launcher verifies the case, build, inputs and retained ordinary evidence before continuing an unfinished proof; it does not rerun a completed, unchanged ordinary execution. Preserve incomplete or unpinned results as unresolved rather than redraw silently. Use fresh directories for independent attempts. Keep actual run logs, private operational recovery state and proof output outside Git unless an artifact is explicitly needed as a tracked test input. Ordinary tests depend only on checkout fixtures and the current test code.
+
+### Completion
+
+Reconcile every due gameplay predicate with its ordinary executable case, fixtures, current assertion result and any unresolved conversion. Count a matched red, blocked case and unexecuted cut separately from passing results. Measure equivalent end-to-end work, including preparation, compilation, queueing, execution and retries; record ordinary test speed separately. A larger fixture count, a saved marker or a green comparator alone does not establish the required coverage or speedup.
+
+After qualified replacement, remove migration-only authors, partial conversion branches and temporary family-specific migration helpers when their last consumer is gone. Compiler discovery and conversion-patch generation are tools for converting existing source, not runtime dependencies or prerequisites for routine test execution. Retain the reusable discovery, typed capture, restore, regeneration and deterministic verification paths; retire temporary plans, one-off family generators and redundant migration evidence after their final consumer.
 
 ## Check a clean checkout
 

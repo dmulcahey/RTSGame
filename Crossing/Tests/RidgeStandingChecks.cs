@@ -160,6 +160,15 @@ namespace Crossing
         }
         internal void PatchSite(int worker,int target)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            PatchSiteSemanticCore(worker, target);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.PatchSitePreparation(tick, cursor, sha, worker, target));
+        }
+
+        private void PatchSiteSemanticCore(int worker,int target)
+        {
             using var edit = new Scenario.Edit(this);
             var w=Find(worker)!;
             var t=Find(target)!;

@@ -1015,6 +1015,9 @@
     "SCENARIOS.DuelChecks.RecordingChecks": [
       "recording-watch-prefix"
     ],
+    "SCENARIOS.ScenarioHarnessChecks.PreparationFramework": [
+      "framework-preparation-control"
+    ],
     "SHARED_ROUTE.BerthOrders": [
       "shared-route-berth-orders"
     ],

@@ -14,6 +14,16 @@ namespace Crossing
 
         internal int StageCrossingActor(int seat,Hull kind,int x,int y,bool ore=false)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageCrossingActorSemanticCore(seat, kind, x, y, ore);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageCrossingActorPreparation(tick, cursor, sha, seat, kind, x, y, ore, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageCrossingActorSemanticCore(int seat,Hull kind,int x,int y,bool ore=false)
+        {
             using var edit = new Scenario.Edit(this);
             var u = RidgeAdd(seat,kind,(x,y));
             if (RidgeStanding.Armed(kind)) u.Fire = FirePolicy.Hold;
@@ -27,6 +37,15 @@ namespace Crossing
         }
 
         internal void CutPublicSpans()
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            CutPublicSpansSemanticCore();
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CutPublicSpansPreparation(tick, cursor, sha));
+        }
+
+        private void CutPublicSpansSemanticCore()
         {
             using var edit = new Scenario.Edit(this);
             for(int i=0;i<layout.PublicCount;i++) ChangeSpan(i,false);

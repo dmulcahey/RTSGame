@@ -10,6 +10,16 @@ namespace Crossing
         // passenger records, shots and repairs use ordinary player orders.
         internal int FleetActor(int seat,Hull kind,(int X,int Y) p,int hp=0,bool loaded=false)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = FleetActorSemanticCore(seat, kind, p, hp, loaded);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FleetActorPreparation(tick, cursor, sha, seat, kind, p.X, p.Y, hp, loaded, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int FleetActorSemanticCore(int seat,Hull kind,(int X,int Y) p,int hp=0,bool loaded=false)
+        {
             using var edit = new Scenario.Edit(this);
             ShoreSite site=default;
             if(kind==Hull.Dock && !layout.Coast.TryDock(p.X,p.Y,out site)) throw new Exception("Fixture shore");
