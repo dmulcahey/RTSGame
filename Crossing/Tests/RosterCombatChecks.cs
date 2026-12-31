@@ -321,7 +321,11 @@ namespace Crossing
                     $"Ordinary hostile {operation} failed");
             }
 
-            var (game,field)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgeRoster : SweepRoster,startGameplay:false);
+            // The paired and roster controls have the same deposit survey.
+            // Each restore must validate that survey and rebuild its own occupied world.
+            var ground=pair.CheckpointTerrain.DepositGround();
+            var (game,field)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgeRoster : SweepRoster,
+                startGameplay:false,openingTerrain:ground);
             int operatorId=field.Operator;
             // Replay the live issued order and its unauthorized counterpart.
             // Isolated refusal controls share the same pre-target snapshot.
@@ -329,7 +333,7 @@ namespace Crossing
             foreach(int seat in new[]{owner,ally,neutral,rival})
             {
                 bool legal=seat==rival;
-                var d=legal ? game : Duel.RestoreState(opening);
+                var d=legal ? game : Duel.RestoreState(opening,game.Scale,ground);
                 int id=d.CivicFixture(seat,Hull.Worker,field.DoorX,field.DoorY,1);
                 var view=legal ? ShelterPacket(d,owner) : d.View(owner);
                 var actor=view.ReportedContact(operatorId)!;
@@ -395,7 +399,8 @@ namespace Crossing
             bool civic=operation==FieldOp.Dislodge;
             Require(RidgeActions.Need(d.View(owner),actor,order)!="",
                 "A stale pre-order actor could start a second operation");
-            var cut=Duel.RestoreState(before);
+            var ground=d.CheckpointTerrain.DepositGround();
+            var cut=Duel.RestoreState(before,d.Scale,ground);
             int hidden=Own(cut,rival,Hull.Base).Id;
             var absent=new Directive(Maneuver.Operate,operatorId,(int)operation,hidden);
             var missing=new Directive(Maneuver.Operate,operatorId,(int)operation,int.MaxValue);
@@ -416,7 +421,7 @@ namespace Crossing
                     Surrender=FieldReceipt(surrender),OldOwner=FieldReceipt(oldOwner),OldRival=FieldReceipt(oldRival)
                 }),5);
             },validEndReport:true);
-            var withdrawn=Duel.RestoreState(before);
+            var withdrawn=Duel.RestoreState(before,d.Scale,ground);
             var march=new Directive(Maneuver.March,operatorId,actor.X,actor.Y);
             Scenario.Situation.CompareDirect(field.Id,field,withdrawn,"controller-withdrawal",() =>
             {
@@ -436,7 +441,8 @@ namespace Crossing
             if(civic)
                 using(Scenario.TimedGameplay(d,"field-pending"))
                     Advance(d,d.Config.CaptureTicks-1);
-            var changed=trace.Capture().Fork(d.Tick);
+            var pending=trace.Capture().Timeline;
+            var changed=pending.Open(pending.At(d.Tick),ground).VerifiedGame;
             Scenario.Situation.CompareDirect(field.Id,field,changed,"newly-neutral",() =>
             {
                 changed.StageFieldTruce(owner,rival);
@@ -462,9 +468,10 @@ namespace Crossing
                     $"{operation} did not affect a legal enemy");
             }
             using var verification=Scenario.TimingVerification();
-            var replay=RecordedMatch.Read(trace.Capture().Encode());
-            replay.Verify();
-            Require(d.SaveState().SequenceEqual(replay.Fork(d.Tick).SaveState()),
+            var replay=RecordedMatch.Read(trace.Capture().Encode(),d.Scale,out var verified,openingTerrain:ground);
+            Scenario.VerifyHistory(replay,null,verified);
+            var atEnd=replay.Timeline.Open(replay.Timeline.At(d.Tick),verified);
+            Require(d.SaveState().SequenceEqual(atEnd.VerifiedGame.SaveState()),
                 $"{operation} vs seat {rival} changed on replay");
         }
 
