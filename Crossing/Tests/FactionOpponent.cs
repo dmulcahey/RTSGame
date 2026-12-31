@@ -17,6 +17,16 @@ namespace Crossing
 
         internal int StageServiceSite(int seat,Hull kind,(int X,int Y) point)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageServiceSiteSemanticCore(seat, kind, point);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageServiceSitePreparation(tick, cursor, sha, seat, kind, point.X, point.Y, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageServiceSiteSemanticCore(int seat,Hull kind,(int X,int Y) point)
+        {
             using var edit = new Scenario.Edit(this);
             var actor=RidgeAdd(seat,kind,point);
             if (RidgeDesigns.Building(kind)) RefreshBuildings();

@@ -34,6 +34,16 @@ namespace Crossing
         // approach, independent of the result of any navigation query.
         internal RidgeSite FrontierDepot(int seat)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = FrontierDepotSemanticCore(seat);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FrontierDepotPreparation(tick, cursor, sha, seat, __semanticResult.Id, __semanticResult.Seat, __semanticResult.Kind, __semanticResult.X, __semanticResult.Y, __semanticResult.Heading, __semanticResult.HalfX, __semanticResult.HalfY, __semanticResult.LocalHalfX, __semanticResult.LocalHalfY));
+            return __semanticResult;
+        }
+
+        private RidgeSite FrontierDepotSemanticCore(int seat)
+        {
             using var edit=new Scenario.Edit(this);
             var map=CurrentPassages;
             var home=SiteOf(units.First(u=>u.Seat==seat && u.Kind==Hull.Base && u.Health>0));

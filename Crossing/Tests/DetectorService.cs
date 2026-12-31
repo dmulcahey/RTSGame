@@ -12,6 +12,16 @@ namespace Crossing
         // outward X bearing also used by ReplayCause and every range probe.
         internal (int Hidden,int Emitter,int Eye,int Guard) WatchEdge(int seat)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = WatchEdgeSemanticCore(seat);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.WatchEdgePreparation(tick, cursor, sha, seat, __semanticResult.Hidden, __semanticResult.Emitter, __semanticResult.Eye, __semanticResult.Guard));
+            return __semanticResult;
+        }
+
+        private (int Hidden,int Emitter,int Eye,int Guard) WatchEdgeSemanticCore(int seat)
+        {
             using var edit = new Scenario.Edit(this);
             int dir = seat == 0 ? -1 : 1;
             const int lateral=3000, gun=8000;

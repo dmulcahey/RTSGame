@@ -62,6 +62,16 @@ namespace Crossing
         // home, grid, paid ticket, emergence and orders use ordinary play.
         internal int StageConvoy(int seat,Hull kind,Func<RidgeSite,RidgeSite>? exact=null)
         {
+            var __semanticPoint = exact == null ? Scenario.SemanticSetup.Before(this) : null;
+            var __semanticResult = StageConvoySemanticCore(seat, kind, exact);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageConvoyPreparation(tick, cursor, sha, seat, kind, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageConvoySemanticCore(int seat,Hull kind,Func<RidgeSite,RidgeSite>? exact=null)
+        {
             using var edit = new Scenario.Edit(this);
             study[seat].Branch=seat+1;
             Hull host=kind==Hull.Procession ? Hull.Substation : Hull.Crane;

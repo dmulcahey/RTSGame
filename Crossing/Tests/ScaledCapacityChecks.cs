@@ -27,6 +27,16 @@ namespace Crossing
         // Use regular commands for admission, priority, refunds and studies.
         internal int[] CapacityFixture(int seat, Hull role, int count)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = CapacityFixtureSemanticCore(seat, role, count);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CapacityFixturePreparation(tick, cursor, sha, seat, role, count, (int[])__semanticResult.Clone()));
+            return __semanticResult;
+        }
+
+        private int[] CapacityFixtureSemanticCore(int seat, Hull role, int count)
+        {
             using var edit = new Scenario.Edit(this);
             int sign = seat == 0 ? -1 : 1;
             var ids = new int[count];

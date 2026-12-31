@@ -9,6 +9,15 @@ namespace Crossing
     {
         internal void FundSiteBid()
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            FundSiteBidSemanticCore();
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.FundSiteBidPreparation(tick, cursor, sha));
+        }
+
+        private void FundSiteBidSemanticCore()
+        {
             using var edit=new Scenario.Edit(this);
             stock[0]=Config.Price(Hull.Depot)+Config.Price(Hull.Tower);
             rare[0]=Config.RareCost(Hull.Depot)+Config.RareCost(Hull.Tower);

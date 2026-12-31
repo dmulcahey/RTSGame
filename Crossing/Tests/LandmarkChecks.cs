@@ -15,6 +15,16 @@ namespace Crossing
         // Movement, occupation, grid allocation and all orders use the game.
         internal int StageLandmarkActor(int seat, Hull kind, int x, int y)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageLandmarkActorSemanticCore(seat, kind, x, y);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.ActorPreparation(tick, cursor, sha, seat, kind, x, y, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageLandmarkActorSemanticCore(int seat, Hull kind, int x, int y)
+        {
             using var edit = new Scenario.Edit(this);
             if (RidgeStats.Mobile(kind))
             {
@@ -37,6 +47,15 @@ namespace Crossing
         }
 
         internal void StageProjectCharter(int seat, int branch)
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageProjectCharterSemanticCore(seat, branch);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CharterPreparation(tick, cursor, sha, seat, branch));
+        }
+
+        private void StageProjectCharterSemanticCore(int seat, int branch)
         {
             using var edit = new Scenario.Edit(this);
             study[seat].Branch = branch;

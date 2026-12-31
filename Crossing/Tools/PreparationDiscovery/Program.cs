@@ -1,0 +1,653 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Xml.Linq;
+using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
+
+static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+static string Type(ISymbol symbol) => symbol is ILocalSymbol local ? local.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) : "?";
+static string Upper(string s) => char.ToUpperInvariant(s[0])+s[1..];
+static string ScalarType(ITypeSymbol type) => type.SpecialType switch
+{ SpecialType.System_Int32=>"int",SpecialType.System_Boolean=>"bool",_=>type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) };
+static int Line(SyntaxNode node) => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+static IMethodSymbol? Method(SemanticModel model, InvocationExpressionSyntax call) => CompilerFacts.Symbol(model,call).Symbol as IMethodSymbol;
+static bool IsSimple(ITypeSymbol type) => type.SpecialType is SpecialType.System_Int32 or SpecialType.System_Boolean || type.TypeKind == TypeKind.Enum ||
+    type is INamedTypeSymbol named && named.IsTupleType && named.TupleElements.All(e => IsSimple(e.Type));
+if(args.Length is <1 or >2) throw new ArgumentException("usage: Discovery <Crossing repository root>");
+var root=Path.GetFullPath(args[0]); var tests=Path.Combine(root,"Crossing","Tests");
+var sources = new SortedSet<string>(Directory.EnumerateFiles(tests,"*.cs"), StringComparer.Ordinal);
+foreach(var attr in XDocument.Load(Path.Combine(tests,"CheckSources.props")).Descendants("Compile").Attributes("Include"))
+{
+    var p=Path.GetFullPath(Path.Combine(tests,attr.Value));
+    if(Path.GetFileName(p).Contains('*')) foreach(var f in Directory.EnumerateFiles(Path.GetDirectoryName(p)!,Path.GetFileName(p))) sources.Add(f);
+    else sources.Add(p);
+}
+var parse=new CSharpParseOptions(LanguageVersion.CSharp9,preprocessorSymbols:new[]{"CROSSING_CHECKS","NET","NET11_0","NETCOREAPP"});
+if(args.Length==2)
+{
+    var overlayTests=Path.Combine(args[1],"Crossing","Tests");
+    if(Directory.Exists(overlayTests))
+        foreach(var f in Directory.EnumerateFiles(overlayTests,"*.cs"))
+            sources.Add(Path.Combine(tests,Path.GetFileName(f)));
+}
+var trees=sources.Select(f=> {
+    string overlay=args.Length==2?Path.Combine(args[1],Path.GetRelativePath(root,f)):"";
+    return CSharpSyntaxTree.ParseText(File.ReadAllText(File.Exists(overlay)?overlay:f),parse,path:f);
+}).ToArray();
+var refs=((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator).Where(p=>!p.Contains("Microsoft.CodeAnalysis")).Select(p=>MetadataReference.CreateFromFile(p));
+var compilation=CSharpCompilation.Create("Crossing.Discovery",trees,refs,new CSharpCompilationOptions(OutputKind.ConsoleApplication,nullableContextOptions:NullableContextOptions.Enable));
+var errors=compilation.GetDiagnostics().Where(d=>d.Severity==DiagnosticSeverity.Error).ToArray();
+if(errors.Length!=0){foreach(var e in errors.Take(12)) Console.Error.WriteLine(e); throw new InvalidOperationException($"Compilation has {errors.Length} errors; no semantic claims.");}
+// The runtime generated switches and compiler admission use one typed
+// operation catalogue. A name without its exact resolved signature is
+// never accepted, and a nullable delegate is admitted only as literal null.
+using var catalogue=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"Crossing","Tools","preparation_operations.json")));
+var operations=catalogue.RootElement.GetProperty("operations").EnumerateArray().ToDictionary(r=>r.GetProperty("helper").GetString()!,StringComparer.Ordinal);
+bool SupportedMethod(IMethodSymbol? method)
+{
+    if(method==null || method.ContainingType.ToDisplayString()!="Crossing.Duel" ||
+       !operations.TryGetValue(method.Name,out var row))return false;
+    var signature=row.GetProperty("signature");
+    var parameters=signature.GetProperty("parameters").EnumerateArray().ToArray();
+    return method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)==signature.GetProperty("returnType").GetString()
+        && parameters.Length==method.Parameters.Length
+        && parameters.Zip(method.Parameters,(expected,actual)=>actual.RefKind==RefKind.None &&
+            expected.GetProperty("name").GetString()==actual.Name &&
+            expected.GetProperty("type").GetString()==actual.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).All(same=>same);
+}
+bool SupportedCall(SemanticModel model,InvocationExpressionSyntax call)
+{
+    var method=Method(model,call);
+    if(!SupportedMethod(method))return false;
+    var row=operations[method!.Name];
+    if(CompilerFacts.Operation(model,call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation invocation)return false;
+    var args=row.GetProperty("arguments").EnumerateArray().ToArray();
+    for(int i=0;i<args.Length;i++)
+        if(args[i].TryGetProperty("nullOnly",out var flag) && flag.GetBoolean() &&
+           !invocation.Arguments.Any(a=>a.Parameter?.Ordinal==i && a.Value.ConstantValue.HasValue && a.Value.ConstantValue.Value==null))
+            return false;
+    return true;
+}
+var duelType=compilation.GetTypeByMetadataName("Crossing.Duel") ?? throw new InvalidDataException("Missing operation owner.");
+foreach(var row in operations)
+    if(duelType.GetMembers(row.Key).OfType<IMethodSymbol>().Count(SupportedMethod)!=1)
+        throw new InvalidDataException("Catalogue signature differs from compiled helper: "+row.Key);
+string[] openings={"DeployedMatch","Match","ScaleBattle","Open","CrossingMatch","DeployedFieldDeck","ProjectRoad","OpenCrossingSettlement","CapacityGame","AdminEconomy"};
+bool ReturnsGame(ITypeSymbol type) => type.ToDisplayString()=="Crossing.Duel" ||
+    type is INamedTypeSymbol tuple && tuple.IsTupleType && tuple.TupleElements.Count(e=>e.Type.ToDisplayString()=="Crossing.Duel")==1;
+var all = new List<object>();
+var loopDomains = new List<object>();
+var phaseMarkers = new List<object>();
+var earlyFrontiers = new List<object>();
+var markers = new List<object>();
+var semanticHelpers = new List<object>();
+var methodInventory = new List<object>();
+var callers = new Dictionary<IMethodSymbol,List<object>>(SymbolEqualityComparer.Default);
+foreach(var t in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
+{
+    var m=CompilerFacts.Model(compilation,t);
+    foreach(var call in CompilerFacts.Tree(t).Invocations)
+    {
+        var target=Method(m,call);
+        if(target==null || target.ContainingType.ToDisplayString()!="Crossing.DuelChecks") continue;
+        var owner=call.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault();
+        if(owner==null)continue;
+        var loops=call.Ancestors().OfType<ForEachStatementSyntax>().Select(l=>new {variable=l.Identifier.ValueText,domain=l.Expression.ToString()}).ToArray();
+        var forLoops=call.Ancestors().OfType<ForStatementSyntax>().Select(l=>l.ToString().Split('{')[0]).ToArray();
+        var callArgs=call.ArgumentList.Arguments.Select(a=> {
+            var constant=m.GetConstantValue(a.Expression);
+            return new {expression=a.Expression.ToString(),type=CompilerFacts.Type(m,a.Expression).Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                symbol=CompilerFacts.Symbol(m,a.Expression).Symbol?.ToDisplayString(),constant=constant.HasValue,
+                constantValue=constant.HasValue?constant.Value:null};});
+        var context=owner.ToString();
+        var item=new {path=Path.GetRelativePath(root,t.FilePath),owner=owner.Identifier.ValueText,line=Line(call),anchor=call.ToString(),anchorSha256=Hash(call.ToString()),ownerSha256=Hash(context),arguments=callArgs,loops,forLoops};
+        if(!callers.TryGetValue(target,out var items))callers[target]=items=new List<object>();
+        items.Add(item);
+    }
+}
+// Full test symbol graph, including yielded or array-stored method groups.
+// Dynamic delegate invokes are recorded as barriers, not falsely resolved.
+var graphNodes=new Dictionary<string,object>();
+var graphEdges=new List<object>();
+string SymbolId(IMethodSymbol method)
+{
+    var loc=method.DeclaringSyntaxReferences.FirstOrDefault();
+    return method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)+"@"+
+        (loc==null?"metadata":Path.GetRelativePath(root,loc.SyntaxTree.FilePath)+":"+loc.Span.Start);
+}
+foreach(var sourceTree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
+{
+    var sem=CompilerFacts.Model(compilation,sourceTree); var syntax=sourceTree.GetRoot();
+    foreach(var node in CompilerFacts.Tree(sourceTree).Callables)
+    {
+        var symbol=node is MethodDeclarationSyntax methodNode?sem.GetDeclaredSymbol(methodNode):
+            sem.GetDeclaredSymbol((LocalFunctionStatementSyntax)node);
+        if(symbol is not IMethodSymbol owner)continue;
+        string ownerId=SymbolId(owner);
+        graphNodes[ownerId]=new{id=ownerId,name=owner.Name,declaringType=owner.ContainingType.ToDisplayString(),
+            path=Path.GetRelativePath(root,sourceTree.FilePath),line=Line(node),anchorSha256=Hash(node.ToString())};
+        if(node is LocalFunctionStatementSyntax && node.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault() is {} outer &&
+            sem.GetDeclaredSymbol(outer) is IMethodSymbol outerSymbol)
+            graphEdges.Add(new{from=SymbolId(outerSymbol),to=ownerId,kind="lexically-declared-local-function",anchor=owner.Name,line=Line(node),targetType=owner.ContainingType.ToDisplayString(),dynamicDispatch=false});
+        foreach(var child in CompilerFacts.Tree(sourceTree).Owned[node])
+        {
+            IMethodSymbol? target=null; string kind;
+            if(child is InvocationExpressionSyntax invocation){target=Method(sem,invocation);kind="invocation";}
+            else
+            {
+                if(child.Parent is InvocationExpressionSyntax call && call.Expression==child || child.Parent is MemberAccessExpressionSyntax access && access.Name==child)continue;
+                target=CompilerFacts.Symbol(sem,child).Symbol as IMethodSymbol;kind="method-group-reference";
+            }
+            if(target==null)continue;
+            bool dynamic=target.MethodKind==MethodKind.DelegateInvoke || target.IsVirtual || target.IsAbstract || target.ContainingType.TypeKind==TypeKind.Interface;
+            bool testTarget=target.DeclaringSyntaxReferences.Any(r=>Path.GetDirectoryName(r.SyntaxTree.FilePath)==tests);
+            bool opening=ReturnsGame(target.ReturnType) && openings.Contains(target.Name) &&
+                target.ContainingType.ToDisplayString() is "Crossing.Scenario" or "Crossing.DuelChecks";
+            if(!testTarget && !dynamic && !opening)continue;
+            graphEdges.Add(new{from=ownerId,to=SymbolId(target),kind=opening?"fresh-world-factory":kind,anchor=child.ToString(),line=Line(child),
+                targetType=target.ContainingType.ToDisplayString(),dynamicDispatch=dynamic});
+        }
+    }
+}
+foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
+{
+    var model=CompilerFacts.Model(compilation,tree); var text=tree.GetText();
+    foreach(var method in CompilerFacts.Tree(tree).Methods)
+    {
+        if(method.Body is {} operationBody && method.Modifiers.Any(SyntaxKind.InternalKeyword) &&
+           !method.Modifiers.Any(SyntaxKind.StaticKeyword) && model.GetDeclaredSymbol(method) is { } operation &&
+           operation.ContainingType.ToDisplayString()=="Crossing.Duel" && operation.ReturnType.SpecialType is SpecialType.System_Int32 or SpecialType.System_Void &&
+           operation.Parameters.All(p=>p.RefKind==RefKind.None && IsSimple(p.Type)) &&
+           CompilerFacts.Creations(operationBody).Count(o=>o.Type.ToString()=="Scenario.Edit")==1)
+        {
+            string signature=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(method.SpanStart,operationBody.OpenBraceToken.SpanStart)).TrimEnd();
+            semanticHelpers.Add(new {helper=method.Identifier.ValueText,signature,path=Path.GetRelativePath(root,tree.FilePath),
+                sourceSha256=Hash(text.ToString()),methodAnchorSha256=Hash(text.ToString(method.Span)),
+                returnType=operation.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                parameters=operation.Parameters.Select(p=>new {name=p.Name,type=p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})});
+        }
+        if(method.Body is not {} body || method.ReturnType.ToString()!="void" || !method.Modifiers.Any(SyntaxKind.StaticKeyword))continue;
+        var declaration=model.GetDeclaredSymbol(method);
+        if(declaration!=null)
+        {
+            var calls=CompilerFacts.Calls(body).Select(call=>new {name=Method(model,call)?.Name,type=Method(model,call)?.ContainingType.ToDisplayString(),anchor=call.ToString(),line=Line(call),supported=SupportedCall(model,call)}).ToArray();
+            methodInventory.Add(new {name=method.Identifier.ValueText,declaringType=declaration.ContainingType.ToDisplayString(),path=Path.GetRelativePath(root,tree.FilePath),line=Line(method),anchorSha256=Hash(method.ToString()),parameters=declaration.Parameters.Select(p=>new {name=p.Name,type=p.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}),
+                parameterKinds=declaration.Parameters.Select(p=>p.Type.TypeKind.ToString()),
+                callers=callers.TryGetValue(declaration,out var foundCallers)?foundCallers:new List<object>(),
+                openingCalls=calls.Where(c=>openings.Contains(c.name??"")).Select(c=>new {c.name,c.type,c.anchor,c.line}),
+                fixtureCalls=calls.Where(c=>c.supported).Select(c=>new {c.name,c.type,c.anchor,c.line})});
+        }
+        // Extract exact independent fresh-world loop bodies; observations
+        // alone do not establish safe phase aliases or retire source assertions.
+        foreach(var block in CompilerFacts.Blocks(body))
+        {
+            if(block.Parent is not (ForEachStatementSyntax or ForStatementSyntax))continue;
+            if(block.Statements.Count==0)continue;
+            var flow=CompilerFacts.Flow(model,block.Statements.First(),block.Statements.Last());
+            if(flow?.Succeeded!=true)continue;
+            var worlds=block.Statements.OfType<LocalDeclarationStatementSyntax>()
+                .SelectMany(st=>st.Declaration.Variables)
+                .Where(v=>model.GetDeclaredSymbol(v) is ILocalSymbol l && l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel")
+                .Select(v=>new{variable=v.Identifier.ValueText,source=v.Initializer?.Value.ToString(),
+                    opening=v.Initializer?.Value is InvocationExpressionSyntax call && Method(model,call) is {} target ? target.ToDisplayString():null})
+                .Where(v=>v.opening!=null).ToArray();
+            if(worlds.Length==0)continue;
+            string Header(SyntaxNode n)=>n switch
+            {
+                ForEachStatementSyntax f=>f.ToString().Split('\n')[0].Trim(),
+                ForStatementSyntax f=>f.ToString().Split('\n')[0].Trim(),
+                _=>throw new InvalidOperationException()
+            };
+            var enclosing=block.Ancestors().Where(n=>n is ForEachStatementSyntax or ForStatementSyntax).Reverse().Select(Header).ToArray();
+            var jumps=block.DescendantNodes().Where(n=>n is ContinueStatementSyntax or BreakStatementSyntax or ReturnStatementSyntax or GotoStatementSyntax)
+                .Select(n=>new{kind=n.Kind().ToString(),offset=n.SpanStart-block.SpanStart,anchor=n.ToString(),target=n.Ancestors().FirstOrDefault(x=>x is ForEachStatementSyntax or ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or SwitchStatementSyntax)==block.Parent}).ToArray();
+            loopDomains.Add(new{path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,
+                declaringType=declaration?.ContainingType.ToDisplayString(),line=Line(block),anchor=block.ToFullString(),
+                anchorSha256=Hash(block.ToFullString()),methodSha256=Hash(method.ToString()),enclosing,worlds,jumps,
+                inputs=flow.DataFlowsIn.Select(sym=>new{name=sym.Name,type=Type(sym),
+                    declaration=sym.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax().ToString(),scalar=sym is ILocalSymbol l && IsSimple(l.Type)}),
+                liveOut=flow.DataFlowsOut.Select(sym=>new{name=sym.Name,type=Type(sym)})});
+        }
+        // Fresh factory-return frontier inside arbitrary nested
+        // statement blocks. The next mutation selects the world through
+        // compiler symbol identity; multiple worlds are not merged.
+        foreach(var phase in CompilerFacts.Blocks(body,true))
+        {
+            var stmts=phase.Statements;
+            for(int idx=0;idx<stmts.Count-1;idx++)
+            {
+                var prior=stmts[idx];var next=stmts[idx+1];
+                var targetGames=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                string? factory=null;
+                bool Ordinary(IMethodSymbol m,InvocationExpressionSyntax call)
+                {
+                    if(CompilerFacts.Operation(model,call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation op)return false;
+                    return !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" && (!arg.Value.ConstantValue.HasValue || arg.Value.ConstantValue.Value is not false));
+                }
+                if(prior is LocalDeclarationStatementSyntax or ExpressionStatementSyntax)
+                {
+                    var declared=CompilerFacts.Flow(model,prior)?.VariablesDeclared.OfType<ILocalSymbol>()
+                        .Where(l=>l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray() ?? Array.Empty<ILocalSymbol>();
+                    var openCalls=CompilerFacts.Calls(prior,true)
+                        .Where(call=>Method(model,call) is {} m && m.ContainingType.ToDisplayString()=="Crossing.DuelChecks" &&
+                        (m.Name is "DeployedMatch" or "Match" or "CrossingMatch" or "DeployedFieldDeck" or "ProjectRoad" or "OpenCrossingSettlement") &&
+                        ReturnsGame(m.ReturnType) && Ordinary(m,call)).ToArray();
+                    if(declared.Length==1 && openCalls.Length==1)
+                    {
+                        targetGames.Add(declared[0]);factory=Method(model,openCalls[0])!.Name;
+                    }
+                }
+                // Explicit paired Ready is allowed only as the exact
+                // immediate admission of a newly opened ordinary world.
+                if(factory==null && idx>0 && prior is ExpressionStatementSyntax {Expression:InvocationExpressionSyntax assertion} &&
+                    Method(model,assertion)?.Name=="Require" && assertion.ArgumentList.Arguments.Count>=1)
+                {
+                    var priorFlow=CompilerFacts.Flow(model,stmts[idx-1]);
+                    var declared=priorFlow?.VariablesDeclared.OfType<ILocalSymbol>().Where(l=>l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray() ?? Array.Empty<ILocalSymbol>();
+                    var open=stmts[idx-1].DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Where(call=>Method(model,call) is {} m &&
+                        m.ContainingType.ToDisplayString()=="Crossing.Scenario" && m.Name=="Open" && Ordinary(m,call)).ToArray();
+                    if(declared.Length==1 && open.Length==1)
+                    {
+                        var g=declared[0];
+                        IEnumerable<ExpressionSyntax> Terms(ExpressionSyntax e) => e is BinaryExpressionSyntax binary && binary.IsKind(SyntaxKind.LogicalAndExpression)
+                            ? Terms(binary.Left).Concat(Terms(binary.Right)) : new[]{e};
+                        var terms=Terms(assertion.ArgumentList.Arguments[0].Expression).ToArray();var seats=new List<int>();bool valid=true;
+                        foreach(var term in terms)
+                        {
+                            if(term is InvocationExpressionSyntax ready && Method(model,ready)?.Name=="Apply" &&
+                                ready.Expression is MemberAccessExpressionSyntax member && SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,member.Expression).Symbol,g) &&
+                                ready.ArgumentList.Arguments.Count==2 && model.GetConstantValue(ready.ArgumentList.Arguments[0].Expression) is {HasValue:true,Value:int seat} &&
+                                CompilerFacts.Symbol(model,ready.ArgumentList.Arguments[1].Expression).Symbol is {} order && order.Name=="Ready")
+                                seats.Add(seat);
+                            else if(term is MemberAccessExpressionSyntax allReady && allReady.Name.Identifier.ValueText=="AllActiveSeatsReady" &&
+                                SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,allReady.Expression).Symbol,g)){}
+                            else valid=false;
+                        }
+                        if(valid && seats.SequenceEqual(new[]{0,1})) {targetGames.Add(g);factory="ordinary-paired-ready";}
+                    }
+                }
+                if(targetGames.Count!=1 || factory==null)continue;
+                var gameSymbol=targetGames.Single();
+                if(model.LookupSymbols(next.SpanStart,name:gameSymbol.Name).Count(sym=>SymbolEqualityComparer.Default.Equals(sym,gameSymbol))!=1)continue;
+                var flow=CompilerFacts.Flow(model,stmts.First(),prior);if(flow?.Succeeded!=true)continue;
+                var after=stmts.Skip(idx+1).SelectMany(x=>CompilerFacts.Names(x,true)).ToArray();
+                var symbols=after.Select(n=>CompilerFacts.Symbol(model,n).Symbol).Where(sym=>sym is ILocalSymbol || sym is IParameterSymbol)
+                    .Distinct(SymbolEqualityComparer.Default).Where(sym=>sym!=null && !SymbolEqualityComparer.Default.Equals(sym,gameSymbol) &&
+                      model.LookupSymbols(next.SpanStart,name:sym!.Name).Any(x=>SymbolEqualityComparer.Default.Equals(x,sym)) &&
+                      (sym is IParameterSymbol || sym!.DeclaringSyntaxReferences.Any(r=>r.Span.Start<prior.Span.End))).ToArray();
+                var fields=new List<object>();var omitted=new List<object>();var usedNames=new HashSet<string>();
+                void Flatten(string name,string expr,ITypeSymbol ty)
+                {
+                    if(ty is INamedTypeSymbol tuple && tuple.IsTupleType){foreach(var e in tuple.TupleElements)Flatten(name+Upper(e.Name),expr+"."+e.Name,e.Type);}
+                    else if(usedNames.Add(name))fields.Add(new{name,type=ScalarType(ty),expression=expr});
+                    else omitted.Add(new{name,reason="colliding scalar projection"});
+                }
+                foreach(var sym in symbols)
+                {
+                    if(sym==null)continue;var ty=sym is ILocalSymbol l?l.Type:((IParameterSymbol)sym).Type;
+                    if(IsSimple(ty)){Flatten(Upper(sym.Name),sym.Name,ty);continue;}
+                    var uses=after.Where(n=>SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,n).Symbol,sym)).ToArray();
+                    var props=new SortedDictionary<string,ITypeSymbol>();bool pure=true;
+                    foreach(var use in uses)
+                    {
+                        if(use.Parent is not MemberAccessExpressionSyntax member || member.Expression!=use ||
+                           CompilerFacts.Type(model,member).Type is not {} mt || !IsSimple(mt) ||
+                           member.Parent is AssignmentExpressionSyntax assign && assign.Left==member)
+                        {pure=false;break;}
+                        props[member.Name.ToString()]=mt;
+                    }
+                    if(pure && props.Count>0)foreach(var prop in props)Flatten(Upper(sym.Name)+Upper(prop.Key),sym.Name+"."+prop.Key,prop.Value);
+                    else omitted.Add(new{name=sym.Name,reason=ty.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)});
+                }
+                int sourceStart=text.Lines.GetLineFromPosition(prior.SpanStart).Start;
+                string anchor=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,prior.FullSpan.End));
+                string token=Hash((declaration?.ToDisplayString()??method.Identifier.ValueText)+":"+prior.ToString()+":"+prior.SpanStart)[..12];
+                earlyFrontiers.Add(new{factory,path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,declaringType=declaration?.ContainingType.ToDisplayString(),
+                    site="early-"+method.Identifier.ValueText.ToLowerInvariant()+"-"+token,line=Line(prior),game=gameSymbol.Name,anchor,
+                    ownerSymbol=declaration is null?null:SymbolId(declaration),sourceSha256=Hash(text.ToString()),
+                    anchorSha256=Hash(anchor),outputs=fields,omitted,liveAfterCompleteWithinBlock=omitted.Count==0,
+                    nextMutation=next.ToString(),enclosing=phase.Ancestors().Where(n=>n is ForEachStatementSyntax or ForStatementSyntax or ForEachVariableStatementSyntax or WhileStatementSyntax or DoStatementSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)
+                       .Select(n=>n.ToString().Split('\n')[0].Trim()).Reverse(),
+                    qualification="earliest fresh-world frontier; source admission/phase proof still required"});
+            }
+        }
+        // Exact per-world observation points inside arbitrary nested
+        // statement blocks. The next mutation selects the world through
+        // compiler symbol identity; multiple worlds are not merged.
+        foreach(var phase in CompilerFacts.Blocks(body,true))
+        {
+            var stmts=phase.Statements;
+            for(int idx=0;idx<stmts.Count-1;idx++)
+            {
+                var prior=stmts[idx];var next=stmts[idx+1];
+                if(prior is not ExpressionStatementSyntax { Expression:InvocationExpressionSyntax assertion } ||
+                    Method(model,assertion)?.Name!="Require")continue;
+                if(next is not (LocalDeclarationStatementSyntax or ExpressionStatementSyntax))continue;
+                var targetGames=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                foreach(var call in CompilerFacts.Calls(next,true))
+                {
+                    var target=Method(model,call);if(target==null)continue;
+                    ISymbol? game=null;
+                    if(target.ContainingType.ToDisplayString()=="Crossing.Duel" && call.Expression is MemberAccessExpressionSyntax access &&
+                       (target.Name is "Apply" or "Step" || SupportedCall(model,call)))
+                        game=CompilerFacts.Symbol(model,access.Expression).Symbol;
+                    else if(target.Name is "Order" or "Advance" or "March" or "Until")
+                        game=call.ArgumentList.Arguments.Select(a=>CompilerFacts.Symbol(model,a.Expression).Symbol)
+                          .FirstOrDefault(sym=>sym is ILocalSymbol loc && loc.Type.ToDisplayString()=="Crossing.Duel" || sym is IParameterSymbol par && par.Type.ToDisplayString()=="Crossing.Duel");
+                    if(game is ILocalSymbol || game is IParameterSymbol)targetGames.Add(game);
+                }
+                if(targetGames.Count!=1)continue;
+                var gameSymbol=targetGames.Single();
+                if(model.LookupSymbols(prior.Span.End,name:gameSymbol.Name).Count(sym=>SymbolEqualityComparer.Default.Equals(sym,gameSymbol))!=1)continue;
+                var flow=CompilerFacts.Flow(model,stmts.First(),prior);if(flow?.Succeeded!=true)continue;
+                var after=stmts.Skip(idx+1).SelectMany(x=>CompilerFacts.Names(x,true)).ToArray();
+                var symbols=after.Select(n=>CompilerFacts.Symbol(model,n).Symbol).Where(sym=>sym is ILocalSymbol || sym is IParameterSymbol)
+                    .Distinct(SymbolEqualityComparer.Default).Where(sym=>sym!=null && !SymbolEqualityComparer.Default.Equals(sym,gameSymbol) &&
+                      model.LookupSymbols(prior.Span.End,name:sym!.Name).Any(x=>SymbolEqualityComparer.Default.Equals(x,sym)) &&
+                      (sym is IParameterSymbol || sym!.DeclaringSyntaxReferences.Any(r=>r.Span.Start<prior.SpanStart))).ToArray();
+                var fields=new List<object>();var omitted=new List<object>();var usedNames=new HashSet<string>();
+                void Flatten(string name,string expr,ITypeSymbol ty)
+                {
+                    if(ty is INamedTypeSymbol tuple && tuple.IsTupleType){foreach(var e in tuple.TupleElements)Flatten(name+Upper(e.Name),expr+"."+e.Name,e.Type);}
+                    else if(usedNames.Add(name))fields.Add(new{name,type=ScalarType(ty),expression=expr});
+                    else omitted.Add(new{name,reason="colliding scalar projection"});
+                }
+                foreach(var sym in symbols)
+                {
+                    if(sym==null)continue;var ty=sym is ILocalSymbol l?l.Type:((IParameterSymbol)sym).Type;
+                    if(IsSimple(ty)){Flatten(Upper(sym.Name),sym.Name,ty);continue;}
+                    var uses=after.Where(n=>SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,n).Symbol,sym)).ToArray();
+                    var props=new SortedDictionary<string,ITypeSymbol>();bool pure=true;
+                    foreach(var use in uses)
+                    {
+                        if(use.Parent is not MemberAccessExpressionSyntax member || member.Expression!=use ||
+                           CompilerFacts.Type(model,member).Type is not {} mt || !IsSimple(mt) ||
+                           member.Parent is AssignmentExpressionSyntax assign && assign.Left==member)
+                        {pure=false;break;}
+                        props[member.Name.ToString()]=mt;
+                    }
+                    if(pure && props.Count>0)foreach(var prop in props)Flatten(Upper(sym.Name)+Upper(prop.Key),sym.Name+"."+prop.Key,prop.Value);
+                    else omitted.Add(new{name=sym.Name,reason=ty.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)});
+                }
+                int sourceStart=text.Lines.GetLineFromPosition(prior.SpanStart).Start;
+                string anchor=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,prior.FullSpan.End));
+                string token=Hash((declaration?.ToDisplayString()??method.Identifier.ValueText)+":"+prior.ToString()+":"+prior.SpanStart)[..12];
+                phaseMarkers.Add(new{path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,declaringType=declaration?.ContainingType.ToDisplayString(),
+                    site="phase-"+method.Identifier.ValueText.ToLowerInvariant()+"-"+token,line=Line(prior),game=gameSymbol.Name,anchor,
+                    ownerSymbol=declaration is null?null:SymbolId(declaration),sourceSha256=Hash(text.ToString()),
+                    anchorSha256=Hash(anchor),outputs=fields,omitted,liveAfterCompleteWithinBlock=omitted.Count==0,
+                    nextMutation=next.ToString(),enclosing=phase.Ancestors().Where(n=>n is ForEachStatementSyntax or ForStatementSyntax or ForEachVariableStatementSyntax or WhileStatementSyntax or DoStatementSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)
+                       .Select(n=>n.ToString().Split('\n')[0].Trim()).Reverse(),
+                    qualification="observation-only exact next-world marker; earlier original assertions remain live"});
+            }
+        }
+        var statements=body.Statements;
+        // Observation-only markers split no assertions. Restrict to
+        // top-level assertion exits immediately preceding an actual mutation,
+        // exactly one known Duel symbol, no game reassignment/fork. A marker
+        // records the current cursor/tick; it does not prove suffix isolation.
+        if(declaration!=null && statements.Count>2)
+        {
+            var gameSymbols=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            foreach(var parameter in declaration.Parameters.Where(p=>p.Type.ToDisplayString()=="Crossing.Duel"))gameSymbols.Add(parameter);
+            foreach(var local in CompilerFacts.Variables(body))
+                if(model.GetDeclaredSymbol(local) is ILocalSymbol symbol && symbol.Type.ToDisplayString()=="Crossing.Duel")gameSymbols.Add(symbol);
+            if(gameSymbols.Count==1)
+            {
+                var g=gameSymbols.Single();
+                bool reassigned=body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a=>SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,a.Left).Symbol,g));
+                if(!reassigned)
+                    for(int i=1;i<statements.Count-1;i++)
+                    {
+                        var st=statements[i]; var next=statements[i+1];
+                        if(st is not ExpressionStatementSyntax {Expression:InvocationExpressionSyntax assertion} ||
+                           Method(model,assertion)?.Name!="Require")continue;
+                        if(next is not (ExpressionStatementSyntax or LocalDeclarationStatementSyntax))continue;
+                        var mutates=CompilerFacts.Calls(next,true).Any(call=>
+                        {
+                            var m=Method(model,call);
+                            if(m==null)return false;
+                            if(m.ContainingType.ToDisplayString()=="Crossing.Duel" && call.Expression is MemberAccessExpressionSyntax access &&
+                               SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,access.Expression).Symbol,g))
+                                return SupportedCall(model,call) || m.Name is "Apply" or "Step";
+                            return m.Name is "Order" or "Advance" or "March" or "Until" &&
+                                call.ArgumentList.Arguments.Any(a=>SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,a.Expression).Symbol,g));
+                        });
+                        if(!mutates)continue;
+                        var flow=CompilerFacts.Flow(model,statements[0],st);
+                        if(flow?.Succeeded!=true)continue;
+                        if(g is ILocalSymbol localGame && !flow.VariablesDeclared.Contains(localGame,SymbolEqualityComparer.Default))continue;
+                        var live=new List<object>();var omitted=new List<string>();var fields=new HashSet<string>(StringComparer.Ordinal);
+                        void Flatten(string name,string expr,ITypeSymbol ty)
+                        {
+                            if(ty is INamedTypeSymbol tuple && tuple.IsTupleType)
+                            {
+                                foreach(var field in tuple.TupleElements)Flatten(name+Upper(field.Name),expr+"."+field.Name,field.Type);
+                            }
+                            else if(fields.Add(name))live.Add(new {name,type=ScalarType(ty),expression=expr});
+                            else omitted.Add(expr+":colliding projection");
+                        }
+                        foreach(var symbol in flow.DataFlowsOut.Concat(declaration.Parameters).Distinct(SymbolEqualityComparer.Default))
+                        {
+                            if(symbol==null || SymbolEqualityComparer.Default.Equals(symbol,g))continue;
+                            var ty=symbol is ILocalSymbol l?l.Type:symbol is IParameterSymbol p?p.Type:null;
+                            if(ty==null)continue;
+                            bool used=CompilerFacts.Names(body).Any(n=>n.SpanStart>st.Span.End && SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,n).Symbol,symbol));
+                            if(!used)continue;
+                            if(IsSimple(ty))Flatten(Upper(symbol.Name),symbol.Name,ty);
+                            else omitted.Add(symbol.Name+":"+ty.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                        }
+                        int start=text.Lines.GetLineFromPosition(st.SpanStart).Start,end=st.FullSpan.End;
+                        string anchor=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start,end));
+                        string token=Hash(declaration.ToDisplayString()+":"+st.ToString())[..12];
+                        markers.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=declaration.Name,declaringType=declaration.ContainingType.ToDisplayString(),site="marker-"+declaration.Name.ToLowerInvariant()+"-"+token,
+                            line=Line(st),game=g.Name,anchor,anchorSha256=Hash(anchor),sourceSha256=Hash(text.ToString()),outputs=live,omitted,
+                            nextMutation=next.ToString(),qualification="observation-only; prior assertions remain live"});
+                    }
+            }
+        }
+        if(statements.Count<2)continue;
+        var opened = new List<ISymbol>(); var fixtures=0; var readyFrontier=false; string? openingFactory=null;
+        var methodSymbol=model.GetDeclaredSymbol(method);
+        bool inherited=methodSymbol?.Parameters.Length>0 && methodSymbol.Parameters[0].Type.ToDisplayString()=="Crossing.Duel";
+        if(inherited)opened.Add(methodSymbol!.Parameters[0]);
+        for(int i=0;i<statements.Count-1;i++)
+        {
+            var st=statements[i];
+            // Only an exact top-level contiguous prefix is a rewrite candidate.
+            if(st is not (LocalDeclarationStatementSyntax or ExpressionStatementSyntax))break;
+            var calls=CompilerFacts.Calls(st,true).ToArray();
+            bool failed=false;
+            foreach(var c in calls)
+            {
+                var name=Method(model,c);
+                if(name==null){failed=true;break;}
+                if(SupportedMethod(name) && !SupportedCall(model,c)){failed=true;break;}
+                if(name.Name is "Require" or "Assert" or "Until" or "Probe" or "CaptureCheckpoint" or "Fork" or "Staged" or "Step"){failed=true;break;}
+                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.ReturnsVoid && !SupportedCall(model,c)){failed=true;break;}
+                if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.Name.StartsWith("Stage") && !SupportedCall(model,c)){failed=true;break;}
+                if(!SupportedCall(model,c) && name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && CompilerFacts.Creations(r.GetSyntax()).Any(o=>o.Type.ToString()=="Scenario.Edit"))){failed=true;break;}
+                if(!openings.Contains(name.Name) && name.Name is not ("Order" or "Preset" or "CapacityRules" or "CapacityStart") && !SupportedCall(model,c) &&
+                    name.DeclaringSyntaxReferences.Any(r=>r.SyntaxTree.FilePath.StartsWith(tests) && CompilerFacts.Calls(r.GetSyntax()).Any(x=>x.Expression.ToString() is "Require" or "Assert"))){failed=true;break;}
+                if(openings.Contains(name.Name) && ReturnsGame(name.ReturnType))
+                {
+                    // Reject explicit solo and custom positional calls for now.
+                    if(c.ArgumentList.Arguments.Any(a=>a.NameColon?.Name.Identifier.ValueText=="solo" && a.Expression.ToString()!="false")){failed=true;break;}
+                    var op=CompilerFacts.Operation(model,c) as Microsoft.CodeAnalysis.Operations.IInvocationOperation;
+                    if(op==null || op.Arguments.Any(a=>a.Parameter?.Name=="solo" && (!a.Value.ConstantValue.HasValue || a.Value.ConstantValue.Value is not false))){failed=true;break;}
+                    ISymbol? decl=null;
+                    if(c.Parent is EqualsValueClauseSyntax init && init.Parent is VariableDeclaratorSyntax varDecl)
+                        decl=model.GetDeclaredSymbol(varDecl);
+                    else if(c.Parent is AssignmentExpressionSyntax assign && assign.Right==c)
+                    {
+                        var matches=(CompilerFacts.Flow(model,st)?.VariablesDeclared ?? System.Collections.Immutable.ImmutableArray<ISymbol>.Empty)
+                            .OfType<ILocalSymbol>().Where(x=>x.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray();
+                        if(matches.Length==1)decl=matches[0];
+                    }
+                    if(decl==null){failed=true;break;}
+                    opened.Add(decl);openingFactory=name.Name;
+                    if(name.Name is "CapacityGame" or "ScaleBattle" or "AdminEconomy"){failed=true;break;}
+                    readyFrontier=name.Name is "DeployedMatch" or "Match" or "CrossingMatch" or "DeployedFieldDeck" or "ProjectRoad" or "OpenCrossingSettlement";
+                }
+                if(SupportedCall(model,c) && name.ContainingType.ToDisplayString()=="Crossing.Duel" && c.Expression is MemberAccessExpressionSyntax access)
+                {
+                    // All semantic fixture calls must operate on our single known world.
+                    if(opened.Count!=1 || !SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,access.Expression).Symbol,opened[0])){failed=true;break;}
+                    fixtures++;
+                }
+            }
+            if(failed || opened.Count>1)break;
+            bool factoryCut=(readyFrontier && calls.Any(c=>openings.Contains(Method(model,c)?.Name ?? "") && Method(model,c) is {} factory && ReturnsGame(factory.ReturnType))) || (opened.Count==1 && openingFactory=="Open" && calls.Count(c=>Method(model,c)?.Name=="CapacityStart")==1);
+            if(opened.Count!=1 || (!factoryCut && (fixtures==0 || !calls.Any(c=>SupportedCall(model,c)))))continue;
+            var flow=CompilerFacts.Flow(model,statements[0],st);
+            if(flow?.Succeeded!=true)continue;
+            var live=new List<object>(); var invalid=new List<string>();
+            var outputs=new List<object>(); var bindings=new List<object>();
+            var fields=new HashSet<string>(StringComparer.Ordinal);
+            string Field(string name,string expression,ITypeSymbol ty)
+            {
+                if(!fields.Add(name))throw new InvalidOperationException("Duplicate scalar projection");
+                outputs.Add(new {type=ScalarType(ty),name,expression});return "values."+name;
+            }
+            string Project(string name,string expression,ITypeSymbol ty)
+            {
+                if(ty is INamedTypeSymbol tuple && tuple.IsTupleType)
+                    return "("+string.Join(",",tuple.TupleElements.Select(e=>e.Name+":"+Project(name+Upper(e.Name),expression+"."+e.Name,e.Type)))+")";
+                return Field(name,expression,ty);
+            }
+            foreach(var symbol in flow.DataFlowsOut)
+            {
+                if(symbol is ILocalSymbol && !flow.VariablesDeclared.Contains(symbol,SymbolEqualityComparer.Default))continue;
+                if(SymbolEqualityComparer.Default.Equals(symbol,opened[0]))continue;
+                if(symbol is not ILocalSymbol local){invalid.Add(symbol.Name+":"+Type(symbol));continue;}
+                var suffix=CompilerFacts.Names(body).Where(n=>n.SpanStart>st.Span.End && SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,n).Symbol,local)).ToArray();
+                if(IsSimple(local.Type))
+                {
+                    live.Add(new {name=local.Name,type=Type(local),mode="scalar-or-typed-tuple",uses=suffix.Select(n=>n.ToString()).Distinct()});
+                    bindings.Add(new {local=local.Name,expression=Project(Upper(local.Name),local.Name,local.Type)});
+                    continue;
+                }
+                // A rules config used to open the actual game is an immutable
+                // value authority; only use it after a directly verified Match(cfg).
+                if(local.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.RidgeConfig" &&
+                   (local.DeclaringSyntaxReferences.Any(r=>r.GetSyntax() is VariableDeclaratorSyntax decl && decl.Initializer?.Value.ToString()==opened[0].Name+".Config") || statements.Take(i+1).SelectMany(x=>x.DescendantNodes()).OfType<InvocationExpressionSyntax>()
+                    .Any(c=>openings.Contains(Method(model,c)?.Name??"") &&
+                            c.ArgumentList.Arguments.Any(a=>a.Expression is IdentifierNameSyntax id && id.Identifier.ValueText==local.Name && SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,id).Symbol,local)))) &&
+                   !statements.Take(i+1).SelectMany(x=>x.DescendantNodes()).OfType<InvocationExpressionSyntax>().Any(c=>Method(model,c)?.Name is "Adjust" or "ChangeActor"))
+                {
+                    live.Add(new {name=local.Name,type=Type(local),mode="same-opening-config",uses=suffix.Select(n=>n.ToString()).Distinct()});
+                    bindings.Add(new {local=local.Name,expression=opened[0].Name+".Config"});continue;
+                }
+                // A captured immutable report/contact may be projected to
+                // exact scalar properties only; never serialize an object graph.
+                var uses=new SortedDictionary<string,ITypeSymbol>(StringComparer.Ordinal); bool pure=true;
+                foreach(var n in suffix)
+                {
+                    SyntaxNode current=n;
+                    while(current.Parent is MemberAccessExpressionSyntax access && access.Expression==current)current=access;
+                    if(current==n || current is not ExpressionSyntax expression || CompilerFacts.Type(model,expression).Type is not { } ty || !IsSimple(ty)){pure=false;break;}
+                    if(current.Parent is AssignmentExpressionSyntax assign && assign.Left==current){pure=false;break;}
+                    if(current.ToString().Split('.').Length!=2){pure=false;break;}
+                    uses[current.ToString()]=ty;
+                }
+                if(!pure){invalid.Add(symbol.Name+":"+Type(symbol));continue;}
+                live.Add(new {name=local.Name,type=Type(local),mode="scalar-member-projection",uses=uses.Keys});
+                var pairs=uses.Select(pair=>pair.Key.Split('.')[1]+"="+Project(Upper(local.Name)+Upper(pair.Key.Split('.')[1]),pair.Key,pair.Value));
+                bindings.Add(new {local=local.Name,expression="new { "+string.Join(",",pairs)+" }"});
+            }
+            int sourceStart=text.Lines.GetLineFromPosition(method.SpanStart).Start;
+            if(inherited)
+            {
+                foreach(var parameter in methodSymbol!.Parameters.Skip(1))
+                {
+                    var suffix=CompilerFacts.Names(body).Where(n=>n.SpanStart>st.Span.End && SymbolEqualityComparer.Default.Equals(CompilerFacts.Symbol(model,n).Symbol,parameter)).ToArray();
+                    if(suffix.Length==0)continue;
+                    if(!IsSimple(parameter.Type)){invalid.Add(parameter.Name+":"+parameter.Type.ToDisplayString());continue;}
+                    // Original parameter values must survive arbitrary caller
+                    // geometry; restore from typed capture, not recomputation.
+                    bindings.Add(new {local=parameter.Name,expression=Project(Upper(parameter.Name),parameter.Name,parameter.Type)});
+                }
+            }
+            string prefix=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,st.FullSpan.End));
+            string header=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,body.OpenBraceToken.FullSpan.End));
+            all.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,parameters=method.ParameterList.Parameters.Select(p=>new{name=p.Identifier.ValueText,type=p.Type?.ToString()}),line=Line(method),cutLine=Line(st),game=opened[0].Name,inherited,openingFactory,factoryCut,callers=methodSymbol!=null && callers.TryGetValue(methodSymbol,out var sites)?sites:new List<object>(),fixtures,live,invalid,outputs,bindings,header,declaringType=model.GetDeclaredSymbol(method)?.ContainingType.ToDisplayString(),sourceSha256=Hash(text.ToString()),prefixSha256=Hash(prefix),prefix,qualification=invalid.Count==0?"typed-liveout-candidate":"unsupported-liveouts"});
+        }
+    }
+}
+Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
+
+
+// The entire analysis uses one compilation and one syntax index per tree.
+// Semantic resolution and data-flow stay lazy: a source token never becomes
+// an executable owner merely because its spelling resembles a method name.
+static class CompilerFacts
+{
+    private static readonly Dictionary<SyntaxTree,SemanticModel> models = new();
+    private static readonly Dictionary<SyntaxTree,TreeFacts> trees = new();
+    private static readonly Dictionary<SyntaxNode,SymbolInfo> symbols = new();
+    private static readonly Dictionary<SyntaxNode,TypeInfo> types = new();
+    private static readonly Dictionary<SyntaxNode,IOperation?> operations = new();
+    private static readonly Dictionary<(StatementSyntax,StatementSyntax),DataFlowAnalysis?> flows = new();
+    internal static SemanticModel Model(CSharpCompilation compilation,SyntaxTree tree) =>
+        Cached(models,tree,()=>compilation.GetSemanticModel(tree));
+    internal static TreeFacts Tree(SyntaxTree tree) => Cached(trees,tree,()=>new TreeFacts(tree));
+    internal static SymbolInfo Symbol(SemanticModel model,SyntaxNode node) => Cached(symbols,node,()=>model.GetSymbolInfo(node));
+    internal static TypeInfo Type(SemanticModel model,SyntaxNode node) => Cached(types,node,()=>model.GetTypeInfo(node));
+    internal static IOperation? Operation(SemanticModel model,SyntaxNode node) => Cached(operations,node,()=>model.GetOperation(node));
+    internal static DataFlowAnalysis? Flow(SemanticModel model,StatementSyntax first,StatementSyntax? last=null) =>
+        Cached(flows,(first,last??first),()=>last==null?model.AnalyzeDataFlow(first):model.AnalyzeDataFlow(first,last));
+    private static V Cached<K,V>(Dictionary<K,V> index,K key,Func<V> compute) where K:notnull
+    {
+        if(index.TryGetValue(key,out var value))return value;
+        value=compute();index.Add(key,value);return value;
+    }
+    internal static IEnumerable<InvocationExpressionSyntax> Calls(SyntaxNode node,bool includeSelf=false) => Within(Tree(node.SyntaxTree).Invocations,node,includeSelf);
+    internal static IEnumerable<BlockSyntax> Blocks(SyntaxNode node,bool includeSelf=false) => Within(Tree(node.SyntaxTree).BlockNodes,node,includeSelf);
+    internal static IEnumerable<IdentifierNameSyntax> Names(SyntaxNode node,bool includeSelf=false) => Within(Tree(node.SyntaxTree).Identifiers,node,includeSelf);
+    internal static IEnumerable<VariableDeclaratorSyntax> Variables(SyntaxNode node,bool includeSelf=false) => Within(Tree(node.SyntaxTree).VariableNodes,node,includeSelf);
+    internal static IEnumerable<ObjectCreationExpressionSyntax> Creations(SyntaxNode node,bool includeSelf=false) => Within(Tree(node.SyntaxTree).ObjectCreations,node,includeSelf);
+    private static IEnumerable<T> Within<T>(List<T> nodes,SyntaxNode scope,bool includeSelf) where T:SyntaxNode
+    {
+        // One pre-order, source-sorted facts collection; a method-level query
+        // visits only nodes in its own source interval.
+        int lo=0,hi=nodes.Count;
+        while(lo<hi){int mid=lo+(hi-lo)/2;if(nodes[mid].SpanStart<scope.SpanStart)lo=mid+1;else hi=mid;}
+        for(int i=lo;i<nodes.Count && nodes[i].SpanStart<scope.Span.End;i++)
+        {
+            var node=nodes[i];
+            if(node.Span.End<=scope.Span.End && (includeSelf || node!=scope))yield return node;
+        }
+    }
+    internal sealed class TreeFacts:CSharpSyntaxWalker
+    {
+        internal readonly List<MethodDeclarationSyntax> Methods=new();
+        internal readonly List<SyntaxNode> Callables=new();
+        internal readonly List<InvocationExpressionSyntax> Invocations=new();
+        internal readonly List<BlockSyntax> BlockNodes=new();
+        internal readonly List<IdentifierNameSyntax> Identifiers=new();
+        internal readonly List<VariableDeclaratorSyntax> VariableNodes=new();
+        internal readonly List<ObjectCreationExpressionSyntax> ObjectCreations=new();
+        internal readonly Dictionary<SyntaxNode,List<SyntaxNode>> Owned=new();
+        private SyntaxNode? owner;
+        internal TreeFacts(SyntaxTree tree)=>Visit(tree.GetRoot());
+        public override void Visit(SyntaxNode? node)
+        {
+            if(node==null)return;
+            if(node is MethodDeclarationSyntax or LocalFunctionStatementSyntax)
+            {
+                if(node is MethodDeclarationSyntax method)Methods.Add(method);
+                Callables.Add(node);Owned.Add(node,new List<SyntaxNode>());
+                var outer=owner;owner=node;base.Visit(node);owner=outer;return;
+            }
+            if(node is InvocationExpressionSyntax call)Invocations.Add(call);
+            if(node is BlockSyntax block)BlockNodes.Add(block);
+            if(node is IdentifierNameSyntax name)Identifiers.Add(name);
+            if(node is VariableDeclaratorSyntax variable)VariableNodes.Add(variable);
+            if(node is ObjectCreationExpressionSyntax creation)ObjectCreations.Add(creation);
+            if(owner!=null && node is InvocationExpressionSyntax or IdentifierNameSyntax or MemberAccessExpressionSyntax)Owned[owner].Add(node);
+            base.Visit(node);
+        }
+    }
+}

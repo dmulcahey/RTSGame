@@ -105,6 +105,32 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
                           reviewed["unboundChildren"], reviewed["allDueResolved"]), (449, 0, 677, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
+        # The canonical name is independently derived from the frozen predicate.
+        # Neither paired inventory edits nor two same-owner delegates can swap it.
+        root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+        predicates = ["FieldDecisions/ScoutApproach/seat-0", "FieldDecisions/MobileService/seat-0",
+                      "FieldDecisions/ScoutApproach/seat-1", "FieldDecisions/MobileService/seat-1"]
+        parent = "DuelChecks.FieldDecisions"
+        rows = [[root, name, checkout.compiler_partition_suffix(root, name), parent] for name in predicates]
+        generated = deepcopy(catalogue)
+        generated["reviewedGameplayDue"]["compilerPartitions"] = rows
+        children = generated["managedProbeChildren"]["DuelChecks.RidgeFocus"]
+        children.remove(parent)
+        children.extend(row[2] for row in rows)
+        generated["reviewedGameplayDue"]["childSelectors"].extend(
+            [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
+        _, _, _, same = checkout.inventory(generated, items)
+        self.assertEqual(same["exactSelectorAndPredicates"], reviewed["exactSelectorAndPredicates"] + 4)
+        swapped = deepcopy(rows)
+        swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
+        # Swap the public reviewed child table too; it must still fail.
+        for row in generated["reviewedGameplayDue"]["childSelectors"]:
+            if row[0] == root and row[1] in predicates[:2]:
+                row[2] = "RIDGE_SCENARIOS." + swapped[predicates.index(row[1])][2]
+        for bad in (rows[:1], rows + [rows[0]], swapped, [rows[0][:3]+["DuelChecks.WrongOwner"], *rows[1:]]):
+            generated["reviewedGameplayDue"]["compilerPartitions"] = bad
+            with self.assertRaisesRegex(ValueError, "compiler partition"):
+                checkout.inventory(generated, items)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}

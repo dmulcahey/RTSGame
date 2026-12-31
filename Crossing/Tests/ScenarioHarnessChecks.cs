@@ -105,8 +105,12 @@ namespace Crossing
     internal static class ScenarioHarnessChecks
     {
         private static void Require(bool passed, string message,
-            [System.Runtime.CompilerServices.CallerArgumentExpression("passed")] string? predicate = null)
+            [System.Runtime.CompilerServices.CallerArgumentExpression("passed")] string? predicate = null,
+            [System.Runtime.CompilerServices.CallerFilePath] string file = "",
+            [System.Runtime.CompilerServices.CallerMemberName] string member = "",
+            [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
+            Scenario.Situation.ObservePreparationAssertion(passed,predicate,message,file,member,line);
             if (!passed) throw Scenario.Assertion(message, predicate);
         }
 
@@ -576,6 +580,47 @@ namespace Crossing
             RejectRaw();
             using (new Scenario.Edit(raw)) { }
             RejectRaw();
+        }
+
+        internal sealed record PreparationFrameworkOutputs(int Hq,int Crew);
+
+        // This is a synthetic infrastructure control, not a migrated game
+        // predicate. Its one saved preparation exercises the ordinary path.
+        internal static void PreparationFramework()
+        {
+            const string recipe="framework-preparation-control";
+            var (d,values)=Scenario.Situation.LoadTimeline<PreparationFrameworkOutputs>(recipe);
+            using var assertions=Scenario.Situation.PreparationAssertions(recipe);
+            var recording=d.Recording ?? throw new InvalidDataException("Missing framework control recorder.");
+            var original=recording.Capture();
+            Require(original.Staged && !original.StagedAtStart && d.AllActiveSeatsReady,
+                "Framework preparation lost original deployment or staged edit.");
+            if (Scenario.Situation.WantsPreparationMarker("framework-before-admission"))
+                Scenario.Situation.MarkPreparation("framework-before-admission",d,values);
+            Scenario.Order(d,0,new Directive(Maneuver.Shelter,values.Crew,values.Hq));
+            for (int step=0;step<2;++step)
+            {
+                if (Scenario.Situation.WantsPreparationMarker("framework-admission-step"))
+                    Scenario.Situation.MarkPreparation("framework-admission-step",d,values);
+                d.Step();
+            }
+            // The same bounded physical admission used by the game checks.
+            for (int tick=0;tick<Duel.Rate*4 && d.View(0).Residents.Length==0;++tick) d.Step();
+            Require(d.View(0).Residents.Any(row => row.Id==values.Crew && row.Host==values.Hq),
+                "Framework saved preparation did not admit the actual crew.");
+            if (Scenario.Situation.WantsPreparationMarker("framework-after-admission"))
+                Scenario.Situation.MarkPreparation("framework-after-admission",d,values);
+
+            var full=recording.Capture();
+            var cursor=full.Timeline.Open(full.Timeline.At(full.StartTick,0));
+            cursor.Advance(original.EndTick,original.InputCount);
+            var prefix=full.PreparedPrefix(cursor);
+            Require(prefix.Staged && !prefix.StagedAtStart && prefix.Encode().SequenceEqual(original.Encode()),
+                "Preparation prefix changed initial authority or exact original journal.");
+            bool rejected=false;
+            try { _=full.PreparedPrefix(original.Timeline.Open(original.Timeline.End)); }
+            catch (ArgumentException) { rejected=true; }
+            Require(rejected,"Preparation prefix accepted a foreign cursor.");
         }
 
         // Running a split suite directly still reports both failures. Each

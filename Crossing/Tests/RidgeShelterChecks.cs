@@ -10,6 +10,15 @@ namespace Crossing
     {
         internal void StageDoor(int siteId, int actorId, int slot = 0, bool loaded = false)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageDoorSemanticCore(siteId, actorId, slot, loaded);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageDoorPreparation(tick, cursor, sha, siteId, actorId, slot, loaded));
+        }
+
+        private void StageDoorSemanticCore(int siteId, int actorId, int slot = 0, bool loaded = false)
+        {
             using var edit = new Scenario.Edit(this);
             var site = Find(siteId)!;
             var actor = Find(actorId)!;
@@ -47,6 +56,16 @@ namespace Crossing
 
         internal int[] PlugDoors(int siteId, bool guardsOnly = false)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = PlugDoorsSemanticCore(siteId, guardsOnly);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.PlugDoorsPreparation(tick, cursor, sha, siteId, guardsOnly, (int[])__semanticResult.Clone()));
+            return __semanticResult;
+        }
+
+        private int[] PlugDoorsSemanticCore(int siteId, bool guardsOnly = false)
+        {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;
             // Occupy every usable physical opening. A broad body can
@@ -71,12 +90,30 @@ namespace Crossing
 
         internal void DamagePost(int id, int hp)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            DamagePostSemanticCore(id, hp);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.DamagePostPreparation(tick, cursor, sha, id, hp));
+        }
+
+        private void DamagePostSemanticCore(int id, int hp)
+        {
             using var edit = new Scenario.Edit(this);
             Find(id)!.Health = hp;
         }
         // Preserve the last legal occupied checkpoint. Combat applies the
         // impact before the shelter phase settles blocked exits and losses.
         internal void StageFatalHit(int id)
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            StageFatalHitSemanticCore(id);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageFatalHitPreparation(tick, cursor, sha, id));
+        }
+
+        private void StageFatalHitSemanticCore(int id)
         {
             using var edit = new Scenario.Edit(this);
             var victim=Find(id)!;
@@ -86,6 +123,16 @@ namespace Crossing
         internal bool IsWalkingToPost(int id) => Find(id)?.State == Work.Board;
 
         internal int StageSiege(int siteId)
+        {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = StageSiegeSemanticCore(siteId);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.StageSiegePreparation(tick, cursor, sha, siteId, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int StageSiegeSemanticCore(int siteId)
         {
             using var edit = new Scenario.Edit(this);
             var host = Find(siteId)!;

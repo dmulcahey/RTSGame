@@ -10,6 +10,16 @@ namespace Crossing
         // test uses the site, queue, study, price and deployment order paths.
         internal int CivicFixture(int seat, Hull kind, int x, int y, int hits = 0)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            var __semanticResult = CivicFixtureSemanticCore(seat, kind, x, y, hits);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.CivicFixturePreparation(tick, cursor, sha, seat, kind, x, y, hits, __semanticResult));
+            return __semanticResult;
+        }
+
+        private int CivicFixtureSemanticCore(int seat, Hull kind, int x, int y, int hits = 0)
+        {
             using var edit = new Scenario.Edit(this);
             bool building = RidgeDesigns.Building(kind);
             if (building && !CurrentPassages.Fits(new RidgeSite(0, seat, kind, x, y, scale:Scale)))

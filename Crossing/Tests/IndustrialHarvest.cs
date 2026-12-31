@@ -232,6 +232,15 @@ namespace Crossing
         // firing position, then require an actual ordered lethal volley.
         internal void HarvestRemainder(int node,int raw)
         {
+            var __semanticPoint = Scenario.SemanticSetup.Before(this);
+            HarvestRemainderSemanticCore(node, raw);
+            if (__semanticPoint != null)
+                Scenario.SemanticSetup.RecordGenerated(__semanticPoint, this, (tick, cursor, sha) =>
+                    new Scenario.HarvestRemainderPreparation(tick, cursor, sha, node, raw));
+        }
+
+        private void HarvestRemainderSemanticCore(int node,int raw)
+        {
             using var edit = new Scenario.Edit(this);
             int amount=InitialDeposit(layout,Config,node,SeatCount);
             if((uint)raw>amount) throw new ArgumentOutOfRangeException(nameof(raw));
