@@ -57,7 +57,6 @@ internal static class SaveHostChecks
             NetworkChecks.SavedPractice(executable, library);
             NetworkChecks.SavedVolley(executable, library);
             NetworkChecks.StorageRetirement(root);
-            NetworkChecks.SavedChain(executable, new MatchLibrary(Path.Combine(root, "Chained saves")));
             foreach (var entry in library.List()) library.Read(entry.Id).Verify();
             Console.WriteLine($"PASS reopened and verified {library.List().Length} private library entries");
         }
@@ -376,6 +375,7 @@ internal static partial class NetworkChecks
             report.Paused && Headquarters(report).Jobs.Single().Kind==Hull.Patrol &&
             entry.Draft.Single().Orders.SequenceEqual(new[]{reserved}) && report.KeepAlloy==game.View(0).KeepAlloy,
             "Follow-up save lost the history, paid job or unapplied private draft");
+        byte[] extendedState=continued.Game.SaveState();
         continued.Seek(source.EndTick,sourceApplied);
         Require(continued.Game.SaveState().SequenceEqual(originalState) &&
             File.ReadAllBytes(original).SequenceEqual(originalBytes),"Continued save changed its original cut or source file");
@@ -383,7 +383,23 @@ internal static partial class NetworkChecks
         var resumed=SavedReport(reopened,v=>v.Paused,"Reopen extended chain");
         Require(RecordedPacket(resumed).SequenceEqual(RecordedPacket(report)),
             "Native helper reopened a different extended cut");
-        Console.WriteLine($"PASS native helper resumed, extended and reopened chained Solo ({segments} to {continued.SegmentCount} segments)");
+        Require(reopened.Link!.Send(new Directive(Maneuver.Concede)), "Concede from extended Solo");
+        SavedReport(reopened,v=>v.Winner==1,"Terminal report from extended Solo");
+        reopened.Dispose();
+        Require(reopened.HostExit==ServerProcess.Exit.Exited && reopened.RetirementWarning=="" &&
+            reopened.ReplayState==DuelSession.WriteState.Confirmed &&
+            reopened.CaptureState==DuelSession.WriteState.None, "Missing automatic chained Solo replay");
+        var replay=library.List().Single(e=>!e.CanResume);
+        using var completed=library.OpenPlayback(replay.Id,atEnd:true);
+        Require(completed.IsSealedFile && completed.SegmentCount>continued.SegmentCount &&
+            completed.EndTick==continued.EndTick && completed.EndApplied==continued.EndApplied+1 &&
+            completed.Game.Winner==1 && replay.Draft.Count==0,
+            "Terminal publication lost the same-tick concession or released a private draft");
+        completed.Seek(continued.EndTick,continued.EndApplied);
+        Require(completed.Game.SaveState().SequenceEqual(extendedState) &&
+            File.ReadAllBytes(original).SequenceEqual(originalBytes),
+            "Terminal publication altered the resumed cut or its source");
+        Console.WriteLine($"PASS native helper resumed, extended and published chained Solo ({segments} to {continued.SegmentCount} to {completed.SegmentCount} segments)");
     }
 
     internal static void SavedSolo(string exe, MatchLibrary library, string developer)

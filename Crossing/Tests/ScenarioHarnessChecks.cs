@@ -56,6 +56,16 @@ namespace Crossing
                 HostRecordings.WriteNew(corrupt, bytes);
                 CheckVerifier(corrupt, recover: true, 3, "");
                 Console.WriteLine($"PASS rolled host publication, {proof.Segments} verified segments, and native chain refusal and recovery");
+
+                // The private owner must publish the whole continuation even
+                // when the developer recording sink is disabled.
+                string? prior = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
+                try
+                {
+                    Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", null);
+                    NetworkChecks.SavedChain(executable, new MatchLibrary(Path.Combine(root, "Chained saves")));
+                }
+                finally { Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", prior); }
             }
             catch
             {
