@@ -105,6 +105,12 @@ namespace Crossing
                                 "Paid depot, veteran worker and delivered rare before research",
                                 (d, x) => DuelChecks.AtDoctrineProgressionCut(d, x, seat, branch),
                                 verifyHistory:DuelChecks.VerifyDoctrineProgressionHistory, historyCursor:x => x.Applied));
+                    foreach (var (id, faction) in new[] { ("far", Side.FarShore), ("custodians", Side.Custodians) })
+                        recipes.Add($"live-opening-{seat}-{id}", Define(() => DuelChecks.AuthorLiveOpening(seat, faction),
+                            "After the first controller commission and authorized cancellation, with an unseen rival",
+                            (d, x) => DuelChecks.AtLiveOpeningCut(d, x, seat, faction),
+                            verifyHistory:(d, cut) => DuelChecks.VerifyLiveOpeningHistory(d, cut, seat),
+                            historyCursor:x => x.Applied));
                     recipes.Add($"field-project-{seat}", Define(() => DuelChecks.AuthorFieldProject(seat),
                         "Paired field-project opening before readiness and civic commission",
                         (d, x) => DuelChecks.AtFieldProjectCut(d, x, seat)));
@@ -144,6 +150,11 @@ namespace Crossing
                     recipes.Add($"scout-{seat}", Define(() => DuelChecks.AuthorScout(seat),
                         "Dated depot memory before planning", (d, x) => x.Seat == seat && d.Tick == x.Tick));
                 }
+                foreach (var (id, seat, mode) in DuelChecks.FieldAngleRecipes())
+                    recipes.Add(id, Define(() => DuelChecks.AuthorFieldAngle(seat, mode),
+                        "Original occupied FieldAngles geometry before the first public order",
+                        (d, x) => DuelChecks.AtFieldAngleCut(d, x, seat, mode),
+                        historyInputs:4, verifyHistory:DuelChecks.VerifyFieldAngleHistory));
                 foreach (string family in new[] { "paid-field-production", "paid-shelter-production",
                     "site-origin-and-witness", "paired-live-127", "paired-live-128", "paired-held-rows",
                     "explicit-live-rows", "explicit-mixed-rows", "seat-seven-recovery",

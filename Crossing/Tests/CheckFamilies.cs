@@ -67,6 +67,9 @@ internal static partial class Checks
         yield return new(nameof(FilmChecks), FilmChecks.Run);
     }
 
+    private static IEnumerable<Family> ReachFamilies() =>
+        FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
+
     // A case keeps its original assertion owner when a suite is partitioned.
     // Resolve it from the actual producing delegate, independently of the label.
     internal static IEnumerable<Family> FromProbe(Action original, IEnumerable<Family> cases)
@@ -108,6 +111,12 @@ internal static partial class Checks
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
+        if (suite == "REACH")
+        {
+            var expected = ReachFamilies().ToArray();
+            if (families.Length != expected.Length || expected.Any(f => !families.Contains(f)))
+                throw new InvalidDataException("A reach case lost or exchanged its original probe or investment decision.");
+        }
         if (suite is "RIDGE_ROLES" or "SCALE_HARVEST")
         {
             if (IndustrialCases.Any(expected => !families.Contains(expected)) ||
@@ -189,6 +198,15 @@ internal static partial class Checks
                 var far = cases.Single(c => c.Name == "DuelChecks.ScoutOrders.Landing.1");
                 Reject(suite, cases.Where(c => c != near).ToArray());
                 Reject(suite, cases.Select(c => c == near ? c with { Test = far.Test } : c).ToArray());
+            }
+            if (suite == "REACH")
+            {
+                var far = cases.Single(c => c.Name == "DuelChecks.ReachChecks.LiveOpening.0.FarShore");
+                var custodian = cases.Single(c => c.Name == "DuelChecks.ReachChecks.LiveOpening.1.Custodians");
+                Reject(suite, cases.Where(c => c != far).ToArray());
+                Reject(suite, cases.Select(c => c == far ? c with { Test = custodian.Test } : c).ToArray());
+                Reject(suite, cases.Select(c => c == far ? c with { Owner = null } : c).ToArray());
+                ValidateFamilies(suite, cases.Reverse().ToArray());
             }
             if (suite == "LAYOUT")
             {

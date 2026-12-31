@@ -1,0 +1,11 @@
+{
+  "Seat": 0,
+  "Mode": "zero",
+  "Span": 5,
+  "First": 21,
+  "Second": 22,
+  "X": 6000,
+  "Y": 8000,
+  "TargetX": 12000,
+  "TargetY": 8000
+}

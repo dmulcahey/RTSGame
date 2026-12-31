@@ -150,7 +150,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
                                      "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
                                      "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
-                                     "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT",
+                                     "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH",
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
@@ -1850,6 +1850,10 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:
             raise ValueError(f"Missing or substituted recovery history for {key}")
+    if not status and provider == "REACH" and case.startswith("DuelChecks.ReachChecks.LiveOpening."):
+        records, drills = case_histories(part.parent)
+        if recorded != [f"RECORDED {case} 4 verified, 4 staged"] or len(records) != 4 or drills:
+            raise ValueError(f"Missing or substituted investment history for {key}")
     return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
 
 

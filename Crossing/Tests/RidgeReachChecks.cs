@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 namespace Crossing
@@ -70,25 +71,30 @@ namespace Crossing
         {
             // End each independent recording at its own assertion boundary. A late
             // failure must not bundle every unrelated match in this selector.
-            Scenario.Probe(SurveyAccess);
-            Scenario.Probe(CrossingOutlets);
-            Scenario.Probe(CoastalApproaches);
-            Scenario.Probe(InletWorkFace);
-            Scenario.Probe(WorkerAccess);
-            Scenario.Probe(NarrowPassage);
-            Scenario.Probe(ReachClearance);
-            Scenario.Probe(WorksRecoveryEdges);
-            Scenario.Probe(WorksPacketShape);
-            Scenario.Probe(ReachOrders);
-            Scenario.Probe(WatchParity);
-            Scenario.Probe(FrontierArea);
-            Scenario.Probe(FrontierRoutes);
-            Scenario.Probe(WatchPressure);
-            Scenario.Probe(TrailChecks);
-            Scenario.Probe(CommandOpening);
-            Scenario.Probe(CommandService);
-            Scenario.Probe(LiveOpening);
-            Scenario.Probe(RidgeAdminV2);
+            foreach (var probe in ReachProbes()) Scenario.Probe(probe);
+        }
+
+        internal static IEnumerable<Action> ReachProbes()
+        {
+            yield return SurveyAccess;
+            yield return CrossingOutlets;
+            yield return CoastalApproaches;
+            yield return InletWorkFace;
+            yield return WorkerAccess;
+            yield return NarrowPassage;
+            yield return ReachClearance;
+            yield return WorksRecoveryEdges;
+            yield return WorksPacketShape;
+            yield return ReachOrders;
+            yield return WatchParity;
+            yield return FrontierArea;
+            yield return FrontierRoutes;
+            yield return WatchPressure;
+            yield return TrailChecks;
+            yield return CommandOpening;
+            yield return CommandService;
+            yield return LiveOpening;
+            yield return RidgeAdminV2;
         }
 
         // A successful trip can detour around a broken road. Sweep each

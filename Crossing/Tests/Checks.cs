@@ -34,6 +34,10 @@ internal static partial class Checks
             {
                 foreach (var item in DuelChecks.RetakeFamilies()) yield return item;
             }
+            else if (probe==DuelChecks.LiveOpening)
+            {
+                foreach (var item in LiveOpeningCases) yield return item;
+            }
             else yield return new Family($"{probe.Method.DeclaringType!.Name}.{probe.Method.Name}", probe,
                 Nested: true, ProbeTitle: originalTitle ? probe.Method.Name : null);
         }
@@ -65,6 +69,7 @@ internal static partial class Checks
 
     private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
         .Concat(DuelChecks.PowerCutFamilies()).ToArray();
+    private static readonly Family[] LiveOpeningCases = DuelChecks.LiveOpeningFamilies().ToArray();
     private static readonly Family[] DoctrineCases = DuelChecks.CheckAllDoctrineFamilies().ToArray();
     private static readonly Family[] MatchStateCases = DuelChecks.MatchStateFamilies().ToArray();
     private static readonly Family[] ActorCases = DuelChecks.ActorStateFamilies().ToArray();
@@ -368,7 +373,7 @@ internal static partial class Checks
         new("TRAIL", Policy.Managed, "movement", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.TrailChecks)),
         new("TRAIL_HOST", Policy.Host, "movement network", () => NetworkChecks.LiveCrossings(Host)),
         new("FRONTIER", Policy.Host, "movement network combat", () => { NetworkChecks.Frontier(Host); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); }),
-        new("REACH", Policy.Managed, "movement", DuelChecks.ReachChecks),
+        new("REACH", Policy.Managed, "movement", () => RunFamilies("REACH"), ReachFamilies),
         new("TACTICS", Policy.Managed, "supply jamming", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
         new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
         new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunFamilies("RIDGE_SCENARIOS"),

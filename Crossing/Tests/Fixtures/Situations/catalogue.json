@@ -204,6 +204,18 @@
     "PACKET_CHANGES.QueuedMarch": [
       "packet-queued-march"
     ],
+    "REACH.DuelChecks.ReachChecks.LiveOpening.0.Custodians": [
+      "live-opening-0-custodians"
+    ],
+    "REACH.DuelChecks.ReachChecks.LiveOpening.0.FarShore": [
+      "live-opening-0-far"
+    ],
+    "REACH.DuelChecks.ReachChecks.LiveOpening.1.Custodians": [
+      "live-opening-1-custodians"
+    ],
+    "REACH.DuelChecks.ReachChecks.LiveOpening.1.FarShore": [
+      "live-opening-1-far"
+    ],
     "RETAKE.RetakeChecks.CONTEST_FIRST": [
       "retake-contest-0"
     ],
@@ -231,13 +243,28 @@
     "RETAKE.RetakeChecks.RETAKE_RACE": [
       "retake-strip-race"
     ],
+    "RIDGE_FOCUS.DuelChecks.ReachChecks": [
+      "live-opening-0-far",
+      "live-opening-0-custodians",
+      "live-opening-1-far",
+      "live-opening-1-custodians"
+    ],
     "RIDGE_FOCUS.DuelChecks.RidgeFocus": [
       "field-project-0",
       "field-project-1",
       "doctrine-funded-0-1",
       "doctrine-funded-0-2",
       "doctrine-funded-1-1",
-      "doctrine-funded-1-2"
+      "doctrine-funded-1-2",
+      "field-angle-hit-0-east",
+      "field-angle-zero-0",
+      "field-angle-move-0",
+      "field-angle-crest-0",
+      "field-angle-hit-1-east",
+      "field-angle-zero-1",
+      "field-angle-move-1",
+      "field-angle-crest-1",
+      "field-angle-hit-1-west"
     ],
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
       "doctrine-funded-0-1"
@@ -251,9 +278,26 @@
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
     ],
+    "RIDGE_MANAGED.DuelChecks.FieldAngles": [
+      "field-angle-hit-0-east",
+      "field-angle-zero-0",
+      "field-angle-move-0",
+      "field-angle-crest-0",
+      "field-angle-hit-1-east",
+      "field-angle-zero-1",
+      "field-angle-move-1",
+      "field-angle-crest-1",
+      "field-angle-hit-1-west"
+    ],
     "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.ReachChecks": [
+      "live-opening-0-far",
+      "live-opening-0-custodians",
+      "live-opening-1-far",
+      "live-opening-1-custodians"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -432,6 +476,17 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldAngles": [
+      "field-angle-hit-0-east",
+      "field-angle-zero-0",
+      "field-angle-move-0",
+      "field-angle-crest-0",
+      "field-angle-hit-1-east",
+      "field-angle-zero-1",
+      "field-angle-move-1",
+      "field-angle-crest-1",
+      "field-angle-hit-1-west"
     ],
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",

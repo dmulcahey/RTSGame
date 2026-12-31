@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (277, 0, 849, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (321, 0, 805, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -159,7 +159,8 @@ class Dispatch(unittest.TestCase):
         }.items():
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
-                    catalogue["managedProbeChildren"].get(owner, [owner])]
+                    ([owner] if provider == "RIDGE_MANAGED" and owner == "DuelChecks.ReachChecks"
+                     else catalogue["managedProbeChildren"].get(owner, [owner]))]
             counts = {"RIDGE_SCENARIOS": 68, "RIDGE_MANAGED": 73, "RIDGE_ROLES": 65}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
@@ -1231,6 +1232,88 @@ class Dispatch(unittest.TestCase):
                        simulation=checkout.scenario.simulation(folder, False, declarations[:1]))
         with self.assertRaisesRegex(ValueError, "roster AI captures"):
             checkout.verify_roster_ai_captures(folder, skipped, orders)
+
+
+    def test_field_angles_and_live_opening_require_current_exact_spans_and_outcomes(self):
+        log = self.folder / "probe.log"
+        angles = "RIDGE_SCENARIOS.DuelChecks.FieldAngles"
+        reach = "REACH.DuelChecks.ReachChecks.LiveOpening.1.Custodians"
+
+        def span(name, ticks, accepted, rejected=0):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=1_000, HeldSteps=0,
+                        ActorRows=23 * ticks, AcceptedOrders=accepted, RejectedOrders=rejected)
+
+        def measure(selector, spans, status="passed", case_id=None):
+            observed_id = selector if case_id is None else case_id
+            timing = dict(Schema=2, CaseId=observed_id, Passed=True, Complete=True, Reason=None,
+                          SpanCount=len(spans), SetupTicks=0, SetupUs=0, VerifyUs=0,
+                          **{key: sum(row[key] for row in spans) for key in checkout.scenario.SPAN_TOTALS})
+            timing["WallUs"] = timing["LiveUs"]
+            metrics, outcomes = {}, {}
+            markers = [f"SCENARIO_TIMING {json.dumps(timing)}"]
+            markers.extend(f"SCENARIO_SPAN {json.dumps(dict(Schema=1, CaseId=observed_id, **row))}" for row in spans)
+            markers.append(f"FAMILY {observed_id} passed elapsed_us={timing['LiveUs']}")
+            for line in markers:
+                checkout.scenario.timing_evidence(line, metrics, outcomes)
+            row, = checkout.scenario.verified_timing(metrics, outcomes)["caseMetrics"]
+            sample = dict(allDueResolved=False, caseBindings=[
+                dict(root=root, predicate=predicate, classification="short-direct", selector=selector)
+                for root, predicate in checkout.shared_span_owners(selector)])
+            provider = selector.split(".", 1)[0]
+            checkout.account_gameplay_timing(sample, {provider: dict(cases={selector: dict(status=status, timing=row)})})
+            return sample["timingCoverage"]
+
+        angle_variants = [f"signed-{side}-{edge}" for side in ("negative", "positive")
+                          for edge in ("front-edge", "front-near", "rear-near", "rear-edge")]
+        angle_variants += ["zero-heading", "front", "rear", "coincident-zero-heading", "moving", "crest"]
+        angle_spans = []
+        for seat in (0, 1):
+            for variant in angle_variants:
+                name = f"FieldAngles/{variant}/seat-{seat}"
+                if variant == "crest":
+                    angle_spans.append(span(name, 2, 3, 1))
+                elif variant == "moving":
+                    angle_spans.append(span(name, 5, 4, 4))
+                else:
+                    angle_spans.append(span(name, 3, 2 if variant.endswith("zero-heading") else 3))
+        angle_lines = [f"PASS {row['Name']}" for row in angle_spans]
+        angle_lines.append("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
+                           "Guard travel, zero hull damage, movement, crest, observed elevation and level fire")
+
+        opening_spans = []
+        for mode, adjusts in (("unchanged", 1), ("hidden", 2), ("scouted", 2), ("fog off", 3)):
+            opening_spans.append(span(f"investment-exposure-1-Custodians-{mode}", 14, adjusts))
+            opening_spans.append(span(f"investment-decision-1-Custodians-{mode}", 0, 2))
+        opening_lines = [
+            "PASS Seat 1 Custodians live investment unchanged tick=16 observed=False phase=Seating builder=0 quote=0",
+            "PASS Seat 1 Custodians live investment hidden tick=16 observed=False phase=Seating builder=29 quote=270",
+            "PASS Seat 1 Custodians live investment scouted tick=16 observed=True phase=Seating builder=0 quote=0",
+            "PASS Seat 1 Custodians live investment fog off tick=16 observed=True phase=Seating builder=0 quote=0",
+        ]
+        for selector, spans, lines, count in (
+                (angles, angle_spans, angle_lines, 28), (reach, opening_spans, opening_lines, 4)):
+            with self.subTest(selector=selector):
+                log.write_text("\n".join(lines))
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                for changed in (lines[:-1], lines + lines[:1], [lines[1], lines[0], *lines[2:]]):
+                    log.write_text("\n".join(changed))
+                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                self.assertEqual(measure(selector, spans)["shortDirectCovered"], count)
+                self.assertEqual(measure(selector, spans, "reused")["shortDirectCovered"], 0)
+                self.assertEqual(measure(selector, spans, case_id=selector + ".Previous")["shortDirectCovered"], 0)
+                with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                    measure(selector, spans[:-1])
+                with self.assertRaisesRegex(ValueError, "timing span"):
+                    measure(selector, spans + spans[:1])
+
+        with self.assertRaisesRegex(ValueError, "gameplay transition"):
+            measure(angles, [dict(angle_spans[0], RejectedOrders=1), *angle_spans[1:]])
+        with self.assertRaisesRegex(ValueError, "controller decision"):
+            measure(reach, [opening_spans[0], dict(opening_spans[1], AcceptedOrders=0), *opening_spans[2:]])
+        log.write_text("\n".join(opening_lines).replace("scouted tick=16 observed=True", "scouted tick=16 observed=False"))
+        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+            checkout.verify_reviewed_probe_outcomes(log, reach)
 
 
 class EditorOutcome(unittest.TestCase):

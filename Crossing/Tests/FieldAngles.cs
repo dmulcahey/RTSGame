@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -12,29 +13,142 @@ namespace Crossing
         // both wire views with the quoted guard counter and one final rounding.
         internal static void FieldAngles()
         {
+            // All cuts in this case share one physical survey and private
+            // deposit draw. Keep the first restore cold. Each later load
+            // validates that ground and replays its own opening and occupants.
+            RidgeMap? openingTerrain=null;
+            void Run(int seat,string mode,string variant,Action<Duel,FieldAngleInputs> check)
+            {
+                string key=FieldAngleRecipe(seat,mode);
+                var (game,inputs)=Scenario.Situation.Load<FieldAngleInputs>(key,startGameplay:false,
+                    openingTerrain:openingTerrain);
+                openingTerrain??=game.CheckpointTerrain.DepositGround();
+                string predicate=$"FieldAngles/{variant}/seat-{seat}";
+                using(Scenario.TimedGameplay(game,predicate)) check(game,inputs);
+                Console.WriteLine($"PASS {predicate}");
+            }
+
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
+                string mirrored=seat==0 ? "hit-east" : "hit-west";
+                void Hit(string mode,string variant,int dx,int dy,int sector,bool zero=false) =>
+                    Run(seat,mode,variant,(d,input)=>FaceHit(d,input,dx,dy,sector,zero));
                 foreach(int side in new[]{-1,1})
                 {
-                    FaceHit(seat, 2000, side*2000, 1); // included 45 degree boundary
-                    FaceHit(seat, 1999, side*2000, 0);
-                    FaceHit(seat,-1999, side*2000, 0);
-                    FaceHit(seat,-2000, side*2000,-1);
+                    string signed=side<0 ? "signed-negative" : "signed-positive";
+                    Hit(mirrored,signed+"-front-edge",2000,side*2000,1);
+                    Hit(mirrored,signed+"-front-near",1999,side*2000,0);
+                    Hit(mirrored,signed+"-rear-near",-1999,side*2000,0);
+                    Hit(mirrored,signed+"-rear-edge",-2000,side*2000,-1);
                 }
-                FaceHit(seat,0,0,1); // the zero-heading constructor faces east for either seat
-                FaceHit(seat,2000,0,1);
-                FaceHit(seat,-2000,0,-1);
-                FaceHit(seat,0,0,1,zero:true);
-                FaceOnMove(seat);
-                CrestSight(seat);
+                Hit("hit-east","zero-heading",0,0,1);
+                Hit(mirrored,"front",2000,0,1);
+                Hit(mirrored,"rear",-2000,0,-1);
+                Hit("zero","coincident-zero-heading",0,0,1,zero:true);
+                Run(seat,"move","moving",FaceOnMove);
+                Run(seat,"crest","crest",CrestSight);
             }
             Console.WriteLine("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, Guard travel, zero hull damage, movement, crest, observed elevation and level fire");
+        }
+
+        internal sealed record FieldAngleInputs(int Seat,string Mode,int Span,int First,int Second,
+            int X,int Y,int TargetX,int TargetY);
+
+        private static string FieldAngleRecipe(int seat,string mode) => mode switch
+        {
+            "hit-east" => $"field-angle-hit-{seat}-east",
+            "hit-west" => $"field-angle-hit-{seat}-west",
+            _ => $"field-angle-{mode}-{seat}"
+        };
+
+        internal static IEnumerable<(string Id,int Seat,string Mode)> FieldAngleRecipes()
+        {
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                foreach(string mode in new[]{"hit-east","zero","move","crest"})
+                    yield return (FieldAngleRecipe(seat,mode),seat,mode);
+                if(seat==1) yield return (FieldAngleRecipe(seat,"hit-west"),seat,"hit-west");
+            }
+        }
+
+        private static RidgeConfig FieldAngleRules(string mode) => mode=="zero" ?
+            Preset((GridField("Patrol.damage"),1),(GridField("guardVsHeavy"),50),
+                (GridField("frontalGuard"),60)) : RidgeConfig.Standard;
+
+        private static int FieldAngleDirection(int seat,string mode) =>
+            mode=="hit-west" || mode=="move" && seat==1 ? -1 : 1;
+
+        internal static (Duel Game,FieldAngleInputs Inputs) AuthorFieldAngle(int seat,string mode)
+        {
+            if(mode=="crest")
+            {
+                var survey=Scenario.Situation.Proposals(RidgeMap.Reference);
+                var game=CrossingMatch(survey,RidgeConfig.Standard);
+                var (high,low,y)=FieldAngleCrestLine(game,seat,20000);
+                int near=Own(game,seat,Hull.Patrol).Id, far=Own(game,1-seat,Hull.Patrol).Id;
+                Require(game.OpenForStage(near,high,y) && game.OpenForStage(far,low,y),
+                    $"Occupied observer stand on {game.View(seat).Layout.Code}");
+                game.SetObserverFixture(near,(high,y));
+                game.SetObserverFixture(far,(low,y));
+                return (game,new FieldAngleInputs(seat,mode,-1,near,far,high,y,low,y));
+            }
+
+            int dir=FieldAngleDirection(seat,mode);
+            var stands=mode=="move" ? new[]{(Hull.Heavy,0,0),(Hull.Heavy,dir*2000,0),(Hull.Patrol,dir*6000,0)} :
+                new[]{(Hull.Heavy,0,0),(Hull.Patrol,dir*6000,0)};
+            var (d,span)=DeployedFieldDeck(mode=="move" ? "march and face" : "armour and return fire",
+                stands,FieldAngleRules(mode),pinDeposits:true);
+            int first=FieldDeckActor(d,seat,Hull.Heavy,span,0);
+            int second=FieldDeckActor(d,1-seat,Hull.Patrol,span,dir*6000);
+            var map=d.View(seat).Layout;
+            int x=map.SpanX(span), y0=map.SpanY(span);
+            return (d,new FieldAngleInputs(seat,mode,span,first,second,x,y0,x+dir*6000,y0));
+        }
+
+        internal static bool AtFieldAngleCut(Duel d,FieldAngleInputs input,int seat,string mode)
+        {
+            if(input.Seat!=seat || input.Mode!=mode || d.Tick!=0 || !d.AllActiveSeatsReady || d.Solo ||
+                d.Paused || !d.StagedSource || !d.Config.Equals(FieldAngleRules(mode)) ||
+                !d.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false))) return false;
+            var view=d.View(seat);
+            var map=view.Layout;
+            if(view.ReportedContact(input.First) is not Contact first || first.Seat!=seat ||
+                d.View(1-seat).ReportedContact(input.Second) is not { Kind:Hull.Patrol } second ||
+                second.Seat!=1-seat || (first.X,first.Y)!=(input.X,input.Y) ||
+                (second.X,second.Y)!=(input.TargetX,input.TargetY) || first.Health!=first.Maximum ||
+                second.Health!=second.Maximum) return false;
+            if(mode=="crest")
+                return input.Span==-1 && first.Kind==Hull.Patrol && input.Y==input.TargetY &&
+                    input.TargetX==input.X-(seat==0 ? -1 : 1)*20000 &&
+                    RidgeMap.Reference.SameSurvey(d.CheckpointTerrain) &&
+                    map.SupportsTravel(Hull.Patrol,input.X,input.Y,input.TargetX,input.TargetY);
+            int dir=FieldAngleDirection(seat,mode);
+            return first.Kind==Hull.Heavy && first.Fire==FirePolicy.Hold && second.Fire==FirePolicy.Hold &&
+                (uint)input.Span<(uint)map.PublicCount && map.Open(input.Span) &&
+                (input.X,input.Y)==(map.SpanX(input.Span),map.SpanY(input.Span)) &&
+                (input.TargetX,input.TargetY)==(input.X+dir*6000,input.Y);
+        }
+
+        internal static void VerifyFieldAngleHistory(Duel d,RecordedMatch cut)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==0 && d.Tick==0 && cut.InputCount==4 &&
+                cut.Staged && !cut.StagedAtStart,"FieldAngles lost its original readiness or placement history");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var ready=cut.Input(seat);
+                Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
+                    ready.Accepted && ready.Order.Same(Ready),"Missing original FieldAngles readiness");
+                var placement=cut.Input(seat+RidgeCapacity.PairedSeats);
+                Require(placement.Origin==InputOrigin.Fixture && placement.Seat==-1 && placement.Tick==0 &&
+                    placement.Accepted && placement.Data!=null,"Missing original FieldAngles placement");
+            }
         }
 
         // The distances below isolate combat, facing and service rules. Find
         // those exact offsets on real steel, away from the occupied starts.
         private static (Duel Game,int Span) DeployedFieldDeck(string purpose,
-            (Hull Kind,int DX,int DY)[] stands,RidgeConfig? rules=null,bool solo=false,RidgeMap? occupiedSurvey=null)
+            (Hull Kind,int DX,int DY)[] stands,RidgeConfig? rules=null,bool solo=false,RidgeMap? occupiedSurvey=null,
+            bool pinDeposits=false)
         {
             bool Suitable(RidgeMap map,int span)
             {
@@ -56,14 +170,16 @@ namespace Crossing
 
             int FindSpan(RidgeMap map) =>
                 Enumerable.Range(0,map.PublicCount).FirstOrDefault(i=>Suitable(map,i),-1);
-            var game=occupiedSurvey==null ? DeployedMatch(rules,solo) :
-                CrossingMatch(occupiedSurvey,rules??RidgeConfig.Standard,solo);
+            var first=occupiedSurvey ?? (pinDeposits ? Scenario.Situation.Proposals(RidgeMap.Reference) : null);
+            var game=first==null ? DeployedMatch(rules,solo) :
+                CrossingMatch(first,rules??RidgeConfig.Standard,solo);
             var terrain=game.View(0).Layout;
             int selected=FindSpan(terrain);
             if(selected<0 && occupiedSurvey==null)
             {
                 var survey=PassageBoard(m=>FindSpan(m)>=0,purpose);
-                game=CrossingMatch(survey,rules??RidgeConfig.Standard,solo);
+                game=CrossingMatch(pinDeposits ? Scenario.Situation.Proposals(survey) : survey,
+                    rules??RidgeConfig.Standard,solo);
                 terrain=game.View(0).Layout;
                 selected=FindSpan(terrain);
             }
@@ -81,15 +197,11 @@ namespace Crossing
             return game.SpanFixture(seat,kind,span,dx,dy,ore);
         }
 
-        private static void FaceHit(int seat,int dx,int dy,int sector,bool zero=false)
+        private static void FaceHit(Duel d,FieldAngleInputs input,int dx,int dy,int sector,bool zero)
         {
-            var rules=zero ? Preset((GridField("Patrol.damage"),1),(GridField("guardVsHeavy"),50),
-                (GridField("frontalGuard"),60)) : RidgeConfig.Standard;
-            int dir=dx==0 && dy==0 ? 1 : seat==0 ? 1 : -1, other=1-seat;
-            var (d,span)=DeployedFieldDeck("armour and return fire",new[]
-                { (Hull.Heavy,0,0), (Hull.Patrol,dir*6000,0) },rules);
-            int h=FieldDeckActor(d,seat,Hull.Heavy,span,0);
-            int g=FieldDeckActor(d,other,Hull.Patrol,span,dir*6000);
+            int seat=input.Seat, other=1-seat;
+            int dir=dx==0 && dy==0 ? 1 : seat==0 ? 1 : -1;
+            int h=input.First, g=input.Second;
             var initial=Actor(d,seat,h);
             int guardHP=Actor(d,other,g).Health;
             if(dx!=0 || dy!=0) Order(d,seat,Maneuver.Face,h,initial.X+dir*dx,initial.Y+dy);
@@ -126,13 +238,9 @@ namespace Crossing
             }
         }
 
-        private static void FaceOnMove(int seat)
+        private static void FaceOnMove(Duel d,FieldAngleInputs input)
         {
-            int dir=seat==0?1:-1;
-            var (d,span)=DeployedFieldDeck("march and face",new[]
-                { (Hull.Heavy,0,0), (Hull.Heavy,dir*2000,0), (Hull.Patrol,dir*6000,0) });
-            int h=FieldDeckActor(d,seat,Hull.Heavy,span,0);
-            int g=FieldDeckActor(d,1-seat,Hull.Patrol,span,dir*6000);
+            int seat=input.Seat, dir=seat==0 ? 1 : -1, h=input.First, g=input.Second;
             var p=Actor(d,seat,h);
             var back=new Directive(Maneuver.Face,h,p.X-2000*dir,p.Y);
             Require(!d.Apply(1-seat,back) && !d.Apply(seat,new Directive(Maneuver.Face,h,p.X+dir*999,p.Y)) &&
@@ -153,9 +261,8 @@ namespace Crossing
                 "Motion did not turn the armour towards travel");
         }
 
-        private static void CrestSight(int seat)
+        private static (int High,int Low,int Y) FieldAngleCrestLine(Duel d,int seat,int span,int? crest=null)
         {
-            var d=DeployedMatch();
             var map=d.View(seat).Layout;
             int dir=seat==0?-1:1;
             // On a survey row the terrain is linear between consecutive
@@ -164,41 +271,39 @@ namespace Crossing
             // its own positive, tangent or over-crest test.
             const int pitch=RidgeMap.ReliefPitch, eye=600;
             var grid=map.ReliefSurface;
-            (int High,int Low,int Y) Line(int span,int? crest=null)
+            int count=span/pitch;
+            Require(span%pitch==0,"Crest spacing must end at a survey knot");
+            int outer=dir<0 ? grid.Left : grid.Right;
+            for(int y=grid.Bottom-pitch;y>map.ShelfTop;y-=pitch)
+            for(int x=outer-dir*pitch;(x-OriginX)*dir>span;x-=dir*pitch)
             {
-                int count=span/pitch;
-                Require(span%pitch==0,"Crest spacing must end at a survey knot");
-                int outer=dir<0 ? grid.Left : grid.Right;
-                for(int y=grid.Bottom-pitch;y>map.ShelfTop;y-=pitch)
-                for(int x=outer-dir*pitch;(x-OriginX)*dir>span;x-=dir*pitch)
-                {
-                    int tx=x-dir*span,a=map.Grade(x,y),b=map.Grade(tx,y);
-                    if(Math.Min(a,b)<=RidgeCoast.Water || (crest==null && a-b<FirstRise)) continue;
-                    int peak=int.MinValue;
-                    for(int i=1;i<count;i++)
-                        peak=Math.Max(peak,(map.Grade(x-i*dir*pitch,y)-a)*count-(b-a)*i);
-                    // A null crest requests a walkable downhill observation lane.
-                    if(crest==null ? peak>=eye*count : peak<=0 || Math.Sign(peak-eye*count)!=crest) continue;
-                    if(!map.Clear(x,y,tx,y) || !map.Visible(x,y,tx,y) ||
-                        !map.WoodlandSight(x,y,tx,y) || !map.WoodlandSight(tx,y,x,y)) continue;
-                    if(crest==null && (!d.OpenProjectStand(Hull.Patrol,x,y) || !d.OpenProjectStand(Hull.Patrol,tx,y) ||
-                        !map.SupportsTravel(Hull.Patrol,x,y,tx,y))) continue;
-                    return (x,tx,y);
-                }
-                throw new InvalidOperationException($"Missing {(crest==null ? "slope" : "crest "+crest)} control at {span} mm for seat {seat} on {map.Code}");
+                int tx=x-dir*span,a=map.Grade(x,y),b=map.Grade(tx,y);
+                if(Math.Min(a,b)<=RidgeCoast.Water || (crest==null && a-b<FirstRise)) continue;
+                int peak=int.MinValue;
+                for(int i=1;i<count;i++)
+                    peak=Math.Max(peak,(map.Grade(x-i*dir*pitch,y)-a)*count-(b-a)*i);
+                // A null crest requests a walkable downhill observation lane.
+                if(crest==null ? peak>=eye*count : peak<=0 || Math.Sign(peak-eye*count)!=crest) continue;
+                if(!map.Clear(x,y,tx,y) || !map.Visible(x,y,tx,y) ||
+                    !map.WoodlandSight(x,y,tx,y) || !map.WoodlandSight(tx,y,x,y)) continue;
+                if(crest==null && (!d.OpenProjectStand(Hull.Patrol,x,y) || !d.OpenProjectStand(Hull.Patrol,tx,y) ||
+                    !map.SupportsTravel(Hull.Patrol,x,y,tx,y))) continue;
+                return (x,tx,y);
             }
+            throw new InvalidOperationException($"Missing {(crest==null ? "slope" : "crest "+crest)} control at {span} mm for seat {seat} on {map.Code}");
+        }
+
+        private static void CrestSight(Duel d,FieldAngleInputs input)
+        {
+            int seat=input.Seat, dir=seat==0 ? -1 : 1;
+            var map=d.View(seat).Layout;
             foreach(var (span,kind) in new[]{(20000,-1),(24000,0),(30000,1)})
             {
-                var (x,tx,y)=Line(span,kind);
+                var (x,tx,y)=FieldAngleCrestLine(d,seat,span,kind);
                 Require(map.FireLine(x,y,tx,y)==(kind<0) && map.FireLine(tx,y,x,y)==(kind<0),
                     $"600 mm ray on {map.Code}, {x} to {tx} at {y}, crest class {kind}");
             }
-            int hi=Own(d,seat,Hull.Patrol).Id, lo=Own(d,1-seat,Hull.Patrol).Id;
-            var slope=Line(20000);
-            Require(d.OpenForStage(hi,slope.High,slope.Y) && d.OpenForStage(lo,slope.Low,slope.Y),
-                $"Occupied observer stand on {map.Code}");
-            d.SetObserverFixture(hi,(slope.High,slope.Y));
-            d.SetObserverFixture(lo,(slope.Low,slope.Y));
+            int hi=input.First, lo=input.Second;
             Order(d,seat,Maneuver.Stance,hi,(int)FirePolicy.Hold);
             Order(d,1-seat,Maneuver.Stance,lo,(int)FirePolicy.Hold);
             d.Step();
@@ -208,7 +313,7 @@ namespace Crossing
                 $"Seat {seat} failed asymmetric observation at a legal 20 m slope transect");
             Order(d,seat,Maneuver.Attack,hi,lo);
             d.Step();
-            Require(d.View(seat).Events.Length==0 && (slope.High-Actor(d,seat,hi).X)*dir>0,
+            Require(d.View(seat).Events.Length==0 && (input.X-Actor(d,seat,hi).X)*dir>0,
                 "An uphill sight advantage must start an approach without granting weapon range");
         }
     }

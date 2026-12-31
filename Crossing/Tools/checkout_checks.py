@@ -229,6 +229,32 @@ def migrated_case_bindings(catalogue, provider):
 
 TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
 TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+FOCUS_GAMEPLAY_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+FIELD_ANGLES = "RIDGE_SCENARIOS.DuelChecks.FieldAngles"
+FIELD_ANGLE_VARIANTS = (*(f"signed-{sign}-{edge}" for sign in ("negative", "positive")
+                          for edge in ("front-edge", "front-near", "rear-near", "rear-edge")),
+                        "zero-heading", "front", "rear", "coincident-zero-heading", "moving", "crest")
+FIELD_ANGLE_SPANS = {(FOCUS_GAMEPLAY_ROOT, predicate): (predicate,)
+                     for seat in (0, 1) for variant in FIELD_ANGLE_VARIANTS
+                     for predicate in (f"FieldAngles/{variant}/seat-{seat}",)}
+REACH_OWNER = "DuelChecks.ReachChecks"
+REACH_ROOT = f"case:public/REACH/{REACH_OWNER}"
+LIVE_OPENING = re.compile(r"REACH\.DuelChecks\.ReachChecks\.LiveOpening\.([01])\.(FarShore|Custodians)")
+# LiveOpening restores the post-cancellation cut at tick 2 and checks the
+# next controller decision at 1 + the edited 15-tick planning interval.
+LIVE_OPENING_CUT_TICK = 2
+LIVE_OPENING_DECISION_TICK = 1 + 15
+LIVE_OPENING_MODES = ("unchanged", "hidden", "scouted", "fog off")
+
+
+def live_opening_spans(seat, faction):
+    return {(REACH_ROOT, f"LiveOpening/seat-{seat}/{faction}/{mode.replace(' ', '-')}"):
+            tuple(f"investment-{phase}-{seat}-{faction}-{mode}" for phase in ("exposure", "decision"))
+            for mode in LIVE_OPENING_MODES}
+
+
+LIVE_OPENING_SPANS = {f"REACH.{REACH_OWNER}.LiveOpening.{seat}.{faction}": live_opening_spans(seat, faction)
+                      for seat in (0, 1) for faction in ("FarShore", "Custodians")}
 LAND_ADMISSION = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
 ACTOR_STATE_ROOT = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
 LAND_EVACUATION = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/shelter-evacuate")
@@ -268,6 +294,10 @@ TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTI
 
 
 def shared_span_owners(selector):
+    if selector == FIELD_ANGLES:
+        return FIELD_ANGLE_SPANS
+    if selector in LIVE_OPENING_SPANS:
+        return LIVE_OPENING_SPANS[selector]
     if selector == TACTICAL_GROUP:
         return TACTICAL_SPANS
     if selector == LAND_ADMISSION:
@@ -335,7 +365,6 @@ def reviewed_probe_suffix(owner, predicate, children):
     return owner if predicate in (owner, owner.rsplit(".", 1)[-1]) else None
 
 
-FOCUS_GAMEPLAY_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
 RETAKE_PRESSURE = "RetakeChecks.RETAKE_PRESSURE"
 REVIEWED_RETAKE_OUTCOMES = {
     "RetakeChecks.CONTEST_FIRST": "PASS seat 0: private recovery race, interruption, exact payment and second destruction",
@@ -486,9 +515,26 @@ def reviewed_gameplay(catalogue, admissions):
                       and all((ROSTER_AI_ROOT, arm) not in roster_ai for name, arms in ROSTER_AI_ARMS.items()
                               for arm in arms if arm != name),
                       "Missing, split or reclassified original roster AI predicate")
+    angles_and_opening = {**{key: FIELD_ANGLES for key in FIELD_ANGLE_SPANS},
+                          **{key: selector for selector, owners in LIVE_OPENING_SPANS.items() for key in owners}}
+    angle_or_opening = {(root, name): kind for root, name, kind in additional
+                        if (root == FOCUS_GAMEPLAY_ROOT and name.startswith("FieldAngles/")
+                            or root == REACH_ROOT and name.startswith("LiveOpening/"))}
+    workspace.require(angle_or_opening == dict.fromkeys(angles_and_opening, short),
+                      "Missing or reclassified original FieldAngles or LiveOpening case")
     retake_cases = set()
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in angles_and_opening:
+            selector = angles_and_opening[root, name]
+            suffix = selector.split(".", 1)[1]
+            workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
+                              f"Unregistered reviewed gameplay selector for {root}/{name}")
+            expected.append((root, name, selector))
+            continue
+        if root == REACH_ROOT:
+            # This migration supplies exact evidence only for LiveOpening.
+            continue
         if provider not in scenario.RECORDED_CASE_SUITES:
             continue
         if provider == "RETAKE":
@@ -569,6 +615,10 @@ def reviewed_gameplay(catalogue, admissions):
         if selector == TACTICAL_GROUP:
             workspace.require(len(predicates) == len(TACTICAL_SPANS) and set(predicates) == TACTICAL_SPANS.keys(),
                               "Incomplete reviewed tactical target group")
+        elif selector == FIELD_ANGLES or selector in LIVE_OPENING_SPANS:
+            owners = shared_span_owners(selector)
+            workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
+                              f"Incomplete reviewed gameplay group for {selector}")
         elif arm:
             names = {name for _, name in predicates}
             workspace.require(len(predicates) == 2 and len({root for root, _ in predicates}) == 1
@@ -639,14 +689,15 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     for root, provider, owner, _, admission, counterpart in catalogue["managedRoutes"]:
         selectors = bindings.get(root, [])
         if provider in scenario.RECORDED_CASE_SUITES:
-            children = expansions.get(owner, [owner])
+            partitioned_owner = owner != REACH_OWNER or root == REACH_ROOT
+            children = expansions.get(owner, [owner]) if partitioned_owner else [owner]
             workspace.require(isinstance(children, list) and bool(children)
                               and all(isinstance(child, str) and bool(child) for child in children),
                               f"Invalid catalogued case expansion for {root}")
             compiled = [f"{provider}.{child}" for child in children]
             workspace.require(set(selectors) <= set(compiled), f"Unregistered reviewed gameplay selector for {root}")
             selectors = compiled
-            if owner in expansions:
+            if partitioned_owner and owner in expansions:
                 workspace.require(owner not in children, f"Self-referential case expansion for {root}")
                 expanded_owners.add(owner)
         for selector in selectors:
@@ -936,6 +987,7 @@ def verify_reviewed_probe_outcomes(path, selector):
     power = re.fullmatch(r"DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", suffix)
     bay = re.fullmatch(r"DuelChecks\.BayTraffic\.(Procession|Mover)\.([01])", suffix)
     denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
+    opening = LIVE_OPENING.fullmatch(selector)
     if suffix == "DuelChecks.ScoutOrders.PrivateLanding":
         prefix = ("PASS both seats on fresh private ",)
         expected = ("PASS both seats on fresh private empty, hidden and defended scout crossings",)
@@ -986,6 +1038,26 @@ def verify_reviewed_probe_outcomes(path, selector):
     elif selector == LAND_ADMISSION:
         prefix = ("RECORDED DuelChecks.ActorStateChecks.",)
         expected = (re.escape("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged"),)
+    elif selector == FIELD_ANGLES:
+        prefix = ("PASS FieldAngles/", "PASS mirrored front and rear inclusive edges")
+        expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in FIELD_ANGLE_SPANS)
+        expected += (re.escape("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
+                               "Guard travel, zero hull damage, movement, crest, observed elevation and level fire"),)
+    elif opening:
+        seat, faction = opening.groups()
+        prefix = ("PASS Seat ",)
+        expected = []
+        for mode in LIVE_OPENING_MODES:
+            observed = mode in ("scouted", "fog off")
+            if mode != "hidden":
+                state = r"phase=Seating builder=0 quote=0"
+            elif faction == "FarShore":
+                state = r"phase=Moving builder=0 quote=0"
+            else:
+                # C# checks exact effective WorksBuildPrice and assigned worker.
+                state = r"phase=Seating builder=[1-9][0-9]* quote=[0-9]+"
+            expected.append(f"PASS Seat {seat} {faction} live investment {mode} "
+                            f"tick={LIVE_OPENING_DECISION_TICK} observed={observed} {state}")
     elif selector in REVIEWED_DUE_OUTCOMES:
         if selector == "DUE_WORK.IdleDueWork":
             verify_idle_visits(path.read_text().splitlines())
@@ -1089,6 +1161,30 @@ def verify_partition_transitions(selector, owners, by_name):
 
     if selector == LAND_ADMISSION:
         require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
+        return
+    if selector == FIELD_ANGLES:
+        for (_, predicate), (name,) in owners.items():
+            variant = predicate.split("/")[1]
+            span = by_name[name]
+            if variant == "crest":
+                require_span(span, ticks=2, accepted=3, rejected=1, stable_rows=True)
+            elif variant == "moving":
+                require_span(span, minimum=3, accepted=4, rejected=4, stable_rows=True)
+            else:
+                # Instant return plus a projectile that must settle later.
+                facing = variant not in ("zero-heading", "coincident-zero-heading")
+                require_span(span, minimum=2, accepted=2 + facing, rejected=0, stable_rows=True)
+        return
+    if selector in LIVE_OPENING_SPANS:
+        for (_, predicate), (exposure_name, decision_name) in owners.items():
+            exposure, decision = by_name[exposure_name], by_name[decision_name]
+            require_span(exposure, ticks=LIVE_OPENING_DECISION_TICK - LIVE_OPENING_CUT_TICK)
+            mode = predicate.rsplit("/", 1)[-1]
+            minimum_edits = 1 + (mode != "unchanged") + (mode == "fog-off")
+            workspace.require(exposure["AcceptedOrders"] >= minimum_edits and exposure["ActorRows"] > 0
+                              and decision["LiveTicks"] == decision["ActorRows"] == decision["HeldSteps"] == 0
+                              and decision["LiveUs"] > 0 and decision["AcceptedOrders"] >= 1,
+                              f"Missing legal exposure or controller decision for {selector}/{predicate}")
         return
 
     if selector == TACTICAL_GROUP:
