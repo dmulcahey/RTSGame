@@ -23,22 +23,87 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void WatchFields()
+        private const string WatchFieldsSituation="shared-route-watch-fields";
+        internal sealed record WatchFieldsInputs(int Tick,int Active,ulong Survey);
+
+        internal static (Duel Game,WatchFieldsInputs Inputs) AuthorWatchFields()
         {
             // Use the Watch opening and its legal mixed ranks. Stage a fitted
             // obstruction to exercise repeated demand on one frozen cut.
             const int seats=RidgeCapacity.PairedSeats;
             // Four such groups per seat supplied only 47 of the required 64 detours.
             const int active=seats*6*RidgeFormation.RegionalMinimum;
-            var game=RosterOpening(active,seats,computers:true);
+            var rules=CapacityRules(("capacity",RidgeWatchWorkload.RequiredCapacity(active,seats,null)));
+            Require(RidgeMap.TryRollBoard(ScenarioRules.DefaultSeed,false,rules.CoverCount,null,out var map) &&
+                map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,false,rules.CoverCount)),
+                "Watch field opening lost its generated survey");
+            var roster=new RidgeRoster(MatchFixtures.People(seats,computers:true));
+            var game=new Duel(new RidgeDeployment(roster,Scenario.Situation.Proposals(map),rules));
+            game.OpenAudience();
             game.WatchTick();
             game.StageWatchRoster(active,crossfire:false);
-            game.CheckWatchFields();
+            return (game,new WatchFieldsInputs(game.Tick,active,game.CheckpointTerrain.SurveyStamp));
         }
 
-        internal static void JoinedMarch() => MarchingField(RidgeConfig.Standard,false).CheckJoinedMarch();
+        internal static bool AtWatchFieldsCut(Duel game,WatchFieldsInputs inputs) =>
+            game.Tick==inputs.Tick && game.CanWatch && game.StagedSource && game.SeatCount==RidgeCapacity.PairedSeats &&
+            game.CheckpointTerrain.SurveyStamp==inputs.Survey && inputs.Active==game.View(0).Units.Count(u=>
+                u.HasOwnerFacts && RidgeStats.Mobile(u.Kind))+game.View(1).Units.Count(u=>
+                u.HasOwnerFacts && RidgeStats.Mobile(u.Kind));
 
-        internal static void GroundSweepRanks() => MarchingField(RidgeConfig.Standard,false).CheckGroundRanks();
+        internal static void WatchFields()
+        {
+            var (game,inputs)=Scenario.Situation.Load<WatchFieldsInputs>(WatchFieldsSituation,
+                startGameplay:false,compareRecording:false);
+            game.Recording?.Dispose();
+            Scenario.Situation.CompareDirect(WatchFieldsSituation,inputs,game,"watch-requests-on-shared-cut",() =>
+            {
+                game.CheckWatchFields();
+                return (BitConverter.GetBytes(game.PreparedMarchWork.Used),0);
+            },validEndReport:false);
+        }
+
+        private const string MarchingFieldSituation="shared-route-marching-field";
+        internal sealed record SharedMarchingFieldInputs(int Seed,ulong Survey,int Draw);
+
+        internal static (Duel Game,SharedMarchingFieldInputs Inputs) AuthorSharedMarchingField()
+        {
+            const int seed=68231;
+            var rules=CapacityRules(("capacity",RidgeCapacity.Mobile));
+            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var board),
+                "Missing playable survey for spread formation");
+            var game=CapacityGame(rules,solo:false,survey:Scenario.Situation.Proposals(board));
+            return (game,new SharedMarchingFieldInputs(seed,board.SurveyStamp,game.StartDraw));
+        }
+
+        internal static bool AtSharedMarchingFieldCut(Duel game,SharedMarchingFieldInputs inputs) =>
+            game.Tick==0 && !game.Solo && !game.AllActiveSeatsReady && !game.StagedSource &&
+            game.Config.Equals(CapacityRules(("capacity",RidgeCapacity.Mobile))) && game.SourceSeed==inputs.Seed &&
+            game.CheckpointTerrain.SurveyStamp==inputs.Survey && game.StartDraw==inputs.Draw;
+
+        internal static void JoinedMarch() => RunSharedMarchingField(nameof(JoinedMarch),d=>d.CheckJoinedMarch());
+
+        internal static void GroundSweepRanks() => RunSharedMarchingField(nameof(GroundSweepRanks),d=>d.CheckGroundRanks());
+
+        private static void RunSharedMarchingField(string mode,Func<Duel,int> check)
+        {
+            var (game,inputs)=Scenario.Situation.Load<SharedMarchingFieldInputs>(MarchingFieldSituation,
+                startGameplay:false,compareRecording:false);
+            // The probe owns a terminal ActorLease. Keep the validated
+            // match alive for the comparison's before and after reports.
+            game.Recording?.Dispose();
+            Scenario.Situation.CompareDirect(MarchingFieldSituation,inputs,game,mode,() =>
+            {
+                return (BitConverter.GetBytes(check(ForkSharedRouteProbe(game))),0);
+            },validEndReport:true);
+        }
+
+        internal static Duel ForkSharedRouteProbe(Duel game)
+        {
+            var probe=game.CaptureCheckpoint().Restore();
+            probe.RestoreKnowledge(game.CaptureKnowledge());
+            return probe;
+        }
 
         // Staged reports isolate the group key. Production scale changes
         // rebuild the match. Never mutate the live scale to emulate an edit.
@@ -187,10 +252,13 @@ namespace Crossing
 
         // The desk emits individual exact commands. The server rechecks
         // the destination on its own report, without trusting the preview.
-        internal static void BridgeMarch()
+        private const string BridgeMarchSituation="shared-route-bridge-march";
+        internal sealed record BridgeMarchInputs(int Tick,int First,int Second,int Victim,int Span,int Target,ulong Survey);
+
+        internal static (Duel Game,BridgeMarchInputs Inputs) AuthorBridgeMarch()
         {
             const int seed=68231;
-            var survey=RidgeMap.Generate(seed,false);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(seed,false));
             var game=CapacityGame(CapacityRules(("fog",1)),solo:false,survey:survey);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
@@ -223,13 +291,39 @@ namespace Crossing
             var (span,target)=Pursuit();
             var west=map.Approach(span,0);
             var east=map.Approach(span,1);
-            int goal=east.X+gap;
             Require(ids.Length==2 && map.FreePlacement && map.Open(span),"Missing bridge or patrol pair");
             CapacityStart(game);
             ApproachWorks(game,(0,ids[0],(west.X,west.Y-gap)),(0,ids[1],(west.X,west.Y+gap)),
                 (1,victim,(target,east.Y)));
-            using var history=Scenario.Record(game,seed:seed,watch:true);
+            Scenario.Record(game,seed:seed,watch:true);
+            return (game,new BridgeMarchInputs(game.Tick,ids[0],ids[1],victim,span,target,survey.SurveyStamp));
+        }
+
+        internal static bool AtBridgeMarchCut(Duel game,BridgeMarchInputs inputs)
+        {
+            var map=game.View(0).Layout;
+            if(game.Tick!=inputs.Tick || !game.AllActiveSeatsReady || !game.CanWatch || !game.StagedSource ||
+                game.SourceSeed!=68231 || game.CheckpointTerrain.SurveyStamp!=inputs.Survey ||
+                (uint)inputs.Span>=(uint)map.PublicCount || !map.Open(inputs.Span) || inputs.First==inputs.Second)
+                return false;
+            var west=map.Approach(inputs.Span,0);
+            var east=map.Approach(inputs.Span,1);
+            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            return At(Actor(game,0,inputs.First),(west.X,west.Y-gap)) &&
+                At(Actor(game,0,inputs.Second),(west.X,west.Y+gap)) &&
+                At(Actor(game,1,inputs.Victim),(inputs.Target,east.Y));
+        }
+
+        internal static void BridgeMarch()
+        {
+            var (game,inputs)=Scenario.Situation.Load<BridgeMarchInputs>(BridgeMarchSituation);
+            using var history=game.Recording!;
             var start=game.View(0);
+            var map=start.Layout;
+            int[] ids={inputs.First,inputs.Second};
+            int span=inputs.Span,victim=inputs.Victim;
+            var east=map.Approach(span,1);
+            int goal=east.X+map.Scale.Gap(Hull.Patrol,Hull.Patrol);
             Require(game.AllActiveSeatsReady && start.ReportedContact(victim)==null &&
                 !game.Apply(0,new Directive(Maneuver.Attack,ids[0],victim)),"Unseen bridge target accepted");
 
@@ -307,12 +401,16 @@ namespace Crossing
         // A speed edit must change motion on an existing path without
         // replacing its geometry or another role's terms. Two straight
         // lanes make one second of displacement an independent mm/s oracle.
-        internal static void MovementProfiles()
+        private const string MovementProfilesSituation="shared-route-movement-profiles";
+        internal const int MovementProfilesPrefixInputs=7;
+        internal sealed record MovementProfilesInputs(int Tick,int[] Actors,int[] Lanes,int StartX,int EndX,ulong Survey);
+
+        internal static (Duel Game,MovementProfilesInputs Inputs) AuthorMovementProfiles()
         {
             const int seed=ScenarioRules.DefaultSeed;
-            var survey=RidgeMap.Generate(seed,false);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(seed,false));
             var game=CapacityGame(CapacityRules(("fog",1)),solo:true,survey:survey);
-            using var record=Scenario.Record(game,Rate,Rate,seed:seed);
+            Scenario.Record(game,Rate,Rate,seed:seed);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
             int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
@@ -322,7 +420,37 @@ namespace Crossing
             int[] lanes={west.Y-gap,west.Y+gap};
             CapacityStart(game);
             for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(west.X+length,lanes[i]));
+            return (game,new MovementProfilesInputs(game.Tick,ids,lanes,west.X,west.X+length,survey.SurveyStamp));
+        }
 
+        internal static bool AtMovementProfilesCut(Duel game,MovementProfilesInputs inputs) =>
+            game.Tick==inputs.Tick && game.Solo && game.AllActiveSeatsReady && !game.StagedSource &&
+            game.CheckpointTerrain.SurveyStamp==inputs.Survey && inputs.Actors.Length==2 && inputs.Lanes.Length==2 &&
+            inputs.StartX<inputs.EndX && inputs.Actors[0]!=inputs.Actors[1] && inputs.Lanes[0]!=inputs.Lanes[1] &&
+            Enumerable.Range(0,2).All(i=>game.View(0).ReportedContact(inputs.Actors[i]) is
+                {HasOwnerFacts:true,Kind:Hull.Patrol,State:Work.Move} row &&
+                (row.X,row.Y,row.TargetX,row.TargetY)==(inputs.StartX,inputs.Lanes[i],inputs.EndX,inputs.Lanes[i]));
+
+        internal static void VerifyMovementProfilesPrefix(Duel game,RecordedMatch cut)
+        {
+            var moves=cut.Inputs.Skip(5).ToArray();
+            Require(!cut.Staged && cut.StartTick==0 && cut.EndTick==game.Tick &&
+                cut.InputCount==MovementProfilesPrefixInputs && cut.SnapshotEvery==Rate && cut.FingerprintEvery==Rate &&
+                cut.Input(0) is {Accepted:false,Seat:0,Order:{Action:Maneuver.FoundHome}} &&
+                Enumerable.Range(1,2).All(i=>cut.Input(i) is {Accepted:true,Seat:0,Order:{Action:Maneuver.FoundHome}}) &&
+                Enumerable.Range(3,2).All(i=>cut.Input(i).Seat==i-3 && cut.Input(i) is {Accepted:true,Order:{Action:Maneuver.Commit}}) &&
+                moves.All(x=>x is {Accepted:true,Seat:0,Order:{Action:Maneuver.March}}) &&
+                moves.Select(x=>x.Order.Unit).SequenceEqual(Enumerable.Range(1,2).Select(i=>cut.Input(i).Order.Unit)),
+                "Movement prefix lost the denied foreign lot, legal founding, Ready or ordered straight motion");
+        }
+
+        internal static void MovementProfiles()
+        {
+            var (game,inputs)=Scenario.Situation.Load<MovementProfilesInputs>(MovementProfilesSituation);
+            using var record=game.Recording!;
+            var ids=inputs.Actors;
+            var lanes=inputs.Lanes;
+            var entry=game.View(0);
             int field=GridField("Patrol.speedMm");
             var setting=RidgeConfig.Setting(field);
             var initial=game.Config;
@@ -537,33 +665,62 @@ namespace Crossing
 
         // A seek to the final checkpoint can match every byte without running
         // a single route. Advance from before the plan and count installed paths.
-        internal static void RecordedScoutMarch()
+        private const string ScoutMarchSituation="shared-route-recorded-scout-march";
+        internal sealed record RecordedScoutMarchInputs(int Tick,int Home,int Goals,int Scouts,int Stock,ulong Survey);
+
+        internal static (Duel Game,RecordedScoutMarchInputs Inputs) AuthorRecordedScoutMarch()
         {
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false);
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(ScenarioRules.DefaultSeed,false));
             int Minimum(string key)=>RidgeConfig.Setting(GridField(key)).Min;
             var game=CapacityGame(CapacityRules(("fog",1),("Scout.ticks",Minimum("Scout.ticks")),
                 ("Scout.alloy",Minimum("Scout.alloy")),
                 ("startAlloy",RidgeConfig.Setting(GridField("startAlloy")).Max)),survey:map);
-            using var log=Scenario.Record(game,watch:true);
+            var log=Scenario.Record(game,watch:true);
             CapacityStart(game);
             int home=Own(game,0,Hull.Base).Id;
             // Scouts reserve different sites until the first sweep is full.
             // Field a second sweep so shared destinations are actually used.
             var viewer=game.View(0);
-            var layout=viewer.Layout;
             // Budget a sweep of public districts and dry prospects, including
             // coincident indications. A fixed lot is skipped only for our own building.
-            int goals=layout.FreePlacement
-                ? layout.Homelands.Length+Enumerable.Range(0,layout.DrySites).Count(i=>viewer.TryProspect(i,out _))
-                : Enumerable.Range(0,layout.ActivePads).Count(i=>!viewer.Units.Any(c=>
-                    c.Seat==viewer.Seat && c.Pad==i && !RidgeStats.Mobile(c.Kind)));
+            int goals=ScoutMarchGoals(viewer);
             int scouts=2*goals;
+            int prefix=log.InputCount;
             for(int i=0;i<scouts;i++)
             {
                 Order(game,0,Maneuver.Train,home,(int)Hull.Scout);
                 Advance(game,game.Config.Duration(Hull.Scout));
             }
             Until(game,game.Config.ThinkTicks,()=>game.Config.PlanDue(game.Tick),"Scout plan due");
+            var paid=Enumerable.Range(prefix,log.InputCount-prefix).Select(log.Input)
+                .Where(i=>i.Order.Action==Maneuver.Train).ToArray();
+            Require(scouts>0 && paid.Length==scouts && paid.All(i=>i.Seat==0 && i.Accepted &&
+                i.Origin==InputOrigin.Player && i.Order.Unit==home && i.Order.X==(int)Hull.Scout),
+                "Scout prefix did not actually pay for both sweeps");
+            return (game,new RecordedScoutMarchInputs(game.Tick,home,goals,scouts,game.View(0).Stock,map.SurveyStamp));
+        }
+
+        private static int ScoutMarchGoals(DuelView viewer)
+        {
+            var layout=viewer.Layout;
+            return layout.FreePlacement
+                ? layout.Homelands.Length+Enumerable.Range(0,layout.DrySites).Count(i=>viewer.TryProspect(i,out _))
+                : Enumerable.Range(0,layout.ActivePads).Count(i=>!viewer.Units.Any(c=>
+                    c.Seat==viewer.Seat && c.Pad==i && !RidgeStats.Mobile(c.Kind)));
+        }
+
+        internal static bool AtRecordedScoutMarchCut(Duel game,RecordedScoutMarchInputs inputs) =>
+            game.Tick==inputs.Tick && game.Solo && game.AllActiveSeatsReady && game.CanWatch && !game.StagedSource &&
+            game.Config.PlanDue(game.Tick) && game.SourceSeed==ScenarioRules.DefaultSeed &&
+            game.CheckpointTerrain.SurveyStamp==inputs.Survey && inputs.Goals>0 && inputs.Scouts==2*inputs.Goals &&
+            game.View(0).Stock==inputs.Stock && Own(game,0,Hull.Base).Id==inputs.Home;
+
+        internal static void RecordedScoutMarch()
+        {
+            var (game,inputs)=Scenario.Situation.Load<RecordedScoutMarchInputs>(ScoutMarchSituation);
+            using var log=game.Recording!;
+            var layout=game.View(0).Layout;
+            var (home,goals,scouts)=(inputs.Home,inputs.Goals,inputs.Scouts);
             int tick=game.Tick,start=log.InputCount;
             var denied=new Directive(Maneuver.Train,home,(int)Hull.Base);
             Require(!game.Apply(0,denied),"Invalid player order accepted before scout plan");
@@ -626,16 +783,21 @@ namespace Crossing
                     $"Restored scout input {i} changed the ordered decision or receipt");
             Require(cold.SaveState().SequenceEqual(game.SaveState()),
                 "Restored scout plan changed the next state");
+            Scenario.Situation.CheckResult(game,log,log.Capture());
         }
 
-        internal static void PreparedMarchOrders()
+        private const string PreparedMarchSituation="shared-route-prepared-march";
+        internal sealed record PreparedMarchInputs(int Tick,int Start,(int Unit,int X,int Y)[] Orders);
+
+        internal static (Duel Game,PreparedMarchInputs Inputs) AuthorPreparedMarch()
         {
             // The geometric plan owns no clock. Actual movement must see
             // current personal and type speed even after planning completes.
             int speed=GridField("Worker.speedMm");
             var setting=RidgeConfig.Setting(speed);
             int custom=setting.Min+setting.Step;
-            var game=CapacityGame(CapacityRules((setting.Key,custom)),survey:RidgeMap.Reference);
+            var game=CapacityGame(CapacityRules((setting.Key,custom)),
+                survey:Scenario.Situation.Proposals(RidgeMap.Reference));
             CapacityStart(game);
             // Select occupied territory with room for the later staged tower.
             var map=game.View(0).Layout;
@@ -671,8 +833,25 @@ namespace Crossing
                 orders[i]=new Directive(Maneuver.March,id,endAt.X,endAt.Y+i%2);
             }
             game.MarkStagedFixture();
-            int start=game.Config[speed];
-            using(var record=Scenario.Record(game,1,1))
+            Scenario.Record(game,1,1);
+            return (game,new PreparedMarchInputs(game.Tick,game.Config[speed],orders.Select(o=>(o.Unit,o.X,o.Y)).ToArray()));
+        }
+
+        internal static bool AtPreparedMarchCut(Duel game,PreparedMarchInputs inputs) =>
+            game.Tick==inputs.Tick && game.AllActiveSeatsReady && game.StagedSource &&
+            inputs.Start==game.Config[GridField("Worker.speedMm")] &&
+            inputs.Orders.Length==RidgeFormation.RegionalMinimum &&
+            inputs.Orders.Select(o=>o.Unit).Distinct().Count()==inputs.Orders.Length &&
+            inputs.Orders.All(o=>game.View(0).ReportedContact(o.Unit) is {HasOwnerFacts:true,Kind:Hull.Worker});
+
+        internal static void PreparedMarchOrders()
+        {
+            var (game,inputs)=Scenario.Situation.Load<PreparedMarchInputs>(PreparedMarchSituation);
+            int speed=GridField("Worker.speedMm"),start=inputs.Start;
+            var setting=RidgeConfig.Setting(speed);
+            var orders=inputs.Orders.Select(o=>new Directive(Maneuver.March,o.Unit,o.X,o.Y)).ToArray();
+            int a=orders[0].Unit,b=orders[1].Unit;
+            using(var record=game.Recording!)
             {
                 game.BeginPreparedMarch(0,orders);
                 try
@@ -695,6 +874,7 @@ namespace Crossing
                     "Restored velocity missing on an active march");
                 game.Step();
                 CapacityReplay(record,game);
+                Scenario.Situation.CheckResult(game,record,record.Capture());
             }
             game.CheckRouteLease(orders.AsSpan(0,2).ToArray());
         }
@@ -821,16 +1001,49 @@ namespace Crossing
             Require(scan.SequenceEqual(index),"Berth indexing changed recorded commands or movement");
         }
 
-        internal static void OwnedSkimmerRoute()
+        private static ShoreSite SavedFleetSite(RidgeMap map,int seat,int x,int y,int heading)
+        {
+            var home=FleetOrigin(map,seat);
+            return ChartBeaches(map.Coast,home.X,home.Y,dock:true).First(p=>
+                (p.X,p.Y,p.Heading)==(x,y,heading));
+        }
+
+        private const string SkimmerRouteSituation="shared-route-owned-skimmer";
+        internal sealed record SkimmerRouteInputs(int Tick,int Boat,int Dock,int X,int Y,int Heading,ulong Survey);
+
+        internal static (Duel Game,SkimmerRouteInputs Inputs) AuthorOwnedSkimmerRoute()
         {
             // Reuse the clear approach and bank from FleetChecks.
-            var board=RidgeMap.Generate(68231,false);
+            var board=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false));
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:board);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Skimmer admission");
             var slip=FleetShore(game.View(0).Layout,0);
             int dock=game.FleetActor(0,Hull.Dock,(slip.X,slip.Y));
             int boat=game.FleetActor(0,Hull.Skimmer,slip.At(35000),loaded:true);
-            game.CheckSkimmerRoute(boat,dock,slip);
+            return (game,new SkimmerRouteInputs(game.Tick,boat,dock,slip.X,slip.Y,slip.Heading,board.SurveyStamp));
+        }
+
+        internal static bool AtOwnedSkimmerRouteCut(Duel game,SkimmerRouteInputs inputs)
+        {
+            var view=game.View(0);
+            return game.Tick==inputs.Tick && game.AllActiveSeatsReady && game.StagedSource &&
+                game.CheckpointTerrain.SurveyStamp==inputs.Survey &&
+                view.ReportedContact(inputs.Boat) is {HasOwnerFacts:true,Kind:Hull.Skimmer} &&
+                view.ReportedContact(inputs.Dock) is {HasOwnerFacts:true,Kind:Hull.Dock} dock &&
+                (dock.X,dock.Y)==(inputs.X,inputs.Y);
+        }
+
+        internal static void OwnedSkimmerRoute()
+        {
+            var (game,inputs)=Scenario.Situation.Load<SkimmerRouteInputs>(SkimmerRouteSituation,
+                startGameplay:false,compareRecording:false);
+            game.Recording?.Dispose();
+            var slip=SavedFleetSite(game.View(0).Layout,0,inputs.X,inputs.Y,inputs.Heading);
+            Scenario.Situation.CompareDirect(SkimmerRouteSituation,inputs,game,"owned-and-legacy-route",() =>
+            {
+                game.CheckSkimmerRoute(inputs.Boat,inputs.Dock,slip);
+                return (BitConverter.GetBytes(game.UnitsForMarchTest()),0);
+            },validEndReport:false);
         }
     }
 
@@ -840,7 +1053,7 @@ namespace Crossing
         // Stage a full reverse job order on a compacted roster. Match every
         // live origin, including the final result, then retry in the same
         // phase to expose an expired view even if storage did not move.
-        internal void CheckJoinedMarch()
+        internal int CheckJoinedMarch()
         {
             units.Clear(); quarters.Clear();
             int n=RidgeCapacity.Contacts;
@@ -854,7 +1067,8 @@ namespace Crossing
                 actor.Path!.Push((actor.MapX+1,actor.MapY));
             }
             var meter=new TravelMeter();
-            using(var lease=OwnActorColumns(meter))
+            var lease=OwnActorColumns(meter);
+            using(lease)
             {
                 EnterPhase(RidgePhase.Travel);
                 var batch=new MarchBatch();
@@ -870,6 +1084,7 @@ namespace Crossing
                 finally { batch.Release(); EnterPhase(RidgePhase.Idle); }
             }
             Require(meter.Host.Live==0,"Retained joined travel storage");
+            return lease.Rows;
         }
 
         private sealed partial class MarchBatch
@@ -1181,7 +1396,7 @@ namespace Crossing
         // Staged rank adversaries. Compact the final actor into the first
         // hole, then append a new last row. Full-cell misses, equal hits,
         // a sparse cut and a ramp all retain the direct scan's priority.
-        internal void CheckGroundRanks()
+        internal int CheckGroundRanks()
         {
             CheckTravelCallbacks();
             units.Clear(); quarters.Clear();
@@ -1199,7 +1414,8 @@ namespace Crossing
             Require(units.Remove(hole),"Failed to compact ground ranks");
             var tail=RidgeAdd(1,Hull.Worker,(gap,0));
             var meter=new TravelMeter();
-            using(var lease=OwnActorColumns(meter))
+            var lease=OwnActorColumns(meter);
+            using(lease)
             {
                 EnterPhase(RidgePhase.Travel);
                 var grid=candidates=new CandidateGrid();
@@ -1319,6 +1535,7 @@ namespace Crossing
                 EnterPhase(RidgePhase.Idle);
             }
             Require(meter.Host.Live==0,"Retained phase storage after ground test");
+            return lease.Rows;
         }
 
         internal (double X,double Y) ScoutPosition(int id)
@@ -1542,14 +1759,41 @@ namespace Crossing
         // Staged closed report. Disconnected orders still owe individual
         // goal and installation checks, but cannot earn a field or displace
         // nearby reachable detours in the writer's destination histogram.
-        internal static void DisconnectedDemand()
+        private const string DisconnectedDemandSituation="shared-route-disconnected-demand";
+        internal sealed record DisconnectedDemandInputs(int Draw,int Core,int Y,ulong Survey);
+
+        internal static (Duel Game,DisconnectedDemandInputs Inputs) AuthorDisconnectedDemand()
         {
-            var survey=RidgeMap.Generate(68231,false);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false));
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             var commit=new Directive(Maneuver.Commit,1);
             Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
             var ground=game.TravelFor(1);
             var (core,y)=SharedRouteChecks.CourseCenter(ground);
+            return (game,new DisconnectedDemandInputs(game.StartDraw,core,y,survey.SurveyStamp));
+        }
+
+        internal static bool AtDisconnectedDemandCut(Duel game,DisconnectedDemandInputs inputs) =>
+            game.Tick==0 && !game.Solo && game.AllActiveSeatsReady && !game.StagedSource &&
+            game.StartDraw==inputs.Draw && game.CheckpointTerrain.SurveyStamp==inputs.Survey &&
+            RidgeConvoy.Clear(game.TravelFor(1),Hull.Worker,inputs.Core-13000,inputs.Y,inputs.Core+13000,inputs.Y);
+
+        internal static void DisconnectedDemand()
+        {
+            var (game,inputs)=Scenario.Situation.Load<DisconnectedDemandInputs>(DisconnectedDemandSituation,
+                startGameplay:false,compareRecording:false);
+            game.Recording?.Dispose();
+            Scenario.Situation.CompareDirect(DisconnectedDemandSituation,inputs,game,"mixed-local-and-disconnected",() =>
+            {
+                CheckDisconnectedDemand(game,inputs);
+                var work=game.PreparedMarchWork;
+                return (BitConverter.GetBytes(work.Disconnected),0);
+            },validEndReport:false);
+        }
+
+        private static void CheckDisconnectedDemand(Duel game,DisconnectedDemandInputs inputs)
+        {
+            var (core,y)=(inputs.Core,inputs.Y);
             int start=core-13000,local=core+13000;
             var (source,map)=game.StageRouteCut(1,core,y,closed:true);
             // An organic inlet can leave an unbridged mainland crossing.
@@ -4075,13 +4319,16 @@ internal sealed class SharedRouteChecks
         catch(ObjectDisposedException) { }
     }
 
-    private void OwnedRoutes()
+    private const string OwnedRouteSituation="shared-route-owned-delivery";
+    private const int DeliveryLeg=6000,DeliveryCutDepth=1400;
+    internal sealed record OwnedRouteInputs(int Draw,int Seat,int Centre,int Start,int Goal,int Y,ulong Survey);
+
+    internal static (Duel Game,OwnedRouteInputs Inputs) AuthorOwnedRoute()
     {
-        var map=Map;
         // This check compares route storage. Give both searches the same
         // occupied authority even across processes and fresh invocations.
         var authority=DuelChecks.FreezeSupplyGeometry(RidgeMap.Reference);
-        const int leg=6000,cutDepth=1400;
+        const int leg=DeliveryLeg,cutDepth=DeliveryCutDepth;
         // Pick only by geometric preconditions, before any order, price
         // or cache result can influence which delivery is exercised.
         (Duel Game,int Seat,int Centre,int Start,int Goal,int Y) DeliveryLane()
@@ -4130,10 +4377,34 @@ internal sealed class SharedRouteChecks
             throw new InvalidOperationException($"Missing clear 12 m delivery lane on {authority.Code}: {inspected.Count} homes, {straight} straight, {chutes} chute approaches, no bypass");
         }
         var lane=DeliveryLane();
-        var game=lane.Game;
+        return (lane.Game,new OwnedRouteInputs(lane.Game.StartDraw,lane.Seat,lane.Centre,
+            lane.Start,lane.Goal,lane.Y,authority.SurveyStamp));
+    }
+
+    internal static bool AtOwnedRouteCut(Duel game,OwnedRouteInputs lane) =>
+        game.Tick==0 && !game.Solo && !game.StagedSource && game.StartDraw==lane.Draw &&
+        game.CheckpointTerrain.SurveyStamp==lane.Survey && (uint)lane.Seat<RidgeCapacity.PairedSeats &&
+        Math.Abs(lane.Centre-lane.Start)==DeliveryLeg && 2*lane.Centre==lane.Start+lane.Goal &&
+        RidgeConvoy.Clear(game.TestTravelDeposits(lane.Seat),Hull.Worker,lane.Start,lane.Y,lane.Goal,lane.Y);
+
+    private void OwnedRoutes()
+    {
+        var (game,lane)=Scenario.Situation.Load<OwnedRouteInputs>(OwnedRouteSituation,
+            startGameplay:false,compareRecording:false);
+        game.Recording?.Dispose();
+        Scenario.Situation.CompareDirect(OwnedRouteSituation,lane,game,"owned-route-and-retired-storage",() =>
+        {
+            int prepared=CheckOwnedRoutes(DuelChecks.ForkSharedRouteProbe(game),lane);
+            return (BitConverter.GetBytes(prepared),1);
+        },validEndReport:true);
+    }
+
+    private int CheckOwnedRoutes(Duel game,OwnedRouteInputs lane)
+    {
+        var map=Map;
         int cy=lane.Y;
         int worker=game.StageScaleActor(lane.Seat,Hull.Worker,(lane.Start,cy));
-        var (hostCut,cut)=game.StageRouteCut(lane.Seat,lane.Centre,cy,cutDepth);
+        var (hostCut,cut)=game.StageRouteCut(lane.Seat,lane.Centre,cy,DeliveryCutDepth);
         try
         {
             game.StageRouteCutReport(lane.Seat,cut);
@@ -4214,6 +4485,7 @@ internal sealed class SharedRouteChecks
             throw new InvalidOperationException("A closed search retained readable storage");
         }
         catch(ObjectDisposedException) { }
+        return successors.Length;
     }
 
     private void Invalidation()

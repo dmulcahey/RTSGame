@@ -241,6 +241,36 @@
     "SCENARIOS.DuelChecks.QueuedIntentBoundary": [
       "queued-intent"
     ],
+    "SHARED_ROUTE.BridgeMarch": [
+      "shared-route-bridge-march"
+    ],
+    "SHARED_ROUTE.DisconnectedDemand": [
+      "shared-route-disconnected-demand"
+    ],
+    "SHARED_ROUTE.GroundSweepRanks": [
+      "shared-route-marching-field"
+    ],
+    "SHARED_ROUTE.JoinedMarch": [
+      "shared-route-marching-field"
+    ],
+    "SHARED_ROUTE.MovementProfiles": [
+      "shared-route-movement-profiles"
+    ],
+    "SHARED_ROUTE.OwnedRoutes": [
+      "shared-route-owned-delivery"
+    ],
+    "SHARED_ROUTE.OwnedSkimmerRoute": [
+      "shared-route-owned-skimmer"
+    ],
+    "SHARED_ROUTE.PreparedMarchOrders": [
+      "shared-route-prepared-march"
+    ],
+    "SHARED_ROUTE.RecordedScoutMarch": [
+      "shared-route-recorded-scout-march"
+    ],
+    "SHARED_ROUTE.WatchFields": [
+      "shared-route-watch-fields"
+    ],
     "SIGHTING_GAP.sight.dense-all": [
       "sight-dense"
     ],

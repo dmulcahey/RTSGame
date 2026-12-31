@@ -192,6 +192,25 @@ namespace Crossing
                 foreach (string mode in new[] { "solo", "mixed", "conflict" })
                     recipes.Add($"roster-ai-ready-{mode}", Define(() => DuelChecks.AuthorRosterAiReadiness(mode),
                         "Before the first Ready controller decision", (d, x) => DuelChecks.AtRosterAiReadinessCut(d, x, mode)));
+                recipes.Add("shared-route-marching-field", Define(DuelChecks.AuthorSharedMarchingField,
+                    "Unready spread formation before adversarial column setup", DuelChecks.AtSharedMarchingFieldCut));
+                recipes.Add("shared-route-recorded-scout-march", Define(DuelChecks.AuthorRecordedScoutMarch,
+                    "Two paid Scout sweeps before the first watched live planning decision", DuelChecks.AtRecordedScoutMarchCut));
+                recipes.Add("shared-route-bridge-march", Define(DuelChecks.AuthorBridgeMarch,
+                    "Both Patrols and the unseen worker at their reached pursuit starts", DuelChecks.AtBridgeMarchCut));
+                recipes.Add("shared-route-prepared-march", Define(DuelChecks.AuthorPreparedMarch,
+                    "Fitted workers before prepared orders and scoped speed changes", DuelChecks.AtPreparedMarchCut));
+                recipes.Add("shared-route-owned-delivery", Define(SharedRouteChecks.AuthorOwnedRoute,
+                    "Admitted matching home before route staging, March and storage leasing", SharedRouteChecks.AtOwnedRouteCut));
+                recipes.Add("shared-route-movement-profiles", Define(DuelChecks.AuthorMovementProfiles,
+                    "Two issued Patrol marches before personal and rule speed edits", DuelChecks.AtMovementProfilesCut,
+                    historyInputs:DuelChecks.MovementProfilesPrefixInputs, verifyHistory:DuelChecks.VerifyMovementProfilesPrefix));
+                recipes.Add("shared-route-watch-fields", Define(DuelChecks.AuthorWatchFields,
+                    "First Watch step with a mixed roster before route requests", DuelChecks.AtWatchFieldsCut));
+                recipes.Add("shared-route-disconnected-demand", Define(Duel.AuthorDisconnectedDemand,
+                    "Admitted opening before closing the route for one group", Duel.AtDisconnectedDemandCut));
+                recipes.Add("shared-route-owned-skimmer", Define(DuelChecks.AuthorOwnedSkimmerRoute,
+                    "Ready loaded Skimmer before route storage checks", DuelChecks.AtOwnedSkimmerRouteCut));
                 recipes.Add("sight-independent", Define(DuelChecks.AuthorIndependentSight,
                     "Reserve staged before knowledge measurement", DuelChecks.AtIndependentSightCut));
                 recipes.Add("sight-stationary", Define(DuelChecks.AuthorStationarySight,
