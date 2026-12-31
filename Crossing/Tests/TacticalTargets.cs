@@ -10,26 +10,97 @@ namespace Crossing
     {
         public static void TacticalTargets()
         {
-            // A seed fixes terrain only. Hold the authority's deposit draw
-            // fixed across both sides of each firing boundary as well.
-            var board=TacticalTargetSurvey();
+            RidgeMap? ground=null;
+            (Duel Game,T Inputs) Load<T>(string id) where T : class
+            {
+                var saved=Scenario.Situation.Load<T>(id,startGameplay:false,openingTerrain:ground);
+                ground??=saved.Game.CheckpointTerrain;
+                return saved;
+            }
+
             for(int bank=0;bank<2;bank++)
             {
-                Duel Start(Side side)=>TargetBoard(board,bank,side);
-                foreach(Hull kind in new[]{Hull.Procession,Hull.Mover,Hull.Cradle,Hull.Hall,Hull.Clinic,
-                    Hull.Substation,Hull.Crane,Hull.Radiator,Hull.Workshop})
-                    NearFace(Start(RidgeDesigns.Get(kind).Side),bank,kind);
-                foreach(Hull kind in new[]{Hull.Procession,Hull.Hall})
+                foreach(var kind in TacticalNearHulls)
+                {
+                    var (d,input)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,kind,"near",0));
+                    using (Scenario.TimedGameplay(d,$"near-{bank}-{kind}"))
+                        NearFace(d,input);
+                    Console.WriteLine($"PASS tactical target seat={bank} near {kind}");
+                }
+                foreach(var kind in TacticalBoundaryHulls)
                     foreach(int margin in new[]{0,1})
                     {
-                        StationaryGun(Start(Side.Custodians),bank,kind,margin);
-                        SweepFace(Start(Side.Custodians),bank,kind,margin,false);
-                        if(margin!=0) SweepFace(Start(Side.Custodians),bank,kind,margin,true);
+                        var (tower,towerCut)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,kind,"tower",margin));
+                        using (Scenario.TimedGameplay(tower,$"tower-{bank}-{kind}-{margin}"))
+                            StationaryGun(tower,towerCut);
+                        Console.WriteLine($"PASS tactical target seat={bank} tower {kind} margin={margin}");
+                        string sweep=TargetBoundaryId(bank,kind,"sweep",margin);
+                        if(margin==0)
+                        {
+                            var (d,input)=Load<TacticalSweepInputs>(sweep);
+                            using (Scenario.TimedGameplay(d,sweep+"-player"))
+                                SweepFace(d,input,false);
+                        }
+                        else
+                        {
+                            var (d,input)=Load<TacticalTargetBoundaryInputs>(sweep);
+                            using (Scenario.TimedGameplay(d,sweep+"-player"))
+                                SweepFace(d,SweepInput(input),false);
+                            Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} player");
+                            var (opponent,retry)=Load<TacticalTargetBoundaryInputs>(sweep);
+                            using (Scenario.TimedGameplay(opponent,sweep+"-ai"))
+                                SweepFace(opponent,SweepInput(retry),true);
+                            Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} AI");
+                            continue;
+                        }
+                        Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} player");
                     }
-                TurnCarrier(Start(Side.Custodians),bank);
-                CancelSweep(Start(Side.FarShore),bank);
+                var (turn,carrier)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,Hull.Cradle,"turn",0));
+                using (Scenario.TimedGameplay(turn,$"turn-{bank}"))
+                    TurnCarrier(turn,carrier);
+                Console.WriteLine($"PASS tactical target seat={bank} turn {carrier.Kind}");
+                var (cancel,cancelCut)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,Hull.Worker,"cancel",0));
+                using (Scenario.TimedGameplay(cancel,$"cancel-{bank}"))
+                    CancelSweep(cancel,cancelCut);
+                Console.WriteLine($"PASS tactical target seat={bank} cancel {cancelCut.Kind}");
                 Console.WriteLine($"PASS bank {bank} large contact, 1 mm boundary, turning, player and rejected AI sweep, cancellation.");
             }
+        }
+
+        private static readonly Hull[] TacticalNearHulls={Hull.Procession,Hull.Mover,Hull.Cradle,Hull.Hall,Hull.Clinic,
+            Hull.Substation,Hull.Crane,Hull.Radiator,Hull.Workshop};
+        private static readonly Hull[] TacticalBoundaryHulls={Hull.Procession,Hull.Hall};
+
+        private static string TargetBoundaryId(int bank,Hull kind,string mode,int margin)
+        {
+            string hull=kind.ToString().ToLowerInvariant();
+            return "tactical-target-" + (mode switch
+            {
+                "near" => $"near-{bank}-{hull}",
+                "tower" => $"tower-{bank}-{hull}-{margin}",
+                "sweep" => $"sweep-{bank}-{hull}" + (margin==0 ? "" : "-1"),
+                "turn" => $"turn-{bank}",
+                "cancel" => $"cancel-{bank}",
+                _ => throw new ArgumentOutOfRangeException(nameof(mode))
+            });
+        }
+
+        internal static IEnumerable<(string Id,int Bank,Hull Kind,string Mode,int Margin,int HistoryInputs)> TacticalTargetBoundaryRecipes()
+        {
+            for(int bank=0;bank<2;bank++)
+            {
+                foreach(var kind in TacticalNearHulls) yield return Entry(bank,kind,"near",0);
+                foreach(var kind in TacticalBoundaryHulls)
+                {
+                    yield return Entry(bank,kind,"tower",0);
+                    yield return Entry(bank,kind,"tower",1);
+                    yield return Entry(bank,kind,"sweep",1);
+                }
+                yield return Entry(bank,Hull.Cradle,"turn",0);
+                yield return Entry(bank,Hull.Worker,"cancel",0);
+            }
+            static (string,int,Hull,string,int,int) Entry(int bank,Hull kind,string mode,int margin) =>
+                (TargetBoundaryId(bank,kind,mode,margin),bank,kind,mode,margin,mode=="cancel" ? 5 : 4);
         }
 
         internal static IEnumerable<Checks.Family> TacticalTargetFamilies()
@@ -43,8 +114,10 @@ namespace Crossing
             }
         }
 
-        private static RidgeMap TacticalTargetSurvey() =>
-            Scenario.Situation.Proposals(RidgeMap.Generate(68231));
+        // All branches use this immutable surveyed authority and deposit draw.
+        // Playback still verifies each bundle against it before reuse.
+        private static readonly Lazy<RidgeMap> targetSurvey=new(() => Scenario.Situation.Proposals(RidgeMap.Generate(68231)));
+        private static RidgeMap TacticalTargetSurvey() => targetSurvey.Value;
 
         private static Duel TargetBoard(RidgeMap board,int seat,Side side)
         {
@@ -95,12 +168,92 @@ namespace Crossing
             throw new InvalidOperationException($"No clear {gun} lane to {kind} on {map.Code} seat {seat}");
         }
 
-        private static void NearFace(Duel d,int bank,Hull kind)
+        internal sealed record TacticalTargetBoundaryInputs(int Bank,Hull Kind,string Mode,int Margin,
+            int Gun,int Target,int Extra,int X,int Y,int Edge,int GunX,int GunY);
+        private const int CarrierTurn=3000, CancelOffset=2300, CancelDepth=6000;
+
+        internal static (Duel Game,TacticalTargetBoundaryInputs Inputs) AuthorTacticalTargetBoundary(
+            int bank,Hull kind,string mode,int margin)
         {
+            var d=TargetBoard(TacticalTargetSurvey(),bank,TacticalTargetSide(kind,mode));
+            if(mode=="cancel")
+            {
+                var map=d.TestPhysicalDeposits;
+                var p=OpenStrip(map,CancelDepth,CancelOffset,accept:(x,y)=>
+                    d.OpenProjectStand(Hull.Eccentric,x,y) && d.OpenProjectStand(Hull.Worker,x,y+CancelDepth) &&
+                    d.OpenProjectStand(Hull.Worker,x+CancelOffset,y+CancelDepth) && map.FireLine(x,y,x,y+CancelDepth) &&
+                    map.FireLine(x,y,x+CancelOffset,y+CancelDepth) &&
+                    map.TurnClear(Hull.Eccentric,x-CancelOffset,y,x+CancelOffset,y));
+                int gun=d.StageLandmarkActor(bank,Hull.Eccentric,p.X,p.Y);
+                int one=d.StageLandmarkActor(1-bank,Hull.Worker,p.X,p.Y+CancelDepth);
+                int two=d.StageLandmarkActor(1-bank,Hull.Worker,p.X+CancelOffset,p.Y+CancelDepth);
+                return (d,new TacticalTargetBoundaryInputs(bank,kind,mode,margin,gun,one,two,
+                    p.X,p.Y+CancelDepth,0,p.X,p.Y));
+            }
+            else
+            {
+                Hull weapon=TacticalTargetWeapon(mode);
+                int direction=mode=="sweep" ? 1-2*bank : 2*bank-1;
+                var (x,y,edge,sx)=TargetLane(d,bank,kind,weapon,direction,margin,mode=="turn" ? CarrierTurn : 0);
+                int gun=d.StageLandmarkActor(1-bank,weapon,sx,y);
+                int target=d.StageLandmarkActor(bank,kind,x,y);
+                return (d,new TacticalTargetBoundaryInputs(bank,kind,mode,margin,gun,target,0,x,y,edge,sx,y));
+            }
+        }
+
+        private static Side TacticalTargetSide(Hull kind,string mode) => mode switch
+        {
+            "near" => RidgeDesigns.Get(kind).Side,
+            "cancel" => Side.FarShore,
+            _ => Side.Custodians
+        };
+
+        private static Hull TacticalTargetWeapon(string mode) => mode switch
+        {
+            "near" or "turn" => Hull.Patrol,
+            "tower" => Hull.Tower,
+            "sweep" or "cancel" => Hull.Eccentric,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+
+        internal static bool AtTacticalTargetBoundaryCut(Duel d,TacticalTargetBoundaryInputs input,
+            int bank,Hull kind,string mode,int margin)
+        {
+            if(input.Bank!=bank || input.Kind!=kind || input.Mode!=mode || input.Margin!=margin ||
+                d.Tick!=0 || !d.AllActiveSeatsReady || d.Solo || !d.StagedSource ||
+                d.SourceSeed!=68231 || d.Config.WeatherTicks!=0 ||
+                d.View(bank).Own!=TacticalTargetSide(kind,mode) || d.View(bank).Own==d.View(1-bank).Own) return false;
+
+            bool cancel=mode=="cancel";
+            int gunOwner=cancel ? bank : 1-bank, targetOwner=1-gunOwner;
+            var gun=d.View(gunOwner).ReportedContact(input.Gun);
+            var target=d.View(targetOwner).ReportedContact(input.Target);
+            if(gun==null || gun.Seat!=gunOwner || gun.Kind!=TacticalTargetWeapon(mode) ||
+                (gun.X,gun.Y)!=(input.GunX,input.GunY) || target==null || target.Seat!=targetOwner ||
+                target.Kind!=kind || (target.X,target.Y)!=(input.X,input.Y)) return false;
+            if(cancel)
+                return (target.X,target.Y)==(gun.X,gun.Y+CancelDepth) && target.Id!=input.Extra &&
+                    d.View(targetOwner).ReportedContact(input.Extra) is { Kind:Hull.Worker } extra &&
+                    extra.Seat==targetOwner && (extra.X,extra.Y)==(gun.X+CancelOffset,gun.Y+CancelDepth);
+            if(input.Extra!=0 || gun.Y!=target.Y) return false;
+            var size=d.Scale.Site(kind);
+            int half=RidgeDesigns.Building(kind) || mode=="turn" ? size.HalfX : size.HalfY;
+            int direction=mode=="sweep" ? 1-2*bank : 2*bank-1;
+            var weapon=d.Scale.Site(gun.Kind);
+            int rim=gun.Kind==Hull.Patrol ? 0 : Math.Min(weapon.HalfX,weapon.HalfY);
+            return input.Edge==target.X-direction*half &&
+                gun.X==input.Edge-direction*(d.Config.Range(gun.Kind)+rim+margin);
+        }
+
+        private static TacticalSweepInputs SweepInput(TacticalTargetBoundaryInputs input) =>
+            new(input.Bank,input.Kind,input.Margin,input.Gun,input.Target,input.X,input.Y,input.Edge);
+
+        private static void NearFace(Duel d,TacticalTargetBoundaryInputs input)
+        {
+            int bank=input.Bank;
+            var kind=input.Kind;
             int other=1-bank,dir=2*bank-1;
-            var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Patrol,dir);
-            int gun=d.StageLandmarkActor(other,Hull.Patrol,sx,y);
-            int target=d.StageLandmarkActor(bank,kind,x,y);
+            int x=input.X,y=input.Y,edge=input.Edge,sx=input.GunX,gun=input.Gun,target=input.Target;
             Order(d,other,Maneuver.Operate,gun,(int)FieldOp.Deploy);
             var before=ShelterPacket(d,other);
             var actor=before.Units.Single(c=>c.Id==gun);
@@ -135,11 +288,10 @@ namespace Crossing
             }
         }
 
-        private static void StationaryGun(Duel d,int bank,Hull kind,int margin)
+        private static void StationaryGun(Duel d,TacticalTargetBoundaryInputs input)
         {
-            var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Tower,2*bank-1,margin);
-            int gun=d.StageLandmarkActor(1-bank,Hull.Tower,sx,y);
-            int target=d.StageLandmarkActor(bank,kind,x,y);
+            int bank=input.Bank,margin=input.Margin,y=input.Y,edge=input.Edge,gun=input.Gun,target=input.Target;
+            var kind=input.Kind;
             Order(d,1-bank,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             var report=ShelterPacket(d,1-bank);
             var tower=report.Units.Single(c=>c.Id==gun);
@@ -155,16 +307,13 @@ namespace Crossing
                 $"Tower shot mismatch {kind} at {margin} mm");
         }
 
-        private static void TurnCarrier(Duel d,int bank)
+        private static void TurnCarrier(Duel d,TacticalTargetBoundaryInputs input)
         {
-            const int turn=3000;
-            var (x,y,edge,sx)=TargetLane(d,bank,Hull.Cradle,Hull.Patrol,2*bank-1,turn:turn);
-            int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,sx,y);
-            int carrier=d.StageLandmarkActor(bank,Hull.Cradle,x,y);
+            int bank=input.Bank,x=input.X,y=input.Y,edge=input.Edge,gun=input.Gun,carrier=input.Target;
             d.Step();
             Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier),
                 "Guard fired through the empty broadside");
-            March(d,bank,carrier,(x,y-turn));
+            March(d,bank,carrier,(x,y-CarrierTurn));
             d.Step();
             var report=ShelterPacket(d,1-bank);
             var turned=report.Units.Single(c=>c.Id==carrier);
@@ -289,16 +438,28 @@ namespace Crossing
             d.Tick==0 && d.AllActiveSeatsReady && !d.Solo && d.StagedSource && d.Config.WeatherTicks==0 &&
             d.View(bank).Own==Side.Custodians && d.View(1-bank).Own==Side.FarShore;
 
-        internal static void VerifyTacticalTargetHistory(Duel d,RecordedMatch cut)
+        internal static void VerifyTacticalTargetHistory(Duel d,RecordedMatch cut) =>
+            VerifyTacticalTargetPrefix(d,cut,4);
+
+        internal static void VerifyTacticalTargetBoundaryHistory(Duel d,RecordedMatch cut)
         {
-            Require(cut.StartTick==0 && cut.EndTick==0 && d.Tick==0 && cut.InputCount==4 &&
+            Require(cut.InputCount is 4 or 5,"Wrong tactical target boundary prefix length");
+            VerifyTacticalTargetPrefix(d,cut,cut.InputCount);
+        }
+
+        private static void VerifyTacticalTargetPrefix(Duel d,RecordedMatch cut,int inputs)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==0 && d.Tick==0 && cut.InputCount==inputs &&
                 cut.Staged && !cut.StagedAtStart,"Tactical target lost the recorded deployment and placement prefix");
             for(int seat=0;seat<2;seat++)
             {
                 var ready=cut.Input(seat);
                 Require(ready.Origin==InputOrigin.Player && ready.Seat==seat && ready.Tick==0 &&
                     ready.Accepted && ready.Order.Same(Ready),"Missing original tactical target readiness");
-                var placement=cut.Input(seat+2);
+            }
+            for(int i=2;i<inputs;i++)
+            {
+                var placement=cut.Input(i);
                 Require(placement.Origin==InputOrigin.Fixture && placement.Seat==-1 && placement.Tick==0 &&
                     placement.Accepted && placement.Data!=null,"Missing original tactical target placement");
             }
@@ -310,9 +471,6 @@ namespace Crossing
             SweepFace(d,input,true);
             Console.WriteLine($"PASS bank {bank}: AI approach and legal sweep at {kind} firing boundary");
         }
-
-        private static void SweepFace(Duel d,int bank,Hull kind,int margin,bool automatic) =>
-            SweepFace(d,PlaceTacticalSweep(d,bank,kind,margin),automatic);
 
         private static void SweepFace(Duel d,TacticalSweepInputs input,bool automatic)
         {
@@ -355,17 +513,9 @@ namespace Crossing
                 $"Sweep target or pivot at {margin} mm from {kind}, AI={automatic}");
         }
 
-        private static void CancelSweep(Duel d,int bank)
+        private static void CancelSweep(Duel d,TacticalTargetBoundaryInputs input)
         {
-            var map=d.TestPhysicalDeposits;
-            const int offset=2300,depth=6000;
-            var p=OpenStrip(map,depth,offset,accept:(x,y)=>
-                d.OpenProjectStand(Hull.Eccentric,x,y) && d.OpenProjectStand(Hull.Worker,x,y+depth) &&
-                d.OpenProjectStand(Hull.Worker,x+offset,y+depth) && map.FireLine(x,y,x,y+depth) &&
-                map.FireLine(x,y,x+offset,y+depth) && map.TurnClear(Hull.Eccentric,x-offset,y,x+offset,y));
-            int gun=d.StageLandmarkActor(bank,Hull.Eccentric,p.X,p.Y);
-            int one=d.StageLandmarkActor(1-bank,Hull.Worker,p.X,p.Y+depth);
-            int two=d.StageLandmarkActor(1-bank,Hull.Worker,p.X+offset,p.Y+depth);
+            int bank=input.Bank,gun=input.Gun,one=input.Target,two=input.Extra;
             Order(d,bank,Maneuver.Operate,gun,(int)FieldOp.Sweep,one);
             d.Step();
             Require(!d.Apply(bank,new Directive(Maneuver.Attack,gun,gun)) &&

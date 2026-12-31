@@ -1,0 +1,14 @@
+{
+  "Bank": 0,
+  "Kind": 4,
+  "Mode": "cancel",
+  "Margin": 0,
+  "Gun": 21,
+  "Target": 22,
+  "Extra": 24,
+  "X": -10000,
+  "Y": -686000,
+  "Edge": 0,
+  "GunX": -10000,
+  "GunY": -692000
+}

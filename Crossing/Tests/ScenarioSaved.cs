@@ -356,6 +356,11 @@ namespace Crossing
                     "Loaded Worker sheltered before hostile reference refusals, evacuation and a paid HQ ticket", DuelChecks.AtActorStateLandAdmissionCut));
                 recipes.Add("actor-state-snapshot-fields", Define(DuelChecks.AuthorSnapshotFieldState,
                     "Paid Heavy released before Stop, facing and private reserve changes", DuelChecks.AtSnapshotFieldCut));
+                foreach (var (id, bank, kind, mode, margin, historyInputs) in DuelChecks.TacticalTargetBoundaryRecipes())
+                    recipes.Add(id, Define(() => DuelChecks.AuthorTacticalTargetBoundary(bank, kind, mode, margin),
+                        "Ready firing positions before the first tactical command",
+                        (d, x) => DuelChecks.AtTacticalTargetBoundaryCut(d, x, bank, kind, mode, margin),
+                        historyInputs: historyInputs, verifyHistory: DuelChecks.VerifyTacticalTargetBoundaryHistory));
                 recipes.Add("engagement-order-batches", Define(DuelChecks.AuthorOrderBatches,
                     "Staged AI crossfire through launch, casualty and reacquisition with both opening cursors",
                     DuelChecks.AtOrderBatchesCut, historyInputs:413, verifyHistory:DuelChecks.VerifyOrderBatchesHistory));

@@ -1,0 +1,14 @@
+{
+  "Bank": 1,
+  "Kind": 27,
+  "Mode": "sweep",
+  "Margin": 1,
+  "Gun": 21,
+  "Target": 22,
+  "Extra": 0,
+  "X": -26000,
+  "Y": -690000,
+  "Edge": -8000,
+  "GunX": 2051,
+  "GunY": -690000
+}
