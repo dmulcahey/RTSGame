@@ -90,7 +90,7 @@ For keyboard play, press **F4** to browse the controls on screen. Move between t
 | **T** | Tactics | Check cover, clearing, heavy ammunition, facing and scout signals. |
 | **V** | Works | Inspect supply, site access and power, then operate or restore the facility. |
 | **L** | Operations | Choose specialist sites, production and field actions. Select the actor first. |
-| **P** | Pause and plan | In solo play, queue or remove orders while paused. Resume to submit the plan for validation. |
+| **P** | Pause and plan | In Solo, queue orders while paused. A group order takes one row. Use **Previous** and **Next** to review plans longer than eight rows. Choose **Cancel** to remove a row. Resume to submit the plan for validation. |
 | **F2** | Admin | Review shared settings. Solo play also allows inspection, stepping and live edits. |
 
 **Direct** lets you send a unit into known danger. Choose **Cautious** for route checks. Choose **Formation** to spread arrivals or **Same point** to give everyone the same destination. A **Pinned** rally waits for the chosen point or source. **Automatic** can select an alternative. A cut route can resume when access returns. Use **Stop** to clear the route and queue.

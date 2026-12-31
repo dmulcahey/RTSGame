@@ -33,6 +33,49 @@ namespace Crossing
                 "over-budget group was split");
             check(SendMember(new Directive(Maneuver.Stop,allowance)) && PlannedNotice() &&
                 plans.Count==2 && pendingGesture==null,"failed group prevented a valid retry");
+
+            // Drive the same submitted buttons a player uses, including
+            // a group on the last page and invalidating a retired row.
+            plans.Clear();
+            const int visible=8;
+            for (int id=1;id<=visible;id++)
+                check(Send(new Directive(Maneuver.Stop,id)),"plan rejected a first-page order");
+            var originalPage=PlanRow.Encode(plans);
+            check(SendMember(new Directive(Maneuver.Stop,visible+1)) &&
+                SendMember(new Directive(Maneuver.Stop,visible+2)) && PlannedNotice() &&
+                plans.Count==visible+1 && plans[visible].Orders.Count==2,"group lost or split at the page turn");
+            var bothPages=PlanRow.Encode(plans);
+            var hits=new List<FieldHud.HitKey>();
+            void Paint(int start,int count)
+            {
+                ui.BeginLayout(1920,1080,-Vector2.one);
+                DrawPlans(paused);
+                hits.Clear();
+                ui.SaveHits(hits);
+                hits.RemoveAll(hit=>hit.Box==PlanBox || !PlanBox.Contains(hit.Box.center));
+                hits.Sort((a,b)=>a.Box.y==b.Box.y ? a.Box.x.CompareTo(b.Box.x) : a.Box.y.CompareTo(b.Box.y));
+                check(PlanFirst==start && hits.Count==count+(plans.Count>visible ? 2 : 0),
+                    "wrong paused page or inaccessible plan controls");
+            }
+            void Press(int i)=>check(ui.Hit(hits[i].Pixels.center,true),"plan control fell through");
+            bool layoutOnly=ui.LayoutOnly;
+            try
+            {
+                ui.LayoutOnly=true;
+                Paint(visible,1);
+                Press(1); // Previous
+                Paint(0,visible);
+                Press(visible+1); // Next
+                Paint(visible,1);
+                check(bothPages.AsSpan().SequenceEqual(PlanRow.Encode(plans)),"browsing edited the plan");
+                var click=hits[0].Pixels.center;
+                var previous=new List<FieldHud.HitKey>(hits);
+                Press(0); // Cancel the group, leaving page one intact.
+                Paint(0,visible);
+                check(originalPage.AsSpan().SequenceEqual(PlanRow.Encode(plans)) && !ui.SameHit(previous,click),
+                    "cancel on page two removed a different order or re-used its stale binding");
+            }
+            finally { ui.LayoutOnly=layoutOnly; }
         }
 
         internal void CheckIncidentInput(RidgeField field, DuelView first, DuelView expired,
