@@ -1082,6 +1082,30 @@ class Dispatch(unittest.TestCase):
             verify(self.folder / "ready-swapped", tuple(ready), owner=ready_owner,
                    outcome_lines=dict(zip(ready, reversed(tuple(ready.values())), strict=True)))
 
+    def test_checkout_recordings_match_current_seal_and_require_each_companion(self):
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        roles = catalogue["checkoutRecordingInputs"]
+        files = {path: workspace.sha(checkout.ROOT / path)
+                 for example in roles.values() for path in example["requiredFiles"]}
+        checkout.check_recording_inputs(catalogue, files)
+        for path in files:
+            with self.subTest(path=path):
+                changed = dict(files)
+                changed[path] = "0" * 64
+                with self.assertRaisesRegex(ValueError, "stale checkout recording"):
+                    checkout.check_recording_inputs(catalogue, changed)
+                del changed[path]
+                with self.assertRaisesRegex(ValueError, "stale checkout recording"):
+                    checkout.check_recording_inputs(catalogue, changed)
+        incomplete = deepcopy(catalogue)
+        example = incomplete["checkoutRecordingInputs"].pop("scenario-examples/paired")
+        with self.assertRaisesRegex(ValueError, "recording roles"):
+            checkout.check_recording_inputs(incomplete, files)
+        incomplete["checkoutRecordingInputs"]["scenario-examples/paired"] = example
+        example["requiredFiles"].pop("Crossing/Tests/Fixtures/Scenarios/watch-clock/wrong.json")
+        with self.assertRaisesRegex(ValueError, "stale checkout recording"):
+            checkout.check_recording_inputs(incomplete, files)
+
     def test_missing_seal_or_different_invocation(self):
         for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):
             expected = self.expected.copy()

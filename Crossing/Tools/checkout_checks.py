@@ -2015,6 +2015,27 @@ def run_editor_roles(root, roles, env, destination):
     return results
 
 
+def check_recording_inputs(catalogue, files):
+    # Reuse the verified checkout seal. A stale example manifest once survived
+    # regeneration because the simulator only checked the recipe beside it.
+    roles = {role for role, owner, kind, *_ in catalogue["fixtures"]
+             if owner == "Crossing/Tools/scenario_examples.sh" and kind == "rcm"}
+    examples = catalogue["checkoutRecordingInputs"]
+    workspace.require(roles and examples.keys() == roles, "Incomplete checkout recording roles")
+    bundles = catalogue["scenarioInputs"]["SYNTHETIC_INPUT"]
+    used = set()
+    for role, example in examples.items():
+        required = example["requiredFiles"]
+        name = example["fixture"]
+        workspace.require(name in bundles and name not in used and
+                          required.keys() == {f"Crossing/Tests/Fixtures/Scenarios/{name}/{leaf}"
+                                              for leaf in bundles[name]} and
+                          all(workspace.is_digest(digest) and files.get(path) == digest
+                              for path, digest in required.items()),
+                          f"Incomplete or stale checkout recording inputs for {role}")
+        used.add(name)
+
+
 def check_sealed(root, revision):
     with workspace.lease(root, None, read_only=True) as seal:
         workspace_lifecycle.check_seal(root, seal)
@@ -2073,6 +2094,7 @@ def main():
 
     seal, seal_id = check_sealed(root, opts.revision)
     catalogue = record(root / CATALOGUE)
+    check_recording_inputs(catalogue, seal["files"])
     discovered = plan(root, ["full"], env)
     portable, held, blocked, gameplay = inventory(catalogue, discovered["inventory"])
     coverage = gameplay["dispatchCoverage"]
