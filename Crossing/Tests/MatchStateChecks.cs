@@ -98,7 +98,7 @@ namespace Crossing
                 var all=PassageSet.Prefix(count);
                 Require(order.SequenceEqual(wanted) && set.Count==wanted.Length &&
                     all.Count==count && !all.Contains(-1) && !all.Contains(count) &&
-                    set.IsSubsetOf(all) && all.Except(set).Count==count-wanted.Length,
+                    set.IsSubsetOf(all) && set.Fits(count) && all.Except(set).Count==count-wanted.Length,
                     $"Crossing enumeration or prefix disagrees with {count} surveyed slots");
                 foreach(int id in new[]{0,31,32,63,64,127,128,191,192,last-1})
                 {
@@ -115,7 +115,12 @@ namespace Crossing
                 if(count>0)
                     RejectRecording(()=>Read(count,encoded[..^1]),"truncated crossing set");
                 if(count<last)
-                    RejectRecording(()=>Write(count,set.With(count)),"crossing beyond a narrow survey");
+                {
+                    var wider=set.With(count);
+                    Require(!wider.Fits(count) && wider.Fits(count+1) && !set.Contains(count) &&
+                        wider.Without(count)==set,"Crossing edit mutated a prior survey or escaped its width");
+                    RejectRecording(()=>Write(count,wider),"crossing beyond a narrow survey");
+                }
                 if(count%64==0) continue;
                 expected[count/8]|=(byte)(1<<(count%8));
                 RejectRecording(()=>Read(count,expected),"crossing padding bit");

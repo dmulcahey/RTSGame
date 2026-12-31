@@ -99,8 +99,13 @@ namespace Crossing
 
         // Count a footing only once, even during its repair. Each seat can
         // budget against its own assignments and its last confirmed survey.
-        internal static int CountOuter(RidgeMap map,PassageSet mask) =>
-            mask.Intersect(PassageSet.Prefix(map.SpanCount)).Except(map.PublicMask).Count;
+        internal static int CountOuter(RidgeMap map,PassageSet mask)
+        {
+            int count=0;
+            foreach(int id in mask)
+                if(map.IsField(id)) count++;
+            return count;
+        }
 
         internal static bool Full(RidgeMap map,int span,int limit,PassageSet pending=default) =>
             map.IsField(span) && !map.BuiltMask.Contains(span) &&

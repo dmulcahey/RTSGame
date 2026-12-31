@@ -6,16 +6,19 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
-    // A viewer can hold a different cut of the same survey. Store the words
-    // inline so replacing one cut never mutates the host or another viewer.
-    // Saved sets use WordCount(actual slots) with zero padding. Reports use one row per slot.
+    // Value snapshots share only immutable words. Keep the common survey
+    // inline and grow storage from the actual last occupied slot.
     public readonly struct PassageSet : IEquatable<PassageSet>
     {
+        private const int InlineWords=4;
+        private const int MaxWords=(RidgeMap.MaxPassages+63)/64;
         private readonly ulong a,b,c,d;
+        private readonly ulong[]? tail;
 
-        private PassageSet(ulong a,ulong b,ulong c,ulong d)
+        private PassageSet(ulong a,ulong b,ulong c,ulong d,ulong[]? owned=null)
         {
             this.a=a; this.b=b; this.c=c; this.d=d;
+            tail=owned;
         }
 
         public static int WordCount(int slots)
@@ -24,55 +27,148 @@ namespace Crossing
             return (slots+63)/64;
         }
 
-        public ulong Word(int index) => index switch
+        private int TailCount => tail?.Length ?? 0;
+        private int StoredWords => InlineWords+TailCount;
+
+        public ulong Word(int index)
         {
-            0=>a, 1=>b, 2=>c, 3=>d,
-            _=>throw new ArgumentOutOfRangeException(nameof(index))
-        };
+            if((uint)index>=MaxWords)
+                throw new ArgumentOutOfRangeException(nameof(index));
+            return index switch
+            {
+                0=>a, 1=>b, 2=>c, 3=>d,
+                _=>index<StoredWords ? tail![index-InlineWords] : 0
+            };
+        }
 
         public static PassageSet Read(ReadOnlySpan<ulong> words,int slots)
         {
             if(words.Length!=WordCount(slots)) throw new ArgumentException("Wrong crossing word count.",nameof(words));
-            int tail=slots&63;
-            if(tail!=0 && (words[words.Length-1]>>tail)!=0)
+            int last=slots&63;
+            if(last!=0 && (words[words.Length-1]>>last)!=0)
                 throw new ArgumentException("Unknown crossing outside the survey.",nameof(words));
+            int end=words.Length;
+            while(end>InlineWords && words[end-1]==0) end--;
+            ulong[]? extra=end>InlineWords ? words.Slice(InlineWords,end-InlineWords).ToArray() : null;
             return new PassageSet(words.Length>0 ? words[0] : 0,words.Length>1 ? words[1] : 0,
-                words.Length>2 ? words[2] : 0,words.Length>3 ? words[3] : 0);
+                words.Length>2 ? words[2] : 0,words.Length>3 ? words[3] : 0,extra);
         }
 
         private static ulong Low(int n) => n<=0 ? 0 : n>=64 ? ulong.MaxValue : (1UL<<n)-1;
         public static PassageSet Prefix(int count)
         {
-            if((uint)count>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(count));
-            return new PassageSet(Low(count),Low(count-64),Low(count-128),Low(count-192));
+            int extra=WordCount(count)-InlineWords;
+            ulong[]? words=null;
+            if(extra>0)
+            {
+                words=new ulong[extra];
+                Array.Fill(words,ulong.MaxValue);
+                words[extra-1]=Low(count-(InlineWords+extra-1)*64);
+            }
+            return new PassageSet(Low(count),Low(count-64),Low(count-128),Low(count-192),words);
         }
 
-        public static PassageSet Only(int id)
-        {
-            if((uint)id>=RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(id));
-            ulong bit=1UL<<(id&63);
-            return (id>>6) switch
-            {
-                0=>new PassageSet(bit,0,0,0),
-                1=>new PassageSet(0,bit,0,0),
-                2=>new PassageSet(0,0,bit,0),
-                _=>new PassageSet(0,0,0,bit)
-            };
-        }
+        public static PassageSet Only(int id) => default(PassageSet).With(id);
 
         public bool Contains(int id) => (uint)id<RidgeMap.MaxPassages && (Word(id>>6)&(1UL<<(id&63)))!=0;
-        public bool IsEmpty => (a|b|c|d)==0;
-        public PassageSet With(int id) => Union(Only(id));
-        public PassageSet Without(int id) => Except(Only(id));
-        public PassageSet Union(PassageSet other) => new(a|other.a,b|other.b,c|other.c,d|other.d);
-        public PassageSet Intersect(PassageSet other) => new(a&other.a,b&other.b,c&other.c,d&other.d);
-        public PassageSet Except(PassageSet other) => new(a&~other.a,b&~other.b,c&~other.c,d&~other.d);
-        public bool IsSubsetOf(PassageSet other) => Except(other).IsEmpty;
-        public bool Overlaps(PassageSet other) => !Intersect(other).IsEmpty;
-        public bool Equals(PassageSet other) => a==other.a && b==other.b && c==other.c && d==other.d;
+        public bool IsEmpty => (a|b|c|d)==0 && tail==null;
+        public PassageSet With(int id) => Change(id,true);
+        public PassageSet Without(int id) => Change(id,false);
+
+        private PassageSet Change(int id,bool add)
+        {
+            if((uint)id>=RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(id));
+            int index=id>>6;
+            ulong bit=1UL<<(id&63), prior=Word(index), next=add ? prior|bit : prior&~bit;
+            if(next==prior) return this;
+            switch(index)
+            {
+                case 0: return new PassageSet(next,b,c,d,tail);
+                case 1: return new PassageSet(a,next,c,d,tail);
+                case 2: return new PassageSet(a,b,next,d,tail);
+                case 3: return new PassageSet(a,b,c,next,tail);
+            }
+            int slot=index-InlineWords, length=Math.Max(TailCount,slot+1);
+            if(next==0 && slot==length-1)
+            {
+                length--;
+                while(length>0 && tail![length-1]==0) length--;
+            }
+            if(length==0) return new PassageSet(a,b,c,d);
+            var extra=new ulong[length];
+            if(tail!=null) Array.Copy(tail,extra,Math.Min(TailCount,length));
+            if(slot<length) extra[slot]=next;
+            return new PassageSet(a,b,c,d,extra);
+        }
+
+        private enum Operation { Union, Intersect, Except }
+
+        private static ulong Combine(ulong x,ulong y,Operation op) => op switch
+        {
+            Operation.Union=>x|y, Operation.Intersect=>x&y, _=>x&~y
+        };
+
+        private PassageSet Combine(PassageSet other,Operation op)
+        {
+            int length=op switch
+            {
+                Operation.Union=>Math.Max(TailCount,other.TailCount),
+                Operation.Intersect=>Math.Min(TailCount,other.TailCount),
+                _=>TailCount
+            };
+            while(length>0 && Combine(Word(InlineWords+length-1),other.Word(InlineWords+length-1),op)==0) length--;
+            ulong[]? extra=null;
+            if(length>0)
+            {
+                extra=new ulong[length];
+                for(int i=0;i<length;i++) extra[i]=Combine(Word(InlineWords+i),other.Word(InlineWords+i),op);
+            }
+            return new PassageSet(Combine(a,other.a,op),Combine(b,other.b,op),Combine(c,other.c,op),Combine(d,other.d,op),extra);
+        }
+
+        public PassageSet Union(PassageSet other) => other.IsEmpty ? this : IsEmpty ? other : Combine(other,Operation.Union);
+        public PassageSet Intersect(PassageSet other) => IsEmpty || other.IsEmpty ? default : Combine(other,Operation.Intersect);
+        public PassageSet Except(PassageSet other) => IsEmpty || other.IsEmpty ? this : Combine(other,Operation.Except);
+
+        // Validate fit without materialising a prefix of every survey slot.
+        public bool Fits(int slots)
+        {
+            int count=WordCount(slots), last=slots&63;
+            for(int i=count;i<StoredWords;i++)
+                if(Word(i)!=0) return false;
+            return last==0 || Word(count-1)>>last==0;
+        }
+
+        public bool IsSubsetOf(PassageSet other)
+        {
+            for(int i=0;i<StoredWords;i++)
+                if((Word(i)&~other.Word(i))!=0) return false;
+            return true;
+        }
+
+        public bool Overlaps(PassageSet other)
+        {
+            int count=Math.Min(StoredWords,other.StoredWords);
+            for(int i=0;i<count;i++)
+                if((Word(i)&other.Word(i))!=0) return true;
+            return false;
+        }
+
+        public bool Equals(PassageSet other) => a==other.a && b==other.b && c==other.c && d==other.d &&
+            (ReferenceEquals(tail,other.tail) || (tail!=null && other.tail!=null && tail.AsSpan().SequenceEqual(other.tail)));
         public override bool Equals(object? value) => value is PassageSet other && Equals(other);
-        public override int GetHashCode() => HashCode.Combine(a,b,c,d);
-        public override string ToString() => $"{d:X16}{c:X16}{b:X16}{a:X16}";
+        public override int GetHashCode()
+        {
+            var hash=new HashCode();
+            for(int i=0;i<StoredWords;i++) hash.Add(Word(i));
+            return hash.ToHashCode();
+        }
+        public override string ToString()
+        {
+            var result=new System.Text.StringBuilder(16*StoredWords);
+            for(int i=StoredWords-1;i>=0;i--) result.Append(Word(i).ToString("X16"));
+            return result.ToString();
+        }
         public static bool operator ==(PassageSet x,PassageSet y) => x.Equals(y);
         public static bool operator !=(PassageSet x,PassageSet y) => !x.Equals(y);
 
@@ -82,7 +178,15 @@ namespace Crossing
             while(bits!=0) { bits&=bits-1; count++; }
             return count;
         }
-        public int Count => Population(a)+Population(b)+Population(c)+Population(d);
+        public int Count
+        {
+            get
+            {
+                int count=Population(a)+Population(b)+Population(c)+Population(d);
+                if(tail!=null) foreach(ulong word in tail) count+=Population(word);
+                return count;
+            }
+        }
         public Enumerator GetEnumerator() => new(this);
 
         public struct Enumerator
@@ -105,7 +209,7 @@ namespace Crossing
                 while(remaining==0)
                 {
                     offset+=32;
-                    if(offset>=RidgeMap.MaxPassages) return false;
+                    if(offset/64>=source.StoredWords) return false;
                     remaining=(uint)(source.Word(offset>>6)>>(offset&63));
                 }
                 Current=offset+RidgeBits.TakeBit(ref remaining);
@@ -239,7 +343,7 @@ namespace Crossing
             ReadOnlySpan<int> farSites=default)
         {
             PassageSet rating=cables??CableMask.Intersect(built);
-            if(sites.Length!=SpanCount || !built.IsSubsetOf(PassageSet.Prefix(SpanCount)) ||
+            if(sites.Length!=SpanCount || !built.Fits(SpanCount) ||
                 !mask.IsSubsetOf(built) || !PublicMask.IsSubsetOf(built) ||
                 !rating.IsSubsetOf(built) || rating.Overlaps(PublicMask) || !rating.IsEmpty && !FreePlacement)
                 throw new ArgumentException("Unknown crossing");
@@ -275,8 +379,9 @@ namespace Crossing
         {
             if(id< -1 || id>=SpanCount || cable && id<0)
                 throw new ArgumentOutOfRangeException(nameof(id));
-            Span<int> positions=stackalloc int[SpanCount];
-            Span<int> other=stackalloc int[SpanCount];
+            using var storage=new RidgeCapacity.Scratch<int>(DeckSiteCount);
+            var positions=storage.Items.Slice(0,SpanCount);
+            var other=storage.Items.Slice(SpanCount);
             for(int i=0;i<positions.Length;i++)
             {
                 positions[i]=id==i?y:SpanNearY(i);

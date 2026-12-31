@@ -129,8 +129,9 @@ namespace Crossing
         {
             var sensors=PrepareSensors();
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-            Span<int> sites=stackalloc int[layout.SpanCount];
-            Span<int> farSites=stackalloc int[layout.SpanCount];
+            using var scratch=new RidgeCapacity.Scratch<int>(layout.DeckSiteCount);
+            var sites=scratch.Items.Slice(0,layout.SpanCount);
+            var farSites=scratch.Items.Slice(layout.SpanCount);
             for (int seat = 0; seat < SeatCount; seat++)
             {
                 if(!InPlay(seat)) continue;
@@ -461,8 +462,8 @@ namespace Crossing
         {
             var map=all ? CurrentPassages : HostRoute(seat);
             warnings=default;
-            var survey=new PassageSurvey(stackalloc int[layout.SpanCount],
-                stackalloc int[layout.SpanCount]);
+            using var scratch=new RidgeCapacity.Scratch<int>(layout.DeckSiteCount);
+            var survey=new PassageSurvey(scratch.Items.Slice(0,layout.SpanCount),scratch.Items.Slice(layout.SpanCount));
             for(int i=0;i<layout.SpanCount;i++)
             {
                 var info=ReportedSpan(seat,i,all,sight);

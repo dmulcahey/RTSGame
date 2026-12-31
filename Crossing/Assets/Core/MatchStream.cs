@@ -82,11 +82,15 @@ namespace Crossing
             int count=PassageSet.WordCount(slots);
             if(!Reading)
             {
-                Check(value.IsSubsetOf(PassageSet.Prefix(slots)),"Crossing outside the saved survey.");
+                Check(value.Fits(slots),"Crossing outside the saved survey.");
                 for(int i=0;i<count;i++) Bits(value.Word(i));
                 return value;
             }
-            Span<ulong> words=stackalloc ulong[count];
+            var source=input!.BaseStream;
+            Check(!source.CanSeek || checked((long)count*sizeof(ulong))<=source.Length-source.Position,
+                "Truncated crossing set.");
+            using var storage=new RidgeCapacity.Scratch<ulong>(count);
+            var words=storage.Items;
             try
             {
                 for(int i=0;i<count;i++) words[i]=Bits();

@@ -2277,8 +2277,8 @@ namespace Crossing
                     }
                     var rows=new RidgePassage[spans.Length];
                     var layout=Map;
-                    var survey=new PassageSurvey(stackalloc int[layout.SpanCount],
-                        stackalloc int[layout.SpanCount]);
+                    using var scratch=new RidgeCapacity.Scratch<int>(layout.DeckSiteCount);
+                    var survey=new PassageSurvey(scratch.Items.Slice(0,layout.SpanCount),scratch.Items.Slice(layout.SpanCount));
                     for(int i=0;i<rows.Length;i++)
                     {
                         bool visible=all || eyes.Span(i);
