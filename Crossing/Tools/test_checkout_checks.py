@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1138, 645, 493))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (213, 0, 925, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (217, 0, 921, False))
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
         leaves = {(case["root"], case["predicate"]):case for case in reviewed["caseBindings"]}
@@ -114,6 +114,9 @@ class Dispatch(unittest.TestCase):
             ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
         ):
             self.assertEqual(leaves["case:public/" + root, name]["selector"], ticket)
+        continuation = "case:public/SCENARIOS/DuelChecks.MatchStateChecks"
+        for name, branch in (("watch", "Watch"), ("solo", "Solo"), ("compact", "Compact"), ("held-out", "HeldOut")):
+            self.assertEqual(leaves[continuation, name]["selector"], f"SCENARIOS.DuelChecks.MatchStateChecks.{branch}")
         actor = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
         for name, branch in (("packed-workshop", "Freight"), ("SavedActorCapacityChecks/ferry-ramp-and-loss", "Ferry"),
                              ("SavedActorAdmissionChecks/shelter-evacuate", "LandAdmission")):
@@ -141,6 +144,7 @@ class Dispatch(unittest.TestCase):
                             "industrial-east-sifter", "industrial-standing-thimble", "industrial-lethal-arrival",
                             "industrial-east-standing-thimble", "industrial-east-lethal-arrival"),
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks",
+                          "DuelChecks.MatchStateChecks.Watch", "DuelChecks.MatchStateChecks.Integrity",
                           "DuelChecks.ActorStateChecks.Freight", "DuelChecks.ActorStateChecks.LandAdmission",
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks",
                           "DuelChecks.PowerCut.Kiln.1", "DuelChecks.FactionDenial.Fast.0",

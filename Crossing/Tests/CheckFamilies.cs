@@ -167,6 +167,10 @@ internal static partial class Checks
             }
             if (suite == "SCENARIOS")
             {
+                var watch = cases.Single(c => c.Name == "DuelChecks.MatchStateChecks.Watch");
+                var solo = cases.Single(c => c.Name == "DuelChecks.MatchStateChecks.Solo");
+                Reject(suite, cases.Where(c => c != watch).ToArray());
+                Reject(suite, cases.Select(c => c == watch ? c with { Test = solo.Test } : c).ToArray());
                 var bunks = cases.Single(c => c.Name == "DuelChecks.ActorStateChecks.Bunks");
                 var ferry = cases.Single(c => c.Name == "DuelChecks.ActorStateChecks.Ferry");
                 Reject(suite, cases.Where(c => c != bunks).ToArray());

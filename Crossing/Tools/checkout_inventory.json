@@ -695,6 +695,13 @@
       "DuelChecks.RidgeRepairs",
       "DuelChecks.CheckAllDoctrines"
     ],
+    "DuelChecks.MatchStateChecks": [
+      "DuelChecks.MatchStateChecks.Watch",
+      "DuelChecks.MatchStateChecks.Solo",
+      "DuelChecks.MatchStateChecks.Compact",
+      "DuelChecks.MatchStateChecks.HeldOut",
+      "DuelChecks.MatchStateChecks.Integrity"
+    ],
     "DuelChecks.ActorStateChecks": [
       "DuelChecks.ActorStateChecks.Codec",
       "DuelChecks.ActorStateChecks.Bunks",
@@ -3557,6 +3564,10 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", ["FactionResponse", "FactionCare/Custodians/seat-0", "FactionCare/Custodians/seat-1", "FactionCare/FarShore/seat-0", "FactionCare/FarShore/seat-1", "FactionBlockade/seat-0", "FactionBlockade/seat-1", "Opening/FarShore", "Opening/Custodians", "Guided/FarShore", "Guided/Custodians"], ["SurveyDispatch"]]
     ],
     "childSelectors": [
+      ["case:public/SCENARIOS/DuelChecks.MatchStateChecks", "watch", "SCENARIOS.DuelChecks.MatchStateChecks.Watch"],
+      ["case:public/SCENARIOS/DuelChecks.MatchStateChecks", "solo", "SCENARIOS.DuelChecks.MatchStateChecks.Solo"],
+      ["case:public/SCENARIOS/DuelChecks.MatchStateChecks", "compact", "SCENARIOS.DuelChecks.MatchStateChecks.Compact"],
+      ["case:public/SCENARIOS/DuelChecks.MatchStateChecks", "held-out", "SCENARIOS.DuelChecks.MatchStateChecks.HeldOut"],
       ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorCapacityChecks/board-home", "SCENARIOS.DuelChecks.ActorStateChecks.Bunks"],
       ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorCapacityChecks/ferry-ramp-and-loss", "SCENARIOS.DuelChecks.ActorStateChecks.Ferry"],
       ["case:public/SCENARIOS/DuelChecks.ActorStateChecks", "SavedActorAdmissionChecks/shelter-evacuate", "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"],

@@ -154,7 +154,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
-    "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks"),
+    "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
                     "DuelChecks.IndustrialHarvest"),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
@@ -186,7 +186,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
-                           "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks")
+                           "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if owner == "DuelChecks.TacticalIntegration":
             pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"

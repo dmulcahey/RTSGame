@@ -190,11 +190,13 @@ namespace Crossing
 
         // A public crossing may meet two naturally usable banks without
         // needing an engineered approach or a supplementary viaduct.
-        private static RidgeMap ApproachReplay()
+        private const string CoastApproachWitness="698B5489ADBE590815DA69E294CA2BD66F1C9F5DAEB18E234BE3C4286429F23F";
+
+        private static void ApproachReplay()
         {
             var mainland=ReplayApproaches(-1241888511,"B7AC4086B124805087768205ACC69D6B245AFD99E25A360AF38EF6DA7651C93F");
             var shelf=ReplayApproaches(RidgeMap.ShelfVariants-1,WideSurveyWitness);
-            var coast=ReplayApproaches(68231,"698B5489ADBE590815DA69E294CA2BD66F1C9F5DAEB18E234BE3C4286429F23F");
+            var coast=ReplayApproaches(68231,CoastApproachWitness);
             var controls=new[]{mainland,shelf,coast};
             Require(controls.Any(HasNaturalGround),
                 "No two-way dry approaches at both ends of an installed crossing");
@@ -206,7 +208,6 @@ namespace Crossing
                 if(!wheel) wheel=field.TidalSpans.ToArray().Any(deck=>CheckTidalWheel(field,deck));
             }
             Require(wheel,"Replay controls lost the wet tidal wheel-width regression");
-            return coast;
         }
 
         private static RidgeMap ReplayApproaches(int seed,string expected)
@@ -497,67 +498,194 @@ namespace Crossing
             PrivateDepositHistory();
         }
 
-        internal static void MatchStateChecks()
-        {
-            SurveyStorageChecks();
-            var survey=ApproachReplay();
-            void Test(Duel d, string label, int ticks, bool watch)
-            {
-                void Move(Duel game)
-                {
-                    if (watch) game.WatchTick();
-                    else { game.Think(0); game.Think(1); game.Step(); }
-                }
+        internal sealed record MatchStateContinuationPoint(int Target,int Tick,int Applied,int End,int EndApplied);
+        internal sealed record MatchStateContinuationInputs(string Mode,int Tick,int Commands,int? Seed,ulong Survey,
+            int Draw,MatchStateContinuationPoint[] Points);
 
-                if (watch) d.OpenAudience();
-                using var source = Scenario.Record(d);
-                int size = 0, checks = 0;
-                foreach (int target in new[] {0, 1, 31, 301, 911, ticks})
-                {
-                    string branch = $"match-state-{label}-{target}";
-                    if (d.Tick < target && d.Winner < 0)
-                    {
-                        using var before = Scenario.TimedGameplay(d, branch + "-prefix");
-                        while (d.Tick < target && d.Winner < 0) Move(d);
-                    }
-                    var checkpoint = d.CaptureCheckpoint();
-                    var state = checkpoint.State;
-                    var other = checkpoint.Restore();
-                    CheckSurveyRestore(d.CheckpointSurvey,other.CheckpointSurvey);
-                    // Keep the source journal cold. Reuse its inspected terrain
-                    // only for sibling reads, with a separate mutable world,
-                    // archive, observation window and full replay for each.
-                    using var restored = Scenario.Record(other, openingTerrain:d.CheckpointTerrain);
-                    Require(state.SequenceEqual(other.SaveState()) && other.StagedSource==d.StagedSource, $"Restore {label} tick {d.Tick}");
-                    size = Math.Max(size, state.Length);
-                    using (Scenario.TimedGameplay(other, branch + "-restored"))
-                    {
-                        for (int n = 0; n < 63 && other.Winner < 0; n++)
-                        {
-                            _ = watch ? other.WatchReport(n % 3 - 1) : other.View(n & 1);
-                            Move(other);
-                        }
-                    }
-                    Require(state.SequenceEqual(d.SaveState()), "Restored graph mutated its source");
-                    if (d.Tick < other.Tick && d.Winner < 0)
-                    {
-                        using var continuation = Scenario.TimedGameplay(d, branch + "-source");
-                        while (d.Tick < other.Tick && d.Winner < 0) Move(d);
-                    }
-                    Require(d.SaveState().SequenceEqual(other.SaveState()), $"Continuation {label} tick {d.Tick}");
-                    checks++;
-                }
-                Console.WriteLine($"PASS {label} {checks} checkpoint continuations through {d.Tick}, peak {size} bytes");
+        private static (string Label,int Seed,bool Compact,bool Solo,bool Watch,Side West,int Draw,int Last)
+            MatchStateContinuationSpec(string mode) => mode switch
+        {
+            "watch" => ("Watch",68231,false,false,true,Side.FarShore,5,4100),
+            "solo" => ("Solo",68231,false,true,false,Side.Custodians,7,5200),
+            "compact" => ("Compact",68231,true,false,false,Side.FarShore,0,1000),
+            "held-out" => ("Held-out survey",615,false,false,false,Side.Custodians,0,1000),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+
+        private const int MatchStateContinuationTicks=63;
+
+        private static int[] MatchStateTargets(int last) => new[]{0,1,31,301,911,last};
+
+        private static void MoveMatchState(Duel game,bool watch)
+        {
+            if(watch) game.WatchTick();
+            else { game.Think(0); game.Think(1); game.Step(); }
+        }
+
+        internal static (Duel Game,MatchStateContinuationInputs Inputs) AuthorMatchStateContinuation(string mode)
+        {
+            var spec=MatchStateContinuationSpec(mode);
+            RidgeMap survey;
+            if(spec.Watch || spec.Solo)
+            {
+                Require(RidgeMap.TryRollBoard(spec.Seed,false,RidgeConfig.Standard.CoverCount,null,out survey) &&
+                    survey.SourceSeed==spec.Seed,"Changed played checkpoint survey");
+            }
+            else survey=RidgeMap.Generate(spec.Seed,spec.Compact);
+            var game=new Duel(Arena.Ridge,spec.West,RidgeSeats.OtherFaction(spec.West),RidgeConfig.Standard,
+                spec.Solo,Scenario.Situation.Proposals(survey),spec.Draw);
+            if(spec.Watch) game.OpenAudience();
+            var record=Scenario.Record(game);
+            var points=new List<MatchStateContinuationPoint>();
+            foreach(int target in MatchStateTargets(spec.Last))
+            {
+                while(game.Tick<target && game.Winner<0) MoveMatchState(game,spec.Watch);
+                int tick=game.Tick,applied=record.InputCount;
+                for(int n=0;n<MatchStateContinuationTicks && game.Winner<0;n++)
+                    MoveMatchState(game,spec.Watch);
+                points.Add(new MatchStateContinuationPoint(target,tick,applied,game.Tick,record.InputCount));
+            }
+            return (game,new MatchStateContinuationInputs(mode,game.Tick,record.InputCount,game.SourceSeed,
+                game.CheckpointSurvey.SurveyStamp,game.StartDraw,points.ToArray()));
+        }
+
+        internal static bool AtMatchStateContinuationCut(Duel game,MatchStateContinuationInputs inputs,string mode)
+        {
+            var spec=MatchStateContinuationSpec(mode);
+            return inputs.Mode==mode && game.Tick==inputs.Tick && inputs.Seed==spec.Seed &&
+                game.SourceSeed==inputs.Seed && game.CheckpointSurvey.SurveyStamp==inputs.Survey &&
+                game.CheckpointSurvey.MatchesDraw(spec.Seed,spec.Compact,RidgeConfig.Standard.CoverCount) &&
+                game.StartDraw==inputs.Draw && game.Map==Arena.Ridge && !game.StagedSource &&
+                game.Solo==spec.Solo && game.CanWatch==spec.Watch && game.Config.Equals(RidgeConfig.Standard) &&
+                game.Participants.SameAs(RidgeRoster.Pair(spec.West,RidgeSeats.OtherFaction(spec.West),spec.Solo)) &&
+                inputs.Points is {Length:6} &&
+                inputs.Points.Select(p=>p.Target).SequenceEqual(MatchStateTargets(spec.Last)) &&
+                inputs.Points[0] is {Tick:0,Applied:0} &&
+                (inputs.Points[^1].End,inputs.Points[^1].EndApplied)==(inputs.Tick,inputs.Commands);
+        }
+
+        internal static void VerifyMatchStateContinuationHistory(Duel game,RecordedMatch cut)
+        {
+            Require(!cut.Staged && cut.StartTick==0 && cut.EndTick==game.Tick && cut.Seed==game.SourceSeed &&
+                cut.Inputs.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision or InputOrigin.IdleStep),
+                "Played checkpoint archive lost its original controller-driven chronology");
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Require(cut.Inputs.Any(i=>i.Seat==seat && i.Tick>0 && i.Accepted && i.Origin==InputOrigin.Controller) &&
+                    cut.Inputs.Any(i=>i.Seat==seat && i.Tick>0 && i.Accepted && i.Origin==InputOrigin.Decision),
+                    $"Played checkpoint archive lost live controller progression for seat {seat}");
+        }
+
+        private static void MatchStateContinuations(string mode)
+        {
+            string id="match-state-"+mode;
+            var (game,inputs)=Scenario.Situation.Load<MatchStateContinuationInputs>(id,startGameplay:false);
+            var spec=MatchStateContinuationSpec(mode);
+            if(spec.Watch || spec.Solo)
+                Require(SurveyWitness(game.CheckpointSurvey)==CoastApproachWitness,
+                    "Played checkpoint changed the independently verified coast survey");
+            var ground=game.CheckpointTerrain.DepositGround();
+            using var journal=game.Recording!;
+            var (history,reader)=Scenario.ReplayExport(game,journal,ground);
+            using(Scenario.TimingVerification())
+                reader.Seek(0,0);
+
+            RidgeMap? publicSurvey=null;
+            byte[] CheckpointObservation(DuelView view)
+            {
+                // Solo's rival has an authorized local report, but no
+                // human network channel. Keep the actual reader for human seats.
+                if(view.Solo && view.Seat!=0) return ObservationBytes(view);
+                var bytes=SeatPacket(view,out var decoded,preparedSurvey:publicSurvey);
+                var geometry=decoded.Layout.Survey;
+                Require(!ReferenceEquals(geometry,view.Layout.Survey) && geometry.DepositProposal &&
+                    !geometry.HasPrivateDeposits && (publicSurvey==null || ReferenceEquals(geometry,publicSurvey)) &&
+                    geometry.SameSurvey(view.Layout.Survey) && !ReferenceEquals(decoded.Layout,view.Layout) &&
+                    !decoded.Layout.HasPrivateDeposits && decoded.Layout.SameDeposits(view.Layout),
+                    "Independent checkpoint packet changed its public survey or reused occupied state");
+                publicSurvey=geometry;
+                return bytes;
             }
 
-            Test(new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Standard, false,
-                survey, 5), "Watch", 4100, true);
-            Test(new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, RidgeConfig.Standard, true,
-                survey, 7), "Solo", 5200, false);
-            Test(new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,
-                survey:RidgeMap.Generate(68231,true)), "Compact", 1000, false);
-            Test(new Duel(Arena.Ridge, Side.Custodians, Side.FarShore,
-                survey:RidgeMap.Generate(615)), "Held-out survey", 1000, false);
+            int size=0,previousTick=0,previousApplied=0;
+            foreach(var point in inputs.Points)
+            {
+                string branch=$"{id}-{point.Target}";
+                Duel source,other;
+                byte[] state;
+                using(Scenario.TimingVerification())
+                {
+                    Require(point.Tick>=previousTick && point.Applied>=previousApplied &&
+                        point.End-point.Tick is >=0 and <=MatchStateContinuationTicks &&
+                        point.EndApplied>=point.Applied &&
+                        point.Tick<=Math.Max(point.Target,previousTick),"Invalid checkpoint cursor sequence");
+                    var start=history.Timeline.At(point.Tick,point.Applied);
+                    var end=history.Timeline.At(point.End,point.EndApplied);
+                    reader.Seek(start.Tick,start.Applied);
+                    var live=reader.VerifiedGame;
+                    Require(live.Tick==Math.Max(point.Target,previousTick) || live.Winner>=0,
+                        "Played checkpoint archive skipped a scheduled live target");
+                    var checkpoint=live.CaptureCheckpoint();
+                    state=checkpoint.State.ToArray();
+                    source=checkpoint.Restore();
+                    source.RestoreKnowledge(live.CaptureKnowledge());
+                    other=checkpoint.Restore();
+                    CheckSurveyRestore(live.CheckpointSurvey,other.CheckpointSurvey);
+                    Require(state.SequenceEqual(source.SaveState()) && state.SequenceEqual(other.SaveState()) &&
+                        other.StagedSource==live.StagedSource && !ReferenceEquals(other,source),
+                        $"Restore {spec.Label} tick {point.Tick}");
+                    for(int seat=0;seat<live.SeatCount;seat++)
+                        Require(CheckpointObservation(source.View(seat)).SequenceEqual(CheckpointObservation(live.View(seat))),
+                            $"Source restore changed {spec.Label} seat {seat} knowledge at {point.Tick}");
+                    reader.Advance(end.Tick,end.Applied);
+                    previousTick=end.Tick;
+                    previousApplied=end.Applied;
+                }
+
+                using var original=Scenario.Record(source,openingTerrain:ground);
+                using var restored=Scenario.Record(other,openingTerrain:ground);
+                Scenario.Situation.CompareBranch(id,source,branch+"-source");
+                Scenario.Situation.CompareBranch(id,other,branch+"-restored");
+                using(Scenario.TimedGameplay(other,branch+"-restored"))
+                {
+                    for(int n=0;n<MatchStateContinuationTicks && other.Winner<0;n++)
+                    {
+                        _=spec.Watch ? other.WatchReport(n%3-1) : other.View(n&1);
+                        MoveMatchState(other,spec.Watch);
+                    }
+                }
+                Require(state.SequenceEqual(source.SaveState()),"Restored graph mutated its source");
+                using(Scenario.TimedGameplay(source,branch+"-source"))
+                    while(source.Tick<other.Tick && source.Winner<0) MoveMatchState(source,spec.Watch);
+                Require(source.Tick==point.End && source.SaveState().SequenceEqual(other.SaveState()) &&
+                    source.SaveState().SequenceEqual(reader.VerifiedGame.SaveState()),
+                    $"Continuation {spec.Label} tick {source.Tick}");
+                Require(original.InputCount==point.EndApplied-point.Applied &&
+                    restored.InputCount==original.InputCount,$"Continuation cursor {spec.Label} tick {source.Tick}");
+                for(int i=0;i<original.InputCount;i++)
+                {
+                    var expected=history.Input(point.Applied+i);
+                    Require(SameReceipt(original.Input(i),expected) && SameReceipt(restored.Input(i),expected),
+                        $"Continuation attempt {i} changed {spec.Label} tick {source.Tick}");
+                }
+                size=Math.Max(size,state.Length);
+            }
+            Console.WriteLine($"PASS {spec.Label} {inputs.Points.Length} checkpoint continuations through {inputs.Tick}, peak {size} bytes");
+        }
+
+        internal static IEnumerable<Checks.Family> MatchStateFamilies()
+        {
+            const string scope="DuelChecks.MatchStateChecks.";
+            yield return Checks.Family.Probe(()=>MatchStateContinuations("watch"),scope+"Watch");
+            yield return Checks.Family.Probe(()=>MatchStateContinuations("solo"),scope+"Solo");
+            yield return Checks.Family.Probe(()=>MatchStateContinuations("compact"),scope+"Compact");
+            yield return Checks.Family.Probe(()=>MatchStateContinuations("held-out"),scope+"HeldOut");
+            yield return Checks.Family.Probe(MatchStateIntegrity,scope+"Integrity");
+        }
+
+        private static void MatchStateIntegrity()
+        {
+            SurveyStorageChecks();
+            ApproachReplay();
 
             Require((byte)Arena.Ridge == 2 && Enum.GetValues<Arena>().SequenceEqual(new[]{Arena.Ridge}),
                 "Ridge archive identity changed");
@@ -586,6 +714,7 @@ namespace Crossing
                 catch (InvalidDataException) { }
                 catch (EndOfStreamException) { }
             }
+            Console.WriteLine("PASS Checkpoint survey integrity, arena identity, retired formats and malformed state");
         }
     }
 }

@@ -1,0 +1,52 @@
+{
+  "Mode": "compact",
+  "Tick": 1063,
+  "Commands": 96,
+  "Seed": 68231,
+  "Survey": 16704652331291647063,
+  "Draw": 195,
+  "Points": [
+    {
+      "Target": 0,
+      "Tick": 0,
+      "Applied": 0,
+      "End": 63,
+      "EndApplied": 28
+    },
+    {
+      "Target": 1,
+      "Tick": 63,
+      "Applied": 28,
+      "End": 126,
+      "EndApplied": 30
+    },
+    {
+      "Target": 31,
+      "Tick": 126,
+      "Applied": 30,
+      "End": 189,
+      "EndApplied": 34
+    },
+    {
+      "Target": 301,
+      "Tick": 301,
+      "Applied": 36,
+      "End": 364,
+      "EndApplied": 44
+    },
+    {
+      "Target": 911,
+      "Tick": 911,
+      "Applied": 78,
+      "End": 974,
+      "EndApplied": 82
+    },
+    {
+      "Target": 1000,
+      "Tick": 1000,
+      "Applied": 82,
+      "End": 1063,
+      "EndApplied": 96
+    }
+  ]
+}

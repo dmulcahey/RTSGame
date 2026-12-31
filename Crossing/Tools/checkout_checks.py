@@ -230,6 +230,10 @@ def migrated_case_bindings(catalogue, provider):
 
 def reviewed_probe_suffix(owner, predicate, children):
     """Resolve only original probes and explicit argument dimensions."""
+    if owner == "DuelChecks.MatchStateChecks":
+        mode = {"watch": "Watch", "solo": "Solo", "compact": "Compact", "held-out": "HeldOut"}.get(predicate)
+        workspace.require(mode is not None, f"Unknown continuation mode {predicate}")
+        return f"{owner}.{mode}"
     if owner == "DuelChecks.ActorStateChecks":
         # Evacuation and the second paid-ticket assertion share one running
         # game. Only the first owns the measured execution.

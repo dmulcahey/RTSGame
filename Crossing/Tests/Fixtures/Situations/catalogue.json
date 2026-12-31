@@ -599,6 +599,18 @@
     "SCENARIOS.DuelChecks.FactionDenial.Normal.1": [
       "faction-denial-normal-1"
     ],
+    "SCENARIOS.DuelChecks.MatchStateChecks.Compact": [
+      "match-state-compact"
+    ],
+    "SCENARIOS.DuelChecks.MatchStateChecks.HeldOut": [
+      "match-state-held-out"
+    ],
+    "SCENARIOS.DuelChecks.MatchStateChecks.Solo": [
+      "match-state-solo"
+    ],
+    "SCENARIOS.DuelChecks.MatchStateChecks.Watch": [
+      "match-state-watch"
+    ],
     "SCENARIOS.DuelChecks.PowerCut.Clinic.0": [
       "power-cut-clinic-0"
     ],

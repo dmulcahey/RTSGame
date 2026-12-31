@@ -66,6 +66,11 @@ namespace Crossing
                         (d, x) => DuelChecks.AtControllerHistoryCut(d, x, mode),
                         verifyHistory: (d, tape) => DuelChecks.VerifyControllerHistoryPrefix(d, tape, mode),
                         scale: () => DuelChecks.ControllerHistoryScale(mode), historyCursor: x => x.Applied));
+                foreach (string mode in new[] { "watch", "solo", "compact", "held-out" })
+                    recipes.Add($"match-state-{mode}", Define(() => DuelChecks.AuthorMatchStateContinuation(mode),
+                        "Played match through all six checkpoint and continuation cursors",
+                        (d, x) => DuelChecks.AtMatchStateContinuationCut(d, x, mode),
+                        verifyHistory: DuelChecks.VerifyMatchStateContinuationHistory, historyCursor: x => x.Commands));
                 recipes.Add("packet-deposit-projection", Define(PacketChangeChecks.AuthorDepositProjection,
                     "Before projecting private deposits to the observer", PacketChangeChecks.AtDepositProjectionCut));
                 recipes.Add("packet-production", Define(PacketChangeChecks.AuthorProduction,

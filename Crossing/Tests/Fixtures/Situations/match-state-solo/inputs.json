@@ -1,0 +1,52 @@
+{
+  "Mode": "solo",
+  "Tick": 5263,
+  "Commands": 514,
+  "Seed": 68231,
+  "Survey": 14341486537969358240,
+  "Draw": 165,
+  "Points": [
+    {
+      "Target": 0,
+      "Tick": 0,
+      "Applied": 0,
+      "End": 63,
+      "EndApplied": 27
+    },
+    {
+      "Target": 1,
+      "Tick": 63,
+      "Applied": 27,
+      "End": 126,
+      "EndApplied": 29
+    },
+    {
+      "Target": 31,
+      "Tick": 126,
+      "Applied": 29,
+      "End": 189,
+      "EndApplied": 33
+    },
+    {
+      "Target": 301,
+      "Tick": 301,
+      "Applied": 35,
+      "End": 364,
+      "EndApplied": 41
+    },
+    {
+      "Target": 911,
+      "Tick": 911,
+      "Applied": 74,
+      "End": 974,
+      "EndApplied": 77
+    },
+    {
+      "Target": 5200,
+      "Tick": 5200,
+      "Applied": 504,
+      "End": 5263,
+      "EndApplied": 514
+    }
+  ]
+}

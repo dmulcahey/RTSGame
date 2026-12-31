@@ -42,7 +42,7 @@ internal static partial class Checks
     private static Action[] ScenarioProbes() => new Action[]
     {
         MatchSchema.Check, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
-        DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks,
+        DuelChecks.MatchProfileChecks,
         Duel.CheckAbsentOrders, DuelChecks.CheckEnumEncoding, DuelChecks.ReplayRecovery,
         DuelChecks.RecordingProvenance, DuelChecks.ControllerHistory, DuelChecks.PausedRecording,
         DuelChecks.BranchChecks, DuelChecks.SyntheticInputs, DuelChecks.BlockedTurnWithoutWorks,
@@ -65,13 +65,14 @@ internal static partial class Checks
 
     private static readonly Family[] ProjectCases = DuelChecks.BayTrafficFamilies()
         .Concat(DuelChecks.PowerCutFamilies()).ToArray();
+    private static readonly Family[] MatchStateCases = DuelChecks.MatchStateFamilies().ToArray();
     private static readonly Family[] ActorCases = DuelChecks.ActorStateFamilies().ToArray();
     private static readonly Family[] DenialCases = DuelChecks.FactionDenialFamilies().ToArray();
     private static readonly Family[] OpponentCases = DuelChecks.FactionOpponentFamilies().ToArray();
 
     private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch
     {
-        "SCENARIOS" => ProjectCases.Concat(DenialCases).Concat(ActorCases),
+        "SCENARIOS" => ProjectCases.Concat(DenialCases).Concat(ActorCases).Concat(MatchStateCases),
         "RIDGE_ROLES" => ProjectCases.Concat(ScoutCases).Concat(IndustrialCases).Concat(TargetCases),
         "RIDGE_OPENINGS" => OpponentCases,
         _ => Array.Empty<Family>()

@@ -1,0 +1,52 @@
+{
+  "Mode": "watch",
+  "Tick": 4163,
+  "Commands": 384,
+  "Seed": 68231,
+  "Survey": 14341486537969358240,
+  "Draw": 5,
+  "Points": [
+    {
+      "Target": 0,
+      "Tick": 0,
+      "Applied": 0,
+      "End": 63,
+      "EndApplied": 27
+    },
+    {
+      "Target": 1,
+      "Tick": 63,
+      "Applied": 27,
+      "End": 126,
+      "EndApplied": 29
+    },
+    {
+      "Target": 31,
+      "Tick": 126,
+      "Applied": 29,
+      "End": 189,
+      "EndApplied": 35
+    },
+    {
+      "Target": 301,
+      "Tick": 301,
+      "Applied": 37,
+      "End": 364,
+      "EndApplied": 43
+    },
+    {
+      "Target": 911,
+      "Tick": 911,
+      "Applied": 74,
+      "End": 974,
+      "EndApplied": 82
+    },
+    {
+      "Target": 4100,
+      "Tick": 4100,
+      "Applied": 373,
+      "End": 4163,
+      "EndApplied": 384
+    }
+  ]
+}
