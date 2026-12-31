@@ -833,8 +833,10 @@ namespace Crossing
                 game.WatchTick();
             }
             var expected=game.SaveState();
-            var match=RecordedMatch.Read(record.Capture().Encode());
-            match.Verify();
+            var ground=game.CheckpointTerrain.DepositGround();
+            // Decode the complete archive and verify from its first command.
+            // The replay and later fork only share immutable deposit ground.
+            var (match,_)=Scenario.ReplayExport(game,record,ground);
             for(int seat=0;seat<count;seat++)
             {
                 var mine=match.Inputs.Where(i=>i.Seat==seat).ToArray();
@@ -844,7 +846,13 @@ namespace Crossing
                     mine.Any(i=>i.Origin==InputOrigin.Decision)==bot,"Missing decision for seat "+seat);
                 game.CheckViewerRows(watch.Observe(seat));
             }
-            var fork=match.Fork(1,before);
+            Duel fork;
+            using(Scenario.TimingVerification())
+            {
+                var cursor=match.Timeline.Open(match.Timeline.At(1,before),ground);
+                Require(cursor.Tick==1 && cursor.Applied==before,"Restored controller cursor crossed its decision boundary");
+                fork=cursor.VerifiedGame;
+            }
             using(Scenario.TimedGameplay(fork,"restored-roster-controllers")) fork.WatchTick();
             Require(expected.SequenceEqual(fork.SaveState()),"Restored controller plan drift");
             var playback=new RidgeWatch(match);
