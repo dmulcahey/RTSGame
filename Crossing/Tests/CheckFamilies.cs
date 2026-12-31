@@ -90,6 +90,7 @@ internal static partial class Checks
         if (suite == "SCALE" && (families.Count(f => f.Test == Deliveries) != 1 ||
             families.Count(f => f.Test == DuelChecks.ScaleOpenings) != 1 || Resolve("SCALE_OPENING").Test != ScaleOpening))
             throw new InvalidDataException("Expected one shared opening probe.");
+        if (suite is "DUEL_MANAGED" or "RETAKE") DuelChecks.ValidateRetakeCoverage(families);
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
@@ -127,6 +128,17 @@ internal static partial class Checks
             {
                 Reject(suite, cases.Where(f => f.Test != LayoutChecks.Run).ToArray());
                 Reject(suite, cases.Where(f => f.Test != FilmChecks.Run).ToArray());
+            }
+            if (suite is "DUEL_MANAGED" or "RETAKE")
+            {
+                var first = cases.Single(f => f.Name == "RetakeChecks.CONTEST_FIRST");
+                var second = cases.Single(f => f.Name == "RetakeChecks.CONTEST_SECOND");
+                Reject(suite, cases.Where(f => f != first).ToArray());
+                Reject(suite, cases.Append(first with { Name = "Repeated.Retake.Body" }).ToArray());
+                Reject(suite, cases.Append(Family.Probe(DuelChecks.RetakeChecks)).ToArray());
+                Reject(suite, cases.Select(f => f == second ? f with { Test = first.Test } : f).ToArray());
+                Reject(suite, cases.Select(f => f == first ? f with { Nested = false } : f).ToArray());
+                ValidateFamilies(suite, cases.Reverse().Select((f, i) => f with { Name = $"Equivalent.{i}" }).ToArray());
             }
             if (suite == "ACTION_QUERY")
             {

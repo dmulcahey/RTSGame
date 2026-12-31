@@ -167,7 +167,14 @@ namespace Crossing
         {
             yield return Checks.Family.Probe(DefaultOpening);
             yield return Checks.Family.Probe(RidgeOpening);
-            foreach (var probe in RidgeSystems()) yield return Checks.Family.Probe(probe);
+            foreach (var probe in RidgeSystems())
+            {
+                if (probe == RetakeChecks)
+                {
+                    foreach (var item in RetakeFamilies()) yield return item;
+                }
+                else yield return Checks.Family.Probe(probe);
+            }
             yield return Checks.Family.Probe(RidgeTraffic);
             yield return Checks.Family.Probe(RidgeExtremes);
             yield return Checks.Family.Probe(CheckRidgeCapacity, "RidgeCapacity");
