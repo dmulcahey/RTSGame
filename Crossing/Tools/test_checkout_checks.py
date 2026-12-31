@@ -787,7 +787,8 @@ class Dispatch(unittest.TestCase):
                         "unmapped": {"unclaimed-source": ["original.rcm"]}})
         prefix = "Crossing/Tests/Fixtures/Scenarios/"
         sealed = {prefix + name: "a" * 64 for name in (
-            "combat-archive-issues/original.rcm", "combat-archive-issues/source.json",
+            "combat-archive-issues/deposits.json", "combat-archive-issues/original.rcm", "combat-archive-issues/source.json",
+            "combat-archive-live-flight-approach/deposits.json",
             "combat-archive-live-flight-approach/contact.rcm", "combat-archive-live-flight-approach/original.rcm",
             "combat-archive-live-flight-approach/source.json", "authoring-source/deposits.json")}
         checkout.attach_saved_situations(coverage, situations, sources, sealed)
@@ -796,9 +797,9 @@ class Dispatch(unittest.TestCase):
         })
         self.assertEqual(carrier["scenarioInputs"], {"BOARD_LIBRARY.carrying.loaded-thimble": {
             "direct": {}, "savedSituationAuthors": {"source-faithful": {"authoring-source": ["deposits.json"]}}}})
-        approach = {"combat-archive-live-flight-approach": ["contact.rcm", "original.rcm", "source.json"]}
+        approach = {"combat-archive-live-flight-approach": ["deposits.json", "contact.rcm", "original.rcm", "source.json"]}
         self.assertEqual(archive["scenarioInputs"], {
-            issue: dict(direct={"combat-archive-issues": ["original.rcm", "source.json"]}, savedSituationAuthors={}),
+            issue: dict(direct={"combat-archive-issues": ["deposits.json", "original.rcm", "source.json"]}, savedSituationAuthors={}),
             flight: dict(direct=approach, savedSituationAuthors={}),
             companion: dict(direct=approach, savedSituationAuthors={}),
         })
@@ -806,9 +807,12 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(coverage["savedSituationSelectorsWithoutCataloguedBinding"], ["BOARD_LIBRARY.unknown"])
         self.assertEqual(coverage["scenarioInputBindingsWithoutCataloguedConsumer"], ["unmapped"])
         self.assertEqual(coverage["execution"], {})
-        missing = {path: digest for path, digest in sealed.items() if not path.endswith("/contact.rcm")}
-        with self.assertRaisesRegex(ValueError, "Missing sealed scenario input.*contact.rcm"):
-            checkout.attach_saved_situations(deepcopy(coverage), situations, sources, missing)
+        for leaf in ("combat-archive-issues/deposits.json", "combat-archive-live-flight-approach/contact.rcm",
+                     "combat-archive-live-flight-approach/deposits.json"):
+            missing = dict(sealed)
+            del missing[prefix + leaf]
+            with self.assertRaisesRegex(ValueError, "Missing sealed scenario input.*" + leaf):
+                checkout.attach_saved_situations(deepcopy(coverage), situations, sources, missing)
 
         for fault in ("duplicate", "orphan"):
             damaged = deepcopy(catalogue)

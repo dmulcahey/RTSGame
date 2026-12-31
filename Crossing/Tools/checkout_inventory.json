@@ -10,6 +10,7 @@
   "scenarioInputs": {
     "FLIGHT_CONTACTS.real-paid-guard-transit": {
       "combat-archive-live-flight-approach": [
+        "deposits.json",
         "contact.rcm",
         "original.rcm",
         "source.json"
@@ -114,6 +115,7 @@
     },
     "COMBAT_ARCHIVE.CombatIssues": {
       "combat-archive-issues": [
+        "deposits.json",
         "original.rcm",
         "source.json"
       ]
@@ -138,6 +140,7 @@
     },
     "COMBAT_ARCHIVE.LiveFlightArchive": {
       "combat-archive-live-flight-approach": [
+        "deposits.json",
         "contact.rcm",
         "original.rcm",
         "source.json"
@@ -145,6 +148,7 @@
     },
     "COMBAT_ARCHIVE.VerifyCombatArchiveApproach": {
       "combat-archive-live-flight-approach": [
+        "deposits.json",
         "contact.rcm",
         "original.rcm",
         "source.json"

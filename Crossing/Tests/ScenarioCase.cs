@@ -90,6 +90,8 @@ namespace Crossing
 
         internal static string PrepareSynthetic(string id, string? output = null)
         {
+            if (id is "combat-archive-issues" or "combat-archive-live-flight-approach")
+                return DuelChecks.PrepareCombatArchive(id, output ?? throw new ArgumentException("Specify a new combat output root."));
             var recipe = SyntheticRecipe.Find(id);
             var recording = recipe.Record();
             recording.Verify();

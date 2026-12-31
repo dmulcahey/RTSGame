@@ -244,13 +244,16 @@ namespace Crossing
         }
 
         // Drive and record the real approach, production and firing.
-        private static RecordedMatch CaptureImpact(int seat,bool tie)
-        {
-            const int seed=ScenarioRules.DefaultSeed;
-            var config=CapacityRules(("startRare",RidgeConfig.Standard.RareCost(Hull.Heavy)),
+        private static RidgeConfig ImpactRules(bool tie) =>
+            CapacityRules(("startRare",RidgeConfig.Standard.RareCost(Hull.Heavy)),
                 ("weatherTicks",40*Rate),("progression",0),("heavyYard",0),
                 ("Patrol.damage",1),("guardVsHeavy",50),("frontalGuard",tie ? 50 : 60),
                 ("guardVsBuilding",tie ? 50 : 20));
+
+        private static RecordedMatch CaptureImpact(int seat,bool tie)
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            var config=ImpactRules(tie);
             var (game,gun,stand,destination,approach,arrivalTicks)=ImpactOpening(RidgeMap.Generate(seed),config,seat);
             using var history=Scenario.Record(game,watch:true,seed:seed);
             int other=1-seat;

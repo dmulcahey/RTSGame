@@ -351,25 +351,133 @@ namespace Crossing
                 "Combat archive changed an exact original order or its admission.");
         }
 
-        private static (RecordedMatch Tape,CombatArchiveSource Source) CombatArchiveInput(string fixture,string test,int inputs)
+        private static string CombatFixtureFolder(string fixture) => Path.Combine("Tests","Fixtures","Scenarios",fixture);
+
+        private static CombatArchiveSource ReadCombatArchiveSource(string fixture,string test,int inputs)
         {
-            string folder=Path.Combine("Tests","Fixtures","Scenarios",fixture);
+            string folder=CombatFixtureFolder(fixture);
             ScenarioCase.RequireUnlinked(new DirectoryInfo(Path.GetFullPath(folder)));
             var source=JsonSerializer.Deserialize<CombatArchiveSource>(
                 ScenarioFiles.Read(Path.Combine(folder,"source.json"),1<<20)) ??
                 throw new InvalidDataException("Missing original combat archive source.");
-            var bytes=ScenarioFiles.Read(Path.Combine(folder,"original.rcm"));
             Require(source.Version==2 && source.Origin=="simulator-generated" && source.Case=="COMBAT_ARCHIVE."+test &&
                 source.Recipe.Version==1 && source.Recipe.Seed==ScenarioRules.DefaultSeed && source.OriginalArchive.Length>0 &&
-                source.Inputs==inputs && source.StartTick==0 &&
-                string.Equals(source.Sha256,ScenarioFiles.Hash(bytes),StringComparison.OrdinalIgnoreCase),
+                source.Inputs==inputs && source.Orders?.Length==inputs && source.StartTick==0,
+                "Invalid synthetic combat archive recipe.");
+            return source;
+        }
+
+        private static (RecordedMatch Tape,CombatArchiveSource Source) CombatArchiveInput(string fixture,string test,int inputs)
+        {
+            var source=ReadCombatArchiveSource(fixture,test,inputs);
+            var bytes=ScenarioFiles.Read(Path.Combine(CombatFixtureFolder(fixture),"original.rcm"));
+            Require(string.Equals(source.Sha256,ScenarioFiles.Hash(bytes),StringComparison.OrdinalIgnoreCase),
                 "Combat archive differs from its simulator source.");
             var tape=RecordedMatch.Decode(bytes);
             Require(!tape.Staged && tape.Seed==source.Recipe.Seed && tape.StartTick==source.StartTick &&
                 tape.EndTick==source.EndTick && string.Equals(tape.FinalFingerprint,source.ExpectedFinalFingerprint,
                     StringComparison.OrdinalIgnoreCase),"Combat archive lost its natural game or original terminal cursor.");
             CheckCombatArchiveOrders(tape,source.Orders,inputs);
+            var opening=tape.Fork(0,0).CheckpointTerrain.DepositGround();
+            // Received surveys can omit the seed annotation. Recreate the
+            // recorded draw and compare both its fields and the private rows.
+            var survey=RidgeMap.Generate(source.Recipe.Seed);
+            var ground=Scenario.Situation.DepositSurvey(survey,fixture,source.Case);
+            Require(opening.SameSurvey(ground) && opening.SameDeposits(ground),
+                "The combat recipe differs from the recorded survey or its deposit rows.");
             return (tape,source);
+        }
+
+        internal static string PrepareCombatArchive(string fixture,string outputRoot)
+        {
+            const string issues="combat-archive-issues";
+            var source=fixture switch
+            {
+                issues => ReadCombatArchiveSource(fixture,nameof(CombatIssues),15),
+                GuardApproachFixture => ReadCombatArchiveSource(fixture,nameof(LiveFlightArchive),6),
+                _ => throw new InvalidDataException("Unknown synthetic combat archive recipe.")
+            };
+            var survey=RidgeMap.Generate(source.Recipe.Seed);
+            var ground=Scenario.Situation.DepositSurvey(survey,fixture,source.Case);
+            RecordedMatch archive;
+            byte[]? contactBytes=null;
+            CombatContactSource? contactSource=null;
+            if(fixture==issues)
+            {
+                var game=ImpactOpening(ground,ImpactRules(false),0).Game;
+                using var record=Scenario.Record(game,watch:true,seed:source.Recipe.Seed);
+                foreach(var order in source.Orders)
+                {
+                    Require(order.Tick>=game.Tick,"Paid impact commands are out of order");
+                    Advance(game,order.Tick-game.Tick);
+                    Require(game.Tick==order.Tick,"Paid impact did not reach the original command cursor");
+                    var action=Enum.Parse<Maneuver>(order.Action);
+                    var previous=action==Maneuver.Train ? game.View(order.Seat) : null;
+                    Scenario.Order(game,order.Seat,new Directive(action,order.Unit,
+                        order.X,order.Y,order.Heading,(OrderFlags)order.Flags,order.X2,order.Y2));
+                    if(previous!=null)
+                    {
+                        var current=game.View(order.Seat);
+                        Require(order.X==(int)Hull.Heavy && previous.Stock-current.Stock==game.Config.Price(Hull.Heavy) &&
+                            previous.Rare-current.Rare==game.Config.RareCost(Hull.Heavy),
+                            "The original issue archive did not pay the ordinary Heavy price");
+                    }
+                }
+                Advance(game,source.EndTick-game.Tick);
+                archive=record.Capture();
+                VerifyPaidImpactEvents(archive,source);
+            }
+            else
+            {
+                var (approach,contact)=CaptureLegalGuardTransit(ground);
+                archive=approach;
+                var expected=source.Contact ?? throw new InvalidDataException("Missing original Guard contact expectations.");
+                CheckCombatArchiveOrders(contact,expected.Orders,2);
+                Require(contact.StartTick==expected.StartTick && contact.EndTick==expected.EndTick &&
+                    contact.Marks.Length==expected.Marks.Length &&
+                    contact.Marks.Zip(expected.Marks,(mark,prior)=>mark.HasState &&
+                        mark.Tick==prior.Tick && mark.Applied==prior.Applied).All(same=>same),
+                    "Guard contact changed its exact per-tick cursor coverage");
+                VerifyCombatArchiveApproach(archive,contact.Fork(contact.StartTick,0));
+                contact.Verify();
+                contactBytes=contact.Encode();
+                contactSource=expected with
+                {
+                    Sha256=ScenarioFiles.Hash(contactBytes).ToLowerInvariant(),
+                    Marks=contact.Marks.Select(mark=>new CombatArchiveMark(mark.Tick,mark.Applied,
+                        RecordedMatch.Hex(mark.Hash))).ToArray()
+                };
+            }
+            Require(!archive.Staged && archive.Seed==source.Recipe.Seed && archive.StartTick==source.StartTick &&
+                archive.EndTick==source.EndTick,"Synthetic combat archive changed its natural setup or terminal cut");
+            CheckCombatArchiveOrders(archive,source.Orders,source.Inputs);
+            var bytes=archive.Encode();
+            var folder=ScenarioFiles.DirectoryFor(Path.Combine(ScenarioFiles.NewFolder("fixture-candidates",outputRoot),fixture));
+            ScenarioFiles.Save(Path.Combine(folder,"original.rcm"),bytes);
+            if(contactBytes!=null) ScenarioFiles.Save(Path.Combine(folder,"contact.rcm"),contactBytes);
+            ScenarioFiles.Save(Path.Combine(folder,"deposits.json"),
+                ScenarioFiles.Read(Path.Combine(CombatFixtureFolder(fixture),"deposits.json"),1<<20));
+            ScenarioFiles.Write(folder,"source.json",source with
+            {
+                Sha256=ScenarioFiles.Hash(bytes).ToLowerInvariant(), ExpectedFinalFingerprint=archive.FinalFingerprint,
+                Contact=contactSource
+            });
+            return folder;
+        }
+
+        private static MatchCursor VerifyPaidImpactEvents(RecordedMatch impact,CombatArchiveSource evidence)
+        {
+            var expected=evidence.Events ?? throw new InvalidDataException("Missing expected paid impacts.");
+            Require(expected.Length==4 && expected.Where(e=>e.Phase==nameof(RidgeEventPhase.Impact)).Count(e=>
+                e.Target==21 && e.Outcome==nameof(RidgeImpactOutcome.ZeroHull) && e.Damage==0 &&
+                e.Repaired==0 && !e.Lethal)==2 && expected[^1].Tick+1==impact.EndTick,
+                "Paid impact expectations lost the two zero-hull hits and their final tick.");
+            var end=new MatchCursor(impact);
+            end.Advance(impact.EndTick,impact.InputCount);
+            for(int seat=0;seat<end.VerifiedGame.SeatCount;seat++)
+                Require(end.Observe(seat).Events.Where(e=>e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Impact)
+                    .Select(CombatArchiveEvent.From).SequenceEqual(expected),$"Paid impact order or links changed for seat {seat}.");
+            return end;
         }
 
         // A mismatched simulation word alone invalidates an issue note.
@@ -381,17 +489,9 @@ namespace Crossing
                 i.Order.X==(int)Hull.Heavy)==1 && impact.Inputs.Count(i=>i.Seat==1 &&
                 i.Order.Action==Maneuver.March && i.Order.Unit==16)==1,
                 "Missing paid Heavy or opposing Guard approach in the issue archive.");
-            var expected=evidence.Events ?? throw new InvalidDataException("Missing expected paid impacts.");
-            Require(expected.Length==4 && expected.Where(e=>e.Phase==nameof(RidgeEventPhase.Impact)).Count(e=>
-                e.Target==21 && e.Outcome==nameof(RidgeImpactOutcome.ZeroHull) && e.Damage==0 &&
-                e.Repaired==0 && !e.Lethal)==2 && expected[^1].Tick+1==impact.EndTick,
-                "Paid impact expectations lost the two zero-hull hits and their final tick.");
-            var end=new MatchCursor(impact);
-            end.Advance(impact.EndTick,impact.InputCount);
+            var end=VerifyPaidImpactEvents(impact,evidence);
             var replay=end.VerifiedGame;
-            for(int seat=0;seat<replay.SeatCount;seat++)
-                Require(end.Observe(seat).Events.Where(e=>e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Impact)
-                    .Select(CombatArchiveEvent.From).SequenceEqual(expected),$"Paid impact order or links changed for seat {seat}.");
+            var expected=evidence.Events!;
             var quiet=impact.Window(0,0,0,0);
             var library=new MatchLibrary(Path.Combine(folder,"issues"));
             static string Serialize(MatchIssue issue) => JsonSerializer.Serialize(issue,
@@ -540,22 +640,26 @@ namespace Crossing
             return CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speedSetting.Max));
         }
 
-        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null)
+        internal static RecordedMatch LegalGuardTransit(Action<Duel>? observe=null) =>
+            CaptureLegalGuardTransit(RidgeMap.Generate(ScenarioRules.DefaultSeed),observe).Contact;
+
+        private static (RecordedMatch Approach,RecordedMatch Contact) CaptureLegalGuardTransit(RidgeMap map,
+            Action<Duel>? observe=null)
         {
             var config=GuardTransitRules();
-            var map=RidgeMap.Generate(ScenarioRules.DefaultSeed);
             var (game,stands)=GuardEncounter.Opening(map,config,WestTransitGuard,EastTransitGuard);
+            RecordedMatch opening;
             // Preserve every order of the paid approach. Only the short
             // post-contact window needs a checkpoint on every tick.
             using(var approach=Scenario.Record(game,watch:true,seed:ScenarioRules.DefaultSeed))
             {
                 GuardEncounter.Approach(game,WestTransitGuard,EastTransitGuard,chosen:stands);
-                var opening=approach.Capture();
+                opening=approach.Capture();
                 Require(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
                     opening.InputCount==6 && opening.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
                     "Guard approach was staged or not fully accepted");
             }
-            return RecordGuardContact(game,config,map.Code,observe);
+            return (opening,RecordGuardContact(game,config,map.Code,observe));
         }
 
         private static RecordedMatch RecordGuardContact(Duel game,RidgeConfig config,string board,Action<Duel>? observe)
@@ -641,6 +745,11 @@ namespace Crossing
         internal static void VerifyCombatArchiveApproach()
         {
             var (approach,contact,_)=OpenGuardArchive();
+            VerifyCombatArchiveApproach(approach,contact);
+        }
+
+        private static void VerifyCombatArchiveApproach(RecordedMatch approach,Duel contact)
+        {
             var cursor=new MatchCursor(approach);
             cursor.Advance(approach.EndTick,approach.InputCount);
             Require(cursor.Applied==approach.InputCount && cursor.Tick==approach.EndTick && cursor.RestoredTick==0,
