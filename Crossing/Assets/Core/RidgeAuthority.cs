@@ -2210,7 +2210,8 @@ namespace Crossing
 #endif
                 }
                 var sensors=game.Config.Fog && Grid.Sensors ? Grid : null;
-                var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
+                using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+                var eyes=new MapSight(sensors,queryStorage.Items);
                 // A sparse edit keeps the existing per-seat witness path.
                 // Fixed observers take the ordinary per-seat path in PlanPoints.
                 SharedPoints=!full && !opening && !Blockers.Any && sensors!=null &&

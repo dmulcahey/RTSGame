@@ -128,7 +128,8 @@ namespace Crossing
         private void ObservePassages()
         {
             var sensors=PrepareSensors();
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var sight=new MapSight(sensors,queryStorage.Items);
             using var scratch=new RidgeCapacity.Scratch<int>(layout.DeckSiteCount);
             var sites=scratch.Items.Slice(0,layout.SpanCount);
             var farSites=scratch.Items.Slice(layout.SpanCount);

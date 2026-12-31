@@ -1317,7 +1317,8 @@ namespace Crossing
             // A sensor query can run inside the ordered target scan. Keep
             // its selection separate so a failed detection cannot lose a hit.
             var grid=Config.Fog && index?.Sensors==true ? index : null;
-            var eyes = new MapSight(grid,stackalloc uint[grid?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            var eyes = new MapSight(grid,queryStorage.Items);
             int changes=0;
             int flightCredits=flights is { count: >0 } ? ResolveFlights(index,eyes,ref oldestWreck,out changes) : 0;
             for (int i=0;i<count;i++)

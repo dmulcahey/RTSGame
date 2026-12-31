@@ -391,7 +391,8 @@ namespace Crossing
             Unit? choice = null;
             second=null;
             var cells=PositionCandidates();
-            Span<uint> rows=stackalloc uint[cells?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(cells?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             if(cells!=null)
             {
                 // CivicReach measures from each building's face or mobile

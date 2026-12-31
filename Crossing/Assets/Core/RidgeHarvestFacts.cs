@@ -241,7 +241,8 @@ namespace Crossing
             bool opening=layout.FreePlacement && !AllActiveSeatsReady;
             bool observed=false;
             var sensors=PrepareSensors(redirect:true);
-            var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var eyes=new MapSight(sensors,queryStorage.Items);
             int amount=(uint)node<remaining.Length ? ReportedReading(seat,node,opening,false,out observed,eyes).Amount : -1;
             var roads=RuleMap(seat,eyes,out PassageSet warnings);
             List<RidgeHarvestFacts.Stand>? stands=null;

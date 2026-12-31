@@ -369,7 +369,8 @@ namespace Crossing
 
             void Observe(int seat)
             {
-                var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+                using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+                var sight=new MapSight(sensors,queryStorage.Items);
                 var known=HostRoute(seat);
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
@@ -530,7 +531,8 @@ namespace Crossing
         private bool BuilderBlocked(Unit worker)
         {
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             return OccupiedFace(worker,worker.TargetX,worker.TargetY,grid,rows,FaceRadius(worker.Kind,grid));
         }
 
@@ -562,7 +564,8 @@ namespace Crossing
             // The roster is stable until the first route attempt. Borrow its
             // grid once and reuse selection storage for the whole frontage.
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             int radius=FaceRadius(worker.Kind,grid);
             for(int pass=0;pass<2;pass++)
             {
@@ -611,7 +614,8 @@ namespace Crossing
                 RidgeSiting.InUse(view,site,worker.Id) || !ConstructionFaces(map,site).Contains(p) ||
                 !RidgeConvoy.Clear(map,Hull.Worker,worker.X,worker.Y,p.X,p.Y)) return false;
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             return !OccupiedFace(worker,p.X,p.Y,grid,rows,FaceRadius(worker.Kind,grid)) &&
                 RidgeRoute(worker,p.X,p.Y);
         }
@@ -668,7 +672,8 @@ namespace Crossing
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading);
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             var grid=site.Kind==Hull.Dock ? null : PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             var scan=SiteBodies(site,grid,rows);
             for(int i=scan.Next();i>=0;i=scan.Next())
             {

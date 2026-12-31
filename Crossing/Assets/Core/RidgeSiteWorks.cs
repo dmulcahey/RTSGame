@@ -45,7 +45,8 @@ namespace Crossing
             // A moving shop publishes a support wall at each step. A
             // vehicle on an assembly pad only occupies its parked body.
             bool foundation=!RidgeStats.Mobile(lot.Kind);
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             var scan=SiteBodies(lot,grid,rows);
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
@@ -99,7 +100,8 @@ namespace Crossing
             {
                 if(!known.Contains(p.X,p.Y) || known.Blocked(p.X,p.Y) ||
                     lot.Distance(p.X,p.Y)>CampusReport.StandOff+1) return false;
-                Span<uint> rows=stackalloc uint[grid?.Words??0];
+                using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+                Span<uint> rows=queryStorage.Items;
                 grid?.Targets(rows,p.X,p.Y,radius);
                 var scan=new CandidateRows(rows,units.Count);
                 for(int i=scan.Next();i>=0;i=scan.Next())

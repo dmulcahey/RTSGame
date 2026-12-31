@@ -187,9 +187,33 @@ namespace Crossing
         internal void CheckThreatRanges(bool shared)
         {
             const int viewer=2, ally=3, enemy=1, neutral=0;
+            // A threat query can sample any point. A route control needs
+            // clear ground in both the real and the requesting seat's map.
+            // Use a live founding worker's usable ground rather than the
+            // old geographic origin, which need not lie on a surveyed deck.
+            (int X,int Y,int EndX,int EndY) RouteControl()
+            {
+                int step=RidgeLayout.Clearance;
+                foreach(var worker in units.ForSeat(viewer).Actors)
+                {
+                    if(worker.Kind!=Hull.Worker || worker.Health<=0 || worker.BuildTicks!=0) continue;
+                    int a=worker.MapX,b=worker.MapY;
+                    var known=PassagePlan(viewer,a,b);
+                    foreach(var (dx,dy) in new[]{(step,0),(-step,0),(0,step),(0,-step)})
+                    {
+                        int tx=a+dx,ty=b+dy;
+                        if(known.Clear(a,b,tx,ty) && CurrentPassages.Clear(a,b,tx,ty))
+                            return (a,b,tx,ty);
+                    }
+                }
+                throw new InvalidOperationException("Threat route fixture has no clear founding leg in both maps");
+            }
+            var (routeX,routeY,endX,endY)=RouteControl();
+            int x=RidgeLayout.OriginX,y=layout.MainY;
+            int margin=layout.Margin-1;
+            int far=RidgeLayout.OriginX+(routeX>=RidgeLayout.OriginX ? -margin : margin);
             units.Clear();
-            int x=RidgeLayout.OriginX,y=layout.MainY,far=x+layout.Margin-1;
-            // Distant armed rows precede the only weapon on the bridge.
+            // Distant armed rows precede the only nearby weapon.
             // A non-owner can disclose it only when the team grants sight.
             while(units.Count<CandidateGrid.MinRoster) RidgeAdd(enemy,Hull.Patrol,(far,y));
             var eye=RidgeAdd(ally,Hull.Worker,(x,y));
@@ -233,19 +257,32 @@ namespace Crossing
             // Allied and neutral guns at the same point as a disclosed
             // hostile must agree with the industrial route check. Physical
             // projectile interception is exercised separately in GuardLane.
+            x=routeX; y=routeY;
+            gun.X=x; gun.Y=y;
             var allied=RidgeAdd(ally,Hull.Patrol,(x,y));
             RidgeAdd(neutral,Hull.Patrol,(x,y));
             var own=RidgeAdd(viewer,Hull.Patrol,(x,y));
             var route=new System.Collections.Generic.Stack<(int X,int Y)>();
-            route.Push((x+1,y));
+            route.Push((endX,endY));
+            if(!SeesPoint(viewer,endX,endY,default))
+                throw new InvalidOperationException("Threat route fixture endpoint is outside the owner's sight");
+            void Trip(bool expected,string reason)
+            {
+                grid.Sensors=false;
+                bool ordered=SafeTrip(own,route);
+                grid.Sensors=true;
+                bool local=SafeTrip(own,route);
+                if(ordered!=expected || local!=ordered)
+                    throw new InvalidOperationException($"Threat route {local}/{ordered}, expected {expected}: {reason}");
+            }
             Check(true);
-            if(SafeTrip(own,route)) throw new InvalidOperationException("Route ignored a visible hostile weapon");
+            Trip(false,"visible hostile weapon");
             units.Remove(gun);
             Check(false);
-            if(!SafeTrip(own,route)) throw new InvalidOperationException("An allied or neutral weapon blocked a route");
+            Trip(true,"living allied, neutral and own weapons only");
             allied.Health=0;
             Check(false);
-            if(!SafeTrip(own,route)) throw new InvalidOperationException("A dead weapon or the owner's gun blocked a route");
+            Trip(true,"dead allied weapon with neutral and own weapons");
             EnterPhase(RidgePhase.Work);
             if(Threat(viewer,x,y) || grid.SharedOrigins(this) || Threat(viewer,x,y) || !grid.SharedOrigins(this))
                 throw new InvalidOperationException("Work did not defer a cold threat index until a repeat");

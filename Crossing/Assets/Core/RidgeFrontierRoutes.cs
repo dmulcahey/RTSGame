@@ -528,7 +528,8 @@ namespace Crossing
 
         private Contact[] NorthWeapons(int seat,CandidateGrid? sensors,NorthView? moving=null)
         {
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var sight=new MapSight(sensors,queryStorage.Items);
             List<Contact>? guns=null;
             for(int i=0;i<units.Count;i++)
             {

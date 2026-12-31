@@ -233,7 +233,8 @@ namespace Crossing
         {
             var a=site.Berth; var b=site.Exit;
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             if(grid!=null)
             {
                 // Both swept segments share the mouth. A centre strictly

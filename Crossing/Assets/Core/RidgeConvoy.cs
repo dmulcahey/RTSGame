@@ -287,7 +287,8 @@ namespace Crossing
                 protect && Threat(host.Seat,door.X,door.Y)) return false;
             // Check present bodies only. A future target is not occupied.
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             grid?.Targets(rows,door.X,door.Y,FaceRadius(kind,grid));
             var scan=new CandidateRows(rows,units.Count);
             for(int i=scan.Next();i>=0;i=scan.Next())

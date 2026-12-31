@@ -1383,7 +1383,8 @@ namespace Crossing
         {
             if(!AllActiveSeatsReady) return;
             var sensors=PrepareSensors(redirect:true);
-            var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var eyes=new MapSight(sensors,queryStorage.Items);
             for(int seat=0;seat<SeatCount;seat++)
             {
                 if(!InPlay(seat)) continue;
@@ -1650,7 +1651,8 @@ namespace Crossing
                 if(scout.Emitting && ObserverEligible(scout) && Stationary(scout)) { scanning=true; break; }
             }
             var grid=PositionCandidates();
-            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             Span<int> heard=stackalloc int[global::Crossing.ForestCue.Sectors];
             heard.Clear();
             int used=0;
@@ -3402,7 +3404,8 @@ namespace Crossing
             CountDirectReport();
             bool opening=layout.FreePlacement && !AllActiveSeatsReady && !all;
             var sensors=all || opening ? null : PublicationSensors(seat);
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var sight=new MapSight(sensors,queryStorage.Items);
             Contact[] contacts;
             int count=units.Count;
             if(all)

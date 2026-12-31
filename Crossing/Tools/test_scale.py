@@ -272,10 +272,20 @@ class RosterStorage(unittest.TestCase):
             if not base:
                 return False
             name = base[1]
+            # A declaration compiled out of this configuration cannot
+            # prove an array size. Reject conditional definitions.
+            depth = 0
+            for token in re.finditer(r'(?m)^\s*#\s*(if|endif)\b|\bint\s+' + name + r'\b', source):
+                if token[1]:
+                    depth += 1 if token[1] == 'if' else -1
+                elif depth:
+                    return False
             scopes = open_scopes(source[:start])
             if any(re.search(r'\b(?:for|foreach|while)\s*\([^{}]*\)\s*$|\bdo\s*$', scope)
                    for scope in scopes[:-1]):
                 return False
+            if count.isdecimal():
+                return 0 < int(count) <= 64
             visible = ' '.join(scopes)
             local = re.findall(r'\bconst\s+int\s+' + name + r'\s*=\s*(\d+)\s*;', visible)
             try:
@@ -362,10 +372,26 @@ class RosterStorage(unittest.TestCase):
                     if count != surface_size or not fixed_surface(source, match.start(), caller):
                         yield match.group()
                     continue
-                # No unreviewed literal table larger than the byte-key
-                # masks below, even if a roster cap was copied as a number.
+                # Apply the same 512-byte pair budget to literals, named
+                # tuples and local constants. A literal may not bypass a
+                # narrower contract by taking the byte-mask path.
+                pair = ''.join(unnamed.split()) == '(int,int)'
+                if pair and pair_extent(source, match.start(), count):
+                    continue
                 if count.isdecimal():
-                    if not 0 < int(count) <= (1 << 8):
+                    # Keep the dedicated consumer checks for the native
+                    # three-block window witness and the renderer quad.
+                    word = limits.SIZE['int']
+                    payload = 4 * graph_cells * word  # the fixed graph's 512 bytes
+                    sizes = {'bool': 1, 'byte': 1, 'int': word, 'uint': word,
+                             'long': 2 * word, 'ulong': 2 * word,
+                             '(int,int,int)': 3 * word, '(double,double)': 4 * word}
+                    if (caller, kind, count) in {('RidgeCandidateKernel.cs', 'WindowBlock', '3'),
+                                                 ('RidgeTraceBatch.cs', 'Vertex', '4'),
+                                                 ('RidgeCollectors.cs', 'T', '1')}:
+                        continue
+                    size = sizes.get(''.join(unnamed.split()))
+                    if size is None or not 0 < int(count) <= 256 or int(count) * size > payload:
                         yield match.group()
                     continue
                 if kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count)):
@@ -419,8 +445,6 @@ class RosterStorage(unittest.TestCase):
                         and not re.search(r'\b\w+\s+@?SmallGraph\b', source)
                         and fixed_member(owner, 'Battlefield', count, graph_cells)):
                     continue
-                if kind == '(int,int)' and pair_extent(source, match.start(), count):
-                    continue
                 if (caller == 'Battlefield.cs' and kind == 'int' and re.fullmatch(r'\w+', count)
                         and len(re.findall(r'\b\w+\s+@?SmallGraph\b', source)) == 1
                         and not re.search(r'\bMath\b(?!\s*\.)', source)
@@ -438,11 +462,6 @@ class RosterStorage(unittest.TestCase):
                     continue
                 # SeatCount comes from the validated participant roster.
                 if kind == 'ulong' and count == 'seats' and bounded_local(source[:match.start()], 'seats', r'game\.SeatCount'):
-                    continue
-                if kind == 'uint' and count == 'cells?.Words??0' and bounded_local(
-                        source[:match.start()], 'cells', r'PositionCandidates\(\)'):
-                    continue
-                if kind == 'uint' and count in {'sensors?.Words??0', 'grid?.Words??0'}:
                     continue
                 yield match.group()
 
@@ -528,14 +547,18 @@ class RosterStorage(unittest.TestCase):
         for kind in ('byte', 'bool'):
             self.assertEqual([], list(unsafe(f'stackalloc {kind}[byte.MaxValue + 1]')))
             self.assertTrue(list(unsafe(f'stackalloc {kind}[byte.MaxValue + count]')))
-        for decl, allocation, name in (
-                ('int seats=game.SeatCount;', 'stackalloc ulong[seats]', 'seats'),
-                ('var cells=PositionCandidates();', 'stackalloc uint[cells?.Words??0]', 'cells')):
-            self.assertEqual([], list(unsafe(decl + allocation)))
-            for prefix in ('', 'var '+name+'=units.Count;', decl+name+'=other;', decl+'Change(ref '+name+');',
-                           '/* '+decl+' */', '{ '+decl+' }', decl+name+' /* edit */ = other;',
-                           decl+'('+name+', other) = replacement;'):
-                self.assertTrue(list(unsafe(prefix + allocation)))
+        # CandidateGrid.Words is computed from the active roster. Neither
+        # null propagation nor a known factory makes that a fixed size.
+        for factory, name in (('PositionCandidates()', 'cells'), ('PositionCandidates()', 'grid'),
+                              ('PrepareSensors(redirect:true)', 'sensors')):
+            for size in (f'{name}.Words', f'{name}?.Words ?? 0'):
+                self.assertTrue(list(unsafe(f'var {name}={factory}; stackalloc uint[{size}]')))
+        decl, allocation, name = 'int seats=game.SeatCount;', 'stackalloc ulong[seats]', 'seats'
+        self.assertEqual([], list(unsafe(decl + allocation)))
+        for prefix in ('', 'var '+name+'=units.Count;', decl+name+'=other;', decl+'Change(ref '+name+');',
+                       '/* '+decl+' */', '{ '+decl+' }', decl+name+' /* edit */ = other;',
+                       decl+'('+name+', other) = replacement;'):
+            self.assertTrue(list(unsafe(prefix + allocation)))
         field = 'internal ref struct RidgeSurfaceSearch { internal const int Spokes=16; }'
         method = 'private void ApproachSurface() { '
         ray = f'stackalloc (int,int,double,double)[{surface_size}]'
@@ -553,6 +576,7 @@ class RosterStorage(unittest.TestCase):
         renamed_pickup = cue.replace('PickupYard', 'FrontageYard')
         self.assertFalse(list(unsafe(renamed_pickup, caller='RidgeRules.cs')))
         for bad in (
+                cue.replace(pickup, 'stackalloc PickupYard[256]'),
                 cue.replace(pickup, 'stackalloc PickupYard[units.Count]'),
                 cue.replace(pickup, 'stackalloc PickupYard[RidgeCapacity.Mobile]'),
                 cue.replace(pickup, 'stackalloc PickupYard[RidgeCapacity.Participants*actors.Length]'),
@@ -572,8 +596,13 @@ class RosterStorage(unittest.TestCase):
         self.assertTrue(list(unsafe(cue, caller='Other.cs')))
         escort = (core/'RidgeEscort.cs').read_text()
         self.assertFalse(list(unsafe(escort, caller='RidgeEscort.cs')))
+        for pair in ('(int,int)', '(int X, int Y)'):
+            for extent in (1, 33, 64, 65, 256):
+                sample = f'stackalloc {pair}[{extent}]'
+                self.assertEqual(bool(list(unsafe(sample))), extent > 64, sample)
         for changed in (
                 escort.replace('const int directions=32;', 'const int directions=64;'),
+                escort.replace('const int directions=32;', '\n#if NEVER\nconst int directions=32;\n#endif\n'),
                 escort.replace('const int directions=32;', 'int directions=units.Count;'),
                 escort.replace('[EscortInterval]', '[units.Count]'),
                 escort.replace('[EscortInterval]', '[interval]'),

@@ -146,7 +146,8 @@ namespace Crossing
             if(owners==0) owners=1<<seat;
             bool patrol=Config.ReactionTicks!=0 && !Config.PlanDue(Tick);
             var sensors=PublicationSensors(seat,controller:true);
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var sight=new MapSight(sensors,queryStorage.Items);
             var clock=new WorldClock(this);
             var view=patrol ? new DuelView
             {

@@ -113,7 +113,8 @@ namespace Crossing
         internal RidgeMap RuleMap(int seat)
         {
             var sensors=PrepareSensors(redirect:true);
-            return RuleMap(seat,new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]),out _);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            return RuleMap(seat,new MapSight(sensors,queryStorage.Items),out _);
         }
 
         private RidgeMap RuleMap(int seat,MapSight eyes) => RuleMap(seat,eyes,out _);

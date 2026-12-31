@@ -430,7 +430,8 @@ namespace Crossing
         private bool FarContested(Unit crew)
         {
             var cells=PositionCandidates();
-            Span<uint> rows=stackalloc uint[cells?.Words??0];
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(cells?.Words ?? 0);
+            Span<uint> rows=queryStorage.Items;
             if(cells!=null) cells.Targets(rows,crew.MapX,crew.MapY,Config.CloseDetect);
             var scan=new CandidateRows(rows,units.Count);
             for(int i=scan.Next();i>=0;i=scan.Next())

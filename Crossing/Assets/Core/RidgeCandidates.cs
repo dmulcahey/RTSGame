@@ -2018,7 +2018,8 @@ namespace Crossing
         private bool SeenAfterRedirect(int seat,Unit scout)
         {
             var grid=PrepareSensors(redirect:true);
-            return Disclosed(seat,scout,new MapSight(grid,stackalloc uint[grid?.Words ?? 0]));
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(grid?.Words ?? 0);
+            return Disclosed(seat,scout,new MapSight(grid,queryStorage.Items));
         }
 
         private CandidateGrid? PrepareSensors(int? seat=null,bool redirect=false)

@@ -229,7 +229,8 @@ namespace Crossing
             physicalSpans=next;
             if(observationFollows) return;
             var sensors=PrepareSensors();
-            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
+            var sight=new MapSight(sensors,queryStorage.Items);
             for(int seat=0;seat<SeatCount;seat++)
                 if(InPlay(seat)) reports[seat]=ObserveWrecks(HostRoute(seat),seat,sight);
         }
