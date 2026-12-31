@@ -98,6 +98,7 @@ namespace Crossing
                 !ledger.rounds[0].Equals(first) || !ledger.rounds[1].Equals(second) ||
                 !restored.SaveState().SequenceEqual(state))
                 throw new InvalidOperationException("Flight prefix, order or captured terms changed on restore.");
+            var ground=restored.CheckpointTerrain.DepositGround();
             void Reject(GuardRound bad,string reason,int? speed=null,int count=2,bool replaceFirst=false)
             {
                 var bytes=Tail(bad,speed??GuardSpeedMmPerSecond,count,replaceFirst);
@@ -129,7 +130,7 @@ namespace Crossing
             // and a target nearer than full range cannot truncate travel.
             void Refit(int sign)
             {
-                var probe=RestoreState(state,Scale);
+                var probe=RestoreState(state,Scale,ground);
                 var entry=second;
                 entry.AimX=x+sign*(reach*2/3);
                 using var reader=new BinaryReader(new MemoryStream(Tail(entry,GuardSpeedMmPerSecond),false));
@@ -143,7 +144,7 @@ namespace Crossing
             // when all guns depart immediately. Exercise the actual stream.
             foreach(int count in new[]{RidgeCapacity.Walkers,RidgeCapacity.Walkers+1})
             {
-                var probe=RestoreState(state,Scale);
+                var probe=RestoreState(state,Scale,ground);
                 using var reader=new BinaryReader(new MemoryStream(
                     Tail(second,GuardSpeedMmPerSecond,count,cohort:probe),false));
                 try { probe.FlightState(new MatchStream(reader)); }
@@ -486,10 +487,11 @@ namespace Crossing
             game.Step();
             game.StageArchiveFence(retired);
             game.ServiceNotice(0);
-            var tape=record.Capture();
-            var clip=RecordedMatch.Read(tape.Window(game.Tick,game.Tick).Encode());
-            clip.Verify();
-            var restored=clip.Fork(clip.EndTick);
+            var ground=game.CheckpointTerrain.DepositGround();
+            var tape=record.Freeze().Export(ground);
+            var clip=RecordedMatch.Read(tape.Window(game.Tick,game.Tick,ground).Encode(),game.Scale,
+                out var decodedGround);
+            var restored=Scenario.VerifyHistory(clip,null,decodedGround).VerifiedGame;
             var service=restored.EventsSince(0,retired);
             Require(clip.Staged && clip.Timeline.Knowledge.WindowBytes>0 &&
                 restored.SaveState().SequenceEqual(game.SaveState()) && service.Through==retired+1 &&
@@ -822,12 +824,11 @@ namespace Crossing
         // physical exposure and repair checks. Start at a played deployment.
         // Stage one field only so a missing condition cannot hide behind
         // a different posture, health, clock or event cursor.
-        private static void BracedArchive(RecordedMatch candidate,MatchLibrary library)
+        private static void BracedArchive(RecordedMatch candidate,MatchLibrary library,RidgeMap ground)
         {
             var saved=library.Store("Brace condition",candidate);
             var loaded=new MatchLibrary(library.Folder).Read(saved.Id);
-            loaded.Verify();
-            var game=loaded.Fork(loaded.EndTick);
+            var game=Scenario.VerifyHistory(loaded,null,ground).VerifiedGame;
             Require(!loaded.Staged && saved.CanResume && loaded.Encode().SequenceEqual(candidate.Encode()) &&
                 game.GuardSpeedMmPerSecond==candidate.GuardSpeedMmPerSecond, "Lost saved contact or speed");
             var full=game.AudienceView();
@@ -895,7 +896,7 @@ namespace Crossing
                 hidden.SequenceEqual(ObservationBytes(game.View(1))) &&
                 quiet!=RidgeWatchWorkload.ObservationHash(game.AudienceView()),
                 "One hidden condition changed other state, leaked or escaped the Full digest");
-            var opened=Duel.RestoreState(damaged);
+            var opened=Duel.RestoreState(damaged,game.Scale,ground);
             Require(opened.SaveState().SequenceEqual(damaged) &&
                 opened.View(0).ReportedContact(id)!.Detail.DamagedBraces==GuardBrace.Both,"Packed Patrol lost both brace flags");
             var bad=(byte[])damaged.Clone();
@@ -907,16 +908,14 @@ namespace Crossing
                 BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(simulation),invalid);
                 RejectRecording(()=>Duel.RestoreState(bad),$"brace on retired or unknown simulation {invalid}");
             }
-            var wrong=Duel.RestoreState(untouched);
+            var wrong=Duel.RestoreState(untouched,game.Scale,ground);
             wrong.StageArchivedBraces(game.View(0).Units.First(u=>u.Seat==0 && u.Kind==Hull.Worker).Id,GuardBrace.Port);
             RejectRecording(()=>wrong.SaveState(),"saving worker brace");
 
             int damagedAt=record.InputCount;
             game.StageArchivedBraces(id,GuardBrace.None);
-            var staged=RecordedMatch.Read(record.Capture().Encode());
-            staged.Verify();
+            var (staged,cursor)=Scenario.ReplayExport(game,record,ground);
             Require(staged.Staged && staged.InputCount==damagedAt+1,"Missing condition-only staged control");
-            var cursor=staged.Open(game.Tick,staged.InputCount);
             void Check(int at,GuardBrace value)
             {
                 cursor.Seek(game.Tick,at);
@@ -1019,14 +1018,14 @@ namespace Crossing
                 using var record=game.Record(1,1,watch:true);
                 Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Projectile control deployment");
                 game.Step();
-                return record.Capture();
+                return record.Freeze().Export(game.CheckpointTerrain.DepositGround());
             }
             // Reuse the same exact private geology as the minimum-speed
             // witness so the speed-only comparison has one authority.
             var authority=Scenario.Situation.Proposals(relief);
             var usual=Played(authority);
             var fast=Played(authority,speed.Max);
-            ArchiveEventGrammar(fast.Fork(fast.EndTick));
+            ArchiveEventGrammar(fast.Timeline.Open(fast.Timeline.End,authority).VerifiedGame);
             WideArchiveFence(Start(authority));
             var (flying,_)=Scenario.Situation.Load<ProjectileFlightArchiveInputs>("combat-archive-projectile-flight",
                 startGameplay:false);
@@ -1035,9 +1034,8 @@ namespace Crossing
             using(var ledger=flying.Recording!)
             {
                 flying.CheckArchiveFlights();
-                var flightClip=RecordedMatch.Read(ledger.Capture().Encode());
-                flightClip.Verify();
-                Require(flightClip.Staged && flightClip.Fork(flightClip.EndTick).SaveState().SequenceEqual(flying.SaveState()),
+                var (flightClip,flightEnd)=Scenario.ReplayExport(flying,ledger,authority);
+                Require(flightClip.Staged && flightEnd.VerifiedGame.SaveState().SequenceEqual(flying.SaveState()),
                     "Replaying a staged ledger changed a flight");
             }
             Require(usual.GuardSpeedMmPerSecond==speed.Initial && fast.GuardSpeedMmPerSecond==speed.Max,
@@ -1046,16 +1044,16 @@ namespace Crossing
             var saved=library.Store("Fast projectiles",fast);
             var entry=library.List().Single();
             var match=library.Read(saved.Id);
-            match.Verify();
-            var end=match.Fork(match.EndTick);
+            var end=Scenario.VerifyHistory(match,null,authority).VerifiedGame;
             Require(entry.GuardSpeedMmPerSecond==speed.Max &&
-                match.Fork(0,0).GuardSpeedMmPerSecond==speed.Max && end.GuardSpeedMmPerSecond==speed.Max &&
+                match.Timeline.Open(match.Timeline.At(0,0),authority).VerifiedGame.GuardSpeedMmPerSecond==speed.Max &&
+                end.GuardSpeedMmPerSecond==speed.Max &&
                 end.View(0).GuardSpeedMmPerSecond==speed.Max && end.View(1).GuardSpeedMmPerSecond==speed.Max &&
                 end.AudienceView().GuardSpeedMmPerSecond==speed.Max &&
                 match.Encode().SequenceEqual(fast.Encode()),"Resume or seek changed the launch profile");
-            BracedArchive(fast,library);
-            var quiet=usual.Fork(0,0);
-            var other=fast.Fork(0,0);
+            BracedArchive(fast,library,authority);
+            var quiet=usual.Timeline.Open(usual.Timeline.At(0,0),authority).VerifiedGame;
+            var other=fast.Timeline.Open(fast.Timeline.At(0,0),authority).VerifiedGame;
             var normalized=other.SaveState();
             ChangeSpeed(normalized,speed.Initial);
             Require(normalized.AsSpan().SequenceEqual(quiet.SaveState()),
@@ -1063,8 +1061,8 @@ namespace Crossing
             Require(RidgeWatchWorkload.ObservationHash(quiet.AudienceView())!=
                 RidgeWatchWorkload.ObservationHash(other.AudienceView()),"Watch ignored a speed-only change");
             var note=new MatchIssue(quiet.View(0),0,Array.Empty<int>(),0,IssueTest.None,0);
-            RejectRecording(()=>note.Bind(fast.Window(0,0,0,0),"wrong"),"issue bound to a different speed");
-            var window=usual.Window(0,0,0,0);
+            RejectRecording(()=>note.Bind(fast.Window(0,0,authority,first:0,last:0),"wrong"),"issue bound to a different speed");
+            var window=usual.Window(0,0,authority,first:0,last:0);
             int revision=note.aimRevision;
             note.aimRevision=PreviousAimRevision;
             RejectRecording(()=>note.Bind(window,"stale"),"stale aim issue with current recording");
@@ -1083,9 +1081,9 @@ namespace Crossing
             var compact=RidgeMap.Generate(ScenarioRules.DefaultSeed,true);
             var coast=Played(compact,speed.Max);
             var savedCoast=library.Store("Compact",coast);
-            var reopened=library.Read(savedCoast.Id);
-            reopened.Verify();
-            var headland=reopened.Fork(reopened.EndTick);
+            var reopened=library.Read(savedCoast.Id,out var compactRead);
+            var compactGround=compactRead.VerifiedGame.CheckpointTerrain.DepositGround();
+            var headland=Scenario.VerifyHistory(reopened,null,compactGround).VerifiedGame;
             SeatPacket(headland.View(0),out var packet);
             Require(saved.Board==relief.Code && savedCoast.Board==compact.Code && saved.Board!=savedCoast.Board &&
                 end.View(0).Layout.SameSurvey(relief) && headland.View(0).Layout.SameSurvey(compact) &&
