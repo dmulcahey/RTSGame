@@ -58,7 +58,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (79, 34, 45))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (6, 7, 66, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (20, 0, 59, False))
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -108,6 +108,7 @@ class Dispatch(unittest.TestCase):
 
         self.check_action_query_ticket_join(catalogue)
         self.check_reviewed_gameplay_bindings(catalogue, items)
+        self.check_contention_evidence(catalogue)
 
     def check_reviewed_gameplay_bindings(self, catalogue, items):
         missing = deepcopy(catalogue)
@@ -132,6 +133,58 @@ class Dispatch(unittest.TestCase):
         checks.append(checks[0])
         with self.assertRaisesRegex(ValueError, "Invalid assertion ownership"):
             checkout.inventory(predicates, items)
+
+        shared = deepcopy(catalogue)
+        shared["reviewedGameplayDue"]["childSelectors"][0][2] = "SHARED_ROUTE.BerthOrders"
+        with self.assertRaisesRegex(ValueError, "misbound reviewed Shared Route case"):
+            checkout.inventory(shared, items)
+
+    def check_contention_evidence(self, catalogue):
+        details = (
+            "lens=cut near=4.5 far=123.8",
+            "cutterX=-12000 cutterY=13000 spacing=6000",
+            "impactX=-39250 impactY=9100",
+            "depotX=-4300 depotY=-1200",
+            "heldFrom=0 authority=18 retired=3 events=15 outcomes=2 ack=1 channel=memory",
+            "lens=zoom near=3,3 far=140,5",
+            "aiSteps=2 delivered=102 staged=70",
+        )
+        for pair, detail in enumerate(details, 1):
+            shifted = pair in (3, 4, 7)
+            provider = "CONTENTION_" + str(pair)
+            log = self.folder / (provider + ".log")
+            same_archive, different_archive, opening, state = "A" * 64, "B" * 64, "C" * 64, "D" * 64
+            seed = "68231" if pair in (2, 7) else "reference"
+            same = (f"CONTROL pair={pair} mode=same map=AB123456 seed={seed} peak=2 other=2 through=20 "
+                    "peakCount=10 otherCount=3 deliveries=4 lastDamage=-1 pendingEnd=0 backlog=0 "
+                    "drain=-1 quiet=10 payloadBytes=0 stateBytes=11520 recordingBytes=280 "
+                    "producerAllocated=-1 nestedAllocated=-1 producerMaxTick=-1 nestedMaxTick=-1 "
+                    f"heapStart=25000000 heapHigh=28000000 hash={state} archive={same_archive} {detail}\n")
+            archive = different_archive if shifted else same_archive
+            later = same.replace("mode=same", "mode=offset").replace("other=2", "other=8").replace(same_archive, archive)
+            passed = (f"PASS pair={pair} firstDifferentTick={2 if shifted else -1} "
+                      f"intentional={shifted} controls=19 commonOpening={opening}\n")
+            results = {provider: {"evidence": str(log)}}
+            log.write_text(later + same + passed)
+            self.assertEqual(checkout.verify_non_suite(self.folder, results, {}, {}, catalogue), {})
+            sample = f"PASS pair={pair} repeats=4 warmups=1 measured=False\n"
+            for mode in (sample, sample.replace("False", "True")):
+                log.write_text(same + later + mode + passed)
+                self.assertEqual(checkout.verify_non_suite(self.folder, results, {}, {}, catalogue), {})
+            for damaged in (same + passed, same + same + passed,
+                            same + later + sample, same + later + sample + sample + passed,
+                            same + later + passed + passed, same + later + passed + sample,
+                            same + later.replace("other=8", "other=7") + passed,
+                            same + later.replace("through=20", "through=19") + passed,
+                            same + later.replace(f"hash={state}", f"hash={state} hash={state}") + passed,
+                            same + later.replace(f"archive={archive}", f"archive={opening} archive={archive}") + passed,
+                            same + later.replace(detail, f"{detail} archive={archive}") + passed,
+                            same + later.replace(detail, "malformed") + passed,
+                            same + later + passed.replace("controls=19", "controls=18"),
+                            same + later.replace(archive, same_archive if shifted else different_archive) + passed):
+                log.write_text(damaged)
+                with self.assertRaisesRegex(ValueError, "changed original Contention outcomes"):
+                    checkout.verify_non_suite(self.folder, results, {}, {}, catalogue)
 
     def check_action_query_ticket_join(self, catalogue):
         provider = "ACTION_QUERY"
@@ -175,6 +228,14 @@ class Dispatch(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "Compiled cases differ from the original managed case bindings"):
                 verify(self.folder / ("action-" + label), selectors, duplicate=duplicate)
+        provider = "SHARED_ROUTE"
+        args = ["suite", provider]
+        names = {provider: {"host": False}}
+        shared = ("BridgeMarch", "MovementProfiles", "ShoreRain", "RecordedScoutMarch",
+                  "PreparedMarchOrders", "BerthOrders", "ScoutApproaches", "BoundedTrail")
+        self.assertEqual(verify(self.folder / "shared-complete", shared[::-1]), {})
+        with self.assertRaisesRegex(ValueError, "Shared Route cases omit or substitute"):
+            verify(self.folder / "shared-omitted", shared[1:])
 
     def test_missing_seal_or_different_invocation(self):
         for field, value in (("workspace", None), ("invocation", str(self.root / "prior"))):

@@ -244,8 +244,23 @@ def reviewed_gameplay(catalogue, admissions):
               "shortDirect": sum(kind == short for _, _, kind in cases)}
     workspace.require(all(type(review[key]) is int and review[key] == total for key, total in counts.items()),
                       "Missing or reclassified reviewed gameplay case")
-    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(mapped),
-                wholeSelectorOnly=len(whole), unboundChildren=len(fixed) + len(unbound),
+    route = "case:public/SHARED_ROUTE/SharedRouteChecks.Run"
+    children = review["childSelectors"]
+    expected = {(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route}
+    workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == expected,
+                      "Missing, duplicate or misbound reviewed Shared Route case")
+    contention = review["contentionReadback"]
+    pairs = [re.fullmatch(r"case:public/CONTENTION_([1-9][0-9]*)/DuelChecks\.Contention_\1", root)
+             for root, _, _ in whole]
+    pair_ids = {match[1] for match in pairs if match}
+    workspace.require(all(pairs) and type(contention["stepsPerArm"]) is type(contention["offsetTicks"]) is int
+                      and 0 < contention["offsetTicks"] < contention["stepsPerArm"]
+                      and len(set(contention["shiftedPairs"])) == len(contention["shiftedPairs"])
+                      and all(type(pair) is int and str(pair) in pair_ids
+                              for pair in contention["shiftedPairs"]),
+                      "Invalid reviewed Contention evidence binding")
+    return dict(reviewed=len(cases), **counts, exactSelectorAndPredicates=len(mapped) + len(children) + len(pairs),
+                wholeSelectorOnly=len(whole) - len(pairs), unboundChildren=len(fixed) + len(unbound) - len(children),
                 heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
                 dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
                 crossRouteOverlapCandidates=sum(bool(ref and ref != key)
@@ -261,6 +276,56 @@ def verify_migrated_cases(jobs, catalogue, provider):
                       f"Compiled cases differ from the original managed case bindings for {provider}")
 
 
+def verify_contention_readback(path, provider, review):
+    pair = int(provider.removeprefix("CONTENTION_"))
+    steps, offset = review["stepsPerArm"], review["offsetTicks"]
+    shifted = pair in review["shiftedPairs"]
+    lines = path.read_text().splitlines()
+    # The producer appends one pair-specific Detail after its two digests.
+    # Keep each field single and typed, including the diagnostic suffix.
+    distance = r"[0-9]+(?:[.,][0-9]+)?(?:[Ee][+-]?[0-9]+)?"
+    details = {
+        1: rf"lens=cut near={distance} far={distance}",
+        2: r"cutterX=-?[0-9]+ cutterY=-?[0-9]+ spacing=[0-9]+",
+        3: r"impactX=-?[0-9]+ impactY=-?[0-9]+",
+        4: r"depotX=-?[0-9]+ depotY=-?[0-9]+",
+        5: r"heldFrom=0 authority=[0-9]+ retired=[0-9]+ events=[0-9]+ outcomes=[0-9]+ ack=[0-9]+ channel=memory",
+        6: rf"lens=zoom near={distance} far={distance}",
+        7: r"aiSteps=[0-9]+ delivered=[0-9]+ staged=[0-9]+",
+    }
+    control = re.compile(
+        rf"CONTROL pair={pair} mode=(?P<mode>same|offset) map=(?P<map>[0-9A-F]{{8}}) "
+        r"seed=(?P<seed>reference|-?[0-9]+) peak=(?P<peak>[0-9]+) other=(?P<other>[0-9]+) "
+        r"through=(?P<through>[0-9]+) peakCount=(?P<peakCount>[1-9][0-9]*) "
+        r"otherCount=(?P<otherCount>[1-9][0-9]*) deliveries=(?P<deliveries>[0-9]+) "
+        r"lastDamage=-?[0-9]+ pendingEnd=0 backlog=(?P<backlog>[0-9]+) drain=-?[0-9]+ quiet=[0-9]+ "
+        r"payloadBytes=[0-9]+ stateBytes=[0-9]+ recordingBytes=[0-9]+ producerAllocated=-?[0-9]+ "
+        r"nestedAllocated=-?[0-9]+ producerMaxTick=-?[0-9]+ nestedMaxTick=-?[0-9]+ "
+        r"heapStart=[0-9]+ heapHigh=[0-9]+ hash=[0-9A-F]{64} archive=(?P<archive>[0-9A-F]{64}) "
+        + details[pair])
+    controls = [control.fullmatch(line) for line in lines if line.startswith("CONTROL pair=")]
+    passes = [line for line in lines if line.startswith("PASS pair=")]
+    reason = f"Missing or changed original Contention outcomes for {provider}"
+    # SamplePair can also report its rehearsal. It never substitutes for
+    # the functional verdict and cannot grant timing credit here.
+    if len(passes) == 2 and re.fullmatch(
+            rf"PASS pair={pair} repeats=[1-9][0-9]* warmups=1 measured=(?:False|True)", passes[0]):
+        passes = passes[1:]
+    workspace.require(len(controls) == 2 and all(controls) and len(passes) == 1, reason)
+    arms = {match["mode"]: match for match in controls}
+    workspace.require(arms.keys() == {"same", "offset"}, reason)
+    same, later = arms["same"], arms["offset"]
+    peak = int(same["peak"])
+    matched = ("map", "seed", "peak", "through", "peakCount", "otherCount", "deliveries", "backlog")
+    workspace.require(all(same[field] == later[field] for field in matched)
+                      and int(same["other"]) == peak and int(later["other"]) == peak + offset
+                      and int(same["through"]) == peak + steps - 1
+                      and (same["archive"] != later["archive"]) == shifted
+                      and re.fullmatch(rf"PASS pair={pair} firstDifferentTick={peak if shifted else -1} "
+                                       rf"intentional={shifted} controls={steps} commonOpening=[0-9A-F]{{64}}", passes[0]),
+                      reason)
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue):
     """Only join routes to providers that completed in this invocation."""
     ticket_providers = {row["provider"] for row in routes.values()
@@ -268,6 +333,9 @@ def verify_non_suite(folder, results, routes, blocked, catalogue):
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
     if "ACTION_QUERY" in results:
         ticket_providers.add("ACTION_QUERY")
+    if "SHARED_ROUTE" in results:
+        ticket_providers.add("SHARED_ROUTE")
+    review = catalogue["reviewedGameplayDue"]
     if ticket_providers:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
@@ -281,6 +349,11 @@ def verify_non_suite(folder, results, routes, blocked, catalogue):
                 scenario.verify_recorded_cases(jobs, catalogue, provider)
             elif provider == "ACTION_QUERY":
                 verify_migrated_cases(jobs, catalogue, provider)
+            elif provider == "SHARED_ROUTE":
+                expected = {selector for _, _, selector in review["childSelectors"]}
+                workspace.require(expected <= {job["key"] for job in jobs} and
+                                  all(job["suite"] == provider for job in jobs),
+                                  "Compiled Shared Route cases omit or substitute a reviewed case")
             outcome, = (row for row in batch["results"] if row["key"] == provider)
             workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
                               and set(outcome["assertions"]) == {job["key"] for job in jobs}
@@ -288,6 +361,10 @@ def verify_non_suite(folder, results, routes, blocked, catalogue):
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
             scenario.verify_families(path.parent / provider, jobs, outcome)
+    for root in review["wholeShortDirect"]:
+        provider = root.split("/")[1]
+        if provider in results:
+            verify_contention_readback(Path(results[provider]["evidence"]), provider, review["contentionReadback"])
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
                     "passed" if row["provider"] in results else "not-selected")

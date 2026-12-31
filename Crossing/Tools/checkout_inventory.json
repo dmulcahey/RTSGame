@@ -3071,6 +3071,16 @@
       ["case:public/COMBAT_ARCHIVE/DuelChecks.CombatArchive", ["CombatIssues", "LiveFlightArchive", "ProjectileArchive"], []],
       ["case:public/RULE_PREREQUISITES/DuelChecks.PrerequisiteChecks", [], ["StudyQuote", "AssemblyBay"]]
     ],
+    "childSelectors": [
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BridgeMarch", "SHARED_ROUTE.BridgeMarch"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "MovementProfiles", "SHARED_ROUTE.MovementProfiles"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "ShoreRain", "SHARED_ROUTE.ShoreRain"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "RecordedScoutMarch", "SHARED_ROUTE.RecordedScoutMarch"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "PreparedMarchOrders", "SHARED_ROUTE.PreparedMarchOrders"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "BerthOrders", "SHARED_ROUTE.BerthOrders"],
+      ["case:public/SHARED_ROUTE/SharedRouteChecks.Run", "ScoutApproaches", "SHARED_ROUTE.ScoutApproaches"]
+    ],
+    "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [
       "case:public/CONTENTION_1/DuelChecks.Contention_1",
       "case:public/CONTENTION_2/DuelChecks.Contention_2",
