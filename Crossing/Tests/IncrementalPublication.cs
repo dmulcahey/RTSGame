@@ -119,6 +119,37 @@ namespace Crossing
             }
         }
 
+        internal (int X,int Y) StagePublicationScoutLane(int id,int jammer)
+        {
+            var scout=Find(id)!;
+            var emitter=Find(jammer)!;
+            var known=TravelFor(scout.Seat);
+            var ground=CurrentPassages;
+            int step=2*Scale.Wall(scout.Kind);
+            int reach=Math.Min(Config.JamRadius,FieldSight(scout));
+            var bearings=new[]{(1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(-1,-1),(1,-1)};
+            // Transfer fixtures crowd one point. Give the listener a real
+            // lane within reciprocal sight of the same counter-signal.
+            for(int distance=step;distance<=reach;distance+=step)
+            foreach(var (dx,dy) in bearings)
+            {
+                int x=emitter.MapX+dx*distance,y=emitter.MapY+dy*distance;
+                if(!RidgeSees(emitter,x,y,reach) || !ground.FireLine(x,y,emitter.MapX,emitter.MapY) ||
+                    !RidgeOpen(scout,x,y)) continue;
+                foreach(var (vx,vy) in bearings)
+                {
+                    int tx=x+vx*step,ty=y+vy*step;
+                    if(!RidgeConvoy.Clear(known,scout.Kind,x,y,tx,ty) ||
+                        !RidgeConvoy.Clear(ground,scout.Kind,x,y,tx,ty) ||
+                        units.Any(u=>u.Id!=id && u.Health>0 && u.Speed>0 &&
+                            RidgeFleet.Obstructs(u.X,u.Y,x,y,tx,ty,Gap(scout,u)))) continue;
+                    StageReach(id,(x,y));
+                    return (tx,ty);
+                }
+            }
+            throw new InvalidOperationException("No clear scout lane in range of its staged counter-signal.");
+        }
+
         internal void StageLink(int lab,bool complete)
         {
             using var edit=new Scenario.Edit(this);
@@ -719,8 +750,24 @@ namespace Crossing
             int home=Own(game,owner,Hull.Base).Id;
             Order(game,owner,Maneuver.Train,home,(int)Hull.Scout);
             Advance(game,game.Config.Duration(Hull.Scout));
-            int scout=Own(game,owner,Hull.Scout).Id;
-            var target=game.View(owner).Layout.Approach(0,owner);
+            var trained=Own(game,owner,Hull.Scout);
+            int scout=trained.Id;
+            var known=game.View(owner);
+            var ground=game.OccupiedFixtureGround;
+            // The recording needs a moving scout throughout the held cuts.
+            // Pick a clear local leg from its actual paid deployment.
+            int run=Math.Max(known.Layout.Scale.Wall(trained.Kind),
+                checked((int)(((long)trained.Speed*(game.SeatCount+1)+Duel.Rate-1)/Duel.Rate)));
+            var target=(from distance in new[]{run,2*run}
+                        from bearing in new[]{(1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(-1,-1),(1,-1)}
+                        let point=(X:trained.X+bearing.Item1*distance,Y:trained.Y+bearing.Item2*distance)
+                        where RidgeConvoy.Clear(known.Layout,trained.Kind,trained.X,trained.Y,point.X,point.Y) &&
+                            RidgeConvoy.Clear(ground,trained.Kind,trained.X,trained.Y,point.X,point.Y) &&
+                            !known.Units.Any(c=>c.Id!=scout && c.Health>0 && c.Speed>0 &&
+                                RidgeFleet.Obstructs(c.X,c.Y,trained.X,trained.Y,point.X,point.Y,
+                                    known.Layout.Scale.Gap(trained.Kind,c.Kind)))
+                        select ((int X,int Y)?)point).FirstOrDefault() ??
+                throw new InvalidOperationException($"No clear paid scout march from {(trained.X,trained.Y)} on {known.Layout.Code}.");
             Scenario.Order(game,owner,new Directive(Maneuver.March,scout,target.X,target.Y,flags:OrderFlags.Direct));
             var publish=game.LivePublisher();
             var first=publish(RidgeWatch.All);
@@ -784,7 +831,7 @@ namespace Crossing
             int id=game.StageObservedTransfer(owner);
             int jammer=game.StageObservedTransfer(rival);
             game.StageScoutReach(id,false);
-            var target=game.View(owner).Layout.Approach(0,rival);
+            var target=game.StagePublicationScoutLane(id,jammer);
             Order(game,owner,Maneuver.March,id,target.X,target.Y);
             var publish=game.LivePublisher();
             Contact Check(Duel.WorldGeneration world)
