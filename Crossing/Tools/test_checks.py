@@ -2200,8 +2200,18 @@ while not (Path(root) / other).is_file():
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, status, result.stderr)
             self.assertEqual(result.stdout, f"{file}\n" if ran else "", result.stderr)
+            lines = result.stderr.splitlines()
+            if status:
+                self.assertNotIn(checks.UNIT_COMPLETED, result.stderr)
             if ran:
                 self.assertIn("Ran 1 test in ", result.stderr)
+            else:
+                # Platform tools can emit diagnostics before the launcher verdict.
+                # Require exactly one failure from this runner, at process exit.
+                self.assertEqual([line for line in lines if line.startswith("Checks failed.")],
+                                 lines[-1:], result.stderr)
+                self.assertTrue(lines and lines[-1].startswith("Checks failed."), result.stderr)
+                return lines[-1]
             return result.stderr.strip()
 
         def passing():
@@ -2213,7 +2223,7 @@ while not (Path(root) / other).is_file():
         passing()
         file.unlink()
         self.assertEqual(invoke(1), f"Checks failed. ModuleNotFoundError No module named '{file.stem}'")
-        file.write_text("pass\n")
+        file.write_text('import sys\nprint("fixture diagnostic", file=sys.stderr)\n')
         self.assertEqual(invoke(1), f"Checks failed. ValueError No tests in {file}")
         file.write_text("import not_a_real_test_requirement\n")
         self.assertEqual(invoke(1), "Checks failed. ModuleNotFoundError No module named 'not_a_real_test_requirement'")

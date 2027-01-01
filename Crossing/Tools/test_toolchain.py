@@ -3,6 +3,7 @@ from pathlib import Path
 import io
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -138,17 +139,71 @@ class Discovery(unittest.TestCase):
                     toolchain.resolve(operation)
 
     def test_stale_revision_and_backend(self):
+        version, revision = "6000.7.1f1", "0123456789ab"
+        contents = self.root / "Unity.app/Contents"
+        engine = contents / "MacOS/Unity"
+        support = self.root / "PlaybackEngines/MacStandaloneSupport"
+        player = support / "Variations/macos_arm64_player_nondevelopment_il2cpp/UnityPlayer.app/Contents"
+        native = (engine, player / "MacOS/UnityPlayer", player / "Frameworks/UnityPlayer.dylib",
+                  contents / "Resources/Scripting/il2cpp/build/deploy/il2cpp")
+        for path in native:
+            path.parent.mkdir(parents=True)
+            # The real architecture probe reads a native executable without running it.
+            shutil.copyfile("/usr/bin/true", path)
+            path.chmod(0o700)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleVersion": version, "UnityBuildNumber": revision,
+        }))
+        scripting = contents / "Resources/Scripting"
+        sdk = scripting / "DotNetSdk"
+        for path in (sdk / "dotnet", sdk / "sdk/11.0.101/Roslyn/bincore/csc.dll",
+                     scripting / "NetStandard/ref/2.1.0/netstandard.dll",
+                     support / "il2cpp/unityaot/arm64/lib/System.Private.CoreLib.dll"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"preflight presence fixture\n")
+        packages = self.project / "Packages"
+        packages.mkdir()
+        (packages / "manifest.json").write_text(json.dumps({"dependencies": {"com.unity.pipeline": "1.0.0"}}))
+        (packages / "packages-lock.json").write_text(json.dumps({"dependencies": {
+            "com.unity.pipeline": {"version": "1.0.0", "depth": 0, "source": "registry", "dependencies": {}},
+        }}))
         settings = self.project / "ProjectSettings"
         settings.mkdir()
-        (settings / "ProjectSettings.asset").write_text("  scriptingBackend:\n    Standalone: 0\n")
-        source = (toolchain.PROJECT / "ProjectSettings/ProjectVersion.txt").read_text()
+        player_settings = settings / "ProjectSettings.asset"
+        other_settings = (
+            "  platformArchitecture:\n    Standalone: 1\n"
+            "  il2cppCompilerConfiguration:\n    Standalone: 1\n"
+            "  il2cppCodeGeneration:\n    Standalone: 0\n"
+            "  additionalIl2CppArgs: --compiler-flags=-ffp-contract=off\n"
+        )
+        (settings / "GraphicsSettings.asset").write_text("  m_BrgStripping: 2\n")
         config = settings / "ProjectVersion.txt"
-        config.write_text(source.replace(source.split("(")[1][:12], "000000000000"))
-        with self.assertRaisesRegex(ValueError, "UNITY_EDITOR"):
-            toolchain.resolve("editor", self.project)
-        config.write_text(source)
-        with self.assertRaisesRegex(ValueError, "IL2CPP"):
-            toolchain.resolve("editor", self.project)
+        source = f"m_EditorVersion: {version}\nm_EditorVersionWithRevision: {version} ({revision})\n"
+        run = toolchain.run
+
+        def inspect_binary(*args):
+            self.assertIn(args, [("/usr/bin/file", "-bL", str(path)) for path in native])
+            return run(*args)
+
+        with patch.dict(os.environ, UNITY_EDITOR=str(engine), IL2CPP_ADDITIONAL_ARGS=""), \
+                patch.object(toolchain, "run", side_effect=inspect_binary) as probe:
+            config.write_text(source.replace(revision, "000000000000"))
+            player_settings.write_text("  scriptingBackend:\n    Standalone: 1\n" + other_settings)
+            with self.assertRaisesRegex(ValueError, "UNITY_EDITOR to the Unity"):
+                toolchain.resolve("editor", self.project)
+            probe.assert_not_called()
+
+            config.write_text(source)
+            player_settings.write_text("  scriptingBackend:\n    Standalone: 0\n" + other_settings)
+            with self.assertRaisesRegex(ValueError, r"Restore IL2CPP.*\(scriptingBackend\)"):
+                toolchain.resolve("editor", self.project)
+            probe.assert_called_once_with("/usr/bin/file", "-bL", str(engine))
+
+            player_settings.write_text("  scriptingBackend:\n    Standalone: 1\n" + other_settings)
+            resolved = toolchain.resolve("editor", self.project)
+            self.assertEqual(resolved["versions"]["revision"], revision)
+            self.assertEqual(resolved["paths"]["editor"], str(engine))
+            self.assertEqual(resolved["paths"]["player"], str(native[1]))
 
     def test_player_contract_before_import(self):
         folder = self.project / "ProjectSettings"
