@@ -74,12 +74,41 @@ CODEC_FORMATS = {
     "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs",
     "Assets/Core/MatchChain.cs", "Server/HostRecordings.cs", "Native/PrivateMatch.c",
 }
-# These test helpers are called from a different case source than the one
-# that defines them. Resolve both sources through the same checkout inventory.
+# These helpers are called from another registered case source. Resolve each
+# source through the checkout inventory for the cases it defines.
 CASE_CONSUMERS = {
-    "Tests/CoastExpedition.cs": ("Tests/NetworkChecks.cs",),  # Battlefield.ClosedPatrolPocket
-    "Tests/NetworkChecks.cs": ("Tests/TransportChecks.cs",),  # NetworkChecks.FiringLane
-    "Tests/ScenarioCase.cs": ("Tests/ScenarioCaseChecks.cs", "Tests/NetworkChecks.cs"),  # Run, VerifySynthetic, OpenOccupied
+    "Tests/CoastExpedition.cs": ("Tests/CoastOpening.cs", "Tests/ResourceAIChecks.cs"),  # PlanHarbour
+    "Tests/NetworkChecks.cs": (
+        "Tests/ArmyMoveChecks.cs", "Tests/CoastHost.cs", "Tests/CombatWireChecks.cs",
+        "Tests/Endings.cs", "Tests/FieldReports.cs", "Tests/FirstAdmission.cs",
+        "Tests/HostCadenceChecks.cs", "Tests/LastWatch.cs", "Tests/MatchStateChecks.cs",
+        "Tests/PacketChangeChecks.cs", "Tests/RecordedPair.cs", "Tests/ReportDemandChecks.cs",
+        "Tests/RidgeScaleResolutionChecks.cs", "Tests/RoleHost.cs", "Tests/RosterWireChecks.cs",
+        "Tests/SaveHostChecks.cs", "Tests/ScaleWire.cs", "Tests/SightingGapChecks.cs",
+        "Tests/TransportChecks.cs", "Tests/WatchPressure.cs",
+    ),
+    "Tests/ScenarioCase.cs": (
+        "Tests/LegalExplorationChecks.cs", "Tests/MatchLibraryChecks.cs", "Tests/RosterAIOrderChecks.cs",
+        "Tests/ScenarioCaseChecks.cs", "Tests/TacticalIntegration.cs",
+    ),
+}
+# Some readers are helper partials, CLI commands, or single cases in a shared
+# source. Route the actual owner instead of every suite declared beside it.
+CASE_READER_PROVIDERS = {
+    # ClosedPatrolPocket is called by both guard routes through NetworkChecks.Ridge.
+    "Tests/CoastExpedition.cs": {"RIDGE_FOCUS", "SITING_HOST"},
+    "Tests/NetworkChecks.cs": {
+        "CHAIN_HOST",                    # ScenarioHarnessChecks -> SaveHostChecks
+        "CONTENTION_5", "CONTENTION_7",  # ContentionRecovery and timed pair five
+        "READINESS_CODEC",               # WireLabel in AudienceChecks
+    },
+    "Tests/ScenarioCase.cs": {
+        "RIDGE_FOCUS", "SITING_HOST",    # NetworkChecks.GuardOpening
+        "RIDGE_ROLES",                   # FerryBoardingChecks through Checks.RoleProbes
+        "SCENARIOS",                     # ScenarioHarnessChecks.PreparationFramework
+        "scenario-examples",             # ScenarioCommand run, regress and fixture commands
+        "Tools/test_scenario.py",        # capture and comparison admission
+    },
 }
 
 
@@ -345,7 +374,10 @@ def test_source_routes(paths):
     for dependent in sorted(dependents):
         if not providers[dependent]:
             raise ValueError(f"Unbound test helper consumer: {dependent}")
-    return {path: providers[path].union(*(providers[consumer] for consumer in group))
+    if "Tests/ScenarioCase.cs" in sources:
+        followup.append("Exercise affected fixture capture, promotion and comparison commands with their sealed inputs.")
+    return {path: providers[path].union(CASE_READER_PROVIDERS.get(path, ()),
+                                       *(providers[consumer] for consumer in group))
             for path, group in consumers.items()}, followup
 
 

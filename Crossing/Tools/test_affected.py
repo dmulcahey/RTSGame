@@ -248,13 +248,24 @@ class Routing(unittest.TestCase):
     def test_csharp_producers_route_to_reviewed_providers(self):
         index = json.loads((ROOT / "Crossing/Tools/checkout_inventory.json").read_bytes())
         items = index["inventory"]
-        native = {"FRONTIER", "RIDGE_FOCUS", "SITING_HOST", "TRAIL_HOST"}
-        network = native | {"NETWORK", "RIDGE_SCENARIOS"}
+        native = {"CHAIN_HOST", "ESTUARY_HOST", "FRONTIER", "RECORDED_PAIR", "RIDGE_FOCUS", "ROLE_HOST",
+                  "SAVE_HOST", "SITING_HOST", "TRAIL_HOST"}
+        official = {"DUEL_MANAGED", "NETWORK", "SCALE"}
         lint = {"Tools/test_multiplayer.py"}
         plans = {
-            "CoastExpedition": {"COAST_EXPEDITION", "RIDGE_OPENINGS"} | network | lint,
-            "NetworkChecks": network | {"SIGHT_SHOT"} | lint,
-            "ScenarioCase": {"SCENARIOS", "SCENARIO_LIMITS", "SYNTHETIC_INPUT", "scenario-examples"} | network | lint,
+            "CoastExpedition": {
+                "COAST_EXPEDITION", "COAST_OPENING", "DUEL_MANAGED", "RIDGE_FOCUS", "RIDGE_OPENINGS", "SITING_HOST",
+            } | lint,
+            "NetworkChecks": native | official | lint | {
+                "COMBAT_WIRE", "CONTENTION_5", "CONTENTION_7", "HOST_CADENCE", "PACKET_CHANGES",
+                "READINESS_CODEC", "REPORT_DEMAND", "RIDGE_MANAGED", "RIDGE_ROLES", "RIDGE_SCENARIOS", "ROLE_SURVEY",
+                "ROSTER_WIRE", "SCENARIOS", "SIGHTING_GAP", "SIGHT_SHOT", "SURVEY_STORAGE", "WATCH_PRESSURE",
+            },
+            "ScenarioCase": {
+                "COMBAT_ARCHIVE", "LEGAL_EXPLORE", "RIDGE_FOCUS", "RIDGE_ROLES", "ROSTER_AI_ORDERS",
+                "SCENARIOS", "SCENARIO_LIMITS", "SITING_HOST", "SYNTHETIC_INPUT", "scenario-examples",
+                "Tools/test_scenario.py",
+            } | lint,
             "ScenarioCommand": {"scenario-examples", "ROSTER_TOOLS"} | lint,
         }
         for name, required in plans.items():
@@ -264,11 +275,13 @@ class Routing(unittest.TestCase):
                 self.assertEqual(plan["areas"], ["test sources"])
                 self.assertFalse(plan["unclassified"])
                 self.assertEqual(set(plan["checks"]), required)
-                self.assertEqual(set(plan["official"]), required & {"NETWORK"})
+                self.assertEqual(set(plan["official"]), required & official)
+                if name == "ScenarioCase":
+                    self.assertIn("fixture capture, promotion and comparison", " ".join(plan["followup"]))
                 self.assertEqual(set(affected.authorized_checks(plan, items, "local", False)),
-                                 required - native - {"NETWORK"})
+                                 required - native - official)
                 self.assertEqual(set(affected.authorized_checks(plan, items, "local", True)),
-                                 required - {"NETWORK"})
+                                 required - official)
                 for missing in required:
                     with self.assertRaisesRegex(ValueError, f"Missing affected providers:.*{missing}"):
                         affected.selection([path], {}, {key: row for key, row in items.items() if key != missing})
