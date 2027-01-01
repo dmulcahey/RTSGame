@@ -552,6 +552,26 @@
         "source.json"
       ]
     },
+    "RIDGE_FOCUS.NetworkChecks.Run.Ridge": {
+      "ridge-guard-draw-11": [
+        "original.rcm",
+        "source.json"
+      ],
+      "ridge-guard-draw-1": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "SITING_HOST": {
+      "ridge-guard-draw-11": [
+        "original.rcm",
+        "source.json"
+      ],
+      "ridge-guard-draw-1": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "RIDGE_ROLES.DuelChecks.FerryBoardingEarly": {
       "ferry-boarding-9606": [
         "original.rcm",

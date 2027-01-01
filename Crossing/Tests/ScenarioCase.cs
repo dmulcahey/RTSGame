@@ -96,6 +96,8 @@ namespace Crossing
             int? draw,string? parent,int? applied,string archiveSha256,Duel.OccupiedRows rows);
 
         private static bool Occupied(string id) => id is
+            "ridge-guard-draw-1" or
+            "ridge-guard-draw-11" or
             "ferry-boarding-15006" or
             "ferry-boarding-9606" or
             "shared-approach-assigned" or

@@ -399,8 +399,11 @@ def verify_reach_corpus(samples):
             "Missing distinct generated campuses or private alternatives")
 
 
+RIDGE_NETWORK = "RIDGE_FOCUS.NetworkChecks.Run.Ridge"
+
+
 def observed_case(selector):
-    return (selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
+    return (selector == RIDGE_NETWORK or selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
@@ -412,6 +415,47 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == RIDGE_NETWORK:
+        approach, exchange = probe_observations(observations, selector, "ridge-guard/approach", "ridge-guard/exchange")
+        survey = 0x7A90A48EEDA54605
+        verify_probe_facts(approach, selector, Draw=1, Tick=1, ProgressTick=positive_int,
+                           Board="9735E28B", Survey=survey, West=dict, East=dict)
+        verify_probe_facts(exchange, selector, Draw=11, Tick=positive_int, Board="9735E28B", Survey=survey,
+                           Attacker=15, Defender=16, WestLinked=True, EastLinked=True, WestResult=0, EastResult=0,
+                           Opening=positive_int, Pickup=positive_int, Cargo=positive_int, Depot=positive_int,
+                           Guard=positive_int, Paid=nonnegative_int, Built=True, Trained=True)
+        require(exchange["Opening"] == exchange["Pickup"] and
+                exchange["Opening"] + exchange["Cargo"] == exchange["Paid"] + exchange["Depot"] + exchange["Guard"],
+                "Changed Guard delivery or construction balance")
+        west, east = approach["West"], approach["East"]
+
+        def point(value):
+            return type(value) is list and len(value) == 2 and all(
+                type(coord) is int and -(1 << 31) <= coord < (1 << 31) for coord in value)
+
+        def forward(start, after, next_point):
+            return sum((a - s) * (n - s) for s, a, n in zip(start, after, next_point)) > 0
+
+        verify_probe_facts(west, selector, Actor=15, Goal=lambda goal: point(goal) and goal == [-531158, -344000],
+                           Accepted=False,
+                           Stage="Refused", Reason="Position", Signal="Failed", LocalAccepted=True,
+                           LocalStage="Accepted", LocalTarget=point, TargetBeforeRefusal=point,
+                           TargetAfterRefusal=point, Retained=True, Start=point, After=point)
+        verify_probe_facts(east, selector, Actor=16, Goal=lambda goal: point(goal) and goal == [29181, -300819],
+                           Accepted=True,
+                           Stage="Accepted", Reason="None", Signal="Planned", Target=point,
+                           Start=point, Next=point, After=point)
+        require(west["LocalTarget"] == west["TargetBeforeRefusal"] == west["TargetAfterRefusal"] and
+                west["LocalTarget"] != west["Goal"] and west["LocalTarget"][0] > west["Start"][0] and
+                west["LocalTarget"][1] == west["Start"][1] and east["Target"] == east["Goal"],
+                "Guard order lost its authorized target")
+        require(0 < approach["ProgressTick"] - approach["Tick"] <= 30 and
+                forward(west["Start"], west["After"], west["LocalTarget"]) and
+                forward(east["Start"], east["After"], east["Next"]),
+                "Missing forward progress on the accepted Guard orders")
+        require(survey_identity(approach, selector) == survey_identity(exchange, selector) and
+                exchange["Tick"] > approach["Tick"], "Changed paired Guard evidence")
+        return exchange
     if selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS:
         return verify_reach_sample(selector, observations)
     if deployment := site_trial_deployment(selector):
@@ -1658,7 +1702,9 @@ def verify_direct_outcomes(provider, owners, observations):
     outcomes = observations[:-1]
     if provider.startswith("CONTENTION_"):
         return verify_contention(provider, outcomes)
-    if provider == "SAVE_HOST":
+    if provider == "SITING_HOST":
+        verify_observations(RIDGE_NETWORK, outcomes, None)
+    elif provider == "SAVE_HOST":
         # Each actual host exit follows its own request and recording policy.
         expected = {
             "recover": ("Exited", "Confirmed", "Confirmed", "None", False, 2),

@@ -4,6 +4,15 @@ using System.Linq;
 
 namespace Crossing
 {
+    public static partial class Battlefield
+    {
+        // Expose the production terrain diagnostic for this fixed hull.
+        // A false result does not show a route exists, and the march control
+        // checks actual order handling and movement separately.
+        internal static bool ClosedPatrolPocket(RidgeMap field,(int X,int Y) from,(int X,int Y) to)=>
+            TerrainPocket(field,from.X,from.Y,to.X,to.Y,field.Scale.Wall(Hull.Patrol));
+    }
+
     public sealed partial class Duel
     {
         // Keep the commercial and fleet branches on the same private data
