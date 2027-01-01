@@ -413,15 +413,17 @@ namespace Crossing
             return CapacityGame(host,solo:false,survey:survey);
         }
 
-        private static Duel FullStorageGame(RidgeConfig config,bool stockGeometry=false)
+        private static RidgeConfig FullStorageRules(RidgeConfig config)
         {
             Require(config.TrySet(GridField("capacity"),RidgeCapacity.Mobile,out var host) &&
                 host.TrySet(GridField("siteLimit"),RidgeCapacity.Sites,out host) &&
                 host.TrySet(GridField("towerLimit"),RidgeCapacity.Sites,out host) &&
                 RidgeCapacity.Admits(RidgeCapacity.PairedSeats,host,RidgeCapacity.Default),
                 "Full storage rules did not admit the intended mixed roster");
-            return StorageGame(host,stockGeometry);
+            return host;
         }
+
+        private static Duel FullStorageGame(RidgeConfig config)=>StorageGame(FullStorageRules(config),stockGeometry:false);
 
         private static (DuelView Report,long Raw,long Packed) ColdStorageReport(DuelView view)
         {
@@ -532,13 +534,41 @@ namespace Crossing
         // contact and queue checks on foundations of the installed sizes.
         private static void VerifyTransportEnvelope()
         {
-            var game=FullStorageGame(CapacityRules(("fog",0),("queueLimit",RidgeCapacity.Queue)),stockGeometry:true);
+            // Use the existing full-width survey with the most supported
+            // sites in the stock Tower check. This is a physical storage
+            // control, so use both approved stock footprints and retain
+            // a real Tower on each seat.
+            const int seed=905595137;
+            var rules=FullStorageRules(CapacityRules(("fog",0),("queueLimit",RidgeCapacity.Queue),
+                ("depotLimit",RidgeCapacity.Sites)));
+            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var survey) &&
+                survey.Code=="01D380F6" && survey.Scale==RidgeScale.Default,
+                "Missing the fixed stock storage survey or catalogue.");
+            var game=CapacityGame(rules,solo:false,survey:Scenario.Situation.Proposals(survey));
             CapacityStart(game);
-            game.FillStorage();
+            game.FillStorage(mixed:true);
             const int queue=DirectiveCodec.QueueLimit;
             game.StageCapacityQueues(queue);
             var (report,raw,packed)=ColdStorageReport(game.View(0));
             CheckRecoveredQueues(report,queue);
+            var structures=report.Layout.Structures;
+            Require(report.Layout.Scale==RidgeScale.Default &&
+                structures.Length==RidgeCapacity.PairedSeats*RidgeCapacity.Sites &&
+                structures.All(site=>
+                {
+                    var size=RidgeScale.Default.Site(site.Kind);
+                    return site.LocalHalfX==size.HalfX && site.LocalHalfY==size.HalfY;
+                }) && Enumerable.Range(0,RidgeCapacity.PairedSeats).All(seat=>
+                    structures.Count(site=>site.Seat==seat && site.Kind==Hull.Tower)==1 &&
+                    structures.Count(site=>site.Seat==seat && site.Kind==Hull.Depot)==RidgeCapacity.Sites-2),
+                "The full stock recovery lost a building type, physical footprint or seat.");
+
+            var worker=Own(game,0,Hull.Worker);
+            var extra=new Directive(Maneuver.March,worker.Id,worker.X,worker.Y,flags:OrderFlags.Append);
+            Require(!game.Apply(0,extra,out var refused) &&
+                refused.Stage==RidgeOrderStage.Refused && refused.Reason==RidgeReason.QueueFull &&
+                Actor(game,0,worker.Id).Orders.SequenceEqual(worker.Orders),
+                "The next legal order exceeded the full queue or changed its saved contents.");
             Console.WriteLine($"PASS stock recovery for {report.Units.Length} contacts, {raw}/{packed} bytes");
         }
 

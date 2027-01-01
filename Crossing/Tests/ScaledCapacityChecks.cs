@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Capacity = Crossing.RidgeCapacity;
@@ -105,45 +106,70 @@ namespace Crossing
                 RidgeAdd(seat,Hull.Worker,point);
         }
 
-        // One grid for the whole field. The pitch separates every staged
-        // footprint, including the boundary between the two owners. A short
-        // survey fails before it can write a partial roster to the recorder.
-        private (int X,int Y)[] StorageTowerLots(int count)
+        // Find legal foundations before changing the roster. Survey
+        // samples are candidate centres, not gaps between parked buildings.
+        private int StorageLots(RidgeSite[] lots,bool mixed)
         {
             var map=CurrentPassages;
-            var size=Scale.Site(Hull.Tower);
-            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            var tower=Scale.Site(Hull.Tower);
+            var depot=Scale.Site(Hull.Depot);
+            int cell=mixed ? Math.Max(Math.Max(tower.Width,tower.Depth),Math.Max(depot.Width,depot.Depth)) :
+                Math.Max(tower.Width,tower.Depth);
+            int left=RidgeLayout.OriginX-map.Margin,right=RidgeLayout.OriginX+map.Margin;
+            const int step=RidgeMap.ReliefPitch/2;
             var crews=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
-            var lots=new (int X,int Y)[count];
+            var occupied=new Dictionary<(int X,int Y),List<RidgeSite>>();
             int found=0;
-            for(int y=map.Bottom-size.HalfY; y>=map.Top+size.HalfY && found<count; y-=2*size.HalfY+gap)
-            for(int x=RidgeLayout.OriginX-map.Margin+size.HalfX;
-                x<=RidgeLayout.OriginX+map.Margin-size.HalfX && found<count; x+=2*size.HalfX+gap)
+            bool Overlaps(RidgeSite site,int column,int row)
             {
-                var site=RidgeSiting.Site(map,0,0,Hull.Tower,x,y);
-                if(!map.Fits(site) || crews.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
-                lots[found++]=(x,y);
+                for(int dy=-1;dy<=1;dy++)
+                for(int dx=-1;dx<=1;dx++)
+                    if(occupied.TryGetValue((column+dx,row+dy),out var prior) && prior.Any(site.Overlaps)) return true;
+                return false;
             }
-            if(found!=count)
-                throw new InvalidOperationException($"Only {found}/{count} clear Tower lots on full storage survey {map.Code}.");
-            return lots;
+
+            void Pack(Hull kind,RidgeSize size,int end)
+            {
+                int inset=Math.Min(size.HalfX,size.HalfY),turns=size.HalfX==size.HalfY ? 1 : 2;
+                for(int y=map.Bottom-inset;y>=map.Top+inset && found<end;y-=step)
+                for(int x=left+inset;x<=right-inset && found<end;x+=step)
+                {
+                    int column=(x-left)/cell,row=(y-map.Top)/cell;
+                    for(int turn=0;turn<turns;turn++)
+                    {
+                        var site=RidgeSiting.Site(map,0,0,kind,x,y,turn*900);
+                        if(Overlaps(site,column,row) || !map.Fits(site) ||
+                            crews.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
+                        if(!occupied.TryGetValue((column,row),out var bucket))
+                            occupied.Add((column,row),bucket=new List<RidgeSite>());
+                        bucket.Add(site);
+                        lots[found++]=site;
+                        break;
+                    }
+                }
+            }
+
+            Pack(Hull.Tower,tower,mixed ? SeatCount : lots.Length);
+            if(mixed && found==SeatCount) Pack(Hull.Depot,depot,lots.Length);
+            return found;
         }
 
-        internal void FillStorage()
+        internal void FillStorage(bool mixed=false)
         {
             if(!Participants.Paired || Config.Capacity!=Capacity.Mobile || Config.SiteLimit!=Capacity.Sites)
                 throw new InvalidOperationException("Full storage requires the paired maximum mobile and site rules.");
-            FillConfiguredStorage();
+            FillConfiguredStorage(mixed);
         }
 
-        // Fill the admitted policy on physical ground. Focused stock cases
-        // use smaller rules, while FillStorage independently requires every
-        // installed mobile and site slot before calling this same fixture.
-        internal void FillConfiguredStorage()
+        // Fill the admitted policy on actual ground. The stock transport
+        // uses both installed site shapes, while the storage profile only
+        // needs one authored shape for its independent codec contrast.
+        internal void FillConfiguredStorage(bool mixed=false)
         {
             if(!Participants.Paired || !AllActiveSeatsReady || Config.Fog ||
-                Config.BuildingLimit(Hull.Tower)<Config.SiteLimit)
-                throw new InvalidOperationException("Storage fixture requires two ready seats, full visibility and admitted tower lots.");
+                Config.BuildingLimit(Hull.Tower)<(mixed ? 1 : Config.SiteLimit) ||
+                mixed && (Scale!=RidgeScale.Default || Config.BuildingLimit(Hull.Depot)<Config.SiteLimit-1))
+                throw new InvalidOperationException("Storage fixture requires two ready seats, full visibility and admitted site types.");
 
             var sites=new int[SeatCount];
             var workers=new int[SeatCount];
@@ -153,15 +179,22 @@ namespace Crossing
                 var crew=RidgeRecruitment.From(view);
                 sites[seat]=Config.SiteLimit-Capacity.SiteCount(view);
                 workers[seat]=Config.Capacity-crew.Live;
-                if(sites[seat]<0 || workers[seat]<0 || crew.Occupied!=crew.Live)
+                if(sites[seat]<(mixed ? 1 : 0) || workers[seat]<0 || crew.Occupied!=crew.Live)
                     throw new InvalidOperationException($"Invalid opening roster claims for storage seat {seat}.");
             }
-            var lots=StorageTowerLots(checked(sites[0]+sites[1]));
+            var lots=new RidgeSite[checked(sites[0]+sites[1])];
+            int found=StorageLots(lots,mixed);
+            if(found!=lots.Length)
+                throw new InvalidOperationException($"Only {found}/{lots.Length} nonoverlapping clear storage lots on survey {CurrentPassages.Code}.");
+
             using var edit=new Scenario.Edit(this);
-            int next=0;
+            void Stage(int seat,RidgeSite site) => RidgeAdd(seat,site.Kind,(site.X,site.Y),heading:site.Heading);
+            int next=mixed ? SeatCount : 0;
             for(int seat=0;seat<SeatCount;++seat)
-                for(int i=0;i<sites[seat];++i)
-                    RidgeAdd(seat,Hull.Tower,lots[next++]);
+            {
+                if(mixed) Stage(seat,lots[seat]);
+                for(int i=mixed ? 1 : 0;i<sites[seat];++i) Stage(seat,lots[next++]);
+            }
             RefreshBuildings();
             for(int seat=0;seat<SeatCount;++seat)
                 StorageWorkers(seat,workers[seat]);
