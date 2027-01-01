@@ -1,5 +1,6 @@
 """Read-only audit of an Atlas supplement and the hosted reader's complete dist tree."""
 import argparse
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -52,6 +53,78 @@ def digest(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def approved(book, name="."):
+    """Read only the bytes approved for this edition, including its holds."""
+    check(name in DECISIONS, "unknown reader chapter")
+    folder = book / name
+    check(not book.is_symlink() and not folder.is_symlink(), "linked approval folder")
+    files = {}
+    for file in ("manifest.json", "selection.json"):
+        path = folder / file
+        check(stat.S_ISREG(path.lstat().st_mode), f"linked approval input {file}")
+        files[file] = path.read_bytes()
+    check(fingerprint({f: hashlib.sha256(b).hexdigest() for f,b in files.items()}) == DECISIONS[name],
+          f"changed reader approval for {name}")
+    return json.loads(files["manifest.json"]), json.loads(files["selection.json"])
+
+
+def revision_one(book):
+    """Historical book relationships. The typed roster owns the decisions, prose is for readers."""
+    register, selection = approved(book)
+    source = book.parent / "guide/manifest.json"
+    check(register["source"] == "studio/factions/guide/manifest.json" and
+          not source.parent.is_symlink() and stat.S_ISREG(source.lstat().st_mode), "guide source")
+    raw = source.read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == register["sourceHash"], "changed original roster")
+    original = json.loads(raw)
+    check(all(type(r["version"]) is int and r["version"] == 1 for r in (original, register, selection)),
+          "unexpected roster version")
+    factions = index(register["factions"], "code")
+    previous = index(original["factions"], "code")
+    check(factions.keys() == previous.keys(), "different factions")
+    reviewed = index(register["reviewed"], "id")
+    selected = index(selection["items"], "id")
+    check(all(r["reader"] in ("yes","hold") for r in reviewed.values()) and
+          {k for k,r in reviewed.items() if r["reader"] == "yes"} == selected.keys(), "changed review set")
+    for code, faction in factions.items():
+        subjects = set()
+        for current, old in (("subjects","assets"), ("companions","views"), ("components","components")):
+            keys = index(faction[current], "id").keys()
+            check(keys == index(previous[code][old], "id").keys() and not subjects.intersection(keys)
+                  and all(k.startswith(code + "-") for k in keys), f"wrong {current} for {code}")
+            subjects.update(keys)
+        art = {k for k,r in reviewed.items() if r["faction"] == code}
+        check(len(art) == len(faction["artwork"]) and art == set(faction["artwork"])
+              and all(set(reviewed[k]["observed"]) <= subjects for k in art), f"changed evidence for {code}")
+    log = book / "review/read.tsv"
+    check(not log.parent.is_symlink() and stat.S_ISREG(log.lstat().st_mode), "missing review record")
+    remaining = set(reviewed)
+    with log.open(newline="", encoding="utf-8") as stream:
+        for key, decision, coverage, _, _ in csv.reader(stream, delimiter="\t"):
+            check(key in remaining and key[:2] in factions, f"unexpected review {key}")
+            remaining.remove(key)
+            row = reviewed[key]
+            check(key[:2] == row["faction"] and decision == row["reader"] and
+                  [key[:2]+"-"+s for s in coverage.split()] == row["observed"], f"wrong review {key}")
+    check(not remaining, "missing reviews")
+    return register, selection, original
+
+
+def coastal_attempt(book, manifest, assets, coverage):
+    """Retain the verified no-image decision even if the attempt notes are edited."""
+    key = "CL-N03"
+    attempt = book / "coast/CL/review/attempts.md"
+    hold = manifest["reviewHolds"][key]
+    check(manifest["version"] == 1 and manifest["status"] == "verified" and
+          key not in assets and key not in manifest["illustrations"] and hold["file"] is None and
+          hold["record"] == "studio/factions/guide-r1/coast/CL/review/attempts.md" and
+          attempt.resolve() == attempt and attempt.is_file() and
+          coverage["CL"]["patrol"] == manifest["coverage"]["CL"]["patrol"] == "CL-N08" and
+          not any(key in group.values() for group in coverage.values()),
+          "unverified coastal hold or replacement")
+    return hold
+
+
 def inventory(site):
     """Inspect types before reading staged bytes. Reject even ignored entries."""
     files = {}
@@ -79,10 +152,7 @@ def verify_reader(site, edition, before, files):
     chapters = READERS.get(identity, ())
     check(edition.name in chapters, f"unapproved reader paths or bytes for {edition.name}")
     for name in (".", *chapters):
-        folder = edition.parent / name
-        check(not folder.is_symlink(), "linked approval folder")
-        current = {f: digest(folder / f) for f in ("manifest.json", "selection.json")}
-        check(fingerprint(current) == DECISIONS[name], f"changed reader approval for {name}")
+        approved(edition.parent, name)
     check(inventory(site) == before, "reader changed during audit")
     return identity
 

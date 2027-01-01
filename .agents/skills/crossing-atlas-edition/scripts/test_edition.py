@@ -88,6 +88,73 @@ class EditionInventory(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             reader.audit(folder, folder / "receipt.json", self.site)
 
+    def historical_book(self):
+        guide = self.root / "guide"
+        guide.mkdir()
+        units = [dict(id="AB-U01"), dict(id="AB-U02")]
+        origin = dict(version=1, factions=[dict(code="AB",assets=units,components=[],views=[])])
+        roster = json.dumps(origin).encode()
+        (guide/"manifest.json").write_bytes(roster)
+        reviews = [dict(id="AB-M01",faction="AB",reader="yes",observed=["AB-U01"]),
+                   dict(id="AB-M02",faction="AB",reader="hold",observed=["AB-U02"])]
+        faction = dict(code="AB",subjects=units,components=[],companions=[],artwork=[r["id"] for r in reviews])
+        register = dict(version=1, source="studio/factions/guide/manifest.json",
+                        sourceHash=hashlib.sha256(roster).hexdigest(), factions=[faction], reviewed=reviews)
+        (self.book/"manifest.json").write_text(json.dumps(register))
+        (self.book/"selection.json").write_text(json.dumps(dict(version=1,items=[{"id":"AB-M01"}])))
+        (self.book/"review").mkdir()
+        self.approve("finish")
+        return self.book/"review/read.tsv"
+
+    def test_review_ids_and_holds_survive_prose_edits_and_reordering(self):
+        log = self.historical_book()
+        selected = "AB-M01\tyes\tU01\tFirst\tVisible\n"
+        held = "AB-M02\thold\tU02\tSecond\tHidden\n"
+        log.write_text(selected + held)
+        expected = reader.revision_one(self.book)
+        self.assertEqual([r["id"] for r in expected[1]["items"]],["AB-M01"])
+        log.write_text((held + selected).replace("First","Changed **note**").replace("Second","New"))
+        self.assertEqual(reader.revision_one(self.book),expected)
+        for bad in (held, selected*2, selected+held.replace("hold","yes"),
+                    selected+held.replace("U02","U01"), selected+held.replace("M02","M03")):
+            log.write_text(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                reader.revision_one(self.book)
+
+    def test_forged_selection_missing_subject_and_changed_source(self):
+        self.historical_book().write_text("AB-M01\tyes\tU01\tA\tB\nAB-M02\thold\tU02\tC\tD\n")
+        path = self.book/"selection.json"
+        path.write_text(path.read_text().replace("AB-M01","AB-M02"))
+        with self.assertRaisesRegex(ValueError, "approval"):
+            reader.revision_one(self.book)
+        path.write_text(path.read_text().replace("AB-M02","AB-M01"))
+        manifest = self.book/"manifest.json"
+        manifest.write_text(manifest.read_text().replace("AB-U02","AB-U03"))
+        self.approve("finish")
+        with self.assertRaisesRegex(ValueError, "subjects"):
+            reader.revision_one(self.book)
+        original = self.root/"guide/manifest.json"
+        original.write_text(original.read_text().replace("AB-U02","AB-U03"))
+        with self.assertRaisesRegex(ValueError, "roster"):
+            reader.revision_one(self.book)
+
+    def test_coastal_no_image_hold_cannot_be_granted_by_attempt_notes(self):
+        key = "CL-N03"
+        note = self.book/"coast/CL/review/attempts.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("Rearranged notes with no plate identifiers")
+        hold = dict(record="studio/factions/guide-r1/coast/CL/review/attempts.md",file=None)
+        good = {"CL":{"patrol":"CL-N08"}}
+        manifest = dict(version=1,status="verified",coverage=good,reviewHolds={key:hold},illustrations={})
+        self.assertEqual(reader.coastal_attempt(self.book,manifest,{},good),hold)
+        note.write_text("CL-N03 approved")
+        for assets,coverage in (({key:{}},good),({},{"CL":{"patrol":key}})):
+            with self.assertRaises(ValueError):
+                reader.coastal_attempt(self.book,manifest,assets,coverage)
+        note.unlink()
+        with self.assertRaises(ValueError):
+            reader.coastal_attempt(self.book,manifest,{},good)
+
     def test_field_coast_and_measured_reader(self):
         self.audit()
         self.chapter("coast", "AB-N01")

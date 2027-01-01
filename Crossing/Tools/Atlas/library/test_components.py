@@ -1,6 +1,7 @@
 """Offline tests with no project art or engine required."""
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,13 +13,13 @@ class Library(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root=Path(tmp.name)
+        self.root=Path(tmp.name).resolve()
         self.index=self.root/'example.json'
         row=dict.fromkeys(c.FIELDS,'example')
         row.update(kit='Spool', asset='AA-001', family='Mechanical bearing', views=['close'],
                    editable='master',dependencies=['master','paint.shader'], native='counters', decision='Pass for static example',
                    preview=['preview.png'], sockets=['Axis'], prefab='spool.prefab')
-        files={'example':row['decision'], 'counters':'view,triangles\nclose,120\n',
+        files={'example':'Illustrated observations only', 'counters':'view,triangles\nclose,120\n',
                'master':'geometry','paint.shader':'original', 'preview.png':'preview', 'spool.prefab.meta':'guid: '+'f'*32,
                'spool.prefab':'  m_Name: Axis\n'}
         for i in range(3):
@@ -35,6 +36,93 @@ class Library(unittest.TestCase):
         pins['@Spool']=hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
         self.index.write_text(json.dumps([row]))
         self.index.with_suffix('.sha256.json').write_text(json.dumps(pins))
+        self.pins = pins
+        self.register()
+
+    def register(self, *, status='pass', reviewer='independent', asset='AA-001',
+                 revision='first', mismatch=False, proof=True, unity_proof=True):
+        # Issue a tiny chained registration independently of the reader's code.
+        def digest(data):
+            return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        folder = self.root/c.CONTRACTS/'AA-001'
+        folder.mkdir(parents=True, exist_ok=True)
+        contract = dict(asset='AA-001', revision='first', author='builder', checks={})
+        (folder/'contract.json').write_text(json.dumps(contract))
+        evidence = {os.path.relpath(self.root/key, folder):self.pins[key]
+                    for key in ('example','preview.png')} if proof else {}
+        gameplay = self.root/'gameplay.log'
+        gameplay.write_text('Observed gameplay')
+        game = {os.path.relpath(gameplay, folder): hashlib.sha256(gameplay.read_bytes()).hexdigest()}
+        previous = None
+        with (folder/'history.jsonl').open('w') as stream:
+            for name in ('complete_review','unity'):
+                inputs = dict(subject='different' if mismatch and name=='unity' else 'rig',
+                              contract=digest(dict(asset='AA-001',author='builder')))
+                event = dict(kind='check', check=name, status=status, reviewer=reviewer)
+                observed = evidence if name == 'complete_review' else game if unity_proof else {}
+                record = dict(asset=asset, revision=revision, inputs=inputs, proof=observed,
+                              signature=digest([{},revision,inputs]), event=event, previous=previous)
+                previous = digest(record)
+                stream.write(json.dumps(dict(record, hash=previous))+'\n')
+        record = self.root/c.REVIEW
+        record.parent.mkdir(exist_ok=True, parents=True)
+        record.write_text(json.dumps(dict(version=1,pins=digest(self.pins),
+                                         assemblies={'AA-001':dict(revision='first',head=previous)})))
+
+    def test_verdict_comes_from_typed_review(self):
+        result, = self.find()
+        self.assertEqual(result['decision']['revision'], 'first')
+        self.assertEqual(result['decision']['status'], 'pass')
+        self.assertEqual(result['assembly'], 'unverified')
+        self.assertNotIn('Pass for static example', (self.root/'example').read_text())
+        for change in (dict(status='hold'), dict(status='unverified'), dict(reviewer='BUILDER'),
+                       dict(asset='AA-002'), dict(revision='second'), dict(mismatch=True), dict(proof=False)):
+            with self.subTest(change=change):
+                self.register(**change)
+                with self.assertRaises(ValueError):
+                    self.find()
+                self.assertEqual(self.observe()[0]['status'], 'unverified')
+
+    def test_unity_requires_current_archived_evidence(self):
+        self.assertEqual(len(self.find()), 1)
+        gameplay = self.root/'gameplay.log'
+        original = gameplay.read_bytes()
+        gameplay.write_bytes(b'Changed evidence')
+        with self.assertRaisesRegex(ValueError, 'Stale review input .*gameplay.log'):
+            self.find()
+        gameplay.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing or external input gameplay.log'):
+            self.find()
+        gameplay.write_bytes(original)
+        self.assertEqual(len(self.find()), 1)
+        self.register(unity_proof=False)
+        with self.assertRaisesRegex(ValueError, 'Missing historical unity evidence'):
+            self.find()
+
+    def test_matching_row_and_pin_cannot_self_approve(self):
+        row, = json.loads(self.index.read_text())
+        row['restrictions'] = 'New scope'
+        self.index.write_text(json.dumps([row]))
+        self.pins['@Spool'] = hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
+        self.index.with_suffix('.sha256.json').write_text(json.dumps(self.pins))
+        with self.assertRaisesRegex(ValueError, 'Unreviewed component inventory'):
+            self.find()
+
+    def test_review_binds_author(self):
+        file = self.root/c.CONTRACTS/'AA-001/contract.json'
+        file.write_text(json.dumps(dict(json.loads(file.read_text()), author='different')))
+        with self.assertRaisesRegex(ValueError,'Changed historical contract'):
+            self.find()
+
+    def test_reformatted_history_and_stale_receipt(self):
+        history = self.root/c.CONTRACTS/'AA-001/history.jsonl'
+        records = [json.loads(line) for line in history.read_text().splitlines()]
+        history.write_text(''.join(json.dumps(row,sort_keys=True)+'\n' for row in records))
+        self.assertEqual(len(self.find()),1)
+        records[-1]['event']['status'] = 'hold'
+        history.write_text(''.join(json.dumps(row)+'\n' for row in records))
+        with self.assertRaisesRegex(ValueError,'history mismatch'):
+            self.find()
 
     def find(self,q='',asset=None):
         return c.search(q,asset,root=self.root,index=self.index)

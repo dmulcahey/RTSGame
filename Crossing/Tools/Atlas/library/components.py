@@ -4,12 +4,19 @@ from collections import Counter
 import csv
 import hashlib
 import json
+import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from evidence import atlas_evidence as ledger
+
 ROOT = Path(__file__).resolve().parents[4]
 INDEX = Path('design/review/atlas-pilots/complete/increments/library/examples.json')
+REVIEW = INDEX.with_suffix('.review.json')
+CONTRACTS = INDEX.parents[2]/'workflow/contracts'
 KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
 FIELDS = ('family', 'asset', 'editable', 'parameters', 'attachments', 'motion',
           'materials', 'restrictions', 'preview', 'plate', 'review', 'decision',
@@ -29,6 +36,74 @@ def geometry(data):
     return dict(local_rest_metres_xyz=dimensions, triangles=int(counts[0])//3)
 
 
+def _file(root, name):
+    path = root/name
+    if Path(name).is_absolute() or path.resolve() != path or not path.is_file():
+        raise ValueError('Missing or external input '+str(name))
+    return path
+
+
+def _matches_digest(path, expected, checked):
+    key = (path, expected)
+    if key in checked:
+        return True
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        return False
+    checked.add(key)
+    return True
+
+
+def reviewed(row, root, pins, checked):
+    """The private catalogue pins the historical assembly, never a current approval."""
+    cohort = ledger.parse(_file(root, REVIEW).read_bytes())
+    asset = row['asset']
+    if (type(cohort['version']) is not int or cohort['version'] != 1 or
+            cohort['pins'] != ledger.digest(pins) or asset not in cohort['assemblies'] or
+            not re.fullmatch(r'[A-Z]{2}-[A-Z0-9][0-9]{2}', asset)):
+        raise ValueError('Unreviewed component inventory')
+    binding = cohort['assemblies'][asset]
+    directory = CONTRACTS/asset
+    contract = ledger.parse(_file(root, directory/'contract.json').read_bytes())
+    folder = _file(root, directory/'history.jsonl').parent
+    history = ledger.history(folder)
+    if (not history or history[-1]['hash'] != binding['head'] or
+            (contract['asset'], contract['revision']) != (asset, binding['revision'])):
+        raise ValueError('Changed review history or revision '+asset)
+    checks = {entry['event']['check']:entry for entry in history if entry['event']['kind']=='check'}
+    for name in ('complete_review', 'unity'):
+        entry = checks[name]
+        event = entry['event']
+        if (entry['asset'] != asset or entry['revision'] != binding['revision'] or
+                event['status'] != 'pass' or not ledger.text(event['reviewer']) or
+                event['reviewer'].strip().casefold() == contract['author'].strip().casefold() or
+                entry['signature'] != ledger.fingerprint(contract, name, entry['inputs'])):
+            raise ValueError('Unverified historical '+name+' for '+asset)
+    review = checks['complete_review']
+    if review['inputs'] != checks['unity']['inputs']:
+        raise ValueError('Different reviewed and player inputs '+asset)
+    identity = {key:value for key,value in contract.items()
+                if key not in ('revision','inputs','checks')}
+    if review['inputs']['contract'] != ledger.digest(identity):
+        raise ValueError('Changed historical contract '+asset)
+    for name in (row['review'], *row['preview']):
+        relative = os.path.relpath(root/name, folder)
+        if not pins.get(name) or review['proof'].get(relative) != pins[name]:
+            raise ValueError('Missing independent evidence '+name)
+    proof = checks['unity']['proof']
+    if not isinstance(proof, dict) or not proof:
+        raise ValueError('Missing historical unity evidence '+asset)
+    for name, expected in proof.items():
+        path = Path(os.path.normpath(folder/name))
+        if not path.is_relative_to(root):
+            raise ValueError('External historical unity evidence '+name)
+        relative = path.relative_to(root)
+        if not _matches_digest(_file(root, relative), expected, checked):
+            raise ValueError('Stale review input '+str(relative))
+    return dict(asset=asset, revision=review['revision'], status=review['event']['status'],
+                reviewer=review['event']['reviewer'], evidence=review['hash'],
+                scope='historical assembly only')
+
+
 def verify(row, root, pins, checked):
     if any(not row.get(key) for key in FIELDS):
         raise ValueError('Incomplete component')
@@ -36,19 +111,14 @@ def verify(row, root, pins, checked):
         raise ValueError('Component definition changed since review')
 
     def check(name):
-        p = (root/name).resolve()
-        if not p.is_relative_to(root.resolve()) or not p.is_file():
-            raise ValueError('Missing or external input '+name)
-        if name not in checked:
-            if hashlib.sha256(p.read_bytes()).hexdigest()!=pins.get(name):
-                raise ValueError('Stale review input '+name)
-            checked.add(name)
-        return p
+        path = _file(root, name)
+        if not _matches_digest(path, pins.get(name), checked):
+            raise ValueError('Stale review input '+name)
+        return path
 
-    for name in [row['editable'],row['plate'],*row['preview'],*row['dependencies']]:
+    for name in [row['editable'],row['plate'],row['review'],*row['preview'],*row['dependencies']]:
         check(name)
-    if row['decision'] not in check(row['review']).read_text():
-        raise ValueError('Independent decision missing')
+    decision = reviewed(row, root, pins, checked)
     with check(row['native']).open() as file:
         costs = [x for x in csv.DictReader(file) if x['view'] in row['views']]
     if sorted(x['view'] for x in costs)!=sorted(row['views']):
@@ -72,7 +142,7 @@ def verify(row, root, pins, checked):
         if not guid or (prefab and 'm_Mesh: {fileID: 4300000, guid: '+guid[1] not in binding):
             raise ValueError('Unbound '+name)
         levels.append(dict(path=name,level=i,**info))
-    return dict(row, levels=levels, whole_scene_counters=costs)
+    return dict(row, decision=decision, assembly='unverified', levels=levels, whole_scene_counters=costs)
 
 
 def _matches(row, query, asset):
@@ -102,11 +172,8 @@ def _observe(row, root, pins, duplicate, ids, checked):
         present[name] = path
         if not pins.get(name):
             changes[name] = 'missing digest'
-        elif name not in checked:
-            if hashlib.sha256(path.read_bytes()).hexdigest() != pins[name]:
-                changes[name] = 'changed'
-            else:
-                checked.add(name)
+        elif not _matches_digest(path, pins[name], checked):
+            changes[name] = 'changed'
         return path
 
     editable = row.get('editable')
@@ -191,13 +258,14 @@ def search(query='',asset=None,*,root=ROOT,index=INDEX,discover=False):
             if asset and not query and not re.fullmatch(r'[A-Z]{2}-[A-Z]\d{2}', asset.upper()):
                 result = uses.plan(root, '', design=asset)
                 return [result] if result else []
-        path = root/index
-        entries = json.loads(path.read_text())
+        path = _file(root, (root/index).relative_to(root))
+        entries = json.loads(path.read_bytes(), object_pairs_hook=ledger.obj)
         if (not isinstance(entries,list) or not entries or
             any(not isinstance(r,dict) or not re.fullmatch('[A-Za-z0-9_]+',r.get('kit','')) for r in entries)):
             raise ValueError('Empty or malformed kit manifest')
         pinfile = path.with_suffix('.sha256.json')
-        pins = {} if discover and not pinfile.exists() else json.loads(pinfile.read_text())
+        pins = {} if discover and not pinfile.exists() else ledger.parse(
+            _file(root, pinfile.relative_to(root)).read_bytes())
         if not isinstance(pins,dict):
             raise ValueError('Malformed pin inventory')
         selected = [row for row in entries if _matches(row, query, asset)]
