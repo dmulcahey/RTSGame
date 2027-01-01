@@ -780,22 +780,18 @@ internal static partial class NetworkChecks
     }
 
     // The lobby draws an eligible pair privately. Pick a distinct, exact
-    // centre on this seat's actual survey, keeping the starting haul
-    // clear for the paid delivery below. Never ask the host to snap it.
+    // centre using the founding survey's scaled crew and worker route checks.
+    // The live host must still accept it and the worker must actually deliver.
     private static (int X,int Y) OpeningMove(DuelView view)
     {
         var home=Headquarters(view);
         var field=view.Layout;
         for(int step=RidgeLayout.Clearance;step>0;step/=2)
-        foreach(int dx in new[]{step,-step})
-        foreach(int dy in new[]{-step,step})
+        foreach(var (dx,dy) in new[]{(step,-step),(step,step),(-step,-step),(-step,step),
+            (step,0),(-step,0),(0,-step),(0,step)})
         {
             int x=home.X+dx,y=home.Y+dy;
-            var plan=RidgeHomestead.Survey(view,x,y);
-            if(!plan.Allowed) continue;
-            var chart=field.WithSites(new[]{plan.Site},field.Supports);
-            if(RidgeConvoy.Clear(chart,Hull.Worker,plan.Pickup.X,plan.Pickup.Y,plan.Receiver.X,plan.Receiver.Y))
-                return (x,y);
+            if(RidgeHomestead.Survey(view,x,y).Allowed) return (x,y);
         }
         throw new InvalidOperationException($"No supported HQ relocation with a clear haul on {field.Code}, seat {view.Seat}, pad {view.HomePad}");
     }
@@ -805,54 +801,104 @@ internal static partial class NetworkChecks
     internal static ((int X,int Y) West,(int X,int Y) Middle,(int X,int Y) East) FiringLane(
         RidgeMap map,Hull hull,int gap,bool crossing=false)
     {
-        bool Fits(int x,int y)=>RidgeConvoy.Fits(map,hull,x,y);
-        bool Clear(int x,int a,int b,int c)=>Fits(x-gap,a) && Fits(x+gap,c) && Fits(x,b) &&
-            map.FireLine(x-gap,a,x+gap,c) && map.FireLine(x+gap,c,x-gap,a);
+        foreach(var lane in CrossingFiringLanes(map,hull,gap)) return lane;
+        if(!crossing)
+            foreach(int pad in map.Homelands)
+                foreach(var p in map.MainlandSites(pad))
+                    if(FiringLaneClear(map,hull,gap,p.X,p.Y,p.Y,p.Y)) return ((p.X-gap,p.Y),p,(p.X+gap,p.Y));
+        throw new InvalidOperationException($"No firing lane on {map.Code} for {hull}, gap {gap}, crossing {crossing}");
+    }
+
+    private static bool FiringLaneClear(RidgeMap map,Hull hull,int gap,int x,int a,int b,int c) =>
+        RidgeConvoy.Fits(map,hull,x-gap,a) && RidgeConvoy.Fits(map,hull,x,b) && RidgeConvoy.Fits(map,hull,x+gap,c) &&
+        map.FireLine(x-gap,a,x+gap,c) && map.FireLine(x+gap,c,x-gap,a);
+
+    private static IEnumerable<((int X,int Y) West,(int X,int Y) Middle,(int X,int Y) East)> CrossingFiringLanes(
+        RidgeMap map,Hull hull,int gap)
+    {
         for(int i=0;i<map.SpanCount;i++)
         {
             if(!map.Open(i)) continue;
             int x=map.SpanX(i), y=map.SpanY(i);
             int a=(int)Math.Round(map.SpanYAt(i,x-gap)), c=(int)Math.Round(map.SpanYAt(i,x+gap));
-            if(Clear(x,a,y,c)) return ((x-gap,a),(x,y),(x+gap,c));
+            if(FiringLaneClear(map,hull,gap,x,a,y,c)) yield return ((x-gap,a),(x,y),(x+gap,c));
         }
-        if(!crossing)
-            foreach(int pad in map.Homelands)
-                foreach(var p in map.MainlandSites(pad))
-                    if(Clear(p.X,p.Y,p.Y,p.Y)) return ((p.X-gap,p.Y),p,(p.X+gap,p.Y));
-        throw new InvalidOperationException($"No firing lane on {map.Code} for {hull}, gap {gap}, crossing {crossing}");
     }
 
-    // Survey the actual deployment route backwards. The first legal crew
-    // point is still inside this seat's district. The march starts in play.
-    internal static (int X,int Y) GuardStart(DuelView view,int id,int tx,int ty)
+    private static long GuardDistance((int X,int Y) from,(int X,int Y) to)
     {
-        var unit=Actor(view,id);
-        var route=RidgeConvoy.Plan(view.Layout,Hull.Patrol,unit.X,unit.Y,tx,ty) ??
-            throw new InvalidOperationException($"No Guard route on {view.Layout.Code} from {(unit.X,unit.Y)} to {(tx,ty)}");
-        var points=route.ToArray();
+        long x=(long)to.X-from.X,y=(long)to.Y-from.Y;
+        return x*x+y*y;
+    }
+
+    // Survey the route backwards towards the actual homeland. If this
+    // muster cannot approach, seek a different stand on the same survey.
+    private static (int X,int Y)? GuardStart(DuelView view,Contact guard,(int X,int Y) end,bool fromDistrict)
+    {
+        var field=view.Layout;
+        var muster=(guard.X,guard.Y);
+        Stack<(int X,int Y)>? Route((int X,int Y) from) => Duel.FieldRoute(from.X,from.Y,end.X,end.Y,field,guard.Kind);
+        bool Legal((int X,int Y) p) => p!=muster && p!=end && RidgeHomestead.CanPlaceCrew(view,guard.Id,p.X,p.Y);
+        if(fromDistrict)
+        {
+            foreach(var point in field.MainlandSites(view.HomePad).Where(p=>field.InHomeland(view.HomePad,p.X,p.Y))
+                .OrderBy(p=>GuardDistance(p,end)))
+                if(Legal(point) && Route(point)!=null) return point;
+            return null;
+        }
+        var points=Route(muster)?.ToArray();
+        if(points==null) return null;
         for(int j=points.Length-1;j>=0;j--)
         {
-            var prior=j==0 ? (unit.X,unit.Y) : points[j-1];
-            int dx=points[j].X-prior.X, dy=points[j].Y-prior.Y;
+            var prior=j==0 ? muster : points[j-1];
+            int dx=points[j].X-prior.X,dy=points[j].Y-prior.Y;
             int n=1+Math.Max(Math.Abs(dx),Math.Abs(dy))/RidgeLayout.Clearance;
             for(int i=n;i>0;i--)
             {
-                int x=prior.X+(int)((long)i*dx/n),y=prior.Y+(int)((long)i*dy/n);
-                if(RidgeHomestead.CanPlaceCrew(view,id,x,y)) return (x,y);
+                var point=(prior.X+(int)((long)i*dx/n),prior.Y+(int)((long)i*dy/n));
+                if(Legal(point) && Route(point)!=null) return point;
             }
         }
-        throw new InvalidOperationException($"No legal Guard deployment on {view.Layout.Code}, seat {view.Seat}");
+        return null;
     }
 
-    internal static int GuardMarchTicks(DuelView view,int id,int tx,int ty)
+    private static ((int X,int Y) HostStart,(int X,int Y) HostEnd,(int X,int Y) GuestStart,(int X,int Y) GuestEnd)
+        JointGuardLane(DuelView host,DuelView guest)
     {
-        var unit=Actor(view,id);
-        var route=RidgeConvoy.Plan(view.Layout,Hull.Patrol,unit.X,unit.Y,tx,ty) ??
-            throw new InvalidOperationException($"No Guard march on {view.Layout.Code}, seat {view.Seat}");
+        var first=Opening(host,6);
+        var second=Opening(guest,6);
+        const int gap=6000;
+        bool Passes(DuelView view,Contact guard,(int X,int Y) from,(int X,int Y) to) =>
+            RidgeConvoy.Clear(view.Layout,guard.Kind,from.X,from.Y,to.X,to.Y);
+        // Each approach uses only its own report. Neither client receives
+        // any of the other seat's deployment coordinates or route.
+        var options=(from lane in CrossingFiringLanes(host.Layout,first.Kind,gap)
+            from reversed in new[]{false,true}
+            let hostEnd=reversed ? lane.East : lane.West
+            let guestEnd=reversed ? lane.West : lane.East
+            where Passes(host,first,hostEnd,guestEnd) && Passes(guest,second,guestEnd,hostEnd)
+            orderby GuardDistance((first.X,first.Y),hostEnd)+GuardDistance((second.X,second.Y),guestEnd)
+            select (Host:hostEnd,Guest:guestEnd)).ToArray();
+        foreach(bool fromDistrict in new[]{false,true})
+            foreach(var option in options)
+                if(GuardStart(host,first,option.Host,fromDistrict) is { } start &&
+                    GuardStart(guest,second,option.Guest,fromDistrict) is { } other)
+                    return (start,option.Host,other,option.Guest);
+        throw new InvalidOperationException($"No jointly reachable Guard crossing on {host.Layout.Code} for lobbies " +
+            $"{host.Seat}/{host.HomePad} and {guest.Seat}/{guest.HomePad} ({options.Length} directed lane choices)");
+    }
+
+    internal static int GuardMarchTicks(DuelView view,int id,int tx,int ty) =>
+        TravelTicks(view,Actor(view,id),tx,ty);
+
+    private static int TravelTicks(DuelView view,Contact unit,int tx,int ty)
+    {
+        var route=Duel.FieldRoute(unit.X,unit.Y,tx,ty,view.Layout,unit.Kind) ??
+            throw new InvalidOperationException($"No {unit.Kind} route on {view.Layout.Code} from {(unit.X,unit.Y)} to {(tx,ty)}");
         int x=unit.X,y=unit.Y,ticks=0;
         foreach(var p in route)
         {
-            double length=Math.Sqrt(Math.Pow(p.X-x,2)+Math.Pow(p.Y-y,2));
+            double length=Battlefield.Length((double)p.X-x,(double)p.Y-y);
             ticks+=checked((int)Math.Ceiling(length*Duel.Rate/unit.Speed));
             x=p.X; y=p.Y;
         }
@@ -908,9 +954,6 @@ internal static partial class NetworkChecks
             Require(lead.Kind == Hull.Lead && lead.Maximum == RidgeStats.Hits(Hull.Lead) / 2 &&
                 lead.Health == lead.Maximum, "host HP not applied or stock substituted for health");
         }
-        var lane=FiringLane(pinned,Hull.Patrol,6000,crossing:true);
-        var (westX,westY)=lane.West;
-        var (eastX,eastY)=lane.East;
         // Same signed client path as the field chooser. Its first
         // authorized report acknowledges the exact point before commitment.
         foreach(var link in new[]{a,b})
@@ -926,7 +969,11 @@ internal static partial class NetworkChecks
                 "Rejected site moved the opening HQ");
             var (x,y)=OpeningMove(prior);
             Require(link.Send(new Directive(Maneuver.FoundHome,0,x,y)),"Relocate an opening HQ");
-            Wait(()=>Headquarters(link.Latest!).X==x,"opening HQ confirmation");
+            Wait(()=>
+            {
+                var selected=Headquarters(link.Latest!);
+                return (selected.X,selected.Y)==(x,y);
+            },"opening HQ confirmation");
             var changed=link.Latest!;
             Require(changed.Layout.Structures.Length==1 && changed.Tick==0 && changed.Plan==0 &&
                 changed.HomeFor(PairedOpponent(changed))<0 && Headquarters(changed).Y==y &&
@@ -938,8 +985,14 @@ internal static partial class NetworkChecks
                 !RidgeHomestead.CanPlaceCrew(changed,guard,forbidden.X,forbidden.Y),"Foreign territory admitted");
             Refused(link,new Directive(Maneuver.FoundHome,0,forbidden.X,forbidden.Y));
             Refused(link,new Directive(Maneuver.FoundHome,guard,forbidden.X,forbidden.Y,flags:OrderFlags.Exact));
-            var end=link==a ? lane.West : lane.East;
-            var start=GuardStart(changed,guard,end.X,end.Y);
+        }
+        var meet=JointGuardLane(a.Latest!,b.Latest!);
+        var (westX,westY)=meet.HostEnd;
+        var (eastX,eastY)=meet.GuestEnd;
+        foreach(var (link,start) in new[]{(a,meet.HostStart),(b,meet.GuestStart)})
+        {
+            var changed=link.Latest!;
+            int guard=Opening(changed,6).Id;
             Require(link.Send(new Directive(Maneuver.FoundHome,guard,start.X,start.Y,flags:OrderFlags.Exact)),
                 "Place the opening Guard");
             Wait(()=>
@@ -1026,19 +1079,29 @@ internal static partial class NetworkChecks
             a.Send(new Directive(Maneuver.March, attacker, westX, westY)) &&
             b.Send(new Directive(Maneuver.March, defender, eastX, eastY)) &&
             a.Send(new Directive(Maneuver.Gather, gatherer, node)), "Ridge field orders");
-        Wait(() => Actor(a.Latest!, attacker).TargetX == westX && Actor(b.Latest!, defender).TargetX == eastX &&
-            Actor(a.Latest!, gatherer).NodeId == node, "Ridge order barriers");
+        Wait(() =>
+        {
+            var first=Actor(a.Latest!,attacker);
+            var second=Actor(b.Latest!,defender);
+            return (first.TargetX,first.TargetY)==(westX,westY) && (second.TargetX,second.TargetY)==(eastX,eastY)
+                && Actor(a.Latest!,gatherer).NodeId==node;
+        },"Ridge order barriers");
         int barrier = Math.Max(a.Latest!.Tick, b.Latest!.Tick) + 1;
         Wait(() => a.Latest!.Tick >= barrier && b.Latest!.Tick >= barrier, "ownership barrier");
         Require(Actor(a.Latest!, westIdle).NodeId == -1 && Actor(b.Latest!, eastIdle).NodeId == -1,
             "opponent controlled a worker");
-        Wait(() => Actor(a.Latest!, gatherer).Cargo > 0, "worker failed to load");
+        var outbound=a.Latest!;
+        var collector=Actor(outbound,gatherer);
+        int loadTicks=collector.Cargo==0 ? TravelTicks(outbound,collector,collector.TargetX,collector.TargetY)+rules.GatherTicks : 0;
+        Wait(() => Actor(a.Latest!, gatherer).Cargo > 0,"worker failed to load",6+(loadTicks+Duel.Rate-1)/Duel.Rate);
         var loaded = a.Latest!;
         int cargo = Actor(loaded, gatherer).Cargo;
         Require(loaded.Stock == west.Stock && cargo == rules.Load(false) &&
             west.Remaining[node] - loaded.Remaining[node] == cargo &&
             Actor(loaded, gatherer).CargoKind == 0, "pickup credited undelivered alloy");
-        Wait(() => a.Latest!.Stock == west.Stock + cargo, "cargo failed to reach the depot");
+        var carrier=Actor(loaded,gatherer);
+        int returnTicks=TravelTicks(loaded,carrier,carrier.TargetX,carrier.TargetY);
+        Wait(() => a.Latest!.Stock == west.Stock + cargo,"cargo failed to reach the depot",6+(returnTicks+Duel.Rate-1)/Duel.Rate);
         int hq = Headquarters(west).Id;
         var site=NetworkLot(a.Latest!,builder);
         Require(a.Send(new Directive(Maneuver.Stop, gatherer)) &&
@@ -1049,8 +1112,15 @@ internal static partial class NetworkChecks
         int paid = west.Stock + cargo - rules.Price(Hull.Patrol) - rules.Price(Hull.Depot);
         Wait(() => a.Latest!.Stock == paid, "incorrect debit for expansion and patrol");
         // Add the actual march to the action deadline on this generated map.
-        Wait(() => a.Latest!.Units.Exists(c => c.Id == defender) &&
-            b.Latest!.Units.Exists(c => c.Id == attacker), "failed to reveal opposing patrols", 60+(march+Duel.Rate-1)/Duel.Rate);
+        Wait(() =>
+        {
+            var first=a.Latest!;
+            var second=b.Latest!;
+            var hostGuard=Actor(first,attacker);
+            var guestGuard=Actor(second,defender);
+            return (hostGuard.X,hostGuard.Y)==(westX,westY) && (guestGuard.X,guestGuard.Y)==(eastX,eastY)
+                && first.Units.Exists(c=>c.Id==defender) && second.Units.Exists(c=>c.Id==attacker);
+        },"guards failed to reach and reveal each other at the crossing",60+(march+Duel.Rate-1)/Duel.Rate);
         Require(Actor(a.Latest!,attacker).Health==foreign.Health && Actor(b.Latest!,defender).Health==patrol.Health &&
             Actor(a.Latest!,attacker).Fire==FirePolicy.Hold && Actor(b.Latest!,defender).Fire==FirePolicy.Hold,
             "Guards failed to hold before the explicit exchange");
