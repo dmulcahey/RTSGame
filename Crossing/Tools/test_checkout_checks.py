@@ -115,6 +115,7 @@ class Dispatch(unittest.TestCase):
                     [*pair[:-1], dict(rounds, hostEvidence=False)], [dict(pair[0], privateHost=False), *pair[1:]]):
             with self.assertRaisesRegex(ValueError, "paired host ticket"):
                 checkout.verify_pair_tickets(catalogue, bad)
+        self.check_frontier_host_tickets(catalogue)
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
@@ -215,6 +216,7 @@ class Dispatch(unittest.TestCase):
             jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
+                                                     ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
             counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 102}
@@ -265,6 +267,46 @@ class Dispatch(unittest.TestCase):
         self.check_reviewed_active_roster(catalogue, items, reviewed)
         self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
+
+    def check_frontier_host_tickets(self, catalogue):
+        provider = "FRONTIER"
+        host = "NetworkChecks.Frontier"
+        area = "DuelChecks.FrontierArea"
+        owners = {f"{area}{seed}{width}": area for seed in (68231, 615, 972, 25619)
+                  for width in ("Wide", "Compact")}
+        owners.update({name: name for name in (host, "DuelChecks.FrontierRoutes",
+                                              "DuelChecks.WatchPressure", "DuelChecks.WatchParity")})
+        jobs = [dict(suite=provider, key=f"{provider}.{name}", owner=owner, resource="native",
+                     privateHost=True, hostEvidence=name == host) for name, owner in owners.items()]
+        checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
+        lifecycle, retained = checkout.verify_frontier_tickets(catalogue, jobs[::-1])
+        self.assertEqual((lifecycle, retained), ("FRONTIER.NetworkChecks.Frontier", {"completed": 2}))
+        for changed in (jobs[1:], [jobs[1], *jobs[1:]], [dict(jobs[0], owner=host), *jobs[1:]],
+                        [dict(jobs[0], hostEvidence=True), *jobs[1:]],
+                        [*jobs[:-4], dict(jobs[-4], hostEvidence=False), *jobs[-3:]]):
+            with self.assertRaisesRegex(ValueError, "Frontier host ticket"):
+                checkout.verify_frontier_tickets(catalogue, changed)
+        missing_profile = deepcopy(catalogue)
+        missing_profile["managedProbeChildren"][area].pop()
+        with self.assertRaisesRegex(ValueError, "Frontier area profile"):
+            checkout.verify_frontier_tickets(missing_profile, jobs)
+
+        records = [f"HOST_EVIDENCE hosts-{'a' * 32}/host-{digit * 32}/completed/host-{digit * 32}.rcm {'A' * 64} 1"
+                   for digit in ("1", "2")]
+        fog = "PASS DL45 native pair, 99 seams, private reports, both blind claims refused and home berths assigned"
+        clear = ("PASS DL45 native pair, 99 seams, private reports, "
+                 "both wet claims refused and surveyed expansion berths assigned")
+        log = self.folder / "frontier-outcome.log"
+        log.write_text("\n".join([fog, clear, *records]) + "\n")
+        checkout.verify_frontier_histories(log, retained)
+        for histories in (records[:1], [records[0], records[0]], [records[0], records[1].replace("completed", "failed")]):
+            log.write_text("\n".join([fog, clear, *histories]) + "\n")
+            with self.assertRaisesRegex(ValueError, "Frontier native histories"):
+                checkout.verify_frontier_histories(log, retained)
+        for outcomes in ((fog,), (clear, fog), (fog, clear.replace("99 seams", "98 seams"))):
+            log.write_text("\n".join([*outcomes, *records]) + "\n")
+            with self.assertRaisesRegex(ValueError, "Frontier fog and clear outcomes"):
+                checkout.verify_frontier_histories(log, retained)
 
     def check_reviewed_active_roster(self, catalogue, items, reviewed):
         provider = "ACTIVE_ROSTER"

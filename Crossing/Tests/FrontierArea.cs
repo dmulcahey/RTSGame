@@ -205,7 +205,7 @@ namespace Crossing
             foreach(var probe in FrontierAreaBlocks()) probe();
         }
 
-        private static IEnumerable<Action> FrontierAreaBlocks()
+        internal static IEnumerable<Action> FrontierAreaBlocks()
         {
             yield return FrontierArea68231Wide;
             yield return FrontierArea68231Compact;

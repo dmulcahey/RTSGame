@@ -68,6 +68,22 @@ internal static partial class Checks
         yield return new(nameof(FilmChecks), FilmChecks.Run);
     }
 
+    // Fog and open play share the host assertion. The area surveys each
+    // retain all four resource profiles, independent of their neighbours.
+    private static IEnumerable<Family> FrontierFamilies()
+    {
+        const string host = nameof(NetworkChecks) + "." + nameof(NetworkChecks.Frontier);
+        yield return new(host, () => NetworkChecks.Frontier(Host), Owner: host, HostEvidence: true);
+        foreach (var block in FromProbe(DuelChecks.FrontierArea,
+            ProbeFamilies(DuelChecks.FrontierAreaBlocks(), originalTitle: true)))
+            yield return block;
+        foreach (var check in new Action[] { DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity })
+        {
+            string name = nameof(DuelChecks) + "." + check.Method.Name;
+            yield return new(name, check, Owner: name);
+        }
+    }
+
     private static IEnumerable<Family> ReachFamilies() =>
         FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
 
@@ -124,6 +140,12 @@ internal static partial class Checks
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
         if (suite == "RECORDED_PAIR") RecordedPair.Validate(families, RecordedRounds);
+        else if (suite == "FRONTIER")
+        {
+            var expected = FrontierFamilies().ToArray();
+            if (families.Length != expected.Length || expected.Any(f => !families.Contains(f)))
+                throw new InvalidDataException("Missing or substituted Frontier host, area or live probe.");
+        }
         else if (families.Any(f => f.HostEvidence))
             throw new InvalidDataException("Wrong owner for private host evidence.");
         if (suite == "REACH")
@@ -187,7 +209,7 @@ internal static partial class Checks
         {
             var cases = Discover(suite);
             Reject(suite, cases.Append(cases[0]).ToArray());
-            if (suite == "RECORDED_PAIR")
+            if (suite is "RECORDED_PAIR" or "FRONTIER")
             {
                 var round = cases.Single(c => c.HostEvidence);
                 var draws = cases.Where(c => !c.HostEvidence).ToArray();

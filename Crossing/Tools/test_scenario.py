@@ -1767,6 +1767,33 @@ class Batches(unittest.TestCase):
         self.assertIsNone(scenario.restore_part(refused, archive, job, row, proof, "prior"))
         self.assertFalse(refused.exists())
 
+    def test_frontier_keeps_the_fog_and_open_histories_together(self):
+        job = dict(key="FRONTIER.NetworkChecks.Frontier", suite="FRONTIER", hostEvidence=True, privateHost=True)
+        declarations = []
+        for n in ("a", "b"):
+            host = "host-" + n * 32
+            name = Path("hosts-" + "9" * 32) / host / "completed" / (host + ".rcm")
+            history = self.root / "records" / name
+            history.parent.mkdir(parents=True)
+            history.write_bytes(n.encode())
+            declarations.append(f"HOST_EVIDENCE {name.as_posix()} {scenario.digest(history).upper()} 1")
+            if n == "a":
+                with self.assertRaisesRegex(ValueError, "Frontier host pair"):
+                    scenario.family_host_evidence(self.root, job, declarations)
+        self.assertEqual(len(scenario.family_host_evidence(self.root, job, declarations)), 2)
+        same_host = history.parent.parent.parent / ("host-" + "a" * 32) / "completed" / history.name
+        history.rename(same_host)
+        substituted = declarations[1].replace(f"/{host}/", "/host-" + "a" * 32 + "/")
+        try:
+            with self.assertRaisesRegex(ValueError, "Duplicate native recording for one host"):
+                scenario.family_host_evidence(self.root, job, [declarations[0], substituted])
+        finally:
+            same_host.rename(history)
+        with self.assertRaisesRegex(ValueError, "Frontier host pair"):
+            scenario.family_host_evidence(self.root, dict(job, key="FRONTIER.DuelChecks.WatchParity"), declarations)
+        with self.assertRaisesRegex(ValueError, "private-host family evidence"):
+            scenario.family_host_evidence(self.root, dict(job, hostEvidence=False), declarations)
+
     def test_local_private_host_family_keeps_native_evidence_on_join_and_resume(self):
         row = dict(key="N", args=["suite", "N"])
         names = {"N": dict(entry("N", True), localFamilies=True, recording="PrivateHost")}

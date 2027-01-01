@@ -1969,6 +1969,54 @@ def verify_pair_tickets(catalogue, jobs):
     return lifecycle, scope["retained"]
 
 
+def verify_frontier_tickets(catalogue, jobs):
+    provider = "FRONTIER"
+    host_owner = "NetworkChecks.Frontier"
+    area_owner = "DuelChecks.FrontierArea"
+    root = f"case:public/{provider}/{host_owner}"
+    scope = catalogue["privateHostFamilies"][root]
+    workspace.require(root in catalogue["originalManagedAdmissions"]["ordinary"]
+                      and scope["lifecycle"] == host_owner and scope["retained"] == {"completed": 2},
+                      "Invalid original Frontier host coverage")
+    areas = {f"{area_owner}{seed}{width}" for seed in (68231, 615, 972, 25619)
+             for width in ("Wide", "Compact")}
+    registered = catalogue["managedProbeChildren"].get(area_owner, ())
+    workspace.require(len(registered) == len(areas) and set(registered) == areas,
+                      "Missing or substituted Frontier area profile")
+    owners = {name: area_owner for name in areas}
+    owners.update({name: name for name in (host_owner, "DuelChecks.FrontierRoutes",
+                                           "DuelChecks.WatchPressure", "DuelChecks.WatchParity")})
+    expected = {f"{provider}.{name}": owner for name, owner in owners.items()}
+    lifecycle = f"{provider}.{host_owner}"
+    workspace.require(len(jobs) == len(expected) and {job["key"] for job in jobs} == expected.keys()
+                      and all(job["suite"] == provider and job["resource"] == "native"
+                              and job.get("owner") == expected[job["key"]]
+                              and job.get("privateHost") is True
+                              and job.get("hostEvidence") is (job["key"] == lifecycle) for job in jobs),
+                      "Missing or substituted Frontier host ticket")
+    return lifecycle, scope["retained"]
+
+
+def verify_frontier_histories(log, required):
+    lines = log.read_text().splitlines()
+    # The normal family verifier already matched these declarations to actual
+    # replay-verified native files. Count each completed host separately.
+    declarations = [scenario.HOST_DECLARATION.fullmatch(line) for line in lines
+                    if line.startswith(scenario.HOST_EVIDENCE)]
+    workspace.require(all(declarations), "Malformed Frontier native histories")
+    files = [Path(row[1]) for row in declarations]
+    phases = Counter(file.parent.name for file in files if file.suffix in (".rcm", ".rcmc"))
+    workspace.require(len(files) == len(set(files)) == sum(required.values()) and phases == required,
+                      "Missing, duplicate or unexpected Frontier native histories")
+    outcomes = [line for line in lines if " native pair, " in line and line.startswith("PASS ")]
+    fog, clear = ("both blind claims refused and home berths assigned",
+                  "both wet claims refused and surveyed expansion berths assigned")
+    pattern = r"PASS ([A-Z0-9]+) native pair, ([1-9][0-9]*) seams, private reports, "
+    matches = [re.fullmatch(pattern + message, line) for message, line in zip((fog, clear), outcomes)]
+    workspace.require(len(outcomes) == len(matches) == 2 and all(matches) and matches[0].groups() == matches[1].groups(),
+                      "Missing or changed Frontier fog and clear outcomes")
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
@@ -2030,6 +2078,9 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 actual = Counter(file.parent.name for file in records.glob("hosts-*/host-*/*/*.rcm*"))
                 workspace.require(outcome["native"] is True and dict(actual) == required,
                                   "Incomplete private match, rematch, disconnect or interrupted history")
+            if provider == "FRONTIER":
+                life, required = verify_frontier_tickets(catalogue, jobs)
+                verify_frontier_histories(path.parent / provider / "parts" / life / "output.log", required)
             if provider == ROSTER_AI_PROVIDER:
                 members = {selector for root, predicate, selector in review["childSelectors"]
                            if (root, predicate) in ROSTER_AI_BUNDLES}

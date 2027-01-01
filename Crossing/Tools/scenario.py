@@ -154,6 +154,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
+    "FRONTIER": ("DuelChecks.FrontierArea",),
     "ESTUARY": ("Checks.Estuary",),
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
@@ -225,7 +226,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
     if (not expected or len(observed) != len(expected) or set(observed) != expected.keys()
             or len({key.casefold() for key in expected}) != len(expected)
             or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)
-            or owners_required and any(job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
+            or (owners_required or provider == "FRONTIER") and any(
+                job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
         raise ValueError("Recorded scenario cases differ from the checkout inventory")
 
 
@@ -2474,6 +2476,12 @@ def family_host_evidence(folder, job, declarations, status=0):
                 path.parent.name == "completed" and path.suffix in (".rcm", ".rcmc") for path in files)
                 or not required and files):
             raise ValueError("Missing or unexpected private-host family evidence")
+        if not status and job.get("suite") == "FRONTIER":
+            # Two distinct host roots are required, one fogged and one open.
+            paired = job["key"] == "FRONTIER.NetworkChecks.Frontier"
+            if (required != paired or len(files) != (2 if paired else 0)
+                    or any(path.parent.name != "completed" for path in files)):
+                raise ValueError("Missing or unexpected Frontier host pair")
     return files
 
 
@@ -2782,6 +2790,12 @@ def case_process(records, runtime, *, frozen_root=None, runtime_parent=None):
             raise ValueError("Changed frozen inputs during execution")
 
 
+def family_host_policy(suite):
+    # Standard host capture owns both Frontier sessions. Other native
+    # family suites rotate and publish their own isolated histories.
+    return "Host" if suite == "FRONTIER" else "PrivateHost"
+
+
 def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment=None):
     args = (command or row["args"]).copy()
     if args[0] in ("record", "fork"):
@@ -2792,7 +2806,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     host_options = {}
     if fragment and getattr(opts, "purpose", "local") == "local" and native:
         owner = names[row["args"][1]]
-        if (not getattr(opts, "allow_native", False) or owner["recording"] != "PrivateHost"
+        if (not getattr(opts, "allow_native", False) or owner["recording"] != family_host_policy(row["args"][1])
                 or owner["execution"] != "native" or owner.get("localFamilies") is not True
                 or fragment.get("privateHost") is not True or HOST not in (runtime or {})):
             raise ValueError("Local private-host case requires explicit native opt-in and a sealed helper")
@@ -3030,7 +3044,7 @@ def suite_jobs(rows, frozen, names, opts):
         require_scope("local", local)
         if any((names[k]["host"], names[k]["execution"], names[k]["recording"]) not in (
                 (False, "managed", "Managed"), (False, "managed", "ExplicitRecorder"),
-                (True, "native", "PrivateHost")) for k in local):
+                (True, "native", family_host_policy(k))) for k in local):
             raise ValueError("Invalid local family owner")
     selected = [r for r in rows if r["args"][0] == "suite" and r["args"][1] in sharded | local]
     if not selected:

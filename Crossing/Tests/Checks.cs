@@ -258,7 +258,8 @@ internal static partial class Checks
         // A private host can declare separate jobs only when each owns
         // its process and evidence. Native trust still applies to all of them.
         internal bool LocalFamilies => Families != null &&
-            Recording is (Policy.Managed or Policy.ExplicitRecorder or Policy.PrivateHost)
+            (Recording is (Policy.Managed or Policy.ExplicitRecorder or Policy.PrivateHost) ||
+             Recording == Policy.Host && Key == "FRONTIER")
             && !OfficialSuites.Split(' ').Contains(Key);
         internal object Description => new
         {
@@ -396,7 +397,7 @@ internal static partial class Checks
         new("SITING", Policy.Managed, "construction", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity)),
         new("TRAIL", Policy.Managed, "movement", () => RunFamilies("TRAIL"), () => TrailCases),
         new("TRAIL_HOST", Policy.Host, "movement network", () => NetworkChecks.LiveCrossings(Host)),
-        new("FRONTIER", Policy.Host, "movement network combat", () => { NetworkChecks.Frontier(Host); DuelChecks.FrontierArea(); DuelChecks.FrontierRoutes(); DuelChecks.WatchPressure(); DuelChecks.WatchParity(); }),
+        new("FRONTIER", Policy.Host, "movement network combat", () => RunFamilies("FRONTIER"), FrontierFamilies),
         new("REACH", Policy.Managed, "movement", () => RunFamilies("REACH"), ReachFamilies),
         new("TACTICS", Policy.Managed, "supply jamming", () => RunProbes(DuelChecks.DetectorService, DuelChecks.Woodland, DuelChecks.BrokenSupply)),
         new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
