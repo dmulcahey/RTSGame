@@ -120,8 +120,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (453, 0, 673, False))
-        self.assertEqual(reviewed["coupledAssertionBindings"], 1)
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (467, 0, 658, False))
+        self.assertEqual(reviewed["coupledAssertionBindings"], 2)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
         root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
@@ -262,8 +262,46 @@ class Dispatch(unittest.TestCase):
         self.check_reviewed_gameplay_bindings(catalogue, items)
         self.check_reviewed_nested_aliases(catalogue, items, reviewed)
         self.check_reviewed_probe_variants(catalogue, items)
+        self.check_reviewed_active_roster(catalogue, items, reviewed)
         self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
+
+    def check_reviewed_active_roster(self, catalogue, items, reviewed):
+        provider = "ACTIVE_ROSTER"
+        owner = "DuelChecks.ActiveRosterChecks"
+        root = f"case:public/{provider}/{owner}"
+        names = ["QueueBounds", "SharedGrants", "Capture", "PackedCrossfire", "RenewalFull.8",
+                 *(f"{family}.{seats}" for seats in (2, 8) for family in
+                   ("Combined", "Movement", "Maneuvers", "RenewalHalf", "HarvestJourney", "FreshWatch"))]
+        jobs = [dict(suite=provider, key=f"{provider}.{name}", owner=owner) for name in names]
+        checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
+        for altered in (jobs[1:], [*jobs[:-1], jobs[0]], [*jobs[:-1], dict(jobs[-1], owner="DuelChecks.Other")]):
+            with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+                checkout.scenario.verify_recorded_cases(altered, catalogue, provider)
+
+        cases = {case["predicate"]: case for case in reviewed["caseBindings"] if case["root"] == root}
+        self.assertEqual(sum(row["classification"] == "eligible-candidate" for row in cases.values()), 13)
+        self.assertEqual(sum(row["classification"] == "short-direct" for row in cases.values()), 2)
+        fresh = cases["fresh-worker-and-private-history/2"]["selector"]
+        self.assertEqual(fresh, "ACTIVE_ROSTER.FreshWatch.2")
+        paid = cases["paid-watch-damage-window"]
+        self.assertEqual((paid["selector"], paid["assertedWith"]), (None, fresh))
+        damage = "PASS positive damage 84 after 62 ticks and repair-only rejection."
+        worker = ("PASS staged 100 mobile actors, 2 AI seats, tick 1 to 4, "
+                  "movement, damage, private reports, replay and worker " + "A" * 64)
+        log = self.folder / "active-roster-outcome.log"
+        log.write_text(damage + "\n" + worker + "\n")
+        checkout.verify_reviewed_probe_outcomes(log, fresh)
+        for lines in ((worker,), (damage, damage, worker), (damage, worker.replace("2 AI seats", "8 AI seats"))):
+            log.write_text("\n".join(lines) + "\n")
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                checkout.verify_reviewed_probe_outcomes(log, fresh)
+        swapped = deepcopy(catalogue)
+        binding = next(row for row in swapped["reviewedGameplayDue"]["childSelectors"]
+                       if row[:2] == [root, "paid-watch-damage-window"])
+        binding[2] = "ACTIVE_ROSTER.FreshWatch.8"
+        with self.assertRaisesRegex(ValueError, "misbound reviewed gameplay case selector"):
+            checkout.inventory(swapped, items)
 
     def check_reviewed_gameplay_bindings(self, catalogue, items):
         missing = deepcopy(catalogue)

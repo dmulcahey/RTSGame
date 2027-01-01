@@ -529,6 +529,28 @@ def flight_trail_span_owners(selector):
     return {}
 
 
+ACTIVE_ROSTER_OWNER = "DuelChecks.ActiveRosterChecks"
+ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
+ACTIVE_ROSTER_SEAT_CASES = {
+    "unequal-combined-activity": "Combined",
+    "movement-and-ordered-waypoints": "Movement",
+    "renewal-half-column": "RenewalHalf",
+    "renewal-recorded-journey": "HarvestJourney",
+    "fresh-worker-and-private-history": "FreshWatch",
+}
+ACTIVE_ROSTER_SHORT = {"combined-shared-grants": "SharedGrants", "combined-capture-and-transit": "Capture"}
+ACTIVE_ROSTER_BINDINGS = {
+    **{f"{predicate}/{seats}": f"{family}.{seats}" for predicate, family in ACTIVE_ROSTER_SEAT_CASES.items()
+       for seats in (2, 8)},
+    "renewal-full-column/8": "RenewalFull.8",
+    "paid-watch-damage-window": "FreshWatch.2",
+    "packed-eight-seat-crossfire": "PackedCrossfire",
+    **ACTIVE_ROSTER_SHORT,
+}
+ACTIVE_ROSTER_PAID = (ACTIVE_ROSTER_ROOT, "paid-watch-damage-window")
+ACTIVE_ROSTER_FRESH = "ACTIVE_ROSTER.FreshWatch.2"
+
+
 REVIEWED_RETAKE_OUTCOMES = {
     "RetakeChecks.RETAKE_PRESSURE": "PASS casualty retention through replay and both reports, malformed reports refused, depletion and deck loss",
     "RetakeChecks.CONTEST_FIRST": "PASS seat 0: private recovery race, interruption, exact payment and second destruction",
@@ -736,6 +758,14 @@ def reviewed_gameplay(catalogue, admissions):
              if root == TRAIL_ROOT and name.startswith(("NorthConvoy/", "CrewThrough/"))}
     workspace.require(trail == {(TRAIL_ROOT, name): eligible for name, _ in TRAIL_CASES.values()},
                       "Missing or reclassified original Trail convoy case")
+    active_roster = {name: kind for root, name, kind in additional if root == ACTIVE_ROSTER_ROOT}
+    workspace.require(active_roster == {name: short if name in ACTIVE_ROSTER_SHORT else eligible
+                                       for name in ACTIVE_ROSTER_BINDINGS},
+                      "Missing or reclassified original Active Roster case")
+    roster_expansion = catalogue["managedProbeChildren"].get(ACTIVE_ROSTER_OWNER, ())
+    roster_tickets = set(ACTIVE_ROSTER_BINDINGS.values()) | {"QueueBounds", "Maneuvers.2", "Maneuvers.8"}
+    workspace.require(len(roster_expansion) == len(roster_tickets) and set(roster_expansion) == roster_tickets,
+                      "Missing, duplicate or substituted Active Roster ticket")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
         if (root, name) in compiler_rows:
@@ -774,6 +804,9 @@ def reviewed_gameplay(catalogue, admissions):
             continue
         if root == REACH_ROOT:
             # Only explicit Reach partitions have original predicate timing.
+            continue
+        if root == ACTIVE_ROSTER_ROOT:
+            expected.append((root, name, f"ACTIVE_ROSTER.{ACTIVE_ROSTER_BINDINGS[name]}"))
             continue
         if provider not in scenario.RECORDED_CASE_SUITES:
             continue
@@ -860,6 +893,10 @@ def reviewed_gameplay(catalogue, admissions):
             owners = ENDINGS_OWNERS[selector]
             workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
                               f"Incomplete reviewed Endings group for {selector}")
+        elif selector == ACTIVE_ROSTER_FRESH:
+            workspace.require(len(predicates) == 2 and set(predicates) ==
+                              {ACTIVE_ROSTER_PAID, (ACTIVE_ROSTER_ROOT, "fresh-worker-and-private-history/2")},
+                              "Missing same-history Active Roster damage assertion")
         elif arm:
             names = {name for _, name in predicates}
             workspace.require(len(predicates) == 2 and len({root for root, _ in predicates}) == 1
@@ -883,8 +920,9 @@ def reviewed_gameplay(catalogue, admissions):
                       "Invalid reviewed Contention evidence binding")
     bindings.update({(root, name): root.split("/")[1] for (root, name, _), match in zip(whole, pairs, strict=True) if match})
     bindings.update({key: bindings[runner] for key, runner in relocated.items() if runner in bindings})
-    bound = bindings.keys() | multiple.keys()
     coupled = {LAND_PAID_TICKET: LAND_ADMISSION} if bindings.get(LAND_EVACUATION) == LAND_ADMISSION else {}
+    coupled[ACTIVE_ROSTER_PAID] = bindings.pop(ACTIVE_ROSTER_PAID)
+    bound = bindings.keys() | multiple.keys()
 
     def report(group):
         case_bindings = [dict(root=root, predicate=name, classification=kind, selector=bindings.get((root, name)),
@@ -1415,6 +1453,13 @@ def verify_reviewed_probe_outcomes(path, selector):
     elif selector in ORDER_BATCH_CASES:
         prefix = ("PASS Active march replacement,", "PASS Pursuit ")
         expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
+    elif selector in (ACTIVE_ROSTER_FRESH, "ACTIVE_ROSTER.FreshWatch.8"):
+        seats = selector.rsplit(".", 1)[1]
+        prefix = ("PASS positive damage ", "PASS staged 100 mobile actors, ")
+        fresh = rf"PASS staged 100 mobile actors, {seats} AI seats, tick 1 to 4, " + (
+            r"movement, damage, private reports, replay and worker [0-9A-F]{64}")
+        paid = r"PASS positive damage [1-9][0-9]* after 62 ticks and repair-only rejection\."
+        expected = (paid, fresh) if selector == ACTIVE_ROSTER_FRESH else (fresh,)
     elif selector.startswith("RETAKE.") and suffix in REVIEWED_RETAKE_OUTCOMES:
         prefix = ("PASS seat ", "PASS stripping prevented assembly", "PASS occupied release",
                   "PASS qualified depot", "PASS paid Heavy recovery", "PASS unfunded recovery",
@@ -1773,15 +1818,18 @@ def account_gameplay_timing(reviewed, managed_execution):
         provider = case.get("executionRoot", case["root"]).split("/")[1]
         outcomes = managed_execution.get(provider, {}).get("cases", {})
         if "assertedWith" in case:
-            workspace.require((case["root"], case["predicate"]) == LAND_PAID_TICKET and short_direct
-                              and case["assertedWith"] == LAND_ADMISSION and selector is None,
+            identity = (case["root"], case["predicate"])
+            ticket = case["assertedWith"]
+            land = identity == LAND_PAID_TICKET and short_direct and ticket == LAND_ADMISSION
+            roster = identity == ACTIVE_ROSTER_PAID and eligible and ticket == ACTIVE_ROSTER_FRESH
+            workspace.require(selector is None and (land or roster),
                               "Changed owner of the coupled paid ticket assertion")
             totals["coupledAssertions"] += 1
-            result = outcomes.get(LAND_ADMISSION) if LAND_ADMISSION in partitions else None
+            result = outcomes.get(ticket) if roster or ticket in partitions else None
             execution = result["status"] if result else "not-selected"
             case["execution"] = execution
             totals["coupledAssertionsCovered"] += execution == "passed"
-            case["timing"] = dict(disposition="coupled-assertion", selector=LAND_ADMISSION)
+            case["timing"] = dict(disposition="coupled-assertion", selector=ticket)
             continue
         if "selectors" in case:
             members = case["selectors"]

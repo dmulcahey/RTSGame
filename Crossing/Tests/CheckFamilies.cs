@@ -134,13 +134,14 @@ internal static partial class Checks
         }
         var required = suite switch
         {
+            "ACTIVE_ROSTER" => ActiveCases,
             "FLIGHT_CONTACTS" => FlightContactCases,
             "TRAIL" => TrailCases,
             _ => null
         };
         if (required != null &&
             (families.Length != required.Length || required.Any(f => !families.Contains(f))))
-            throw new InvalidDataException("A flight contact or trail case lost or exchanged its original probe.");
+            throw new InvalidDataException("A case in " + suite + " lost or exchanged its original probe.");
         if (suite is "RIDGE_ROLES" or "SCALE_HARVEST")
         {
             if (IndustrialCases.Any(expected => !families.Contains(expected)) ||
@@ -253,11 +254,14 @@ internal static partial class Checks
                 Reject(suite, cases.Select(c => c == far ? c with { Owner = null } : c).ToArray());
                 ValidateFamilies(suite, cases.Reverse().ToArray());
             }
-            if (suite is "FLIGHT_CONTACTS" or "TRAIL")
+            if (suite is "ACTIVE_ROSTER" or "FLIGHT_CONTACTS" or "TRAIL")
             {
-                var (first, second) = suite == "FLIGHT_CONTACTS"
-                    ? ("dock-approach.seat-0.normal", "dock-approach.seat-0.canted")
-                    : ("DuelChecks.TrailChecks.NorthConvoy.Wide.0", "DuelChecks.TrailChecks.NorthConvoy.Compact.0");
+                var (first, second) = suite switch
+                {
+                    "ACTIVE_ROSTER" => ("HarvestJourney.2", "HarvestJourney.8"),
+                    "FLIGHT_CONTACTS" => ("dock-approach.seat-0.normal", "dock-approach.seat-0.canted"),
+                    _ => ("DuelChecks.TrailChecks.NorthConvoy.Wide.0", "DuelChecks.TrailChecks.NorthConvoy.Compact.0")
+                };
                 var original = cases.Single(c => c.Name == first);
                 var other = cases.Single(c => c.Name == second);
                 Reject(suite, cases.Where(c => c != original).ToArray());

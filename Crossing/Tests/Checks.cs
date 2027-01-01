@@ -72,6 +72,8 @@ internal static partial class Checks
     // branches. They capture only immutable seat numbers, never a live duel.
     private static readonly Family[] TargetCases = DuelChecks.TacticalTargetFamilies().ToArray();
     private static readonly Family[] ScoutCases = DuelChecks.ScoutOrderFamilies().ToArray();
+    private static readonly Family[] ActiveCases =
+        FromProbe(DuelChecks.ActiveRosterChecks, DuelChecks.ActiveRosterFamilies()).ToArray();
     private static readonly Family[] IndustrialCases =
         FromProbe(DuelChecks.IndustrialHarvest, DuelChecks.IndustrialHarvestFamilies()).ToArray();
 
@@ -355,7 +357,8 @@ internal static partial class Checks
         new("CONTENTION_6", Policy.Managed, "movement interface", () => DuelChecks.Contention(6)),
         new("CONTENTION_7", Policy.Managed, "harvest combat", () => DuelChecks.Contention(7)),
         new("WATCH_PRESSURE", Policy.Managed, "movement combat", DuelChecks.WatchPressure),
-        new("ACTIVE_ROSTER", Policy.ExplicitRecorder, "movement combat network interface", DuelChecks.ActiveRosterChecks),
+        new("ACTIVE_ROSTER", Policy.ExplicitRecorder, "movement combat network interface", DuelChecks.ActiveRosterChecks,
+            () => ActiveCases),
         new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", ScaleOpening, () => DuelChecks.OpeningDeliveryFamilies()),
         new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", () => RunFamilies("SCALE_HARVEST"),
