@@ -26,7 +26,51 @@ namespace Crossing
 
         // Only the running case supplies identity. Durable observations are separate
         // from both timing statistics and changeable human-readable diagnostics.
-        internal static void ObserveOutcome(string name, object facts) => timingCase.Value?.Observe(name, facts);
+        internal static void ObserveOutcome(string name, object facts)
+        {
+            if (timingCase.Value is { } active) active.Observe(name, facts);
+            else current.Value?.direct?.Add((name, facts));
+        }
+
+        // A whole-suite command has no family ticket. Collect its actual
+        // delegate owners, and publish only after recording validation.
+        private List<(string Name, object Facts)>? direct;
+        private readonly List<string> directOwners = new();
+
+        private static void WriteObservation(string id, string name, object facts) =>
+            Console.WriteLine("SCENARIO_OBSERVATION " + JsonSerializer.Serialize(
+                new { Schema = 1, CaseId = id, Name = name, Facts = facts }));
+
+        private void Returned(Delegate owner)
+        {
+            if (direct == null) return;
+            var method = owner.Method;
+            directOwners.Add($"{method.DeclaringType!.Name}.{method.Name}");
+        }
+
+        internal static void InvokeOwner<T>(Action<T> test, T arg)
+        {
+            test(arg);
+            current.Value?.Returned(test);
+        }
+
+        internal static void InvokeOwner(Action test, bool probe = false)
+        {
+            if (probe) Probe(test);
+            else test();
+            current.Value?.Returned(test);
+        }
+
+        private void PublishDirect(string key, Action test)
+        {
+            if (direct == null) return;
+            if (directOwners.Count == 0) Returned(test);
+            foreach (var item in direct) WriteObservation(key, item.Name, item.Facts);
+            if (directOwners.Count == 1)
+                WriteObservation(key, "case-complete", new { Owner = directOwners[0], Passed = true });
+            else
+                WriteObservation(key, "case-complete", new { Owners = directOwners, Passed = true });
+        }
 
         internal readonly struct TimingSegment : IDisposable
         {
@@ -94,9 +138,7 @@ namespace Crossing
                 timingCase.Value = this;
             }
 
-            internal void Observe(string name, object facts) =>
-                Console.WriteLine("SCENARIO_OBSERVATION " + JsonSerializer.Serialize(
-                    new { Schema = 1, CaseId = caseId, Name = name, Facts = facts }));
+            internal void Observe(string name, object facts) => WriteObservation(caseId, name, facts);
 
             private void Incomplete(string reason) => Interlocked.CompareExchange(ref gap, reason, null);
 

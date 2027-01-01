@@ -43,7 +43,8 @@ def managed_fixture(project, binary="bin/Checks.dll"):
     inventory = project / "Tools/checkout_inventory.json"
     inventory.parent.mkdir(parents=True, exist_ok=True)
     if not inventory.exists():
-        inventory.write_text(json.dumps({"scenarioNestedRuns": {}, "scenarioInputs": {}}))
+        inventory.write_text(json.dumps({"scenarioNestedRuns": {}, "scenarioInputs": {},
+                                         "managedRoutes": [], "scope": {"portable": []}}))
     catalogue = project / Path(checks.workspace.SITUATION_CATALOGUE).relative_to("Crossing")
     catalogue.parent.mkdir(parents=True)
     catalogue.write_text(json.dumps({"version": 1, "cases": {}}))
@@ -70,7 +71,19 @@ def diagnostic_fixture(out, payload=b"assembly"):
 def suite_completion(folder, key, timing, *, failed=False):
     log = folder / key / "output.log"
     log.parent.mkdir()
-    log.write_text("FAIL deliberate fault\n" if failed else "PASS fixture\n")
+    # The guard-order fixture substitutes execution, including the actual
+    # direct-case declarations expected from successful guarded delegates.
+    owners = {"ROSTER_SCHEMA": "MatchSchema.Check", "SCRATCH": "DuelChecks.ScratchChecks",
+              "ACTOR_COLUMNS": "DuelChecks.ActorColumnsChecks", "WATCH_READBACK": "WatchReadbackChecks.Run",
+              "ACTIVE_SCALE": "DuelChecks.ActiveScaleChecks",
+              "SCENARIO_LIMITS": ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]}
+    text = "PASS fixture\n"
+    if key in owners:
+        owner = owners[key]
+        facts = {"Passed": True, "Owners" if isinstance(owner, list) else "Owner": owner}
+        text += "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=key, Name="case-complete",
+                                                         Facts=facts)) + "\n"
+    log.write_text("FAIL deliberate fault\n" if failed else text)
     row = dict(key=key, args=["suite", key], inputs={}, status=int(failed), pass_lines=int(not failed),
                recorded=[], native=False, log=checks.scenario.digest(log), output=str(log), timing=timing)
     if failed:
@@ -704,7 +717,8 @@ case "$1" in
     fi
     [[ "$2" == WATCH_READBACK ]]
     if [[ "$fault" != missing-readback ]]; then
-      echo 'PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown'
+      echo 'Cosmetic Watch readback diagnostic'
+      echo 'SCENARIO_OBSERVATION {"Schema":1,"CaseId":"WATCH_READBACK","Name":"case-complete","Facts":{"Owner":"WatchReadbackChecks.Run","Passed":true}}'
     fi;;
   fixture)
     [[ "$*" == "fixture checkout --output $cases" ]]

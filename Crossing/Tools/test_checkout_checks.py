@@ -1279,7 +1279,7 @@ class Dispatch(unittest.TestCase):
 
     def check_portable_gameplay_outcomes(self, portable):
         reviewed_root = "case:public/DEMO/Reviewed"
-        exact_root = "case:public/DEMO/Exact"
+        exact_root = "case:public/ROSTER_SCHEMA/MatchSchema.Check"
         held_root = "case:public/OFFICIAL/Full"
         held_opening = "case:r55/official-opening"
         ordinary_opening = "case:r55/ordinary-opening"
@@ -1287,16 +1287,17 @@ class Dispatch(unittest.TestCase):
         original = dict(original=True, admission="ordinary", provider="DEMO")
         case = dict(root=reviewed_root, predicate="delivery", selector="DEMO.Deliver", execution="passed")
         draws = ("DEMO.Open.0", "DEMO.Fog.0")
-        exact = "DIRECT.Exact"
+        exact = "ROSTER_SCHEMA.MatchSchema.Check"
         gameplay = dict(
             caseBindings=[case, dict(case, predicate="recovery", selector="DEMO.Recover")],
             supplemental=dict(caseBindings=[]),
             dispatchCoverage=dict(routes={
                 reviewed_root: dict(original, cataloguedSelectors=["DEMO.Deliver", "DEMO.Recover", *draws]),
-                exact_root: dict(original, provider="DIRECT", cataloguedSelectors=[], cataloguedAggregateOwner=exact),
+                exact_root: dict(original, provider="ROSTER_SCHEMA", cataloguedSelectors=[],
+                                 cataloguedAggregateOwner=exact),
                 held_root: dict(original, admission="official-aggregate-held", cataloguedSelectors=[]),
             }, execution={"DEMO": dict(cases={selector: dict(status="passed") for selector in draws}),
-                          "DIRECT": dict(cases={exact: dict(status="passed")})}),
+                          "ROSTER_SCHEMA": dict(cases={exact: dict(status="passed")})}, directReaders=[exact]),
             openingCoverage=dict(templates={
                 held_opening: dict(state="official-held"),
                 ordinary_opening: dict(state="partition-executed", assertions=[opening_assertion]),
@@ -1306,6 +1307,15 @@ class Dispatch(unittest.TestCase):
                               (ordinary_opening, opening_assertion), *((reviewed_root, draw) for draw in draws)})
         self.assertEqual(checkout.portable_gameplay_outcomes(gameplay, portable, required=required),
                          dict.fromkeys(required, "passed"))
+
+        no_reader = deepcopy(gameplay)
+        del no_reader["dispatchCoverage"]["directReaders"]
+        self.assertEqual(checkout.portable_gameplay_outcomes(no_reader, portable)[exact_root, ""], "unsupported")
+        with self.assertRaisesRegex(ValueError, r"Incomplete portable gameplay.*ROSTER_SCHEMA/MatchSchema\.Check"):
+            checkout.portable_gameplay_outcomes(no_reader, portable, required=required)
+        missing_direct = deepcopy(gameplay)
+        missing_direct["dispatchCoverage"]["execution"]["ROSTER_SCHEMA"]["cases"].clear()
+        self.assertEqual(checkout.portable_gameplay_outcomes(missing_direct, portable)[exact_root, ""], "incomplete")
 
         missing_draw = deepcopy(gameplay)
         del missing_draw["dispatchCoverage"]["execution"]["DEMO"]["cases"][draws[1]]
@@ -1328,9 +1338,9 @@ class Dispatch(unittest.TestCase):
             elif problem == "unsupported opening":
                 damaged["openingCoverage"]["templates"][ordinary_opening]["state"] = "instance-coverage-unknown"
             elif problem == "missing exact case":
-                dispatch["execution"]["DIRECT"]["cases"].clear()
+                dispatch["execution"]["ROSTER_SCHEMA"]["cases"].clear()
             else:
-                dispatch["execution"]["DIRECT"]["cases"] = {"DIRECT": dict(status="passed")}
+                dispatch["execution"]["ROSTER_SCHEMA"]["cases"] = {"ROSTER_SCHEMA": dict(status="passed")}
             with self.subTest(problem=problem), self.assertRaisesRegex(
                     ValueError, "Incomplete portable gameplay case or assertion|Duplicate portable gameplay assertion"):
                 checkout.portable_gameplay_outcomes(damaged, portable, required=required)
@@ -1497,51 +1507,52 @@ class Dispatch(unittest.TestCase):
             checkout.opening_inventory(damaged, checkout.scenario.OPENING_SUITES)
 
     def check_contention_evidence(self, catalogue):
-        details = (
-            "lens=cut near=4.5 far=123.8",
-            "cutterX=-12000 cutterY=13000 spacing=6000",
-            "impactX=-39250 impactY=9100",
-            "depotX=-4300 depotY=-1200",
-            "heldFrom=0 authority=18 retired=3 events=15 outcomes=2 ack=1 channel=memory",
-            "lens=zoom near=3,3 far=140,5",
-            "aiSteps=2 delivered=102 staged=70",
-        )
-        for pair, detail in enumerate(details, 1):
+        review = catalogue["reviewedGameplayDue"]["contentionReadback"]
+        work = ((3, 1), (2, 1), (2, 8), (1, 32), (21, 10), (32, 3), (2, 70))
+        for pair, (peak, other) in enumerate(work, 1):
             shifted = pair in (3, 4, 7)
-            provider = "CONTENTION_" + str(pair)
-            log = self.folder / (provider + ".log")
-            same_archive, different_archive, opening, state = "A" * 64, "B" * 64, "C" * 64, "D" * 64
-            seed = "68231" if pair in (2, 7) else "reference"
-            same = (f"CONTROL pair={pair} mode=same map=AB123456 seed={seed} peak=2 other=2 through=20 "
-                    "peakCount=10 otherCount=3 deliveries=4 lastDamage=-1 pendingEnd=0 backlog=0 "
-                    "drain=-1 quiet=10 payloadBytes=0 stateBytes=11520 recordingBytes=280 "
-                    "producerAllocated=-1 nestedAllocated=-1 producerMaxTick=-1 nestedMaxTick=-1 "
-                    f"heapStart=25000000 heapHigh=28000000 hash={state} archive={same_archive} {detail}\n")
-            archive = different_archive if shifted else same_archive
-            later = same.replace("mode=same", "mode=offset").replace("other=2", "other=8").replace(same_archive, archive)
-            passed = (f"PASS pair={pair} firstDifferentTick={2 if shifted else -1} "
-                      f"intentional={shifted} controls=19 commonOpening={opening}\n")
-            results = {provider: {"evidence": str(log)}}
-            log.write_text(later + same + passed)
-            self.assertEqual(checkout.verify_non_suite(self.folder, results, {}, {}, catalogue), {})
-            sample = f"PASS pair={pair} repeats=4 warmups=1 measured=False\n"
-            for mode in (sample, sample.replace("False", "True")):
-                log.write_text(same + later + mode + passed)
-                self.assertEqual(checkout.verify_non_suite(self.folder, results, {}, {}, catalogue), {})
-            for damaged in (same + passed, same + same + passed,
-                            same + later + sample, same + later + sample + sample + passed,
-                            same + later + passed + passed, same + later + passed + sample,
-                            same + later.replace("other=8", "other=7") + passed,
-                            same + later.replace("through=20", "through=19") + passed,
-                            same + later.replace(f"hash={state}", f"hash={state} hash={state}") + passed,
-                            same + later.replace(f"archive={archive}", f"archive={opening} archive={archive}") + passed,
-                            same + later.replace(detail, f"{detail} archive={archive}") + passed,
-                            same + later.replace(detail, "malformed") + passed,
-                            same + later + passed.replace("controls=19", "controls=18"),
-                            same + later.replace(archive, same_archive if shifted else different_archive) + passed):
-                log.write_text(damaged)
-                with self.assertRaisesRegex(ValueError, "changed original Contention outcomes"):
-                    checkout.verify_non_suite(self.folder, results, {}, {}, catalogue)
+            provider = f"CONTENTION_{pair}"
+            log = self.folder / f"{provider}.log"
+            same = dict(Map="AB123456", Seed=68231 if pair in (2, 7) else None, PeakTick=2, OtherTick=2,
+                        ThroughTick=20, PeakCount=peak, OtherCount=other, EventCount=4, Backlog=other if pair == 5 else 0,
+                        PendingEnd=0, DrainTick=2 if pair == 5 else -1, QuietTicks=10, OpeningFingerprint="A" * 64,
+                        PlayerInputsFingerprint="B" * 64, StateFingerprint="C" * 64, ArchiveFingerprint="D" * 64,
+                        ReplayFramesVerified=19)
+            later = dict(same, OtherTick=8, DrainTick=8 if pair == 5 else -1,
+                         ArchiveFingerprint=("E" if shifted else "D") * 64)
+            facts = dict(Pair=pair, FrameCount=19, FirstDifferentTick=2 if shifted else -1,
+                         IntentionalShift=shifted, Same=same, Offset=later)
+
+            def observation(name, values, case=provider):
+                return "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=case, Name=name, Facts=values)) + "\n"
+
+            complete = observation("case-complete", dict(Owner="DuelChecks.Contention", Passed=True))
+            evidence = observation("ContentionMatch", facts)
+
+            def verify(raw, expected=None):
+                log.write_text(raw)
+                checkout.verify_contention_readback(log, provider, review, expected=expected or workspace.sha(log))
+
+            with self.subTest(pair=pair):
+                verify(evidence + complete)
+                verify("CONTROL unrelated words\nPASS renamed diagnostic\n" + evidence + complete)
+                for raw in (complete, evidence, complete + evidence, evidence * 2 + complete, evidence + complete * 2,
+                            evidence + observation("case-complete", dict(Owner="Other.Contention", Passed=True)),
+                            evidence + observation("case-complete", dict(Owner="DuelChecks.Contention", Passed=False)),
+                            observation("ContentionMatch", facts, "CONTENTION_9") + complete):
+                    with self.assertRaises(ValueError):
+                        verify(raw)
+                for field, value in (("OtherTick", 7), ("ThroughTick", 19), ("ReplayFramesVerified", 18),
+                                     ("OpeningFingerprint", "F" * 64), ("PlayerInputsFingerprint", "F" * 64),
+                                     ("StateFingerprint", "not-a-fingerprint"), ("PendingEnd", True),
+                                     ("ArchiveFingerprint", ("D" if shifted else "E") * 64)):
+                    with self.subTest(field=field), self.assertRaises(ValueError):
+                        changed = dict(facts, Offset=dict(later, **{field: value}))
+                        verify(observation("ContentionMatch", changed) + complete)
+                with self.assertRaises(ValueError):
+                    verify(observation("ContentionMatch", dict(facts, IntentionalShift=not shifted)) + complete)
+                with self.assertRaises(ValueError):
+                    verify(evidence + complete, expected="0" * 64)
 
     def check_action_query_ticket_join(self, catalogue):
         provider = "ACTION_QUERY"
@@ -1726,17 +1737,53 @@ class Dispatch(unittest.TestCase):
         # denial when the outer result and its log still look successful.
         with self.assertRaises((ValueError, OSError)):
             joined("scenario-examples")
-        with self.assertRaisesRegex(ValueError, "scenario example output"):
+        with self.assertRaisesRegex(ValueError, "direct result"):
             joined("SAVE_HOST")
+        def observation(name, facts, case="SAVE_HOST"):
+            return "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=case, Name=name, Facts=facts)) + "\n"
+
         witness = ("PASS held private save, terminal replay and developer capture, exact readbacks, "
                    "shared deadline, late refusal, full disk and EOF\n")
-        self.log.write_text(witness)
-        self.assertEqual(joined("SAVE_HOST"), {
-            key: "passed" if binding["provider"] == "SAVE_HOST" else "not-selected"
-            for key, binding in routes.items()})
-        self.log.write_text(witness * 2)
-        with self.assertRaisesRegex(ValueError, "scenario example output"):
+        rows = []
+        for mode, exit_state, request, replay, capture, warning, entries in (
+                ("recover", "Exited", "Confirmed", "Confirmed", "None", False, 2),
+                ("timeout", "Escalated", "Unconfirmed", "Unconfirmed", "None", True, 0),
+                ("replay", "Escalated", "None", "Unconfirmed", "None", True, 0),
+                ("full", "Exited", "Failed", "Failed", "None", True, 0),
+                ("exit", "Exited", "Unconfirmed", "None", "None", True, 0),
+                ("refuse", "Exited", "Failed", "None", "None", True, 0),
+                ("developer", "Exited", "None", "None", "Confirmed", False, 1)):
+            rows.append(observation("Storage/" + mode, dict(Exit=exit_state, Request=request, Replay=replay,
+                                      Capture=capture, Warning=warning, Entries=entries)))
+        completion = observation("case-complete", dict(Owner="SaveHostChecks.Run", Passed=True))
+        valid = "".join(rows) + completion
+
+        def deliver(text, provider="SAVE_HOST"):
+            self.log.write_text(text)
+            offered["log"] = workspace.sha(self.log)
+            return joined(provider)
+
+        for body in (valid, "PASS harmless wording change\n" + valid):
+            self.assertEqual(deliver(body), {
+                key: "passed" if binding["provider"] == "SAVE_HOST" else "not-selected"
+                for key, binding in routes.items()})
+        self.log.write_text(valid)
+        with self.assertRaisesRegex(ValueError, "direct result"):
             joined("SAVE_HOST")
+        for bad in ("", completion, valid[:-len(completion)], "".join(rows[:-1]) + completion,
+                    rows[0] + valid, valid.replace("Escalated", "Exited", 1), valid.replace("SaveHostChecks.Run", "Other.Run"),
+                    valid.replace("SAVE_HOST", "HISTORY_HOST", 1), valid.replace("true", "1")):
+            with self.assertRaises(ValueError):
+                deliver(witness + bad)
+        self.assertTrue(checkout.scenario.suite_policy("OfficialSuites").isdisjoint(
+            checkout.scenario.direct_owners(catalogue)))
+        owners = ["DuelChecks.DetectorService", "DuelChecks.Woodland", "DuelChecks.BrokenSupply"]
+        def bundle(values):
+            return observation("case-complete", dict(Owners=values, Passed=True), "TACTICS")
+        deliver(bundle(owners), "TACTICS")
+        for missing in (owners[:-1], owners + owners[:1], owners[::-1]):
+            with self.assertRaises(ValueError):
+                deliver(bundle(missing), "TACTICS")
         offered["evidence"] = str(self.root / "old" / self.log.name)
         with self.assertRaisesRegex(ValueError, "Foreign scenario"):
             joined("scenario-examples")

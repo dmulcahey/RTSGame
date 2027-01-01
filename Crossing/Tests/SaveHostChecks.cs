@@ -111,6 +111,13 @@ internal static partial class NetworkChecks
                 finally { Environment.SetEnvironmentVariable(DuelSession.DeveloperRecordingDirectory,prior); }
             }
             using var session=Start();
+            void ObserveRetirement() => Scenario.ObserveOutcome("Storage/" + mode, new
+            {
+                Exit = session.HostExit.ToString(), Request = session.RequestState.ToString(),
+                Replay = session.ReplayState.ToString(), Capture = session.CaptureState.ToString(),
+                Warning = session.RetirementWarning.Length > 0,
+                Entries = developer ? Directory.GetFiles(folder, "*.rcm").Length : library.List().Length
+            });
             void WaitForExtension(Task stop)
             {
                 Wait(()=>session.HostGraceMs>DuelSession.RecordingGraceMs || stop.IsCompleted,"No private drain extension");
@@ -156,6 +163,7 @@ internal static partial class NetworkChecks
                         session.RequestState==DuelSession.WriteState.Failed &&
                         session.ReplayState==DuelSession.WriteState.None && session.RetirementWarning.Length>0 &&
                         library.List().Length==0,"Silenced a manual refusal between poll and retirement");
+                    ObserveRetirement();
                     continue;
                 }
                 if (mode!="exit")
@@ -189,6 +197,7 @@ internal static partial class NetworkChecks
                         session.CaptureState==DuelSession.WriteState.Confirmed && session.ReplayState==DuelSession.WriteState.None &&
                         session.HostExit==ServerProcess.Exit.Exited && session.HostGraceMs>DuelSession.RecordingGraceMs &&
                         session.RetirementWarning=="","Failed to drain a developer-only capture");
+                    ObserveRetirement();
                     continue;
                 }
                 if (mode=="recover")
@@ -271,6 +280,7 @@ internal static partial class NetworkChecks
                         library.List().Length==0,$"Incorrect {mode} retirement {session.HostExit} " +
                         $"{session.RequestState} / {session.ReplayState} / {session.RetirementWarning}");
                 }
+                ObserveRetirement();
             }
             finally
             {

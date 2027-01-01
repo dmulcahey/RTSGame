@@ -1031,6 +1031,8 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
                       "Unbound managed case expansion or dynamic input")
     return dict(originalRoutes=len(frozen), supplementalRoutes=len(rows) - len(frozen),
                 cataloguedSelectors=len(selector_owners), routes=rows,
+                directReaders=sorted(f"{provider}.{name}" for provider, names in scenario.direct_owners(catalogue).items()
+                                     for name in names),
                 originalRoutesWithoutReviewedPredicates=unreviewed,
                 originalRoutesWithoutCataloguedSelectors=sorted(root for root in frozen
                                                                 if not rows[root]["cataloguedSelectors"]),
@@ -1187,54 +1189,14 @@ def verify_migrated_cases(jobs, catalogue, provider):
                       f"Compiled cases differ from the original managed case bindings for {provider}")
 
 
-def verify_contention_readback(path, provider, review):
+def verify_contention_readback(path, provider, review, expected=None):
     pair = int(provider.removeprefix("CONTENTION_"))
-    steps, offset = review["stepsPerArm"], review["offsetTicks"]
-    shifted = pair in review["shiftedPairs"]
-    lines = path.read_text().splitlines()
-    # The producer appends one pair-specific Detail after its two digests.
-    # Keep each field single and typed, including the diagnostic suffix.
-    distance = r"[0-9]+(?:[.,][0-9]+)?(?:[Ee][+-]?[0-9]+)?"
-    details = {
-        1: rf"lens=cut near={distance} far={distance}",
-        2: r"cutterX=-?[0-9]+ cutterY=-?[0-9]+ spacing=[0-9]+",
-        3: r"impactX=-?[0-9]+ impactY=-?[0-9]+",
-        4: r"depotX=-?[0-9]+ depotY=-?[0-9]+",
-        5: r"heldFrom=0 authority=[0-9]+ retired=[0-9]+ events=[0-9]+ outcomes=[0-9]+ ack=[0-9]+ channel=memory",
-        6: rf"lens=zoom near={distance} far={distance}",
-        7: r"aiSteps=[0-9]+ delivered=[0-9]+ staged=[0-9]+",
-    }
-    control = re.compile(
-        rf"CONTROL pair={pair} mode=(?P<mode>same|offset) map=(?P<map>[0-9A-F]{{8}}) "
-        r"seed=(?P<seed>reference|-?[0-9]+) peak=(?P<peak>[0-9]+) other=(?P<other>[0-9]+) "
-        r"through=(?P<through>[0-9]+) peakCount=(?P<peakCount>[1-9][0-9]*) "
-        r"otherCount=(?P<otherCount>[1-9][0-9]*) deliveries=(?P<deliveries>[0-9]+) "
-        r"lastDamage=-?[0-9]+ pendingEnd=0 backlog=(?P<backlog>[0-9]+) drain=-?[0-9]+ quiet=[0-9]+ "
-        r"payloadBytes=[0-9]+ stateBytes=[0-9]+ recordingBytes=[0-9]+ producerAllocated=-?[0-9]+ "
-        r"nestedAllocated=-?[0-9]+ producerMaxTick=-?[0-9]+ nestedMaxTick=-?[0-9]+ "
-        r"heapStart=[0-9]+ heapHigh=[0-9]+ hash=[0-9A-F]{64} archive=(?P<archive>[0-9A-F]{64}) "
-        + details[pair])
-    controls = [control.fullmatch(line) for line in lines if line.startswith("CONTROL pair=")]
-    passes = [line for line in lines if line.startswith("PASS pair=")]
-    reason = f"Missing or changed original Contention outcomes for {provider}"
-    # SamplePair can also report its rehearsal. It never substitutes for
-    # the functional verdict and cannot grant timing credit here.
-    if len(passes) == 2 and re.fullmatch(
-            rf"PASS pair={pair} repeats=[1-9][0-9]* warmups=1 measured=(?:False|True)", passes[0]):
-        passes = passes[1:]
-    workspace.require(len(controls) == 2 and all(controls) and len(passes) == 1, reason)
-    arms = {match["mode"]: match for match in controls}
-    workspace.require(arms.keys() == {"same", "offset"}, reason)
-    same, later = arms["same"], arms["offset"]
-    peak = int(same["peak"])
-    matched = ("map", "seed", "peak", "through", "peakCount", "otherCount", "deliveries", "backlog")
-    workspace.require(all(same[field] == later[field] for field in matched)
-                      and int(same["other"]) == peak and int(later["other"]) == peak + offset
-                      and int(same["through"]) == peak + steps - 1
-                      and (same["archive"] != later["archive"]) == shifted
-                      and re.fullmatch(rf"PASS pair={pair} firstDifferentTick={peak if shifted else -1} "
-                                       rf"intentional={shifted} controls={steps} commonOpening=[0-9A-F]{{64}}", passes[0]),
-                      reason)
+    claims = {}
+    evidence, _, _ = scenario.case_log(path, claims=claims)
+    reviewed = dict(stepsPerArm=review["stepsPerArm"], offsetTicks=review["offsetTicks"],
+                    shifted=pair in review["shiftedPairs"])
+    workspace.require(claims == {provider: reviewed} and (expected is None or evidence["log"] == expected),
+                      f"Missing or changed original Contention outcomes for {provider}")
 
 
 def verify_reviewed_roster_outcomes(path, selector, expected=None):
@@ -1920,12 +1882,22 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
         log = Path(results["scenario-examples"]["evidence"])
         workspace.require(log.parent == folder, "Foreign scenario examples invocation")
         checks.verify_examples(log.with_suffix("") / "examples", complete=True)
-    if "SAVE_HOST" in results:
-        log = Path(results["SAVE_HOST"]["evidence"])
-        workspace.require(log.is_relative_to(folder), "Foreign save-host invocation")
-        checks.example_log(folder, str(log.relative_to(folder)),
-                           "PASS held private save, terminal replay and developer capture, exact readbacks, "
-                           "shared deadline, late refusal, full disk and EOF")
+    for provider, owners in scenario.direct_owners(catalogue).items():
+        if provider not in results or provider.startswith("CONTENTION_"):
+            continue
+        row = results[provider]
+        log = Path(row["evidence"])
+        workspace.require(log.is_relative_to(folder), f"Foreign direct invocation for {provider}")
+        claims = {}
+        evidence, errors, _ = scenario.case_log(log, claims=claims)
+        workspace.require(claims == {provider: tuple(owners)} and row.get("status") == 0
+                          and evidence["log"] == row.get("log")
+                          and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
+                          f"Missing or changed direct result for {provider}")
+        if managed_execution is not None:
+            managed_execution[provider] = dict(workerWidthLimit=1, cases={
+                f"{provider}.{name}": dict(status="passed", resourceClass=catalogue["inventory"][provider]["provider"],
+                                           timing=None) for name in owners})
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
@@ -2015,7 +1987,11 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     for root in review["wholeShortDirect"]:
         provider = root.split("/")[1]
         if provider in results:
-            verify_contention_readback(Path(results[provider]["evidence"]), provider, review["contentionReadback"])
+            row = results[provider]
+            log = Path(row["evidence"])
+            workspace.require(log.is_relative_to(folder) and row["status"] == 0 and row.get("log"),
+                              f"Foreign or failed Contention invocation for {provider}")
+            verify_contention_readback(log, provider, review["contentionReadback"], row["log"])
             verified_whole.add(provider)
     if reviewed is not None:
         reports = (reviewed, reviewed["supplemental"]) if "supplemental" in reviewed else (reviewed,)
@@ -2150,6 +2126,7 @@ def editor_plan(catalogue, project):
 def portable_gameplay_outcomes(gameplay, portable_scope, *, required=None):
     """Account for original cases and their known assertions independently of provider exits."""
     coverage = gameplay["dispatchCoverage"]
+    direct_readers = set(coverage.get("directReaders", ()))
     outcomes, reviewed_roots, represented = {}, set(), {}
     for review in (gameplay, gameplay["supplemental"]):
         for case in review["caseBindings"]:
@@ -2179,7 +2156,8 @@ def portable_gameplay_outcomes(gameplay, portable_scope, *, required=None):
         if not selectors and root not in reviewed_roots:
             # A declared whole owner needs its own case result, even if the provider runs it in an aggregate.
             direct = route.get("cataloguedAggregateOwner")
-            outcomes[root, ""] = cases.get(direct, {}).get("status", "incomplete") if direct else "unsupported"
+            outcomes[root, ""] = (cases.get(direct, {}).get("status", "incomplete")
+                                  if direct and direct in direct_readers else "unsupported")
 
     for identity, opening in gameplay["openingCoverage"]["templates"].items():
         if opening["state"] != "official-held":

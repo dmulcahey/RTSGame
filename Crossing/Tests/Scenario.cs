@@ -166,10 +166,16 @@ namespace Crossing
                 // their isolated player and developer directories themselves.
                 else if (Checks.Resolve(key).Recording == Checks.Policy.Host)
                     scope.native = new NativeCapture();
+                if (key != null && Checks.Resolve(key).Families == null &&
+                    !Checks.OfficialSuites.Split(' ').Contains(key)) scope.direct = new();
                 test();
                 using var timing = TimingVerification();
                 scope.Finish();
-                if (key != null) scope.native?.PublishEvidence();
+                if (key != null)
+                {
+                    scope.native?.PublishEvidence();
+                    scope.PublishDirect(key, test);
+                }
                 if (scope.suite != null) completed.Value?.Invoke(scope.suite, title);
             }
             catch (Exception error)

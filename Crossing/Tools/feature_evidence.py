@@ -827,3 +827,75 @@ def verify_roster_outcomes(selector, observations, result):
         facts(ready, HeldTick=0, Tick=1, ActiveMask=0b1101, AllActiveSeatsReady=True, SeatCount=4,
               Participant=True, RetiredActive=False, RestoredTick=1)
     return {"observations": len(observations)}
+
+
+def verify_direct_outcomes(provider, owners, observations):
+    """A returned suite certifies exactly the delegate(s) which ran."""
+    reason = f"Missing or substituted direct verdict for {provider}"
+    require(owners and observations and observations[-1][0] == "case-complete", reason)
+    end = observations[-1][1]
+    owner = {"Owner": owners[0]} if len(owners) == 1 else {"Owners": list(owners)}
+    verify_probe_facts(end, provider, Passed=True, **owner)
+    outcomes = observations[:-1]
+    if provider.startswith("CONTENTION_"):
+        return verify_contention(provider, outcomes)
+    if provider == "SAVE_HOST":
+        # Each actual host exit follows its own request and recording policy.
+        expected = {
+            "recover": ("Exited", "Confirmed", "Confirmed", "None", False, 2),
+            "timeout": ("Escalated", "Unconfirmed", "Unconfirmed", "None", True, 0),
+            "replay": ("Escalated", "None", "Unconfirmed", "None", True, 0),
+            "full": ("Exited", "Failed", "Failed", "None", True, 0),
+            "exit": ("Exited", "Unconfirmed", "None", "None", True, 0),
+            "refuse": ("Exited", "Failed", "None", "None", True, 0),
+            "developer": ("Exited", "None", "None", "Confirmed", False, 1),
+        }
+        rows = probe_observations(outcomes, provider, *("Storage/" + mode for mode in expected))
+        for row, (exit_state, request, replay, capture, warning, entries) in zip(rows, expected.values(), strict=True):
+            verify_probe_facts(row, provider, Exit=exit_state, Request=request, Replay=replay, Capture=capture,
+                               Warning=warning, Entries=entries)
+    else:
+        require(not outcomes, reason)
+    return tuple(owners)
+
+
+def verify_contention(selector, observations):
+    reason = f"Missing or changed original Contention outcomes for {selector}"
+    match = re.fullmatch(r"CONTENTION_([1-7])", selector)
+    require(match is not None, reason)
+    pair = int(match[1])
+    facts, = probe_observations(observations, selector, "ContentionMatch")
+    verify_probe_facts(facts, selector, Pair=pair, FrameCount=positive_int, FirstDifferentTick=int,
+                       IntentionalShift=bool, Same=dict, Offset=dict)
+
+    def fingerprint(value):
+        return type(value) is str and re.fullmatch(r"[0-9A-F]{64}", value) is not None
+
+    same, later = facts["Same"], facts["Offset"]
+    steps = facts["FrameCount"]
+    for arm in (same, later):
+        verify_probe_facts(arm, selector, Map=str, Seed=lambda value: value is None or type(value) is int,
+                           PeakTick=positive_int, OtherTick=positive_int, ThroughTick=positive_int,
+                           PeakCount=positive_int, OtherCount=positive_int, EventCount=nonnegative_int,
+                           Backlog=nonnegative_int, PendingEnd=0, DrainTick=int, QuietTicks=nonnegative_int,
+                           OpeningFingerprint=fingerprint, PlayerInputsFingerprint=fingerprint,
+                           StateFingerprint=fingerprint, ArchiveFingerprint=fingerprint, ReplayFramesVerified=steps)
+        require(re.fullmatch(r"[0-9A-F]{8}", arm["Map"])
+                and arm["ThroughTick"] - arm["PeakTick"] + 1 == steps
+                and 10 <= arm["QuietTicks"] <= arm["ThroughTick"] - arm["OtherTick"] - (2 if pair == 6 else 0)
+                and arm["DrainTick"] == (arm["OtherTick"] if pair == 5 else -1), reason)
+
+    matched = ("Map", "Seed", "PeakTick", "ThroughTick", "PeakCount", "OtherCount", "EventCount", "Backlog",
+               "OpeningFingerprint", "PlayerInputsFingerprint")
+    peak_tick = same["PeakTick"]
+    offset = later["OtherTick"] - peak_tick
+    shifted = same["ArchiveFingerprint"] != later["ArchiveFingerprint"]
+    require(all(same[key] == later[key] for key in matched) and same["OtherTick"] == peak_tick
+            and 0 < offset < steps and facts["IntentionalShift"] == shifted
+            and facts["FirstDifferentTick"] == (peak_tick if shifted else -1)
+            and (shifted or same["StateFingerprint"] == later["StateFingerprint"]), reason)
+    peak, other = same["PeakCount"], same["OtherCount"]
+    work = (peak >= 3 and other == 1, (peak, other) == (2, 1), (peak, other) == (2, 8),
+            (peak, other) == (1, 32), peak > 20, peak >= 32 and other == 3, (peak, other) == (2, 70))
+    require(work[pair - 1], reason)
+    return dict(stepsPerArm=steps, offsetTicks=offset, shifted=shifted)

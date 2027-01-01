@@ -774,9 +774,13 @@ def example_log(cases, name, expected):
 
 def verify_example_commands(cases):
     """Independently read the ordinary command evidence from this examples invocation."""
+    claims = {}
+    _, errors, _ = scenario.case_log(workspace.input_path(cases, "suite.log"), claims=claims)
+    workspace.require(set(claims) == {"WATCH_READBACK"}
+                      and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
+                      "Missing or substituted Watch readback in this workflow")
     for name, expected in (
         ("help.txt", "batch --out NEW_FOLDER"),
-        ("suite.log", "PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown"),
         ("invalid-suite.log", "Unknown scenario suite"),
         ("refuse-produced-watch.log", "Changed menu recording before replay"),
         ("refuse-produced-solo.log", "Changed menu recording before replay"),

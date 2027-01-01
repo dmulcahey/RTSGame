@@ -2732,6 +2732,39 @@ def observe_line(line, observations):
         raise ValueError("Invalid scenario observation") from error
 
 
+def direct_owners(catalogue):
+    """Use the existing checkout declarations for nonpartitioned local cases."""
+    owners = {}
+    for root, provider, owner, _, admission, _ in catalogue["managedRoutes"]:
+        if (provider in RECORDED_CASE_SUITES or provider in OPENING_SUITES
+                or provider in ("ACTION_QUERY", "SHARED_ROUTE", "RECORDED_PAIR")
+                or admission not in catalogue["scope"]["portable"]):
+            continue
+        if root == f"case:public/{provider}/{owner}" or provider.startswith("CONTENTION_"):
+            names = owners.setdefault(provider, [])
+            if owner in names:
+                raise ValueError(f"Duplicate direct declaration for {provider}")
+            names.append(owner)
+    return owners
+
+
+@lru_cache(maxsize=1)
+def direct_catalogue(source):
+    from workspace import unique
+    return direct_owners(json.loads(source, object_pairs_hook=unique))
+
+
+def current_direct_owners():
+    path = PROJECT / SCENARIO_SOURCE_INDEX
+    require_case_file(path)
+    return direct_catalogue(path.read_bytes())
+
+
+def require_direct_result(args, claims):
+    if len(args) > 1 and args[0] == "suite" and args[1] in current_direct_owners() and args[1] not in claims:
+        raise ValueError(f"Missing returned suite assertion for {args[1]}")
+
+
 def assertion_results(metrics, observations, diagnostics, boundaries, claims=None):
     from feature_evidence import observed_case, verify_observations
     # Compare typed facts only for owners with reconciled assertion sets.
@@ -2753,8 +2786,23 @@ def assertion_results(metrics, observations, diagnostics, boundaries, claims=Non
         else:
             results.extend(diagnostics[first:through])
         first = through
-    if any(owner not in seen for owner, _ in observations):
-        raise ValueError("Substituted scenario observation")
+    pending = {owner for owner, _ in observations if owner not in seen}
+    if pending:
+        from feature_evidence import verify_direct_outcomes
+        if len(pending) != 1:
+            raise ValueError("Substituted scenario observation")
+        provider, = pending
+        facts = [(name, data) for (owner, name), data in observations.items() if owner == provider]
+        owners = current_direct_owners().get(provider)
+        if not owners:
+            raise ValueError("Substituted scenario observation")
+        claim = verify_direct_outcomes(provider, owners, facts)
+        if claims is not None:
+            claims[provider] = claim
+        results.append(fingerprint((provider, facts)))
+        # Direct tests have no timing family boundary. Their diagnostics
+        # are not assertion counts or input to serial/parallel equivalence.
+        first = len(diagnostics)
     results.extend(diagnostics[first:])
     return results
 
@@ -2799,7 +2847,10 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
 
 
 def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
-    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts)
+    claims = {}
+    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims)
+    if not result.get("status") and "ticket" not in result and "tickets" not in result:
+        require_direct_result(result.get("args", ()), claims)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
     if not same_timing(result, evidence) or any(result.get(key) != value for key, value in evidence.items()):
@@ -3005,7 +3056,14 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
 def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False):
     log = folder / "output.log"
     hosts = []
-    evidence, errors, tail = case_log(log, hosts=hosts)
+    claims = {}
+    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims)
+    if not code and not fragment:
+        try:
+            require_direct_result(args, claims)
+        except ValueError as error:
+            errors.insert(0, str(error))
+            code = 1
     key = fragment["key"] if fragment else row["key"]
     marker = next((line for line in errors if line.startswith(PRIMARY_FAILURE)), None)
     issue = None

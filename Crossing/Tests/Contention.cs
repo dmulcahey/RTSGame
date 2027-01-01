@@ -31,8 +31,14 @@ namespace Crossing
             internal string Archive = "";
             internal long HeapStart, HeapHigh;
             internal int Payload, Drain;
+            internal ArmFacts? Facts;
             internal readonly List<(int tick,int cursor,byte[] state,byte[] west,byte[] east)> Frames = new();
         }
+
+        private sealed record ArmFacts(string Map, int? Seed, int PeakTick, int OtherTick, int ThroughTick,
+            int PeakCount, int OtherCount, int EventCount, int Backlog, int PendingEnd, int DrainTick, int QuietTicks,
+            string OpeningFingerprint, string PlayerInputsFingerprint, string StateFingerprint,
+            string ArchiveFingerprint, int ReplayFramesVerified);
 
         internal static void Contention(int pair)
         {
@@ -56,8 +62,14 @@ namespace Crossing
             });
             Require(shifted ? drift == 0 : drift < 0, $"Pair {pair} unexpected cross-arm drift at index {drift}");
             if (mode.HasValue) SamplePair(pair,same,offset,mode.Value,survey);
-            Console.WriteLine($"PASS pair={pair} firstDifferentTick={(drift<0 ? -1 : same.Frames[drift].tick)} " +
-                $"intentional={shifted} controls={same.Frames.Count} commonOpening={RecordedMatch.Hex(MatchRecording.Fingerprint(same.Opening))}");
+            int firstDifferentTick = drift < 0 ? -1 : same.Frames[drift].tick;
+            Scenario.ObserveOutcome("ContentionMatch", new
+            {
+                Pair = pair, FrameCount = same.Frames.Count, FirstDifferentTick = firstDifferentTick,
+                IntentionalShift = shifted, Same = same.Facts, Offset = offset.Facts
+            });
+            Console.WriteLine($"PASS pair={pair} firstDifferentTick={firstDifferentTick} " +
+                $"intentional={shifted} controls={same.Frames.Count} commonOpening={same.Facts!.OpeningFingerprint}");
         }
 
         private static Arm Exercise(int pair, int scheduled, RidgeMap survey, Cost[]? samples = null)
@@ -151,6 +163,11 @@ namespace Crossing
             arm.Archive = RecordedMatch.Hex(MatchRecording.Fingerprint(bytesOnDisk));
             (arm.HeapStart,arm.HeapHigh,arm.Payload,arm.Drain) = (baseline,maxHeap,peak.Bytes,drain);
             if (samples != null) return arm;
+            arm.Facts = new ArmFacts(d.BoardCode, history.Seed, start + Together, start + scheduled, d.Tick,
+                peak.PeakCount, peak.OtherCount, events, peak.Backlog, peak.Pending, drain, quiet,
+                RecordedMatch.Hex(MatchRecording.Fingerprint(arm.Opening)),
+                RecordedMatch.Hex(MatchRecording.Fingerprint(arm.Inputs)), history.FinalFingerprint, arm.Archive,
+                arm.Frames.Count);
             Console.WriteLine($"CONTROL pair={pair} mode={(scheduled==Together?"same":"offset")} map={d.BoardCode} seed={history.Seed?.ToString() ?? "reference"} " +
                 $"peak={start+Together} other={start+scheduled} through={d.Tick} peakCount={peak.PeakCount} otherCount={peak.OtherCount} " +
                 $"deliveries={events} lastDamage={(lastDamage < 0 ? -1 : lastDamage+start)} pendingEnd={peak.Pending} " +
