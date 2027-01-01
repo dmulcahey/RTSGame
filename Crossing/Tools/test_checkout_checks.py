@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (449, 0, 677, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (453, 0, 673, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -165,6 +165,8 @@ class Dispatch(unittest.TestCase):
             "RIDGE_ROLES": ("DuelChecks.Endings.LastGuardRound.Miss", "DuelChecks.Endings.LastDelivery.0",
                             "DuelChecks.Endings.IsolatedVessels.1", "DuelChecks.Endings.TerminalVolley",
                             "DuelChecks.TacticalTargets", "DuelChecks.TacticalCrew", "DuelChecks.TacticalVolley",
+                            "DuelChecks.TacticalDetourFirstFog", "DuelChecks.TacticalDetourFirstOpen",
+                            "DuelChecks.TacticalDetourSecondFog", "DuelChecks.TacticalDetourSecondOpen",
                             "DuelChecks.EscortBoundaryConvoy",
                             "DuelChecks.EscortBoundaryFirstFog", "DuelChecks.EscortBoundaryFirstOpen",
                             "DuelChecks.EscortBoundaryUnsafe",
@@ -196,7 +198,7 @@ class Dispatch(unittest.TestCase):
                     ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 95}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 98}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

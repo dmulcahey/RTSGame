@@ -478,14 +478,10 @@ namespace Crossing
             for(int seat=0;seat<2;seat++) WalkingCrest(seat);
         }
 
-        internal static void TacticalDetours()
-        {
-            for(int seat=0;seat<2;seat++)
-            {
-                VeteranDetour(seat,true);
-                VeteranDetour(seat,false);
-            }
-        }
+        internal static void TacticalDetourFirstFog() => VeteranDetour(0,true);
+        internal static void TacticalDetourFirstOpen() => VeteranDetour(0,false);
+        internal static void TacticalDetourSecondFog() => VeteranDetour(1,true);
+        internal static void TacticalDetourSecondOpen() => VeteranDetour(1,false);
 
         private sealed record EscortBoundary(string Profile,int Seed,int Draw,ulong Survey,bool Fog,int Tick,
             int Worker,int Guard,int Entry,int Remote,int Stock,Work CarrierWork,
