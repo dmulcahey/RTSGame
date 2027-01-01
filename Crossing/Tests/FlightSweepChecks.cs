@@ -36,7 +36,7 @@ namespace Crossing
         {
             Bodies();
             Flights();
-            int contacts=0,clear=0,crests=0,slopes=0,transitions=0,misses=0;
+            int contacts=0,clear=0,crests=0,slopes=0,transitions=0,misses=0,deckOnly=0,screened=0;
             foreach(int seed in new[]{68231,615})
             foreach(bool compact in new[]{false,true})
             {
@@ -56,14 +56,17 @@ namespace Crossing
                 ShoreRays(map);
                 var counts=Transitions(map);
                 transitions+=counts.Hit; misses+=counts.Miss;
-                Survey(map,seed,ref contacts,ref clear,ref crests,ref slopes);
+                Survey(map,seed,ref contacts,ref clear,ref crests,ref slopes,ref deckOnly,ref screened);
             }
             Check(contacts>0 && clear>0 && crests>0 && slopes>0,"Degenerate terrain sample");
+            Check(deckOnly>0,"No deck contact above a clear surveyed bed");
+            Check(screened>0,"No woodland obstruction on a clear terrain sightline");
             Console.WriteLine($"PASS exhaustive triangle oracle, both widths and banks, two seeds, {contacts} hits/{clear} clear, {crests} interior crossings, {slopes} independent sight comparisons");
             Console.WriteLine("PASS both cliff bearings, blocked and clear, downhill Guard strikes, tidal contact and prepared sight");
             Console.WriteLine("PASS outside survey refusal, water datum, actual diagonal lip and steep sight bounds");
             Console.WriteLine("PASS coastal crests, oblique ties, 1 mm clearance in both directions and warm sweep allocation");
             Console.WriteLine($"PASS mixed survey oracle, {transitions} contacts/{misses} clear across north, returns, shoulders, corner ties and reverse seams");
+            Console.WriteLine($"PASS {deckOnly} flight paths intercepted by surveyed steel over clear bed");
         }
 
         private static RidgeBody Shape(Hull kind,int x=0,int y=0,int heading=0) =>
@@ -541,12 +544,15 @@ namespace Crossing
             return nearest;
         }
 
-        private static void Survey(RidgeMap map,int seed,ref int contacts,ref int clear,ref int crests,ref int slopes)
+        private static void Survey(RidgeMap map,int seed,ref int contacts,ref int clear,ref int crests,ref int slopes,
+            ref int deckOnly,ref int screened)
         {
             var random=new Random(seed);
             const int pitch=RidgeMap.ReliefPitch,span=8*pitch;
             int inner=OriginX-map.LandMargin+span;
             var grid=map.ReliefSurface;
+            Check(!map.HasWrecks,"The unoccupied sight control unexpectedly contains wrecks");
+            int before=screened;
             for(int i=0;i<96;i++)
             {
                 int x=random.Next(inner,2*OriginX-inner),y=random.Next(map.ShelfTop+span+1,map.Bottom-span);
@@ -567,29 +573,182 @@ namespace Crossing
                 var s=new Segment(x,y,z,tx,ty,tz);
                 foreach(var ray in new[]{s,Reverse(s)})
                 {
-                    var expected=TriangleOracle(grid,ray);
+                    var bed=TriangleOracle(grid,ray);
+                    var deck=DeckOracle(map,ray);
+                    var expected=Earliest(bed,deck);
                     var result=Terrain(ray,map,out var hit);
                     string label=$"{map.Code} #{i} ({ray.X},{ray.Y},{ray.Z}) to ({ray.TX},{ray.TY},{ray.TZ})";
+                    string evidence=$"{label} bed={bed} deck={deck} actual={result}/{(hit.Found ? hit.Time : -1):R}";
                     if(expected.HasValue)
                     {
-                        Check(result==TerrainResult.Contact,"Missed "+label);
-                        At(hit,(double)expected.Value,label);
+                        Check(result==TerrainResult.Contact,"Missed "+evidence);
+                        At(hit,(double)expected.Value,evidence);
                         contacts++;
-                        if(i%4!=1 && hit.Time>0 && hit.Time<1) crests++;
+                        if(!bed.HasValue && deckOnly++==0)
+                        {
+                            int highest=RidgeCoast.Water;
+                            foreach(ref readonly var bridge in map.TidalSpans)
+                                highest=Math.Max(highest,Math.Max(bridge.StartHeight,bridge.EndHeight));
+                            int lift=highest-Math.Min(ray.Z,ray.TZ)+1;
+                            var above=new Segment(ray.X,ray.Y,ray.Z+lift,ray.TX,ray.TY,ray.TZ+lift);
+                            Check(lift>0 && !DeckOracle(map,above).HasValue && !TriangleOracle(grid,above).HasValue &&
+                                Terrain(above,map,out var air)==TerrainResult.Clear && !air.Found,
+                                "Clearance above the same deck failed "+evidence);
+                            Console.WriteLine($"PASS steel contact and raised clear control {evidence}");
+                        }
+                        if(i%4!=1 && bed is >0 and <1) crests++;
                     }
                     else
                     {
-                        Check(result==TerrainResult.Clear && !hit.Found,"Spurious contact "+label);
+                        Check(result==TerrainResult.Clear && !hit.Found,"Spurious contact "+evidence);
                         clear++;
                     }
                     if(eye==RidgeTactics.SensorHeight && map.Visible(ray.X,ray.Y,ray.TX,ray.TY))
                     {
-                        Check(map.FireLine(ray.X,ray.Y,ray.TX,ray.TY)==!expected.HasValue,
-                            "Production sight plane disagrees "+label);
-                        slopes++;
+                        // The same observer height is measured from the occupied
+                        // support, including an endpoint on an existing deck.
+                        var eyeRay=new Segment(ray.X,ray.Y,SightHeight(map,ray.X,ray.Y),
+                            ray.TX,ray.TY,SightHeight(map,ray.TX,ray.TY));
+                        var eyeBed=TriangleOracle(grid,eyeRay);
+                        var eyeDeck=DeckOracle(map,eyeRay);
+                        var obstruction=Earliest(eyeBed,eyeDeck);
+                        var wood=WoodOracle(map,eyeRay);
+                        bool woodClear=map.WoodlandSight(ray.X,ray.Y,ray.TX,ray.TY);
+                        bool fire=map.FireLine(ray.X,ray.Y,ray.TX,ray.TY);
+                        var terrain=Terrain(eyeRay,map,out var terrainHit);
+                        string sight=$"{label} eyes={eyeRay.Z}/{eyeRay.TZ} bed={eyeBed} deck={eyeDeck} " +
+                            $"wood={wood??"clear"} terrain={terrain}/{(terrainHit.Found ? terrainHit.Time : -1):R} " +
+                            $"woodClear={woodClear} fire={fire}";
+                        Check(terrain==(obstruction.HasValue ? TerrainResult.Contact : TerrainResult.Clear),
+                            "Eye terrain sweep disagrees "+sight);
+                        if(obstruction.HasValue) At(terrainHit,(double)obstruction.Value,sight);
+                        else Check(!terrainHit.Found,"Unreported eye terrain contact "+sight);
+                        Check(woodClear==(wood==null),"Woodland sight disagrees "+sight);
+                        Check(fire==(!obstruction.HasValue && wood==null),"Production sight plane disagrees "+sight);
+                        if(wood==null) slopes++;
+                        else if(!obstruction.HasValue && screened++==before)
+                            Console.WriteLine($"PASS woodland screens a clear terrain eye ray {sight}");
                     }
                 }
             }
+        }
+
+        // Read standing geometry from the unoccupied survey. The exhaustive
+        // check shares neither the wall index nor the game's sweep routines.
+        private static string? WoodOracle(RidgeMap map,Segment ray)
+        {
+            string? InStand(int id)
+            {
+                foreach(var box in map.StandingWood(id))
+                {
+                    decimal first=0,last=1;
+                    if(Clip(ray.X-box.L,ray.TX-box.L,ref first,ref last) &&
+                        Clip(box.R-ray.X,box.R-ray.TX,ref first,ref last) &&
+                        Clip(ray.Y-box.T,ray.TY-box.T,ref first,ref last) &&
+                        Clip(box.B-ray.Y,box.B-ray.TY,ref first,ref last))
+                        return $"stand {id} ({box.L},{box.T})–({box.R},{box.B})";
+                }
+                return null;
+            }
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                for(int slot=0;slot<map.CoverCount;slot++)
+                    if(InStand(bank*RidgeFeature.PerBank+slot) is string cover) return cover;
+                for(int grove=0;grove<map.GroveCount;grove++)
+                    if(InStand(RidgeFeature.Grove(bank,grove)) is string stand) return stand;
+            }
+            decimal dx=ray.TX-ray.X,dy=ray.TY-ray.Y,length=dx*dx+dy*dy;
+            foreach(var plant in map.HighlandForest())
+            {
+                int flare=Math.Clamp((2*plant.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
+                    RidgeMap.MinFlare,RidgeMap.MaxFlare);
+                if(plant.X<Math.Min(ray.X,ray.TX)-flare-1 || plant.X>Math.Max(ray.X,ray.TX)+flare+1 ||
+                    plant.Y<Math.Min(ray.Y,ray.TY)-flare-1 || plant.Y>Math.Max(ray.Y,ray.TY)+flare+1) continue;
+                decimal x=plant.X-ray.X,y=plant.Y-ray.Y,along=x*dx+y*dy,cross=x*dy-y*dx;
+                decimal reach=(flare+.5m)*(flare+.5m);
+                bool intersects=along<=0 ? x*x+y*y<=reach :
+                    along>=length ? (x-dx)*(x-dx)+(y-dy)*(y-dy)<=reach : cross*cross<=reach*length;
+                if(!intersects) continue;
+                // The survey enumerates sockets independently of the tile index.
+                // A missing socket cannot be counted as a legitimately trimmed root.
+                Check(map.HighlandRoot(plant.X,plant.Y),
+                    $"Survey root missing from the timber index at ({plant.X},{plant.Y})");
+                if(map.StandingTree(plant.X,plant.Y))
+                    return $"root ({plant.X},{plant.Y}) radius={flare} mm";
+            }
+            return null;
+        }
+
+        private static decimal? Earliest(decimal? first,decimal? second) =>
+            first.HasValue && second.HasValue ? Math.Min(first.Value,second.Value) : first??second;
+
+        // Independent decimal half-space clipping of the six finite faces.
+        // Use only the published supports, width, end heights and thickness.
+        // Do not share the flight solver's broad phase, clipping or height query.
+        private readonly struct DeckSlab
+        {
+            private readonly RidgeMap.TidalSpan span;
+            private readonly decimal dx,dy,square,rail;
+            internal DeckSlab(in RidgeMap.TidalSpan span)
+            {
+                this.span=span;
+                dx=(decimal)span.TX-span.X;
+                dy=(decimal)span.TY-span.Y;
+                square=dx*dx+dy*dy;
+                decimal length=(decimal)Math.Sqrt((double)square);
+                rail=span.HalfWidth*(length+square/length)/2;
+            }
+            private decimal Longitudinal(int x,int y)=>((decimal)x-span.X)*dx+((decimal)y-span.Y)*dy;
+            private decimal Transverse(int x,int y)=>((decimal)y-span.Y)*dx-((decimal)x-span.X)*dy;
+            private decimal Roof(decimal along)=>(decimal)span.StartHeight*square+
+                ((decimal)span.EndHeight-span.StartHeight)*along;
+
+            internal bool Support(int x,int y,out int height)
+            {
+                decimal along=Longitudinal(x,y);
+                height=0;
+                if(along<0 || along>square || Math.Abs(Transverse(x,y))>rail) return false;
+                height=(int)Math.Round(Roof(along)/square,MidpointRounding.AwayFromZero);
+                return true;
+            }
+
+            internal decimal? Enter(in Segment ray)
+            {
+                decimal a=Longitudinal(ray.X,ray.Y),b=Longitudinal(ray.TX,ray.TY);
+                decimal c=Transverse(ray.X,ray.Y),d=Transverse(ray.TX,ray.TY);
+                decimal u=Roof(a)-ray.Z*square,v=Roof(b)-ray.TZ*square;
+                decimal thickness=RidgeMap.TidalSpan.Thickness*square;
+                decimal first=0,last=1;
+                return Clip(a,b,ref first,ref last) && Clip(square-a,square-b,ref first,ref last) &&
+                    Clip(rail+c,rail+d,ref first,ref last) && Clip(rail-c,rail-d,ref first,ref last) &&
+                    Clip(u,v,ref first,ref last) && Clip(thickness-u,thickness-v,ref first,ref last) ? first : null;
+            }
+        }
+
+        private static int SightHeight(RidgeMap map,int x,int y)
+        {
+            foreach(ref readonly var span in map.TidalSpans)
+                if(new DeckSlab(span).Support(x,y,out int height))
+                    return Math.Max(height,RidgeCoast.Water)+RidgeTactics.SensorHeight;
+            return Math.Max(map.Grade(x,y),RidgeCoast.Water)+RidgeTactics.SensorHeight;
+        }
+
+        private static decimal? DeckOracle(RidgeMap map,in Segment ray)
+        {
+            decimal? first=null;
+            foreach(ref readonly var span in map.TidalSpans)
+                first=Earliest(first,new DeckSlab(span).Enter(ray));
+            return first;
+        }
+
+        private static bool Clip(decimal a,decimal b,ref decimal low,ref decimal high)
+        {
+            if(a>=0 && b>=0) return true;
+            if(a<0 && b<0) return false;
+            decimal t=a/(a-b);
+            if(a<0) low=Math.Max(low,t);
+            else high=Math.Min(high,t);
+            return low<=high;
         }
 
         // Independent convex clipping. Visit every triangle in the ray's
@@ -602,15 +761,6 @@ namespace Crossing
             // triangular bed, on the whole interval including seams.
             decimal? nearest=s.Z<=RidgeCoast.Water ? 0 : s.TZ<=RidgeCoast.Water ?
                 (s.Z-(decimal)RidgeCoast.Water)/(s.Z-(decimal)s.TZ) : null;
-            static bool Cut(decimal a,decimal b,ref decimal low,ref decimal high)
-            {
-                if(a>=0 && b>=0) return true;
-                if(a<0 && b<0) return false;
-                decimal t=a/(a-b);
-                if(a<0) low=Math.Max(low,t);
-                else high=Math.Min(high,t);
-                return low<=high;
-            }
             (int X,int Y,int H) V(int i,int j) => (grid.Left+i*pitch,grid.Top+j*pitch,grid.Height(i,j));
             static long SideOf((int X,int Y,int H) a,(int X,int Y,int H) b,int x,int y) =>
                 (long)(b.X-a.X)*(y-a.Y)-(long)(b.Y-a.Y)*(x-a.X);
@@ -620,15 +770,15 @@ namespace Crossing
                 if(clip!=null)
                 {
                     int west=OriginX-clip.LandMargin,east=OriginX+clip.LandMargin;
-                    if(!Cut(s.X-west,s.TX-west,ref first,ref last) ||
-                        !Cut(east-s.X,east-s.TX,ref first,ref last) ||
-                        !Cut(s.Y-clip.ShelfTop,s.TY-clip.ShelfTop,ref first,ref last) ||
+                    if(!Clip(s.X-west,s.TX-west,ref first,ref last) ||
+                        !Clip(east-s.X,east-s.TX,ref first,ref last) ||
+                        !Clip(s.Y-clip.ShelfTop,s.TY-clip.ShelfTop,ref first,ref last) ||
                         Math.Max(s.Y,s.TY)<=clip.ShelfTop || first==last) return;
                 }
                 long p=SideOf(a,b,s.X,s.Y),q=SideOf(b,c,s.X,s.Y),r=SideOf(c,a,s.X,s.Y);
                 long u=SideOf(a,b,s.TX,s.TY),v=SideOf(b,c,s.TX,s.TY),w=SideOf(c,a,s.TX,s.TY);
-                if(Cut(p,u,ref first,ref last) && Cut(q,v,ref first,ref last) && Cut(r,w,ref first,ref last) &&
-                    Cut(p*(c.H-s.Z)+q*(a.H-s.Z)+r*(b.H-s.Z),
+                if(Clip(p,u,ref first,ref last) && Clip(q,v,ref first,ref last) && Clip(r,w,ref first,ref last) &&
+                    Clip(p*(c.H-s.Z)+q*(a.H-s.Z)+r*(b.H-s.Z),
                         u*(c.H-s.TZ)+v*(a.H-s.TZ)+w*(b.H-s.TZ),ref first,ref last) &&
                     (!nearest.HasValue || first<nearest.Value)) nearest=first;
             }
