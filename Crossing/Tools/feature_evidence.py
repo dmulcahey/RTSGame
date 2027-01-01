@@ -399,12 +399,18 @@ def verify_reach_corpus(samples):
             "Missing distinct generated campuses or private alternatives")
 
 
+BRIDGE_NAVIGATION = {
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationPaid0": ("bridge-navigation-paid", 0),
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationPaid1": ("bridge-navigation-paid", 1),
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationIncomplete": ("bridge-navigation-incomplete", 0),
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationDetachedDetour": ("bridge-navigation-detached-detour", 1),
+}
 RIDGE_NETWORK = "RIDGE_FOCUS.NetworkChecks.Run.Ridge"
 LAYOUT_CASES = ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks")
 
 
 def observed_case(selector):
-    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or
+    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
@@ -417,6 +423,22 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in BRIDGE_NAVIGATION:
+        name, seat = BRIDGE_NAVIGATION[selector]
+        row, = probe_observations(observations, selector, name)
+        if name == "bridge-navigation-paid":
+            verify_probe_facts(row, selector, Seat=seat, Span=6, Opening="Found", Collapsed="Unreachable",
+                               Restored="Found", AuthorizedOpening="Found", AuthorizedCollapsed="Unreachable",
+                               AuthorizedRestored="Found")
+        elif name == "bridge-navigation-incomplete":
+            verify_probe_facts(row, selector, Seat=seat, Span=5, Approach="Found", Egress="Incomplete")
+        else:
+            verify_probe_facts(row, selector, Seat=seat, Spans=list)
+            require(len(row["Spans"]) == 3 and all(type(item) is dict for item in row["Spans"]),
+                    "Missing or changed founding Patrol observation")
+            for item, span in zip(row["Spans"], (1, 3, 4)):
+                verify_probe_facts(item, selector, Span=span, Approach="Found", FoundingPatrol="Unreachable")
+        return row
     if selector == LAYOUT_CASES[0]:
         row, = probe_observations(observations, selector, "render-pixel-mapping")
         expected = ((361, 579), (1762, 1048), (3892 / 2.15, 1080 - 92 / 2.15),

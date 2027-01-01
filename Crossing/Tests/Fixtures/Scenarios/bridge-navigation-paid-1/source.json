@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "bridge-navigation-paid-1",
+  "selector": "RIDGE_ROLES.DuelChecks.BridgeNavigationPaid1",
+  "seed": 119,
+  "through": 883,
+  "applied": 18,
+  "archiveSha256": "26FE47C177D35E768A1E3C9CE842948DFB7C8BDA9747A92D87AF66E0F11C9444"
+}

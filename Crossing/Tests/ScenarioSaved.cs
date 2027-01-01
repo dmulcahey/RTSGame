@@ -607,6 +607,42 @@ namespace Crossing
                     DuelChecks.AtSiteHeldReservationCut, historyInputs:2,
                     verifyHistory: (_, cut) => RecordedCut(DuelChecks.SiteHeldReservationRecipe,
                         "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held", cut)));
+                const string decisionOrder = "RIDGE_ROLES.DuelChecks.DecisionOrder";
+                recipes.Add(DuelChecks.BridgeAccessRecipe, Define(
+                    () => AuthorRecordedCut<DuelChecks.BridgeAccessInputs>(DuelChecks.BridgeAccessRecipe,
+                        decisionOrder, DuelChecks.AuthorBridgeAccess),
+                    "Both original readiness orders before the incomplete bridge egress query",
+                    DuelChecks.AtBridgeAccessCut, historyInputs:2, verifyHistory:(game,cut) =>
+                    {
+                        RecordedCut(DuelChecks.BridgeAccessRecipe, decisionOrder, cut);
+                        DuelChecks.VerifyBridgeAccessHistory(game, cut);
+                    }));
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                {
+                    int owner=seat;
+                    string id=owner==0 ? DuelChecks.BridgeNavigationPaidFirst : DuelChecks.BridgeNavigationPaidSecond;
+                    string selector=$"RIDGE_ROLES.DuelChecks.BridgeNavigationPaid{owner}";
+                    recipes.Add(id,Define(
+                        () => AuthorRecordedCut<DuelChecks.BridgePaidNavigationInputs>(id,selector,
+                            cut=>DuelChecks.AuthorBridgePaidNavigation(owner,cut)),
+                        "Original paid repair complete after the witnessed span six collapse",
+                        DuelChecks.AtBridgePaidNavigation,historyCursor:inputs=>inputs.Applied,
+                        verifyTypedHistory:(game,cut,inputs)=>
+                        {
+                            RecordedCut(id,selector,cut);
+                            DuelChecks.VerifyBridgePaidNavigationHistory(game,cut,inputs);
+                        }));
+                }
+                const string detachedNavigation="RIDGE_ROLES.DuelChecks.BridgeNavigationDetachedDetour";
+                recipes.Add(DuelChecks.BridgeNavigationDetour,Define(
+                    () => AuthorRecordedCut<DuelChecks.BridgeDetachedNavigationInputs>(DuelChecks.BridgeNavigationDetour,
+                        detachedNavigation,DuelChecks.AuthorBridgeDetachedNavigation),
+                    "Original opening before the detached founding Patrol queries",
+                    DuelChecks.AtBridgeDetachedNavigation,historyInputs:2,verifyHistory:(game,cut)=>
+                    {
+                        RecordedCut(DuelChecks.BridgeNavigationDetour,detachedNavigation,cut);
+                        DuelChecks.VerifyBridgeDetachedNavigationHistory(game,cut);
+                    }));
                 recipes.Add(DuelChecks.SiteTrialCrossingRecipe, Define(AuthorSiteTrialCrossing,
                     "Before the original Patrol approaches the compact crossing tower",
                     DuelChecks.AtSiteTrialCrossingCut, historyInputs: 0,

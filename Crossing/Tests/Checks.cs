@@ -124,6 +124,8 @@ internal static partial class Checks
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,
         DuelChecks.SpecialistBridges, DuelChecks.LandmarkChecks,
         DuelChecks.FabricationChecks,
+        DuelChecks.BridgeNavigationPaid0, DuelChecks.BridgeNavigationPaid1,
+        DuelChecks.BridgeNavigationIncomplete, DuelChecks.BridgeNavigationDetachedDetour,
         DuelChecks.DecisionOrder, DuelChecks.ReactionCadence,
         DuelChecks.RaidRecovery
     };

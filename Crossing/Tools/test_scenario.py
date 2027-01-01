@@ -185,6 +185,31 @@ class Batches(unittest.TestCase):
                    ActorRows=6, AcceptedOrders=2, RejectedOrders=1)
         return "SCENARIO_TIMING " + json.dumps(dict(row, **fields)) + "\n"
 
+    def test_navigation_outcomes_distinguish_detour_from_founding_access(self):
+        from feature_evidence import observed_case, verify_observations
+
+        def check(suffix, name, facts, *changes):
+            selector = "RIDGE_ROLES.DuelChecks.BridgeNavigation" + suffix
+            self.assertTrue(observed_case(selector))
+            self.assertEqual(verify_observations(selector, [(name, facts)], {}), facts)
+            for invalid in ([], [(name, facts)] * 2, [("other", facts)],
+                            *([(name, dict(facts, **change))] for change in changes)):
+                with self.assertRaises(ValueError):
+                    verify_observations(selector, invalid, {})
+
+        for seat in (0, 1):
+            check("Paid" + str(seat), "bridge-navigation-paid",
+                  dict(Seat=seat, Span=6, Opening="Found", Collapsed="Unreachable", Restored="Found",
+                       AuthorizedOpening="Found", AuthorizedCollapsed="Unreachable", AuthorizedRestored="Found"),
+                  dict(Seat=1-seat), dict(Seat=bool(seat)), dict(Collapsed="Incomplete"),
+                  dict(AuthorizedCollapsed="Found"), dict(Restored="Unreachable"))
+        check("Incomplete", "bridge-navigation-incomplete", dict(Seat=0, Span=5, Approach="Found", Egress="Incomplete"),
+              dict(Egress="Unreachable"), dict(Approach="Incomplete"))
+        spans = [dict(Span=span, Approach="Found", FoundingPatrol="Unreachable") for span in (1, 3, 4)]
+        check("DetachedDetour", "bridge-navigation-detached-detour", dict(Seat=1, Spans=spans),
+              dict(Spans=spans[:2]), dict(Spans=[spans[0]] * 3),
+              dict(Spans=[*spans[:2], dict(spans[2], FoundingPatrol="Incomplete")]))
+
     def test_timed_case_results_ignore_prose_and_bind_the_exact_observed_case(self):
         key = "ROLE_SURVEY.OccupiedWorkshopApproach"
         job = dict(key=key, ticket="A" * 64, timing=True)

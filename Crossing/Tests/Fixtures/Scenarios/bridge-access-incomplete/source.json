@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "bridge-access-incomplete",
+  "selector": "RIDGE_ROLES.DuelChecks.DecisionOrder",
+  "seed": 0,
+  "through": 1,
+  "applied": 2,
+  "archiveSha256": "FAC83FFFFF1185093F78822EFB8F862FA08A2C636ED334259953BB2EC6AB2BFF"
+}

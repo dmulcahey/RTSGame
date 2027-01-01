@@ -1514,6 +1514,13 @@ namespace Crossing
             // solver for a longer road, portal, site or traffic detour.
             bool trail=prime==null && !primeForward && oriented!=null && halfX==halfY && piers==null &&
                 (land?.Boxes==geometry || oriented.MovementGeometry(geometry));
+            // The closure proof needs the same installed square envelope
+            // and static walls as the requested trip. A regional search
+            // limit alone cannot deny even a short route across a cut.
+            bool pocketLayer=trail && convoy==null && portals!=null && land!=null && land.Index==index && parked==null;
+            Leg ResolveMiss(bool unfinished,double ax,double ay) => unfinished &&
+                !(pocketLayer && batch==null && CornerRows.WithinReach(ax,ay,tx,ty) &&
+                    TerrainPocket(oriented!,ax,ay,tx,ty,halfX)) ? Leg.Incomplete : default;
             // Equal turning radii can hide different aligned dimensions.
             // Use the ordered chassis, never the cached layer's first owner.
             ConvoyLink? Link() => convoy is { } kind && portals!=null && land?.Boxes==geometry
@@ -1535,8 +1542,7 @@ namespace Crossing
                     // even when a prepared lane shares the goal and turns.
                     // An aligned chassis can be narrower than its turning
                     // clearance. Its centre need not cover a square witness.
-                    bool probe=convoy==null && portals!=null && land!=null && land.Index==index &&
-                        parked==null && geometry.Length>CornerRows.Limit &&
+                    bool probe=pocketLayer && geometry.Length>CornerRows.Limit &&
                         !CornerRows.WithinReach(x,y,tx,ty);
                     if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;
                     var terrain=Trail(oriented,x,y,tx,ty,Free,route,portals,out bool closed,
@@ -1587,7 +1593,7 @@ namespace Crossing
             {
                 RouteCopied();
                 if(cached==RouteResolution.Found) return new Leg(route);
-                return incomplete || cached==RouteResolution.Incomplete ? Leg.Incomplete : default;
+                return ResolveMiss(incomplete || cached==RouteResolution.Incomplete,x,y);
             }
             bool traffic=false;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
@@ -2122,7 +2128,7 @@ namespace Crossing
                 }
                 incomplete|=terrain==RouteResolution.Incomplete;
             }
-            var miss=incomplete ? Leg.Incomplete : default;
+            var miss=ResolveMiss(incomplete,startX,startY);
             if(frozen==null) shared?.Remember(startX,startY,miss);
             return miss;
         }

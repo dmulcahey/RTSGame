@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "bridge-navigation-detached-detour",
+  "selector": "RIDGE_ROLES.DuelChecks.BridgeNavigationDetachedDetour",
+  "seed": 905595137,
+  "through": 1,
+  "applied": 2,
+  "archiveSha256": "E6B0794446BCBC72EC1DC1D61E86A2ECBE4F74A87CA5B88B9822BF1A34C54078"
+}

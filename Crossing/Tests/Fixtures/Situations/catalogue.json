@@ -501,6 +501,18 @@
     "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
     ],
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationDetachedDetour": [
+      "bridge-navigation-detached-detour"
+    ],
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationIncomplete": [
+      "bridge-access-incomplete"
+    ],
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationPaid0": [
+      "bridge-navigation-paid-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.BridgeNavigationPaid1": [
+      "bridge-navigation-paid-1"
+    ],
     "RIDGE_ROLES.DuelChecks.CrossingFirst": [
       "recorded-crossing-0"
     ],
