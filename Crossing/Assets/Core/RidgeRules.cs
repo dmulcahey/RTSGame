@@ -489,10 +489,13 @@ namespace Crossing
 
         // Reassignment preserves physical cargo. Until the worker reaches
         // a build site its fee is held, then consumed by exactly one foundation.
+        // Automatic rally and muster moves have no retained player policy.
+        private static bool HasMarchIntent(Unit u) =>
+            u.State==Work.Move && u.EscortId==0 && (u.Flags!=OrderFlags.None || u.Orders?.Count>0);
+
         private void HoldRoute(Unit u)
         {
-            if(u.State==Work.Move && u.EscortId==0 &&
-                (u.Flags!=OrderFlags.None || u.Orders?.Count>0) &&
+            if(HasMarchIntent(u) &&
                 (u.Detail.Mode==FieldOp.None || u.Kind==Hull.Procession && u.Detail.Mode==FieldOp.Service))
             {
                 HoldWaypoint(u,u.TargetX,u.TargetY);

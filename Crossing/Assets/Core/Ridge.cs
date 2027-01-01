@@ -1961,13 +1961,14 @@ namespace Crossing
         // changes after the cut. Keep continuous centres through the sweep.
         private readonly struct Stride
         {
+            internal const double ArrivalTolerance=.001;
             internal readonly double X,Y,VX,VY,Distance;
             internal readonly bool End;
             internal Stride(double x,double y,(int X,int Y) p,int speed)
             {
                 double dx=p.X-x,dy=p.Y-y;
                 Distance=Math.Sqrt(dx*dx+dy*dy);
-                if(Distance<.001) { X=x; Y=y; VX=VY=0; End=true; return; }
+                if(Distance<ArrivalTolerance) { X=x; Y=y; VX=VY=0; End=true; return; }
                 double step=Math.Min(Distance,(double)speed/Rate);
                 VX=dx/Distance; VY=dy/Distance;
                 End=step==Distance;
@@ -2272,7 +2273,7 @@ namespace Crossing
                         ref readonly var job=ref jobs[i];
                         var p=from[job.Slot];
                         var step=new Stride(p.X,p.Y,job.Goal,job.Speed);
-                        var proof=step.Distance<.001 ? default :
+                        var proof=step.Distance<Stride.ArrivalTolerance ? default :
                             index.Propose(rows,job.Slot,job.Kind,job.Heading,p,step);
                         results[i]=(step,proof);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -2378,7 +2379,7 @@ namespace Crossing
             bool prepared=plans.TryStep(this,index,u,p,(sx,sy),speedNow,out var stride,out var proof);
             if(!prepared) stride=new Stride(sx,sy,p,speedNow);
             double distance=stride.Distance;
-            if (distance < .001) { path.Pop(); return false; }
+            if (distance < Stride.ArrivalTolerance) { path.Pop(); return false; }
             double speed=(double)speedNow/Rate,vx=stride.VX,vy=stride.VY;
             double x=stride.X,y=stride.Y;
             // Ground was proved only inside this actor's sealed box.
@@ -2447,9 +2448,21 @@ namespace Crossing
                 }
                 // A sidestep can leave the next corner on the far side of a rail.
                 u.Stalled++;
+                // The owner may now know that the last point itself is
+                // obstructed. Preserve the active intent and queued orders
+                // for normal revalidation instead of retrying a known wall.
+                if(u.Retry<=Tick && path.Count==1 && p==(u.TargetX,u.TargetY) &&
+                    HasMarchIntent(u) && u.Detail.Mode==FieldOp.None &&
+                    !RidgeStats.Marine(u.Kind) && !RidgeConvoy.Large(u.Kind) && !DestinationFits(known,u,p.X,p.Y))
+                {
+                    HoldWaypoint(u,p.X,p.Y);
+                    return false;
+                }
                 if (Detour(u)) return false;
-                if (x != u.X && Walkable(u, x, u.Y)) y = u.Y;
-                else if (y != u.Y && Walkable(u, u.X, y)) x = u.X;
+                // A floating-point residual on the clear axis is not a
+                // slide. It must not complete a stride and reset Stalled.
+                if (Math.Abs(x-u.X)>=Stride.ArrivalTolerance && Walkable(u, x, u.Y)) y = u.Y;
+                else if (Math.Abs(y-u.Y)>=Stride.ArrivalTolerance && Walkable(u, u.X, y)) x = u.X;
                 else return false;
             }
             // Both axial fallback steps above stay inside the same box.

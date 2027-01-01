@@ -162,7 +162,7 @@ namespace Crossing
                 RidgeConvoy.Clear(roomy,Hull.Worker,x-2*spacing,y,x,y);
             var edge=SharedRouteChecks.CourseCenter(roomy,TowerGround);
             var endpoint=new RidgeConvoy.Endpoint();
-            foreach(var profile in new[]{basis,wide,basis})
+            foreach(var (profile,checkSlide) in new[]{(basis,true),(wide,false),(basis,false)})
             {
                 var game=CapacityGame(CapacityRules(("fog",1)),survey:survey.WithScale(profile));
                 CapacityStart(game);
@@ -178,6 +178,7 @@ namespace Crossing
                     endpoint.Fits(map,Hull.Worker,edge.X,edge.Y,out warm)==(profile==basis) && warm,
                     $"Changed profile reused an endpoint or bypassed a warm answer at {edge} wall={profile.Wall(Hull.Worker)}");
                 game.CheckMarchSurface(crossing,local,(map.SpanX(span),map.SpanY(span)),goal,edge,profile==basis);
+                if(checkSlide) game.CheckBlockedMarchSlide(local[1],edge);
             }
         }
 
@@ -2294,6 +2295,68 @@ namespace Crossing
                 Check(open,local,edge,fits);
             }
             finally { reports[0]=saved; RefreshTravelDeposits(0); }
+        }
+
+        internal void CheckBlockedMarchSlide(int id,(int X,int Y) edge)
+        {
+            StageReach(id,edge);
+            var worker=Find(id)!;
+            double stride=(double)worker.Speed/Rate;
+            var blocked=(X:edge.X+Scale.Wall(worker.Kind),Y:edge.Y);
+            var clear=(X:edge.X,Y:edge.Y+Scale.Wall(worker.Kind));
+            double x=edge.X,y=edge.Y+.0005;
+
+            // Stage an already active path against the tower. Defer the retry
+            // for one tick so both controls reach the ordinary axial fallback.
+            void Stage((int X,int Y) next,(int X,int Y) goal,bool defer)
+            {
+                using var edit=new Scenario.Edit(this);
+                worker.X=x;
+                worker.Y=y;
+                (worker.TargetX,worker.TargetY)=goal;
+                worker.State=Work.Move;
+                worker.Flags=OrderFlags.Direct|OrderFlags.Exact;
+                worker.Retry=defer ? Tick+Rate : Tick;
+                worker.Stalled=0;
+                var turns=new Path();
+                if(next!=goal) turns.Push(goal);
+                turns.Push(next);
+                worker.SetPath(turns);
+            }
+
+            // Check the owner actually knows the wall and its near side is
+            // open. The tiny Y error is a continuous position, under one µm.
+            foreach(var map in new[]{CurrentPassages,TravelFor(worker.Seat)})
+                Require(RidgeConvoy.Fits(map,worker.Kind,edge.X,edge.Y) &&
+                    !RidgeConvoy.Fits(map,worker.Kind,blocked.X,blocked.Y) &&
+                    !RidgeConvoy.Clear(map,worker.Kind,x,y,x+stride/2,y) &&
+                    RidgeConvoy.Clear(map,worker.Kind,x,y,clear.X,clear.Y),
+                    "The axial control needs a known, solid face and an open side.");
+
+            Stage(blocked,blocked,defer:true);
+            Step();
+            Require(worker.X==x && worker.Y==y && worker.Stalled>0 && worker.Path is {Count:1},
+                "A fractional axial residual counted as progress against the tower.");
+
+            var corner=(X:blocked.X,Y:clear.Y);
+            double glancingY=y+stride*(corner.Y-y)/Battlefield.Length(corner.X-x,corner.Y-y);
+            Stage(corner,clear,defer:true);
+            Step();
+            Require(worker.X==x && worker.Y>y && Math.Abs(worker.Y-glancingY)<.000001 &&
+                worker.Path is {Count:2} && worker.State==Work.Move && worker.Stalled==0,
+                "A clear axial slide failed to move or consumed the obstructed turn.");
+
+            Stage(blocked,blocked,defer:false);
+            using(var edit=new Scenario.Edit(this)) worker.Flags=OrderFlags.None;
+            Step();
+            Require(!worker.RouteHeld,"An automatic move acquired a player waypoint.");
+
+            Stage(blocked,blocked,defer:false);
+            Step();
+            var report=View(worker.Seat).ReportedContact(id);
+            Require(report is {State:Work.Blocked,RouteHeld:true,Standby:Standby.NoLane} &&
+                (report.TargetX,report.TargetY)==blocked && worker.X==x && worker.Y==y &&
+                worker.Path is not {Count:>0},"The known impossible final leg lost its held intent.");
         }
 
         internal void CheckRouteLease(Directive[] orders)
