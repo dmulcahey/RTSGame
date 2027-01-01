@@ -117,15 +117,28 @@ namespace Crossing
             return (Round(step.X),Round(step.Y));
         }
 
-        // This is the current leg's approach, not a promise that every
-        // later leg is safe. Recheck the exact next stride after each turn.
-        private static (int X,int Y) EscortPreview(Unit worker,int ticks)
+        // A single short waypoint can hide the next blind bend from the
+        // escort. Preview the route in travel order, consuming each turn
+        // once. The travel writer still checks the actual displacement.
+        private static int EscortPreview(Unit worker,Span<(double X,double Y)> strides,out bool bends)
         {
-            var corner=worker.Path!.Peek();
-            double dx=corner.X-worker.X,dy=corner.Y-worker.Y;
-            double distance=Math.Sqrt(dx*dx+dy*dy),advance=(double)worker.Speed*ticks/Rate;
-            return distance<=advance ? corner :
-                (Round(worker.X+dx*advance/distance),Round(worker.Y+dy*advance/distance));
+            var turns=worker.Path!.GetEnumerator();
+            bool active=turns.MoveNext();
+            double x=worker.X,y=worker.Y;
+            int count=0;
+            bends=false;
+            while(active && count<strides.Length)
+            {
+                var step=new Stride(x,y,turns.Current,worker.Speed);
+                strides[count++]=(step.X,step.Y);
+                x=step.X; y=step.Y;
+                if(step.End)
+                {
+                    active=turns.MoveNext();
+                    bends|=active && count<strides.Length;
+                }
+            }
+            return count;
         }
 
         // A carrier can step onto the side of a raised deck while the
@@ -138,42 +151,104 @@ namespace Crossing
             foreach(ref readonly var deck in known.TidalSpans)
             {
                 if(!deck.Contains(step.X,step.Y)) continue;
-                if(deck.Contains(x,y) || deck.Contains(guard.MapX,guard.MapY) ||
-                    deck.Height(step.X,step.Y)-known.Grade(x,y)<=RidgeTactics.SensorHeight ||
-                    known.TidalSupport(x,y,out _)) return false;
+                bool aboard=deck.Contains(x,y);
+                int gx=guard.MapX,gy=guard.MapY;
+                if(deck.Contains(gx,gy) || !aboard && known.TidalSupport(x,y,out _)) return false;
                 double along=deck.Along(x,y);
                 if(along<=0 || along>=deck.Length) return false;
+                int wall=Math.Max(known.Scale.Wall(guard.Kind),known.Scale.Wall(worker.Kind));
+                int ground=aboard ? known.SupportGrade(gx,gy) : known.Grade(x,y);
+                if(deck.Height(step.X,step.Y)-ground<=RidgeTactics.SensorHeight) return false;
                 // Reject an alternate side entry before the movement writer
                 // cuts a corner. Only the ordinary stride may edit the route.
-                if(alternate) return true;
+                if(alternate) return !aboard;
                 var first=worker.Path!.Peek();
                 int id=known.DeckSection(deck);
                 if(id<0 || !known.Open(id) || !deck.Contains(first.X,first.Y)) return false;
-                // Allow a gap on each side of the turn and one to rejoin.
                 // A route already headed for that landing needs no insertion.
                 int toward=along<=deck.Length*.5 ? -1 : 1;
-                if(toward*(deck.Along(first.X,first.Y)-along)>=Config.EscortGap) return false;
-                double at=Math.Clamp(along+toward*3d*Config.EscortGap,0,deck.Length);
-                double side=Math.Sign(deck.Across(x,y))*deck.HalfWidth*.5;
-                int dx=deck.TX-deck.X,dy=deck.TY-deck.Y;
-                var turn=(X:Round(deck.X+(dx*at-dy*side)/deck.Length),
-                          Y:Round(deck.Y+(dy*at+dx*side)/deck.Length));
-                if(turn==first || Assigned(worker,turn.X,turn.Y,guard)) return false;
-                var route=new RouteSteps(first,new[]{turn},2);
-                bool Approaches(Unit actor)
-                {
-                    var map=PassagePlan(actor,actor.X,actor.Y);
-                    return map.Open(id) &&
-                        RidgeConvoy.Clear(map,actor.Kind,actor.X,actor.Y,turn.X,turn.Y) &&
-                        RidgeConvoy.Clear(map,actor.Kind,turn.X,turn.Y,first.X,first.Y) &&
-                        SafeTrip(actor,route,actor.MapX,actor.MapY);
-                }
-                if(!Approaches(worker) || !Approaches(guard)) return false;
-                worker.Path.Push(turn);
-                guard.CheckAt=Tick;
-                return true;
+                double end=toward<0 ? 0 : deck.Length;
+                double next=deck.Along(first.X,first.Y);
+                if(!aboard && TrySharedDeckTurn(guard,worker,deck,id,first,toward,along)) return true;
+                if(toward*(next-along)>0 || known.FireLine(gx,gy,first.X,first.Y)) return false;
+                return RouteEscortEntrance(guard,worker,deck,id,first,toward,end,wall,aboard);
             }
             return false;
+        }
+
+        private bool TrySharedDeckTurn(Unit guard,Unit worker,in RidgeMap.TidalSpan deck,int id,
+            (int X,int Y) first,int toward,double along)
+        {
+            if(toward*(deck.Along(first.X,first.Y)-along)>=Config.EscortGap) return false;
+            double at=Math.Clamp(along+toward*3d*Config.EscortGap,0,deck.Length);
+            double side=Math.Sign(deck.Across(worker.X,worker.Y))*deck.HalfWidth*.5;
+            var turn=(X:Round(deck.X+at*deck.Cos-side*deck.Sin),Y:Round(deck.Y+at*deck.Sin+side*deck.Cos));
+            if(turn==first || Assigned(worker,turn.X,turn.Y,guard)) return false;
+            var route=new RouteSteps(first,new[]{turn},2);
+            bool Approaches(Unit actor)
+            {
+                var map=PassagePlan(actor,actor.X,actor.Y);
+                return map.Open(id) &&
+                    RidgeConvoy.Clear(map,actor.Kind,actor.X,actor.Y,turn.X,turn.Y) &&
+                    RidgeConvoy.Clear(map,actor.Kind,turn.X,turn.Y,first.X,first.Y) &&
+                    SafeTrip(actor,route,actor.MapX,actor.MapY);
+            }
+            if(!Approaches(worker) || !Approaches(guard)) return false;
+            worker.Path!.Push(turn);
+            guard.CheckAt=Tick;
+            return true;
+        }
+
+        private bool RouteEscortEntrance(Unit guard,Unit worker,in RidgeMap.TidalSpan deck,int id,
+            (int X,int Y) first,int toward,double end,int wall,bool aboard)
+        {
+            double inside=Math.Min(Config.EscortGap,deck.Length*.5);
+            var landing=(X:Round(deck.X+(end+toward*(wall+2d))*deck.Cos),
+                         Y:Round(deck.Y+(end+toward*(wall+2d))*deck.Sin));
+            var gate=(X:Round(deck.X+(end-toward*inside)*deck.Cos),
+                      Y:Round(deck.Y+(end-toward*inside)*deck.Sin));
+            if(landing==first || Assigned(worker,landing.X,landing.Y,guard)) return false;
+            var workerMap=PassagePlan(worker,worker.X,worker.Y);
+            var guardMap=PassagePlan(guard,guard.X,guard.Y);
+            if(!workerMap.Open(id) || !guardMap.Open(id) ||
+                !RidgeConvoy.Clear(workerMap,worker.Kind,landing.X,landing.Y,gate.X,gate.Y) ||
+                !RidgeConvoy.Clear(guardMap,guard.Kind,landing.X,landing.Y,gate.X,gate.Y) ||
+                !RidgeConvoy.Clear(workerMap,worker.Kind,gate.X,gate.Y,first.X,first.Y)) return false;
+
+            var approach=FieldRoute(worker,landing.X,landing.Y,workerMap);
+            var escort=FieldRoute(guard,landing.X,landing.Y,guardMap);
+            if(approach==null || escort==null || !LocalApproach(worker,approach) || !LocalApproach(guard,escort) ||
+                !SafeTrip(worker,approach) || !SafeTrip(guard,escort)) return false;
+            // Approach the ramp from outside. Sending the carrier onto
+            // this deck first would repeat the same separation at its lip.
+            if(!aboard)
+            {
+                double from=deck.Along(worker.X,worker.Y),across=deck.Across(worker.X,worker.Y);
+                foreach(var point in approach)
+                {
+                    double to=deck.Along(point.X,point.Y),side=deck.Across(point.X,point.Y);
+                    double enter=0,leave=1;
+                    if(Battlefield.Clip(from,to-from,0,deck.Length,ref enter,ref leave) &&
+                        Battlefield.Clip(across,side-across,-deck.HalfWidth,deck.HalfWidth,ref enter,ref leave))
+                        return false;
+                    from=to;
+                    across=side;
+                }
+            }
+            if(!SafeTrip(worker,new RouteSteps(first,new[]{gate},2),landing.X,landing.Y) ||
+                !SafeTrip(guard,new RouteSteps(gate,null,1),landing.X,landing.Y)) return false;
+            if(gate!=first) worker.Path!.Push(gate);
+            var turns=approach.ToArray();
+            for(int i=turns.Length-1;i>=0;i--) worker.Path!.Push(turns[i]);
+            guard.CheckAt=Tick;
+            TraceEscort(guard,worker,"escort reroutes the carrier to a shared deck entrance and requests a guard replan");
+            return true;
+
+            // This is a local ramp correction. A route around another
+            // obstacle or across another crossing owes its own plan.
+            bool LocalApproach(Unit actor,Stack<(int X,int Y)> route) =>
+                RidgeStanding.RouteLength(actor.X,actor.Y,route) <=
+                Battlefield.Length(landing.X-actor.X,landing.Y-actor.Y)+Config.EscortGap;
         }
 
         private bool EscortRegroup(Unit worker,(double X,double Y)? displacement=null)
@@ -424,21 +499,13 @@ namespace Crossing
         // its next shoulder. Moving the guard there can take several
         // strides before the first new ray clears a relief edge.
         private bool TryNearEscort(Unit guard,Unit worker,RidgeMap map,int sight,
+            ReadOnlySpan<(double X,double Y)> carrier,
             out (int X,int Y)? setup)
         {
             setup=null;
             if(guard.Speed<=0) return false;
-            Span<(double X,double Y)> carrier=stackalloc (double,double)[EscortInterval];
-            int interval=carrier.Length;
+            int interval=EscortInterval;
             var turn=worker.Path!.Peek();
-            double carrierX=worker.X,carrierY=worker.Y;
-            for(int i=0;i<carrier.Length;i++)
-            {
-                var step=new Stride(carrierX,carrierY,turn,worker.Speed);
-                carrier[i]=(step.X,step.Y);
-                carrierX=step.X;
-                carrierY=step.Y;
-            }
             long reach=Math.Min(EscortReach(guard,worker),sight);
             long reach2=reach*reach;
             int separation=Gap(guard,worker)+2;
@@ -466,7 +533,7 @@ namespace Crossing
             }
 
             int best=Covered(guard.X,guard.Y,carrier);
-            if(best==interval) return false;
+            if(best==carrier.Length) return false;
             (int X,int Y)? goal=null;
             double tx=turn.X-worker.X,ty=turn.Y-worker.Y;
             double heading=Math.Atan2(ty,tx),hx=Math.Cos(heading),hy=Math.Sin(heading);
@@ -481,8 +548,8 @@ namespace Crossing
             double stride=(double)guard.Speed/Rate;
             double bearing=Math.Atan2(guard.Y-worker.Y,guard.X-worker.X);
             const int directions=32;
-            for(int distance=1;distance<=interval && best<interval;distance++)
-            for(int direction=0;direction<directions && best<interval;direction++)
+            for(int distance=1;distance<=interval && best<carrier.Length;distance++)
+            for(int direction=0;direction<directions && best<carrier.Length;direction++)
             {
                 int slot=direction%2==0 ? direction/2 : -(direction+1)/2;
                 double angle=bearing+slot*(2*Math.PI/directions);
@@ -945,8 +1012,17 @@ namespace Crossing
                 }
             }
             plan ??= PassagePlan(guard, guard.X, guard.Y);
-            var preview = convoy ? EscortPreview(target,interval) : (X:x,Y:y);
+            Span<(double X,double Y)> previewStrides=stackalloc (double,double)[interval];
+            bool bends=false;
+            int previewCount=convoy ? EscortPreview(target,previewStrides,out bends) : 0;
+            var last=previewCount>0 ? previewStrides[previewCount-1] : (X:(double)x,Y:(double)y);
+            var preview=(X:Round(last.X),Y:Round(last.Y));
             bool blind=convoy && !plan.FireLine(guard.MapX,guard.MapY,preview.X,preview.Y);
+            for(int i=0;bends && !blind && i<previewCount-1;i++)
+            {
+                var step=previewStrides[i];
+                blind=!plan.FireLine(guard.MapX,guard.MapY,Round(step.X),Round(step.Y));
+            }
             var nextMove=close ? new Stride(target.X,target.Y,target.Path!.Peek(),target.Speed) : default;
             var nextStride=(X:Round(nextMove.X),Y:Round(nextMove.Y));
             bool currentRay = close && Distance2(guard,nextStride.X,nextStride.Y)<=nextReach2 &&
@@ -955,7 +1031,7 @@ namespace Crossing
             (int X,int Y)? setup=null;
             if(!direct && close && (blind || !currentScreen))
             {
-                if(TryNearEscort(guard,target,plan,sight,out setup)) return;
+                if(TryNearEscort(guard,target,plan,sight,previewStrides.Slice(0,previewCount),out setup)) return;
                 if(currentRay && !currentScreen && setup is {} closing)
                 {
                     EscortStepTo(guard,closing);
