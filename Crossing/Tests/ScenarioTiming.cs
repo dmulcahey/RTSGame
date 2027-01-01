@@ -32,6 +32,16 @@ namespace Crossing
             else if (casePrefix == null) current.Value?.direct?.Add((name, facts));
         }
 
+        // Only the named suite's own whole-suite scope receives these. A family
+        // ticket reusing the same delegate, a nested probe or another suite never
+        // does. They publish with case-complete only after the suite returns.
+        internal static void ObserveDirectOutcome(string suite, string name, object facts)
+        {
+            string key = Checks.Resolve(suite).Key;
+            if (timingCase.Value == null && current.Value is { direct: { } rows } scope && scope.suite == key)
+                rows.Add((name, facts));
+        }
+
         // A whole-suite command has no family ticket. Collect its actual
         // delegate owners, and publish only after recording validation.
         private List<(string Name, object Facts)>? direct;

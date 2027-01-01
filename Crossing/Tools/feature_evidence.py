@@ -1,4 +1,5 @@
 """Derive scoped evidence from raw probes. A requested mode is never a result."""
+from functools import lru_cache
 import json
 from math import isfinite
 from pathlib import Path
@@ -1963,6 +1964,9 @@ def verify_direct_outcomes(provider, owners, observations):
         return verify_contention(provider, outcomes)
     if provider == "DRILL_MANAGED":
         verify_drill_managed(provider, outcomes)
+    elif provider == WATCH_PRESSURE:
+        require(tuple(owners) == (WATCH_PRESSURE_OWNER,), reason)
+        verify_watch_pressure(provider, outcomes)
     elif provider == "SITING_HOST":
         verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":
@@ -1983,6 +1987,115 @@ def verify_direct_outcomes(provider, owners, observations):
     else:
         require(not outcomes, reason)
     return tuple(owners)
+
+
+WATCH_PRESSURE = "WATCH_PRESSURE"
+WATCH_PRESSURE_OWNER = "DuelChecks.WatchPressure"
+WATCH_FIRST_CONTACT = ("FarShore", "Custodians")
+WATCH_READINGS = ("stock", "installed-reserve")
+WATCH_PRESSURE_CHILDREN = (*(f"first-contact/{side}" for side in WATCH_FIRST_CONTACT), "SharedWatchRows",
+                           *(f"HeldVolleys/{reading}" for reading in WATCH_READINGS))
+# Independent oracles for the original WatchPressure assertions:
+# RequiredDamagingWindows, the 50 ms observation window of 12 ticks and the
+# paid service, which restores 7 in Full and seat 0 and none for seat 1.
+WATCH_DAMAGING_WINDOWS = 16
+WATCH_OBSERVATION_WINDOW = 12
+WATCH_PAID_REPAIRS = (7, 7, 0)
+
+
+def watch_limit_inputs():
+    """Current bytes of the lightweight owners, read once per verification:
+    the scale catalogue, RidgeCapacity and RidgeConfig."""
+    import scale
+    assets = scale.ROOT / "Crossing/Assets"
+    return (scale.snapshot(scale.SOURCE), scale.snapshot(assets / scale.limits.CS["RidgeCapacity"]),
+            scale.snapshot(assets / scale.limits.CS["RidgeConfig"]))
+
+
+@lru_cache(maxsize=4)
+def watch_limits(catalogue, capacity_source, config_source):
+    """(BattleEvent.Limit, stock ObserverWindow) keyed by the owners' content.
+
+    BattleEvent.Limit is RidgeCapacity.Contacts. The stock fixture applies
+    RidgeConfig.Standard to the deployed paired roster. Independently of
+    DuelTypes: ObserverWindow = max(ObserverFloor, SeatWindow), and SeatWindow =
+    PairedSeats * (max(PairedMobileFloor, Capacity) + max(PairedSiteFloor, SiteLimit)).
+    The standard Capacity and SiteLimit default to InitialMobile and InitialSites."""
+    import scale
+    contract = scale.limits
+    cap = scale.decode(catalogue)["capacity"]
+    fields = contract.constants(contract.block(contract.source_code(capacity_source.decode("utf-8-sig")),
+                                               r"\bclass\s+RidgeCapacity\b", "RidgeCapacity"))
+
+    def literal(name):
+        value = fields.get(name)
+        require(value is not None and re.fullmatch(r"[0-9]+", value) is not None,
+                f"Missing literal RidgeCapacity.{name}")
+        return int(value)
+
+    seats, participants = literal("PairedSeats"), literal("Participants")
+    _, owners = contract.owner_values(cap, seats, participants)
+    # RidgeConfig keeps strings: its setting rows are matched like capacity_contract.inspect.
+    config = "".join(re.sub(r"//[^\n]*|/\*.*?\*/", "", config_source.decode("utf-8-sig"), flags=re.S).split())
+    initial = re.findall(r"(?:constint|,)InitialSites=([0-9]+)[,;]", config)
+    require(len(initial) == 1 and len(re.findall(
+                r'newRidgeSetting\("Forces","capacity","[^"]+",RidgeCapacity\.InitialMobile,', config)) == 1
+            and len(re.findall(r'newRidgeSetting\("Buildings","siteLimit","[^"]+",InitialSites,', config)) == 1,
+            "Standard capacity or site limit no longer defaults to its installed initial value")
+    window = seats * (max(literal("PairedMobileFloor"), cap["initialMobile"]) +
+                      max(literal("PairedSiteFloor"), int(initial[0])))
+    return owners["Contacts"], max(owners["ObserverFloor"], window)
+
+
+def watch_counts(value):
+    """Full, seat 0 and seat 1, in that order."""
+    return type(value) is list and len(value) == 3 and all(nonnegative_int(item) for item in value)
+
+
+def distinct_pair(check):
+    return lambda value: (type(value) is list and len(value) == 2 and all(check(item) for item in value)
+                          and value[0] != value[1])
+
+
+def verify_watch_pressure(selector, observations, *, inputs=None):
+    """inputs replaces the owners' current bytes only for controlled tests."""
+    contacts, stock_window = watch_limits(*(watch_limit_inputs() if inputs is None else inputs))
+    reason = f"Missing or changed Watch pressure outcome for {selector}"
+    *contact, shared, stock, installed = probe_observations(observations, selector, *WATCH_PRESSURE_CHILDREN)
+    for side, row in zip(WATCH_FIRST_CONTACT, contact, strict=True):
+        verify_probe_facts(row, selector, West=side, Draw=nonnegative_int, Tick=positive_int,
+                           Decisions=positive_int, LaunchTick=positive_int, Guards=distinct_pair(positive_int),
+                           Launches=distinct_pair(positive_int), Impacts=list)
+        # Both AI orders step once per decision, the first of which launched.
+        require(row["Tick"] == row["LaunchTick"] + row["Decisions"] - 1 and len(row["Impacts"]) == 2
+                and all(type(hit) is dict for hit in row["Impacts"]), reason)
+        for seat, hit in enumerate(row["Impacts"]):
+            verify_probe_facts(hit, selector, Tick=positive_int, LaunchSerial=row["Launches"][seat],
+                               Target=row["Guards"][1 - seat], Damage=positive_int)
+            require(row["LaunchTick"] < hit["Tick"] <= row["Tick"], reason)
+
+    verify_probe_facts(shared, selector, Tick=positive_int, Patrol=positive_int, Enemy=positive_int,
+                       Home=positive_int, Worker=positive_int, Post=positive_int, First=dict, Next=dict, Shelter=dict)
+    require(len({shared[key] for key in ("Patrol", "Enemy", "Home", "Worker", "Post")}) == 5, reason)
+    verify_probe_facts(shared["First"], selector, WestEnemySighting=positive_int, FullEnemySighting=0,
+                       EastHomeGrid=positive_int, FullHomeGrid=0, WestPatrolAttack=shared["Enemy"])
+    verify_probe_facts(shared["Next"], selector, Tick=shared["Tick"], WestEnemyReported=False,
+                       WestPatrolAttack=-1, FullPatrolAttack=shared["Enemy"], EastHomeGrid=0, ReattackAccepted=False)
+    verify_probe_facts(shared["Shelter"], selector, WestWorkerBoarding=shared["Post"], EastWorkerBoarding=0,
+                       WestPostHold=True, EastPostHold=False, NextWestPostHold=False, NextWestWorkerBoarding=0)
+
+    for reading, row, threshold in zip(WATCH_READINGS, (stock, installed), (stock_window, contacts), strict=True):
+        # Stock must pass exactly its audience window. The reserve must pass
+        # exactly the installed BattleEvent.Limit.
+        verify_probe_facts(row, selector, Threshold=threshold, Window=WATCH_OBSERVATION_WINDOW,
+                           Frames=positive_int, Tick=positive_int, Seen=watch_counts, Deaths=watch_counts,
+                           HitWindows=watch_counts,
+                           Repairs=lambda value: watch_counts(value) and tuple(value) == WATCH_PAID_REPAIRS)
+        require(row["Tick"] == row["Frames"] * row["Window"] and min(row["Seen"]) > threshold
+                and min(row["Deaths"]) >= 1
+                and WATCH_DAMAGING_WINDOWS <= min(row["HitWindows"]) and max(row["HitWindows"]) <= row["Frames"],
+                f"Insufficient or changed {reading} Watch pressure for {selector}")
+    return {"readings": len(WATCH_READINGS), "installedLimit": contacts, "stockWindow": stock_window}
 
 
 def verify_contention(selector, observations):

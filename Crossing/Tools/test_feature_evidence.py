@@ -372,3 +372,265 @@ class DrillEvidence(unittest.TestCase):
                     invalid[index] = name, dict(facts, **changes)
                     with self.subTest(index=index, changes=changes), self.assertRaises(ValueError):
                         self.verify(selector, invalid)
+
+
+WATCH_OWNERS = (evidence.WATCH_PRESSURE_OWNER,)
+WATCH_END = ("case-complete", dict(Owner=evidence.WATCH_PRESSURE_OWNER, Passed=True))
+
+
+def watch_contact(west, serial):
+    """Synthetic first contact shaped like WatchPressure's emission."""
+    guards, launches, launch = [10 * serial + 1, 10 * serial + 2], [100 * serial + 1, 100 * serial + 2], 40
+    decisions = 6
+    tick = launch + decisions - 1
+    impacts = [dict(Tick=tick - 1 + seat, LaunchSerial=launches[seat], Target=guards[1 - seat], Damage=9)
+               for seat in (0, 1)]
+    return dict(West=west, Draw=serial, Tick=tick, Decisions=decisions, LaunchTick=launch,
+                Guards=guards, Launches=launches, Impacts=impacts)
+
+
+def watch_shared():
+    enemy, post = 22, 25
+    return dict(Tick=20, Patrol=21, Enemy=enemy, Home=23, Worker=24, Post=post,
+                First=dict(WestEnemySighting=3, FullEnemySighting=0, EastHomeGrid=1, FullHomeGrid=0,
+                           WestPatrolAttack=enemy),
+                Next=dict(Tick=20, WestEnemyReported=False, WestPatrolAttack=-1, FullPatrolAttack=enemy,
+                          EastHomeGrid=0, ReattackAccepted=False),
+                Shelter=dict(WestWorkerBoarding=post, EastWorkerBoarding=0, WestPostHold=True,
+                             EastPostHold=False, NextWestPostHold=False, NextWestWorkerBoarding=0))
+
+
+def current_watch_limits():
+    """(installed BattleEvent.Limit, stock ObserverWindow) from the current owners."""
+    return evidence.watch_limits(*evidence.watch_limit_inputs())
+
+
+def watch_reading(threshold, *, frames=20):
+    """Full, seat 0, seat 1. The weakest view sits exactly one past the threshold
+    and at the minimum damaging windows, so each boundary is live."""
+    window = evidence.WATCH_OBSERVATION_WINDOW
+    return dict(Threshold=threshold, Window=window, Frames=frames, Tick=frames * window,
+                Seen=[threshold + 5, threshold + 2, threshold + 1], Deaths=[3, 2, 1],
+                HitWindows=[frames, evidence.WATCH_DAMAGING_WINDOWS + 1, evidence.WATCH_DAMAGING_WINDOWS],
+                Repairs=list(evidence.WATCH_PAID_REPAIRS))
+
+
+def watch_observations():
+    contacts, stock = current_watch_limits()
+    return [(f"first-contact/{west}", watch_contact(west, serial))
+            for serial, west in enumerate(evidence.WATCH_FIRST_CONTACT, 1)] + [
+        ("SharedWatchRows", watch_shared()),
+        ("HeldVolleys/stock", watch_reading(stock)),
+        ("HeldVolleys/installed-reserve", watch_reading(contacts)),
+    ]
+
+
+class WatchPressureEvidence(unittest.TestCase):
+    def direct(self, rows, owners=WATCH_OWNERS, end=WATCH_END):
+        return evidence.verify_direct_outcomes(evidence.WATCH_PRESSURE, owners, rows + [end])
+
+    def test_limits_come_from_the_current_owners(self):
+        contacts, stock = current_watch_limits()
+        self.assertTrue(evidence.positive_int(contacts) and evidence.positive_int(stock))
+        self.assertEqual(evidence.verify_watch_pressure(evidence.WATCH_PRESSURE, watch_observations()),
+                         {"readings": 2, "installedLimit": contacts, "stockWindow": stock})
+        self.assertEqual(self.direct(watch_observations()), WATCH_OWNERS)
+
+    def test_changed_owner_inputs_cannot_keep_acceptance(self):
+        import re
+        import scale
+        catalogue, capacity, config = original = evidence.watch_limit_inputs()
+        contacts, stock = evidence.watch_limits(*original)
+        rows = watch_observations()
+
+        def verify(inputs):
+            return evidence.verify_watch_pressure(evidence.WATCH_PRESSURE, rows, inputs=inputs)
+
+        self.assertEqual(verify(original)["stockWindow"], stock)
+
+        def catalogue_with(**changes):
+            doc = scale.decode(catalogue)
+            doc["capacity"].update(changes)
+            return scale.encode(doc)
+
+        def edited(source, pattern, value):
+            changed, count = re.subn(pattern, lambda m: m[1] + str(value).encode(), source, count=1)
+            self.assertEqual(count, 1, pattern)
+            return changed
+
+        sites = scale.decode(catalogue)["capacity"]["sites"]
+        self.assertLess(stock, 65535)
+        # Each edit forces a different derived limit, whichever term binds today.
+        changed = {
+            "raised observer floor": ((catalogue_with(observerFloor=stock + 1), capacity, config), 1),
+            "one fewer installed site": ((catalogue_with(sites=sites - 1), capacity, config), 0),
+            "raised paired mobile floor": ((catalogue, edited(capacity, rb"(PairedMobileFloor\s*=\s*)[0-9]+", stock),
+                                            config), 1),
+            "raised standard site limit": ((catalogue, capacity, edited(
+                config, rb"((?:const\s+int\s+|,\s*)InitialSites\s*=\s*)[0-9]+", stock)), 1),
+        }
+        for label, (inputs, moved) in changed.items():
+            with self.subTest(label=label):
+                self.assertNotEqual(evidence.watch_limits(*inputs)[moved], (contacts, stock)[moved])
+                with self.assertRaises(ValueError):
+                    verify(inputs)
+        # The original owners still accept after the edited keys were derived.
+        self.assertEqual(verify(original)["installedLimit"], contacts)
+        self.assertIn(b'"siteLimit"', config)
+        for label, inputs in (
+                ("standard site limit without its default", (catalogue, capacity,
+                                                             config.replace(b'"siteLimit"', b'"siteLimitX"'))),
+                ("missing paired site floor", (catalogue, re.sub(rb"\bPairedSiteFloor\b", b"PairedSiteFloorX",
+                                                                 capacity), config))):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                evidence.watch_limits(*inputs)
+
+    def test_missing_swapped_and_foreign_routes_are_rejected(self):
+        rows = watch_observations()
+        contacts, window = current_watch_limits()
+        far, custodians, shared, stock, installed = rows
+
+        def rename(position, name):
+            changed = rows.copy()
+            changed[position] = name, rows[position][1]
+            return changed
+
+        invalid = {
+            "case-complete only": [],
+            **{f"missing {name}": rows[:i] + rows[i + 1:] for i, (name, _) in enumerate(rows)},
+            "repeated child": rows + rows[-1:],
+            "swapped first-contact order": [custodians, far, shared, stock, installed],
+            "swapped side facts": [(far[0], custodians[1]), (custodians[0], far[1]), shared, stock, installed],
+            "swapped reading order": [far, custodians, shared, installed, stock],
+            "shared rows last": [far, custodians, stock, installed, shared],
+            "unprefixed reading": rename(3, "stock"),
+        }
+        # Readings differ only by their thresholds. Swapped facts are
+        # distinguishable exactly when the installed limit differs from the stock window.
+        if contacts != window:
+            invalid["swapped reading facts"] = [far, custodians, shared, (stock[0], installed[1]),
+                                                (installed[0], stock[1])]
+            invalid["stock as installed"] = [far, custodians, shared, stock, (installed[0], stock[1])]
+        for label, changed in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(changed)
+        for label, owners, end in (
+                ("other owner", ("DuelChecks.Frontier",), ("case-complete", dict(Owner="DuelChecks.Frontier",
+                                                                                   Passed=True))),
+                ("two owners", (*WATCH_OWNERS, "DuelChecks.Frontier"),
+                 ("case-complete", dict(Owners=[*WATCH_OWNERS, "DuelChecks.Frontier"], Passed=True))),
+                ("unpassed", WATCH_OWNERS, ("case-complete", dict(Owner=WATCH_OWNERS[0], Passed=1)))):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(rows, owners, end)
+        # The same rows are never credited to another direct provider's route.
+        for provider in ("RIDGE_MANAGED", "FRONTIER"):
+            with self.subTest(provider=provider), self.assertRaises(ValueError):
+                evidence.verify_direct_outcomes(provider, WATCH_OWNERS, rows + [WATCH_END])
+
+    def test_reading_boundaries_use_installed_limits(self):
+        contacts, window = current_watch_limits()
+        rows = watch_observations()
+
+        def reading(position, **changes):
+            changed = rows.copy()
+            changed[position] = rows[position][0], dict(rows[position][1], **changes)
+            return changed
+
+        stock, installed = rows[3][1], rows[4][1]
+        # Valid boundary controls: exactly one past each threshold, exactly 16 windows, windows == frames.
+        self.assertEqual(min(installed["Seen"]), contacts + 1)
+        self.assertEqual(min(stock["Seen"]), window + 1)
+        self.assertEqual(min(installed["HitWindows"]), evidence.WATCH_DAMAGING_WINDOWS)
+        self.assertEqual(max(installed["HitWindows"]), installed["Frames"])
+        self.assertEqual(self.direct(rows), WATCH_OWNERS)
+        cadence = evidence.WATCH_OBSERVATION_WINDOW
+        invalid = {
+            "installed seen at limit": reading(4, Seen=[contacts + 5, contacts + 2, contacts]),
+            "stock seen at threshold": reading(3, Seen=[window + 5, window, window + 1]),
+            # A stock threshold must be exactly the standard audience window, even
+            # with counts that cross the claimed value (formerly accepted at +1).
+            "stock threshold above window": reading(3, **watch_reading(window + 1)),
+            "stock threshold below window": reading(3, **watch_reading(window - 1)),
+            "stock threshold only changed": reading(3, Threshold=window // 4),
+            "installed threshold below limit": reading(4, **watch_reading(contacts - 1)),
+            "installed threshold above limit": reading(4, **watch_reading(contacts + 1)),
+            "installed threshold only changed": reading(4, Threshold=contacts - 1),
+            "fifteen damaging windows": reading(4, HitWindows=[20, 17, evidence.WATCH_DAMAGING_WINDOWS - 1]),
+            "windows beyond frames": reading(3, HitWindows=[21, 17, 16]),
+            "no death in one view": reading(4, Deaths=[3, 0, 1]),
+            "tick not frames by window": reading(4, Tick=installed["Tick"] - 1),
+            "unequal windows": reading(4, Window=31, Tick=installed["Frames"] * 31),
+            "cadence window off by one": reading(3, Window=cadence + 1, Tick=stock["Frames"] * (cadence + 1)),
+            "both cadence windows changed": rows[:3] + [
+                (name, dict(facts, Window=cadence - 1, Tick=facts["Frames"] * (cadence - 1)))
+                for name, facts in rows[3:]],
+            "repairs on seat 1": reading(4, Repairs=[7, 7, 1]),
+            "unequal repairs": reading(3, Repairs=[7, 6, 0]),
+            "no repairs": reading(3, Repairs=[0, 0, 0]),
+            "smaller paid amount": reading(3, Repairs=[1, 1, 0]),
+            "larger paid amount": reading(4, Repairs=[8, 8, 0]),
+            "fractional repair": reading(4, Repairs=[7.0, 7, 0]),
+            "boolean repair": reading(3, Repairs=[7, 7, False]),
+            **{f"{name} view {view} at threshold": reading(position, Seen=[
+                threshold if i == view else count for i, count in enumerate(rows[position][1]["Seen"])])
+               for name, position, threshold in (("stock", 3, window), ("installed", 4, contacts))
+               for view in range(3)},
+            "missing view": reading(4, Seen=installed["Seen"][:2]),
+            "boolean view": reading(4, Deaths=[3, True, 1]),
+            "boolean threshold": reading(3, Threshold=True),
+            "pass prose": reading(4, Passed=True),
+            "missing field": [*rows[:4], (rows[4][0], {k: v for k, v in installed.items() if k != "Repairs"})],
+        }
+        for label, changed in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(changed)
+
+    def test_first_contact_and_shared_rows_require_their_independent_facts(self):
+        rows = watch_observations()
+
+        def child(position, **changes):
+            changed = rows.copy()
+            changed[position] = rows[position][0], dict(rows[position][1], **changes)
+            return changed
+
+        def hit(seat, **changes):
+            facts = rows[0][1]
+            impacts = [dict(item) for item in facts["Impacts"]]
+            impacts[seat].update(changes)
+            return child(0, Impacts=impacts)
+
+        def shared(part, **changes):
+            facts = rows[2][1]
+            return child(2, **{part: dict(facts[part], **changes)})
+
+        contact = rows[0][1]
+        invalid = {
+            "wrong side": child(0, West="Custodians"),
+            "own launch credited": hit(0, LaunchSerial=contact["Launches"][1]),
+            "self target": hit(1, Target=contact["Guards"][1]),
+            "no damage": hit(0, Damage=0),
+            "hit at launch": hit(0, Tick=contact["LaunchTick"]),
+            "hit after result": hit(1, Tick=contact["Tick"] + 1),
+            "one impact": child(0, Impacts=contact["Impacts"][:1]),
+            "skipped decision": child(0, Tick=contact["Tick"] + 1),
+            "shared guard": child(0, Guards=[contact["Guards"][0]] * 2),
+            "boolean decisions": child(0, Decisions=True),
+            "pass prose": child(1, Passed=True),
+            "repeated identity": child(2, Post=rows[2][1]["Home"]),
+            "seat view leaked to full": shared("First", FullEnemySighting=1),
+            "home grid leaked to full": shared("First", FullHomeGrid=1),
+            "hidden west sighting": shared("First", WestEnemySighting=0),
+            "wrong attack target": shared("First", WestPatrolAttack=rows[2][1]["Patrol"]),
+            "stale contact kept": shared("Next", WestEnemyReported=True),
+            "west attack kept": shared("Next", WestPatrolAttack=rows[2][1]["Enemy"]),
+            "reattack accepted": shared("Next", ReattackAccepted=True),
+            "next tick differs": shared("Next", Tick=21),
+            "east boarding": shared("Shelter", EastWorkerBoarding=rows[2][1]["Post"]),
+            "east hold": shared("Shelter", EastPostHold=True),
+            "hold kept": shared("Shelter", NextWestPostHold=True),
+            "boolean grid": shared("First", EastHomeGrid=True),
+            "extra shared field": shared("Shelter", Verified=True),
+        }
+        for label, changed in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(changed)

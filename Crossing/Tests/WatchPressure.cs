@@ -8,6 +8,9 @@ namespace Crossing
     public static partial class DuelChecks
     {
         private const int RequiredDamagingWindows = 16;
+        // Outcomes publish only from the whole WATCH_PRESSURE suite. The same
+        // delegate under FRONTIER and RIDGE_MANAGED families publishes nothing.
+        private const string WatchPressureSuite = "WATCH_PRESSURE";
 
         internal static void WatchPressure()
         {
@@ -57,6 +60,8 @@ namespace Crossing
                 var guards=new[]{Own(ab,0,Hull.Patrol).Id,Own(ab,1,Hull.Patrol).Id};
                 var shots=new long[guards.Length];
                 var struck=new bool[guards.Length];
+                var hits=new BattleEvent[guards.Length];
+                int launchTick=-1;
                 int decisions = ab.View(0).Config.ThinkTicks + 1;
                 for (int i = 0; i < decisions; i++)
                 {
@@ -74,9 +79,18 @@ namespace Crossing
                                 e.Source==guards[seat]);
                             Require(launch.Damage==0 && launch.Target==-1,"Damage disclosed at launch");
                             shots[seat]=launch.Serial;
+                            launchTick=ab.Tick;
                         }
-                        else struck[seat]|=events.Any(e=>e.Tick==ab.Tick && e.Phase==RidgeEventPhase.Impact &&
-                            e.LaunchSerial==shots[seat] && e.Target==guards[1-seat] && e.Damage>0);
+                        // Keep the first reciprocal hit. Later hits cannot clear it.
+                        else if(!struck[seat])
+                            foreach(var e in events)
+                                if(e.Tick==ab.Tick && e.Phase==RidgeEventPhase.Impact &&
+                                    e.LaunchSerial==shots[seat] && e.Target==guards[1-seat] && e.Damage>0)
+                                {
+                                    struck[seat]=true;
+                                    hits[seat]=e;
+                                    break;
+                                }
                     }
                     for (int seat = 0; seat < 2; seat++)
                         Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
@@ -84,6 +98,12 @@ namespace Crossing
                 }
                 Require(struck.All(hit=>hit),"First contact needs real reciprocal hits");
                 Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
+                Scenario.ObserveDirectOutcome(WatchPressureSuite, $"first-contact/{west}", new
+                {
+                    West = west.ToString(), Draw = assigned, Tick = ab.Tick, Decisions = decisions,
+                    LaunchTick = launchTick, Guards = guards, Launches = shots,
+                    Impacts = hits.Select(h => new { h.Tick, h.LaunchSerial, h.Target, h.Damage }).ToArray()
+                });
             }
 
             SharedWatchRows();
@@ -189,7 +209,8 @@ namespace Crossing
                 Row(next[west],patrol.Id).AttackId==-1 && Row(next[all],patrol.Id).AttackId==enemy.Id &&
                 Row(next[east],home.Id).GridHeld==0 && Row(first[east],home.Id).GridHeld!=0 &&
                 prior.SequenceEqual(SeatPacket(first[west])),"Target or grid edits crossed a Watch publication");
-            Require(!game.Apply(0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id)),
+            bool reattack=game.Apply(0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id));
+            Require(!reattack,
                 "A previously accepted attack was still legal after losing sight of the same Patrol");
 
             // The enemy sees the post and the approach, never its policy or
@@ -229,6 +250,31 @@ namespace Crossing
                 Row(shelter[west],post.Id).HoldPost && !Row(shelter[east],post.Id).HoldPost &&
                 Row(shelter[east],worker.Id).BoardingId==0 && !Row(next[west],post.Id).HoldPost &&
                 Row(next[west],worker.Id).BoardingId==0,"Shared shelter facts escaped their seat or tick");
+            // Raw report fields behind each assertion above, in audience order.
+            Scenario.ObserveDirectOutcome(WatchPressureSuite, "SharedWatchRows", new
+            {
+                first[all].Tick, Patrol = patrol.Id, Enemy = enemy.Id, Home = home.Id, Worker = worker.Id, Post = post.Id,
+                First = new
+                {
+                    WestEnemySighting = Row(first[west],enemy.Id).Sighting, FullEnemySighting = Row(first[all],enemy.Id).Sighting,
+                    EastHomeGrid = (int)Row(first[east],home.Id).GridHeld, FullHomeGrid = (int)Row(first[all],home.Id).GridHeld,
+                    WestPatrolAttack = Row(first[west],patrol.Id).AttackId
+                },
+                Next = new
+                {
+                    next[all].Tick, WestEnemyReported = next[west].ReportedContact(enemy.Id) != null,
+                    WestPatrolAttack = Row(next[west],patrol.Id).AttackId, FullPatrolAttack = Row(next[all],patrol.Id).AttackId,
+                    EastHomeGrid = (int)Row(next[east],home.Id).GridHeld, ReattackAccepted = reattack
+                },
+                Shelter = new
+                {
+                    WestWorkerBoarding = Row(shelter[west],worker.Id).BoardingId,
+                    EastWorkerBoarding = Row(shelter[east],worker.Id).BoardingId,
+                    WestPostHold = Row(shelter[west],post.Id).HoldPost, EastPostHold = Row(shelter[east],post.Id).HoldPost,
+                    NextWestPostHold = Row(next[west],post.Id).HoldPost,
+                    NextWestWorkerBoarding = Row(next[west],worker.Id).BoardingId
+                }
+            });
         }
 
         private static void HeldVolleys()
@@ -375,6 +421,13 @@ namespace Crossing
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
             Console.WriteLine($"PASS {4*frames} held-tick perspective switches, no stale cues, next volleys and private histories intact");
             Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, target >{threshold}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}, damaging windows {string.Join("/", hitWindows)}");
+            // Per-view counts in Full, seat 0, seat 1 order. The threshold is the
+            // live production value: ObserverWindow for stock, BattleEvent.Limit installed.
+            Scenario.ObserveDirectOutcome(WatchPressureSuite, installed ? "HeldVolleys/installed-reserve" : "HeldVolleys/stock", new
+            {
+                Threshold = threshold, Window = window, Frames = frames, skipped.Tick,
+                Seen = seen, Deaths = deaths, HitWindows = hitWindows, Repairs = repairs
+            });
         }
     }
 }
