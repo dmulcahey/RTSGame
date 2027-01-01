@@ -146,6 +146,23 @@ class Submissions(unittest.TestCase):
                 load.return_value = {"hardware": large, "resources": {"light": {"limit": 25}}}
                 self.assertEqual(submissions.width(1000, "light"), 20)
 
+    def test_fractional_cpu_charge_preserves_exact_slot_boundary(self):
+        isolation = submissions.isolation
+        cost = isolation._cost("light", None)
+        for cpus, ceiling in ((12, 36), (41, 123)):
+            host = {"cpu_count": cpus, "memory_mib": 65536}
+            profile = {"hardware": host, "resources": {}}
+            with self.subTest(cpus=cpus), patch.dict(os.environ, clear=True), \
+                 patch.object(isolation, "_inherited", return_value=None), \
+                 patch.object(isolation, "load_profile", return_value=profile):
+                self.assertEqual(submissions.width(None, "light"), ceiling)
+                self.assertEqual(isolation.require_capacity("light", ceiling, 1, host), ceiling)
+                with self.assertRaisesRegex(ValueError, f"maximum {ceiling}"):
+                    isolation.require_capacity("light", ceiling + 1, 1, host)
+                active = [{"cost": cost}] * (ceiling - 1)
+                self.assertTrue(isolation._fit(active, [], cost, host, reduction=0))
+                self.assertFalse(isolation._fit(active, [{"cost": cost}], cost, host, reduction=0))
+
 
 if __name__ == "__main__":
     unittest.main()

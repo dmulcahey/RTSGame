@@ -479,8 +479,13 @@ def _budget(host):
 def capacity(host, *costs):
     """Upper bound on simultaneous leases; each additional lease still has to fit."""
     minimum = map(min, zip(*costs, strict=True))
-    return min(host_slot_ceiling(host), *(math.floor(total / cost)
-               for total, cost in zip(_budget(host), minimum, strict=True) if cost))
+    limits = [host_slot_ceiling(host)]
+    for axis, (total, cost) in enumerate(zip(_budget(host), minimum, strict=True)):
+        if cost:
+            ratio = total / cost
+            # A fractional CPU share can put an exact whole lease one float below the boundary.
+            limits.append(math.floor(math.nextafter(ratio, math.inf) if axis == 0 else ratio))
+    return min(limits)
 
 
 def resource_limit(resource, host, row):
@@ -521,9 +526,11 @@ def _fit(active, prior, cost, host, reduction):
     budget = _budget(host)
     for axis, maximum in enumerate(budget):
         reserved = max((job['cost'][axis] for job in prior), default=0)
-        taken = math.fsum(job['cost'][axis] for job in active)
+        taken = math.fsum([cost[axis], reserved, *(job['cost'][axis] for job in active)])
         allowed = max(cost[axis], maximum / (2 ** reduction))
-        if cost[axis] > maximum or taken + cost[axis] + reserved > allowed:
+        if axis == 0:
+            allowed = math.nextafter(allowed, math.inf)
+        if cost[axis] > maximum or taken > allowed:
             return False
     return True
 
