@@ -461,57 +461,81 @@ namespace Crossing
 
         // Start at the actual occupied opening. Bare survey yard exits can
         // lie inside a hypothetical pad and are not crew spawn positions.
-        private static void SurveyAccess()
+        internal static IEnumerable<int> SurveyAccessSeeds => Enumerable.Range(671,16);
+
+        internal static void SurveyAccess()
         {
             bool expansion=false;
-            int reached=0,unreachable=0;
-            for(int seed=0;seed<16;seed++)
+            int reached=0,unavailable=0,incomplete=0;
+            foreach(int seed in SurveyAccessSeeds)
             {
-                RidgeMap m;
-                if(seed==0) RidgeMap.CampusGrades=0;
-                try
-                {
-                    m=RidgeMap.Generate(671+seed,seed%2==1,2+seed%3).WithCapacity(2+seed%5);
-                    if(seed==0) Require(RidgeMap.CampusGrades>0,"Workshop grading probe did not run");
-                }
-                finally { RidgeMap.CampusGrades=null; }
-                Require(m.Height*1000==RidgeMap.BasinDepth+RidgeCoast.Reach && m.Top==RidgeMap.LowestY &&
-                    m.Bottom==MaxY && m.ShelfTop==MaxY-RidgeMap.BasinDepth,"survey depth");
-                Require(m.Playable() && RidgeMap.TryBlueprint(m.Blueprint(),out var r) && SameOpeningSurvey(m,r),"public board");
-                var field=m.ForDeployment();
-                ApproachSweeps(field);
-                expansion|=FrontierAnchorage(field);
-                var west=RidgeHomestead.Opening(field,0,field.PairedHomes(0).First,RidgeConfig.Standard);
-                var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,RidgeConfig.Standard);
-                Require(west.Allowed && east.Allowed,"No production crew opening "+m.Code);
-                var occupied=field.WithSites(new[]{west.Site,east.Site});
-                foreach(var home in new[]{west,east})
-                {
-                    var worker=home.Crew[1];
-                    Require(RidgeConvoy.Fits(occupied,Hull.Worker,worker.X,worker.Y),
-                        $"Crew opening obstructed {m.Code} {worker}");
-                    for(int span=0;span<m.PublicCount;span++)
-                    {
-                        int x=m.SpanX(span),y=m.SpanY(span);
-                        var route=RidgeConvoy.Plan(occupied,Hull.Worker,worker.X,worker.Y,x,y);
-                        if(route==null) { unreachable++; continue; }
-                        reached++;
-                        var a=worker;
-                        foreach(var p in route)
-                        {
-                            Require(RidgeConvoy.Clear(occupied,Hull.Worker,a.X,a.Y,p.X,p.Y) &&
-                                !occupied.Blocked(p.X,p.Y) && occupied.Grade(p.X,p.Y)==
-                                ContactHeight(occupied,p.X,p.Y),
-                                $"Obstructed or unsupported approach {m.Code} {a} -> {p}");
-                            a=p;
-                        }
-                        Require(a==(x,y),$"Wrong crossing {m.Code} {a}");
-                    }
-                }
+                var facts=SurveyAccessSeed(seed);
+                expansion|=facts.Expansion;
+                reached+=facts.Reached;
+                unavailable+=facts.Unavailable;
+                incomplete+=facts.Incomplete;
             }
             Require(expansion,"Survey sweep has lost its occupied-root expansion control");
             Require(reached>0,"No occupied routes to a public crossing across the control surveys");
-            Console.WriteLine($"PASS 16 catchments, occupied openings and {reached} swept worker routes, {unreachable} unavailable");
+            Console.WriteLine($"PASS 16 catchments, occupied openings and {reached} swept worker routes, " +
+                $"{unavailable} unavailable, {incomplete} incomplete");
+        }
+
+        internal static (bool Expansion,int Reached,int Unavailable,int Incomplete) SurveyAccessSeed(int seed)
+        {
+            int index=seed-671;
+            if((uint)index>=16) throw new ArgumentOutOfRangeException(nameof(seed));
+            bool compact=index%2==1;
+            int cover=2+index%3,districts=2+index%5;
+            RidgeMap m;
+            if(index==0) RidgeMap.CampusGrades=0;
+            try
+            {
+                m=RidgeMap.Generate(seed,compact,cover).WithCapacity(districts);
+                if(index==0) Require(RidgeMap.CampusGrades>0,"Workshop grading probe did not run");
+            }
+            finally { RidgeMap.CampusGrades=null; }
+            Require(m.Height*1000==RidgeMap.BasinDepth+RidgeCoast.Reach && m.Top==RidgeMap.LowestY &&
+                m.Bottom==MaxY && m.ShelfTop==MaxY-RidgeMap.BasinDepth,"survey depth");
+            Require(m.Playable() && RidgeMap.TryBlueprint(m.Blueprint(),out var r) && SameOpeningSurvey(m,r),"public board");
+            var field=m.ForDeployment();
+            ApproachSweeps(field);
+            bool expansion=FrontierAnchorage(field);
+            var pair=field.PairedHomes(0);
+            var west=RidgeHomestead.Opening(field,0,pair.First,RidgeConfig.Standard);
+            var east=RidgeHomestead.Opening(field,1,pair.Second,RidgeConfig.Standard);
+            Require(west.Allowed && east.Allowed,"No production crew opening "+m.Code);
+            var occupied=field.WithSites(new[]{west.Site,east.Site});
+            int reached=0,unavailable=0,incomplete=0;
+            foreach(var home in new[]{west,east})
+            {
+                var worker=home.Crew[1];
+                Require(RidgeConvoy.Fits(occupied,Hull.Worker,worker.X,worker.Y),
+                    $"Crew opening obstructed {m.Code} {worker}");
+                for(int span=0;span<m.PublicCount;span++)
+                {
+                    int x=m.SpanX(span),y=m.SpanY(span);
+                    var leg=RidgeConvoy.PlanLeg(null,occupied,Hull.Worker,worker.X,worker.Y,x,y);
+                    if(leg.Resolution==Battlefield.RouteResolution.Incomplete) { incomplete++; continue; }
+                    if(leg.Resolution==Battlefield.RouteResolution.Unreachable) { unavailable++; continue; }
+                    var route=leg.AsStack() ?? throw new InvalidOperationException($"Missing worker route {m.Code} {worker} -> {(x,y)}");
+                    var a=worker;
+                    foreach(var p in route)
+                    {
+                        Require(RidgeConvoy.Clear(occupied,Hull.Worker,a.X,a.Y,p.X,p.Y) &&
+                            !occupied.Blocked(p.X,p.Y) && occupied.Grade(p.X,p.Y)==
+                            ContactHeight(occupied,p.X,p.Y),
+                            $"Obstructed or unsupported approach {m.Code} {a} -> {p}");
+                        a=p;
+                    }
+                    Require(a==(x,y),$"Wrong crossing {m.Code} {a}");
+                    reached++;
+                }
+            }
+            Scenario.ObserveOutcome("survey-access",new { Seed=seed, Board=m.Code, Survey=m.SurveyStamp,
+                Expansion=expansion, Reached=reached, Unavailable=unavailable, Incomplete=incomplete, m.PublicCount },
+                casePrefix:"REACH.DuelChecks.SurveyAccess.");
+            return (expansion,reached,unavailable,incomplete);
         }
 
         // A dry, unoccupied apron alone does not prove access. These two

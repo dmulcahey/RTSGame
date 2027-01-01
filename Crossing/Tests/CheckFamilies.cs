@@ -26,7 +26,10 @@ internal static partial class Checks
             bool passed = false;
             try
             {
-                if (!CanRecordCase(suite, Name) || !Scenario.RunCase(suite, this))
+                // Only split trials have repeatable selectors. Direct corpus
+                // failures keep the enclosing suite as their reproduction.
+                bool corpus = suite == "REACH" && (Test == DuelChecks.SurveyAccess || Test == DuelChecks.ReachClearance);
+                if (corpus || !CanRecordCase(suite, Name) || !Scenario.RunCase(suite, this))
                 {
                     if (Nested) Scenario.Probe(Test, ProbeTitle ?? Name);
                     else Test();
@@ -151,8 +154,32 @@ internal static partial class Checks
         }
     }
 
-    private static IEnumerable<Family> ReachFamilies() =>
-        FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
+    // Retain every map and every draw. A slow catchment may retry without
+    // repeating the other maps. The joined result checks the corpus witnesses.
+    private static readonly Lazy<Family[]> ReachCases = new(() =>
+        FromProbe(DuelChecks.ReachChecks, ReachPartitions()).ToArray());
+
+    private static IEnumerable<Family> ReachPartitions()
+    {
+        foreach (var item in ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true))
+        {
+            if (item.Test == DuelChecks.SurveyAccess)
+            {
+                foreach (int seed in DuelChecks.SurveyAccessSeeds)
+                    yield return Family.Probe(() => DuelChecks.SurveyAccessSeed(seed), $"{item.Name}.{seed}");
+            }
+            else if (item.Test == DuelChecks.ReachClearance)
+            {
+                yield return Family.Probe(DuelChecks.ReachApproaches, $"{item.Name}.Approaches");
+                foreach (var (seed, compact) in DuelChecks.ReachCharts)
+                    yield return Family.Probe(() => DuelChecks.CheckReachMap(seed, compact),
+                        $"{item.Name}.{(compact ? "Compact" : "Wide")}.{seed}");
+            }
+            else yield return item;
+        }
+    }
+
+    private static IEnumerable<Family> ReachFamilies() => ReachCases.Value;
 
     private static readonly Family[] FlightContactCases =
         FromProbe(DuelChecks.FlightContacts, DuelChecks.FlightContactFamilies()).ToArray();
@@ -512,7 +539,10 @@ internal static partial class Checks
             job.Case.Run(suite);
             return;
         }
-        var cases = Discover(suite);
+        // A direct, unpartitioned REACH call has no outer result join. Keep
+        // the same per-map checks together for its in-process corpus assertions.
+        var cases = suite == "REACH" ? ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true).ToArray()
+                                     : Discover(suite);
         var failures = new List<Exception>();
         foreach (var family in cases)
         {

@@ -64,82 +64,111 @@ namespace Crossing
         // Independent surveyed clearances in mm. These are the minimum physical
         // dimensions in the FS-U01, FS-L01, CU-L01 and CU-U03 study. Changing
         // a production constant must not shrink its own acceptance test.
-        internal static void ReachClearance()
+        internal static void ReachApproaches()
         {
             CampusDisclosure();
             ReliefClearance();
-            var works=new HashSet<(int X,int Y)>();
-            int packets=0,comparisons=0;
             foreach(bool narrow in new[]{false,true})
                 TraversalChecks(narrow ? 615 : 905595137,narrow);
-            foreach(bool compact in new[]{true,false})
-            for(int k=0;k<5;k++)
+        }
+
+        internal static IEnumerable<(int Seed,bool Compact)> ReachCharts =>
+            from compact in new[]{true,false} from seed in Enumerable.Range(615,5) select (seed,compact);
+
+        internal static void ReachClearance()
+        {
+            ReachApproaches();
+            var works=new HashSet<(int X,int Y)>();
+            int packets=0,comparisons=0;
+            foreach(var (seed,compact) in ReachCharts)
             {
-                int seed=615+k;
-                var m=RidgeMap.Generate(seed,compact);
-                Require(m.Top==RidgeMap.LowestY && m.Bottom==MaxY &&
-                    (m.Width,m.Height)==RidgeMap.SurveyDimensions(compact) &&
-                    m.Width*1000==2*m.Margin && m.Height*1000==m.Bottom-m.Top &&
-                    RidgeMap.TryBlueprint(m.Blueprint(),out var copy) &&
-                    copy.Code==m.Code && copy.Blueprint()==m.Blueprint() &&
-                    copy.WithPassages(default).Blueprint()==m.Blueprint(),"Survey bounds or persistent identity");
-                var field=m.ForDeployment();
-                var closed=field.WithPassages(default);
-                foreach(int pad in m.Homelands)
-                {
-                    CheckWorksites(m,pad);
-                    if(m.TryCampusForHome(pad,0,out var point)) works.Add(point);
-                }
-                for(int end=0;end<2;end++)
-                for(int id=0;id<field.SpanCount;id++)
-                {
-                    if(!field.Open(id)) continue;
-                    var a=field.BridgeAnchor(id,end);
-                    var b=field.BridgeAnchor(id,1-end);
-                    var from=field.Approach(id,end);
-                    var to=field.Approach(id,1-end);
-                    Require(!closed.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
-                        field.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
-                        RidgeConvoy.Clear(field,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
-                        !RidgeConvoy.Clear(closed,Hull.Worker,from.X,from.Y,to.X,to.Y),
-                        $"Broken/available crossing support {m.Code} deck {id} end {end}");
-                }
-                // Hold all private resources fixed. Compare only genuinely
-                // distinct opponents with the same actual viewer placement.
-                var host=m.WithPrivateDeposits();
-                var frames=new Dictionary<(int Seat,int Pad),(int Other,byte[] Bytes)>();
-                for(int draw=0;draw<m.PairedDrawCount;draw++)
-                {
-                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,host,draw);
-                    for(int seat=0;seat<game.SeatCount;seat++)
-                    {
-                        var v=game.View(seat);
-                        int other=game.View(1-seat).HomePad;
-                        var key=(seat,v.HomePad);
-                        var packet=new SeatReceiver().Read(v);
-                        Require(v.Layout.FreePlacement && v.HomePad==game.Deployment![seat].Pad &&
-                            v.HomeFor(1-seat)<0 && v.Layout.Blueprint()==m.Blueprint(),"Hidden selection disclosed");
-                        if(frames.TryGetValue(key,out var prior))
-                        {
-                            Require(prior.Bytes.SequenceEqual(packet),"Hidden selection altered public survey or opening");
-                            if(prior.Other!=other) comparisons++;
-                        }
-                        else frames.Add(key,(other,packet));
-                        packets++;
-                    }
-                }
+                var evidence=CheckReachMap(seed,compact);
+                works.UnionWith(evidence.Works);
+                packets+=evidence.Packets;
+                comparisons+=evidence.Comparisons;
             }
             // The former two fixed sites cannot satisfy this corpus.
             Require(works.Count>2 && comparisons>0,"Missing distinct generated campuses or private alternatives");
             Console.WriteLine($"Reach geometry: {works.Count} distinct campuses, {packets} packets, {comparisons} changed opponents");
         }
 
+        internal sealed record ReachMapEvidence((int X,int Y)[] Works,int Packets,int Comparisons,
+            int DrawCount,ulong Survey);
+
+        internal static ReachMapEvidence CheckReachMap(int seed,bool compact)
+        {
+            var m=RidgeMap.Generate(seed,compact);
+            string blueprint=m.Blueprint();
+            Require(RidgeMap.TryBlueprint(blueprint,out var copy) &&
+                m.Top==RidgeMap.LowestY && m.Bottom==MaxY &&
+                (m.Width,m.Height)==RidgeMap.SurveyDimensions(compact) &&
+                m.Width*1000==2*m.Margin && m.Height*1000==m.Bottom-m.Top &&
+                copy.Code==m.Code && copy.Blueprint()==blueprint &&
+                copy.WithPassages(default).Blueprint()==blueprint,"Survey bounds or persistent identity");
+            var field=m.ForDeployment();
+            var closed=field.WithPassages(default);
+            var changed=closed.WithClearings(1UL<<RidgeFeature.Grove(0,0));
+            var works=new HashSet<(int X,int Y)>();
+            foreach(int pad in m.Homelands)
+            {
+                CheckWorksites(m,pad,field,changed);
+                if(m.TryCampusForHome(pad,0,out var point)) works.Add(point);
+            }
+            for(int end=0;end<2;end++)
+            for(int id=0;id<field.SpanCount;id++)
+            {
+                if(!field.Open(id)) continue;
+                var a=field.BridgeAnchor(id,end);
+                var b=field.BridgeAnchor(id,1-end);
+                var from=field.Approach(id,end);
+                var to=field.Approach(id,1-end);
+                Require(!closed.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                    field.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                    RidgeConvoy.Clear(field,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                    !RidgeConvoy.Clear(closed,Hull.Worker,from.X,from.Y,to.X,to.Y),
+                    $"Broken/available crossing support {m.Code} deck {id} end {end}");
+            }
+            // Hold all private resources fixed. Every draw still runs the production
+            // deployment and each seat starts with an independent wire receiver.
+            var host=m.WithPrivateDeposits().ForDeployment();
+            var frames=new Dictionary<(int Seat,int Pad),(int Other,byte[] Bytes)>();
+            int comparisons=0,packets=0,draw=0;
+            for(;draw<m.PairedDrawCount;draw++)
+            {
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,host,draw,
+                    origin:nameof(ReachClearance));
+                var views=new[]{game.View(0),game.View(1)};
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    var v=views[seat];
+                    int other=views[1-seat].HomePad;
+                    var key=(seat,v.HomePad);
+                    // Keep one actual cold wire read on each survey. The other
+                    // first packets validate against the separately decoded public
+                    // blueprint and never inherit a previous seat's report.
+                    var packet=new SeatReceiver(packets==0 ? null : copy).Read(v);
+                    Require(v.Layout.FreePlacement && v.HomePad==game.Deployment![seat].Pad &&
+                        v.HomeFor(1-seat)<0 && v.Layout.Blueprint()==blueprint,"Hidden selection disclosed");
+                    if(frames.TryGetValue(key,out var prior))
+                    {
+                        Require(prior.Bytes.SequenceEqual(packet),"Hidden selection altered public survey or opening");
+                        if(prior.Other!=other) comparisons++;
+                    }
+                    else frames.Add(key,(other,packet));
+                    packets++;
+                }
+            }
+            Scenario.ObserveOutcome("reach-map",new { Seed=seed, Compact=compact, Board=m.Code, Survey=m.SurveyStamp,
+                DrawCount=draw, m.Capacity, Packets=packets, Comparisons=comparisons,
+                Works=works.OrderBy(p=>p.X).ThenBy(p=>p.Y).Select(p=>new[]{p.X,p.Y}).ToArray() },
+                casePrefix:"REACH.DuelChecks.ReachClearance.");
+            return new ReachMapEvidence(works.ToArray(),packets,comparisons,draw,m.SurveyStamp);
+        }
+
         // Public offers are selected by physical home. A shop can have a
         // different set of usable districts than a Custodian hall.
-        internal static void CheckWorksites(RidgeMap map,int pad)
+        private static void CheckWorksites(RidgeMap map,int pad,RidgeMap field,RidgeMap changed)
         {
-            var field=map.ForDeployment();
-            var changed=field.WithPassages(default).WithClearings(1UL<<RidgeFeature.Grove(0,0));
             RidgeSite Check(int i,string key,int width,int depth)
             {
                 var p=map.CampusForHome(pad,i);

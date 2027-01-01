@@ -816,10 +816,10 @@ def case_histories(folder):
     return records, drills
 
 
-def verify_site_trial_histories(folder, key, recorded, claim):
-    from feature_evidence import site_trial_recording_count
+def verify_survey_histories(folder, key, recorded, claim):
+    from feature_evidence import survey_recording_count
 
-    count = site_trial_recording_count(key, claim)
+    count = survey_recording_count(key, claim)
     if count is None:
         return
     records, drills = case_histories(folder)
@@ -828,7 +828,8 @@ def verify_site_trial_histories(folder, key, recorded, claim):
                 if len(recorded) == 1 else None)
     declaration_matches = declared is not None and int(declared[1]) <= count if count else not recorded
     if len(records) != count or drills or not declaration_matches:
-        raise ValueError(f"Missing or substituted SiteTrial histories for {key}")
+        owner = "Reach" if key.startswith("REACH.") else "SiteTrial"
+        raise ValueError(f"Missing or substituted {owner} histories for {key}")
 
 
 def simulation(folder, native, recorded):
@@ -3131,7 +3132,7 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     elif args[0] == "suite":
         try:
             if fragment:
-                verify_site_trial_histories(folder, key, result["recorded"], claims.get(key))
+                verify_survey_histories(folder, key, result["recorded"], claims.get(key))
             result["simulation"] = simulation(folder, native, result["recorded"])
         except ValueError as error:
             result.update(status=1, error=str(error))
@@ -3378,7 +3379,7 @@ def joined_family(item, jobs, completed):
     return CaseCompletion(merged["status"], merged["native"], merged)
 
 
-def family_log(part, job, status, expected, *, combined=None, hosts=None):
+def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None):
     from feature_evidence import DENIAL_OBSERVATIONS, LAND_ADMISSION
 
     key, ticket = job["key"], job["ticket"]
@@ -3432,7 +3433,13 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
     claims = {}
     assertions = assertion_results(metrics, observations, assertions, boundaries, claims)
     if not status:
-        verify_site_trial_histories(part.parent, key, recorded, claims.get(key))
+        verify_survey_histories(part.parent, key, recorded, claims.get(key))
+        if reach_samples is not None:
+            from feature_evidence import ACCESS_CHECKS, CLEARANCE_CHECKS
+            if key in ACCESS_CHECKS or key in CLEARANCE_CHECKS:
+                if key in reach_samples or key not in claims:
+                    raise ValueError(f"Missing or duplicate Reach assertion for {key}")
+                reach_samples[key] = claims[key]
     if not status and key == LAND_ADMISSION:
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:
@@ -3469,6 +3476,7 @@ def verify_families(folder, jobs, result):
     # Pairing or comparison may reject a suite whose worker cases all
     # completed. Those cases still have their original joined proof.
     independently_failed = any(ticket["status"] for ticket in receipts) or "simulation" not in result
+    reach = {} if result["args"] == ["suite", "REACH"] and not result["status"] else None
     combined = hashlib.sha256()
     metrics = []
     for job, row in zip(jobs, receipts, strict=True):
@@ -3479,7 +3487,8 @@ def verify_families(folder, jobs, result):
             raise ValueError("Substituted check family")
         part = folder / "parts" / key / "output.log"
         hosts = []
-        report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts)
+        report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts,
+                                        reach_samples=reach)
         metrics.extend(report.get("caseMetrics", ()))
         private = job.get("privateHost") is True
         if private and result.get("native") is not True:
@@ -3500,6 +3509,9 @@ def verify_families(folder, jobs, result):
             raise ValueError("Unexpected partial evidence")
         if assertions != result["assertions"][key]:
             raise ValueError("Changed check family assertions")
+    if reach is not None:
+        from feature_evidence import verify_reach_corpus
+        verify_reach_corpus(reach)
     if combined.hexdigest() != result["log"]:
         raise ValueError("Changed check family order or evidence")
     if not same_timing(result, {"caseMetrics": metrics} if metrics else {}):

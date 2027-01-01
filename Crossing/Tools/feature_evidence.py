@@ -357,8 +357,51 @@ def verify_frontier_pair(selector, observations):
     return {"hostPairs": 2, "gatherClaims": 4}
 
 
+ACCESS_CHECKS = {f"REACH.DuelChecks.SurveyAccess.{seed}": seed for seed in range(671, 687)}
+CLEARANCE_CHECKS = {f"REACH.DuelChecks.ReachClearance.{name}.{seed}": (seed, name == "Compact")
+                    for name in ("Compact", "Wide") for seed in range(615, 620)}
+
+
+def verify_reach_sample(selector, observations):
+    error = f"Missing or inconsistent occupied survey evidence for {selector}"
+    if selector in ACCESS_CHECKS:
+        facts, = probe_observations(observations, selector, "survey-access")
+        verify_probe_facts(facts, selector, Seed=ACCESS_CHECKS[selector], Board=str, Survey=int, Expansion=bool,
+                           Reached=nonnegative_int, Unavailable=nonnegative_int, Incomplete=nonnegative_int,
+                           PublicCount=nonnegative_int)
+        require(facts["Reached"] + facts["Unavailable"] + facts["Incomplete"] == facts["PublicCount"] * 2,
+                error)
+    else:
+        seed, compact = CLEARANCE_CHECKS[selector]
+        facts, = probe_observations(observations, selector, "reach-map")
+        verify_probe_facts(facts, selector, Seed=seed, Compact=compact, Board=str, Survey=int,
+                           DrawCount=positive_int, Capacity=positive_int, Packets=positive_int,
+                           Comparisons=nonnegative_int, Works=list)
+        count = facts["Capacity"]
+        works = facts["Works"]
+        require(count * (count - 1) == facts["DrawCount"] and facts["Packets"] == 2 * facts["DrawCount"]
+                and facts["Comparisons"] <= facts["Packets"]
+                and all(type(point) is list and len(point) == 2 and all(type(x) is int for x in point)
+                        for point in works) and len(set(map(tuple, works))) == len(works), error)
+    survey_identity(facts, selector)
+    return facts
+
+
+def verify_reach_corpus(samples):
+    # The original assertions are existential across the entire corpus.
+    # An individual map may lack a crossing, a campus or a private alternative.
+    require(samples.keys() == ACCESS_CHECKS.keys() | CLEARANCE_CHECKS.keys(),
+            "Missing or additional Reach survey result")
+    require(any(samples[k]["Expansion"] for k in ACCESS_CHECKS), "No occupied-root expansion control")
+    require(any(samples[k]["Reached"] for k in ACCESS_CHECKS), "No swept public crossing route")
+    works = {tuple(p) for k in CLEARANCE_CHECKS for p in samples[k]["Works"]}
+    require(len(works) > 2 and any(samples[k]["Comparisons"] for k in CLEARANCE_CHECKS),
+            "Missing distinct generated campuses or private alternatives")
+
+
 def observed_case(selector):
-    return (selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
+    return (selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
+            selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
             observed_target_case(selector) or
@@ -369,6 +412,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS:
+        return verify_reach_sample(selector, observations)
     if deployment := site_trial_deployment(selector):
         return verify_site_trial_draws(selector, deployment, observations)
     if selector == FRONTIER_PAIR:
@@ -441,7 +486,15 @@ def verify_site_trial_draws(selector, deployment, observations):
     return {"recordings": len(recorded)}
 
 
-def site_trial_recording_count(selector, claim):
+def survey_recording_count(selector, claim):
+    if selector == "REACH.DuelChecks.ReachClearance.Approaches":
+        return 4
+    if selector in CLEARANCE_CHECKS:
+        require(claim is not None and positive_int(claim.get("DrawCount")),
+                f"Missing Reach deployment recording evidence for {selector}")
+        return claim["DrawCount"]
+    if selector in ACCESS_CHECKS:
+        return 0
     if site_trial_deployment(selector) is not None:
         require(claim is not None and positive_int(claim.get("recordings")),
                 f"Missing SiteTrial deployment recording evidence for {selector}")

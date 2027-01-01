@@ -1748,6 +1748,66 @@ class Batches(unittest.TestCase):
                 read([left, right], header)
         self.assertFalse(scenario.same_timing({"caseMetrics": [valid]}, {"caseMetrics": [read([right, left])]}))
 
+    def test_reach_partitions_preserve_original_corpus_assertions(self):
+        from feature_evidence import verify_reach_corpus
+        samples = {}
+        path = self.root / "output.log"
+
+        def submit(leaf, name, facts, *, declare=True):
+            key = "REACH.DuelChecks." + leaf
+            job = dict(key=key, ticket="B" * 64, timing=True)
+            obs = dict(Schema=1, CaseId=key, Name=name, Facts=facts)
+            histories = f"RECORDED DuelChecks.{leaf} 6 verified, 0 staged\n" if declare and name == "reach-map" else ""
+            path.write_text(histories + "SCENARIO_OBSERVATION " + json.dumps(obs) + "\n" + self.timing_marker(key)
+                            + f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {job['ticket']}\n")
+            scenario.family_log(path, job, 0, scenario.digest(path), reach_samples=samples)
+            return key
+
+        def access(seed):
+            return dict(Seed=seed, Board=f"{seed:08X}", Survey=seed, Expansion=seed == 671,
+                        Reached=int(seed == 672), Unavailable=int(seed != 672), Incomplete=1, PublicCount=1)
+
+        with self.assertRaises(ValueError):
+            submit("SurveyAccess.671", "survey-access", access(672))
+        for seed in reversed(range(671, 687)):
+            submit(f"SurveyAccess.{seed}", "survey-access", access(seed))
+        with self.assertRaises(ValueError):
+            submit("SurveyAccess.671", "survey-access", access(671))
+        records = self.root / "records" / "simulator" / "completed"
+        records.mkdir(parents=True)
+        for i in range(6):
+            (records / f"{i}.rcm").write_bytes(bytes([i]))
+        for mode in ("Wide", "Compact"):
+            for seed in range(615, 620):
+                facts = dict(Seed=seed, Compact=mode == "Compact", Board=f"{seed:08X}", Survey=seed,
+                             DrawCount=6, Capacity=3, Packets=12, Comparisons=int(seed == 615),
+                             Works=[[seed, 0]])
+                leaf = f"ReachClearance.{mode}.{seed}"
+                with self.assertRaises(ValueError):
+                    submit(leaf, "reach-map", dict(facts, Packets=11))
+                submit(leaf, "reach-map", facts)
+        verify_reach_corpus(samples)
+        last = samples.pop("REACH.DuelChecks." + leaf)
+        for recording in records.iterdir():
+            recording.unlink()
+        with self.assertRaisesRegex(ValueError, "Reach histories"):
+            submit(leaf, "reach-map", last, declare=False)
+        samples["REACH.DuelChecks." + leaf] = last
+        approach = "REACH.DuelChecks.ReachClearance.Approaches"
+        with self.assertRaisesRegex(ValueError, "Reach histories"):
+            scenario.verify_survey_histories(self.root, approach, [], None)
+        for i in range(4):
+            (records / f"{i}.rcm").write_bytes(bytes([i]))
+        declaration = ["RECORDED DuelChecks.ReachClearance.Approaches 4 verified, 1 staged"]
+        scenario.verify_survey_histories(self.root, approach, declaration, None)
+        with self.assertRaises(ValueError):
+            verify_reach_corpus(dict(list(samples.items())[1:]))
+        for field, empty in (("Expansion", False), ("Reached", 0), ("Works", [[0, 0]]), ("Comparisons", 0)):
+            no_witness = {key: dict(row, **{field: empty}) if field in row else row
+                          for key, row in samples.items()}
+            with self.assertRaises(ValueError):
+                verify_reach_corpus(no_witness)
+
     def test_silent_family_and_omitted_ticket(self):
         # One Siege branch has no PASS line of its own. The batch runner must
         # reconcile both tickets and preserve serial history order. No SDK,
