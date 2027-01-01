@@ -430,6 +430,15 @@ def compiler_partition_suffix(root, predicate):
 ROLE_SURVEY_ROOT = "case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey"
 OPPOSED_COAST_ROOT = "case:public/OPPOSED_COAST/DuelChecks.OpposedCoast"
 COAST_OPENING_ROOT = "case:public/COAST_OPENING/DuelChecks.CoastOpening"
+COAST_EXPEDITION_OWNER = "DuelChecks.CoastExpedition"
+COAST_EXPEDITION_ROOT = f"case:public/COAST_EXPEDITION/{COAST_EXPEDITION_OWNER}"
+COAST_EXPEDITION_COUNTERPART = f"case:public/RIDGE_OPENINGS/{COAST_EXPEDITION_OWNER}"
+COAST_EXPEDITION_BINDINGS = {
+    "ferry-recovery/seat-0": "FerryRecovery.0",
+    "ferry-recovery/seat-1": "FerryRecovery.1",
+    "detached-ramp": "DetachedRamp",
+    "autonomous-expedition": "AutonomousExpedition",
+}
 COAST_OPENING_BINDINGS = {
     "alternate-ferry-pickup": "AlternateFerryPickup",
     "off-chart/detached-615C-seat-1": "OffChart.Detached615",
@@ -599,10 +608,25 @@ def reviewed_gameplay(catalogue, admissions):
         registered = catalogue["managedProbeChildren"].get(root.rsplit("/", 1)[-1], ())
         workspace.require(len(registered) == len(tickets) and set(registered) == tickets,
                           f"Missing, duplicate or substituted ticket for {root}")
+    expedition = {name: kind for root, name, kind in additional if root == COAST_EXPEDITION_ROOT}
+    registered = catalogue["managedProbeChildren"].get(COAST_EXPEDITION_OWNER, ())
+    workspace.require(expedition == {name: short if name == "detached-ramp" else eligible
+                                     for name in COAST_EXPEDITION_BINDINGS}
+                      and len(registered) == len(COAST_EXPEDITION_BINDINGS)
+                      and set(registered) == set(COAST_EXPEDITION_BINDINGS.values()),
+                      "Missing, duplicate or reclassified Coast Expedition case")
+    workspace.require({COAST_EXPEDITION_ROOT, COAST_EXPEDITION_COUNTERPART} <= frozen
+                      and routes[COAST_EXPEDITION_ROOT][1:3] == ["COAST_EXPEDITION", COAST_EXPEDITION_OWNER]
+                      and routes[COAST_EXPEDITION_COUNTERPART][1:3] == ["RIDGE_OPENINGS", COAST_EXPEDITION_OWNER]
+                      and routes[COAST_EXPEDITION_COUNTERPART][5] == COAST_EXPEDITION_ROOT,
+                      "Changed Coast Expedition counterpart")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
         if (root, name) in ROLE_COAST_BINDINGS:
             expected.append((root, name, f"{provider}.{ROLE_COAST_BINDINGS[root, name]}"))
+            continue
+        if root == COAST_EXPEDITION_ROOT:
+            expected.append((root, name, f"{provider}.{COAST_EXPEDITION_BINDINGS[name]}"))
             continue
         if (root, name) in compiler_rows:
             suffix = compiler_rows[root, name]
@@ -1565,6 +1589,16 @@ def verify_frontier_histories(log, required, expected):
     require_case_result(log, FRONTIER_PAIR, expected)
 
 
+def verify_coast_expedition_tickets(provider, jobs):
+    expected = {f"{provider}.{suffix}" for suffix in COAST_EXPEDITION_BINDINGS.values()}
+    expedition = (jobs if provider == "COAST_EXPEDITION" else
+                  [job for job in jobs if job.get("owner") == COAST_EXPEDITION_OWNER or job["key"] in expected])
+    workspace.require(len(expedition) == len(expected) and {job["key"] for job in expedition} == expected
+                      and all(job["suite"] == provider and job.get("owner") == COAST_EXPEDITION_OWNER
+                              for job in expedition),
+                      f"Missing, duplicate or substituted Coast Expedition ticket for {provider}")
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
@@ -1627,6 +1661,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 expected = {f"{provider}.{suffix}" for suffix in role_coast[provider]}
                 workspace.require(len(jobs) == len(expected) and {job["key"] for job in jobs} == expected,
                                   f"Missing, duplicate or substituted {provider} ticket")
+            if provider in {"COAST_EXPEDITION", "RIDGE_OPENINGS"}:
+                verify_coast_expedition_tickets(provider, jobs)
             outcome, = (row for row in batch["results"] if row["key"] == provider)
             workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
                               and set(outcome["assertions"]) == {job["key"] for job in jobs}

@@ -127,6 +127,9 @@ internal static partial class Checks
                 yield return new($"{(fog ? "Fog" : "Open")}.{draw}", () => NetworkChecks.RoleSurveyDraw(draw, fog));
     }
 
+    private static readonly Family[] ExpeditionCases =
+        FromProbe(DuelChecks.CoastExpedition, DuelChecks.CoastExpeditionFamilies()).ToArray();
+
     private static readonly Family[] CoastCases =
         FromProbe(DuelChecks.CoastOpening, DuelChecks.CoastOpeningCases()).ToArray();
 
@@ -257,6 +260,8 @@ internal static partial class Checks
         {
             "ROLE_SURVEY" => RoleCases.Value,
             "COAST_OPENING" => CoastCases,
+            "COAST_EXPEDITION" => ExpeditionCases,
+            "RIDGE_OPENINGS" => ParameterizedCases(suite).ToArray(),
             "OPPOSED_COAST" => OpposedCases,
             "ACTIVE_ROSTER" => ActiveCases,
             "FLIGHT_CONTACTS" => FlightContactCases,
@@ -276,7 +281,6 @@ internal static partial class Checks
         {
             "SCENARIOS" => ScenarioProbes(),
             "RIDGE_ROLES" => RoleProbes(),
-            "RIDGE_OPENINGS" => OpeningProbes(),
             "ESTUARY" => LocalEstuaryProbes(),
             "SITING" => SitingProbes(),
             "RIDGE_SCENARIOS" => RidgeScenarioProbes(),
@@ -314,7 +318,7 @@ internal static partial class Checks
         {
             if (suite == "ROLE_SURVEY" && !inspectRoleBoard) continue;
             var cases = Discover(suite);
-            if (suite is "COAST_OPENING" or "OPPOSED_COAST" or "ROLE_SURVEY")
+            if (suite is "COAST_OPENING" or "COAST_EXPEDITION" or "OPPOSED_COAST" or "ROLE_SURVEY")
             {
                 Reject(suite, cases.Skip(1).ToArray());
                 Reject(suite, cases.Select(f => f == cases[^1] ? f with { Test = cases[0].Test } : f).ToArray());

@@ -166,7 +166,7 @@ def requested_suites(commands):
 FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
 OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WIRE", "SIGHT_SHOT", "SHELTER_REPORTS",
                                      "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
-                                     "ROLE_SURVEY", "OPPOSED_COAST", "COAST_OPENING",
+                                     "ROLE_SURVEY", "OPPOSED_COAST", "COAST_OPENING", "COAST_EXPEDITION",
                                      "ACTIVE_ROSTER", "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
                                      "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
                                      "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH", "FLIGHT_CONTACTS", "TRAIL",
@@ -181,7 +181,7 @@ GROUPED_PROBES = {
                   "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
                     "DuelChecks.IndustrialHarvest", "DuelChecks.Endings"),
-    "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),
+    "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent", "DuelChecks.CoastExpedition"),
 }
 RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PROBES.keys() | {"RETAKE"}
 
@@ -245,6 +245,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
             if not isinstance(children,list) or not set(generated)<=set(children):
                 raise ValueError("Missing exact compiler-owned child")
             pattern=rf"(?:{pattern}|{'|'.join(re.escape(name) for name in generated)})"
+        if owner == "DuelChecks.CoastExpedition":
+            pattern = r"FerryRecovery\.[01]|DetachedRamp|AutonomousExpedition"
         if owner == "DuelChecks.IndustrialHarvest":
             pattern = r"[a-z][a-z-]*"
         if (parent not in expected or not isinstance(children, list) or not children

@@ -141,8 +141,9 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (493, 0, 632, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 628, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 2)
+        self.check_coast_expedition_bindings(catalogue, items, reviewed)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
         root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
@@ -231,11 +232,13 @@ class Dispatch(unittest.TestCase):
                         "DuelChecks.HullPriority", "DuelChecks.EstuaryHarvest", "DuelChecks.PortDenial",
                         "DuelChecks.BeachConvoy", "DuelChecks.EstuaryAI", "DuelChecks.RidgeAdminV2"),
             "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent.Denial", "DuelChecks.FactionOpponent.Guided.FarShore",
-                               "DuelChecks.CoastExpedition"),
+                               "FerryRecovery.0", "FerryRecovery.1", "DetachedRamp", "AutonomousExpedition"),
+            "COAST_EXPEDITION": ("FerryRecovery.0", "FerryRecovery.1", "DetachedRamp", "AutonomousExpedition"),
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
-            jobs = [dict(suite=suite, key=f"{suite}.{name}") for _, suite, owner, *_ in catalogue["managedRoutes"]
+            jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=owner)
+                    for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
                                                      ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
@@ -559,6 +562,55 @@ class Dispatch(unittest.TestCase):
                         [dict(jobs[0], key=f"{provider}.Other"), *jobs[1:]]):
                 with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
                     checkout.scenario.verify_recorded_cases(bad, catalogue, provider)
+
+    def check_coast_expedition_bindings(self, catalogue, items, reviewed):
+        owner = "DuelChecks.CoastExpedition"
+        canonical = f"case:public/COAST_EXPEDITION/{owner}"
+        counterpart = f"case:public/RIDGE_OPENINGS/{owner}"
+        predicates = {
+            "ferry-recovery/seat-0": ("FerryRecovery.0", "eligible-candidate"),
+            "ferry-recovery/seat-1": ("FerryRecovery.1", "eligible-candidate"),
+            "detached-ramp": ("DetachedRamp", "short-direct"),
+            "autonomous-expedition": ("AutonomousExpedition", "eligible-candidate"),
+        }
+        routes = reviewed["dispatchCoverage"]["routes"]
+        self.assertEqual(routes[counterpart]["counterpart"], canonical)
+        self.assertEqual({row["predicate"]: (row["selector"], row["classification"])
+                          for row in reviewed["caseBindings"] if row["root"] in {canonical, counterpart}},
+                         {name: (f"COAST_EXPEDITION.{suffix}", kind) for name, (suffix, kind) in predicates.items()})
+
+        for provider, root in (("COAST_EXPEDITION", canonical), ("RIDGE_OPENINGS", counterpart)):
+            children = [dict(suite=provider, key=f"{provider}.{suffix}", owner=owner)
+                        for suffix, _ in predicates.values()]
+            other = ([dict(suite=provider, key=f"{provider}.DuelChecks.FactionOpponent.Denial",
+                           owner="DuelChecks.FactionOpponent")] if provider == "RIDGE_OPENINGS" else [])
+            self.assertCountEqual(routes[root]["cataloguedSelectors"], [child["key"] for child in children])
+            checkout.verify_coast_expedition_tickets(provider, children[::-1] + other)
+            for damaged in (children[:-1], [children[1], *children[1:]],
+                            [dict(children[0], owner="DuelChecks.FactionOpponent"), *children[1:]],
+                            [dict(children[0], key=f"{provider}.FerryRecovery.2"), *children[1:]]):
+                with self.assertRaisesRegex(ValueError, "Coast Expedition ticket"):
+                    checkout.verify_coast_expedition_tickets(provider, damaged + other)
+
+        for fault in ("missing", "duplicate", "swapped"):
+            damaged = deepcopy(catalogue)
+            bindings = damaged["reviewedGameplayDue"]["childSelectors"]
+            first, second = (next(row for row in bindings if row[:2] == [canonical, f"ferry-recovery/seat-{seat}"])
+                             for seat in (0, 1))
+            if fault == "missing":
+                bindings.remove(first)
+            elif fault == "duplicate":
+                bindings.append(first.copy())
+            else:
+                first[2], second[2] = second[2], first[2]
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "reviewed gameplay case selector"):
+                checkout.inventory(damaged, items)
+
+        damaged = deepcopy(catalogue)
+        alias = next(row for row in damaged["managedRoutes"] if row[0] == counterpart)
+        alias[5] = counterpart
+        with self.assertRaisesRegex(ValueError, "Coast Expedition counterpart"):
+            checkout.inventory(damaged, items)
 
     def test_role_survey_and_opposed_coast_require_typed_outcomes(self):
         log = self.folder / "role-coast.log"

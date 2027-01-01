@@ -1196,6 +1196,9 @@
       "Fog.230", "Fog.231", "Fog.232", "Fog.233", "Fog.234", "Fog.235", "Fog.236", "Fog.237",
       "Fog.238", "Fog.239"
     ],
+    "DuelChecks.CoastExpedition": [
+      "FerryRecovery.0", "FerryRecovery.1", "DetachedRamp", "AutonomousExpedition"
+    ],
     "DuelChecks.CoastOpening": [
       "AlternateFerryPickup", "WoodedShelf", "Apron",
       "OffChart.Detached615", "OffChart.Detached615Wide", "OffChart.Mainland68231.0",
@@ -4477,6 +4480,10 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", ["FactionResponse", "FactionCare/Custodians/seat-0", "FactionCare/Custodians/seat-1", "FactionCare/FarShore/seat-0", "FactionCare/FarShore/seat-1", "FactionBlockade/seat-0", "FactionBlockade/seat-1", "Opening/FarShore", "Opening/Custodians", "Guided/FarShore", "Guided/Custodians"], ["SurveyDispatch"]]
     ],
     "childSelectors": [
+      ["case:public/COAST_EXPEDITION/DuelChecks.CoastExpedition", "ferry-recovery/seat-0", "COAST_EXPEDITION.FerryRecovery.0"],
+      ["case:public/COAST_EXPEDITION/DuelChecks.CoastExpedition", "ferry-recovery/seat-1", "COAST_EXPEDITION.FerryRecovery.1"],
+      ["case:public/COAST_EXPEDITION/DuelChecks.CoastExpedition", "autonomous-expedition", "COAST_EXPEDITION.AutonomousExpedition"],
+      ["case:public/COAST_EXPEDITION/DuelChecks.CoastExpedition", "detached-ramp", "COAST_EXPEDITION.DetachedRamp"],
       ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "alternate-ferry-pickup", "COAST_OPENING.AlternateFerryPickup"],
       ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/detached-615C-seat-1", "COAST_OPENING.OffChart.Detached615"],
       ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/mainland-68231C-seat-0", "COAST_OPENING.OffChart.Mainland68231.0"],

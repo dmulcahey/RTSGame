@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -206,13 +207,24 @@ namespace Crossing
                     .Any(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) && Walk(guard,p.Landing));
         }
 
-        // Opt in to the longer opening. No fixture actors, privileged orders,
-        // extra resources or idle rival. Sample the same two private reports
-        // that the running opponents receive. End on decisions, not a winner.
-        public static void CoastExpedition()
+        internal static IEnumerable<Checks.Family> CoastExpeditionFamilies()
+        {
+            yield return Checks.Family.Probe(()=>RequireFerryRecovery(0), "FerryRecovery.0");
+            yield return Checks.Family.Probe(()=>RequireFerryRecovery(1), "FerryRecovery.1");
+            yield return Checks.Family.Probe(DetachedRamp);
+            yield return Checks.Family.Probe(AutonomousExpedition);
+        }
+
+        public static void CoastExpedition() => global::Checks.RunFamilies("COAST_EXPEDITION");
+
+        private static void RequireFerryRecovery(int seat)
         {
             var choke=RidgeMap.Generate(119,true,RidgeConfig.Standard.CoverCount);
-            for(int seat=0;seat<2;seat++) FerryRecovery(choke,seat);
+            FerryRecovery(choke,seat);
+        }
+
+        private static void DetachedRamp()
+        {
             var cfg=RidgeConfig.Standard;
             // Isolate a detached ramp on a survey with a working departure.
             // A legal empty lip cannot substitute for the occupied approach.
@@ -239,7 +251,14 @@ namespace Crossing
                 }
             }
             Require(rejected,$"{inland.Code} missing connected and detached pickup controls");
+        }
 
+        // Opt in to the longer opening. No fixture actors, privileged orders,
+        // extra resources or idle rival. Sample the same two private reports
+        // that the running opponents receive. End on decisions, not a winner.
+        private static void AutonomousExpedition()
+        {
+            var cfg=RidgeConfig.Standard;
             var board=RidgeMap.Generate(905595137,false,cfg.CoverCount);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
