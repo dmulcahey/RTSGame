@@ -8,6 +8,14 @@ plan SEALED_BASE [--overlay PATCH.json]... [--take REPO/PATH]...
 warm FRESH_DEST --owner ID --from IMPORTED_SOURCE --from-owner ID --receipt REVIEWED.json
 verify PATH | reset PATH --owner ID
 remove PATH --owner ID [--approve-inputs REVIEWED.json]
+candidate FRESH_DEST --reviewed CHANGES.json --sources APPLIED --permit REPO/PATH... --out EMPTY
+          [--check SELECTOR]... [--wait SECONDS] [--timeout SECONDS]
+
+Candidate stages one reviewed change on the current HEAD and runs its targeted
+checks. CHANGES.json is {"base": FULL_SHA, "changes": {PATH: {"before", "after"}}}
+with SHA-256 values or null. APPLIED holds exactly the regular after files.
+Without --check it runs affected checks for the changed paths. Evidence stays
+in --out. The disposable copy is retired afterwards unless lifecycle holds it.
 
 Disposable is the default for a single scheduled workload, including any
 concurrently enrolled readers. Use held for a named later consumer and
@@ -1520,6 +1528,149 @@ def warm(dest, owner, donor, donor_owner, receipt):
                     pointer_rebuild_required=pointer is not None, clean_comparison_required=True)
 
 
+def _candidate_request(reviewed, permitted):
+    raw = input_path(reviewed.parent.resolve(), reviewed.name).read_bytes()
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and set(data) == {'base', 'changes'} and isinstance(data['base'], str)
+            and re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', data['base'])
+            and isinstance(data['changes'], dict) and data['changes'], 'Invalid reviewed change manifest')
+    changes = {}
+    for key, row in data['changes'].items():
+        controlled(key)
+        require(key in permitted, f'Change outside permitted paths: {key}')
+        require(isinstance(row, dict) and set(row) == {'before', 'after'} and row['before'] != row['after']
+                and all(v is None or is_digest(v) for v in row.values()), f'Invalid reviewed change {key}')
+        changes[key] = row['before'], row['after']
+    return data['base'], changes, hashlib.sha256(raw).hexdigest()
+
+
+def _candidate_base(base, changes):
+    """Bind every before hash to the exact current commit before anything is written."""
+    current = git('rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}').decode().strip()
+    require(current == base, f'Stale base {base}. Current HEAD is {current}')
+    tree = {}
+    listing = git('--literal-pathspecs', 'ls-tree', '-z', base, '--', *changes).decode().split('\0')
+    for row in filter(None, listing):
+        head, key = row.split('\t', 1)
+        mode, kind, oid = head.split()
+        require(key in changes and kind == 'blob' and mode in ('100644', '100755'), f'Non-ordinary base entry {key}')
+        tree[key] = mode, oid
+    for key, (before, _) in changes.items():
+        actual = hashlib.sha256(git('cat-file', 'blob', tree[key][1])).hexdigest() if key in tree else None
+        require(actual == before, f'Stale reviewed base for {key}')
+    return tree
+
+
+def _candidate_sources(sources, changes, tree):
+    """Accept exactly the reviewed after files. Links, special files and extras refuse."""
+    sources = sources.resolve(strict=True)
+    require(sources.is_dir() and sources != ROOT and ROOT not in sources.parents and sources not in ROOT.parents,
+            'Use an applied source directory outside the checkout')
+    found = set()
+    for folder, directories, names in os.walk(sources):
+        for name in directories + names:
+            path = Path(folder)/name
+            mode = path.lstat().st_mode
+            key = path.relative_to(sources).as_posix()
+            require(stat.S_ISDIR(mode) or stat.S_ISREG(mode), f'Non-ordinary candidate source {key}')
+            if stat.S_ISREG(mode):
+                found.add(key)
+    expected = {key for key, (_, after) in changes.items() if after is not None}
+    require(found == expected, 'Unexpected candidate sources: '
+            f'missing {sorted(expected - found)[:3]}, extra {sorted(found - expected)[:3]}')
+    payload = {}
+    for key in sorted(expected):
+        path = input_path(sources, key)
+        data = path.read_bytes()
+        require(hashlib.sha256(data).hexdigest() == changes[key][1], f'Changed candidate source {key}')
+        executable = bool(path.stat().st_mode & stat.S_IXUSR)
+        require(key not in tree or executable == (tree[key][0] == '100755'), f'Unreviewed mode change {key}')
+        payload[key] = data, executable
+    return payload
+
+
+def _candidate_overlay(folder, changes, payload):
+    rows = {}
+    for index, key in enumerate(sorted(changes)):
+        before, after = changes[key]
+        name = None
+        if after is not None:
+            name = str(index)
+            data, executable = payload[key]
+            fd = os.open(folder/name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o700 if executable else 0o600)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(data)
+        rows[key] = dict(before=before, after=after, file=name)
+    overlay = folder/'overlay.json'
+    overlay.write_text(json.dumps(rows, sort_keys=True))
+    return overlay
+
+
+def candidate(dest, reviewed, sources, permitted, out, *, selectors=(), wait=0, timeout=3600):
+    """Create one disposable sealed candidate from reviewed hashes, run its targeted checks, then retire it."""
+    import workspace_lifecycle as life
+    out = out.resolve(strict=True)
+    require(dest.is_absolute() and not os.path.lexists(dest) and out.is_dir() and not any(out.iterdir())
+            and ROOT not in out.parents and out not in ROOT.parents and out != ROOT
+            and out not in dest.parents and dest not in out.parents, 'Use a new candidate and an empty private --out')
+    require(0 < timeout <= 86400 and len(set(selectors)) == len(selectors)
+            and all(isinstance(s, str) and s and not s.startswith('-') for s in selectors), 'Invalid check request')
+    base, changes, manifest = _candidate_request(reviewed, set(permitted))
+    tree = _candidate_base(base, changes)
+    payload = _candidate_sources(sources, changes, tree)
+    with tempfile.TemporaryDirectory(dir=out, prefix='.overlay-') as folder:
+        created = create(dest, base, [_candidate_overlay(Path(folder), changes, payload)],
+                         retention='disposable', wait=wait)
+    with lease(dest, None, read_only=True) as seal:
+        life.check_seal(dest, seal)
+        verify(dest, seal)
+        require(seal['revision'] == base and {k: (b, a) for k, b, a in seal['changes']} == changes,
+                'Candidate differs from the reviewed changes')
+    # Only the targeted profile. Affected selection keeps held and native work held.
+    command = [str(dest/'Crossing/Tools/check.sh'), 'targeted', *selectors]
+    for key in () if selectors else sorted(changes):
+        command += ['--changed', key]
+    # The runner owns its per-command wall limit, queue wait and child retirement.
+    command += ['--out', str(out/'checks'), '--timeout', str(timeout), '--wait', str(wait)]
+    with (out/'launcher.log').open('xb') as stream:
+        exit_status = subprocess.run(command, cwd=dest/'Crossing', stdin=subprocess.DEVNULL, stdout=stream,
+                                     stderr=subprocess.STDOUT).returncode
+    summary, error = _candidate_summary(out/'checks/summary.json')
+    status = exit_status
+    if exit_status == 0 and error:
+        status = 1
+    elif exit_status == 0 and not _summary_passed(summary):
+        status, error = 1, 'Check summary does not record a complete pass'
+    # Lifecycle refuses held, unused, changed or busy copies. Report and keep them.
+    try:
+        retirement = life.retire(dest, created['owner'], _automatic=True)
+    except life.ERRORS as exc:
+        retirement = dict(retained=str(dest), owner=created['owner'], reason=str(exc))
+    return dict(base=base, changed=sorted(changes), reviewed=manifest, workspace=str(dest),
+                command=command[1:], status=status, exit=exit_status, error=error, summary=summary,
+                evidence=str(out), retirement=retirement)
+
+
+def _candidate_summary(report):
+    """Read the runner's own summary. The evidence folder is new, so it belongs to this run."""
+    if not report.is_file() or report.is_symlink():
+        return None, 'Missing check summary'
+    try:
+        summary = json.loads(report.read_bytes(), object_pairs_hook=unique)
+    except ValueError:
+        return None, 'Malformed check summary'
+    return (summary, None) if isinstance(summary, dict) else (None, 'Malformed check summary')
+
+
+def _summary_passed(summary):
+    counts = [summary.get(k) for k in ('requested', 'passed', 'failed')]
+    return (summary.get('complete') is True and summary.get('blocker') is None
+            and summary.get('missing') == [] and summary.get('causes') == {}
+            and all(type(n) is int for n in counts) and counts[0] > 0
+            and counts[1] == counts[0] and counts[2] == 0)
+
+
 def main(argv=None):
     import workspace_lifecycle as life
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'benchmark'))
@@ -1549,6 +1700,15 @@ def main(argv=None):
             c.add_argument('--from', dest='donor', type=Path, required=True)
             c.add_argument('--from-owner', required=True)
             c.add_argument('--receipt', type=Path, required=True)
+    c = commands.add_parser('candidate')
+    c.add_argument('path', type=Path)
+    submissions.add_wait(c)
+    c.add_argument('--reviewed', type=Path, required=True)
+    c.add_argument('--sources', type=Path, required=True)
+    c.add_argument('--permit', action='append', required=True)
+    c.add_argument('--out', type=Path, required=True)
+    c.add_argument('--check', action='append', default=[])
+    c.add_argument('--timeout', type=float, default=3600)
     args = parser.parse_args(argv)
     if args.action == 'check-stage-library':
         require_stage_library(ROOT/'Crossing')
@@ -1559,6 +1719,9 @@ def main(argv=None):
         return create(dest, args.rev, args.overlay, args.take, retention=args.retention,
                       estimate=args.reserve_bytes, clone_from=args.clone_from, clone_owner=args.clone_owner,
                       wait=args.wait)
+    if args.action == 'candidate':
+        return candidate(dest, args.reviewed, args.sources, args.permit, args.out, selectors=args.check,
+                         wait=args.wait, timeout=args.timeout)
     if args.action == 'remove':
         approved = (json.loads(input_path(args.approve_inputs.parent.resolve(), args.approve_inputs.name)
                                .read_bytes(), object_pairs_hook=unique) if args.approve_inputs else None)
@@ -1588,7 +1751,7 @@ def main(argv=None):
 def command(argv=None):
     outcome = main(argv)
     print(json.dumps(outcome))
-    return 1 if outcome.get('ready') is False else 0
+    return 1 if outcome.get('ready') is False or outcome.get('status', 0) != 0 else 0
 
 
 if __name__ == '__main__':

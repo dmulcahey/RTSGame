@@ -582,6 +582,140 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Repeated --take'):
                 ws.main([*plan, '--take', self.key, '--take', self.key])
 
+    def candidate_inputs(self, name, changes=None):
+        folder = self.root/name
+        applied = folder/'applied'
+        target = applied/self.key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('candidate')
+        out = folder/'evidence'
+        out.mkdir(exist_ok=True)
+        reviewed = folder/'reviewed.json'
+        changes = changes or {self.key: dict(before=self.h, after=ws.sha(target))}
+        reviewed.write_text(json.dumps(dict(base=self.rev, changes=changes)))
+        return reviewed, applied, out
+
+    def candidate_git(self, head):
+        # Synthetic commit: HEAD and base blobs are the fixture baseline.
+        def git(*args):
+            args = [a for a in args if a != '--literal-pathspecs']
+            if args[0] == 'rev-parse':
+                return ((head if 'HEAD^{commit}' in args else self.rev) + '\n').encode()
+            if args[0] == 'ls-tree':
+                return b''.join(f'100644 blob {"a"*40}\t{k}\0'.encode()
+                                for k in args[args.index('--')+1:] if k in self.baseline)
+            if args[:2] == ['cat-file', 'blob']:
+                return self.original.read_bytes()
+            raise AssertionError(f'Unexpected Git access {args}')
+        return mock.patch.object(ws, 'git', git)
+
+    def test_candidate_refuses_stale_base_and_ineligible_changes_before_staging(self):
+        reviewed, applied, out = self.candidate_inputs('refused')
+        def attempt(reason, *, head=self.rev, permitted=(self.key,)):
+            with self.subTest(reason=reason), self.candidate_git(head), \
+                    mock.patch.object(ws, 'create', side_effect=AssertionError('materialized')), \
+                    self.assertRaisesRegex((ValueError, AssertionError), reason):
+                ws.candidate(self.dest, reviewed, applied, list(permitted), out)
+            self.assertFalse(self.dest.exists())
+            self.assertEqual(list(out.iterdir()), [])
+        attempt('Stale base', head='2'*40)
+        attempt('outside permitted', permitted=())
+        self.candidate_inputs('refused', {self.key: dict(before='f'*64, after=ws.sha(applied/self.key))})
+        attempt('Stale reviewed base')
+        self.candidate_inputs('refused', {'.git/config': dict(before=None, after=self.h)})
+        attempt('Outside staged source roots', permitted=('.git/config',))
+        self.candidate_inputs('refused')
+        extra = applied/'Crossing/Assets/Extra.cs'
+        extra.write_text('unreviewed')
+        attempt('Unexpected candidate sources')
+        extra.unlink()
+        (applied/self.key).unlink()
+        (applied/self.key).symlink_to(self.original)
+        attempt('Non-ordinary candidate source')
+        (applied/self.key).unlink()
+        self.candidate_inputs('refused')
+        # Valid control: every check passes and only then does capture begin.
+        attempt('materialized')
+        self.assertEqual(self.original.read_text(), 'original')
+
+    def test_candidate_runs_targeted_checks_and_preserves_failure_evidence(self):
+        import workspace_archive as archive
+        for patch in (mock.patch.object(life, '_maintenance', return_value=mock.MagicMock()),
+                      mock.patch.object(life, '_quiescent'),
+                      mock.patch.object(archive, '_tree', return_value=(self.rev, {})),
+                      mock.patch.object(archive, '_blobs', return_value=mock.MagicMock()),
+                      mock.patch.object(ws, 'export', self.export),
+                      mock.patch.object(ws.source_rights, 'require_products',
+                                        return_value=ws.source_rights.inventory_id()),
+                      self.candidate_git(self.rev)):
+            self.enterContext(patch)
+        real = subprocess.run
+        # Fields written by checks.summarize for one requested check.
+        passed = dict(complete=True, blocker=None, missing=[], passed=1, requested=1, failed=0, causes={})
+        failing = dict(passed, passed=0, failed=1, causes={'Check failed': ['Tools/test_workspace.py']})
+        def launcher(status, tamper, summary):
+            # Stand in for the candidate's check.sh only. It holds the same
+            # lifecycle lease a real sealed-tree launcher takes.
+            def run(command, *args, cwd=None, stdout=None, **kwargs):
+                if not str(command[0]).endswith('/Crossing/Tools/check.sh'):
+                    return real(command, *args, cwd=cwd, stdout=stdout, **kwargs)
+                self.assertNotIn('timeout', kwargs)
+                project = Path(cwd)
+                self.assertEqual((project/'Assets/X.cs').read_text(), 'candidate')
+                with mock.patch.object(ws, 'ROOT', project.parent), life.consumer(project.parent, 'light'):
+                    if tamper:
+                        (project/'Assets/X.cs').write_text('changed by check')
+                evidence = Path(command[command.index('--out')+1])
+                evidence.mkdir()
+                if summary is not None:
+                    (evidence/'summary.json').write_bytes(
+                        summary if isinstance(summary, bytes) else json.dumps(summary).encode())
+                stdout.write(b'launcher output\n')
+                return mock.Mock(returncode=status)
+            return mock.patch.object(ws.subprocess, 'run', run)
+
+        def limits(out):
+            return ['--out', str(out/'checks'), '--timeout', '600.0', '--wait', '30.0']
+
+        reviewed, applied, out = self.candidate_inputs('valid')
+        with launcher(0, False, passed):
+            result = ws.candidate(self.dest, reviewed, applied, [self.key], out, wait=30., timeout=600.)
+        self.assertEqual((result['base'], result['changed'], result['status'], result['error']),
+                         (self.rev, [self.key], 0, None))
+        self.assertEqual(result['command'], ['targeted', '--changed', self.key, *limits(out)])
+        self.assertEqual(result['summary'], passed)
+        self.assertEqual(result['retirement']['removed'], str(self.dest))
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['checks', 'launcher.log'])
+
+        # A zero exit alone never passes. Fail closed on absent or unusable results.
+        for name, summary, reason in (('missing', None, 'Missing check summary'),
+                                      ('malformed', b'{"complete": true', 'Malformed check summary'),
+                                      ('inconsistent', dict(passed, passed=0), 'complete pass'),
+                                      ('incomplete', dict(passed, complete=False, missing=['x']), 'complete pass')):
+            with self.subTest(summary=name):
+                reviewed, applied, out = self.candidate_inputs(name)
+                with launcher(0, False, summary):
+                    result = ws.candidate(self.root/(name+' copy'), reviewed, applied, [self.key], out,
+                                          wait=30., timeout=600.)
+                self.assertEqual((result['status'], result['exit']), (1, 0))
+                self.assertIn(reason, result['error'])
+                self.assertIn('launcher output', (out/'launcher.log').read_text())
+
+        failed = self.root/'failed copy'
+        reviewed, applied, out = self.candidate_inputs('failed')
+        with launcher(3, True, failing):
+            result = ws.candidate(failed, reviewed, applied, [self.key], out, selectors=['Tools/test_workspace.py'],
+                                  wait=30., timeout=600.)
+        self.assertEqual((result['status'], result['exit'], result['error']), (3, 3, None))
+        self.assertEqual(result['command'], ['targeted', 'Tools/test_workspace.py', *limits(out)])
+        self.assertEqual(result['summary'], failing)
+        self.assertIn('launcher output', (out/'launcher.log').read_text())
+        # A copy changed by its consumer is never retired automatically.
+        self.assertIn('Unreviewed inputs', result['retirement']['reason'])
+        self.assertEqual((failed/self.key).read_text(), 'changed by check')
+        self.assertEqual(self.original.read_text(), 'original')
+
     def test_take_cannot_implicitly_replace_an_overlay(self):
         # A diagnostic edit was silently lost when a bulk --take happened
         # to cover the same production path. Exercise both planner and writer.
