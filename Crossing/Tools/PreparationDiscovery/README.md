@@ -16,11 +16,11 @@ out="$(mktemp -d)"
 project_python=./Crossing/Tools/python.sh
 scenario_sdk="$("$project_python" Crossing/Tools/toolchain.py scenario --path dotnet)"
 run_discovery() {
-  "$project_python" -B benchmark/isolation.py --resource managed --project "$root" --wait 60 --timeout 180 -- \
+  "$project_python" -B benchmark/isolation.py --resource managed --project "$root" --wait 600 --timeout 180 -- \
     env DOTNET_CLI_HOME="$out/dotnet" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false "$@"
 }
 run_discovery "$scenario_sdk" build Crossing/Tools/PreparationDiscovery/Discovery.csproj \
-  -c Release --nologo --disable-build-servers --source "$out" --output "$out/compiler"
+  -c Release --nologo --disable-build-servers --source "$out" --artifacts-path "$out/artifacts" --output "$out/compiler"
 run_discovery "$scenario_sdk" "$out/compiler/Discovery.dll" "$root" > "$out/facts.json"
 "$project_python" Crossing/Tools/generate_semantic_adapters.py "$root" Crossing/Tools/preparation_operations.json --check
 "$project_python" Crossing/Tools/generate_preparation_markers.py "$root" "$out/facts.json" "$out/early"
