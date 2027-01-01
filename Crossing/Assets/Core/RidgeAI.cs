@@ -2751,11 +2751,14 @@ namespace Crossing
                 if(crossing && !anchoring.HasValue && unit.Kind==Hull.Patrol &&
                     unit.State==Work.Move && (sx!=unit.TargetX || sy!=unit.TargetY) &&
                     Math.Sqrt(remaining)-Math.Sqrt(best)<pitch/2.0) return true;
-                // Keep the lookout when a local leg barely advances. Only
-                // the selected order needs a full route around the ridge.
+                // Let a reachable lookout keep its detour when there is no
+                // useful local leg. Skip a proven dead end so another goal
+                // can be tried in this decision. An incomplete search still
+                // goes to authority for normal resolution and retry.
                 if(!approach && !anchoring.HasValue && unit.Kind==Hull.Scout &&
                     (!direct || Math.Sqrt(remaining)-Math.Sqrt(best)<pitch/2.0))
-                    return true;
+                    return RidgeConvoy.PlanLeg(null,map,unit.Kind,sx,sy,x,y).Resolution!=
+                        Battlefield.RouteResolution.Unreachable;
                 // An idle patrol can oscillate across a contour when
                 // reports alternate between objectives on the far side.
                 // A move that gains less than half a survey cell is not

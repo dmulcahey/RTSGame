@@ -447,6 +447,9 @@
       "faction-denial-fast-0",
       "faction-denial-fast-1"
     ],
+    "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch": [
+      "faction-scout-refused-lookout"
+    ],
     "RIDGE_ROLES.DuelChecks.BayTraffic.Mover.0": [
       "bay-traffic-0-mover"
     ],

@@ -15,6 +15,25 @@ namespace Crossing
             return (hand,x,y)=>RidgeOpponent.SendSurveyor(view,hand,x,y,ref checkedStands,apply);
         }
 
+        internal static bool ScoutLookoutLeg(DuelView view,Contact scout,int x,int y) =>
+            RidgeOpponent.ScoutLookoutLeg(view,scout,x,y);
+
+        internal static bool ChooseScoutLookout(DuelView view,Contact scout,out Directive order) =>
+            new RidgeOpponent().ChooseScoutLookout(view,scout,out order);
+
+        private sealed partial class RidgeOpponent
+        {
+            internal static bool ScoutLookoutLeg(DuelView view,Contact scout,int x,int y) =>
+                SurveyLeg(view,scout,ref x,ref y);
+
+            internal bool ChooseScoutLookout(DuelView view,Contact scout,out Directive order)
+            {
+                using var plan=new Decision(view,null);
+                Survey(view,plan.Seen,plan);
+                return ScoutChoice(view,scout,null,default,out order).Slot>=0;
+            }
+        }
+
         internal int StageServiceSite(int seat,Hull kind,(int X,int Y) point)
         {
             var __semanticPoint = Scenario.SemanticSetup.Before(this);
@@ -102,6 +121,55 @@ namespace Crossing
             Until(d,TravelTicks(d,0,id,(x,y))+cfg.ThinkTicks,()=>At(Actor(d,0,id),(x,y)),
                 "Legal survey approach failed");
             Console.WriteLine("PASS distinct survey faces, isolated rejection, live refusal and player retry");
+            ScoutLookoutRefusal();
+        }
+
+        internal const string FactionScoutLookoutRecipe="faction-scout-refused-lookout";
+        internal sealed record FactionScoutLookoutInputs(int Seat,int Scout,int X,int Y,
+            int FirstX,int FirstY,int SecondX,int SecondY);
+
+        internal static bool AtFactionScoutLookoutCut(Duel game,FactionScoutLookoutInputs inputs)
+        {
+            if (!game.IsParticipantSeat(inputs.Seat) || game.Map!=Arena.Ridge || game.Solo ||
+                game.StagedSource || game.Paused || game.Winner!=RidgeOutcome.Playing ||
+                !game.AllActiveSeatsReady || !game.Config.Fog || !game.Config.PlanDue(game.Tick)) return false;
+            var view=game.View(inputs.Seat);
+            var scout=view.ReportedContact(inputs.Scout);
+            return view.Own==Side.Custodians && scout is { Kind:Hull.Scout, State:Work.Idle } &&
+                scout.Seat==inputs.Seat && (scout.X,scout.Y)==(inputs.X,inputs.Y) &&
+                (scout.TargetX,scout.TargetY)==(inputs.X,inputs.Y) &&
+                (inputs.FirstX,inputs.FirstY)!=(inputs.SecondX,inputs.SecondY);
+        }
+
+        private static void ScoutLookoutRefusal()
+        {
+            var (game,inputs)=Scenario.Situation.Load<FactionScoutLookoutInputs>(FactionScoutLookoutRecipe,
+                startGameplay:false);
+            Require(AtFactionScoutLookoutCut(game,inputs),"Wrong scout lookout decision cut");
+            int seat=inputs.Seat;
+            var view=game.View(seat);
+            var scout=view.ReportedContact(inputs.Scout)!;
+            var first=(X:inputs.FirstX,Y:inputs.FirstY);
+            var second=(X:inputs.SecondX,Y:inputs.SecondY);
+            foreach(var p in new[]{first,second})
+            {
+                bool offered=Duel.ScoutLookoutLeg(view,scout,p.X,p.Y);
+                var blocked=new Directive(Maneuver.March,scout.Id,p.X,p.Y);
+                bool accepted=game.Apply(seat,blocked,out var result);
+                Require(RidgeConvoy.Fits(view.Layout,Hull.Scout,p.X,p.Y) &&
+                    !offered && !accepted && result.Reason==RidgeReason.Position,
+                    "Scout must skip the fitted but unreachable lookout");
+            }
+
+            view=game.View(seat);
+            scout=view.ReportedContact(inputs.Scout)!;
+            Require((scout.X,scout.Y)==(inputs.X,inputs.Y) &&
+                (scout.TargetX,scout.TargetY)==(inputs.X,inputs.Y),"Refusal changed the scout's route");
+            Require(Duel.ChooseScoutLookout(view,scout,out var order) && order.Action==Maneuver.March &&
+                order.Unit==scout.Id && (order.X,order.Y)!=first && (order.X,order.Y)!=second &&
+                game.Apply(seat,order) && Actor(game,seat,scout.Id).State==Work.Move,
+                "The real scout planner did not issue a different legal march");
+            Console.WriteLine("PASS scout skipped both unreachable lookouts and took a legal production alternative");
         }
 
         // Staged depot, light occupant and Bailiff. The blocker has no
@@ -594,18 +662,30 @@ namespace Crossing
             d.Step();
             var reports=new[]{new FactionReport(d.View(0),guided),new FactionReport(d.View(1),guided)};
             string mode=guided ? "guided" : "autonomous";
-            while (d.Tick<=40000 && d.Winner<0)
+            const int openingTickLimit=40_000;
+            const int statusInterval=openingTickLimit/4;
+            int nextStatusTick=statusInterval;
+            while (d.Tick<=openingTickLimit && d.Winner<0)
             {
+                bool statusDue=guided && d.Tick>=nextStatusTick;
                 for (int seat=0;seat<2;seat++)
                 {
                     var before=d.View(seat);
                     if (guided) reports[seat].Guide(d,before);
                     else d.Think(seat);
-                    reports[seat].Observe(before,d.View(seat));
+                    var after=d.View(seat);
+                    reports[seat].Observe(before,after);
+                    if (guided) reports[seat].ReportGuidedProgress(after,statusDue);
                 }
+                if (statusDue) nextStatusTick+=statusInterval;
                 if (reports.All(r=>r.Complete))
                 {
-                    if (guided) reports[west==Side.Custodians ? 0 : 1].ShareCircuit(d);
+                    if (guided)
+                    {
+                        int clinicSeat=west==Side.Custodians ? 0 : 1;
+                        Console.WriteLine($"GUIDED_OPENING phase=clinic-circuit tick={d.Tick} seat={clinicSeat}");
+                        reports[clinicSeat].ShareCircuit(d);
+                    }
                     foreach(var report in reports) Console.WriteLine($"PASS {mode} {map.Code} {report}");
                     return;
                 }
@@ -625,6 +705,7 @@ namespace Crossing
             private readonly Dictionary<int,(int Credits,int Delivered)> transfers=new();
             private int shop,originX,originY,destination;
             private int supports;
+            private (string Site,string Receipt,string Study,string Choice,string Effect)? reportedGuidedBranches;
             internal FactionReport(DuelView start,bool guided)
             {
                 seat=start.Seat;
@@ -636,6 +717,13 @@ namespace Crossing
                     !start.Units.Any(c=>RidgeDesigns.Added(c.Kind)),"Expected an ordinary economic opening");
             }
             internal bool Complete=>BranchesComplete && (planner!=null || CatalogueComplete);
+            internal void ReportGuidedProgress(DuelView view,bool periodic)
+            {
+                var earned=(site,receipt,study,choice,effect);
+                if (!periodic && reportedGuidedBranches is {} previous && earned==previous) return;
+                reportedGuidedBranches=earned;
+                Console.WriteLine($"GUIDED_OPENING phase=opening tick={view.Tick} {Status(view)}");
+            }
             private bool AllDesignsArrived()
             {
                 foreach (var design in RidgeDesigns.All)

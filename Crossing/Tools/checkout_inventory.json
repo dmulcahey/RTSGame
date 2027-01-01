@@ -20,6 +20,18 @@
     }
   },
   "scenarioInputs": {
+    "faction-scout-refused-lookout": {
+      "faction-scout-refused-lookout": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch": {
+      "faction-scout-refused-lookout": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "port-inbound-launch": {
       "port-inbound-launch": [
         "original.rcm",

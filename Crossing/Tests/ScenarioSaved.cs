@@ -603,11 +603,18 @@ namespace Crossing
                 recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
                     "Eight-seat Watch before the first pursuit and paid harvest orders",
                     DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
+                recipes.Add(DuelChecks.FactionScoutLookoutRecipe, Define(
+                    () => AuthorRecordedCut<DuelChecks.FactionScoutLookoutInputs>(DuelChecks.FactionScoutLookoutRecipe,
+                        "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch", AuthorScoutLookout),
+                    "Before the scout's first refused march toward the disconnected lookout",
+                    DuelChecks.AtFactionScoutLookoutCut, historyInputs: 0,
+                    verifyHistory: (_, cut) => RecordedCut(DuelChecks.FactionScoutLookoutRecipe,
+                        "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch", cut)));
                 recipes.Add("port-inbound-launch", Define(
-                    () => AuthorRecordedCoast<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
+                    () => AuthorRecordedCut<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
                     "Inbound cargo and paid launch sharing the original berth before deployment",
                     DuelChecks.AtInboundLaunchCut, historyCursor: inputs => inputs.Applied,
-                    verifyHistory: (_, cut) => RecordedCoast("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", cut)));
+                    verifyHistory: (_, cut) => RecordedCut("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", cut)));
                 foreach (int draw in NetworkChecks.RecordedRoleDraws)
                     recipes.Add(NetworkChecks.WorkshopRecipe(draw), Define(
                         () => AuthorWorkshop(draw), "Paired fog opening before any scouting or construction",
@@ -629,9 +636,22 @@ namespace Crossing
                     Text(Read(Path.Combine(folder.FullName, "source.json"), 1 << 20)));
             }
 
+            private static (Duel Game, DuelChecks.FactionScoutLookoutInputs Inputs) AuthorScoutLookout(RecordedMatch history)
+            {
+                // The original controller alternated these two rejected destinations
+                // at ticks 27241 and 27301. Start before the first rejected order.
+                var game = history.Fork(history.EndTick);
+                var inputs = new DuelChecks.FactionScoutLookoutInputs(0, 21, 1142000, -66000,
+                    463095, -773001, 202903, -517001);
+                if (game.Tick != 27241 || game.BoardCode != "51B2E7A5" ||
+                    !DuelChecks.AtFactionScoutLookoutCut(game, inputs))
+                    throw new InvalidDataException("Wrong retained scout decision.");
+                return (game, inputs);
+            }
+
             // These cuts are already complete simulator histories. Bind every
             // command, observation and checkpoint to the declared source.
-            private static RecordedMatch RecordedCoast(string id, string selector, RecordedMatch? cut = null)
+            private static RecordedMatch RecordedCut(string id, string selector, RecordedMatch? cut = null)
             {
                 var (bytes, entry) = RecordedSource(id);
                 var history = cut ?? RecordedMatch.Read(bytes);
@@ -640,14 +660,14 @@ namespace Crossing
                     seed = history.Seed, through = history.EndTick, applied = history.InputCount,
                     archiveSha256 = Hash(bytes)
                 }) || cut != null && !bytes.AsSpan().SequenceEqual(cut.Encode()))
-                    throw new InvalidDataException("Coastal situation differs from its recorded source.");
+                    throw new InvalidDataException("Situation differs from its recorded source.");
                 return history;
             }
 
-            private static (Duel Game, T Inputs) AuthorRecordedCoast<T>(string id, string selector,
+            private static (Duel Game, T Inputs) AuthorRecordedCut<T>(string id, string selector,
                 Func<RecordedMatch, (Duel Game, T Inputs)> author)
             {
-                var history = RecordedCoast(id, selector);
+                var history = RecordedCut(id, selector);
                 history.Verify();
                 var pair = author(history);
                 Register(pair.Game, pair.Game.Continue(history), id, pair.Game.CheckpointTerrain);

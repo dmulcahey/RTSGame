@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "faction-scout-refused-lookout",
+  "selector": "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch",
+  "seed": 68231,
+  "through": 27241,
+  "applied": 0,
+  "archiveSha256": "7DB46818BFAA89E5E5EE4BCBA1920F4BFDB59117BA87E18CDE1957522D38F63F"
+}
