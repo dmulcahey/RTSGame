@@ -314,11 +314,120 @@ namespace Crossing
             Console.WriteLine($"PASS shipping seat={seat} choose free slip on sight, keep hidden control");
         }
 
+        private const int InboundLaunchCutTick=722, InboundLaunchHeldTick=1680, InboundLaunchDeadline=9122;
+
+        internal sealed record InboundLaunchInputs(int Applied,ulong Survey,int Seat,int Boat,int Lineage,
+            int Dock,int Cargo,int BerthX,int BerthY,int Ticket,Hull Product,int Alloy,int Rare);
+
+        internal static (Duel Game,InboundLaunchInputs Values) AuthorInboundLaunch(RecordedMatch history)
+        {
+            // The staged incident has already reached a paid replacement
+            // dock. Restore its real loaded return and paid launch together.
+            const int seat=1, boatId=24, dockId=28;
+            Require(history.Staged && history.EndTick==InboundLaunchCutTick,"Wrong retained inbound launch history");
+            var game=history.Fork(history.EndTick);
+            var boat=Actor(game,seat,boatId);
+            var dock=Actor(game,seat,dockId);
+            var ticket=dock.Jobs.FirstOrDefault();
+            var values=new InboundLaunchInputs(history.InputCount,game.CheckpointTerrain.SurveyStamp,seat,boatId,
+                boat.Crew.Lineage,dockId,boat.Cargo,boat.TargetX,boat.TargetY,ticket.Id,ticket.Kind,ticket.Alloy,ticket.Rare);
+            Require(AtInboundLaunchCut(game,values),"The saved cut lost the original cargo or paid launch");
+            return (game,values);
+        }
+
+        internal static bool AtInboundLaunchCut(Duel game,InboundLaunchInputs inputs)
+        {
+            if(game.Tick!=InboundLaunchCutTick || game.CheckpointTerrain.SurveyStamp!=inputs.Survey ||
+                inputs.Seat!=1 || inputs.Boat!=24 || inputs.Dock!=28 || inputs.Cargo!=40 ||
+                inputs.Ticket!=7 || inputs.Product!=Hull.Cutter || inputs.Alloy!=130 || inputs.Rare!=0) return false;
+            var view=game.View(inputs.Seat);
+            var boat=view.ReportedContact(inputs.Boat);
+            var dock=view.ReportedContact(inputs.Dock);
+            if(boat is not { Kind: Hull.Skimmer, State: Work.Return, CargoKind: 0, RouteHeld: false } ||
+                boat.Seat!=inputs.Seat || boat.Crew.Lineage!=inputs.Lineage || boat.Crew.Credits!=0 ||
+                boat.Cargo!=inputs.Cargo || dock is not { Kind: Hull.Dock, Health: >0, BuildTicks: 0 } ||
+                dock.Seat!=inputs.Seat || game.HarvestSample(inputs.Boat).Receiver!=inputs.Dock ||
+                !RidgeFleet.TryBerth(view.Layout,inputs.BerthX,inputs.BerthY,out var berth) ||
+                !At(dock,(berth.X,berth.Y)) || (boat.TargetX,boat.TargetY)!=berth.Berth ||
+                game.OrderedNorth(inputs.Boat) is not { Length: >0 } path || path[^1]!=berth.Berth) return false;
+            var ticket=dock.Jobs.FirstOrDefault();
+            return ticket.Id==inputs.Ticket && ticket.Kind==inputs.Product &&
+                ticket.Alloy==inputs.Alloy && ticket.Rare==inputs.Rare;
+        }
+
+        internal static void InboundLaunch()
+        {
+            var (game,inputs)=Scenario.Situation.Load<InboundLaunchInputs>("port-inbound-launch",startGameplay:false);
+            Require(AtInboundLaunchCut(game,inputs),"Wrong occupied port recovery cut");
+            var berth=(inputs.BerthX,inputs.BerthY);
+            int seat=inputs.Seat, deliveredAt=-1, settlements=0;
+            var report=game.View(seat);
+            int priorDelivered=report.Delivered;
+            long loadCredit=(long)inputs.Cargo*report.Config.RecoveryRate(false)/100;
+            RidgeOrderResult settled=default;
+            void Observe(RidgeOrderResult result)
+            {
+                if(result.Seat!=seat || result.Unit!=inputs.Dock || result.Ticket!=inputs.Ticket || !result.Settled) return;
+                settled=result;
+                settlements++;
+            }
+            game.OrderChanged+=Observe;
+            try
+            {
+                while(game.Tick<InboundLaunchDeadline && game.Winner<0)
+                {
+                    game.Think(seat);
+                    game.Step();
+                    report=game.View(seat);
+                    var boat=Actor(game,seat,inputs.Boat);
+                    Require(boat.Crew.Lineage==inputs.Lineage,"The returning Skimmer was replaced");
+                    if(boat.Crew.Credits==0)
+                    {
+                        Require(boat.Cargo==inputs.Cargo && settlements==0,
+                            $"At {game.Tick}, the paid launch {inputs.Ticket} settled before its receiver cleared, or the cargo changed");
+                        if(game.Tick==InboundLaunchHeldTick)
+                        {
+                            var dock=Actor(game,seat,inputs.Dock);
+                            var queued=dock.Jobs.FirstOrDefault();
+                            Require(dock.State==Work.Blocked && dock.QueueTicks==0 && dock.DeployTicks==0 &&
+                                queued.Id==inputs.Ticket && queued.Kind==inputs.Product &&
+                                queued.Alloy==inputs.Alloy && queued.Rare==inputs.Rare &&
+                                game.HarvestSample(inputs.Boat).Receiver==inputs.Dock,
+                                "The paid outbound ticket did not wait for the original inbound load");
+                        }
+                    }
+                    else if(deliveredAt<0)
+                    {
+                        Require(game.Tick>InboundLaunchHeldTick && boat.Crew.Credits==1 && boat.Cargo==0 &&
+                            At(boat,berth) && loadCredit>0 && report.Delivered-priorDelivered>=loadCredit,
+                            "The retained load was not credited once at its original replacement berth");
+                        deliveredAt=game.Tick;
+                    }
+                    priorDelivered=report.Delivered;
+                    if(settlements==0) continue;
+                    var hull=report.ReportedContact(settled.Actor);
+                    Require(settlements==1 && deliveredAt>=0 && settled.Tick>deliveredAt &&
+                        settled.Stage==RidgeOrderStage.Completed && settled.Alloy==inputs.Alloy && settled.Rare==inputs.Rare &&
+                        hull!=null && hull.Seat==seat && hull.Kind==inputs.Product &&
+                        Actor(game,seat,inputs.Dock).Jobs.All(j=>j.Id!=inputs.Ticket),
+                        "The same paid ticket did not deploy once after the berth cleared");
+                    game.Step();
+                    Require(settlements==1 && Actor(game,seat,inputs.Boat).Crew.Credits==1,
+                        "The recovered cargo or paid deployment settled twice");
+                    return;
+                }
+                throw new InvalidOperationException($"Inbound launch unresolved at {game.Tick}/{InboundLaunchDeadline}, " +
+                    $"delivery={deliveredAt}, ticket={inputs.Ticket}, settlements={settlements}");
+            }
+            finally { game.OrderChanged-=Observe; }
+        }
+
         // Start with one damaged pier, a collector over real geology and
         // an enemy cutter broadside. The opponent owns all economic orders
         // for this player from the first tick until the same load is banked.
         internal static void PortRecovery(RidgeMap map,RidgeConfig cfg,int seat)
         {
+            if(seat==1) InboundLaunch();
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             // Combatants already in weapon range are an in-play fixture.
             // Commit the unmodified opening first, then stage the incident.

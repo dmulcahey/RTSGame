@@ -2526,6 +2526,7 @@ namespace Crossing
                 // queue forever behind a slow or stationary convoy.
                 if (!HoldsPosition(u,blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return false;
+                int passingSide=u.AvoidId==blocker.Id ? u.Turn : 0;
                 bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank,in blockers,covered);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(candidates?.Ready(this,RidgePhase.Travel)==true)
@@ -2534,6 +2535,18 @@ namespace Crossing
                     if(passed) ++candidates.TrafficWork.Passed;
                 }
 #endif
+                // A loaded skimmer can advance alongside a parked friendly ship
+                // without taking the direct stride. Keep its passing side
+                // and dock reservation while each swept step gets closer to
+                // the same corner. Reversing around the same blocker stays
+                // stalled even on the forward half of an oscillation.
+                if(passed && passingSide==u.Turn && u.Kind==Hull.Skimmer && u.Returning && u.Cargo>0 && u.Receiver>=0 &&
+                    blocker.Seat==u.Seat && !(blocker.Path?.Count>0) &&
+                    Distance2(u,p.X,p.Y)<distance*distance)
+                {
+                    u.Stalled=0;
+                    return false;
+                }
                 if(u.Retry<=Tick && searches!=0 && YieldToConvoy(u,blocker) &&
                     LeaveSquare(u,blocker) is {} back)
                     Detour(u,exit:back);

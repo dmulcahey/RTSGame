@@ -20,6 +20,18 @@
     }
   },
   "scenarioInputs": {
+    "port-inbound-launch": {
+      "port-inbound-launch": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "OPPOSED_COAST.PortRecovery.1": {
+      "port-inbound-launch": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "workshop-fog-9": {
       "workshop-fog-9": [
         "original.rcm",

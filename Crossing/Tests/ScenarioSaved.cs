@@ -603,6 +603,11 @@ namespace Crossing
                 recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
                     "Eight-seat Watch before the first pursuit and paid harvest orders",
                     DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
+                recipes.Add("port-inbound-launch", Define(
+                    () => AuthorRecordedCoast<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
+                    "Inbound cargo and paid launch sharing the original berth before deployment",
+                    DuelChecks.AtInboundLaunchCut, historyCursor: inputs => inputs.Applied,
+                    verifyHistory: (_, cut) => RecordedCoast("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", cut)));
                 foreach (int draw in NetworkChecks.RecordedRoleDraws)
                     recipes.Add(NetworkChecks.WorkshopRecipe(draw), Define(
                         () => AuthorWorkshop(draw), "Paired fog opening before any scouting or construction",
@@ -622,6 +627,31 @@ namespace Crossing
                     throw new InvalidDataException("Incomplete or unlisted simulator source.");
                 return (Read(Path.Combine(folder.FullName, "original.rcm"), RecordedMatch.FileLimit),
                     Text(Read(Path.Combine(folder.FullName, "source.json"), 1 << 20)));
+            }
+
+            // These cuts are already complete simulator histories. Bind every
+            // command, observation and checkpoint to the declared source.
+            private static RecordedMatch RecordedCoast(string id, string selector, RecordedMatch? cut = null)
+            {
+                var (bytes, entry) = RecordedSource(id);
+                var history = cut ?? RecordedMatch.Read(bytes);
+                if (entry != Json(new {
+                    format = 1, origin = "simulator-generated", recipe = id, selector,
+                    seed = history.Seed, through = history.EndTick, applied = history.InputCount,
+                    archiveSha256 = Hash(bytes)
+                }) || cut != null && !bytes.AsSpan().SequenceEqual(cut.Encode()))
+                    throw new InvalidDataException("Coastal situation differs from its recorded source.");
+                return history;
+            }
+
+            private static (Duel Game, T Inputs) AuthorRecordedCoast<T>(string id, string selector,
+                Func<RecordedMatch, (Duel Game, T Inputs)> author)
+            {
+                var history = RecordedCoast(id, selector);
+                history.Verify();
+                var pair = author(history);
+                Register(pair.Game, pair.Game.Continue(history), id, pair.Game.CheckpointTerrain);
+                return pair;
             }
 
             private static RecordedMatch HarvestRetargetSource()

@@ -187,10 +187,11 @@ namespace Crossing
             }
             foreach(var p in RidgeFleet.ExitOptions(site))
                 if(Free(p)) { goal=p; return true; }
-            if(owner.Kind==Hull.Dock)
+            if(owner.Kind==Hull.Dock && !BerthClaimed(owner,owner.Id))
             {
-                // Lack of an automatic parking spot cannot prevent a paid
-                // launch along a physically empty slip. Stop at its mouth.
+                // A clear slip can launch to its mouth when there is no
+                // off-lane parking. An inbound load already owns the mouth
+                // for its whole trip, so keep the paid ticket until it clears.
                 goal=b;
                 return true;
             }
