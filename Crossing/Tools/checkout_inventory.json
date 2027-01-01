@@ -20,6 +20,42 @@
     }
   },
   "scenarioInputs": {
+    "coast-covered-shoal": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COAST_OPENING.ClosedShortLane": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COAST_OPENING.ShortHaul": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COAST_OPENING.ShortHaulStaged": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COAST_OPENING.ShortHaulHiddenDeparture": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "COAST_OPENING.CoveredRegion": {
+      "coast-covered-shoal": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "site-held-reservation": {
       "site-held-reservation": [
         "original.rcm",
@@ -1100,6 +1136,12 @@
       "Fog.222", "Fog.223", "Fog.224", "Fog.225", "Fog.226", "Fog.227", "Fog.228", "Fog.229",
       "Fog.230", "Fog.231", "Fog.232", "Fog.233", "Fog.234", "Fog.235", "Fog.236", "Fog.237",
       "Fog.238", "Fog.239"
+    ],
+    "DuelChecks.CoastOpening": [
+      "AlternateFerryPickup", "WoodedShelf", "Apron",
+      "OffChart.Detached615", "OffChart.Detached615Wide", "OffChart.Mainland68231.0",
+      "OffChart.Mainland68231.1", "OffChart.Mainland0.1", "CoveredShoal", "ClosedShortLane", "ShortHaulStaged", "ShortHaulHiddenDeparture", "CoveredRegion",
+      "ShortHaul", "CoastInvestment.0", "CoastInvestment.1"
     ],
     "DuelChecks.OpposedCoast": [
       "SharedBerth", "Exchange.0", "ChannelChoice.0", "PortRecovery.0", "CoverCargo.0", "Landing.0.Ferry", "Landing.0.Worker", "Landing.0.Heavy",
@@ -4342,6 +4384,14 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", ["FactionResponse", "FactionCare/Custodians/seat-0", "FactionCare/Custodians/seat-1", "FactionCare/FarShore/seat-0", "FactionCare/FarShore/seat-1", "FactionBlockade/seat-0", "FactionBlockade/seat-1", "Opening/FarShore", "Opening/Custodians", "Guided/FarShore", "Guided/Custodians"], ["SurveyDispatch"]]
     ],
     "childSelectors": [
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "alternate-ferry-pickup", "COAST_OPENING.AlternateFerryPickup"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/detached-615C-seat-1", "COAST_OPENING.OffChart.Detached615"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/mainland-68231C-seat-0", "COAST_OPENING.OffChart.Mainland68231.0"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/mainland-68231C-seat-1", "COAST_OPENING.OffChart.Mainland68231.1"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "off-chart/mainland-0C-seat-1", "COAST_OPENING.OffChart.Mainland0.1"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "short-haul/real-paid-cycle", "COAST_OPENING.ShortHaul"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "investment/seat-0", "COAST_OPENING.CoastInvestment.0"],
+      ["case:public/COAST_OPENING/DuelChecks.CoastOpening", "investment/seat-1", "COAST_OPENING.CoastInvestment.1"],
       ["case:public/SITING/DuelChecks.SiteTrial", "HaulFrontage", "SITING.DuelChecks.SiteTrial.HaulFrontage"],
       ["case:public/SITING/DuelChecks.SiteTrial", "DisplacedPickup", "SITING.DuelChecks.SiteTrial.DisplacedPickup"],
       ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "OccupiedWorkshopApproach", "ROLE_SURVEY.OccupiedWorkshopApproach"],

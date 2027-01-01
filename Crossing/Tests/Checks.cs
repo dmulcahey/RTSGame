@@ -399,7 +399,7 @@ internal static partial class Checks
         new("BOARD_LIBRARY", Policy.Managed, "coast movement harvest production bridges", BoardLibrary, DuelChecks.BoardLibraryFamilies),
         new("OPPOSED_COAST", Policy.Managed, "coast combat", DuelChecks.OpposedCoast, () => OpposedCases),
         new("COAST_EXPEDITION", Policy.Managed, "coast", DuelChecks.CoastExpedition),
-        new("COAST_OPENING", Policy.Managed, "coast", DuelChecks.CoastOpening),
+        new("COAST_OPENING", Policy.Managed, "coast", DuelChecks.CoastOpening, () => CoastCases),
         new("ESTUARY", Policy.Managed, "coast harvest landing movement", () => RunFamilies("ESTUARY"),
             () => ProbeFamilies(LocalEstuaryProbes(), originalTitle:true)),
         new("ESTUARY_HOST", Policy.Host, "coast network", () => NetworkChecks.CoastHost(Host)),

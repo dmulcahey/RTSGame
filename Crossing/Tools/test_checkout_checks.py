@@ -122,7 +122,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (485, 0, 640, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (493, 0, 632, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 2)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -313,6 +313,7 @@ class Dispatch(unittest.TestCase):
 
     def check_role_coast_tickets(self, catalogue):
         for provider, owner, count in (("ROLE_SURVEY", "NetworkChecks.RoleSurvey", 482),
+                                       ("COAST_OPENING", "DuelChecks.CoastOpening", 16),
                                        ("OPPOSED_COAST", "DuelChecks.OpposedCoast", 15)):
             jobs = [dict(suite=provider, key=f"{provider}.{name}", owner=owner)
                     for name in catalogue["managedProbeChildren"][owner]]
@@ -328,6 +329,31 @@ class Dispatch(unittest.TestCase):
         def verify(selector, *lines):
             log.write_text("PASS family execution\n" + "\n".join(lines) + "\n")
             return checkout.verify_role_coast_outcome(log, selector)
+
+        compact = "PASS coastal order seed=615 compact=True seat=1 detached=True board=A1234567 dock=21 tick=743"
+        wide = compact.replace("compact=True", "compact=False")
+        verify("COAST_OPENING.OffChart.Detached615", compact)
+        verify("COAST_OPENING.OffChart.Detached615Wide", wide)
+        for rows in ((), (wide,), (compact, compact), (compact.replace("seat=1", "seat=0"),),
+                     (compact.replace("detached=True", "detached=False"),)):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("COAST_OPENING.OffChart.Detached615", *rows)
+        short = "PASS short haul CA10FB3A shoal 67 ticket 3 held=2821 collector=25 delivered=6301"
+        found = "PASS CA10FB3A: district 38 ordinary founding refused the cliff centre and accepted the side face (45, -125)"
+        staged = short.replace("PASS short", "PASS staged short")
+        verify("COAST_OPENING.ShortHaul", found, short)
+        verify("COAST_OPENING.ShortHaulStaged", staged)
+        for rows in ((short,), (found, staged), (found, short.replace("6301", "2820")),
+                     (found.replace("CA10FB3A", "CA10FB3B"), short), (short, found)):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("COAST_OPENING.ShortHaul", *rows)
+        voyage = "PASS Coast CA10FB3A seat 0 FarShore "
+        pickup = voyage + "patrol #17 aboard ferry #87 at 121"
+        receipt = voyage + "autonomous dock #21 skimmer #25 shoal 67 pickup=112 unloaded=40 at 130"
+        verify("COAST_OPENING.CoastInvestment.0", pickup, receipt)
+        for late in ("130", "131"):
+            with self.subTest(late=late), self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("COAST_OPENING.CoastInvestment.0", pickup.replace("121", late), receipt)
 
         draw = "PASS DL46 paired survey A1234567, FarShore west, fog True, draw 239/240 through tick 300"
         self.assertEqual(verify("ROLE_SURVEY.Fog.239", draw), "A1234567")

@@ -70,6 +70,21 @@
     "CARGO_PROJECTION.SoloStandingSalvage": [
       "cargo-projection-solo"
     ],
+    "COAST_OPENING.ClosedShortLane": [
+      "coast-covered-shoal"
+    ],
+    "COAST_OPENING.CoveredRegion": [
+      "coast-covered-shoal"
+    ],
+    "COAST_OPENING.ShortHaul": [
+      "coast-covered-shoal"
+    ],
+    "COAST_OPENING.ShortHaulHiddenDeparture": [
+      "coast-covered-shoal"
+    ],
+    "COAST_OPENING.ShortHaulStaged": [
+      "coast-covered-shoal"
+    ],
     "COMBAT_ARCHIVE.ProjectileArchive": [
       "combat-archive-projectile-flight"
     ],

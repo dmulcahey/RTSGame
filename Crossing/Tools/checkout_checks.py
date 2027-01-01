@@ -639,6 +639,26 @@ def compiler_partition_suffix(root, predicate):
 
 ROLE_SURVEY_ROOT = "case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey"
 OPPOSED_COAST_ROOT = "case:public/OPPOSED_COAST/DuelChecks.OpposedCoast"
+COAST_OPENING_ROOT = "case:public/COAST_OPENING/DuelChecks.CoastOpening"
+COAST_OPENING_BINDINGS = {
+    "alternate-ferry-pickup": "AlternateFerryPickup",
+    "off-chart/detached-615C-seat-1": "OffChart.Detached615",
+    "off-chart/mainland-68231C-seat-0": "OffChart.Mainland68231.0",
+    "off-chart/mainland-68231C-seat-1": "OffChart.Mainland68231.1",
+    "off-chart/mainland-0C-seat-1": "OffChart.Mainland0.1",
+    "short-haul/real-paid-cycle": "ShortHaul",
+    "investment/seat-0": "CoastInvestment.0",
+    "investment/seat-1": "CoastInvestment.1",
+}
+COAST_OPENING_CONTROLS = {"WoodedShelf", "Apron", "CoveredShoal", "ClosedShortLane", "ShortHaulStaged",
+                         "ShortHaulHiddenDeparture", "CoveredRegion", "OffChart.Detached615Wide"}
+OFF_CHART_OPENINGS = {
+    "OffChart.Detached615": (615, True, 1, True),
+    "OffChart.Detached615Wide": (615, False, 1, True),
+    "OffChart.Mainland68231.0": (68231, True, 0, False),
+    "OffChart.Mainland68231.1": (68231, True, 1, False),
+    "OffChart.Mainland0.1": (0, True, 1, False),
+}
 # This regression covers the reopened 68231 wide survey. Each executed draw
 # also reports the live count so a change to the survey cannot go unnoticed.
 ROLE_SURVEY_DRAWS = 240
@@ -648,6 +668,7 @@ COAST_JOURNEYS = {"exchange": "Exchange", "channel-choice": "ChannelChoice",
 LANDING_OBSTACLES = ("Ferry", "Worker", "Heavy")
 ROLE_COAST_BINDINGS = {
     **{(ROLE_SURVEY_ROOT, name): name for name in ROLE_SURVEY_FIXED},
+    **{(COAST_OPENING_ROOT, name): suffix for name, suffix in COAST_OPENING_BINDINGS.items()},
     **{(OPPOSED_COAST_ROOT, f"{name}/seat-{seat}"): f"{method}.{seat}"
        for name, method in COAST_JOURNEYS.items() for seat in (0, 1)},
     **{(OPPOSED_COAST_ROOT, f"landing/seat-{seat}/{hull.lower()}"): f"Landing.{seat}.{hull}"
@@ -656,6 +677,7 @@ ROLE_COAST_BINDINGS = {
 ROLE_COAST_TICKETS = {
     ROLE_SURVEY_ROOT: {*ROLE_SURVEY_FIXED, *(f"{mode}.{draw}" for mode in ("Open", "Fog")
                                             for draw in range(ROLE_SURVEY_DRAWS))},
+    COAST_OPENING_ROOT: set(COAST_OPENING_BINDINGS.values()) | COAST_OPENING_CONTROLS,
     OPPOSED_COAST_ROOT: {"SharedBerth", *(suffix for (root, _), suffix in ROLE_COAST_BINDINGS.items()
                                          if root == OPPOSED_COAST_ROOT)},
 }
@@ -793,7 +815,7 @@ def reviewed_gameplay(catalogue, admissions):
     role_coast = {(root, name): kind for root, name, kind in additional if root in ROLE_COAST_TICKETS}
     workspace.require(role_coast == {key: short if key[1].startswith("channel-choice/") else eligible
                                      for key in ROLE_COAST_BINDINGS},
-                      "Missing or reclassified original Role Survey or Opposed Coast case")
+                      "Missing or reclassified original Role Survey, Coast Opening or Opposed Coast case")
     for root, tickets in ROLE_COAST_TICKETS.items():
         registered = catalogue["managedProbeChildren"].get(root.rsplit("/", 1)[-1], ())
         workspace.require(len(registered) == len(tickets) and set(registered) == tickets,
@@ -1282,8 +1304,91 @@ def verify_reviewed_roster_outcomes(path, selector):
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
 
 
+def verify_coast_opening_outcome(lines, suffix, error):
+    # These two geometry cases have no separate transition witness. Their
+    # typed, independently bound family results carry the C# assertions.
+    if suffix in {"WoodedShelf", "Apron"}:
+        return
+    proofs = [line for line in lines if line.startswith("PASS ")]
+    positive = r"[1-9][0-9]*"
+    board = r"[0-9A-F]{8}"
+    point = r"\(-?[0-9]+, -?[0-9]+\)"
+
+    def witnesses(prefix, pattern):
+        matches = [re.fullmatch(pattern, row) for row in proofs if re.search(prefix, row)]
+        workspace.require(all(matches), error)
+        return matches
+
+    if suffix == "AlternateFerryPickup":
+        held = witnesses(r"^PASS \S+ boarding patrol ",
+                         rf"PASS {board} boarding patrol ({positive}) held after reaching the hidden loss at {positive}")
+        finish = [row for row in proofs if row.startswith("PASS alternate patrol ")]
+        workspace.require(len(held) <= 1 and len(finish) == 1, error)
+        if held:
+            pattern = (rf"PASS alternate patrol {held[0][1]} boarded ferry {positive} "
+                       rf"from a restored local approach at {positive}")
+        else:
+            pattern = rf"PASS alternate patrol {positive} boarded at {positive}, intact and hidden loss agree"
+        workspace.require(re.fullmatch(pattern, finish[0]), error)
+        return
+    if suffix.startswith("CoastInvestment."):
+        seat = int(suffix.rsplit(".", 1)[1])
+        faction = ("FarShore", "Custodians")[seat]
+        label = rf"PASS Coast ({board}) seat {seat} {faction}"
+        deliveries = witnesses(r"^PASS Coast .* autonomous dock ",
+                               rf"{label} autonomous dock #{positive} skimmer #{positive} shoal [0-9]+ "
+                               rf"pickup=({positive}) unloaded=40 at ({positive})")
+        ferry = witnesses(r"^PASS Coast .* aboard ferry ",
+                          rf"{label} patrol #{positive} aboard ferry #{positive} at ({positive})")
+        workspace.require(len(deliveries) == 1 and int(deliveries[0][2]) < int(deliveries[0][3])
+                          and len(ferry) == 1 - seat and (not ferry or (
+                              ferry[0][1] == deliveries[0][1] and int(ferry[0][2]) < int(deliveries[0][3]))), error)
+        return
+    if suffix in OFF_CHART_OPENINGS:
+        seed, compact, seat, detached = OFF_CHART_OPENINGS[suffix]
+        expected = (rf"PASS coastal order seed={seed} compact={compact} seat={seat} detached={detached} "
+                    rf"board={board} dock={positive} tick={positive}",)
+    else:
+        expected = {
+            "CoveredShoal": (
+                rf"PASS {board} water point {point} open before and covered after dock",
+                rf"PASS {board} active wet node [0-9]+ preserved, out-of-prospect row refused by host and seat",
+            ),
+            "ClosedShortLane": (rf"PASS {board} paid dock {positive} launched Skimmer {positive} "
+                                r"and refused the covered active shoal [0-9]+",),
+            "ShortHaulHiddenDeparture": ("PASS paid Ferry used normal hidden parking and spared the same shore's "
+                                         "disclosed harvesting approach",),
+            "CoveredRegion": tuple(rf"PASS {board} {positive} formerly reachable stations covered by launchable docks seat {seat}"
+                                   for seat in (0, 1)),
+            "ShortHaul": (
+                rf"PASS ({board}): district [0-9]+ ordinary founding refused the cliff centre "
+                rf"and accepted the side face {point}",
+                rf"PASS short haul ({board}) shoal [0-9]+ ticket {positive} "
+                rf"held=({positive}) collector={positive} delivered=({positive})",
+            ),
+            "ShortHaulStaged": (rf"PASS staged short haul {board} shoal [0-9]+ ticket {positive} "
+                                rf"held=({positive}) collector={positive} delivered=({positive})",),
+        }[suffix]
+    # Other diagnostic PASS lines must not replace a required outcome.
+    outcomes = re.compile(r"^PASS (?:coastal order |(?:staged )?short haul |paid Ferry |\S+ (?:water point |active wet node |"
+                          r"paid dock |[0-9]+ formerly reachable stations )|\S+: district )")
+    rows = [row for row in proofs if outcomes.match(row)]
+    workspace.require(len(rows) == len(expected), error)
+    matches = [re.fullmatch(pattern, row) for pattern, row in zip(expected, rows, strict=True)]
+    workspace.require(all(matches), error)
+    if suffix == "CoveredShoal":
+        workspace.require(rows[0].split()[1] == rows[1].split()[1], error)
+    if suffix == "ShortHaul":
+        workspace.require(matches[0][1] == matches[1][1] and int(matches[1][2]) < int(matches[1][3]), error)
+    if suffix == "ShortHaulStaged":
+        workspace.require(int(matches[0][1]) < int(matches[0][2]), error)
+
+
 def verify_role_coast_outcome(path, selector):
     provider, _, suffix = selector.partition(".")
+    error = f"Missing or changed original probe outcomes for {selector}"
+    if provider == "COAST_OPENING":
+        return verify_coast_opening_outcome(path.read_text().splitlines(), suffix, error)
     parts = suffix.split(".")
     method = parts[0]
     positive = r"[1-9][0-9]*"
@@ -1329,7 +1434,6 @@ def verify_role_coast_outcome(path, selector):
                 if method == "ChannelChoice":
                     expected = tuple(f"CHANNEL_CHOICE seat={seat} sight={sight} spare={spare}"
                                      for sight in (False, True) for spare in (False, True)) + expected
-    error = f"Missing or changed original probe outcomes for {selector}"
     workspace.require(len(rows) == len(expected), error)
     matches = [re.fullmatch(pattern, line) for pattern, line in zip(expected, rows, strict=True)]
     workspace.require(all(matches), error)

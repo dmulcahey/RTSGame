@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "coast-covered-shoal",
+  "selector": "COAST_OPENING.ClosedShortLane",
+  "seed": 116658273,
+  "through": 0,
+  "applied": 0,
+  "archiveSha256": "B4974F2713B9045FE7C01937F2FFECF1C294062D5E785EC2CD2FB06697F3E3F4"
+}

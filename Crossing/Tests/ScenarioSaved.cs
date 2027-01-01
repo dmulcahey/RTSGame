@@ -654,6 +654,11 @@ namespace Crossing
                     "Inbound cargo and paid launch sharing the original berth before deployment",
                     DuelChecks.AtInboundLaunchCut, historyCursor: inputs => inputs.Applied,
                     verifyHistory: (_, cut) => RecordedCut("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", cut)));
+                recipes.Add("coast-covered-shoal", Define(
+                    () => AuthorRecordedCut<DuelChecks.CoveredShortLaneInputs>("coast-covered-shoal", "COAST_OPENING.ClosedShortLane", DuelChecks.AuthorCoveredShortLane),
+                    "Original coastal opening before Ready and the paid dock",
+                    DuelChecks.AtCoveredShortLaneCut, historyInputs: 0,
+                    verifyHistory: (_, cut) => RecordedCut("coast-covered-shoal", "COAST_OPENING.ClosedShortLane", cut)));
                 foreach (int draw in NetworkChecks.RecordedRoleDraws)
                     recipes.Add(NetworkChecks.WorkshopRecipe(draw), Define(
                         () => AuthorWorkshop(draw), "Paired fog opening before any scouting or construction",

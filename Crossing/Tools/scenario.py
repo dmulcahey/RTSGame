@@ -151,7 +151,7 @@ def requested_suites(commands):
 FOCUS_PROBE_SUITES = frozenset(("RIDGE_SCENARIOS", "RIDGE_MANAGED"))
 OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WIRE", "SIGHT_SHOT", "SHELTER_REPORTS",
                                      "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
-                                     "ROLE_SURVEY", "OPPOSED_COAST",
+                                     "ROLE_SURVEY", "OPPOSED_COAST", "COAST_OPENING",
                                      "ACTIVE_ROSTER", "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
                                      "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
                                      "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH", "FLIGHT_CONTACTS", "TRAIL",

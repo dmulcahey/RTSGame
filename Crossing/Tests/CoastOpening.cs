@@ -22,6 +22,17 @@ namespace Crossing
         internal static bool WaitingStation(DuelView v,Contact boat,(int X,int Y) station)=>
             RidgeOpponent.WaitingStation(v,boat,station);
 
+        // A closed pocket is sufficient. An open search frontier is inconclusive.
+        // For the compact district require a completed negative on the bare
+        // survey and the occupied lane. Keep the wide fast-path witness intact.
+        internal static bool DetachedStand(RidgeMap map,Contact crew,(int X,int Y) face)
+        {
+            if(Battlefield.IsolatedApron(map,crew.X,crew.Y,face)) return true;
+            bool Closed(RidgeMap ground)=>RidgeConvoy.PlanLeg(null,ground,Hull.Worker,
+                crew.X,crew.Y,face.X,face.Y).Resolution==Battlefield.RouteResolution.Unreachable;
+            return map.Span==RidgeMap.CompactInset && Closed(map.ForDeployment()) && Closed(map);
+        }
+
         private sealed partial class RidgeOpponent
         {
             internal static (int Id,int X,int Y)[] ChartedShoals(DuelView view)=>WaterGoals(view).ToArray();
@@ -206,7 +217,7 @@ namespace Crossing
                 {
                     // Prove every stand separated for every hand, then check
                     // the closest approach independently with the real router.
-                    if(offers!=0 || faces.Any(q=>workers.Any(h=>!Battlefield.IsolatedApron(map,h.X,h.Y,q)))) return false;
+                    if(offers!=0 || faces.Any(q=>workers.Any(h=>!DetachedStand(map,h,q)))) return false;
                     var (hand,face)=(from q in faces from h in workers orderby Distance(h,q.X,q.Y) select (h,q)).First();
                     Console.WriteLine($"Checking {map.Code} disconnected shore {pier.X},{pier.Y} hands={workers.Length} faces={faces.Length}");
                     return FieldRoute(hand.X,hand.Y,face.X,face.Y,map)==null;
@@ -282,6 +293,8 @@ namespace Crossing
             var d=Scenario.Fork(cut,cut.EndTick);
             var v=d.View(seat);
             Require(v.Layout.Coast.TryDock(pier.X,pier.Y,out var slip,heading:pier.Heading),"Lost the paid slip");
+            int source=Actor(d,seat,boat).NodeId;
+            Require(v.Layout.TrySite(source,out var deposit),"Idle control lost the collector's known source");
             March(d,seat,boat,slip.Exit);
             int budget=2*60*Duel.Rate;
             Until(d,budget,()=>d.Config.PlanDue(d.Tick) && Actor(d,seat,boat).State==Work.Idle,"Boat did not reach mouth");
@@ -307,12 +320,80 @@ namespace Crossing
             Require(At(Own(d,seat,Hull.Cutter),slip.Berth),"Paid cutter did not use its berth");
             int credit=Actor(d,seat,boat).Crew.Credits;
             int end=d.Tick+budget;
-            while(d.Tick<end && Actor(d,seat,boat).Crew.Credits==credit)
+            int gather=-1,visit=-1,loaded=-1,arrival=-1;
+            int commissioned=0,ferry=0;
+            bool safeFerry=false;
+            bool ClearService((int X,int Y) p)=>!RidgeFleet.InApproach(slip,p.X,p.Y) &&
+                !RidgeFleet.Obstructs(p.X,p.Y,slip.Exit.X,slip.Exit.Y,deposit.X,deposit.Y,slip.Marine.Separation);
+            void ObserveLaunch(RidgeOrderResult receipt)
             {
-                d.Think(seat);
-                d.Step();
+                if(receipt.Seat==seat && receipt.Unit==pier.Id && receipt.Stage==RidgeOrderStage.Completed)
+                    commissioned=receipt.Actor;
             }
-            Require(Actor(d,seat,boat).Crew.Credits>credit,"Idle collector did not deliver after launch");
+            void Trace(string phase)
+            {
+                var report=d.View(seat);
+                Console.WriteLine($"Idle collector {phase} t={d.Tick}/{end} node={source} " +
+                    $"observed={report.Observed(source)} survey={report.SurveyTick(source)} " +
+                    $"remaining={report.Remaining[source]} first gather={gather} visit={visit} loaded={loaded} arrival={arrival}");
+                foreach(var actor in report.Units.Where(c=>c.Seat==seat &&
+                    (RidgeStats.Marine(c.Kind) || c.Kind==Hull.Dock)))
+                {
+                    var route=d.OrderedNorth(actor.Id);
+                    Console.WriteLine($"  {actor.Kind} {actor.Id} {actor.State}/{actor.Standby} " +
+                        $"at=({actor.X},{actor.Y}) target=({actor.TargetX},{actor.TargetY}) " +
+                        $"route={string.Join(">",route)} held={actor.RouteHeld} queued={actor.Queued} " +
+                        $"node={actor.NodeId} cargo={actor.Cargo} credits={actor.Crew.Credits}" +
+                        (actor.Id==boat ? $" receiver={d.HarvestSample(boat).Receiver}" : ""));
+                }
+            }
+            var current=Actor(d,seat,boat);
+            d.OrderChanged+=ObserveLaunch;
+            try
+            {
+                while(d.Tick<end && (!safeFerry || current.Crew.Credits==credit))
+                {
+                    d.Think(seat);
+                    d.Step();
+                    current=Actor(d,seat,boat);
+                    if(commissioned>0 && !safeFerry)
+                    {
+                        var launch=Actor(d,seat,commissioned);
+                        commissioned=0;
+                        if(launch.Kind==Hull.Ferry)
+                        {
+                            var stop=(X:launch.TargetX,Y:launch.TargetY);
+                            Require(!pier.HasRally && At(launch,slip.Berth) &&
+                                (stop==slip.Exit || ClearService(stop)),
+                                $"Paid Ferry {launch.Id} departure targets {stop} on the known node {source} approach");
+                            ferry=launch.Id;
+                        }
+                    }
+                    if(ferry>0 && !safeFerry)
+                    {
+                        var launched=Actor(d,seat,ferry);
+                        var target=(X:launched.TargetX,Y:launched.TargetY);
+                        // With no free parking turn, the paid launch may
+                        // initially stop at its mouth. Only an actual exit
+                        // from the harvesting lane proves recovery.
+                        if(launched.State==Work.Move && target!=slip.Exit)
+                            Require(ClearService(target),$"Ferry {ferry} escaped the mouth into known node {source}'s approach at {target}");
+                        safeFerry=ClearService((launched.X,launched.Y));
+                    }
+                    if(visit<0 && At(current,(deposit.X,deposit.Y))) visit=d.Tick;
+                    if(loaded<0 && current.Cargo>0) loaded=d.Tick;
+                    if(arrival<0 && At(current,slip.Berth)) arrival=d.Tick;
+                    if(gather<0 && current.State==Work.Gather)
+                    {
+                        gather=d.Tick;
+                        Trace("resumed gather");
+                    }
+                }
+            }
+            finally { d.OrderChanged-=ObserveLaunch; }
+            if(current.Crew.Credits==credit) Trace("creditless deadline");
+            Require(current.Crew.Credits>credit,"Idle collector did not deliver after launch");
+            Require(safeFerry,"Missing the paid Ferry that could block the yielded collector's return to work");
         }
 
         // Check a round trip against the installed dock. A shoal can be
@@ -320,17 +401,24 @@ namespace Crossing
         private static bool ShortTrip(RidgeMap field,ShoreSite p,int seat,int node)
         {
             var ore=field.Site(node);
+            return ShortTrip(field,p,seat,(ore.X,ore.Y));
+        }
+
+        private static bool ShortTrip(RidgeMap field,ShoreSite p,int seat,(int X,int Y) shoal)=>
+            RidgeFleet.InApproach(p,shoal.X,shoal.Y) && ShoalRoundTrip(field,p,seat,shoal);
+
+        private static bool ShoalRoundTrip(RidgeMap field,ShoreSite p,int seat,(int X,int Y) shoal)
+        {
             var mouth=p.Exit;
-            return RidgeFleet.InApproach(p,ore.X,ore.Y) && RidgeFleet.CanLaunch(field,p,seat) &&
-                RidgeFleet.Navigable(field,ore.X,ore.Y,seat) &&
-                RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,ore.X,ore.Y) &&
-                RidgeFleet.Clear(field,seat,ore.X,ore.Y,mouth.X,mouth.Y) &&
+            return RidgeFleet.CanLaunch(field,p,seat) && RidgeFleet.Navigable(field,shoal.X,shoal.Y,seat) &&
+                RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,shoal.X,shoal.Y) &&
+                RidgeFleet.Clear(field,seat,shoal.X,shoal.Y,mouth.X,mouth.Y) &&
                 RidgeFleet.ExitOptions(p).Any(e=>!RidgeFleet.InApproach(p,e.X,e.Y) &&
                     RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,e.X,e.Y));
         }
 
-        // Keep the signed draw as a negative geometry control. On this
-        // shore the hull can launch but the new dock covers a nearby shoal.
+        // Keep the signed survey and the paid Cutter's recorded dock.
+        // The geometric point is separate from the actual resource proof.
         private static void CoveredShoal(RidgeConfig cfg)
         {
             const int draw=-1241888511;
@@ -340,75 +428,187 @@ namespace Crossing
                 "Changed signed coastal draw");
             const int seat=0;
             var map=board.ForDeployment();
-            for(int node=map.DrySites;node<map.SiteTotal;node++)
+            const int x=1213579,y=-376392,heading=1703;
+            Require(map.Coast.TryDock(x,y,out var p,heading:heading),$"{map.Code}: missing recorded Cutter dock");
+            var dock=RidgeSiting.Site(map,0,seat,Hull.Dock,x,y,heading);
+            Require(map.Fits(dock),$"{map.Code}: recorded dock no longer fits");
+            var shoal=p.At((p.Pier.BerthDistance+p.Pier.WetLength)/2);
+            Require(shoal!=p.Berth && map.Coast.Depth(shoal.X,shoal.Y)>=RidgeCoast.Draft &&
+                dock.Distance(shoal.X,shoal.Y)<=map.Marine.HullRadius &&
+                ShortTrip(map,p,seat,shoal),$"{map.Code}: missing open shoal approach at {shoal}");
+            var field=map.WithSites(new[]{dock});
+            var mouth=p.Exit;
+            Require(RidgeFleet.CanLaunch(field,p,seat) &&
+                !RidgeFleet.Navigable(field,shoal.X,shoal.Y,seat) &&
+                RidgeFleet.Route(field,mouth.X,mouth.Y,shoal.X,shoal.Y,seat)==null &&
+                !ShortTrip(field,p,seat,shoal),$"{map.Code}: covered shoal {shoal} admitted");
+            Console.WriteLine($"PASS {map.Code} water point {shoal} open before and covered after dock");
+
+            // The physical witness is valid water even though this real
+            // shoal cannot be assigned there. Exercise both production
+            // readers and keep the authorized active resource unchanged.
+            const int activeNode=66;
+            var records=Enumerable.Range(0,board.SiteTotal).Select(id=>
             {
-                var ore=map.Site(node);
-                if(!map.Active(cfg,node) || !RidgeFleet.Navigable(map,ore.X,ore.Y,seat)) continue;
-                foreach(var p in map.Coast.Beaches(ore.X,ore.Y,true))
-                {
-                    if(!RidgeFleet.InApproach(p,ore.X,ore.Y)) continue;
-                    var dock=RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
-                    if(!map.Fits(dock) || dock.Distance(ore.X,ore.Y)>map.Marine.HullRadius) continue;
-                    var field=map.WithSites(new[]{dock});
-                    if(!RidgeFleet.CanLaunch(field,p,seat)) continue;
-                    Require(!RidgeFleet.Navigable(field,ore.X,ore.Y,seat) &&
-                        !ShortTrip(field,p,seat,node),$"{map.Code}: covered shoal {node} admitted");
-                    Console.WriteLine($"PASS {map.Code} shoal {node} open before and covered after dock");
-                    return;
-                }
+                var ore=board.Site(id);
+                return (Id:id,ore.X,ore.Y);
+            }).ToArray();
+            var active=records[activeNode];
+            Require(board.WetNode(activeNode) && board.Active(cfg,activeNode) &&
+                board.Contains(shoal.X,shoal.Y) &&
+                board.ProspectArea(shoal.X,shoal.Y)!=board.ProspectArea(activeNode) &&
+                records.Where(row=>row.Id!=activeNode && board.WetNode(row.Id)).All(row=>
+                    Math.Max(Math.Abs(row.X-shoal.X),Math.Abs(row.Y-shoal.Y))>=2*board.Marine.StandOff),
+                $"{map.Code}: signed active prospect does not distinguish resource placement from hull coverage");
+            var yields=new ushort[records.Length];
+            var authority=board.WithDeposits(records,true,yields);
+            var report=board.WithDeposits(new[]{active},false).ForDeployment();
+            var occupied=report.WithSites(new[]{dock});
+            Require(authority.HasPrivateDeposits && !report.HasPrivateDeposits && !report.DepositProposal &&
+                report.TrySite(activeNode,out var before) && (before.X,before.Y)==(active.X,active.Y) &&
+                occupied.TrySite(activeNode,out var after) && before==after &&
+                RidgeFleet.Navigable(report,active.X,active.Y,seat) &&
+                RidgeFleet.Navigable(occupied,active.X,active.Y,seat),
+                $"{map.Code}: legal active shoal was lost when the recorded pier was added");
+            void Refuse(Action attempt)
+            {
+                try { attempt(); }
+                catch(ArgumentException error) when(error.ParamName=="rows") { return; }
+                throw new InvalidOperationException($"{map.Code}: accepted wet node {activeNode} outside its prospect");
             }
-            throw new InvalidOperationException($"{map.Code}: missing covered-shoal control");
+            var moved=(Id:activeNode,shoal.X,shoal.Y);
+            Refuse(()=>board.WithDeposits(new[]{moved},false));
+            records[activeNode]=moved;
+            Refuse(()=>board.WithDeposits(records,true,yields));
+            Console.WriteLine($"PASS {map.Code} active wet node {activeNode} preserved, out-of-prospect row refused by host and seat");
         }
 
-        // Find a launchable frontage with every in-lane shoal covered.
-        // A launch is not proof
-        // of a usable destination. Check the route and AI station against
-        // the same public chart before and after each actual footprint.
-        private static void ClosedShortLane(RidgeConfig cfg)
+        internal sealed record CoveredShortLaneInputs(int Seat,int Worker,int Node,int DockX,int DockY,
+            int Heading,int ShoalX,int ShoalY,int StandX,int StandY);
+
+        internal static (Duel Game,CoveredShortLaneInputs Inputs) AuthorCoveredShortLane(RecordedMatch history)
         {
-            const int draw=249806689,seat=1;
-            Require(RidgeMap.TryRollBoard(draw,true,cfg.CoverCount,null,out var map) &&
-                map.SourceSeed==draw,"Missing covered short-haul survey");
-            var field=map.ForDeployment();
-            var covered=new int[RidgeMap.Banks];
-            var usable=new bool[RidgeMap.Banks];
-            for(int node=field.DrySites;node<field.SiteTotal;node++)
+            Require(!history.Staged && history.StartTick==0 && history.EndTick==0 && history.InputCount==0,
+                "Expected the original unstaged ShortHaul opening");
+            var game=history.Fork(history.EndTick,history.InputCount);
+            const int seat=0,node=62,x=1232000,y=-803708,heading=272;
+            var view=game.View(seat);
+            var map=view.Layout;
+            int worker=Own(game,seat,Hull.Worker).Id;
+            var dock=RidgeSiting.Site(map,0,seat,Hull.Dock,x,y,heading);
+            Require(map.Fits(dock),"Retained ShortHaul dock no longer fits");
+            var stand=RidgeSiting.WorkFaces(map,dock).First(p=>game.OpenForStage(worker,p.X,p.Y));
+            var inputs=new CoveredShortLaneInputs(seat,worker,node,x,y,heading,1237745,-818310,stand.X,stand.Y);
+            Require(AtCoveredShortLaneCut(game,inputs),"Wrong retained ShortHaul boundary");
+            return (game,inputs);
+        }
+
+        internal static bool AtCoveredShortLaneCut(Duel game,CoveredShortLaneInputs inputs)
+        {
+            if(game.Tick!=0 || game.Solo || game.SeatCount!=2 || inputs.Seat!=0 ||
+                !game.Config.Equals(RidgeConfig.Standard)) return false;
+            var view=game.View(inputs.Seat);
+            var authority=game.CheckpointTerrain;
+            return view.HomePad==38 && view.Own==Side.FarShore && view.Layout.Code=="CA10FB3A" &&
+                view.Layout.SurveyStamp==0xAC473D896657C6B3UL &&
+                authority.HasPrivateDeposits && authority.SameSurvey(view.Layout) &&
+                authority.WetNode(inputs.Node) && authority.Active(game.Config,inputs.Node) &&
+                authority.TrySite(inputs.Node,out var ore) && (ore.X,ore.Y)==(inputs.ShoalX,inputs.ShoalY) &&
+                view.Units.Any(c=>c.Seat==inputs.Seat && c.Id==inputs.Worker && c.Kind==Hull.Worker) &&
+                !view.Units.Any(c=>c.Kind is Hull.Dock or Hull.Skimmer);
+        }
+
+        // Pay for an ordinary dock over a real deposit from the original
+        // opening. The only placed actor is the worker at the surveyed apron.
+        private static void ClosedShortLane()
+        {
+            var (game,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>("coast-covered-shoal");
+            int seat=inputs.Seat,node=inputs.Node;
+            var cfg=game.Config;
+            if(!game.AllActiveSeatsReady) CommitRoster(game);
+            var opening=game.View(seat);
+            var authority=game.CheckpointTerrain;
+            var source=authority.Site(node);
+            var point=(X:inputs.ShoalX,Y:inputs.ShoalY);
+            Require(opening.Layout.Coast.TryDock(inputs.DockX,inputs.DockY,out var pier,heading:inputs.Heading),
+                "Lost the retained coastal frontage");
+            var dock=RidgeSiting.Site(opening.Layout,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+            var stand=(X:inputs.StandX,Y:inputs.StandY);
+            Require(opening.Layout.Fits(dock) && RidgeSiting.WorkFaces(opening.Layout,dock).Contains(stand) &&
+                game.OpenForStage(inputs.Worker,stand.X,stand.Y) && point!=pier.Berth &&
+                dock.Distance(point.X,point.Y)<=opening.Layout.Marine.HullRadius,
+                "ShortHaul lost its legal work face or physical overlap");
+
+            // This sparse counterfactual report is local to the route probe.
+            // Normal play must still observe and survey the concealed ore.
+            var disclosed=authority.WithDisclosedDeposits(default(SeamMask).With(node));
+            var open=disclosed.WithSites(opening.Layout.Structures,opening.Layout.Supports);
+            var mouth=pier.Exit;
+            var ferry=new Contact { Id=1,Seat=seat,Kind=Hull.Ferry,X=mouth.X,Y=mouth.Y,
+                Speed=cfg.Speed(Hull.Ferry,opening.Own) };
+            bool Wait(RidgeMap chart)=>Duel.WaitingStation(
+                new DuelView { Seat=seat,Config=cfg,Layout=chart,Units=new[]{ferry} }
+                    .WithRoster(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)),ferry,point);
+            Require(!open.HasPrivateDeposits && ShortTrip(open,pier,seat,node) && Wait(open) &&
+                RidgeFleet.Route(open,mouth.X,mouth.Y,point.X,point.Y,seat)!=null,
+                "Original wet source had no valid short station or route");
+
+            game.StageReach(inputs.Worker,stand);
+            Scenario.Order(game,seat,new Directive(Maneuver.PlaceDock,inputs.Worker,pier.X,pier.Y,pier.Heading));
+            var escrow=game.View(seat);
+            var builder=Actor(game,seat,inputs.Worker);
+            Require(escrow.Stock==opening.Stock-cfg.Price(Hull.Dock) && builder.State==Work.Build &&
+                !builder.RouteHeld && escrow.HomeWorks.Phase==SitePhase.Cold,
+                "Wrong dock escrow or missing cold shop before commissioning");
+            int dockTravel=OrderedTravelTicks(game,seat,builder.Id,(builder.TargetX,builder.TargetY));
+            Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Require(game.View(seat).HomeWorks.Phase==SitePhase.Seating && game.View(seat).Stock==escrow.Stock,
+                "Starting the home works changed dock escrow or credited a shipment");
+            int home=RidgeLayout.HomeNode(opening.HomePad);
+            int gatherTravel=-1;
+            foreach(var worker in opening.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=inputs.Worker))
             {
-                var ore=field.Site(node);
-                if(!field.Active(cfg,node)) continue;
-                foreach(var p in field.Coast.Beaches(ore.X,ore.Y,true))
-                {
-                    if(!RidgeFleet.InApproach(p,ore.X,ore.Y)) continue;
-                    var dock=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
-                    if(!field.Fits(dock)) continue;
-                    var built=field.WithSites(new[]{dock});
-                    if(!RidgeFleet.CanLaunch(built,p,seat)) continue;
-                    var mouth=p.Exit;
-                    if(RidgeFleet.Navigable(built,ore.X,ore.Y,seat))
-                    {
-                        usable[p.Region]=true;
-                        continue;
-                    }
-                    Require(!ShortTrip(built,p,seat,node) &&
-                        RidgeFleet.Route(built,mouth.X,mouth.Y,ore.X,ore.Y,seat)==null,
-                        $"{map.Code}: launch into obstructed shoal {node}");
-                    if(!RidgeFleet.Navigable(field,ore.X,ore.Y,seat) ||
-                        !RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,ore.X,ore.Y)) continue;
-                    // Counterfactual mouth query only. No staged hull or
-                    // foundation enters the recorded delivery below.
-                    var ferry=new Contact { Id=1,Seat=seat,Kind=Hull.Ferry,X=mouth.X,Y=mouth.Y,
-                        Speed=cfg.Speed(Hull.Ferry,Side.Custodians) };
-                    bool Wait(RidgeMap chart)=>Duel.WaitingStation(
-                        new DuelView { Seat=seat,Config=cfg,Layout=chart,Units=new[]{ferry} }
-                            .WithRoster(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)),ferry,(ore.X,ore.Y));
-                    Require(dock.Distance(ore.X,ore.Y)<=field.Marine.HullRadius && Wait(field) && !Wait(built),
-                        $"{map.Code}: ferry station at covered shoal {node}");
-                    covered[p.Region]++;
-                }
+                if(!game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,home,flags:OrderFlags.Direct))) continue;
+                var hauling=Actor(game,seat,worker.Id);
+                gatherTravel=Math.Max(gatherTravel,OrderedTravelTicks(game,seat,hauling.Id,(hauling.TargetX,hauling.TargetY)));
             }
-            Require(Enumerable.Range(0,covered.Length).Any(i=>covered[i]>0 && !usable[i]),
-                $"{map.Code}: lost the fully blocked in-lane shoal control");
-            Console.WriteLine($"PASS {map.Code} {covered.Sum()} formerly reachable stations covered by launchable docks");
+            Require(gatherTravel>=0,"No legal home shipment to fund a Skimmer");
+            Contact? OwnKind(Hull kind)=>game.View(seat).Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==kind);
+            Until(game,checked(2*dockTravel+cfg.Duration(Hull.Dock)+Duel.Rate),
+                ()=>OwnKind(Hull.Dock)?.BuildTicks==0,"Paid dock did not finish from its verified apron");
+            int shipCost=cfg.Price(Hull.Skimmer);
+            int fraction=0;
+            int oneLoad=cfg.Refine(false,cfg.Load(false),ref fraction);
+            Require(oneLoad>0,"Home load cannot fund a Skimmer under these rules");
+            int loads=(Math.Max(0,shipCost-escrow.Stock)+oneLoad-1)/oneLoad;
+            Until(game,checked(cfg.WorksSeat+loads*(4*gatherTravel+cfg.GatherTicks+Duel.Rate)),
+                ()=>game.View(seat).HomeWorks.Online && game.View(seat).Stock>=shipCost,
+                "Commissioned works did not credit the hauled alloy for a Skimmer");
+            var paid=OwnKind(Hull.Dock)!;
+            var occupied=game.View(seat);
+            var built=disclosed.WithSites(occupied.Layout.Structures,occupied.Layout.Supports);
+            Require((paid.X,paid.Y,paid.Heading)==(pier.X,pier.Y,pier.Heading) &&
+                occupied.Delivered>0 && game.CheckpointTerrain.Site(node)==source &&
+                built.TrySite(node,out var unchanged) && unchanged==source && built.Active(cfg,node) &&
+                RidgeFleet.CanLaunch(built,pier,seat) && !RidgeFleet.Navigable(built,point.X,point.Y,seat) &&
+                !ShortTrip(built,pier,seat,node) && !Wait(built) &&
+                RidgeFleet.Route(built,mouth.X,mouth.Y,point.X,point.Y,seat)==null,
+                "Paid dock changed the source, opened the covered route, or closed the legitimate launch");
+
+            Order(game,seat,Maneuver.Train,paid.Id,(int)Hull.Skimmer);
+            Require(game.View(seat).Stock==occupied.Stock-shipCost &&
+                Actor(game,seat,paid.Id).Jobs.Single().Kind==Hull.Skimmer,"Missing paid Skimmer ticket");
+            Until(game,cfg.Duration(Hull.Skimmer),()=>OwnKind(Hull.Skimmer)!=null,"Paid slip failed to launch");
+            var ship=OwnKind(Hull.Skimmer)!;
+            Require(At(ship,pier.Berth) && Actor(game,seat,paid.Id).Queued==0,
+                "Skimmer launched at the wrong berth or left its ticket behind");
+            Until(game,5*Duel.Rate,()=>game.View(seat).Observed(node),
+                "Launched Skimmer did not survey the covered shoal");
+            int remaining=game.View(seat).Remaining[node];
+            Require(remaining>0 && !game.Apply(seat,new Directive(Maneuver.Gather,ship.Id,node)) &&
+                game.View(seat).Remaining[node]==remaining && Actor(game,seat,ship.Id).NodeId!=node,
+                "A confirmed covered shoal accepted a claim or consumed ore");
+            Console.WriteLine($"PASS {opening.Layout.Code} paid dock {paid.Id} launched Skimmer {ship.Id} and refused the covered active shoal {node}");
         }
 
         // Keep the live station unchanged. In a separate seat report
@@ -430,10 +630,170 @@ namespace Crossing
             }
         }
 
+        // The retained authority has a bent voyage at the normal bearing.
+        // The oblique dock fits the same lip and keeps the real source in
+        // the launch approach without obstructing its round trip.
+        private static (ShoreSite Pier,(int X,int Y) Stand,int Node) ShortSlip(Duel game,int seat,int worker)
+        {
+            var opening=game.View(seat);
+            var map=opening.Layout;
+            var occupied=game.CheckpointTerrain;
+            const int node=67;
+            bool known=occupied.TrySite(node,out var ore);
+            Require(occupied.SameSurvey(map) && occupied.HasPrivateDeposits &&
+                occupied.WetNode(node) && occupied.Active(game.Config,node) &&
+                known && (ore.X,ore.Y)==(1055433,-367626),
+                "Missing the retained active ShortHaul source");
+            Require(map.Coast.TryDock(1070499,-336081,out var pier,heading:38),
+                "The retained oblique ShortHaul dock lost its surveyed lip");
+            var lot=RidgeSiting.Site(map,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+            Require(map.Fits(lot),"The retained oblique ShortHaul dock no longer fits");
+            var installed=occupied.WithSites(map.Structures.Append(lot).ToArray(),map.Supports);
+            Require(RidgeFleet.InApproach(pier,ore.X,ore.Y) &&
+                Battlefield.Length(ore.X-pier.Exit.X,ore.Y-pier.Exit.Y)<=game.Config.Sight(Hull.Skimmer) &&
+                ShoalRoundTrip(installed,pier,seat,(ore.X,ore.Y)),
+                "The retained ShortHaul source is outside the paid launch approach or has no round trip");
+            var stand=RidgeSiting.WorkFaces(map,lot).FirstOrDefault(p=>p!=pier.Service &&
+                !map.Coast.Wet(p.X,p.Y) && map.SupportsTravel(Hull.Worker,p.X,p.Y,p.X,p.Y) &&
+                !Duel.BlocksFoundation(lot,opening.Own,Hull.Worker,p.X,p.Y,0) &&
+                lot.Distance(p.X,p.Y)<=pier.Pier.ServiceDistance-pier.Pier.DryLength+1 &&
+                game.OpenForStage(worker,p.X,p.Y));
+            Require(stand!=default,"No supported side work face for the retained oblique dock");
+            return (pier,stand,node);
+        }
+
+        // A covered source alone cannot rule out another usable launch
+        // frontage in that region. Enumerate the installed deposits here.
+        // Only the counterfactual station report sees the selected source.
+        private static void CoveredRegion()
+        {
+            var (game,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>(
+                "coast-covered-shoal",startGameplay:false);
+            CheckCoveredRegion(game.CheckpointTerrain,inputs.Seat,game.Config);
+            const int draw=249806689;
+            Require(RidgeMap.TryRollBoard(draw,true,game.Config.CoverCount,null,out var original) &&
+                original.SourceSeed==draw,"Missing covered short-haul survey");
+            CheckCoveredRegion(Scenario.Situation.Proposals(original),1,game.Config);
+        }
+
+        private static void CheckCoveredRegion(RidgeMap map,int seat,RidgeConfig cfg)
+        {
+            var deposits=map.ForDeployment();
+            Require(deposits.HasPrivateDeposits,"Missing installed regional sources");
+            var covered=new int[RidgeMap.Banks];
+            var usable=new bool[RidgeMap.Banks];
+            for(int node=deposits.DrySites;node<deposits.SiteTotal;node++)
+            {
+                if(!deposits.Active(cfg,node)) continue;
+                var field=deposits.WithDisclosedDeposits(default(SeamMask).With(node));
+                var ore=field.Site(node);
+                foreach(var p in field.Coast.Beaches(ore.X,ore.Y,true))
+                {
+                    if(!RidgeFleet.InApproach(p,ore.X,ore.Y)) continue;
+                    var dock=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
+                    if(!field.Fits(dock)) continue;
+                    var built=field.WithSites(new[]{dock});
+                    if(!RidgeFleet.CanLaunch(built,p,seat)) continue;
+                    var mouth=p.Exit;
+                    if(RidgeFleet.Navigable(built,ore.X,ore.Y,seat))
+                    {
+                        usable[p.Region]=true;
+                        continue;
+                    }
+                    Require(!ShortTrip(built,p,seat,node) &&
+                        RidgeFleet.Route(built,mouth.X,mouth.Y,ore.X,ore.Y,seat)==null,
+                        $"{map.Code}: launch into obstructed shoal {node}");
+                    if(!RidgeFleet.Navigable(field,ore.X,ore.Y,seat) ||
+                        !RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,ore.X,ore.Y)) continue;
+                    // Counterfactual mouth query only. No staged hull or
+                    // foundation enters the recorded delivery below.
+                    var ferry=new Contact { Id=1,Seat=seat,Kind=Hull.Ferry,X=mouth.X,Y=mouth.Y,
+                        Speed=cfg.Speed(Hull.Ferry,seat==0 ? Side.FarShore : Side.Custodians) };
+                    bool Wait(RidgeMap chart)=>Duel.WaitingStation(
+                        new DuelView { Seat=seat,Config=cfg,Layout=chart,Units=new[]{ferry} }
+                            .WithRoster(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)),ferry,(ore.X,ore.Y));
+                    Require(dock.Distance(ore.X,ore.Y)<=field.Marine.HullRadius && Wait(field) && !Wait(built),
+                        $"{map.Code}: ferry station at covered shoal {node}");
+                    covered[p.Region]++;
+                }
+            }
+            Require(Enumerable.Range(0,covered.Length).Any(i=>covered[i]>0 && !usable[i]),
+                $"{map.Code}: lost the fully blocked in-lane shoal control " +
+                $"covered={string.Join(",",covered)} usable={string.Join(",",usable)}");
+            Console.WriteLine($"PASS {map.Code} {covered.Sum()} formerly reachable stations covered by launchable docks seat {seat}");
+        }
+
+        // Stage the supported dock and one parked hull. Both launches are
+        // ordinary paid orders from the same retained world. Only one crew
+        // sails out to acquire a lawful survey before returning to the same stop.
+        private static void ShortHaulHiddenDeparture()
+        {
+            var (game,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>(
+                "coast-covered-shoal",startGameplay:false);
+            int seat=inputs.Seat;
+            if(!game.AllActiveSeatsReady) CommitRoster(game);
+            var (port,_,node)=ShortSlip(game,seat,inputs.Worker);
+            var ore=game.CheckpointTerrain.Site(node);
+            var stops=RidgeFleet.ExitOptions(port).Take(2).ToArray();
+            var right=stops[0];
+            var left=stops[1];
+            int separation=port.Marine.Separation;
+            bool BlocksSource((int X,int Y) p)=>RidgeFleet.Obstructs(p.X,p.Y,port.Exit.X,port.Exit.Y,
+                ore.X,ore.Y,separation);
+            Require(!BlocksSource(right) && BlocksSource(left),"Missing the opposed parking controls");
+            int dock=game.StageEstuaryDock(seat,port);
+            int scout=game.StageEstuary(seat,Hull.Cutter,right);
+            Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Until(game,game.Config.WorksSeat+Duel.Rate,()=>game.View(seat).HomeWorks.Online,
+                "The departure control did not commission its home works");
+            var cut=game.Recording!.Capture().Window(game.Tick,game.Tick);
+
+            void Check(bool surveyed)
+            {
+                var branch=Scenario.Fork(cut,cut.EndTick);
+                Require(!branch.View(seat).KnownSeam(node),"The undisclosed source was already known");
+                if(surveyed)
+                {
+                    void Sail((int X,int Y) goal)
+                    {
+                        March(branch,seat,scout,goal);
+                        Until(branch,Voyage(branch,seat,scout,goal),()=>At(Actor(branch,seat,scout),goal),
+                            "The lawful survey voyage did not reach its exact destination");
+                    }
+                    Sail((ore.X,ore.Y));
+                    var reading=branch.View(seat);
+                    Require(reading.Observed(node) && reading.Remaining[node]>0,"The Cutter did not survey the active source");
+                    Sail(right);
+                }
+                var before=branch.View(seat);
+                Require(before.KnownSeam(node)==surveyed && !before.Observed(node) &&
+                    before.Layout.TrySite(node,out _)==surveyed &&
+                    At(Actor(branch,seat,scout),right) && !Actor(branch,seat,dock).HasRally,
+                    "The paired departure lost its matching parking or seat-specific survey");
+                int price=branch.Config.Price(Hull.Ferry);
+                Order(branch,seat,Maneuver.Train,dock,(int)Hull.Ferry);
+                Require(branch.View(seat).Stock==before.Stock-price &&
+                    Actor(branch,seat,dock).Jobs.Single().Kind==Hull.Ferry,"Missing the ordinary paid Ferry ticket");
+                Until(branch,branch.Config.Duration(Hull.Ferry)+Duel.Rate,
+                    ()=>Actor(branch,seat,dock).Queued==0,"The paired paid departure did not launch");
+                var ferry=Own(branch,seat,Hull.Ferry);
+                var stop=(X:ferry.TargetX,Y:ferry.TargetY);
+                Require(At(ferry,port.Berth) && stop!=port.Exit &&
+                    !RidgeFleet.InApproach(port,stop.X,stop.Y) &&
+                    (surveyed ? !BlocksSource(stop) : stop==left && BlocksSource(stop)) &&
+                    branch.View(seat).KnownSeam(node)==surveyed,
+                    $"Automatic departure crossed the survey boundary: surveyed={surveyed}, stop={stop}");
+            }
+
+            Check(surveyed:false);
+            Check(surveyed:true);
+            Console.WriteLine("PASS paid Ferry used normal hidden parking and spared the same shore's disclosed harvesting approach");
+        }
+
         // Seek a real short trip on the current survey. Deploy one worker
         // and order this slip normally. The opening below separately tests
         // autonomous site selection and both players' investments.
-        private static (ShoreSite Pier,(int X,int Y) Stand,int Node) ShortSlip(DuelView v,int worker,RidgeMap occupied)
+        private static (ShoreSite Pier,(int X,int Y) Stand,int Node) FoundingSlip(DuelView v,int worker,RidgeMap occupied)
         {
             var map=v.Layout;
             // Only the fixture uses the host's installed bed to stage this
@@ -470,20 +830,17 @@ namespace Crossing
         private static void ShortHaul()
         {
             var cfg=RidgeConfig.Standard;
-            CoveredShoal(cfg);
-            ClosedShortLane(cfg);
-            // Seek a dock on this compact chart with a covered centre,
-            // a usable side shelf and a shoal outside the installed hull.
-            // Both seats invest autonomously on the wide chart below.
+            var (d,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>(
+                "coast-covered-shoal",startGameplay:false);
             const int draw=116658273;
-            Require(RidgeMap.TryRollBoard(draw,true,cfg.CoverCount,null,out var map) &&
-                map.SourceSeed==draw && map.SameSurvey(RidgeMap.Generate(draw,true,cfg.CoverCount)),
-                "Missing short-haul survey");
-            var d=Scenario.Watch(Side.FarShore,cfg,map,map.PairedDrawCount-1).WatchFixture;
-            const int seat=0;
-            int worker=Own(d,seat,Hull.Worker).Id;
-            var opening=d.View(seat);
-            var (port,service,shoal)=ShortSlip(opening,worker,d.CheckpointTerrain);
+            var opening=d.View(inputs.Seat);
+            var map=opening.Layout;
+            Require(d.SourceSeed==draw,"Missing original short-haul recording seed");
+            Require(RidgeMap.TryRollBoard(draw,true,cfg.CoverCount,null,out var survey) &&
+                survey.SourceSeed==draw && survey.SameSurvey(RidgeMap.Generate(draw,true,cfg.CoverCount)) &&
+                map.SameSurvey(survey),"Changed short-haul survey");
+            int seat=inputs.Seat,worker=inputs.Worker;
+            var (port,service,shoal)=FoundingSlip(opening,worker,d.CheckpointTerrain);
             // A real cliff can close the centre and every quarter-width
             // approach while a worker-sized shelf remains open. Never
             // turn apparent visibility into permission to climb a face.
@@ -501,19 +858,65 @@ namespace Crossing
                 lot.Distance(service.X,service.Y)<=port.Pier.ServiceDistance-port.Pier.DryLength+1,
                 $"{map.Code}: unsupported or remote work face {service}");
             PlaceBridgeCrew(d,seat,worker,service.X,service.Y);
+            Require(At(Actor(d,seat,worker),service),"The assigned crew did not occupy its legal side face");
+            Console.WriteLine($"PASS {map.Code}: district {opening.HomePad} ordinary founding refused the cliff centre and accepted the side face {service}");
             d.WatchTick();
+            PaidShortHaul(d,seat,worker,port,shoal,staged:false);
+        }
+
+        // Isolate the paid cycle if no starting district can use a natural
+        // cliff-side face. This cannot satisfy the ordinary founding case.
+        private static void ShortHaulStaged()
+        {
+            var (d,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>(
+                "coast-covered-shoal",startGameplay:false);
+            int seat=inputs.Seat,worker=inputs.Worker;
+            var (port,service,shoal)=ShortSlip(d,seat,worker);
+            var start=d.View(seat);
+            var before=Actor(d,seat,worker);
+            Require(!start.Layout.InHomeland(start.HomePad,service.X,service.Y) &&
+                !RidgeHomestead.CanPlaceCrew(start,worker,service.X,service.Y) &&
+                !d.Apply(seat,new Directive(Maneuver.FoundHome,worker,service.X,service.Y,flags:OrderFlags.Exact)) &&
+                At(Actor(d,seat,worker),(before.X,before.Y)),
+                "FoundHome must not silently deploy a worker on the detached side shelf");
+            d.WatchTick();
+            d.StageReach(worker,service);
+            PaidShortHaul(d,seat,worker,port,shoal,staged:true);
+        }
+
+        private static void PaidShortHaul(Duel d,int seat,int worker,ShoreSite port,int shoal,bool staged)
+        {
+            var cfg=d.Config;
+            var ready=d.View(seat);
+            var map=ready.Layout;
+            Require(RidgeSiting.Probe(ready,worker,Hull.Dock,port.X,port.Y,port.Heading).Length==0,
+                "The worker could not order the short-haul dock");
             Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,worker,port.X,port.Y,port.Heading));
+            var builder=Actor(d,seat,worker);
+            Require(builder.State==Work.Build && builder.PaidAlloy==cfg.Price(Hull.Dock) &&
+                d.View(seat).Stock==ready.Stock-cfg.Price(Hull.Dock),
+                "The worker did not pay for the exact dock");
             int held=0,boat=0,source=-1,credit=0;
             Job ticket=default;
             (int X,int Y) departure=default;
-            bool launched=false,resumed=false,returning=false,cleared=false;
+            bool sawCommission=false,resumed=false,diverting=false,returning=false;
+            var diversions=new HashSet<int>();
+            var commissioned=new Dictionary<int,int>();
+            int dock=0;
+            void ObserveShip(RidgeOrderResult receipt)
+            {
+                if(receipt.Unit==dock && receipt.Seat==seat && receipt.Ticket>0 &&
+                    receipt.Stage==RidgeOrderStage.Completed)
+                    Require(commissioned.TryAdd(receipt.Ticket,receipt.Actor),"Paid ticket commissioned twice");
+            }
             // Use the original nine-minute recording as the upper bound.
             while(d.Winner<0 && d.Tick<9*60*Duel.Rate)
             {
                 d.WatchTick();
                 if(!cfg.PlanDue(d.Tick)) continue;
                 var v=d.View(seat);
-                var pier=v.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Dock && c.BuildTicks==0);
+                var pier=v.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Dock && c.BuildTicks==0 &&
+                    (c.X,c.Y,c.Heading)==(port.X,port.Y,port.Heading));
                 var skimmer=v.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Skimmer);
                 if(pier==null || skimmer==null) continue;
                 if(held==0)
@@ -524,6 +927,8 @@ namespace Crossing
                     if(skimmer.WorkTicks>0 || skimmer.Cargo>0 || skimmer.State==Work.Return) continue;
                     held=d.Tick; boat=skimmer.Id; source=skimmer.NodeId; credit=skimmer.Crew.Credits;
                     ticket=pier.Jobs.Single();
+                    dock=pier.Id;
+                    d.OrderChanged+=ObserveShip;
                     Require(ticket.Kind==Hull.Cutter && ticket.Alloy==cfg.Price(ticket.Kind) &&
                         credit>0 && skimmer.State==Work.Gather && skimmer.Cargo==0 &&
                         source==shoal && v.SurveyTick(source)>=0 && RidgeFleet.InApproach(port,skimmer.X,skimmer.Y),
@@ -594,34 +999,63 @@ namespace Crossing
                     continue;
                 }
                 Require(boat==skimmer.Id,"The working collector was replaced");
-                if(!launched)
+                bool launched=commissioned.TryGetValue(ticket.Id,out int cutter);
+                if(!launched) Require(pier.Jobs.Single().Equals(ticket),"Waiting ticket was lost or replaced");
+                else if(!sawCommission)
                 {
-                    launched=v.Units.Any(c=>c.Seat==seat && c.Kind==ticket.Kind);
-                    if(launched) credit=skimmer.Crew.Credits;
-                    else Require(pier.Jobs.Single().Equals(ticket),"Waiting ticket was lost or replaced");
+                    credit=skimmer.Crew.Credits;
+                    sawCommission=true;
                 }
                 if(skimmer.State==Work.Move)
                 {
-                    // Only one move away from the slip is permitted. Once
-                    // launched, the skimmer can sail back to reacquire its
-                    // dated survey before issuing the next Gather.
                     var target=(skimmer.TargetX,skimmer.TargetY);
                     var ore=v.Layout.Site(source);
-                    if(target==departure) cleared=true;
-                    if(cleared && launched && v.KnownSeam(source) && target==(ore.X,ore.Y)) returning=true;
-                    Require(!resumed && (returning ? target==(ore.X,ore.Y) : target==departure),
-                        $"Repeated collector diversion at {d.Tick} to {target}, expected {departure} then {(ore.X,ore.Y)}");
+                    if(!staged)
+                    {
+                        // The founding case allows a single diversion, then
+                        // the collector may return to the same surveyed bed.
+                        if(launched && diversions.Contains(ticket.Id) && v.KnownSeam(source) &&
+                            target==(ore.X,ore.Y)) returning=true;
+                        Require(!resumed && target==(returning ? (ore.X,ore.Y) : departure),
+                            $"Repeated collector diversion at {d.Tick} to {target}");
+                    }
+                    if(target==departure && !diverting)
+                    {
+                        var blocked=pier.Jobs.FirstOrDefault();
+                        // Consecutive paid ships may each need the lane.
+                        // Require their own blocked ticket and actual
+                        // commissioning of the previous ship before yielding.
+                        Require(pier.State==Work.Blocked && blocked.Id>0 &&
+                            (blocked.Id==ticket.Id || staged && launched && blocked.Kind==Hull.Ferry) &&
+                            blocked.Alloy==cfg.Price(blocked.Kind) &&
+                            diversions.All(commissioned.ContainsKey) && diversions.Add(blocked.Id),
+                            $"Collector diverted again without a distinct blocked paid ticket at {d.Tick}");
+                        diverting=true;
+                    }
+                    else if(target==(ore.X,ore.Y))
+                    {
+                        Require(launched && diversions.Contains(ticket.Id) && v.KnownSeam(source),
+                            "Collector returned before the paid Cutter cleared the lane");
+                        diverting=false;
+                    }
+                    else Require(target==departure && diverting,
+                        $"Unexpected collector diversion to {target} at {d.Tick}");
                 }
+                else diverting=false;
                 if(launched && skimmer.State==Work.Gather && skimmer.NodeId==source) resumed=true;
                 if(resumed && skimmer.Crew.Credits>credit)
                 {
-                    Require(cleared && v.SurveyTick(source)>held && v.Units.Count(c=>c.Seat==seat && c.Kind==ticket.Kind)==1 &&
+                    Require(launched && diversions.Contains(ticket.Id) && diversions.All(commissioned.ContainsKey) &&
+                        v.SurveyTick(source)>held && v.Units.Count(c=>c.Seat==seat && c.Kind==ticket.Kind)==1 &&
+                        Actor(d,seat,cutter).Kind==ticket.Kind &&
                         pier.Jobs.All(j=>j.Id!=ticket.Id),"Paid ship did not launch once");
-                    Console.WriteLine($"PASS short haul {map.Code} shoal {shoal} ticket {ticket.Id} held={held} collector={boat} delivered={d.Tick}");
+                    d.OrderChanged-=ObserveShip;
+                    Console.WriteLine($"PASS {(staged ? "staged " : "")}short haul {map.Code} shoal {shoal} ticket {ticket.Id} held={held} collector={boat} delivered={d.Tick}");
                     return;
                 }
             }
-            throw new InvalidOperationException($"Short haul t={d.Tick} held={held} launched={launched} resumed={resumed}");
+            d.OrderChanged-=ObserveShip;
+            throw Scenario.Timeout(d,$"Short haul t={d.Tick} held={held} launched={commissioned.ContainsKey(ticket.Id)} resumed={resumed}");
         }
 
         // The northern basin width is not the sailing distance to a flank
@@ -953,62 +1387,56 @@ namespace Crossing
         // A detached shelf can support a port even when no founding crew
         // can reach it. Stage only a worker already ashore. The bid, turns,
         // construction, payment and launch checks use the occupied match.
-        private static void OffChartCoasts()
+        private static void OffChartCoast(int seed,int seat,(int First,int Second)? mainland,bool compact=true)
         {
             var cfg=RidgeConfig.Standard;
-            CheckWoodedShelf(cfg);
-            CheckApron(cfg);
-            void Check(int seed,int seat,(int First,int Second)? mainland)
+            bool detached=!mainland.HasValue;
+            var map=Scenario.Situation.Proposals(RidgeMap.Generate(seed,compact,cfg.CoverCount));
+            Require(map.SourceSeed==seed && map.Span==(compact ? RidgeMap.CompactInset : 0),
+                "Wrong off-chart survey or width");
+            // The original compact off-chart case opened at draw zero.
+            // Only the separate wide witness uses the final district pair.
+            int draw=mainland is { } pads ? RidgeDeployment.PairedDraw(map,pads.First,pads.Second) :
+                compact ? 0 : map.PairedDrawCount-1;
+            Require(draw>=0,$"{map.Code}: missing mainland districts {mainland}");
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,deployments:draw);
+            Scenario.Order(game,0,Ready);
+            Scenario.Order(game,1,Ready);
+            game.Step();
+            var view=game.View(seat);
+            if(mainland.HasValue)
+                Require((game.View(0).HomePad,game.View(1).HomePad)==mainland.Value,
+                    $"{map.Code}: occupied start differs from mainland draw {mainland}");
+            Directive order;
+            if(detached)
             {
-                bool detached=!mainland.HasValue;
-                var map=Scenario.Situation.Proposals(RidgeMap.Generate(seed,!detached,cfg.CoverCount));
-                int draw=mainland is { } pads ? RidgeDeployment.PairedDraw(map,pads.First,pads.Second) :
-                    map.PairedDrawCount-1;
-                Require(draw>=0,$"{map.Code}: missing mainland districts {mainland}");
-                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,deployments:draw);
-                Scenario.Order(game,0,Ready);
-                Scenario.Order(game,1,Ready);
-                game.Step();
-                var view=game.View(seat);
-                if(mainland.HasValue)
-                    Require((game.View(0).HomePad,game.View(1).HomePad)==mainland.Value,
-                        $"{map.Code}: occupied start differs from mainland draw {mainland}");
-                Directive order;
-                if(detached)
-                {
-                    var shore=view.Layout;
-                    var hand=Own(game,seat,Hull.Worker);
-                    // Frozen off-chart/detached-615C-seat-1. The compact
-                    // chart now supplies the open deck in CheckApron.
-                    // Recheck the wide detached shore before every order.
-                    var lip=(X:539000,Y:-1148999,Heading:3010);
-                    var at=(X:566429,Y:-1123334);
-                    Require(shore.Coast.TryDock(lip.X,lip.Y,out var pier,heading:lip.Heading) &&
-                        (pier.X,pier.Y,pier.Heading)==lip,$"{map.Code}: missing detached surveyed port");
-                    Require(Duel.OffChartDock(view,pier,0,out _),$"{map.Code}: detached bid reached from inland");
-                    var lot=RidgeSiting.Site(shore,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
-                    var faces=RidgeSiting.WorkFaces(shore,lot).ToArray();
-                    Require(game.OpenForStage(hand.Id,at.X,at.Y) && !shore.MainlandAccess(view.HomePad,at.X,at.Y) &&
-                        faces.Length>0 && faces.All(q=>!RidgeConvoy.Clear(shore,Hull.Worker,at.X,at.Y,q.X,q.Y)),
-                        $"{map.Code}: missing detached winding worker pose");
-                    game.StageReach(hand.Id,at);
-                    view=game.View(seat);
-                    Require(Duel.OffChartDock(view,pier,hand.Id,out order),$"{map.Code}: winding local approach refused");
-                }
-                else order=Duel.CoastalDecision(view) ??
-                    throw new InvalidOperationException($"{map.Code}: no occupied coastal offer for seat {seat}");
-                CompleteCoastalOrder(game,seat,order,detached);
+                var shore=view.Layout;
+                var hand=Own(game,seat,Hull.Worker);
+                // Freeze the two surveyed approaches. Recheck their physical
+                // separation and the local winding route on every invocation.
+                var lip=compact ? (X:290206,Y:-1159017,Heading:3136) : (X:539000,Y:-1148999,Heading:3010);
+                var at=compact ? (X:320172,Y:-1129431) : (X:566429,Y:-1123334);
+                Require(shore.Coast.TryDock(lip.X,lip.Y,out var pier,heading:lip.Heading) &&
+                    (pier.X,pier.Y,pier.Heading)==lip,$"{map.Code}: missing detached surveyed port");
+                Require(Duel.OffChartDock(view,pier,0,out _),$"{map.Code}: detached bid reached from inland");
+                var lot=RidgeSiting.Site(shore,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+                var faces=RidgeSiting.WorkFaces(shore,lot).ToArray();
+                Require(game.OpenForStage(hand.Id,at.X,at.Y) && !shore.MainlandAccess(view.HomePad,at.X,at.Y) &&
+                    faces.Length>0 && faces.All(q=>!RidgeConvoy.Clear(shore,Hull.Worker,at.X,at.Y,q.X,q.Y)) &&
+                    faces.Any(q=>RidgeConvoy.PlanLeg(null,shore,Hull.Worker,at.X,at.Y,q.X,q.Y)
+                        .Resolution==Battlefield.RouteResolution.Found),
+                    $"{map.Code}: missing detached winding worker pose");
+                game.StageReach(hand.Id,at);
+                view=game.View(seat);
+                Require(Duel.OffChartDock(view,pier,hand.Id,out order),$"{map.Code}: winding local approach refused");
             }
-            Check(615,1,null);
-            // Swap the same served homeland between the two factions.
-            // Draw zero can silently move the second player inland.
-            Check(68231,0,(34,0));
-            Check(68231,1,(14,34));
-            Check(0,1,(3,36));
-            Console.WriteLine("PASS isolated dock refused, local detour and occupied mainland launches");
+            else order=Duel.CoastalDecision(view) ??
+                throw new InvalidOperationException($"{map.Code}: no occupied coastal offer for seat {seat}");
+            int dock=CompleteCoastalOrder(game,seat,order,detached);
+            Console.WriteLine($"PASS coastal order seed={seed} compact={compact} seat={seat} detached={detached} board={map.Code} dock={dock} tick={game.Tick}");
         }
 
-        private static void CompleteCoastalOrder(Duel game,int seat,Directive order,bool detached)
+        private static int CompleteCoastalOrder(Duel game,int seat,Directive order,bool detached)
         {
             var view=game.View(seat);
             var map=view.Layout;
@@ -1069,19 +1497,33 @@ namespace Crossing
                 Require(dock.X==order.X && dock.Y==order.Y && dock.Heading==order.Heading &&
                     now.Layout.Coast.TryDock(dock.X,dock.Y,out var p,heading:dock.Heading) &&
                     RidgeFleet.CanLaunch(now.Layout,p,seat),$"{map.Code}: lost occupied slip");
-                return;
+                return dock.Id;
             }
             throw Scenario.Timeout(game,$"{map.Code}: detour failed to deliver a working pier");
         }
 
         // Opt-in opening. Both seats get the same chart and normal economy.
         // Only the tested seat thinks. Its rival commits, then gives no orders.
-        internal static void CoastOpening()
+        internal static void CoastOpening() => global::Checks.RunFamilies("COAST_OPENING");
+
+        internal static IEnumerable<global::Checks.Family> CoastOpeningCases()
         {
-            Scenario.Probe(AlternateFerryPickup);
-            Scenario.Probe(OffChartCoasts);
-            Scenario.Probe(ShortHaul);
-            Scenario.Probe(CoastInvestment);
+            yield return global::Checks.Family.Probe(AlternateFerryPickup);
+            yield return global::Checks.Family.Probe(() => CheckWoodedShelf(RidgeConfig.Standard), "WoodedShelf");
+            yield return global::Checks.Family.Probe(() => CheckApron(RidgeConfig.Standard), "Apron");
+            yield return global::Checks.Family.Probe(() => OffChartCoast(615,1,null), "OffChart.Detached615");
+            yield return global::Checks.Family.Probe(() => OffChartCoast(615,1,null,false), "OffChart.Detached615Wide");
+            yield return global::Checks.Family.Probe(() => OffChartCoast(68231,0,(34,0)), "OffChart.Mainland68231.0");
+            yield return global::Checks.Family.Probe(() => OffChartCoast(68231,1,(14,34)), "OffChart.Mainland68231.1");
+            yield return global::Checks.Family.Probe(() => OffChartCoast(0,1,(3,36)), "OffChart.Mainland0.1");
+            yield return global::Checks.Family.Probe(() => CoveredShoal(RidgeConfig.Standard), nameof(CoveredShoal));
+            yield return global::Checks.Family.Probe(ClosedShortLane);
+            yield return global::Checks.Family.Probe(ShortHaulStaged);
+            yield return global::Checks.Family.Probe(ShortHaulHiddenDeparture);
+            yield return global::Checks.Family.Probe(CoveredRegion);
+            yield return global::Checks.Family.Probe(ShortHaul);
+            foreach(int seat in new[]{0,1})
+                yield return global::Checks.Family.Probe(() => CoastSeat(seat), $"CoastInvestment.{seat}");
         }
 
         // On this approach a legal neighbouring pier covers
@@ -1113,17 +1555,6 @@ namespace Crossing
             throw new InvalidOperationException($"{map.Code}: lost the obstructing commercial berth control");
         }
 
-        private static void CoastInvestment()
-        {
-            var failures=new System.Collections.Generic.List<Exception>();
-            for(int seat=0;seat<2;seat++)
-            {
-                try { Scenario.Probe(()=>CoastSeat(seat),$"CoastInvestment seat {seat}"); }
-                catch(InvalidOperationException fault) { failures.Add(fault); }
-            }
-            if(failures.Count!=0) throw new AggregateException(failures);
-        }
-
         private static void CoastSeat(int seat)
         {
             var cfg=RidgeConfig.Standard;
@@ -1148,8 +1579,9 @@ namespace Crossing
             int limit=Walk(map.Margin)+cfg.Duration(Hull.Depot)+cfg.GatherTicks*10;
             int mill=0,cut=0,dispatch=0,foundation=0,commission=0,paid=0,launch=0,pickup=0;
             int builder=0,dockId=0,boatId=0,node=-1;
-            int ferry=0,passenger=0;
-            bool watchTransfer=false,aboard=false;
+            int ferryPaid=0,ferry=0,passenger=0;
+            Job ferryTicket=default;
+            bool watchTransfer=false,aboard=false,pickupOrdered=false;
             ShoreSite slip=default;
             bool Our(Contact c)=>c.Seat==seat;
             void Private()
@@ -1206,6 +1638,53 @@ namespace Crossing
                     Console.WriteLine($"  {OrderOf(c)} at={c.X}/{c.Y} laneGapMm={LaneGap(c):F0} "+
                         $"water={view.Layout.Coast.Navigable(c.X,c.Y)} toGoal={Route(c,(c.TargetX,c.TargetY))} "+
                         $"toBerth={Route(c,berth)} toExit={Route(c,exit)}");
+            }
+
+            void ObserveFerry(DuelView view,DuelView? before,Contact[] own,Contact? dock)
+            {
+                if(seat!=0) return;
+                if(ferryPaid==0 && dock!=null && dock.Queued>0 && dock.Jobs[0].Kind==Hull.Ferry)
+                {
+                    ferryTicket=dock.Jobs[0];
+                    Require(before!=null && before.Stock-view.Stock>=cfg.Price(Hull.Ferry) &&
+                        ferryTicket.Alloy==cfg.Price(Hull.Ferry),
+                        $"{label} opening ferry was not paid");
+                    ferryPaid=view.Tick;
+                }
+
+                var vessel=own.FirstOrDefault(c=>c.Kind==Hull.Ferry && (ferry==0 || c.Id==ferry));
+                if(vessel==null) return;
+                if(ferry==0)
+                {
+                    Require(ferryPaid>0 && view.Tick-ferryPaid>=ferryTicket.Duration+ferryTicket.DeployTicks &&
+                        dock!=null && dock.Jobs.All(job=>job.Id!=ferryTicket.Id),
+                        $"{label} ferry launched without completing the paid ticket");
+                    ferry=vessel.Id;
+                }
+
+                if(!pickupOrdered && vessel.State==Work.Land)
+                {
+                    Require(RidgeFleet.TryRamp(view.Layout,vessel.TargetX,vessel.TargetY,out _),
+                        $"{label} ferry ordered an invalid pickup");
+                    pickupOrdered=true;
+                }
+
+                if(aboard) return;
+                if(passenger==0)
+                {
+                    foreach(var rider in own)
+                    {
+                        if(rider.Kind!=Hull.Patrol || rider.BoardingId!=ferry ||
+                            !RidgeFleet.TryRamp(view.Layout,vessel.X,vessel.Y,out var ramp) ||
+                            Duel.FieldRoute(rider.X,rider.Y,ramp.Landing.X,ramp.Landing.Y,view.Layout,rider.Kind)==null)
+                            continue;
+                        passenger=rider.Id;
+                        break;
+                    }
+                }
+                aboard=passenger!=0 && view.Residents.Any(r=>r.Id==passenger && r.Host==ferry &&
+                    r.Kind==Hull.Patrol && r.Ramp==0 && !r.Leaving);
+                if(aboard) Console.WriteLine($"PASS {label} patrol #{passenger} aboard ferry #{ferry} at {d.Tick}");
             }
 
             Private();
@@ -1278,23 +1757,7 @@ namespace Crossing
                 }
                 if(before!=null) Trace(before,"before Think");
                 Trace(v,decision ? "after Think" : "transfer");
-                // The vessel may sail as the ramp closes. Bind the order
-                // at the home lip to the same settled rider in the manifest.
-                if(seat==0 && !aboard)
-                {
-                    foreach(var rider in ours)
-                    {
-                        if(rider.Kind!=Hull.Patrol || rider.BoardingId<=0 ||
-                            v.ReportedContact(rider.BoardingId) is not { Kind:Hull.Ferry } vessel ||
-                            !RidgeFleet.TryRamp(v.Layout,vessel.X,vessel.Y,out var ramp) ||
-                            Duel.FieldRoute(rider.X,rider.Y,ramp.Landing.X,ramp.Landing.Y,v.Layout,rider.Kind)==null) continue;
-                        ferry=vessel.Id;
-                        passenger=rider.Id;
-                    }
-                    aboard=ferry!=0 && v.Residents.Any(r=>r.Id==passenger && r.Host==ferry &&
-                        r.Kind==Hull.Patrol && r.Ramp==0 && !r.Leaving);
-                    if(aboard) Console.WriteLine($"PASS {label} patrol #{passenger} aboard ferry #{ferry} at {d.Tick}");
-                }
+                ObserveFerry(v,before,ours,dock);
                 // Follow the paid launch even when a new survey justifies
                 // a second workboat before the first one gets back.
                 var boat=ours.SingleOrDefault(c=>c.Kind==Hull.Skimmer && (boatId==0 || c.Id==boatId));
@@ -1344,7 +1807,7 @@ namespace Crossing
                     pickup=d.Tick;
                     continue;
                 }
-                Require(seat!=0 || aboard,$"{label} paid ferry failed to reach a usable pickup");
+                Require(seat!=0 || aboard,$"{label} paid ferry failed to reach a usable pickup by the first receipt at {d.Tick}");
                 Require(pickup>0 && boat.Cargo==40 && sea==40 && At(ship,slip.Berth) &&
                     after.Stock-v.Stock==land+40,$"{label} invalid first receipt");
                 Private();
@@ -1357,7 +1820,7 @@ namespace Crossing
                 var status=string.Join(" ",end.Units.Where(Our)
                     .Where(c=>c.Id==builder || c.Id==dockId || c.Id==boatId || c.Placement)
                     .Select(c=>$"#{c.Id} {c.Kind} {c.State}/{c.Standby} {c.X}/{c.Y} to {c.TargetX}/{c.TargetY} build={c.BuildTicks} job={c.QueueTicks} cargo={c.Cargo}"));
-                throw new InvalidOperationException($"{label} stopped {d.Tick} winner={d.Winner} mill={mill} clear={cut} dispatch={dispatch} foundation={foundation} online={commission} job={paid} launch={launch} pickup={pickup} alloy={end.Stock} delivered={end.Delivered} power={end.PowerUsed}/{end.PowerSupply} roster={RidgeRecruitment.From(end).Occupied} {status}");
+                throw new InvalidOperationException($"{label} stopped {d.Tick} winner={d.Winner} mill={mill} clear={cut} dispatch={dispatch} foundation={foundation} online={commission} job={paid} launch={launch} pickup={pickup} ferryPaid={ferryPaid} ferry={ferry} pickupOrdered={pickupOrdered} passenger={passenger} alloy={end.Stock} delivered={end.Delivered} power={end.PowerUsed}/{end.PowerSupply} roster={RidgeRecruitment.From(end).Occupied} {status}");
             }
         }
     }
