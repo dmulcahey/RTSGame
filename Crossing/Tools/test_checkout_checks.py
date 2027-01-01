@@ -1076,32 +1076,71 @@ class Dispatch(unittest.TestCase):
             checkout.verify_reviewed_probe_outcomes(log, land)
 
     @staticmethod
-    def idle_rows():
-        return [
-            "DUE fields scan=True actors=130 terrain=260 span=130 board=130",
-            "DUE idle scan=True actors=130 work=130 standing=130 far=65",
-            "DUE fields scan=False actors=130 terrain=0 span=0 board=0",
-            "DUE idle scan=False actors=130 work=0 standing=2 far=0",
-            "PASS idle due work: scan and indexed visit bounds and exact replay",
-        ]
+    def due_rows():
+        def replay(tick):
+            return ("replay-equivalence", dict(ScanTick=tick, IndexedTick=tick, ScanReplayTick=tick,
+                                               IndexedReplayTick=tick, SameArchive=True))
+
+        field = dict(Actors=20, Fee=12, Booked=12, Walking=True, Approaching=True,
+                     FirstSpan=20, FirstBoarding=20, FinalSpan=40, FinalBoarding=40,
+                     Refunded=True, RemainingPayment=0, StillApproaching=False)
+        paid = dict(Duration=3, Fee=7, StockSpent=7, FirstCharge=1, FirstQueue=2, SecondCharge=0,
+                    NewActors=1, RemainingJobs=0, Ticket=9, ReservationTicket=9, CompletionTicket=9,
+                    ReservedAt=1, CompletedAt=4, ReservedPending=1, CompletedPending=0, Spawned=10,
+                    WorkAfterStop=0, FarAfterStop=2)
+        return {
+            "IdleDueWork": [
+                ("scan-idle", dict(Actors=130, Terrain=260, Spans=130, Boarding=130, Work=130, Standing=130, Far=65)),
+                ("indexed-idle", dict(Actors=130, Terrain=0, Spans=0, Boarding=0, Work=0, Standing=2, Far=0)),
+                replay(2),
+            ],
+            "RecordedFieldOrders": [
+                ("scan-field", field), ("indexed-field", dict(field, FirstSpan=1, FirstBoarding=1,
+                                                             FinalSpan=1, FinalBoarding=1)), replay(3),
+            ],
+            "PaidDueWork": [
+                ("scan-paid", dict(paid, WorkAfterStop=21, FarAfterStop=12)), ("indexed-paid", paid), replay(5),
+                ("paid-clock", dict(Initial=3, AfterStep=2, BadDuration=4, BadTick=6,
+                                    RemainingJobs=0, RemainingTicks=0)),
+            ],
+            "LinkedProducerDeaths": [
+                ("linked-producer-deaths", dict(Producers=2, Destroyed=2, Remaining=0, ExtraRebuilds=0)),
+            ],
+            "StaleMembership": [("membership-wake", dict(StaleWoke=False, CurrentWoke=True))],
+            **{f"StandingProducers.Seat{seat}": [
+                ("standing-producers", dict(Seat=seat, Rebuilds=1, Goal=4, Strength=4, Fee=52,
+                                            StockSpent=52, HomeQueued=1, YardQueued=0)),
+            ] for seat in (0, 1)},
+        }
 
     def test_due_work_requires_actual_postconditions_and_both_visit_modes(self):
         log = self.folder / "due.log"
-        selector = "DUE_WORK.IdleDueWork"
-        rows = self.idle_rows()
-        log.write_text("\n".join(rows))
-        checkout.verify_reviewed_probe_outcomes(log, selector)
-        for bad in (rows[:-1], rows[1:], rows[:2] + rows, rows[:2] + [rows[2].replace("span=0", "span=1")] + rows[3:]):
-            log.write_text("\n".join(bad))
-            with self.assertRaises(ValueError):
+        mutations = {
+            "IdleDueWork": (1, "Spans", 1),
+            "RecordedFieldOrders": (0, "Refunded", False),
+            "PaidDueWork": (1, "CompletionTicket", 99),
+            "LinkedProducerDeaths": (0, "Destroyed", 1),
+            "StaleMembership": (0, "StaleWoke", True),
+            "StandingProducers.Seat0": (0, "Seat", 1),
+            "StandingProducers.Seat1": (0, "Seat", 0),
+        }
+        for name, rows in self.due_rows().items():
+            selector = "DUE_WORK." + name
+            with self.subTest(selector=selector):
+                self.write_probe(log, selector, rows, "PASS changed diagnostic\n")
                 checkout.verify_reviewed_probe_outcomes(log, selector)
-        log.write_text("CHECK due field orders on 51B2E7A5, span 22, tick 1\n")
-        with self.assertRaisesRegex(ValueError, "original probe"):
-            checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.RecordedFieldOrders")
-        log.write_text("PASS simultaneous standing producers on seat 1\n")
-        checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.StandingProducers.Seat1")
-        with self.assertRaisesRegex(ValueError, "original probe"):
-            checkout.verify_reviewed_probe_outcomes(log, "DUE_WORK.StandingProducers.Seat0")
+                self.write_probe(log, selector, rows, "A completely different diagnostic.\n")
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                index, field, value = mutations[name]
+                bad_fact = deepcopy(rows)
+                bad_fact[index][1][field] = value
+                for bad in (rows[:-1], rows + rows[:1], bad_fact):
+                    self.write_probe(log, selector, bad, "PASS original due work\n")
+                    with self.assertRaises(ValueError):
+                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                self.write_probe(log, selector, rows, source=selector + ".Other")
+                with self.assertRaises(ValueError):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
 
     def test_order_batches_requires_all_five_tickets_for_one_reviewed_case(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -1119,20 +1158,33 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(reviewed["allDueResolved"])
 
         log = self.folder / "order-batch-outcome.log"
+        inspection = dict(Candidates=160, Phase="Idle")
+        retry = dict(UnchangedFaults=2, Writes=2, MatchesScan=True)
+        step = dict(OpeningTick=1, SingleTick=2, ParallelTick=2, ReferenceTick=2, Reports=8, LiveStorage=0)
         witnesses = (
-            "PASS Active march replacement, fault recovery, reversed blocks and private reports",
-            "PASS Pursuit growth preserved ordered rays and released its storage",
-            "PASS Pursuit inspection rejected expired and displaced rays",
-            "PASS Pursuit faults preserved authority and the reversed retry matched the ordered scan",
-            "PASS Pursuit handoff, joined combat and all private seat reports",
+            [("order-inspection", dict(inspection, Pursuit=False)),
+             ("order-retry", dict(retry, Pursuit=False)), ("order-step", dict(step, Pursuit=False))],
+            [("pursuit-growth", dict(InitialRows=488, FinalRows=520, Allocations=2, LiveStorage=0))],
+            [("order-inspection", dict(inspection, Pursuit=True))],
+            [("order-retry", dict(retry, Pursuit=True))],
+            [("order-step", dict(step, Pursuit=True))],
         )
-        for index, (selector, witness) in enumerate(zip(selectors, witnesses, strict=True)):
-            log.write_text("PASS family execution\n" + witness + "\n")
+        for index, (selector, rows) in enumerate(zip(selectors, witnesses, strict=True)):
+            self.write_probe(log, selector, rows, "PASS arbitrary family diagnostic\n")
             checkout.verify_reviewed_probe_outcomes(log, selector)
-            for invalid in ((), (witness, witness), (witnesses[(index + 1) % len(witnesses)],)):
-                log.write_text("\n".join(("PASS family execution", *invalid)) + "\n")
-                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+            self.write_probe(log, selector, rows)
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+            bad_fact = deepcopy(rows)
+            field, value = (("Pursuit", True), ("Allocations", 3), ("Candidates", 0),
+                            ("UnchangedFaults", 1), ("Reports", 7))[index]
+            bad_fact[0][1][field] = value
+            for invalid in (rows[:-1], rows + rows[:1], witnesses[(index + 1) % len(witnesses)], bad_fact):
+                self.write_probe(log, selector, invalid)
+                with self.assertRaises(ValueError):
                     checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, rows, source=selectors[(index + 1) % len(selectors)])
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
 
         for fault in ("missing", "duplicate", "swapped", "missing-probe", "retired-probe"):
             damaged = deepcopy(catalogue)
@@ -1585,16 +1637,19 @@ class Dispatch(unittest.TestCase):
                                         AcceptedOrders=1, RejectedOrders=0)
                     timing = checkout.scenario.TIMING_MARKER + " " + json.dumps(metrics[key]) + "\n"
                 stage = f"STAGE verified {key} {ticket}\n"
-                if typed is None:
+                has_typed = typed is not None and selector in typed
+                if not has_typed:
                     log.write_text(f"PASS {outcome}\n{timing}FAMILY {key} passed elapsed_us=12\n{stage}")
                 else:
-                    self.write_probe(log, key, typed[selector], f"PASS {outcome}\n")
+                    self.write_probe(log, key, typed[selector], f"PASS {outcome}\n", metrics=not timing)
                     with log.open("a") as stream:
+                        if timing:
+                            stream.write(f"{timing}FAMILY {key} passed elapsed_us=12\n")
                         stream.write(stage)
                 evidence, _, _ = checkout.scenario.case_log(log)
-                if typed is not None:
+                if has_typed:
                     metric, = evidence["caseMetrics"]
-                    self.assertEqual((metric["CaseId"], metric["Passed"], metric["Complete"]), (key, True, False))
+                    self.assertEqual((metric["CaseId"], metric["Passed"], metric["Complete"]), (key, True, bool(timing)))
                     metrics[key] = metric
                 completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
                                          started=0, ended=1, timing={},
@@ -1658,15 +1713,14 @@ class Dispatch(unittest.TestCase):
         due = ("RecordedFieldOrders", "PreparationGraph", "PreparationCancellation", "StandingProducers.Seat0",
                "StandingProducers.Seat1", "IdleDueWork", "PaidDueWork", "FieldSelection", "PartialCasualtyTail",
                "PackedCasualtyTail", "LinkedProducerDeaths", "StaleMembership")
-        outcomes = {name: checkout.REVIEWED_DUE_OUTCOMES.get(provider + "." + name, name).removeprefix("PASS ")
-                    for name in due}
-        outcomes["IdleDueWork"] += "\n" + "\n".join(self.idle_rows()[:-1])
+        outcomes = self.due_rows()
         self.assertEqual(verify(self.folder / "due-measured", due, measured="PaidDueWork",
-                                owner="DuelChecks.DueWorkChecks", outcome_lines=outcomes), {})
+                                owner="DuelChecks.DueWorkChecks", typed=outcomes), {})
         self.assertEqual(verify(self.folder / "due-reused", due, reused="PaidDueWork", measured="PaidDueWork",
-                                owner="DuelChecks.DueWorkChecks", outcome_lines=outcomes), {})
+                                owner="DuelChecks.DueWorkChecks", typed=outcomes), {})
         with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
-            verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"), owner="DuelChecks.DueWorkChecks")
+            verify(self.folder / "due-omitted", tuple(key for key in due if key != "PaidDueWork"),
+                   owner="DuelChecks.DueWorkChecks", typed=outcomes)
         provider = "ACTIVE_SEAT_READY"
         args = ["suite", provider]
         names = {provider: {"host": False}}

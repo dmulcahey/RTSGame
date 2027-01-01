@@ -235,6 +235,7 @@ def observed_span_case(selector):
 
 def observed_case(selector):
     return (observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
+            selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
             selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in ROSTER_CASES or selector in SCOUT_CASES or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
@@ -246,6 +247,8 @@ def verify_observations(selector, observations, result):
         return verify_standing_outcomes(selector, observations, result)
     if selector in ENDINGS_SPANS:
         return verify_endings_outcomes(selector, observations, result)
+    if selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES:
+        return verify_due_or_order_outcome(selector, observations, result)
     if selector in ROSTER_CASES:
         return verify_roster_outcomes(selector, observations, result)
     if selector in SCOUT_CASES:
@@ -1169,6 +1172,99 @@ def verify_roster_outcomes(selector, observations, result):
         ready, = probe_observations(observations, selector, "retired-middle-ready")
         facts(ready, HeldTick=0, Tick=1, ActiveMask=0b1101, AllActiveSeatsReady=True, SeatCount=4,
               Participant=True, RetiredActive=False, RestoredTick=1)
+    return {"observations": len(observations)}
+
+
+DUE_OUTCOME_CASES = frozenset("DUE_WORK." + name for name in (
+    "RecordedFieldOrders", "IdleDueWork", "PaidDueWork", "LinkedProducerDeaths",
+    "StaleMembership", "StandingProducers.Seat0", "StandingProducers.Seat1",
+))
+ORDER_BATCH_OUTCOME_CASES = tuple("ENGAGEMENT.OrderBatches" + name for name in (
+    "Travel", "Growth", "PursuitInspection", "PursuitRetry", "PursuitStep",
+))
+
+
+def verify_due_or_order_outcome(selector, observations, result):
+    reason = f"Missing or changed executable result for {selector}"
+    require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
+
+    def facts(row, **expected):
+        verify_probe_facts(row, selector, **expected)
+
+    if selector in ORDER_BATCH_OUTCOME_CASES:
+        suffix = selector.removeprefix("ENGAGEMENT.OrderBatches")
+        names = {
+            "Travel": ("order-inspection", "order-retry", "order-step"),
+            "Growth": ("pursuit-growth",),
+            "PursuitInspection": ("order-inspection",),
+            "PursuitRetry": ("order-retry",),
+            "PursuitStep": ("order-step",),
+        }[suffix]
+        for name, row in zip(names, probe_observations(observations, selector, *names), strict=True):
+            pursuit = suffix != "Travel"
+            if name == "order-inspection":
+                facts(row, Pursuit=pursuit, Candidates=positive_int, Phase="Idle")
+            elif name == "order-retry":
+                facts(row, Pursuit=pursuit, UnchangedFaults=2, Writes=2, MatchesScan=True)
+            elif name == "order-step":
+                facts(row, Pursuit=pursuit, OpeningTick=1, SingleTick=2, ParallelTick=2, ReferenceTick=2,
+                      Reports=8, LiveStorage=0)
+            else:
+                facts(row, InitialRows=positive_int, FinalRows=positive_int, Allocations=2, LiveStorage=0)
+                require(row["FinalRows"] - row["InitialRows"] == 32, reason)
+        return {"observations": len(observations)}
+
+    require(selector in DUE_OUTCOME_CASES, reason)
+    case = selector.removeprefix("DUE_WORK.")
+    if case == "LinkedProducerDeaths":
+        deaths, = probe_observations(observations, selector, "linked-producer-deaths")
+        facts(deaths, Producers=2, Destroyed=2, Remaining=0, ExtraRebuilds=0)
+        return {"observations": len(observations)}
+    if case == "StaleMembership":
+        wake, = probe_observations(observations, selector, "membership-wake")
+        facts(wake, StaleWoke=False, CurrentWoke=True)
+        return {"observations": len(observations)}
+    if case.startswith("StandingProducers."):
+        standing, = probe_observations(observations, selector, "standing-producers")
+        facts(standing, Seat=int(case[-1]), Rebuilds=1, Goal=positive_int, Strength=positive_int,
+              Fee=positive_int, StockSpent=positive_int, HomeQueued=1, YardQueued=0)
+        require(standing["Goal"] == standing["Strength"] and standing["StockSpent"] == standing["Fee"], reason)
+        return {"observations": len(observations)}
+
+    arm = {"IdleDueWork": "idle", "PaidDueWork": "paid", "RecordedFieldOrders": "field"}[case]
+    trailing = ("paid-clock",) if arm == "paid" else ()
+    dense, indexed, replay, *clock = probe_observations(
+        observations, selector, f"scan-{arm}", f"indexed-{arm}", "replay-equivalence", *trailing)
+    facts(replay, ScanTick=positive_int, IndexedTick=positive_int,
+          ScanReplayTick=positive_int, IndexedReplayTick=positive_int, SameArchive=True)
+    require(len({replay[key] for key in ("ScanTick", "IndexedTick", "ScanReplayTick", "IndexedReplayTick")}) == 1, reason)
+    if arm == "idle":
+        count = dense.get("Actors")
+        require(positive_int(count) and count % 2 == 0, reason)
+        facts(dense, Actors=count, Terrain=2*count, Spans=count, Boarding=count, Work=count, Standing=count, Far=count//2)
+        facts(indexed, Actors=count, Terrain=0, Spans=0, Boarding=0, Work=0, Standing=2, Far=0)
+    elif arm == "field":
+        count, fee = dense.get("Actors"), dense.get("Fee")
+        require(positive_int(count) and positive_int(fee), reason)
+        for row, first, final in ((dense, count, 2*count), (indexed, 1, 1)):
+            facts(row, Actors=count, Fee=fee, Booked=fee, Walking=True, Approaching=True,
+                  FirstSpan=first, FirstBoarding=first, FinalSpan=final, FinalBoarding=final,
+                  Refunded=True, RemainingPayment=0, StillApproaching=False)
+    else:
+        duration = dense.get("Duration")
+        require(positive_int(duration) and duration >= 2, reason)
+        for row, scan in ((dense, True), (indexed, False)):
+            facts(row, Duration=duration, Fee=positive_int, StockSpent=positive_int,
+                  FirstCharge=1, FirstQueue=duration-1, SecondCharge=0, NewActors=1, RemainingJobs=0,
+                  Ticket=positive_int, ReservationTicket=positive_int, CompletionTicket=positive_int,
+                  ReservedAt=nonnegative_int, CompletedAt=positive_int,
+                  ReservedPending=1, CompletedPending=0, Spawned=positive_int,
+                  WorkAfterStop=nonnegative_int if scan else 0, FarAfterStop=nonnegative_int if scan else 2)
+            require(row["StockSpent"] == row["Fee"] and row["Ticket"] == row["ReservationTicket"] == row["CompletionTicket"]
+                    and row["CompletedAt"] - row["ReservedAt"] == duration
+                    and row["CompletedAt"] + 1 == replay["IndexedTick"], reason)
+        facts(clock[0], Initial=duration, AfterStep=duration-1, BadDuration=duration+1,
+              BadTick=replay["IndexedTick"]+1, RemainingJobs=0, RemainingTicks=0)
     return {"observations": len(observations)}
 
 

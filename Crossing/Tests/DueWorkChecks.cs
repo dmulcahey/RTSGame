@@ -262,8 +262,13 @@ namespace Crossing
             OrderChanged+=Lost;
             try { Step(); }
             finally { OrderChanged-=Lost; PhaseChanged-=Enter; }
-            if(destroyed!=2 || IntactPasses!=before || homes.Any(u=>Find(u.Id)!=null))
+            int remaining=homes.Count(u=>Find(u.Id)!=null);
+            if(destroyed!=2 || IntactPasses!=before || remaining!=0)
                 throw new InvalidOperationException("Lost a synchronous producer death");
+            Scenario.ObserveOutcome("linked-producer-deaths",new
+            {
+                Producers=homes.Length, Destroyed=destroyed, Remaining=remaining, ExtraRebuilds=IntactPasses-before
+            });
         }
 
         internal void CheckTickGraph()
@@ -632,6 +637,8 @@ namespace Crossing
                 branch.Step();
                 int expected=scan ? inputs.Start.Rows : 1;
                 var walking=Actor(branch,0,builder);
+                int firstSpan=branch.SpanVisits, firstBoarding=branch.BoardingVisits;
+                bool approaching=branch.IsWalkingToPost(passenger);
                 Require(branch.IntactPasses==(scan ? 0 : 1) &&
                     branch.SpanVisits==expected && branch.BoardingVisits==expected &&
                     walking.State==Work.Engineer && walking.PaidAlloy==fee &&
@@ -645,6 +652,15 @@ namespace Crossing
                     !branch.IsWalkingToPost(passenger) &&
                     branch.SpanVisits==(scan ? 2*expected : 1) && branch.BoardingVisits==branch.SpanVisits,
                     "Cancellation retained a pending order or bridge payment");
+                Scenario.ObserveOutcome(scan ? "scan-field" : "indexed-field",new
+                {
+                    Actors=inputs.Start.Rows, Fee=fee, Booked=booked.PaidAlloy,
+                    Walking=walking.State==Work.Engineer && (walking.X,walking.Y)!=(booked.X,booked.Y),
+                    Approaching=approaching, FirstSpan=firstSpan, FirstBoarding=firstBoarding,
+                    FinalSpan=branch.SpanVisits, FinalBoarding=branch.BoardingVisits,
+                    Refunded=branch.View(0).Stock==before.Stock, RemainingPayment=Actor(branch,0,builder).PaidAlloy,
+                    StillApproaching=branch.IsWalkingToPost(passenger)
+                });
             },"Boarding or engineering changed a recorded result",replayPrefix:true);
             Console.WriteLine("PASS due field orders: paid approach, shelter, cancellation, refund and exact replay");
         }
@@ -745,6 +761,13 @@ namespace Crossing
                 now.Stock==view.Stock-view.Config.Price(Hull.Patrol) &&
                 Actor(game,seat,home).Queued==1 && Actor(game,seat,yard).Queued==0,
                 "Standing orders repeated a roster or paid twice");
+            Scenario.ObserveOutcome("standing-producers",new
+            {
+                Seat=seat, Rebuilds=game.StrengthBuilds-before, Goal=goal,
+                Strength=RidgeRecruitment.From(now).Strength(Hull.Patrol),
+                Fee=view.Config.Price(Hull.Patrol), StockSpent=view.Stock-now.Stock,
+                HomeQueued=Actor(game,seat,home).Queued, YardQueued=Actor(game,seat,yard).Queued
+            });
             Console.WriteLine($"PASS simultaneous standing producers on seat {seat}");
         }
 
@@ -766,6 +789,11 @@ namespace Crossing
                 int baseline=scan ? count : 0;
                 Require(game.TerrainVisits==2*baseline && game.SpanVisits==baseline && game.BoardingVisits==baseline,
                     "Idle terrain, engineering or boarding scan");
+                Scenario.ObserveOutcome(scan ? "scan-idle" : "indexed-idle",new
+                {
+                    Actors=count, Terrain=game.TerrainVisits, Spans=game.SpanVisits, Boarding=game.BoardingVisits,
+                    Work=game.WorkVisits, Standing=game.StandingVisits, Far=game.FarVisits
+                });
                 Console.WriteLine($"DUE fields scan={scan} actors={count} terrain={game.TerrainVisits} span={game.SpanVisits} board={game.BoardingVisits}");
                 Console.WriteLine($"DUE idle scan={scan} actors={count} work={game.WorkVisits} standing={game.StandingVisits} far={game.FarVisits}");
             }
@@ -787,6 +815,7 @@ namespace Crossing
             var origin=start.CaptureCheckpoint();
             var knowledge=start.CaptureKnowledge();
             byte[] baseline;
+            int scanTick, scanReplayTick;
             using(RidgePreparation.Control(1))
             {
                 var scan=replayPrefix ? cut.Fork(cut.EndTick,cut.InputCount) : origin.Restore();
@@ -804,15 +833,22 @@ namespace Crossing
                 using var reference=scan.Continue(cut);
                 using(Scenario.TimedGameplay(scan,"scan")) execute(scan,true);
                 using var verification=Scenario.TimingVerification();
-                CapacityReplay(reference,scan);
+                scanTick=scan.Tick;
+                scanReplayTick=CapacityReplay(reference,scan).Tick;
                 baseline=reference.Capture().Encode();
             }
             using(RidgePreparation.Control(2,reverse:true))
             {
                 using(Scenario.TimedGameplay(start,"indexed")) execute(start,false);
                 using var verification=Scenario.TimingVerification();
-                CapacityReplay(journal,start,start.CheckpointTerrain);
-                Require(baseline.SequenceEqual(journal.Capture().Encode()),mismatch);
+                int indexedReplayTick=CapacityReplay(journal,start,start.CheckpointTerrain).Tick;
+                bool sameArchive=baseline.SequenceEqual(journal.Capture().Encode());
+                Require(sameArchive,mismatch);
+                Scenario.ObserveOutcome("replay-equivalence",new
+                {
+                    ScanTick=scanTick, IndexedTick=start.Tick, ScanReplayTick=scanReplayTick,
+                    IndexedReplayTick=indexedReplayTick, SameArchive=sameArchive
+                });
             }
         }
 
@@ -863,15 +899,18 @@ namespace Crossing
                 {
                     Order(game,0,Maneuver.Train,hq,(int)Hull.Worker);
                     var ticket=Actor(game,0,hq).Jobs.Single();
+                    int stockSpent=stock-game.View(0).Stock;
                     Require(ticket.Id>0 && ticket.Kind==Hull.Worker &&
                         ticket.Alloy==game.Config.Price(Hull.Worker) && game.View(0).Stock==stock-ticket.Alloy,
                         "No real paid worker reservation");
                     Order(game,0,Maneuver.Duty,worker,(int)Duty.Service);
                     game.Step();
+                    int firstCharge=Actor(game,1,rim).Detail.Charge, firstQueue=Actor(game,0,hq).QueueTicks;
                     Require(Actor(game,1,rim).Detail.Charge==1 && Actor(game,0,hq).QueueTicks==duration-1,
                         "Cooling or paid work missed its first tick");
                     int first=game.StandingVisits;
                     game.Step();
+                    int secondCharge=Actor(game,1,rim).Detail.Charge;
                     Require(Actor(game,1,rim).Detail.Charge==0 && (scan || first==1 && game.StandingVisits==first),
                         "Repeated a sleeping duty or missed a cooling tick");
                     Scenario.Advance(game,duration-2);
@@ -889,6 +928,16 @@ namespace Crossing
                     game.Step();
                     Require(scan || game.WorkVisits==done && game.FarVisits==2,
                         "Empty production or cooled equipment remained due");
+                    Scenario.ObserveOutcome(scan ? "scan-paid" : "indexed-paid",new
+                    {
+                        Duration=duration, Fee=ticket.Alloy, StockSpent=stockSpent, FirstCharge=firstCharge,
+                        FirstQueue=firstQueue, SecondCharge=secondCharge, NewActors=game.ActorMembership.Field-before,
+                        RemainingJobs=Actor(game,0,hq).Queued, Ticket=ticket.Id, ReservationTicket=notifications[0].Ticket,
+                        CompletionTicket=notifications[1].Ticket, ReservedAt=notifications[0].Tick,
+                        CompletedAt=notifications[1].Tick, ReservedPending=notifications[0].Pending,
+                        CompletedPending=notifications[1].Pending, Spawned=notifications[1].Actor,
+                        WorkAfterStop=game.WorkVisits-done, FarAfterStop=game.FarVisits
+                    });
                 }
                 finally { game.OrderChanged-=Observe; }
                 Console.WriteLine($"DUE scan={scan} work={game.WorkVisits} standing={game.StandingVisits} far={game.FarVisits}");
@@ -920,8 +969,10 @@ namespace Crossing
                     "Legal paid countdown changed across checkpoint or report");
             }
             CheckAccepted(ticket.Duration);
+            int initial=Actor(game,seat,hq).QueueTicks;
             game.Step();
             CheckAccepted(ticket.Duration-1);
+            int afterStep=Actor(game,seat,hq).QueueTicks;
             Require(game.Tick>ticket.Duration+1,"Match clock did not exceed the countdown bound");
 
             void CheckRejected(int wrong)
@@ -942,6 +993,12 @@ namespace Crossing
             game.CorruptTrainingClock(hq,ticket.Duration-1);
             Order(game,seat,Maneuver.CancelJob,hq,ticket.Id);
             Require(Actor(game,seat,hq) is { Queued:0, QueueTicks:0 },"Cancellation kept a head or its countdown");
+            var canceled=Actor(game,seat,hq);
+            Scenario.ObserveOutcome("paid-clock",new
+            {
+                Initial=initial, AfterStep=afterStep, BadDuration=ticket.Duration+1, BadTick=game.Tick,
+                RemainingJobs=canceled.Queued, RemainingTicks=canceled.QueueTicks
+            });
             CheckRejected(1);
         }
 
@@ -1088,6 +1145,7 @@ namespace Crossing
             }
             bool staleWoke=Wake(true), currentWoke=Wake(false);
             Require(!staleWoke && currentWoke,"Stale membership was not detected");
+            Scenario.ObserveOutcome("membership-wake",new { StaleWoke=staleWoke, CurrentWoke=currentWoke });
             Console.WriteLine("PASS stale reentry control");
         }
     }

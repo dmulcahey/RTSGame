@@ -15,6 +15,7 @@ import time
 import checks
 from feature_evidence import (FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
+                              DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
@@ -450,18 +451,8 @@ def focus_gameplay_aliases():
 
 ORDER_BATCH_IDENTITY = ("case:public/ENGAGEMENT/EngagementChecks.Run", "OrderBatches")
 # The original obligation has two three-world steps and three direct checks.
-ORDER_BATCH_CASES = {
-    "ENGAGEMENT.OrderBatchesTravel":
-        (3, "PASS Active march replacement, fault recovery, reversed blocks and private reports"),
-    "ENGAGEMENT.OrderBatchesGrowth":
-        (0, "PASS Pursuit growth preserved ordered rays and released its storage"),
-    "ENGAGEMENT.OrderBatchesPursuitInspection":
-        (0, "PASS Pursuit inspection rejected expired and displaced rays"),
-    "ENGAGEMENT.OrderBatchesPursuitRetry":
-        (0, "PASS Pursuit faults preserved authority and the reversed retry matched the ordered scan"),
-    "ENGAGEMENT.OrderBatchesPursuitStep":
-        (3, "PASS Pursuit handoff, joined combat and all private seat reports"),
-}
+ORDER_BATCH_CASES = {selector: 3 if selector.endswith(("Travel", "PursuitStep")) else 0
+                     for selector in ORDER_BATCH_OUTCOME_CASES}
 ROSTER_AI_PROVIDER = "ROSTER_AI_ORDERS"
 ROSTER_AI_OWNER = "DuelChecks.RosterAIOrders"
 ROSTER_AI_ROOT = f"case:public/{ROSTER_AI_PROVIDER}/{ROSTER_AI_OWNER}"
@@ -1081,33 +1072,9 @@ def require_case_result(path, selector, expected=None):
     return claims[selector]
 
 
-REVIEWED_DUE_OUTCOMES = {
-    "DUE_WORK.RecordedFieldOrders": "PASS due field orders: paid approach, shelter, cancellation, refund and exact replay",
-    "DUE_WORK.IdleDueWork": "PASS idle due work: scan and indexed visit bounds and exact replay",
-    "DUE_WORK.PaidDueWork": "PASS due work deadlines, cooling, paid spawn and exact replay",
-    "DUE_WORK.LinkedProducerDeaths": "PASS linked producer deaths",
-    "DUE_WORK.StaleMembership": "PASS stale reentry control",
-    **{f"DUE_WORK.StandingProducers.Seat{seat}": f"PASS simultaneous standing producers on seat {seat}"
-       for seat in (0, 1)},
-}
-
-
-def verify_idle_visits(lines):
-    """One dense and one indexed pass on the same symmetric occupied roster."""
-    rows = [line for line in lines if line.startswith(("DUE fields ", "DUE idle "))]
-    first = rows and re.fullmatch(r"DUE fields scan=True actors=([1-9][0-9]*) terrain=\d+ span=\d+ board=\d+", rows[0])
-    workspace.require(first, "Missing dense idle census")
-    count = int(first[1])
-    workspace.require(count % 2 == 0 and rows == [
-        f"DUE fields scan=True actors={count} terrain={2 * count} span={count} board={count}",
-        f"DUE idle scan=True actors={count} work={count} standing={count} far={count // 2}",
-        f"DUE fields scan=False actors={count} terrain=0 span=0 board=0",
-        f"DUE idle scan=False actors={count} work=0 standing=2 far=0",
-    ], "Missing or changed idle scan or indexed visits")
-
-
 def verify_reviewed_probe_outcomes(path, selector, expected=None):
     if (selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
+            or selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES
             or selector in STANDING_CONTRACTS or selector in ENDINGS_SPANS
             or observed_span_case(selector)):
         require_case_result(path, selector, expected)
@@ -1130,14 +1097,6 @@ def verify_reviewed_probe_outcomes(path, selector, expected=None):
     elif selector == LAND_ADMISSION:
         prefix = ("RECORDED DuelChecks.ActorStateChecks.",)
         expected = (re.escape("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged"),)
-    elif selector in REVIEWED_DUE_OUTCOMES:
-        if selector == "DUE_WORK.IdleDueWork":
-            verify_idle_visits(path.read_text().splitlines())
-        prefix = ("PASS due ", "PASS idle due ", "PASS simultaneous standing ", "PASS linked producer ", "PASS stale reentry ")
-        expected = (re.escape(REVIEWED_DUE_OUTCOMES[selector]),)
-    elif selector in ORDER_BATCH_CASES:
-        prefix = ("PASS Active march replacement,", "PASS Pursuit ")
-        expected = (re.escape(ORDER_BATCH_CASES[selector][1]),)
     elif selector in (ACTIVE_ROSTER_FRESH, "ACTIVE_ROSTER.FreshWatch.8"):
         seats = selector.rsplit(".", 1)[1]
         prefix = ("PASS positive damage ", "PASS staged 100 mobile actors, ")
@@ -1164,7 +1123,7 @@ def verify_reviewed_probe_outcomes(path, selector, expected=None):
 def order_batch_timing(outcomes):
     setup_ticks = live_ticks = live_us = 0
     meets = True
-    for selector, (required_ticks, _) in ORDER_BATCH_CASES.items():
+    for selector, required_ticks in ORDER_BATCH_CASES.items():
         result = outcomes.get(selector)
         failure = dict(selector=selector)
         if result is None:

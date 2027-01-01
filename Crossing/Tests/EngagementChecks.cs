@@ -95,7 +95,7 @@ namespace Crossing
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
             internal bool Retired => grid==null && map==null && legs.Count==0;
 
-            internal void CheckLeg(Duel game)
+            internal int CheckLeg(Duel game)
             {
                 if(legs.Count<=CandidateGrid.MinRoster) throw new Exception("Missing mixed march.");
                 var job=legs.Rows[0];
@@ -117,6 +117,7 @@ namespace Crossing
                 actor.SetPath(prior);
                 if(!joined.TryStep(game,job.Slot,actor,goal,(actor.X,actor.Y),actor.Speed,out _,out _))
                     throw new Exception("Restored movement proposal was unavailable.");
+                return legs.Count;
             }
         }
 
@@ -125,7 +126,7 @@ namespace Crossing
             internal Action<int>? AfterWrite;
             partial void PreparedBlock(int block) => AfterWrite?.Invoke(block);
             internal bool Retired => owner==null && map==null && !origins.Bound && rays.Count==0;
-            internal void CheckRay(Duel game)
+            internal int CheckRay(Duel game)
             {
                 if(rays.Count<=CandidateGrid.MinRoster) throw new Exception("Missing directed fire blocks.");
                 int at=Array.FindIndex(rays.Rows.ToArray(),r=>r.Shot.HasValue);
@@ -150,17 +151,18 @@ namespace Crossing
                 target.X=original;
                 if(stale || CurrentProjection(game))
                     throw new Exception("Invalid pursuit ray survived same-tick movement and reversal.");
+                return rays.Count;
             }
         }
 
-        internal void InspectPreparedPursuit()
+        internal int InspectPreparedPursuit()
         {
             var lines=focusLines??=new FocusLines();
             EnterPhase(RidgePhase.Pursuit);
             try
             {
                 lines.Prepare(this);
-                lines.CheckRay(this);
+                return lines.CheckRay(this);
             }
             finally
             {
@@ -171,11 +173,12 @@ namespace Crossing
             }
         }
 
-        internal void CheckOrderBatch(bool directed,Action<int> after,bool inspect=false)
+        internal int CheckOrderBatch(bool directed,Action<int> after,bool inspect=false)
         {
             var legs=marchBatch??=new MarchBatch();
             var lines=focusLines??=new FocusLines();
             bool carried=false;
+            int candidates=0;
             try
             {
                 if(directed)
@@ -184,7 +187,7 @@ namespace Crossing
                     EnterPhase(RidgePhase.Pursuit);
                     RidgePursuit();
                     carried=true;
-                    if(inspect) lines.CheckRay(this);
+                    if(inspect) candidates=lines.CheckRay(this);
                 }
                 else
                 {
@@ -197,7 +200,7 @@ namespace Crossing
                         int moving=units.PrepareTravel(before,legs);
                         PrepareCandidates(Phase,moving);
                         legs.Prepare(this);
-                        legs.CheckLeg(this);
+                        candidates=legs.CheckLeg(this);
                         legs.Release();
                     }
                     else RidgeTravel();
@@ -213,6 +216,7 @@ namespace Crossing
                 if(!legs.Retired || leaked)
                     throw new Exception("Order preparation retained work after failure.");
             }
+            return candidates;
         }
 
         // Observe the real handoff before combat and its release before the
@@ -272,9 +276,14 @@ namespace Crossing
         internal void CheckFocusGrowth(Action<Func<(byte[] Evidence,int Commands)>> compare)
         {
             var allocator=new VolleyAllocator();
+            int initial=0, restored=0, allocations=0;
             using(var lease=OwnActorColumns(allocator))
                 compare(Exercise);
             if(allocator.Storage.Live!=0) throw new Exception("Pursuit storage survived its lease.");
+            Scenario.ObserveOutcome("pursuit-growth",new
+            {
+                InitialRows=initial, FinalRows=restored, Allocations=allocations, LiveStorage=allocator.Storage.Live
+            });
 
             (byte[] Evidence,int Commands) Exercise()
             {
@@ -285,7 +294,7 @@ namespace Crossing
                 var returning=units.TakeLast(RidgeCandidateKernel.Width).ToArray();
                 foreach(var actor in returning.Reverse())
                     if(!units.Remove(actor)) throw new Exception("Missing staged attacker.");
-                int initial=units.Count;
+                initial=units.Count;
                 var lines=new FocusLines();
                 EnterPhase(RidgePhase.Pursuit);
                 try
@@ -322,7 +331,8 @@ namespace Crossing
                     }
                 }
                 finally { lines.Release(); EnterPhase(RidgePhase.Idle); }
-                int allocations=allocator.IssuedLists-issued;
+                restored=units.Count;
+                allocations=allocator.IssuedLists-issued;
                 Console.WriteLine($"Staged focus growth rows={initial}..{units.Count} listAllocations={allocations}");
                 if(allocations!=2) throw new Exception("Expected one initial list and one growth.");
                 evidence.Write(allocations);
@@ -2607,8 +2617,11 @@ namespace Crossing
             var game=cut.Fork();
             cut.Observe(game,"inspect",()=>
             {
-                if(cut.Directed) game.InspectPreparedPursuit();
-                else game.CheckOrderBatch(false,_=>{},inspect:true);
+                int candidates=cut.Directed ? game.InspectPreparedPursuit() : game.CheckOrderBatch(false,_=>{},inspect:true);
+                Scenario.ObserveOutcome("order-inspection",new
+                {
+                    Pursuit=cut.Directed, Candidates=candidates, Phase=game.Phase.ToString()
+                });
             });
         }
 
@@ -2620,10 +2633,12 @@ namespace Crossing
             cut.Observe(reference,"ordered-scan",()=>cut.Observe(game,"injected-faults",()=>
             {
                 var snapshot=game.SaveState();
+                int unchanged=0;
                 foreach(bool fatal in new[]{false,true})
                 {
                     RejectPreparation(fault=>game.CheckOrderBatch(cut.Directed,fault),fatal);
                     Require(snapshot.SequenceEqual(game.SaveState()),"Rejected proposal changed authority.");
+                    unchanged++;
                 }
                 int writes=0;
                 using(RidgePreparation.Control(Environment.ProcessorCount,reverse:true))
@@ -2633,8 +2648,13 @@ namespace Crossing
                             throw new InvalidOperationException("Recover a partially written order block.");
                     },inspect:cut.Directed);
                 reference.CheckOrderBatch(cut.Directed,_=>{});
-                Require(writes==2 && game.SaveState().SequenceEqual(reference.SaveState()),
+                bool equal=game.SaveState().SequenceEqual(reference.SaveState());
+                Require(writes==2 && equal,
                     "Retry changed rotating movement or pursuit.");
+                Scenario.ObserveOutcome("order-retry",new
+                {
+                    Pursuit=cut.Directed, UnchangedFaults=unchanged, Writes=writes, MatchesScan=equal
+                });
             }));
         }
 
@@ -2645,6 +2665,7 @@ namespace Crossing
             var reference=cut.Fork();
             reference.UseCandidateScans(true,true);
             var storage=new Duel.GridAllocator();
+            int openingTick=single.Tick, reports=0;
             using(var lease=parallel.OwnActorColumns(storage))
             {
                 cut.Observe(single,"single-step",()=>
@@ -2666,13 +2687,23 @@ namespace Crossing
                     reference.Step();
                 });
                 var expected=reference.SaveState();
-                Require(single.SaveState().SequenceEqual(expected) && parallel.SaveState().SequenceEqual(expected),
+                bool singleMatches=single.SaveState().SequenceEqual(expected);
+                bool parallelMatches=parallel.SaveState().SequenceEqual(expected);
+                Require(singleMatches && parallelMatches,
                     "Joined movement, focus, damage or casualty order changed.");
                 for(int seat=0;seat<OrderBatchSeats;seat++)
+                {
                     Require(SeatPacket(parallel.View(seat)).SequenceEqual(SeatPacket(reference.View(seat))),
                         $"Ordered hit disclosure changed for {seat}");
+                    reports++;
+                }
             }
             Require(storage.Live==0,"Order preparation retained native columns.");
+            Scenario.ObserveOutcome("order-step",new
+            {
+                Pursuit=cut.Directed, OpeningTick=openingTick, SingleTick=single.Tick, ParallelTick=parallel.Tick,
+                ReferenceTick=reference.Tick, Reports=reports, LiveStorage=storage.Live
+            });
         }
 
         private static void PendingVolleys()
