@@ -441,7 +441,15 @@ namespace Crossing
                 "Capacity fixture did not index every deployed actor");
             var scan = CapacityReplay(history,game);
             scan.UseActorScan();
-            int commands = 0;
+            long start=history.AbsoluteInputCount;
+            int tick=game.Tick,commands=0;
+            bool IsStop(int seat,int actor)
+            {
+                if(history.AbsoluteInputCount!=start+commands || history.InputCount==0) return false;
+                var input=history.Input(history.InputCount-1);
+                return input.Seat==seat && input.Tick==tick && input.Origin==InputOrigin.Player && input.Accepted &&
+                    input.Order.Same(new Directive(Maneuver.Stop,actor));
+            }
             for (int seat=0; seat<RidgeCapacity.PairedSeats; ++seat)
             {
                 var view = game.View(seat);
@@ -453,6 +461,9 @@ namespace Crossing
                     var order = new Directive(Maneuver.Stop,actor.Id);
                     Require(game.Apply(seat,order) && scan.Apply(seat,order), "Lost mobile order " + actor.Id);
                     ++commands;
+                    Require(IsStop(seat,actor.Id), "Full roster journal omitted, reordered or changed stop " + actor.Id);
+                    if(commands==1)
+                        Require(!IsStop(1-seat,actor.Id), "Journal check accepted the other seat's directive");
                 }
 #if !CROSSING_PROBE && !CROSSING_ROSTER_SHADOW
                 Require(work.SharedPass(work.Rows) && !work.SharedPass(work.OracleRows),
@@ -462,6 +473,7 @@ namespace Crossing
             }
             Require(commands == Limit.Walkers && scan.ActorMembership == (Limit.Contacts,0) &&
                 scan.RosterMatches() && scan.SaveState().SequenceEqual(game.SaveState()), "Ordered scan diverged");
+            Require(commands>0 && history.AbsoluteInputCount==start+commands,"Full roster journal count changed");
             var branch = CapacityReplay(history,game);
             Require(branch.ActorMembership == game.ActorMembership && branch.RosterMatches(), "Failed index restoration");
             int id = Own(branch,0,Hull.Worker).Id;
