@@ -116,10 +116,12 @@ namespace Crossing
                     ev.Target == shop && ev.Phase == RidgeEventPhase.Instant && ev.Lethal) &&
                 loss.Units.All(u => u.Id != shop) && !d.View(other).Units.Single(u => u.Id == worker).Capturing,
                 "Missing workshop casualty or exposed recovery");
+            Standby? interruptionStatus = null;
             if (interrupted)
             {
                 var crew = Actor(d, seat, worker);
-                Require(crew.Standby == Standby.Research && !crew.Capturing && crew.WreckId == 0 &&
+                interruptionStatus = crew.Standby;
+                Require(interruptionStatus == Standby.Research && !crew.Capturing && crew.WreckId == 0 &&
                     loss.Stock == settings.StartAlloy && loss.Rare == settings.StartRare &&
                     loss.Wrecks.Single(w => w.Id == id).Equals(original) &&
                     loss.Units.Single(c => c.Seat == seat && c.Kind == Hull.Heavy).Id == support &&
@@ -141,11 +143,15 @@ namespace Crossing
                 done.Stock == settings.StartAlloy - (settings.Price(Hull.Heavy) + 1) / 2 &&
                 done.Rare == settings.StartRare - (settings.RareCost(Hull.Heavy) + 1) / 2 &&
                 !d.Apply(seat, request), "Wrong identity, ammunition, cost or duplicate assembly");
-            LastRefitFire(d, vehicle, Actor(d, other, rival));
+            var fire = LastRefitFire(d, vehicle, Actor(d, other, rival));
+            Scenario.ObserveOutcome("retake-refit", new { Seat = seat, Interrupted = interrupted,
+                InterruptionStatus = interruptionStatus?.ToString(), AlloyDebit = settings.StartAlloy - done.Stock,
+                RareDebit = settings.StartRare - done.Rare, vehicle.Rounds, fire.ImmediateDamage, fire.HitDamage },
+                casePrefix: RetakeCasePrefix);
             Console.WriteLine($"PASS recovered Heavy on seat {seat}, interrupted={interrupted}, one debit, no ammunition, delayed hit");
         }
 
-        private static void LastRefitFire(Duel d, Contact vehicle, Contact rival)
+        private static (int ImmediateDamage, int HitDamage) LastRefitFire(Duel d, Contact vehicle, Contact rival)
         {
             int seat = vehicle.Seat, other = rival.Seat;
             var field = d.OccupiedFixtureGround;
@@ -173,12 +179,14 @@ namespace Crossing
             d.Step();
             // Guard fire lands after travel. A launch cannot damage
             // the newly assembled vehicle on the order tick.
-            Require(Actor(d,seat,vehicle.Id).Health == vehicle.Health, "Immediate Guard damage");
+            int immediateDamage = vehicle.Health - Actor(d, seat, vehicle.Id).Health;
+            Require(immediateDamage == 0, "Immediate Guard damage");
             FinishGuard(d,1);
             var hit = GuardTrace(d.View(seat),gun,vehicle.Id);
             Require(hit.Damage>0 && Actor(d, seat, vehicle.Id).Health < vehicle.Health &&
                 !d.View(seat).Events.Any(ev => ev.Source == vehicle.Id),
                 "Recommissioned vehicle ignored fire or gained a free shot");
+            return (immediateDamage, hit.Damage);
         }
 
         private static ((int X, int Y) Stand, (int X, int Y) Refuge) RefitPatrolStand(

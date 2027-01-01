@@ -344,12 +344,18 @@ namespace Crossing
                     string mode=$"{(friend ? "friendly" : "hostile")}-{speed}";
                     var d=prefix.Timeline.Open(prefix.Timeline.End,terrain).VerifiedGame;
                     using var sibling=Scenario.Situation.ContinueBranch(key,d,prefix,mode);
-                    var bytes=DenialWatch(d,sibling,input,key,mode,friend,speed,timed,out var staged);
+                    var bytes=DenialWatch(d,sibling,input,key,mode,friend,speed,timed,out var staged,out var transition);
                     traffic??=staged;
                     baseline??=bytes;
                     string label=$"seat={seat} plan={d.Config.ThinkTicks} friend={friend} rate={speed}/10";
                     Require(traffic.SequenceEqual(staged),$"Denial setup changed {label}");
                     Require(baseline.SequenceEqual(bytes),$"Denial Watch archive changed {label}");
+                    if(timed)
+                        Scenario.ObserveOutcome("denial/"+mode,new
+                        {
+                            Seat=seat, Plan=d.Config.ThinkTicks, Friend=friend, Rate=speed,
+                            Archive=ScenarioFiles.Hash(bytes), Transition=transition
+                        },casePrefix:"SCENARIOS.DuelChecks.FactionDenial.");
                     if(speed!=10) Console.WriteLine($"PASS denial {label} archive matched 10/10");
                 }
             }
@@ -498,9 +504,12 @@ namespace Crossing
                 "Denial replay changed the common pre-traffic authority");
         }
 
+        private sealed record DenialTransition(int Start,int Plans,int Shots,int Warning,bool Open,int End);
+
         private static byte[] DenialWatch(Duel d,MatchRecording recording,FactionDenialInputs input,
-            string key,string mode,bool friend,int speed,bool timed,out byte[] staged)
+            string key,string mode,bool friend,int speed,bool timed,out byte[] staged,out DenialTransition? transition)
         {
+            transition=null;
             var cfg=d.Config;
             var verifiedTerrain=d.CheckpointTerrain;
             var (seat,span,gun,scout,left,right)=(input.Seat,input.Span,input.Gun,input.Scout,
@@ -644,8 +653,9 @@ namespace Crossing
             }
             Require((friend || shots==3 && warning==d.Tick-cfg.CollapseTicks) &&
                 branch.SaveState().SequenceEqual(d.SaveState()),$"Replanned denial differs {label} at {d.Tick}");
+            transition=new(before.Tick,due.Length,shots,warning,branch.View(seat).Layout.Open(span),d.Tick);
             Console.WriteLine($"PASS denial {label} start={before.Tick} plans={due.Length} shots={shots} warning={warning} " +
-                $"open={branch.View(seat).Layout.Open(span)} at {d.Tick}");
+                $"open={transition.Open} at {d.Tick}");
             return bytes;
         }
 

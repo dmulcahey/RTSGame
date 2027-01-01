@@ -562,16 +562,33 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(fresh, "ACTIVE_ROSTER.FreshWatch.2")
         paid = cases["paid-watch-damage-window"]
         self.assertEqual((paid["selector"], paid["assertedWith"]), (None, fresh))
-        damage = "PASS positive damage 84 after 62 ticks and repair-only rejection."
-        worker = ("PASS staged 100 mobile actors, 2 AI seats, tick 1 to 4, "
-                  "movement, damage, private reports, replay and worker " + "A" * 64)
+        damage = ("paid-watch-damage-window", dict(Ticks=62, Damage=84, WorkerDamage=84, CombatActors=17,
+                                                  RemainingCueDamage=0, RepairOnlyDamage=0, RepairOnlyRejected=True))
+        worker = ("fresh-worker-and-private-history/2", dict(Mobiles=100, Seats=2, Start=1, End=4, Moved=12,
+                                                           Damage=5, EventDelta=3, PrivateReports=2,
+                                                           SourceFingerprint="A" * 64, ReplayFingerprint="A" * 64))
+        eight = "ACTIVE_ROSTER.FreshWatch.8"
+        worker_eight = ("fresh-worker-and-private-history/8", dict(worker[1], Seats=8, PrivateReports=8))
         log = self.folder / "active-roster-outcome.log"
-        log.write_text(damage + "\n" + worker + "\n")
-        checkout.verify_reviewed_probe_outcomes(log, fresh)
-        for lines in ((worker,), (damage, damage, worker), (damage, worker.replace("2 AI seats", "8 AI seats"))):
-            log.write_text("\n".join(lines) + "\n")
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                checkout.verify_reviewed_probe_outcomes(log, fresh)
+        for selector, rows in ((fresh, (damage, worker)), (eight, (worker_eight,))):
+            for prose in ("", "Worker diagnostics were reworded.\n"):
+                self.write_probe(log, selector, rows, prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, rows, source=selector + ".Other")
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+        for selector, rows in (
+                (fresh, (worker,)),
+                (fresh, (damage, damage, worker)),
+                (fresh, (worker, damage)),
+                (fresh, ((damage[0], dict(damage[1], RepairOnlyRejected=False)), worker)),
+                (fresh, ((damage[0], dict(damage[1], WorkerDamage=83)), worker)),
+                (fresh, (damage, (worker[0], dict(worker[1], ReplayFingerprint="B" * 64)))),
+                (eight, (worker,)),
+                (eight, ((worker_eight[0], dict(worker_eight[1], PrivateReports=2)),))):
+            with self.subTest(selector=selector, rows=rows), self.assertRaises(ValueError):
+                self.write_probe(log, selector, rows)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
         swapped = deepcopy(catalogue)
         binding = next(row for row in swapped["reviewedGameplayDue"]["childSelectors"]
                        if row[:2] == [root, "paid-watch-damage-window"])
@@ -675,29 +692,34 @@ class Dispatch(unittest.TestCase):
 
         log = self.folder / "probe-variants.log"
 
-        def verify(selector, lines):
-            log.write_text("\n".join(lines) + "\n")
-            checkout.verify_reviewed_probe_outcomes(log, selector)
-
         for mode, plan, due in (("Fast", 15, 4), ("Normal", 60, 1)):
-            denial = f"DuelChecks.FactionDenial.{mode}.1"
-            witnesses = []
+            selector = f"SCENARIOS.DuelChecks.FactionDenial.{mode}.1"
+            rows = []
             for friend in (False, True):
-                label = f"PASS denial seat=1 plan={plan} friend={friend} rate="
-                witnesses.append(label + f"10/10 start=61 plans={due} shots={0 if friend else 3} "
-                                 f"warning={0 if friend else 86} open={friend} at 116")
-                witnesses.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
-            summary = f"PASS {denial} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"
-            selector = "SCENARIOS." + denial
-            verify(selector, witnesses + [summary])
-            for changed in ([witnesses[0], witnesses[2], witnesses[1], *witnesses[3:], summary],
-                            [witnesses[0].replace("seat=1", "seat=0"), *witnesses[1:], summary],
-                            witnesses + [summary.replace(f".{mode}.", ".Other.")]):
-                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                    verify(selector, changed)
-            mismatched = [witnesses[0], witnesses[1].replace(f"plan={plan}", "plan=45"), *witnesses[2:], summary]
-            with self.assertRaisesRegex(ValueError, "Changed denial planning interval"):
-                verify(selector, mismatched)
+                transition = dict(Start=61, Plans=due, Shots=0 if friend else 3, Warning=0 if friend else 86,
+                                  Open=friend, End=116)
+                for rate in (10, 37, 80):
+                    key = "friendly" if friend else "hostile"
+                    rows.append((f"denial/{key}-{rate}", dict(Seat=1, Plan=plan, Friend=friend, Rate=rate,
+                                 Archive=("A" if friend else "B") * 64, Transition=transition if rate == 10 else None)))
+            for text in ("", "PASS changed denial diagnostic\n"):
+                self.write_probe(log, selector, rows, text)
+                checkout.verify_reviewed_probe_outcomes(log, selector, workspace.sha(log))
+
+            def change(index, **fields):
+                return [*rows[:index], (rows[index][0], dict(rows[index][1], **fields)), *rows[index + 1:]]
+
+            for altered in (rows[1:], rows + rows[:1], [rows[0], rows[2], rows[1], *rows[3:]],
+                            change(0, Seat=0), change(1, Plan=45), change(2, Archive="C" * 64),
+                            change(3, Transition=dict(rows[3][1]["Transition"], Shots=1)),
+                            change(0, Transition=dict(rows[0][1]["Transition"], Plans=due + 1)),
+                            change(0, Transition=dict(rows[0][1]["Transition"], Warning=0))):
+                self.write_probe(log, selector, altered)
+                with self.assertRaises(ValueError):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, rows, source=selector.replace(mode, "Other"))
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
 
         retake = "case:public/RETAKE/RetakeChecks."
         focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
@@ -713,37 +735,57 @@ class Dispatch(unittest.TestCase):
         self.assertFalse(set(reviewed["reviewedRoots"]) & set(supplemental["reviewedRoots"]))
         selectors = {(row["root"], row["predicate"]): row["selector"] for row in supplemental["caseBindings"]}
         outcomes = {
-            "CONTEST_FIRST": "seat 0: private recovery race, interruption, exact payment and second destruction",
-            "CONTEST_SECOND": "seat 1: private recovery race, interruption, exact payment and second destruction",
-            "RETAKE_RACE": "stripping prevented assembly and paid eight alloy once after local unloading",
-            "RETAKE_CAP": "occupied release and paid capacity hold preserved the frame and balance",
-            "RETAKE_SIEGE": "qualified depot did not bypass locked siege technology",
-            "RETAKE_HEAVY": "paid Heavy recovery preserved first-contact price and empty magazine",
-            "RETAKE_CASH": "unfunded recovery left the hull and balance unchanged",
-            "RETAKE_PRESSURE": "casualty retention through replay and both reports, malformed reports refused, depletion and deck loss",
-            "RECOVERY_FIRST": "seat 0: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
-            "RECOVERY_SECOND": "seat 1: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
+            "RETAKE_RACE": ("retake-strip-race", dict(AssemblyPrevented=True, DeliveredScrap=8, AlloyCredit=8,
+                                                    RivalCredit=0, WreckAmount=27)),
+            "RETAKE_CAP": ("retake-capacity", dict(Blocked="NoLane", Held="Capacity", RetakeAccepted=False,
+                                                 WreckPreserved=True, AlloyDebit=30)),
+            "RETAKE_SIEGE": ("retake-siege", dict(Status="Research", Accepted=False)),
+            "RETAKE_HEAVY": ("retake-paid-heavy", dict(Health=63, Rounds=0, AlloyDebit=63, RareDebit=15)),
+            "RETAKE_CASH": ("retake-unfunded", dict(Status="Budget", Accepted=False, Stock=0, WreckReusable=True)),
+            "RETAKE_PRESSURE": ("retake-retention", dict(ReplayWrecks=260, FirstReportWrecks=260, SecondReportWrecks=260,
+                                                       AfterDeckLoss=0, AfterDepletion=0, DeliveredScrap=2)),
         }
         for seat, bank in enumerate(("FIRST", "SECOND")):
-            for phase in ("INTERRUPTED", "COMMITTED"):
-                outcomes[f"REFIT_{bank}_{phase}"] = (
-                    f"recovered Heavy on seat {seat}, interrupted={phase == 'INTERRUPTED'}, one debit, no ammunition, delayed hit")
+            outcomes[f"CONTEST_{bank}"] = ("retake-contest", dict(
+                Seat=seat, AlloyDebit=35, RivalAlloyDebit=0, ClaimPrivate=True, InterruptedWithoutDebit=True,
+                WreckAmount=17, CrewMembers=2))
+            outcomes[f"RECOVERY_{bank}"] = ("retake-recovery", dict(
+                Seat=seat, PermitAlloy=150, Housed=1, Queued=1, RefundStock=180, FinalStock=145, Wrecks=0, Occupied=12))
+            for phase, interrupted in (("INTERRUPTED", True), ("COMMITTED", False)):
+                outcomes[f"REFIT_{bank}_{phase}"] = ("retake-refit", dict(
+                    Seat=seat, Interrupted=interrupted, InterruptionStatus="Research" if interrupted else None,
+                    AlloyDebit=63, RareDebit=15, Rounds=0, ImmediateDamage=0, HitDamage=11))
+        self.assertEqual(len(outcomes), 14)
+        retake_faults = {
+            "retake-strip-race": dict(AlloyCredit=16),
+            "retake-capacity": dict(WreckPreserved=False),
+            "retake-siege": dict(Accepted=True),
+            "retake-paid-heavy": dict(Rounds=1),
+            "retake-unfunded": dict(WreckReusable=False),
+            "retake-retention": dict(ReplayWrecks=50),
+            "retake-contest": dict(ClaimPrivate=False),
+            "retake-recovery": dict(RefundStock=150),
+            "retake-refit": dict(ImmediateDamage=11),
+        }
         for suffix, outcome in outcomes.items():
             selector = selectors[retake + suffix, suffix]
             self.assertEqual(selector, f"RETAKE.RetakeChecks.{suffix}")
             original = canonical[("LastRefit/" if suffix.startswith("REFIT_") else "RetakeChecks/") + suffix]
             self.assertEqual((original["executionRoot"], original["selector"]), (retake + suffix, selector))
-            line = "PASS " + outcome
-            verify(selector, [line])
-            wrong = next("PASS " + value for name, value in outcomes.items()
-                         if name != suffix and name.rsplit("_", 1)[0] == suffix.rsplit("_", 1)[0])
-            for changed in ([], [line, line], [wrong], [line, wrong]):
-                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                    verify(selector, changed)
-            if suffix.startswith("REFIT_"):
-                other_seat = line.replace("seat 0", "seat 1") if "seat 0" in line else line.replace("seat 1", "seat 0")
-                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                    verify(selector, [other_seat])
+            name, facts = outcome
+            for prose in ("", "Recovered hull diagnostics were reworded.\n"):
+                self.write_probe(log, selector, [outcome], prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+            invalid = [(name, dict(facts, **retake_faults[name]))]
+            if "Seat" in facts:
+                invalid.append((name, dict(facts, Seat=1 - facts["Seat"])))
+            for changed in ([], [outcome, outcome], [("retake-unrelated", facts)], *([row] for row in invalid)):
+                with self.subTest(selector=selector, changed=changed), self.assertRaises(ValueError):
+                    self.write_probe(log, selector, changed, "PASS conclusive recovery\n")
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, [outcome], source=selector + ".Other")
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
 
         pressure_suffix = "RETAKE_PRESSURE"
         pressure_selector = "RETAKE.RetakeChecks." + pressure_suffix
@@ -752,9 +794,11 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(pressure_case["selector"], pressure_selector)
         self.assertEqual(canonical["RetakeChecks/RETAKE_PRESSURE"]["selector"], pressure_selector)
         obsolete = "PASS visible wreck pool retained unique sites and cleared the severed deck"
-        for evidence in ([obsolete], ["PASS " + outcomes[pressure_suffix], obsolete]):
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify(pressure_selector, evidence)
+        self.write_probe(log, pressure_selector, [outcomes[pressure_suffix]], obsolete + "\n")
+        checkout.verify_reviewed_probe_outcomes(log, pressure_selector)
+        self.write_probe(log, pressure_selector, [], obsolete + "\n")
+        with self.assertRaises(ValueError):
+            checkout.verify_reviewed_probe_outcomes(log, pressure_selector)
         wrong_binding = deepcopy(catalogue)
         wrong_binding["reviewedGameplayDue"]["childSelectors"].remove(
             [retake + pressure_suffix, pressure_suffix, pressure_selector])
@@ -988,18 +1032,83 @@ class Dispatch(unittest.TestCase):
                         AcceptedOrders=accepted, RejectedOrders=rejected)
 
         group = "RIDGE_ROLES.DuelChecks.TacticalTargets"
-        entries = [(name, outcome) for case, name, outcome in checkout.TACTICAL_TARGETS.values() if case == group]
+        entries = [(predicate, binding[1]) for predicate, binding in checkout.TACTICAL_TARGETS.items()
+                   if binding[0] == group]
         self.assertEqual(len(entries), 42)
-        self.assertEqual(entries[-1], ("cancel-1", "PASS tactical target seat=1 cancel Worker"))
-        lines = [outcome for _, outcome in entries]
-        log.write_text("\n".join(lines))
-        checkout.verify_reviewed_probe_outcomes(log, group)
-        for changed in (lines[:-1], lines + lines[:1], [*lines[1:], lines[0]], lines[:-1] + ["PASS tactical target seat=0 cancel Worker"]):
-            log.write_text("\n".join(changed))
-            with self.assertRaisesRegex(ValueError, "original probe"):
+        self.assertEqual(entries[-1], ("TacticalTargets/CancelSweep/seat-1", "cancel-1"))
+        rows, separate = [], []
+        targets = ("Procession", "Mover", "Cradle", "Hall", "Clinic", "Substation", "Crane", "Radiator", "Workshop")
+        for seat in (0, 1):
+            place = f"seat-{seat}"
+            separate.append((f"{group}.Broadside.{seat}", (f"TacticalTargets/Broadside/{place}", dict(
+                Damage=22, DamageObservedTick=341, GoalOutsideTurningSpace=True, EnteredTurningSpace=False))))
+            for target in targets:
+                rows.append((f"TacticalTargets/NearFace/{place}/{target}", dict(
+                    CanAttack=True, SelfAttackAccepted=False, DeployedAfterRejection=True, DeployedAfterOrder=False,
+                    Damage=32, AimMatchesFace=True, ImpactMatchesFace=True, ImpactVisible=True,
+                    HiddenImpactSanitized=True if target == "Procession" else None)))
+            for target in ("Procession", "Hall"):
+                for margin in (0, 1):
+                    permitted = margin == 0
+                    boundary = f"{place}/{target}/margin-{margin}"
+                    distance = dict(Distance=10000 + margin, Range=10000, AimMatchesFace=True)
+                    rows.append((f"TacticalTargets/StationaryGun/{boundary}", dict(
+                        **distance, CanAttack=permitted, Accepted=permitted, Fired=permitted)))
+                    rows.append((f"TacticalTargets/SweepFace/{boundary}/player", dict(
+                        **distance, PreviewAllowed=permitted, Accepted=permitted, ApproachStopped=None,
+                        Sweeping=permitted, PivotMatchesTarget=True if permitted else None, Fired=permitted)))
+                    ai = (f"TacticalTargets/SweepFace/{boundary}/AI", dict(
+                        **distance, PreviewAllowed=None, Accepted=None, ApproachStopped=permitted,
+                        Sweeping=permitted, PivotMatchesTarget=True if permitted else None, Fired=permitted))
+                    if permitted:
+                        separate.append((f"{group}.Sweep.{seat}.{target}", ai))
+                    else:
+                        rows.append(ai)
+            rows.append((f"TacticalTargets/TurnCarrier/{place}", dict(
+                InitiallyQuiet=True, FaceX=0, TracksCarrier=True, AimMatchesFace=True, ImpactMatchesFace=True)))
+            rows.append((f"TacticalTargets/CancelSweep/{place}", dict(
+                SelfAttackAccepted=False, SweepAfterRejection=True, SweepEnded=True, Charge=7,
+                FocusedNewTarget=True, RestartAccepted=False)))
+        self.assertEqual([predicate for predicate, _ in entries], [name for name, _ in rows])
+        self.assertEqual(len(separate), 6)
+        compiled = [(group, rows), *((selector, [row]) for selector, row in separate)]
+        for selector, observations in compiled:
+            for label, facts in observations:
+                _, arm, side, *extra = label.split("/")
+                seat = int(side[-1])
+                gun = seat if arm == "CancelSweep" else 1 - seat
+                weapon = {"StationaryGun": "Tower", "SweepFace": "Eccentric", "CancelSweep": "Eccentric"}
+                facts.update(GunId=21+gun, GunSeat=gun, GunKind=weapon.get(arm, "Patrol"),
+                             TargetId=22-gun, TargetSeat=1-gun,
+                             TargetKind=extra[0] if extra else {"TurnCarrier": "Cradle", "Broadside": "Procession",
+                                                              "CancelSweep": "Worker"}[arm])
+                if arm == "CancelSweep":
+                    facts.update(NextTargetId=24-seat, NextTargetSeat=1-seat, NextTargetKind="Worker")
+                if arm in ("StationaryGun", "SweepFace"):
+                    facts.update(Margin=facts["Distance"] - facts["Range"])
+            for prose in ("", "Tactical diagnostic wording changed.\n"):
+                self.write_probe(log, selector, observations, prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, observations, source=selector + ".Other")
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+        bad_cancel = (rows[-1][0], dict(rows[-1][1], RestartAccepted=True))
+        stationary = next(index for index, row in enumerate(rows) if row[0].endswith("Procession/margin-1"))
+        bad_tower = (rows[stationary][0], dict(rows[stationary][1], Fired=True))
+        mover_as_hall = [*rows[:3], (rows[3][0], rows[1][1]), *rows[4:]]
+        wrong_seat = [*rows[:-1], (rows[-1][0], rows[len(rows)//2 - 1][1])]
+        for changed in (mover_as_hall, wrong_seat, rows[:-1], rows + rows[:1], [*rows[1:], rows[0]], rows[:-1] + [bad_cancel],
+                        [*rows[:stationary], bad_tower, *rows[stationary + 1:]]):
+            self.write_probe(log, group, changed, "PASS completed all targets\n")
+            with self.assertRaises(ValueError):
                 checkout.verify_reviewed_probe_outcomes(log, group)
+        for selector, (name, facts) in separate:
+            incorrect = dict(facts, Damage=0) if ".Broadside." in selector else dict(facts, Sweeping=False)
+            self.write_probe(log, selector, [(name, incorrect)])
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
         parts = []
-        for index, (name, _) in enumerate(entries):
+        for index, (_, name) in enumerate(entries):
             if name.startswith("near-"):
                 transition = (4, 2, 1)
             elif name.startswith("turn-"):
@@ -1069,11 +1178,19 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(measured(land, coupled, omit=True)["coupledAssertionsCovered"], 0)
         with self.assertRaisesRegex(ValueError, "gameplay spans"):
             measured(land, [dict(coupled[0], Name="unrelated")])
-        log.write_text("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged\n")
-        checkout.verify_reviewed_probe_outcomes(log, land)
-        log.write_text("RECORDED DuelChecks.ActorStateChecks.Freight 1 verified, 1 staged\n")
-        with self.assertRaisesRegex(ValueError, "original probe"):
-            checkout.verify_reviewed_probe_outcomes(log, land)
+        history = "RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged\n"
+        fact = dict(Cargo=3, Evacuated=1, TicketRestored=True, Private=True, Debit=60, Price=60)
+        def land_evidence(text, **facts):
+            self.write_probe(log, land, [("evacuation-and-paid-ticket", dict(fact, **facts))], text)
+            checkout.verify_reviewed_probe_outcomes(log, land, workspace.sha(log))
+
+        land_evidence(history)
+        land_evidence("PASS diagnostic changed\n" + history)
+        # The family reader binds the actual staged recording independently.
+        land_evidence("")
+        for wrong in (dict(Private=False), dict(Evacuated=2), dict(Debit=59), dict(TicketRestored=False)):
+            with self.assertRaises(ValueError):
+                land_evidence(history, **wrong)
 
     @staticmethod
     def due_rows():

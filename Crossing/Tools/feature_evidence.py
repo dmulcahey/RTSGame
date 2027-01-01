@@ -1,5 +1,7 @@
 """Derive scoped evidence from raw probes. A requested mode is never a result."""
+import json
 from math import isfinite
+from pathlib import Path
 import re
 
 from workspace import require, unique
@@ -233,14 +235,109 @@ def observed_span_case(selector):
     return selector in OBSERVED_SPANS
 
 
+TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
+TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+ACTIVE_ROSTER_FRESH = "ACTIVE_ROSTER.FreshWatch.2"
+ACTIVE_ROSTER_FRESH_CASES = frozenset((ACTIVE_ROSTER_FRESH, "ACTIVE_ROSTER.FreshWatch.8"))
+
+
+def tactical_targets():
+    """Original tactical calls in execution order, with their measured spans."""
+    for seat in range(2):
+        yield f"Broadside/seat-{seat}", f".Broadside.{seat}", None
+        for hull in ("Procession", "Mover", "Cradle", "Hall", "Clinic", "Substation", "Crane", "Radiator", "Workshop"):
+            yield f"NearFace/seat-{seat}/{hull}", "", f"near-{seat}-{hull}"
+        for hull in ("Procession", "Hall"):
+            for margin in (0, 1):
+                part = f"seat-{seat}/{hull}/margin-{margin}"
+                yield f"StationaryGun/{part}", "", f"tower-{seat}-{hull}-{margin}"
+                for actor in ("player", "AI"):
+                    predicate = f"SweepFace/{part}/{actor}"
+                    if actor == "AI" and not margin:
+                        yield predicate, f".Sweep.{seat}.{hull}", None
+                    else:
+                        edge = "-1" if margin else ""
+                        yield predicate, "", f"tactical-target-sweep-{seat}-{hull.lower()}{edge}-{actor.lower()}"
+        yield f"TurnCarrier/seat-{seat}", "", f"turn-{seat}"
+        yield f"CancelSweep/seat-{seat}", "", f"cancel-{seat}"
+
+
+TACTICAL_TARGETS = {"TacticalTargets/" + predicate: (TACTICAL_GROUP + suffix, span)
+                    for predicate, suffix, span in tactical_targets()}
+TACTICAL_SPANS = {(TACTICAL_ROOT, predicate): (span,)
+                  for predicate, (_, span) in TACTICAL_TARGETS.items() if span}
+TACTICAL_SELECTORS = frozenset(ticket for ticket, _ in TACTICAL_TARGETS.values())
+
+RETAKE_OWNERS = frozenset("RetakeChecks." + name for name in (
+    "RETAKE_PRESSURE", "CONTEST_FIRST", "CONTEST_SECOND", "RETAKE_RACE", "RETAKE_CAP",
+    "RETAKE_SIEGE", "RETAKE_HEAVY", "RETAKE_CASH", "RECOVERY_FIRST", "RECOVERY_SECOND",
+    "REFIT_FIRST_INTERRUPTED", "REFIT_FIRST_COMMITTED", "REFIT_SECOND_INTERRUPTED", "REFIT_SECOND_COMMITTED",
+))
+
+
+def observed_target_case(selector):
+    return (selector in TACTICAL_SELECTORS or selector in ACTIVE_ROSTER_FRESH_CASES or
+            selector.startswith("RETAKE.") and selector.removeprefix("RETAKE.") in RETAKE_OWNERS)
+
+
+LAND_ADMISSION = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
+DENIAL_OBSERVATIONS = {f"SCENARIOS.DuelChecks.FactionDenial.{mode}.{seat}": (seat, plan)
+                       for mode, plan in (("Normal", 60), ("Fast", 15)) for seat in (0, 1)}
+
+
+def verify_denial(selector, observations):
+    # RiverSettings fixes a three-volley window (12-tick Heavy period)
+    # followed by 30 ticks of evacuation warning. Check that independently
+    # at the ordinary rate, then compare actual archives at both faster rates.
+    seat, plan = DENIAL_OBSERVATIONS[selector]
+    rates = (10, 37, 80)
+    modes = ("hostile", "friendly")
+    names = tuple(f"denial/{mode}-{rate}" for mode in modes for rate in rates)
+    rows = probe_observations(observations, selector, *names)
+    launches, baselines = set(), set()
+    for index, row in enumerate(rows):
+        friend = index >= len(rates)
+        rate = rates[index % len(rates)]
+        verify_probe_facts(row, selector, Seat=seat, Plan=plan, Friend=friend, Rate=rate, Archive=str,
+                           Transition=dict if rate == 10 else None)
+        require(re.fullmatch("[A-F0-9]{64}", row["Archive"]) is not None, f"Invalid archive in {selector}")
+        if rate == 10:
+            state = row["Transition"]
+            verify_probe_facts(state, selector, Start=positive_int, Plans=positive_int, Shots=0 if friend else 3,
+                               Warning=0 if friend else positive_int, Open=friend, End=positive_int)
+            launches.add(state["Start"])
+            require((state["Start"] - 1) % plan == 0 and state["Plans"] == (55 + plan - 1) // plan
+                    and state["End"] == state["Start"] + 55
+                    and (friend or state["Warning"] == state["End"] - 30),
+                    f"Incorrect shot or evacuation interval for {selector}")
+            baseline = row["Archive"]
+            baselines.add(baseline)
+        else:
+            require(row["Archive"] == baseline, f"Changed Watch archive for {selector}")
+    require(len(launches) == 1 and len(baselines) == 2, f"Changed traffic controls for {selector}")
+    return {"archives": len(rows)}
+
+
 def observed_case(selector):
-    return (observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
+    return (selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS or
+            observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
+            observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
             selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in ROSTER_CASES or selector in SCOUT_CASES or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
 
 def verify_observations(selector, observations, result):
+    if selector in DENIAL_OBSERVATIONS:
+        return verify_denial(selector, observations)
+    if selector == LAND_ADMISSION:
+        row, = probe_observations(observations, selector, "evacuation-and-paid-ticket")
+        verify_probe_facts(row, selector, Cargo=3, Evacuated=1, TicketRestored=True,
+                           Private=True, Debit=positive_int, Price=positive_int)
+        require(row["Debit"] == row["Price"], "Changed paid worker ticket")
+        return {"evacuated": row["Evacuated"]}
+    if observed_target_case(selector):
+        return verify_target_outcomes(selector, observations, result)
     if observed_span_case(selector):
         return verify_span_outcomes(selector, observations, result)
     if selector in STANDING_CASES:
@@ -548,6 +645,130 @@ def positive_int(value):
 
 def nonnegative_int(value):
     return type(value) is int and value >= 0
+
+
+def verify_target_outcomes(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or changed executable result for {selector}")
+    if selector in TACTICAL_SELECTORS:
+        names = tuple(name for name, (ticket, _) in TACTICAL_TARGETS.items() if ticket == selector)
+        for name, row in zip(names, probe_observations(observations, selector, *names), strict=True):
+            verify_tactical_target(name, row)
+    elif selector in ACTIVE_ROSTER_FRESH_CASES:
+        verify_fresh_watch(selector, observations)
+    else:
+        verify_retake_outcome(selector, observations)
+    return {"observations": len(observations)}
+
+
+def verify_tactical_target(name, row):
+    _, arm, place, *parts = name.split("/")
+    bank = int(place.removeprefix("seat-"))
+    mode = {"NearFace": "near", "StationaryGun": "tower", "SweepFace": "sweep",
+            "TurnCarrier": "turn", "CancelSweep": "cancel", "Broadside": "broadside"}[arm]
+    fixture = f"tactical-target-{mode}-{bank}"
+    if parts:
+        fixture += "-" + parts[0].lower()
+    if arm == "NearFace":
+        expected = dict(CanAttack=True, SelfAttackAccepted=False, DeployedAfterRejection=True,
+                        DeployedAfterOrder=False, Damage=positive_int, AimMatchesFace=True,
+                        ImpactMatchesFace=True, ImpactVisible=True,
+                        HiddenImpactSanitized=True if parts[0] == "Procession" else None)
+    elif arm in ("StationaryGun", "SweepFace"):
+        margin = int(parts[1].removeprefix("margin-"))
+        within = margin == 0
+        if arm == "StationaryGun" or margin:
+            fixture += f"-{margin}"
+        expected = dict(Distance=positive_int, Range=positive_int, Margin=margin, AimMatchesFace=True, Fired=within)
+        if arm == "StationaryGun":
+            expected.update(CanAttack=within, Accepted=within)
+        else:
+            automatic = parts[2] == "AI"
+            expected.update(PreviewAllowed=None if automatic else within,
+                            Accepted=None if automatic else within,
+                            ApproachStopped=within if automatic else None,
+                            Sweeping=within, PivotMatchesTarget=True if within else None)
+    elif arm == "TurnCarrier":
+        expected = dict(InitiallyQuiet=True, FaceX=0, TracksCarrier=True, AimMatchesFace=True, ImpactMatchesFace=True)
+    elif arm == "CancelSweep":
+        expected = dict(SelfAttackAccepted=False, SweepAfterRejection=True, SweepEnded=True,
+                        Charge=positive_int, FocusedNewTarget=True, RestartAccepted=False)
+    else:
+        require(arm == "Broadside", f"Unknown tactical target {name}")
+        expected = dict(Damage=positive_int, DamageObservedTick=positive_int, GoalOutsideTurningSpace=True,
+                        EnteredTurningSpace=bool)
+    # Compare actual reported identities to the saved cut. Equal numeric
+    # damage alone cannot distinguish a different target or seat.
+    path = Path(__file__).resolve().parents[1] / "Tests" / "Fixtures" / "Situations" / fixture / "inputs.json"
+    inputs = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    require(type(inputs["Bank"]) is int and inputs["Bank"] == bank, f"Wrong tactical seat for {name}")
+    owner = bank if mode == "cancel" else 1 - bank
+    gun = {"tower": "Tower", "sweep": "Eccentric", "cancel": "Eccentric"}.get(mode, "Patrol")
+    kind = parts[0] if parts else {"broadside": "Procession", "turn": "Cradle", "cancel": "Worker"}[mode]
+    expected.update(GunId=inputs["Gun"], GunSeat=owner, GunKind=gun,
+                    TargetId=inputs["Ship" if mode == "broadside" else "Target"], TargetSeat=1-owner, TargetKind=kind)
+    if mode == "cancel":
+        expected.update(NextTargetId=inputs["Extra"], NextTargetSeat=1-owner, NextTargetKind="Worker")
+    verify_probe_facts(row, name, **expected)
+    if arm in ("StationaryGun", "SweepFace"):
+        require(row["Distance"] == row["Range"] + margin, f"Invalid firing distance observation for {name}")
+
+
+def verify_fresh_watch(selector, observations):
+    seats = int(selector.rsplit(".", 1)[1])
+    fresh_name = f"fresh-worker-and-private-history/{seats}"
+    names = ("paid-watch-damage-window", fresh_name) if selector == ACTIVE_ROSTER_FRESH else (fresh_name,)
+    *paid, fresh = probe_observations(observations, selector, *names)
+    fingerprint = fresh.get("SourceFingerprint")
+    require(type(fingerprint) is str and re.fullmatch(r"[0-9A-F]{64}", fingerprint),
+            f"Invalid source fingerprint observation for {selector}")
+    verify_probe_facts(fresh, selector, Mobiles=100, Seats=seats, Start=1, End=4,
+                       Moved=lambda value: positive_int(value) and value <= 100,
+                       Damage=positive_int, EventDelta=positive_int, PrivateReports=seats,
+                       SourceFingerprint=fingerprint, ReplayFingerprint=fingerprint)
+    if paid:
+        damage = paid[0].get("Damage")
+        require(positive_int(damage), f"Invalid paid damage observation for {selector}")
+        verify_probe_facts(paid[0], selector, Ticks=62, Damage=damage, WorkerDamage=damage,
+                           CombatActors=positive_int, RemainingCueDamage=0, RepairOnlyDamage=0,
+                           RepairOnlyRejected=True)
+
+
+RETAKE_FIXED_OUTCOMES = {
+    "RETAKE_PRESSURE": ("retake-retention", dict(ReplayWrecks=260, FirstReportWrecks=260,
+                                                 SecondReportWrecks=260, AfterDeckLoss=0, AfterDepletion=0,
+                                                 DeliveredScrap=2)),
+    "RETAKE_RACE": ("retake-strip-race", dict(AssemblyPrevented=True, DeliveredScrap=8,
+                                             AlloyCredit=8, RivalCredit=0, WreckAmount=27)),
+    "RETAKE_CAP": ("retake-capacity", dict(Blocked="NoLane", Held="Capacity", RetakeAccepted=False,
+                                          WreckPreserved=True, AlloyDebit=30)),
+    "RETAKE_SIEGE": ("retake-siege", dict(Status="Research", Accepted=False)),
+    "RETAKE_HEAVY": ("retake-paid-heavy", dict(Health=63, Rounds=0, AlloyDebit=63, RareDebit=15)),
+    "RETAKE_CASH": ("retake-unfunded", dict(Status="Budget", Accepted=False, Stock=0, WreckReusable=True)),
+}
+
+
+def verify_retake_outcome(selector, observations):
+    case = selector.removeprefix("RETAKE.RetakeChecks.")
+    if case in RETAKE_FIXED_OUTCOMES:
+        name, expected = RETAKE_FIXED_OUTCOMES[case]
+    elif case.startswith("CONTEST_"):
+        name = "retake-contest"
+        expected = dict(Seat=int(case.endswith("_SECOND")), AlloyDebit=35, RivalAlloyDebit=0,
+                        ClaimPrivate=True, InterruptedWithoutDebit=True, WreckAmount=17, CrewMembers=2)
+    elif case.startswith("RECOVERY_"):
+        name = "retake-recovery"
+        expected = dict(Seat=int(case.endswith("_SECOND")), PermitAlloy=150, Housed=1, Queued=1,
+                        RefundStock=180, FinalStock=145, Wrecks=0, Occupied=12)
+    else:
+        _, bank, phase = case.split("_")
+        interrupted = phase == "INTERRUPTED"
+        name = "retake-refit"
+        expected = dict(Seat=int(bank == "SECOND"), Interrupted=interrupted,
+                        InterruptionStatus="Research" if interrupted else None,
+                        AlloyDebit=63, RareDebit=15, Rounds=0, ImmediateDamage=0, HitDamage=positive_int)
+    row, = probe_observations(observations, selector, name)
+    verify_probe_facts(row, selector, **expected)
 
 
 def uint64(value):

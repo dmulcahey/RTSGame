@@ -1,5 +1,6 @@
 """Prepare one Checks build and run bounded, independent scenario commands."""
 import argparse
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import fcntl
@@ -3361,6 +3362,8 @@ def joined_family(item, jobs, completed):
 
 
 def family_log(part, job, status, expected, *, combined=None, hosts=None):
+    from feature_evidence import DENIAL_OBSERVATIONS, LAND_ADMISSION
+
     key, ticket = job["key"], job["ticket"]
     require_case_log(part)
     checksum = hashlib.sha256()
@@ -3410,6 +3413,20 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         if recorded != [f"RECORDED {case} 4 verified, 4 staged"] or len(records) != 4 or drills:
             raise ValueError(f"Missing or substituted investment history for {key}")
     assertions = assertion_results(metrics, observations, assertions, boundaries)
+    if not status and key == LAND_ADMISSION:
+        records, drills = case_histories(part.parent)
+        if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:
+            raise ValueError(f"Missing or substituted staged land history for {key}")
+    if not status and key in DENIAL_OBSERVATIONS:
+        records, drills = case_histories(part.parent)
+        # Each arm retains the full continuation at three frame rates.
+        # Its other verified setup histories are not continuation witnesses.
+        if recorded != [f"RECORDED {case} 9 verified, 9 staged"] or len(records) != 9 or drills:
+            raise ValueError(f"Missing or substituted denial histories for {key}")
+        claimed = Counter(facts["Archive"] for (owner, _), facts in observations.items() if owner == key)
+        retained = Counter(digest(path).upper() for path in records)
+        if len(claimed) != 2 or any(retained[archive] != count for archive, count in claimed.items()):
+            raise ValueError(f"Unbound denial continuation histories for {key}")
     return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
 
 

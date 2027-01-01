@@ -10,6 +10,7 @@ namespace Crossing
     public static partial class DuelChecks
     {
         private const int RetakeShotDistance = 5000;
+        private const string RetakeCasePrefix = "RETAKE.RetakeChecks.";
 
         private static int RetakeCrewDistance(RidgeMap map, Hull kind) =>
             Math.Max(map.WreckRadius + map.Scale.Service(Hull.Worker) - 1,
@@ -290,7 +291,8 @@ namespace Crossing
                 ShelterPacket(d, other).Wrecks.Single().Equals(site) && !d.Apply(other, request) &&
                 !d.Apply(seat, new Directive(Maneuver.Recover, worker, id, 2)), "Hull identity or authorization");
             byte[] before = SeatPacket(d.View(other));
-            Require(d.Apply(seat, request) && before.SequenceEqual(SeatPacket(d.View(other))),
+            bool claimPrivate = d.Apply(seat, request) && before.SequenceEqual(SeatPacket(d.View(other)));
+            Require(claimPrivate,
                 "Rival seat learned of an unexecuted claim");
             d.Step();
             var contact = ShelterPacket(d, seat).Units.Single(u => u.Id == worker);
@@ -298,8 +300,9 @@ namespace Crossing
                 !Actor(d, other, worker).Capturing && Actor(d, other, worker).WreckId == 0,
                 "Claim state missing or leaked");
             Order(d, seat, Maneuver.Stop, worker);
-            Require(d.View(seat).Stock == settings.StartAlloy && d.View(seat).Wrecks.Single().Equals(site) &&
-                !Actor(d, seat, worker).Capturing, "Interruption charged or consumed the hull");
+            bool interruptedWithoutDebit = d.View(seat).Stock == settings.StartAlloy &&
+                d.View(seat).Wrecks.Single().Equals(site) && !Actor(d, seat, worker).Capturing;
+            Require(interruptedWithoutDebit, "Interruption charged or consumed the hull");
 
             // Reverse command arrival. Both crews finish together. The
             // first simulated worker wins, independently of player seat.
@@ -334,6 +337,10 @@ namespace Crossing
             var again = d.View(other).Wrecks.Single();
             Require(again.Id == built.Id && again.Amount == 17 && d.View(other).Salvaged == 0,
                 "Second destruction paid the original chassis value");
+            Scenario.ObserveOutcome("retake-contest", new { Seat = seat,
+                AlloyDebit = settings.StartAlloy - winner.Stock, RivalAlloyDebit = settings.StartAlloy - loser.Stock,
+                ClaimPrivate = claimPrivate, InterruptedWithoutDebit = interruptedWithoutDebit,
+                WreckAmount = again.Amount, CrewMembers = built.Crew.Members }, casePrefix: RetakeCasePrefix);
             Console.WriteLine($"PASS seat {seat}: private recovery race, interruption, exact payment and second destruction");
         }
 
@@ -370,9 +377,10 @@ namespace Crossing
             var assembleAfter = ShelterPacket(d, 1);
             var left = assembleAfter.Wrecks.Single();
             var abandoned = assembleAfter.Units.Single(c => c.Id == assemble && c.Seat == 1);
-            Require(left.Id == id && PatrolIds(stripAfter).SequenceEqual(stripPatrols) &&
+            bool assemblyPrevented = left.Id == id && PatrolIds(stripAfter).SequenceEqual(stripPatrols) &&
                 PatrolIds(assembleAfter).SequenceEqual(assemblyPatrols) &&
-                abandoned.State == Work.Idle && abandoned.WreckId == 0 && !abandoned.Capturing && abandoned.WorkTicks == 0,
+                abandoned.State == Work.Idle && abandoned.WreckId == 0 && !abandoned.Capturing && abandoned.WorkTicks == 0;
+            Require(assemblyPrevented,
                 "Strip completion created a captured Patrol or retained the rival's completed claim");
             Require(!d.View(0).Layout.HasWrecks && !ShelterPacket(d,1).Layout.HasWrecks &&
                 !left.Reusable && left.Amount == 27 && Actor(d, 0, strip).Scrap == 8 &&
@@ -395,8 +403,14 @@ namespace Crossing
                 d.View(1).Stock == config.StartAlloy && d.View(1).Salvaged == 0,
                 "Actual unloading did not credit exactly the recovered scrap to its owner");
             d.Step();
-            Require(d.View(0).Stock == config.StartAlloy + 8 && d.View(0).Salvaged == 8 &&
-                d.View(1).Stock == config.StartAlloy, "An idle tick credited the same scrap again");
+            var owner = d.View(0);
+            var rival = d.View(1);
+            Require(owner.Stock == config.StartAlloy + 8 && owner.Salvaged == 8 &&
+                rival.Stock == config.StartAlloy, "An idle tick credited the same scrap again");
+            Scenario.ObserveOutcome("retake-strip-race", new { AssemblyPrevented = assemblyPrevented,
+                DeliveredScrap = owner.Salvaged, AlloyCredit = owner.Stock - config.StartAlloy,
+                RivalCredit = rival.Stock - config.StartAlloy, WreckAmount = left.Amount },
+                casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS stripping prevented assembly and paid eight alloy once after local unloading");
         }
 
@@ -479,7 +493,8 @@ namespace Crossing
             Require(RetakeStatus(d, 0, worker) == Standby.Ready && d.Apply(0, claim),
                 "Order validation probed actual deployment occupancy");
             Advance(d, 3);
-            Require(Actor(d, 0, worker).Standby == Standby.NoLane && d.View(0).Wrecks.Single().Equals(empty) &&
+            var blocked = Actor(d, 0, worker).Standby;
+            Require(blocked == Standby.NoLane && d.View(0).Wrecks.Single().Equals(empty) &&
                 d.View(0).Stock == d.Config.StartAlloy, "Blocked chassis spawned, charged or vanished");
             d.StrikeSite(blocker);
             d.Step();
@@ -488,9 +503,16 @@ namespace Crossing
             Order(d, 0, Maneuver.Train, Own(d, 0, Hull.Base).Id, (int)Hull.Worker);
             Require(RetakeStatus(d, 0, worker) == Standby.Capacity, "Preview ignored a paid final place");
             Advance(d, 2);
-            Require(Actor(d, 0, worker).Standby == Standby.Capacity && !d.Apply(0, claim) &&
-                d.View(0).Stock == d.Config.StartAlloy - d.Config.Price(Hull.Worker) &&
-                d.View(0).Wrecks.Single().Equals(empty), "Paid queue did not reserve last place");
+            var held = Actor(d, 0, worker).Standby;
+            bool accepted = held == Standby.Capacity && d.Apply(0, claim);
+            var view = d.View(0);
+            bool wreckPreserved = held == Standby.Capacity && !accepted &&
+                view.Stock == d.Config.StartAlloy - d.Config.Price(Hull.Worker) &&
+                view.Wrecks.Single().Equals(empty);
+            Require(wreckPreserved, "Paid queue did not reserve last place");
+            Scenario.ObserveOutcome("retake-capacity", new { Blocked = blocked.ToString(), Held = held.ToString(),
+                RetakeAccepted = accepted, WreckPreserved = wreckPreserved, AlloyDebit = d.Config.StartAlloy - view.Stock },
+                casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS occupied release and paid capacity hold preserved the frame and balance");
         }
 
@@ -499,9 +521,12 @@ namespace Crossing
             var d = DeployedMatch(Preset((GridField("startRare"), 100)));
             var heavy = RetakeSite(d, 0, Hull.Heavy);
             d.FrontierDepot(0);
-            Require(RetakeStatus(d, 0, heavy.Worker) == Standby.Research &&
-                !d.Apply(0, new Directive(Maneuver.Recover, heavy.Worker, heavy.HullId, 1)),
-                "Locked siege technology bypassed");
+            var status = RetakeStatus(d, 0, heavy.Worker);
+            bool accepted = status == Standby.Research &&
+                d.Apply(0, new Directive(Maneuver.Recover, heavy.Worker, heavy.HullId, 1));
+            Require(status == Standby.Research && !accepted, "Locked siege technology bypassed");
+            Scenario.ObserveOutcome("retake-siege", new { Status = status.ToString(), Accepted = accepted },
+                casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS qualified depot did not bypass locked siege technology");
         }
 
@@ -520,9 +545,13 @@ namespace Crossing
             d.Step();
             Adjust(d, GridField("capturePercent"), 100);
             Advance(d, 2);
-            var recovered = d.View(0).Units.Single(u => u.Seat == 0 && u.Kind == Hull.Heavy && u.Id != shooter);
-            Require(recovered.Health == 63 && recovered.Rounds == 0 && d.View(0).Rare == 85 &&
-                d.View(0).Stock == d.Config.StartAlloy - 63, "Heavy ammunition, quote rounding or price drift");
+            var view = d.View(0);
+            var recovered = view.Units.Single(u => u.Seat == 0 && u.Kind == Hull.Heavy && u.Id != shooter);
+            Require(recovered.Health == 63 && recovered.Rounds == 0 && view.Rare == 85 &&
+                view.Stock == d.Config.StartAlloy - 63, "Heavy ammunition, quote rounding or price drift");
+            Scenario.ObserveOutcome("retake-paid-heavy", new { recovered.Health, recovered.Rounds,
+                AlloyDebit = d.Config.StartAlloy - view.Stock, RareDebit = d.Config.StartRare - view.Rare },
+                casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS paid Heavy recovery preserved first-contact price and empty magazine");
         }
 
@@ -530,9 +559,14 @@ namespace Crossing
         {
             var d = DeployedMatch(Preset((GridField("startAlloy"), 0)));
             var unfunded = RetakeSite(d, 1, Hull.Patrol);
-            Require(RetakeStatus(d, 1, unfunded.Worker) == Standby.Budget &&
-                !d.Apply(1, new Directive(Maneuver.Recover, unfunded.Worker, unfunded.HullId, 1)) &&
-                d.View(1).Stock == 0 && d.View(1).Wrecks.Single().Reusable, "Unfunded refit held the hull");
+            var status = RetakeStatus(d, 1, unfunded.Worker);
+            bool accepted = status == Standby.Budget &&
+                d.Apply(1, new Directive(Maneuver.Recover, unfunded.Worker, unfunded.HullId, 1));
+            var view = d.View(1);
+            bool reusable = status == Standby.Budget && !accepted && view.Stock == 0 && view.Wrecks.Single().Reusable;
+            Require(reusable, "Unfunded refit held the hull");
+            Scenario.ObserveOutcome("retake-unfunded", new { Status = status.ToString(), Accepted = accepted,
+                view.Stock, WreckReusable = reusable }, casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS unfunded recovery left the hull and balance unchanged");
         }
 
@@ -669,13 +703,18 @@ namespace Crossing
             Require(Panel(v).CanRebuild && RidgeWreckRecovery.Allows(v, rebuild) && d.Apply(seat, rebuild),
                 "Released slot did not restore the funded engineer");
             v = ShelterPacket(d, seat);
+            int refundStock = v.Stock;
             Require(v.Stock == cfg.StartAlloy && Panel(v).Assigned && !Panel(v).CanStrip &&
                 !Panel(v).CanRebuild && !RidgeWreckRecovery.Allows(v, strip) && !d.Apply(seat, strip),
                 "Crew assignment or escrow refund diverged");
             Advance(d, cfg.CaptureTicks);
             v = ShelterPacket(d, seat);
-            Require(v.Stock == 145 && v.Wrecks.Length == 0 && RidgeRecruitment.From(v).Occupied == 12 &&
+            int occupied = RidgeRecruitment.From(v).Occupied;
+            Require(v.Stock == 145 && v.Wrecks.Length == 0 && occupied == 12 &&
                 !RidgeWreckRecovery.Allows(v, rebuild), "Wrong recovery payment, final roster or expired claim");
+            Scenario.ObserveOutcome("retake-recovery", new { Seat = seat, PermitAlloy = booked.PaidAlloy,
+                roster.Housed, roster.Queued, RefundStock = refundStock, FinalStock = v.Stock, Wrecks = v.Wrecks.Length,
+                Occupied = occupied }, casePrefix: RetakeCasePrefix);
             Console.WriteLine($"PASS seat {seat}: mixed recovery selection, sheltered and queued capacity, refund and rebuild");
         }
 
@@ -739,6 +778,7 @@ namespace Crossing
             const int formerLimit = 50, casualties = 260;
             var ids = new int[casualties];
             var rules = Preset((GridField("fog"), 0), (GridField("salvagePercent"), 50));
+            int replayWrecks = 0, firstReportWrecks = 0, secondReportWrecks = 0, afterDeckLoss = 0;
             Scenario.Isolated(() =>
             {
                 var d = DeployedMatch(rules);
@@ -764,9 +804,11 @@ namespace Crossing
                         var replay = RecordedMatch.Read(journal.Capture().Encode(), d.Scale);
                         replay.Verify();
                         var end = replay.Fork(d.Tick, replay.InputCount);
+                        var wrecks = end.View(0).Wrecks;
                         Require(end.SaveState().SequenceEqual(d.SaveState()) &&
-                            end.View(0).Wrecks.Select(w => w.Id).SequenceEqual(ids),
+                            wrecks.Select(w => w.Id).SequenceEqual(ids),
                             "Casualties changed on replay");
+                        replayWrecks = wrecks.Length;
                     }
                     else if (i == formerLimit) RetakeCasualty(d, 0, gun, victim);
                     else Hit();
@@ -782,8 +824,11 @@ namespace Crossing
                 d.Step();
                 byte[] packet = SeatPacket(d.View(0), out var west);
                 var sites = west.Wrecks;
+                var east = ShelterPacket(d, 1).Wrecks;
                 Require(sites.Select(w => w.Id).SequenceEqual(ids) && sites.All(w => w.Amount == 35 && w.Reusable) &&
-                    ShelterPacket(d, 1).Wrecks.SequenceEqual(sites), "Large salvage report omitted or changed a wreck");
+                    east.SequenceEqual(sites), "Large salvage report omitted or changed a wreck");
+                firstReportWrecks = sites.Length;
+                secondReportWrecks = east.Length;
                 var state = d.SaveState();
                 var restored = Duel.RestoreState(state, d.Scale);
                 Require(restored.SaveState().SequenceEqual(state) &&
@@ -793,7 +838,8 @@ namespace Crossing
 
                 d.CutObservedSpans(span);
                 d.Step();
-                Require(d.View(0).Wrecks.Length + d.View(1).Wrecks.Length == 0 &&
+                afterDeckLoss = d.View(0).Wrecks.Length + d.View(1).Wrecks.Length;
+                Require(afterDeckLoss == 0 &&
                     !Duel.RestoreState(d.SaveState(), d.Scale).View(0).Layout.HasWrecks,
                     "A wreck remained on a severed deck");
             }, observeRecording: true);
@@ -806,12 +852,30 @@ namespace Crossing
                 "Missing the small recoverable chassis");
             int worker = Own(recovery, 0, Hull.Worker).Id;
             Order(recovery, 0, Maneuver.Recover, worker, target);
-            Until(recovery, recovery.Config.SalvageTicks + 5 * Duel.Rate, () => recovery.View(0).Salvaged != 0, "Depleted salvage did not arrive");
+            Advance(recovery, recovery.Config.SalvageTicks);
+            var loaded = Actor(recovery, 0, worker);
+            var destination = (X: loaded.TargetX, Y: loaded.TargetY);
+            int receiver = recovery.HarvestSample(worker).Receiver;
+            Require(loaded.State == Work.Return && loaded.Scrap == 2 && loaded.Cargo == 2 &&
+                receiver > 0 && SupplyFace(Actor(recovery, 0, receiver), destination) &&
+                recovery.View(0).Stock == opening.Stock && recovery.View(0).Salvaged == 0,
+                "Depleted chassis did not load two scrap for an actual receiving face without early credit");
+            // An occupied opening can select a different facing lane and
+            // return route. Allow the ordered trip and local arrival time.
+            int travel = OrderedTravelTicks(recovery, 0, worker, destination);
+            Until(recovery, checked(travel + Rate), () => recovery.View(0).Salvaged != 0,
+                "Depleted salvage did not arrive");
             var returned = ShelterPacket(recovery, 0);
-            Require(returned.Wrecks.Length == 0 && !returned.Layout.HasWrecks && returned.Salvaged == 2 &&
+            var delivered = Actor(recovery, 0, worker);
+            Require(At(delivered, destination) && delivered.Scrap == 0 && delivered.Cargo == 0 &&
+                returned.Wrecks.Length == 0 && !returned.Layout.HasWrecks && returned.Salvaged == 2 &&
                 returned.Stock == opening.Stock + 2 && returned.Delivered == 0 &&
                 !recovery.Apply(0, new Directive(Maneuver.Recover, worker, target)),
                 "Depletion left a chassis, duplicated material or retained its target");
+            Scenario.ObserveOutcome("retake-retention", new { ReplayWrecks = replayWrecks,
+                FirstReportWrecks = firstReportWrecks, SecondReportWrecks = secondReportWrecks,
+                AfterDeckLoss = afterDeckLoss, AfterDepletion = returned.Wrecks.Length,
+                DeliveredScrap = returned.Salvaged }, casePrefix: RetakeCasePrefix);
             Console.WriteLine("PASS casualty retention through replay and both reports, malformed reports refused, depletion and deck loss");
         }
 

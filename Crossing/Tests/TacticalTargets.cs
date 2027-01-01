@@ -23,49 +23,64 @@ namespace Crossing
                 foreach(var kind in TacticalNearHulls)
                 {
                     var (d,input)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,kind,"near",0));
+                    object facts;
                     using (Scenario.TimedGameplay(d,$"near-{bank}-{kind}"))
-                        NearFace(d,input);
+                        facts=NearFace(d,input);
+                    ObserveTacticalTarget($"NearFace/seat-{bank}/{kind}",facts);
                     Console.WriteLine($"PASS tactical target seat={bank} near {kind}");
                 }
                 foreach(var kind in TacticalBoundaryHulls)
                     foreach(int margin in new[]{0,1})
                     {
                         var (tower,towerCut)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,kind,"tower",margin));
+                        string boundary=$"seat-{bank}/{kind}/margin-{margin}";
+                        object facts;
                         using (Scenario.TimedGameplay(tower,$"tower-{bank}-{kind}-{margin}"))
-                            StationaryGun(tower,towerCut);
+                            facts=StationaryGun(tower,towerCut);
+                        ObserveTacticalTarget($"StationaryGun/{boundary}",facts);
                         Console.WriteLine($"PASS tactical target seat={bank} tower {kind} margin={margin}");
                         string sweep=TargetBoundaryId(bank,kind,"sweep",margin);
                         if(margin==0)
                         {
                             var (d,input)=Load<TacticalSweepInputs>(sweep);
                             using (Scenario.TimedGameplay(d,sweep+"-player"))
-                                SweepFace(d,input,false);
+                                facts=SweepFace(d,input,false);
+                            ObserveTacticalTarget($"SweepFace/{boundary}/player",facts);
                         }
                         else
                         {
                             var (d,input)=Load<TacticalTargetBoundaryInputs>(sweep);
                             using (Scenario.TimedGameplay(d,sweep+"-player"))
-                                SweepFace(d,SweepInput(input),false);
+                                facts=SweepFace(d,SweepInput(input),false);
+                            ObserveTacticalTarget($"SweepFace/{boundary}/player",facts);
                             Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} player");
                             var (opponent,retry)=Load<TacticalTargetBoundaryInputs>(sweep);
                             using (Scenario.TimedGameplay(opponent,sweep+"-ai"))
-                                SweepFace(opponent,SweepInput(retry),true);
+                                facts=SweepFace(opponent,SweepInput(retry),true);
+                            ObserveTacticalTarget($"SweepFace/{boundary}/AI",facts);
                             Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} AI");
                             continue;
                         }
                         Console.WriteLine($"PASS tactical target seat={bank} sweep {kind} margin={margin} player");
                     }
                 var (turn,carrier)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,Hull.Cradle,"turn",0));
+                object turnFacts;
                 using (Scenario.TimedGameplay(turn,$"turn-{bank}"))
-                    TurnCarrier(turn,carrier);
+                    turnFacts=TurnCarrier(turn,carrier);
+                ObserveTacticalTarget($"TurnCarrier/seat-{bank}",turnFacts);
                 Console.WriteLine($"PASS tactical target seat={bank} turn {carrier.Kind}");
                 var (cancel,cancelCut)=Load<TacticalTargetBoundaryInputs>(TargetBoundaryId(bank,Hull.Worker,"cancel",0));
+                object cancelFacts;
                 using (Scenario.TimedGameplay(cancel,$"cancel-{bank}"))
-                    CancelSweep(cancel,cancelCut);
+                    cancelFacts=CancelSweep(cancel,cancelCut);
+                ObserveTacticalTarget($"CancelSweep/seat-{bank}",cancelFacts);
                 Console.WriteLine($"PASS tactical target seat={bank} cancel {cancelCut.Kind}");
                 Console.WriteLine($"PASS bank {bank} large contact, 1 mm boundary, turning, player and rejected AI sweep, cancellation.");
             }
         }
+
+        private static void ObserveTacticalTarget(string predicate,object facts) =>
+            Scenario.ObserveOutcome($"TacticalTargets/{predicate}",facts,casePrefix:"RIDGE_ROLES.DuelChecks.TacticalTargets");
 
         private static readonly Hull[] TacticalNearHulls={Hull.Procession,Hull.Mover,Hull.Cradle,Hull.Hall,Hull.Clinic,
             Hull.Substation,Hull.Crane,Hull.Radiator,Hull.Workshop};
@@ -248,7 +263,7 @@ namespace Crossing
         private static TacticalSweepInputs SweepInput(TacticalTargetBoundaryInputs input) =>
             new(input.Bank,input.Kind,input.Margin,input.Gun,input.Target,input.X,input.Y,input.Edge);
 
-        private static void NearFace(Duel d,TacticalTargetBoundaryInputs input)
+        private static object NearFace(Duel d,TacticalTargetBoundaryInputs input)
         {
             int bank=input.Bank;
             var kind=input.Kind;
@@ -258,8 +273,9 @@ namespace Crossing
             var before=ShelterPacket(d,other);
             var actor=before.Units.Single(c=>c.Id==gun);
             var enemy=before.Units.Single(c=>c.Id==target);
-            Require(actor.Detail.Deployed && RidgeTargeting.Point(actor,enemy)==(edge,y) &&
-                RidgeTargeting.CanAttack(before,actor,enemy),"Near face unreachable "+kind);
+            bool aimMatchesFace=RidgeTargeting.Point(actor,enemy)==(edge,y);
+            bool canAttack=RidgeTargeting.CanAttack(before,actor,enemy);
+            Require(actor.Detail.Deployed && aimMatchesFace && canAttack,"Near face unreachable "+kind);
             if(RidgeDesigns.Building(kind))
             {
                 Require(before.Layout.Structures.Any(s=>s.Id==target) &&
@@ -267,28 +283,40 @@ namespace Crossing
                     !before.Layout.FireLine(sx,y,2*x-edge,y) &&
                     !before.Layout.FireLine(sx,y,2*x-edge+dir*2000,y),"Sight through "+kind);
             }
-            Require(!d.Apply(other,new Directive(Maneuver.Attack,gun,gun)) &&
-                Actor(d,other,gun).Detail.Deployed,"Rejected attack uprooted a guard");
+            bool selfAttackAccepted=d.Apply(other,new Directive(Maneuver.Attack,gun,gun));
+            bool deployedAfterRejection=Actor(d,other,gun).Detail.Deployed;
+            Require(!selfAttackAccepted && deployedAfterRejection,"Rejected attack uprooted a guard");
             Order(d,other,Maneuver.Attack,gun,target);
-            Require(!Actor(d,other,gun).Detail.Deployed,"Accepted attack retained cover");
+            bool deployedAfterOrder=Actor(d,other,gun).Detail.Deployed;
+            Require(!deployedAfterOrder,"Accepted attack retained cover");
             d.Step();
             var firing=ShelterPacket(d,other);
             var station=firing.Units.Single(c=>c.Id==gun);
             var shot=CompleteGuardStrike(d,other,gun,target);
+            bool impactMatchesFace=(shot.TX,shot.TY)==(edge,y);
             Require((station.X,station.Y)==(sx,y) && station.FiringAt==target &&
-                shot.Damage>0 && shot.TX==edge && shot.TY==y &&
-                ShelterPacket(d,other).Events.Contains(shot),"Aimed at the wrong surface "+kind);
+                shot.Damage>0 && impactMatchesFace,"Aimed at the wrong surface "+kind);
+            bool impactVisible=ShelterPacket(d,other).Events.Contains(shot);
+            Require(impactVisible,"Aimed at the wrong surface "+kind);
+            bool? hiddenImpactSanitized=null;
             if(kind==Hull.Procession)
             {
                 var victim=ShelterPacket(d,bank);
                 var impact=victim.Events.Single(e=>e.Target==target);
-                Require(victim.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.LaunchSerial==0 &&
+                hiddenImpactSanitized=victim.Units.All(c=>c.Id!=gun) && impact.Source==-1 && impact.LaunchSerial==0 &&
                     impact.Tick==shot.Tick && impact.Damage==shot.Damage && impact.X==x && impact.Y==y &&
-                    impact.TX==x && impact.TY==y,"A hidden attacker disclosed the side of a long hull");
+                    impact.TX==x && impact.TY==y;
+                Require(hiddenImpactSanitized==true,"A hidden attacker disclosed the side of a long hull");
             }
+            return new { GunId=actor.Id, GunSeat=actor.Seat, GunKind=actor.Kind.ToString(),
+                TargetId=enemy.Id, TargetSeat=enemy.Seat, TargetKind=enemy.Kind.ToString(),
+                CanAttack=canAttack, SelfAttackAccepted=selfAttackAccepted,
+                DeployedAfterRejection=deployedAfterRejection, DeployedAfterOrder=deployedAfterOrder,
+                shot.Damage, AimMatchesFace=aimMatchesFace, ImpactMatchesFace=impactMatchesFace,
+                ImpactVisible=impactVisible, HiddenImpactSanitized=hiddenImpactSanitized };
         }
 
-        private static void StationaryGun(Duel d,TacticalTargetBoundaryInputs input)
+        private static object StationaryGun(Duel d,TacticalTargetBoundaryInputs input)
         {
             int bank=input.Bank,margin=input.Margin,y=input.Y,edge=input.Edge,gun=input.Gun,target=input.Target;
             var kind=input.Kind;
@@ -298,30 +326,46 @@ namespace Crossing
             var enemy=report.Units.Single(c=>c.Id==target);
             bool legal=margin==0;
             var line=RidgeTargeting.Shot(report,tower,enemy);
-            Require((line.TX,line.TY)==(edge,y) && Math.Abs(line.X-edge)==d.Config.Range(Hull.Tower)+margin &&
-                RidgeTargeting.CanAttack(report,tower,enemy)==legal &&
-                d.Apply(1-bank,new Directive(Maneuver.Attack,gun,target))==legal,
-                $"Tower preview mismatch {kind} at {margin} mm");
+            int distance=Math.Abs(line.X-edge), range=d.Config.Range(Hull.Tower);
+            bool aimMatchesFace=(line.TX,line.TY)==(edge,y);
+            string previewError=$"Tower preview mismatch {kind} at {margin} mm";
+            Require(aimMatchesFace && distance==range+margin,previewError);
+            bool canAttack=RidgeTargeting.CanAttack(report,tower,enemy);
+            Require(canAttack==legal,previewError);
+            bool accepted=d.Apply(1-bank,new Directive(Maneuver.Attack,gun,target));
+            Require(accepted==legal,previewError);
             d.Step();
-            Require(ShelterPacket(d,1-bank).Events.Any(e=>e.Source==gun && e.Target==target && e.TX==edge)==legal,
-                $"Tower shot mismatch {kind} at {margin} mm");
+            bool fired=ShelterPacket(d,1-bank).Events.Any(e=>e.Source==gun && e.Target==target && e.TX==edge);
+            Require(fired==legal,$"Tower shot mismatch {kind} at {margin} mm");
+            return new { GunId=tower.Id, GunSeat=tower.Seat, GunKind=tower.Kind.ToString(),
+                TargetId=enemy.Id, TargetSeat=enemy.Seat, TargetKind=enemy.Kind.ToString(),
+                Margin=Math.Abs(line.X-line.TX)-d.Config.Range(tower.Kind),
+                Distance=distance, Range=range, AimMatchesFace=aimMatchesFace,
+                CanAttack=canAttack, Accepted=accepted, Fired=fired };
         }
 
-        private static void TurnCarrier(Duel d,TacticalTargetBoundaryInputs input)
+        private static object TurnCarrier(Duel d,TacticalTargetBoundaryInputs input)
         {
             int bank=input.Bank,x=input.X,y=input.Y,edge=input.Edge,gun=input.Gun,carrier=input.Target;
             d.Step();
-            Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier),
-                "Guard fired through the empty broadside");
+            bool initiallyQuiet=d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier);
+            Require(initiallyQuiet,"Guard fired through the empty broadside");
             March(d,bank,carrier,(x,y-CarrierTurn));
             d.Step();
             var report=ShelterPacket(d,1-bank);
             var turned=report.Units.Single(c=>c.Id==carrier);
             var firing=report.Units.Single(c=>c.Id==gun);
-            Require(turned.FaceX==0 && firing.FiringAt==carrier && RidgeTargeting.Point(firing,turned)==(edge,y),
+            bool tracksCarrier=firing.FiringAt==carrier;
+            bool aimMatchesFace=RidgeTargeting.Point(firing,turned)==(edge,y);
+            Require(turned.FaceX==0 && tracksCarrier && aimMatchesFace,
                 "Automatic aim did not follow the new broadside");
             var impact=CompleteGuardStrike(d,1-bank,gun,carrier);
-            Require((impact.TX,impact.TY)==(edge,y),"Round missed the turned broadside");
+            bool impactMatchesFace=(impact.TX,impact.TY)==(edge,y);
+            Require(impactMatchesFace,"Round missed the turned broadside");
+            return new { GunId=firing.Id, GunSeat=firing.Seat, GunKind=firing.Kind.ToString(),
+                TargetId=turned.Id, TargetSeat=turned.Seat, TargetKind=turned.Kind.ToString(),
+                InitiallyQuiet=initiallyQuiet, turned.FaceX, TracksCarrier=tracksCarrier,
+                AimMatchesFace=aimMatchesFace, ImpactMatchesFace=impactMatchesFace };
         }
 
         internal sealed record TacticalBroadsideInputs(int Bank,int Ship,int Gun,int X,int Y);
@@ -371,7 +415,8 @@ namespace Crossing
             Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=ship) && !guard.Detail.Deployed,
                 "Guard fired at empty turning space");
             long tx=guard.TargetX-x,ty=guard.TargetY-y;
-            Require(tx*tx+ty*ty>(long)gap*gap,"Pursuit assigned a stand inside turning space");
+            bool goalOutsideTurningSpace=tx*tx+ty*ty>(long)gap*gap;
+            Require(goalOutsideTurningSpace,"Pursuit assigned a stand inside turning space");
             int health=Actor(d,bank,ship).Health;
             bool inside=false;
             void CheckPass()
@@ -394,10 +439,22 @@ namespace Crossing
             {
                 d.Step();
                 CheckPass();
-                if(i%Duel.Rate==0 && Actor(d,bank,ship).Health<health)
+                if(i%Duel.Rate==0)
                 {
-                    Console.WriteLine($"PASS bank {bank}: settled broadside, clear pursuit and actual Patrol hit");
-                    return;
+                    var struck=Actor(d,bank,ship);
+                    int damage=health-struck.Health;
+                    if(damage>0)
+                    {
+                        var firing=Actor(d,1-bank,gun);
+                        using (Scenario.TimingVerification())
+                            ObserveTacticalTarget($"Broadside/seat-{bank}",new {
+                                GunId=firing.Id, GunSeat=firing.Seat, GunKind=firing.Kind.ToString(),
+                                TargetId=struck.Id, TargetSeat=struck.Seat, TargetKind=struck.Kind.ToString(),
+                                Damage=damage, DamageObservedTick=d.Tick,
+                                GoalOutsideTurningSpace=goalOutsideTurningSpace, EnteredTurningSpace=inside });
+                        Console.WriteLine($"PASS bank {bank}: settled broadside, clear pursuit and actual Patrol hit");
+                        return;
+                    }
                 }
             }
             throw new InvalidOperationException($"No legal approach from the side {d.PassageLocation(gun)}");
@@ -468,27 +525,35 @@ namespace Crossing
         private static void RunTacticalSweep(int bank,Hull kind)
         {
             var (d,input)=Scenario.Situation.Load<TacticalSweepInputs>($"tactical-target-sweep-{bank}-{kind.ToString().ToLowerInvariant()}");
-            SweepFace(d,input,true);
+            object facts=SweepFace(d,input,true);
+            using (Scenario.TimingVerification())
+                ObserveTacticalTarget($"SweepFace/seat-{bank}/{kind}/margin-0/AI",facts);
             Console.WriteLine($"PASS bank {bank}: AI approach and legal sweep at {kind} firing boundary");
         }
 
-        private static void SweepFace(Duel d,TacticalSweepInputs input,bool automatic)
+        private static object SweepFace(Duel d,TacticalSweepInputs input,bool automatic)
         {
             int other=1-input.Bank,gun=input.Gun,target=input.Target;
             int x=input.X,y=input.Y,edge=input.Edge,margin=input.Margin;
             var kind=input.Kind;
             var initial=ShelterPacket(d,other);
-            var line=RidgeTargeting.Shot(initial,initial.Units.Single(c=>c.Id==gun),initial.Units.Single(c=>c.Id==target));
-            Require((line.TX,line.TY)==(edge,y) && Math.Abs(line.X-edge)==d.Config.Range(Hull.Eccentric)+margin,
+            var actor=initial.Units.Single(c=>c.Id==gun);
+            var enemy=initial.Units.Single(c=>c.Id==target);
+            var line=RidgeTargeting.Shot(initial,actor,enemy);
+            int distance=Math.Abs(line.X-edge), range=d.Config.Range(Hull.Eccentric);
+            bool aimMatchesFace=(line.TX,line.TY)==(edge,y);
+            Require(aimMatchesFace && distance==range+margin,
                 $"Sweep did not straddle the firing boundary for {kind} at {margin} mm");
             bool legal=margin==0;
+            bool? previewAllowed=null, accepted=null, approachStopped=null;
             if(automatic)
             {
                 d.Step();
                 Order(d,other,Maneuver.Attack,gun,target);
                 Require(Actor(d,other,gun).State==Work.Attack,"Missing approach");
                 d.Think(other);
-                Require((Actor(d,other,gun).State==Work.Idle)==legal,
+                approachStopped=Actor(d,other,gun).State==Work.Idle;
+                Require(approachStopped==legal,
                     $"AI approach changed at {margin} mm from {kind}");
                 if(legal)
                 {
@@ -498,33 +563,54 @@ namespace Crossing
             }
             else
             {
-                var v=initial;
-                var actor=v.Units.Single(c=>c.Id==gun);
-                Require((RidgeActions.Need(v,actor,FieldOp.Sweep,target)=="")==legal &&
-                    d.Apply(other,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,target))==legal,
-                    $"Sweep preview or order at {margin} mm from {kind}");
+                string error=$"Sweep preview or order at {margin} mm from {kind}";
+                previewAllowed=RidgeActions.Need(initial,actor,FieldOp.Sweep,target)=="";
+                Require(previewAllowed==legal,error);
+                accepted=d.Apply(other,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,target));
+                Require(accepted==legal,error);
                 d.Step();
             }
             var report=ShelterPacket(d,other);
             var pass=report.Units.Single(c=>c.Id==gun).Detail;
-            Require((pass.Mode==FieldOp.Sweep)==legal &&
-                (!legal || pass.Target==target && pass.OriginX==x && pass.OriginY==y) &&
-                report.Events.Any(e=>e.Target==target && e.Source==gun && e.TX==edge)==legal,
-                $"Sweep target or pivot at {margin} mm from {kind}, AI={automatic}");
+            bool sweeping=pass.Mode==FieldOp.Sweep;
+            bool? pivotMatchesTarget=legal ? pass.Target==target && pass.OriginX==x && pass.OriginY==y : null;
+            string sweepError=$"Sweep target or pivot at {margin} mm from {kind}, AI={automatic}";
+            Require(sweeping==legal && (!legal || pivotMatchesTarget==true),sweepError);
+            bool fired=report.Events.Any(e=>e.Target==target && e.Source==gun && e.TX==edge);
+            Require(fired==legal,sweepError);
+            return new { GunId=actor.Id, GunSeat=actor.Seat, GunKind=actor.Kind.ToString(),
+                TargetId=enemy.Id, TargetSeat=enemy.Seat, TargetKind=enemy.Kind.ToString(),
+                Margin=Math.Abs(line.X-line.TX)-d.Config.Range(actor.Kind),
+                Distance=distance, Range=range, AimMatchesFace=aimMatchesFace,
+                PreviewAllowed=previewAllowed, Accepted=accepted, ApproachStopped=approachStopped,
+                Sweeping=sweeping, PivotMatchesTarget=pivotMatchesTarget, Fired=fired };
         }
 
-        private static void CancelSweep(Duel d,TacticalTargetBoundaryInputs input)
+        private static object CancelSweep(Duel d,TacticalTargetBoundaryInputs input)
         {
             int bank=input.Bank,gun=input.Gun,one=input.Target,two=input.Extra;
             Order(d,bank,Maneuver.Operate,gun,(int)FieldOp.Sweep,one);
             d.Step();
-            Require(!d.Apply(bank,new Directive(Maneuver.Attack,gun,gun)) &&
-                Actor(d,bank,gun).Detail.Mode==FieldOp.Sweep,"Rejected focus interrupted sweep");
+            bool selfAttackAccepted=d.Apply(bank,new Directive(Maneuver.Attack,gun,gun));
+            var afterRejection=Actor(d,bank,gun);
+            bool sweepAfterRejection=afterRejection.Detail.Mode==FieldOp.Sweep;
+            Require(!selfAttackAccepted && sweepAfterRejection,"Rejected focus interrupted sweep");
+            var originalTarget=Actor(d,1-bank,afterRejection.Detail.Target);
             Order(d,bank,Maneuver.Attack,gun,two);
             var shot=ShelterPacket(d,bank).Units.Single(c=>c.Id==gun);
-            Require(shot.Detail.Mode==FieldOp.None && shot.Detail.Charge>0 && shot.AttackId==two &&
-                !d.Apply(bank,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,one)),
-                "Manual focus kept sweep, skipped cooling or lost target");
+            bool sweepEnded=shot.Detail.Mode==FieldOp.None;
+            bool focusedNewTarget=shot.AttackId==two;
+            const string error="Manual focus kept sweep, skipped cooling or lost target";
+            Require(sweepEnded && shot.Detail.Charge>0 && focusedNewTarget,error);
+            bool restartAccepted=d.Apply(bank,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,one));
+            Require(!restartAccepted,error);
+            var nextTarget=Actor(d,1-bank,shot.AttackId);
+            return new { GunId=shot.Id, GunSeat=shot.Seat, GunKind=shot.Kind.ToString(),
+                TargetId=originalTarget.Id, TargetSeat=originalTarget.Seat, TargetKind=originalTarget.Kind.ToString(),
+                NextTargetId=nextTarget.Id, NextTargetSeat=nextTarget.Seat, NextTargetKind=nextTarget.Kind.ToString(),
+                SelfAttackAccepted=selfAttackAccepted, SweepAfterRejection=sweepAfterRejection,
+                SweepEnded=sweepEnded, shot.Detail.Charge, FocusedNewTarget=focusedNewTarget,
+                RestartAccepted=restartAccepted };
         }
     }
 }

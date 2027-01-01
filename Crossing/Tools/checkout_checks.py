@@ -13,7 +13,9 @@ import sys
 import time
 
 import checks
-from feature_evidence import (FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
+from feature_evidence import (LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
+                              RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, observed_target_case,
+                              FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
@@ -236,44 +238,10 @@ def migrated_case_bindings(catalogue, provider):
     return cases
 
 
-TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
-TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
-LAND_ADMISSION = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
 ACTOR_STATE_ROOT = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
 LAND_EVACUATION = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/shelter-evacuate")
 LAND_PAID_TICKET = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/paid-ticket-private")
 POWER_CUT = re.compile(r"SCENARIOS\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])")
-
-
-def tactical_targets():
-    """Frozen calls in execution order: predicate, ticket, measured span and independent outcome."""
-    for seat in range(2):
-        prefix = f"PASS tactical target seat={seat} "
-        yield (f"Broadside/seat-{seat}", f".Broadside.{seat}", None,
-               f"PASS bank {seat}: settled broadside, clear pursuit and actual Patrol hit")
-        for hull in ("Procession", "Mover", "Cradle", "Hall", "Clinic", "Substation", "Crane", "Radiator", "Workshop"):
-            yield f"NearFace/seat-{seat}/{hull}", "", f"near-{seat}-{hull}", prefix + f"near {hull}"
-        for hull in ("Procession", "Hall"):
-            for margin in (0, 1):
-                part = f"seat-{seat}/{hull}/margin-{margin}"
-                yield (f"StationaryGun/{part}", "", f"tower-{seat}-{hull}-{margin}",
-                       prefix + f"tower {hull} margin={margin}")
-                for actor in ("player", "AI"):
-                    predicate = f"SweepFace/{part}/{actor}"
-                    if actor == "AI" and not margin:
-                        yield (predicate, f".Sweep.{seat}.{hull}", None,
-                               f"PASS bank {seat}: AI approach and legal sweep at {hull} firing boundary")
-                    else:
-                        edge = "-1" if margin else ""
-                        yield (predicate, "", f"tactical-target-sweep-{seat}-{hull.lower()}{edge}-{actor.lower()}",
-                               prefix + f"sweep {hull} margin={margin} {actor}")
-        yield f"TurnCarrier/seat-{seat}", "", f"turn-{seat}", prefix + "turn Cradle"
-        yield f"CancelSweep/seat-{seat}", "", f"cancel-{seat}", prefix + "cancel Worker"
-
-
-TACTICAL_TARGETS = {"TacticalTargets/" + pred: (TACTICAL_GROUP + suffix, span, outcome)
-                    for pred, suffix, span, outcome in tactical_targets()}
-TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTICAL_TARGETS.items() if span}
 
 
 STANDING_CONTRACTS = {STANDING_PREFIX + suffix: ((FOCUS_GAMEPLAY_ROOT, f"StandingChecks/{predicate}"), spans)
@@ -399,26 +367,6 @@ ACTIVE_ROSTER_BINDINGS = {
     **ACTIVE_ROSTER_SHORT,
 }
 ACTIVE_ROSTER_PAID = (ACTIVE_ROSTER_ROOT, "paid-watch-damage-window")
-ACTIVE_ROSTER_FRESH = "ACTIVE_ROSTER.FreshWatch.2"
-
-
-REVIEWED_RETAKE_OUTCOMES = {
-    "RetakeChecks.RETAKE_PRESSURE": "PASS casualty retention through replay and both reports, malformed reports refused, depletion and deck loss",
-    "RetakeChecks.CONTEST_FIRST": "PASS seat 0: private recovery race, interruption, exact payment and second destruction",
-    "RetakeChecks.CONTEST_SECOND": "PASS seat 1: private recovery race, interruption, exact payment and second destruction",
-    "RetakeChecks.RETAKE_RACE": "PASS stripping prevented assembly and paid eight alloy once after local unloading",
-    "RetakeChecks.RETAKE_CAP": "PASS occupied release and paid capacity hold preserved the frame and balance",
-    "RetakeChecks.RETAKE_SIEGE": "PASS qualified depot did not bypass locked siege technology",
-    "RetakeChecks.RETAKE_HEAVY": "PASS paid Heavy recovery preserved first-contact price and empty magazine",
-    "RetakeChecks.RETAKE_CASH": "PASS unfunded recovery left the hull and balance unchanged",
-    "RetakeChecks.RECOVERY_FIRST": "PASS seat 0: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
-    "RetakeChecks.RECOVERY_SECOND": "PASS seat 1: mixed recovery selection, sheltered and queued capacity, refund and rebuild",
-}
-for bank, seat in (("FIRST", 0), ("SECOND", 1)):
-    for phase, interrupted in (("INTERRUPTED", True), ("COMMITTED", False)):
-        REVIEWED_RETAKE_OUTCOMES[f"RetakeChecks.REFIT_{bank}_{phase}"] = (
-            f"PASS recovered Heavy on seat {seat}, interrupted={interrupted}, one debit, no ammunition, delayed hit")
-
 SHORT_RETAKE_CASES = {"RETAKE_CAP", "RETAKE_SIEGE", "RETAKE_HEAVY", "RETAKE_CASH"}
 
 
@@ -530,7 +478,7 @@ def reviewed_gameplay(catalogue, admissions):
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
     cases = mapped + fixed + additional + whole
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
-    retake_owners = REVIEWED_RETAKE_OUTCOMES.keys()
+    retake_owners = RETAKE_OWNERS
     retake_roots = {f"case:public/RETAKE/{owner}" for owner in retake_owners}
     routes = {row[0]: row for row in catalogue["managedRoutes"]}
     workspace.require(retake_roots.isdisjoint(frozen), "Supplemental Retake routes cannot replace frozen routes")
@@ -765,7 +713,7 @@ def reviewed_gameplay(catalogue, admissions):
     tactical = {name: kind for root, name, kind in additional
                 if root == TACTICAL_ROOT and name.startswith("TacticalTargets/")}
     workspace.require(tactical == {name: short if span else eligible
-                                   for name, (_, span, _) in TACTICAL_TARGETS.items()},
+                                   for name, (_, span) in TACTICAL_TARGETS.items()},
                       "Missing or reclassified original tactical target")
     for selector, predicates in predicates_by_selector.items():
         arm = re.fullmatch(r"[A-Z_]+\.DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", selector)
@@ -1076,48 +1024,9 @@ def verify_reviewed_probe_outcomes(path, selector, expected=None):
     if (selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
             or selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES
             or selector in STANDING_CONTRACTS or selector in ENDINGS_SPANS
-            or observed_span_case(selector)):
+            or selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS
+            or observed_span_case(selector) or observed_target_case(selector)):
         require_case_result(path, selector, expected)
-        return
-    suffix = selector.partition(".")[2]
-    denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
-    if denial:
-        prefix = ("PASS denial ", "PASS DuelChecks.FactionDenial.")
-        expected = []
-        for friend in (False, True):
-            label = rf"PASS denial seat={denial[2]} plan=[1-9][0-9]* friend={friend} rate="
-            expected.append(label + rf"10/10 start=[0-9]+ plans=[0-9]+ shots={0 if friend else 3} "
-                            rf"warning={'0' if friend else '[1-9][0-9]*'} open={friend} at [1-9][0-9]*")
-            expected.extend(label + f"{rate}/10 archive matched 10/10" for rate in (37, 80))
-        expected.append(re.escape(f"PASS {suffix} paid field deck, continuous AI denial and friendly veto, Watch 1x/3.7x/8x"))
-    elif selector == TACTICAL_GROUP or selector.startswith(TACTICAL_GROUP + "."):
-        prefix = ("PASS tactical target seat=",) if selector == TACTICAL_GROUP else ("PASS bank ",)
-        expected = tuple(re.escape(outcome) for ticket, _, outcome in TACTICAL_TARGETS.values() if ticket == selector)
-        workspace.require(expected, f"Unrecognised tactical target {selector}")
-    elif selector == LAND_ADMISSION:
-        prefix = ("RECORDED DuelChecks.ActorStateChecks.",)
-        expected = (re.escape("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged"),)
-    elif selector in (ACTIVE_ROSTER_FRESH, "ACTIVE_ROSTER.FreshWatch.8"):
-        seats = selector.rsplit(".", 1)[1]
-        prefix = ("PASS positive damage ", "PASS staged 100 mobile actors, ")
-        fresh = rf"PASS staged 100 mobile actors, {seats} AI seats, tick 1 to 4, " + (
-            r"movement, damage, private reports, replay and worker [0-9A-F]{64}")
-        paid = r"PASS positive damage [1-9][0-9]* after 62 ticks and repair-only rejection\."
-        expected = (paid, fresh) if selector == ACTIVE_ROSTER_FRESH else (fresh,)
-    elif selector.startswith("RETAKE.") and suffix in REVIEWED_RETAKE_OUTCOMES:
-        prefix = ("PASS seat ", "PASS stripping prevented assembly", "PASS occupied release",
-                  "PASS qualified depot", "PASS paid Heavy recovery", "PASS unfunded recovery",
-                  "PASS recovered Heavy", "PASS casualty retention", "PASS visible wreck pool")
-        expected = (re.escape(REVIEWED_RETAKE_OUTCOMES[suffix]),)
-    else:
-        return
-    witnesses = [line for line in path.read_text().splitlines() if line.startswith(prefix)]
-    workspace.require(len(witnesses) == len(expected) and all(
-        re.fullmatch(pattern, line) for line, pattern in zip(witnesses, expected)),
-        f"Missing or changed original probe outcomes for {selector}")
-    if denial:
-        plans = re.findall(r" plan=([0-9]+) ", "\n".join(witnesses))
-        workspace.require(len(plans) == 6 and len(set(plans)) == 1, f"Changed denial planning interval for {selector}")
 
 
 def order_batch_timing(outcomes):

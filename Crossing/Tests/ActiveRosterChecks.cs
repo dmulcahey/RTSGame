@@ -1278,11 +1278,14 @@ namespace Crossing
             return true;
         }
 
+        private const string FreshWatchOutcomePrefix="ACTIVE_ROSTER.FreshWatch.";
+
         private static void WatchDamageWindow(RecordedMatch original,int active,int seats)
         {
             // The short contested shot crosses on the first sweep after
             // launch. Age the impact itself through the complete cue window.
             const int ticks=BattleEvent.RetentionTicks+2;
+            long? repairOnlyDamage=null;
             foreach(bool fire in new[]{false,true})
             {
                 var game=original.Fork(original.StartTick,0);
@@ -1324,6 +1327,7 @@ namespace Crossing
                 {
                     RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),
                         "a moving repair-only roster as combat");
+                    repairOnlyDamage=game.WatchDamage;
                     continue;
                 }
                 var control=RidgeWatchWorkload.Read(bytes,active,seats,ticks);
@@ -1336,10 +1340,20 @@ namespace Crossing
                     Require(live.PollLive(1)>0,"Stalled long workload control.");
                 }
                 control.Validate(live,journal,out var activity);
+                var finalCues=live.Observe(RidgeWatch.All).Events;
                 Require(control.Damage==hit && live.WorkloadDamage==hit &&
-                    activity.Combat>0 &&
-                    live.Observe(RidgeWatch.All).Events.All(e=>e.Damage==0),
+                    activity.Combat>0 && finalCues.All(e=>e.Damage==0),
                     "A combat hit expired from workload evidence.");
+                Scenario.ObserveOutcome("paid-watch-damage-window",new
+                {
+                    Ticks=live.Tick-opening.Tick,
+                    Damage=hit,
+                    WorkerDamage=live.WorkloadDamage,
+                    CombatActors=activity.Combat,
+                    RemainingCueDamage=finalCues.Sum(e=>(long)e.Damage),
+                    RepairOnlyDamage=repairOnlyDamage,
+                    RepairOnlyRejected=repairOnlyDamage.HasValue
+                },casePrefix:FreshWatchOutcomePrefix);
                 Console.WriteLine($"PASS positive damage {hit} after {ticks} ticks and repair-only rejection.");
             }
         }
@@ -2803,8 +2817,10 @@ namespace Crossing
             Require(replay.Encode().SequenceEqual(bytes),"Fresh worker changed AI inputs or authoritative state.");
             var full=end.WatchReport(RidgeWatch.All);
             string observed=workload.FullDigest(after);
-            Require(observed==workload.FullDigest(full) && workload.Moved(after)>0 &&
-                workload.EventDelta(after)>0 && workload.Mobile(after)>=workload.Moved(after) &&
+            var moved=workload.Moved(after);
+            var eventDelta=workload.EventDelta(after);
+            Require(observed==workload.FullDigest(full) && moved>0 &&
+                eventDelta>0 && workload.Mobile(after)>=moved &&
                 workload.Damage==after.Events.Where(e=>e.Tick>initial.Tick).Sum(e=>(long)e.Damage) &&
                 watch.WorkloadDamage==workload.Damage,
                 "Full worker observation diverged or is idle.");
@@ -2814,9 +2830,26 @@ namespace Crossing
             Require(observed!=workload.FullDigest(incomplete) &&
                 observed!=workload.FullDigest(full.WithEvents(Array.Empty<BattleEvent>())),
                 "Full digest accepted missing contacts or events.");
+            int privateReports=0;
             for(int seat=0;seat<participants;seat++)
+            {
                 Require(SeatPacket(watch.Observe(seat)).SequenceEqual(SeatPacket(end.View(seat))),
                     $"Private worker report diverged on seat {seat}.");
+                privateReports++;
+            }
+            Scenario.ObserveOutcome($"fresh-worker-and-private-history/{participants}",new
+            {
+                Mobiles=crews.Count,
+                Seats=watch.SeatCount,
+                Start=initial.Tick,
+                End=after.Tick,
+                Moved=moved,
+                Damage=watch.WorkloadDamage,
+                EventDelta=eventDelta,
+                PrivateReports=privateReports,
+                SourceFingerprint=history.FinalFingerprint,
+                ReplayFingerprint=replay.FinalFingerprint
+            },casePrefix:FreshWatchOutcomePrefix);
             Console.WriteLine($"PASS staged {active} mobile actors, {participants} AI seats, tick {history.StartTick} to {after.Tick}, " +
                 $"movement, damage, private reports, replay and worker {history.FinalFingerprint}");
         }

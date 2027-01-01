@@ -729,10 +729,17 @@ namespace Crossing
             Order(d,1,Maneuver.Train,custodianHome,(int)Hull.Worker);
             var paid=Actor(d,1,custodianHome).Jobs.Single();
             var restored=d.CheckSavedTrainingAdmission(custodianHome);
-            Require(Actor(restored,1,custodianHome).Jobs.Single().Equals(paid) &&
-                restored.View(1).Stock==alloy-d.Config.Price(Hull.Worker) &&
-                restored.View(0).Units.All(u=>u.Id!=custodianHome || u.Jobs.Length==0),
+            bool sameTicket=Actor(restored,1,custodianHome).Jobs.Single().Equals(paid);
+            bool privateJobs=restored.View(0).Units.All(u=>u.Id!=custodianHome || u.Jobs.Length==0);
+            int debit=alloy-restored.View(1).Stock;
+            Require(sameTicket && debit==d.Config.Price(Hull.Worker) && privateJobs,
                 "Saved HQ did not preserve the exact owned, paid worker ticket");
+            using var verify=Scenario.TimingVerification();
+            Scenario.ObserveOutcome("evacuation-and-paid-ticket",new
+            {
+                Cargo=Actor(d,0,worker).Cargo, d.View(0).Evacuated,
+                TicketRestored=sameTicket, Private=privateJobs, Debit=debit, Price=d.Config.Price(Hull.Worker)
+            },casePrefix:"SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission");
         }
 
         private static void CheckActorRetunedRefund()

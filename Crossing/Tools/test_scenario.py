@@ -215,22 +215,110 @@ class Batches(unittest.TestCase):
             job = dict(key=key, ticket="A" * 64)
             markers = f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {job['ticket']}\n"
             line = "RECORDED RetakeChecks.CONTEST_FIRST 1 verified, 1 staged\n"
+            facts = dict(Seat=0, AlloyDebit=35, RivalAlloyDebit=0, ClaimPrivate=True,
+                         InterruptedWithoutDebit=True, WreckAmount=17, CrewMembers=2)
+            observation = dict(Schema=1, CaseId=key, Name="retake-contest", Facts=facts)
+            timing = self.timing_marker(key) if suite == "RETAKE" else ""
 
-            def read(declaration):
-                part.write_text(declaration + markers)
+            def read(declaration, evidence=observation):
+                typed = ("SCENARIO_OBSERVATION " + json.dumps(evidence) + "\n"
+                         if suite == "RETAKE" and evidence is not None else "")
+                part.write_text(declaration + typed + timing + markers)
                 return scenario.family_log(part, job, 0, scenario.digest(part))
 
             for missing in ("", line):
                 with self.assertRaisesRegex(ValueError, "recovery history"):
                     read(missing)
             (completed / "a.rcm").write_bytes(b"control")
-            read(line)
+            result, _ = read(line)
+            self.assertEqual(result["pass_lines"], int(suite == "RETAKE"))
+            if suite == "RETAKE":
+                with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+                    read(line, None)
+                with self.assertRaisesRegex(ValueError, "Invalid ClaimPrivate observation"):
+                    read(line, dict(observation, Facts=dict(facts, ClaimPrivate=False)))
             for invalid in ("", line * 2, line.replace("FIRST", "SECOND"), line.replace("1 staged", "0 staged")):
                 with self.assertRaisesRegex(ValueError, "recovery history"):
                     read(invalid)
             (completed / "b.rcm").write_bytes(b"substitution")
             with self.assertRaisesRegex(ValueError, "recovery history"):
                 read(line)
+
+    def test_land_admission_family_requires_one_retained_staged_history(self):
+        key = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
+        part = self.root / "output.log"
+        completed = self.root / "records/simulator/completed"
+        completed.mkdir(parents=True)
+        record = completed / "land.rcm"
+        declaration = "RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged\n"
+        facts = dict(Cargo=3, Evacuated=1, TicketRestored=True, Private=True, Debit=30, Price=30)
+        observation = dict(Schema=1, CaseId=key, Name="evacuation-and-paid-ticket", Facts=facts)
+        ticket = "A" * 64
+        markers = self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {ticket}\n"
+
+        def read(recorded, prose=""):
+            part.write_text(prose + "SCENARIO_OBSERVATION " + json.dumps(observation) + "\n" + recorded + markers)
+            return scenario.family_log(part, dict(key=key, ticket=ticket), 0, scenario.digest(part))
+
+        with self.assertRaisesRegex(ValueError, "staged land history"):
+            read(declaration, "PASS old wording\n")
+        record.write_bytes(b"land")
+        original, assertions = read(declaration)
+        self.assertEqual(original["pass_lines"], 1)
+        self.assertEqual(read(declaration, "PASS new wording\n")[1], assertions)
+        for missing in ("", declaration.replace("1 staged", "0 staged")):
+            with self.assertRaisesRegex(ValueError, "staged land history"):
+                read(missing, "PASS old wording\n")
+        (completed / "extra.rcm").write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "staged land history"):
+            read(declaration)
+
+    def test_faction_denial_family_binds_each_rate_to_retained_continuations(self):
+        key = "SCENARIOS.DuelChecks.FactionDenial.Normal.0"
+        ticket = "A" * 64
+        part = self.root / "output.log"
+        completed = self.root / "records/simulator/completed"
+        completed.mkdir(parents=True)
+        hostile = [completed / f"hostile-{index}.rcm" for index in range(3)]
+        friendly = [completed / f"friendly-{index}.rcm" for index in range(3)]
+        setup = [completed / f"setup-{index}.rcm" for index in range(3)]
+        for path in hostile:
+            path.write_bytes(b"hostile")
+        for path in friendly:
+            path.write_bytes(b"friendly")
+        for path in setup:
+            path.write_bytes(path.name.encode())
+        hostile_digest = scenario.digest(hostile[0]).upper()
+        friendly_digest = scenario.digest(friendly[0]).upper()
+        setup_digest = scenario.digest(setup[0]).upper()
+        declaration = "RECORDED DuelChecks.FactionDenial.Normal.0 9 verified, 9 staged\n"
+        markers = self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {ticket}\n"
+
+        def read(archive=hostile_digest, prose="", recorded=declaration):
+            rows = []
+            for mode, digest in (("hostile", archive), ("friendly", friendly_digest)):
+                friend = mode == "friendly"
+                for rate in (10, 37, 80):
+                    transition = dict(Start=121, Plans=1, Shots=0 if friend else 3,
+                                      Warning=0 if friend else 146, Open=friend, End=176)
+                    facts = dict(Seat=0, Plan=60, Friend=friend, Rate=rate,
+                                 Archive=digest, Transition=transition if rate == 10 else None)
+                    row = dict(Schema=1, CaseId=key, Name=f"denial/{mode}-{rate}", Facts=facts)
+                    rows.append("SCENARIO_OBSERVATION " + json.dumps(row) + "\n")
+            part.write_text(prose + "".join(rows) + recorded + markers)
+            return scenario.family_log(part, dict(key=key, ticket=ticket), 0, scenario.digest(part))
+
+        original, assertions = read()
+        self.assertEqual(original["pass_lines"], 1)
+        self.assertEqual(read(prose="Different explanatory text\n")[1], assertions)
+        for substitute in ("B" * 64, setup_digest):
+            with self.assertRaisesRegex(ValueError, "Unbound denial continuation"):
+                read(substitute)
+        with self.assertRaisesRegex(ValueError, "denial histories"):
+            read(recorded="")
+        hostile[2].write_bytes(b"substituted")
+        with self.assertRaisesRegex(ValueError, "Unbound denial continuation"):
+            read()
 
     def test_fixture_worker_freezes_each_input_and_refuses_links(self):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
@@ -1603,12 +1691,12 @@ class Batches(unittest.TestCase):
     def test_named_span_totals_require_each_measured_transition_once(self):
         # Two assertions can share a restored world. Reusing the whole case
         # rate for each one would hide the slow transition.
-        key = "RIDGE_ROLES.DuelChecks.TacticalTargets"
+        key = "TEST.SharedSituation"
         report = self.timing_marker(key, SpanCount=2)
         verdict = f"FAMILY {key} passed elapsed_us=12\n"
-        left = dict(Schema=1, CaseId=key, Name="near-0-Scout", LiveUs=2, LiveTicks=1, HeldSteps=0,
+        left = dict(Schema=1, CaseId=key, Name="pickup", LiveUs=2, LiveTicks=1, HeldSteps=0,
                     ActorRows=2, AcceptedOrders=1, RejectedOrders=0)
-        right = dict(left, Name="turn-0", LiveUs=4, HeldSteps=1, ActorRows=4, RejectedOrders=1)
+        right = dict(left, Name="return", LiveUs=4, HeldSteps=1, ActorRows=4, RejectedOrders=1)
 
         def read(rows, header=report, close=verdict):
             path = self.root / "output.log"
@@ -1616,7 +1704,7 @@ class Batches(unittest.TestCase):
             return scenario.case_log(path)[0]["caseMetrics"][0]
 
         valid = read([left, right])
-        self.assertEqual([(s["Name"], s["LiveUs"]) for s in valid["Spans"]], [("near-0-Scout", 2), ("turn-0", 4)])
+        self.assertEqual([(s["Name"], s["LiveUs"]) for s in valid["Spans"]], [("pickup", 2), ("return", 4)])
         for invalid in ([], [left], [left, right, right], [left, dict(right, Name=left["Name"])],
                         [left, dict(right, CaseId=key.lower())], [left, dict(right, LiveTicks=True)],
                         [left, dict(right, LiveUs=6)], [left, dict(right, ActorRows=3)],
