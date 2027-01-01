@@ -2421,22 +2421,54 @@ def compare_situation(dll, args, runtime):
             print(f"Preserved {kind} failure in {evidence}", file=sys.stderr)
 
 
+def verify_scout_geology(files, sources):
+    # Normal execution must bind the same-history companion. Authoring can
+    # consume the original deposit rows while generating new history bindings.
+    from workspace import is_digest, unique
+
+    for source in files:
+        recipe = source.parent.name
+        if source.name != "source.json" or recipe not in ("scout-approach-0", "scout-approach-1"):
+            continue
+        companion = PROJECT / SCENARIO_SOURCES / recipe / "deposits.json"
+        if companion not in sources:
+            raise ValueError(f"Missing recorded scout geology for {recipe}")
+        metadata = json.loads(source.read_bytes(), object_pairs_hook=unique)
+        geology = json.loads(companion.read_bytes(), object_pairs_hook=unique)
+
+        def matches(field, expected):
+            value = geology.get(field)
+            return (isinstance(value, str) and isinstance(expected, str)
+                    and is_digest(expected.lower()) and value.lower() == expected.lower())
+
+        if (not isinstance(metadata, dict) or not isinstance(geology, dict)
+                or geology.get("Source") != f"Tests/Fixtures/Situations/{recipe}/original.rcm"
+                or not matches("HistorySha256", metadata.get("archiveSha256"))
+                or not matches("CheckpointSha256", metadata.get("FinalFingerprint"))
+                or not matches("HistorySha256", digest(source.with_name("original.rcm")))):
+            raise ValueError(f"Stale recorded scout geology for {recipe}")
+
+
 def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None, source_index=None):
     """Freeze only the production helper, rule and fixture inputs consumed by this case."""
     suite = args[1] if args[0] == "suite" else None
     bundle = automatic(args)
     if case_uses_host(args, names, fragment) or bundle and allow_native:
         yield HOST
+    sources = ()
     if suite == "SYNTHETIC_INPUT":
-        yield from scenario_sources([suite], source_index=source_index)
+        sources = tuple(scenario_sources([suite], source_index=source_index))
     elif suite is not None or bundle:
         # Select by the same catalogue keys as the runner. A new family
         # must never need a second opt-in here for its authored inputs.
-        yield from scenario_sources(cases=args, fragment=fragment, source_index=source_index)
+        sources = tuple(scenario_sources(cases=args, fragment=fragment, source_index=source_index))
+    yield from sources
     if suite is not None or bundle:
         if catalogue is None:
             catalogue = situation_catalogue(runtime=True)
-        yield from situation_files(situation_bindings(args, catalogue, fragment))
+        files = tuple(situation_files(situation_bindings(args, catalogue, fragment)))
+        verify_scout_geology(files, sources)
+        yield from files
     # Leave the private bundle's suite resolution to the original verifier.
     if (suite in names and names[suite]["recording"] in ("ManagedDrill", "NativeDrill")
             or bundle and (PROJECT / FIELD_RULES).exists()):

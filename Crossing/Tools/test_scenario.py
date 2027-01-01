@@ -414,6 +414,42 @@ class Batches(unittest.TestCase):
                     private.chmod(0o600)
                     private.write_bytes(b"changed inside worker")
 
+        project = scenario.PROJECT
+        recipe = "scout-approach-1"
+        selector = "RIDGE_ROLES.DuelChecks.ScoutOrders.Approaches.1"
+        self.situation_catalogue(self.root, {selector: [recipe]})
+        self.scenario_sources({selector: {recipe: ["deposits.json"]}})
+        saved = f"Tests/Fixtures/Situations/{recipe}"
+        geology = f"Tests/Fixtures/Scenarios/{recipe}/deposits.json"
+        original_paths = (*sorted((project / saved).iterdir()), project / geology)
+        for original in original_paths:
+            target = self.root / original.relative_to(project)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(original.read_bytes())
+        with patch.object(scenario, "PROJECT", self.root):
+            def scout_inputs():
+                names = {"RIDGE_ROLES": entry("RIDGE_ROLES")}
+                return set(scenario.runtime_files(["suite", "RIDGE_ROLES"], names, False,
+                                                  dict(key=selector, suite="RIDGE_ROLES", resource="native")))
+
+            self.assertEqual(scout_inputs(), {self.root / file.relative_to(project) for file in original_paths})
+            companion = self.root / geology
+            facts = json.loads(companion.read_bytes())
+            for field, replacement in (("HistorySha256", "0" * 64), ("CheckpointSha256", "0" * 64),
+                                       ("Source", f"Tests/Fixtures/Situations/scout-approach-0/original.rcm")):
+                with self.subTest(field=field):
+                    companion.write_text(json.dumps(dict(facts, **{field: replacement})))
+                    with self.assertRaisesRegex(ValueError, "Stale recorded scout geology"):
+                        scout_inputs()
+            companion.write_text(json.dumps(facts))
+            (self.root / saved / "original.rcm").write_bytes(b"substituted recording")
+            with self.assertRaisesRegex(ValueError, "Stale recorded scout geology"):
+                scout_inputs()
+            self.assertEqual(list(scenario.scenario_sources([selector])), [companion])
+            self.scenario_sources({})
+            with self.assertRaisesRegex(ValueError, "Missing recorded scout geology"):
+                scout_inputs()
+
     def test_saved_capture_requires_missing_provisional_and_fresh_external_output(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta", "gamma"]})
         self.scenario_sources({})
