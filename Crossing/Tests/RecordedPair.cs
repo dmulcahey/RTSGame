@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Crossing;
@@ -378,7 +379,6 @@ internal static class RecordedPair
         {
             Scenario.AttachHostEvidence(root.FullName);
             Scenario.AttachHostEvidence(Path.Combine(root.FullName, "controls"));
-            Console.Error.WriteLine("Preserved failed pair at " + root.FullName);
             throw;
         }
         finally
@@ -457,11 +457,36 @@ internal static partial class NetworkChecks
             var rules = rematch ? RoleRules(true) : RidgeConfig.Standard;
             var board = rematch ? RoleBoard() : null;
             var west = rematch ? Side.FarShore : Side.Custodians;
+            var east = rematch ? Side.Custodians : Side.FarShore;
+            var clock = Stopwatch.StartNew();
             using var host = new DuelSession(executable, west, Arena.Ridge, false, "127.0.0.1", rules, board);
-            WaitForLobby(host, "recorded pair lobby");
-            using var guest = DuelSession.Join(rematch ? Side.Custodians : Side.FarShore, host.Invite);
+            ObserveOpening("lobby", () => WaitForLobby(host, "recorded pair lobby"));
+            using var guest = DuelSession.Join(east, host.Invite);
             var links = new[] { host.Link!, guest.Link! };
             DuelView[] Views() => links.Select(l => l.Latest!).ToArray();
+
+            void ObserveOpening(string phase, Action wait, DuelLink? guestLink = null)
+            {
+                long began = clock.ElapsedMilliseconds;
+                try { wait(); }
+                catch
+                {
+                    // This test's stderr is retained with its case output. Read
+                    // link state before disposal closes both connections.
+                    long elapsed = clock.ElapsedMilliseconds;
+                    Console.Error.WriteLine($"RECORDED_PAIR_OPENING round={(rematch ? "rematch" : "default")} " +
+                        $"phase={phase} roundMs={elapsed} phaseMs={elapsed - began}");
+                    Describe("host", west, host.Link);
+                    Describe("guest", east, guestLink);
+                    throw;
+                }
+
+                static void Describe(string role, Side requested, DuelLink? link) =>
+                    Console.Error.WriteLine($"RECORDED_PAIR_OPENING role={role} requested={requested} " +
+                        $"status={link?.Status ?? "not connected"} closed={link?.Closed} " +
+                        $"published={link?.Latest != null} localSurveyMs={link?.OpeningSurveyMs}");
+            }
+
             void Until(Func<DuelView, bool> test, string reason)
             {
                 try { Wait(() => links.All(l => l.Latest != null && test(l.Latest)), reason); }
@@ -476,7 +501,7 @@ internal static partial class NetworkChecks
                     throw;
                 }
             }
-            WaitForOpenings("recorded opening",links);
+            ObserveOpening("first-report", () => WaitForOpenings("recorded opening", links), guest.Link);
             Require(links.All(l=>l.Latest!.Tick==0),"recorded opening moved before consent");
             // The first live packet supplies the complete board. Avoid
             // paying for the unrelated default landscape on this path.
