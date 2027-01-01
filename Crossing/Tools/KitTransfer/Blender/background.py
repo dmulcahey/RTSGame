@@ -48,6 +48,9 @@ def command(script, *args, source=None, binary=None):
             cmd.extend(["-t", workers or "8"])
         if source is not None:
             cmd.append(str(source))
+        # Blender's isolated Python ignores PYTHONDONTWRITEBYTECODE. Disable cache
+        # writes before the trusted entrypoint imports from the source checkout.
+        cmd.extend(["--python-expr", "import sys; sys.dont_write_bytecode = True"])
         yield [*cmd, "--python", str(script), "--", *map(str, args)]
 
 

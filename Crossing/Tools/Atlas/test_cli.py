@@ -357,6 +357,27 @@ class AtlasCommands(unittest.TestCase):
             self.assertFalse(home.exists())
         self.calls.assert_not_called()
 
+    def test_blender_launch_suppresses_bytecode_when_python_ignores_environment(self):
+        stage = self.cases / 'test_stage.py'
+        stage.write_text('VALUE = 7\n')
+        probe = (
+            'import sys; sys.path.insert(0, sys.argv[1]); '
+            'import test_stage; assert test_stage.VALUE == 7'
+        )
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        for driver in (cli['HERE'] / 'preflight.py', cli['BLENDER'] / 'atlas_render.py'):
+            with self.subTest(driver=driver.name), cli['background'].command(driver) as cmd:
+                self.assertIn('--python-expr', cmd)
+                option = cmd.index('--python-expr')
+                self.assertLess(cmd.index('--python-exit-code'), option)
+                self.assertLess(option, cmd.index('--python'))
+                self.assertNotIn('--python-use-system-env', cmd)
+                subprocess.run([sys.executable, '-I', '-c', cmd[option + 1] + '; ' + probe,
+                                str(self.cases)], env=env, check=True)
+                self.assertFalse((self.cases / '__pycache__').exists())
+        subprocess.run([sys.executable, '-I', '-c', probe, str(self.cases)], env=env, check=True)
+        self.assertTrue(any((self.cases / '__pycache__').glob('test_stage.*.pyc')))
+
     def test_stage_readers_execute_only_the_planned_bytes(self):
         stage = self.root/'stage'
         witness = self.root/'callback.txt'

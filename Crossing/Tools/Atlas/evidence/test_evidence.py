@@ -11,7 +11,7 @@ class Ledger(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name)
+        self.root=Path(temp.name).resolve(strict=True)
         e.init(self.root,"A","v1")
         self.contract=self.root/"contract.json"
         self.c=json.loads(self.contract.read_text())
