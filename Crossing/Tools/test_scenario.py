@@ -207,12 +207,28 @@ class Batches(unittest.TestCase):
 
         original, seal = outcome("PASS previous wording\n" + observation() + end)
         for prose in ("", "A worker returned\n", "PASS new words\nPASS another line\n"):
-            actual, fresh = outcome(prose + observation() + end)
+            actual, fresh = outcome(prose + observation() + end + "PASS rewritten footer\n")
             self.assertEqual(actual, original)
             self.assertEqual(fresh["pass_lines"], 1)
             self.assertNotEqual(seal["log"], fresh["log"])
             with self.assertRaisesRegex(ValueError, "Changed case log"):
                 scenario.check_case_log(path, dict(seal, status=0))
+            with self.assertRaisesRegex(ValueError, "Changed check family log"):
+                scenario.family_log(path, job, 0, seal["log"])
+        foreign = "PASS foreign witness\nFAMILY LEGACY.Unmigrated passed elapsed_us=3\n"
+        valid = observation() + end
+        for text in (foreign + valid, valid + foreign, valid.replace(f"FAMILY {key} ", "FAMILY LEGACY.Unmigrated ")):
+            path.write_text(text)
+            for status in (0, 1):
+                with self.subTest(text=text, status=status), self.assertRaisesRegex(ValueError, "Foreign executable case"):
+                    scenario.family_log(path, job, status, scenario.digest(path))
+        path.write_text(valid + f"FAMILY {key} passed elapsed_us=3\n")
+        with self.assertRaisesRegex(ValueError, "Missing or duplicate executable case result"):
+            scenario.family_log(path, job, 0, scenario.digest(path))
+        failure = "RECORDED failed witness 0 verified, 0 staged"
+        path.write_text("FAIL before family completion\n" + failure + "\n")
+        failed, _ = scenario.family_log(path, job, 1, scenario.digest(path))
+        self.assertEqual(failed["recorded"], [failure])
         with self.assertRaisesRegex(ValueError, "Missing"):
             outcome(end)
         self.assertNotEqual(outcome(observation(Facts=dict(Patrol=5, Paid=93, Tick=40)) + end)[0], original)

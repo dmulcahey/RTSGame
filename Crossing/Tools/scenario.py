@@ -3407,6 +3407,8 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
                 cases.append(line.rstrip())
     if checksum.hexdigest() != expected:
         raise ValueError("Changed check family log")
+    if any(owner != key for owner, _ in boundaries):
+        raise ValueError("Foreign executable case result in check family log")
     if not status and (len(cases) != 1 or
             not re.fullmatch(b"FAMILY " + re.escape(key.encode()) + rb" passed elapsed_us=[0-9]+", cases[0])):
         raise ValueError("Missing or duplicate executable case result")
