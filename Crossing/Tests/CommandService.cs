@@ -109,13 +109,19 @@ namespace Crossing
                     Console.WriteLine($"PASS seat {seat} {faction} default, visible support shot, unsafe hold, interruption, single 65 reconstruction and release");
                 }
                 // A ten-unit deposit pays 8 + 2 only after two traversals.
-                var empty=Preset((GridField("worksStock"),10),(GridField("worksSeat"),30),
+                // The opening can sit on ordinary or prime geology.
+                const int reserve=10;
+                var empty=Preset((GridField("worksStock"),reserve),(GridField("worksPrime"),reserve),
+                    (GridField("worksSeat"),30),
                     (GridField("alloyLoad"),8),
                     (GridField("startAlloy"),0),(GridField("startingWorkers"),1));
                 var ore=Fresh(Side.FarShore,empty);
                 int worker=Own(ore,seat,Hull.Worker).Id;
                 Order(ore,seat,Maneuver.Found,0,1);Advance(ore,30);
-                var source=ore.View(seat).HomeWorks.Ore(board,seat);
+                var commissioned=ore.View(seat).HomeWorks;
+                Require(commissioned.Online && commissioned.Rack==reserve,
+                    $"Seat {seat} courier requires an online {reserve}-unit rack, got {commissioned.Phase}/{commissioned.Rack}");
+                var source=commissioned.Ore(board,seat);
                 ore.StageReach(worker,(source.X,source.Y+1000));
                 ore.AskToFound(seat);
                 Require(ore.View(seat).HomeWorks.Builder==worker && Actor(ore,seat,worker).State==Work.Commission,
@@ -127,12 +133,15 @@ namespace Crossing
                     ore.AskToFound(seat);
                     var v=ShelterPacket(ore,seat);
                     Require(v.Stock==balance && v.Delivered==balance && v.HomeWorks.Builder==worker &&
-                        v.HomeWorks.Rack==10-balance-amount,"Unpaid cargo was stolen or sold early");
+                        v.HomeWorks.Rack==reserve-balance-amount,
+                        $"Unpaid cargo was stolen or sold early: seat {seat}, stock {v.Stock}/{balance}, " +
+                        $"delivered {v.Delivered}/{balance}, builder {v.HomeWorks.Builder}/{worker}, " +
+                        $"rack {v.HomeWorks.Rack}/{reserve-balance-amount}");
                     Until(ore,395,()=>ore.View(seat).Stock==balance+amount,"No physical delivery");
                 }
                 ore.AskToFound(seat);
                 var end=ore.View(seat);
-                Require(end.Stock==10 && end.Delivered==10 && end.HomeWorks.Rack==0 && end.HomeWorks.Builder==0,
+                Require(end.Stock==reserve && end.Delivered==reserve && end.HomeWorks.Rack==0 && end.HomeWorks.Builder==0,
                     "Exhausted northern work was repeated");
                 Console.WriteLine($"PASS seat {seat} commissioned courier 8 + 2 at door, no remote credit, no refill");
             }
