@@ -1,5 +1,6 @@
 """Focused offline discovery and owned Pipeline result controls."""
 from pathlib import Path
+import contextlib
 import io
 import json
 import os
@@ -338,13 +339,23 @@ class Discovery(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Git with Xcode helpers")
     def test_source_preserves_apple_git(self):
-        with patch.dict(os.environ):
-            os.environ.pop("GIT_BIN", None)
-            os.environ.pop("GIT_EXEC_PATH", None)
-            os.environ["PATH"] = str(toolchain.tools_root() / "bin") + ":" + os.environ["PATH"]
+        # Without HOME, CLI state paths resolve against the working directory.
+        # Probe from an empty owned folder so any write lands there, never in
+        # the checkout or an account, and must leave it empty.
+        tools = toolchain.tools_root()
+        kept = {"PATH": str(tools / "bin") + ":" + os.environ["PATH"]}
+        if "CROSSING_TOOLS" in os.environ:
+            kept["CROSSING_TOOLS"] = os.environ["CROSSING_TOOLS"]
+        with patch.dict(os.environ, kept, clear=True), contextlib.chdir(self.root):
+            before = sorted(self.root.rglob("*"))
             result = toolchain.resolve("source")
+            self.assertFalse((self.root / ".local/state/gh/device-id").exists(),
+                             "GitHub CLI version probe wrote its device identifier")
+            self.assertEqual(sorted(self.root.rglob("*")), before)
         self.assertEqual(result["paths"]["git"], "/usr/bin/git")
         self.assertTrue(os.access(result["paths"]["git_helper"], os.X_OK))
+        self.assertRegex(result["versions"]["git"], r"^git version \d")
+        self.assertRegex(result["versions"]["gh"], r"^gh version \d")
 
     def test_browser_lock(self):
         module = self.root / "node_modules/playwright"

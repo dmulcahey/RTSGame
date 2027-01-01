@@ -17,6 +17,9 @@ OPERATIONS = ("scenario", "check", "host", "native", "editor", "pipeline", "pref
               "blender", "atlas", "browser", "profile", "media", "sign", "source", "uv")
 CLI_ENV = dict(UNITY_NO_UPDATE_CHECK="1", UNITY_NO_CRASH_REPORT="1", DO_NOT_TRACK="1",
                UNITY_NO_CLI_INVOKED_TELEMETRY="1", UNITY_NON_INTERACTIVE="1", UNITY_NO_BANNER="1")
+# GitHub CLI telemetry writes .local/state/gh/device-id even for --version.
+# Without HOME that path is relative to the caller's working directory.
+GH_ENV = dict(GH_NO_UPDATE_NOTIFIER="1", GH_TELEMETRY="disabled")
 
 EDITOR_OFFLINE = '''(version 1)
 (allow default)
@@ -337,7 +340,8 @@ def resolve(operation, project=PROJECT, assemblies=None):
                  "source": ("gh", "bash")}.get(operation, ()):
         paths[name] = executable(name, name.upper() + "_BIN", tools / "bin" / name)
         if operation in ("source", "media"):
-            versions[name] = run(paths[name], "-version" if operation == "media" else "--version", GH_NO_UPDATE_NOTIFIER="1").splitlines()[0]
+            versions[name] = run(paths[name], "-version" if operation == "media" else "--version",
+                                 **(GH_ENV if name == "gh" else {})).splitlines()[0]
     return dict(operation=operation, project=str(project), architecture=platform.machine(),
                 paths={key: str(value) for key, value in paths.items()}, versions=versions)
 
