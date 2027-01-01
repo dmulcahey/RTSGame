@@ -6,6 +6,8 @@ A two-bank map, a vector, an animation phase and a host's explicit paired mode
 are not participant limits. Behavioral coverage belongs to the match suites.
 """
 from collections import defaultdict
+import hashlib
+from pathlib import Path
 import re
 
 
@@ -175,31 +177,69 @@ def fixture_outcomes(name, text):
             yield f"{name}:{source.count(chr(10), 0, start) + 1} ambiguous draw in fixture (use RidgeOutcome)"
 
 
-def check(project, extra=()):
+def source_kind(name):
+    parts = name.parts
+    if name.suffix != '.cs' or {'obj', 'bin'}.intersection(parts):
+        return None
+    if parts[0] == 'Tests' or parts[:2] == ('Assets', 'Editor'):
+        return 'fixture'
+    if parts[0] in ('Assets', 'Server') and 'Editor' not in parts:
+        return 'production'
+
+
+def source_files(project):
+    return {path.relative_to(project): kind for folder in ('Assets', 'Server', 'Tests')
+            for path in (project/folder).rglob('*.cs')
+            if (kind := source_kind(path.relative_to(project)))}
+
+
+def sealed_source_files(keys):
+    return {path for key in keys if key.startswith('Crossing/')
+            and source_kind(path := Path(key).relative_to('Crossing'))}
+
+
+def check(project, extra=(), *, seal=None):
+    observed = {}
+    names = source_files(project)
+    if seal is not None:
+        import workspace
+        expected = sealed_source_files(seal['files'])
+        missing, extra_paths = sorted(expected - names.keys()), sorted(names.keys() - expected)
+        if missing or extra_paths or extra:
+            raise ValueError(f'Changed scoped multiplayer inputs. Missing: {missing}. Extra: {extra_paths}.')
+        executables = set(seal['executables'])
+
+    def read(name):
+        path = project / name
+        if path.is_symlink():
+            raise ValueError(f'Linked multiplayer input {name}')
+        if seal is None:
+            return path.read_text(encoding='utf-8-sig')
+        key = (Path('Crossing') / name).as_posix()
+        path = workspace.input_path(project, name.as_posix())
+        content = path.read_bytes()
+        stamp = hashlib.sha256(content).hexdigest()
+        if (stamp != seal['files'][key]
+                or bool(path.stat().st_mode & 0o111) != (key in executables)):
+            raise ValueError(f'Changed scoped multiplayer input {name}')
+        observed[key] = stamp
+        return content.decode('utf-8-sig')
+
     def sources():
-        for folder in ('Assets', 'Server'):
-            for path in sorted((project/folder).rglob('*.cs')):
-                name = path.relative_to(project)
-                if {'Editor', 'obj', 'bin'}.intersection(name.parts):
-                    continue
-                if path.is_symlink():
-                    raise ValueError(f'Linked multiplayer input {name}')
-                yield name, path.read_text(encoding='utf-8-sig')
+        for name in sorted(names):
+            if names[name] == 'production':
+                yield name, read(name)
         for assembly, path in extra:
             if assembly != 'Editor':
                 yield path, path.read_text(encoding='utf-8-sig')
 
     issues = findings(sources())
-    for folder in ('Tests', 'Assets/Editor'):
-        for path in sorted((project/folder).rglob('*.cs')):
-            name = path.relative_to(project)
-            if {'obj', 'bin'}.intersection(name.parts):
-                continue
-            if path.is_symlink():
-                raise ValueError(f'Linked multiplayer input {name}')
-            text = path.read_text(encoding='utf-8-sig')
+    for name in sorted(names):
+        if names[name] == 'fixture':
+            text = read(name)
             issues.extend(fixture_outcomes(name, text))
-            if folder == 'Tests':
+            if name.parts[0] == 'Tests':
                 issues.extend(fixture_reports(name, text))
     if issues:
         raise ValueError('Multiplayer contract:\n' + '\n'.join(issues))
+    return observed

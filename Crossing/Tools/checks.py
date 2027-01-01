@@ -33,6 +33,8 @@ ROOTS = ("Tools", "Diagnostics", "Tests")
 SKILLS = affected.SKILLS
 CHECKOUT_INVENTORY = "Crossing/Tools/checkout_inventory.json"
 PROVIDER_SHA256 = "CROSSING_CHECK_PROVIDER_SHA256"
+PROVIDER_CASES = "CROSSING_CHECK_PROVIDER_CASES"
+PROVIDER_SEALED_SOURCE = "CROSSING_CHECK_PROVIDER_SEALED_SOURCE"
 UNIT_COMPLETED = "CROSSING_UNIT_COMPLETED "
 UNIT_RESULTS = "CROSSING_UNIT_RESULTS "
 # Most modules use private fixtures. The scale resolver actually builds in
@@ -81,8 +83,8 @@ def tracked_files(*paths):
 class ProviderImport(PathFinder):
     """Load checked-in Python modules from the current source, without cached bytecode."""
 
-    def __init__(self, root, files):
-        self.root, self.files = root, files
+    def __init__(self, root, files, observed=None):
+        self.root, self.files, self.observed = root, files, observed
         prefixes = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
         paths = (Path(entry).resolve() for entry in sys.path if Path(entry).is_absolute())
         self.platform = tuple(path for path in paths if any(path.is_relative_to(base) for base in prefixes))
@@ -112,8 +114,11 @@ class ProviderImport(PathFinder):
         source = workspace.input_path(self.root, key)
         content = source.read_bytes()
         expected = self.files[key]
-        if expected is not None and hashlib.sha256(content).hexdigest() != expected:
+        stamp = hashlib.sha256(content).hexdigest()
+        if expected is not None and stamp != expected:
             raise ImportError(f"Changed sealed Python dependency: {key}")
+        if self.observed is not None:
+            self.observed[key] = stamp
         spec.loader = VerifiedSource(fullname, str(source), content)
         return spec
 
@@ -153,7 +158,19 @@ def case_ids(suite):
             yield test.id()
 
 
-def unit_checks(path, expected=None):
+def valid_case_ids(ids):
+    return (isinstance(ids, list) and bool(ids) and all(isinstance(case, str) and case for case in ids)
+            and sorted(set(ids)) == ids)
+
+
+def python_bootstrap(root):
+    paths = {Path(module.__file__).absolute() for module in tuple(sys.modules.values())
+             if isinstance(getattr(module, "__file__", None), str)}
+    keys = {path.relative_to(root).as_posix() for path in paths if path.is_relative_to(root)}
+    return {key: workspace.sha(workspace.input_path(root, key)) for key in sorted(keys)}
+
+
+def unit_checks(path, expected=None, *, expected_cases=None, scoped=False):
     """Run the selected physical project file with its source held through completion."""
     path = path.absolute()
     root = PROJECT.parent
@@ -168,6 +185,8 @@ def unit_checks(path, expected=None):
         if os.path.lexists(root / workspace.SEAL):
             seal = ownership.enter_context(workspace.lease(root, None, read_only=True))
             workspace_lifecycle.check_seal(root, seal)
+        if scoped and (seal is None or expected is None or expected_cases is None):
+            raise ValueError("Scoped Python check requires an owned source seal and planned assertions")
         path = workspace.input_path(root, key)
         if not path.is_file():
             raise ModuleNotFoundError(f"No module named '{path.stem}'")
@@ -182,6 +201,11 @@ def unit_checks(path, expected=None):
             raise ValueError(f"Changed or undeclared sealed check {name}")
         if key not in files:
             raise ValueError(f"Undeclared checkout check {name}")
+        observed = None
+        if scoped:
+            observed = python_bootstrap(root) | {key: digest}
+            if any(files.get(path) != stamp for path, stamp in observed.items()):
+                raise ValueError("Changed scoped Python startup inputs")
 
         spec = importlib.util.spec_from_file_location(path.stem, path)
         if spec is None or path.stem in sys.modules:
@@ -197,10 +221,15 @@ def unit_checks(path, expected=None):
         if len(slots) != 1:
             raise ValueError("Expected one source import finder")
         sys.path.insert(0, str(path.parent))
-        sys.meta_path[slots[0]] = ProviderImport(root, files)
+        sys.meta_path[slots[0]] = ProviderImport(root, files, observed)
         sys.modules[spec.name] = module
         try:
             exec(code, module.__dict__)
+            if scoped:
+                reader = getattr(module, "sealed_source", None)
+                if not callable(reader):
+                    raise ValueError(f"Missing scoped Python reader for {name}")
+                reader_inputs = ownership.enter_context(reader(PROJECT, seal))
             loader = unittest.TestLoader()
             # Enumerate the module's ordinary test declarations independently
             # of a custom load_tests hook and independently of result counts.
@@ -208,6 +237,10 @@ def unit_checks(path, expected=None):
                 loader.loadTestsFromTestCase(cls) for cls in vars(module).values()
                 if isinstance(cls, type) and issubclass(cls, unittest.TestCase)
             )))
+            if expected_cases is not None and declared != expected_cases:
+                missing = sorted(set(expected_cases) - set(declared))
+                extra = sorted(set(declared) - set(expected_cases))
+                raise ValueError(f"Checkout Python cases differ for {name}. Missing: {missing}. Extra: {extra}.")
             suite = loader.loadTestsFromModule(module)
             if loader.errors:
                 raise ValueError(f"Invalid test discovery in {name}")
@@ -234,6 +267,12 @@ def unit_checks(path, expected=None):
                  and set(outcomes) == set(declared) and len(result.succeeded) == len(set(result.succeeded)))
         report = dict(provider=name, sha256=digest, declared=declared, executed=result.started,
                       results=[dict(id=case, status=outcomes.get(case, "not-run")) for case in declared])
+        if scoped and result.wasSuccessful():
+            if (not isinstance(reader_inputs, dict) or not reader_inputs or any(
+                    files.get(path) != stamp or observed.get(path, stamp) != stamp
+                    for path, stamp in reader_inputs.items())):
+                raise ValueError(f"Missing or changed scoped Python reader inputs for {name}")
+            report["inputs"] = observed | reader_inputs
         print(UNIT_RESULTS + json.dumps(report, separators=(",", ":")), file=sys.stderr, flush=True)
         if result.skipped or result.expectedFailures or not exact:
             raise ValueError(f"Mandatory assertions missing, skipped or expected to fail: {result.skipped}")
@@ -243,7 +282,7 @@ def unit_checks(path, expected=None):
     return 0
 
 
-def unit_report(log, name, expected, cases):
+def unit_report(log, name, expected, cases, *, scoped=False):
     """Read only current-invocation outcomes with an exact, unique test identity."""
     with log.open("rb") as evidence:
         prefix = UNIT_RESULTS.encode()
@@ -253,7 +292,14 @@ def unit_report(log, name, expected, cases):
     try:
         row = json.loads(rows[0], object_pairs_hook=workspace.unique)
         declared, executed, results = row["declared"], row["executed"], row["results"]
-        if (set(row) != {"provider", "sha256", "declared", "executed", "results"}
+        keys = {"provider", "sha256", "declared", "executed", "results"}
+        if scoped:
+            observed = row.get("inputs")
+            if (not isinstance(observed, dict) or observed.get(provider_key(name)) != expected
+                    or len(observed) < 2 or not all(map(workspace.is_digest, observed.values()))):
+                return None
+            keys.add("inputs")
+        if (set(row) != keys
                 or row["provider"] != name or row["sha256"] != expected or not declared
                 or any(not isinstance(case, str) or not case for case in declared + executed)
                 or sorted(set(declared)) != declared or len(set(executed)) != len(executed)
@@ -395,7 +441,7 @@ def inventory(names):
     return items
 
 
-def checkout_python_cases(items):
+def checkout_python_contract(items):
     """Bind the portable Python providers to the reviewed checkout case inventory."""
     root = PROJECT.parent
     path = workspace.input_path(root, CHECKOUT_INVENTORY)
@@ -432,10 +478,13 @@ def checkout_python_cases(items):
         extra = sorted(declared.keys() - live.keys())
         raise ValueError(f"Checkout Python case inventories differ. Missing: {missing}. Extra: {extra}.")
     for key, ids in declared.items():
-        if (not isinstance(ids, list) or not ids or any(not isinstance(case, str) or not case for case in ids)
-                or sorted(set(ids)) != ids):
+        if not valid_case_ids(ids):
             raise ValueError(f"Invalid checkout Python case IDs for {key}")
-    return declared
+    scoped = catalogue.get("sealedSourcePython", [])
+    if (type(scoped) is not list or any(type(key) is not str or live.get(key) != "python" for key in scoped)
+            or len(set(scoped)) != len(scoped)):
+        raise ValueError("Invalid scoped Python reader inventory")
+    return declared, set(scoped)
 
 
 def select(opts, capabilities, items):
@@ -949,6 +998,7 @@ class Check:
     diagnostic_proof: str | None = None
     provider_sha256: str | None = None
     provider_cases: list | None = None
+    scoped_python: bool = False
 
     @property
     def writes_project(self):
@@ -1036,6 +1086,11 @@ def execute(check, *, schedule=None, settled=None):
     work.mkdir(mode=0o700)
     with check.log.open("xb") as stream, ExitStack() as stack:
         argv = check.argv
+        if check.scoped_python:
+            # -B only disables writes. Use an empty, private cache location
+            # from interpreter startup, before imports of checkout modules.
+            cache = stack.enter_context(tempfile.TemporaryDirectory(prefix=".pycache-", dir=work))
+            argv = [argv[0], "-X", f"pycache_prefix={cache}", *argv[1:]]
         if check.resource == "blender":
             from KitTransfer.Blender import background
             argv = stack.enter_context(background.command(*argv, work / "output"))
@@ -1064,13 +1119,19 @@ def execute(check, *, schedule=None, settled=None):
                     argv = background.scheduled(argv)
                 env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work))
                 env.pop(PROVIDER_SHA256, None)
+                env.pop(PROVIDER_CASES, None)
+                env.pop(PROVIDER_SEALED_SOURCE, None)
                 if check.provider_sha256 is not None:
                     env[PROVIDER_SHA256] = check.provider_sha256
+                    if check.provider_cases is not None:
+                        env[PROVIDER_CASES] = json.dumps(check.provider_cases, separators=(",", ":"))
+                    if check.scoped_python:
+                        env[PROVIDER_SEALED_SOURCE] = cache
                 process = runner.command(argv, cwd=check.project, timeout=check.timeout, stdout=stream,
                                          stderr=subprocess.STDOUT, env=env)
                 code = process.returncode
                 if check.provider_sha256 is not None:
-                    report = unit_report(check.log, check.name, check.provider_sha256, None)
+                    report = unit_report(check.log, check.name, check.provider_sha256, None, scoped=check.scoped_python)
                     if report is not None and check.provider_cases is not None and report["declared"] != check.provider_cases:
                         missing = sorted(set(check.provider_cases) - set(report["declared"]))
                         extra = sorted(set(report["declared"]) - set(check.provider_cases))
@@ -1292,12 +1353,24 @@ def dispatch(opts, plan):
             raise ValueError("Scenario workflow changed during checks")
         if opts.reuse and affected.reuse(opts.reuse, plan) != plan["reuse"]:
             raise ValueError("Reuse evidence changed during checks")
+        if plan.get("scopedPython"):
+            observed = dict(opts.python_source)
+            for key in plan["scopedPython"]:
+                row = results.get(key)
+                if row is None or row["status"]:
+                    continue
+                if not (inputs := row.get("python", {}).get("inputs")):
+                    raise ValueError(f"Missing scoped Python evidence for {key}")
+                for path, stamp in inputs.items():
+                    if observed.setdefault(path, stamp) != stamp:
+                        raise ValueError(f"Inconsistent scoped Python input {path}")
+            affected.verified_python_source(observed, identity=plan["workspace"])
         if plan.get("sourceScope") == "managed":
             observed, admission, approval = opts.managed_source
             identity, _, current = affected.verified_managed_source(observed, admission, recheck=True)
             if (identity, current) != (plan["workspace"], approval):
                 raise ValueError("Changed managed workspace or approval during checks")
-        elif plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
+        elif plan.get("sourceScope") != "python" and plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
             raise ValueError("Changed workspace during affected checks")
         if opts.audit_selection and affected.reference(opts.audit_selection, plan) != plan["baseline"]:
             raise ValueError("Affected run changed during full checks")
@@ -1430,7 +1503,8 @@ def execute_plan(opts, plan, out, order, keys, results):
             source = workspace.sha(workspace.input_path(PROJECT.parent, provider_key(name)))
         return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait,
                      diagnostic_proof if name == "scorecard" else None, provider_sha256=source,
-                     provider_cases=plan.get("pythonCases", {}).get(name))
+                     provider_cases=plan.get("pythonCases", {}).get(name),
+                     scoped_python=name in plan.get("scopedPython", ()))
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
     deferred_index = len(providers) + 1
@@ -1554,7 +1628,21 @@ def main(argv):
     if argv[:1] == ["_unit"]:
         if len(argv) != 2:
             raise ValueError("Expected one Python provider")
-        return unit_checks(Path(argv[1]), os.environ.pop(PROVIDER_SHA256, None))
+        expected = os.environ.pop(PROVIDER_SHA256, None)
+        raw_cases = os.environ.pop(PROVIDER_CASES, None)
+        cases = None
+        if raw_cases is not None:
+            cases = json.loads(raw_cases)
+            if not valid_case_ids(cases):
+                raise ValueError("Invalid planned Python case IDs")
+        scoped = os.environ.pop(PROVIDER_SEALED_SOURCE, None)
+        if scoped is not None:
+            cache = Path(scoped)
+            if (not sys.dont_write_bytecode or sys.pycache_prefix != scoped or not cache.is_absolute()
+                    or cache.resolve() != cache or not cache.is_dir() or cache.stat().st_uid != os.getuid()
+                    or cache.stat().st_mode & 0o077 or any(cache.iterdir())):
+                raise ValueError("Scoped Python reader requires an empty private bytecode cache")
+        return unit_checks(Path(argv[1]), expected, expected_cases=cases, scoped=scoped is not None)
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)
@@ -1603,6 +1691,7 @@ def _dispatch(opts):
                 raise ValueError("--reuse requires a verified sealed workspace")
     projection = ({} if opts.profile == "targeted" and opts.purpose == "local" and not opts.expect
                   and not opts.plan and source is None and (PROJECT.parent / workspace.SEAL).exists() else None)
+    python_contract = None
     local = None
     if opts.profile == "targeted" and opts.selectors and not opts.expect and not opts.changed and not opts.plan:
         local = inventory({})
@@ -1611,9 +1700,12 @@ def _dispatch(opts):
                 raise ValueError(f"Missing requested provider {key}")
     if local and all(key in local and local[key]["provider"] in ("shell", "control", "python", "atlas", "blender")
                      for key in opts.selectors):
-        # No suite, tag or inventory audit. Keep the projection gate without
-        # queuing a managed build merely to discover unused suite names.
-        scenario.projections.check(PROJECT, cache=False)
+        # Avoid a managed build just to discover unused suite names. A
+        # declared source-only reader verifies its own inputs at execution.
+        if any(local[key]["provider"] in ("python", "atlas") for key in opts.selectors):
+            python_contract = checkout_python_contract(local)
+        if projection is None or python_contract is None or not set(opts.selectors) <= python_contract[1]:
+            scenario.projections.check(PROJECT, cache=False)
         items, capabilities, build = local, {}, None
         plan = dict(inventoryScope="tools", assembly=None, builds=0, build=None)
     else:
@@ -1659,24 +1751,39 @@ def _dispatch(opts):
         # Recheck expanded tags and the final admitted set. Changed-path plans
         # retain held IDs; explicit scoped requests still fail at the gate.
         require_scope(opts.purpose, plan["selected"])
-    scoped = projection is not None and affected.managed_scope(plan)
-    if scoped:
+    sealed_python = set()
+    if opts.plan or opts.profile != "targeted" or any(
+            items[key]["provider"] in ("python", "atlas") for key in plan["selected"]):
+        expected, sealed_python = python_contract or checkout_python_contract(items)
+        plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
+    managed_scoped = projection is not None and affected.managed_scope(plan, sealed_python)
+    python_scoped = projection is not None and set(plan["selected"]) <= sealed_python
+    if managed_scoped or python_scoped:
+        if python := [key for key in plan["selected"] if key in sealed_python]:
+            root = PROJECT.parent
+            inputs = [CHECKOUT_INVENTORY, *(provider_key(key) for key in python)]
+            opts.python_source = python_bootstrap(root) | {
+                key: workspace.sha(workspace.input_path(root, key)) for key in inputs}
+            plan["workspace"] = affected.verified_python_source(opts.python_source)
+            plan["scopedPython"] = python
+    if managed_scoped:
         observed = affected.managed_inputs(plan, build, projection.get("inputs"))
-        plan["workspace"], seal, approval = affected.verified_managed_source(observed, projection["admission"])
+        managed_identity, seal, approval = affected.verified_managed_source(observed, projection["admission"])
+        if plan.get("workspace", managed_identity) != managed_identity:
+            raise ValueError("Changed scoped workspace during preparation")
+        plan["workspace"] = managed_identity
         opts.managed_source = observed, projection["admission"], approval
         plan["sourceScope"] = "managed"
         plan["dependencies"] = affected.dependencies(plan, seal, build, managed=(approval, observed))
+    elif python_scoped:
+        plan["sourceScope"] = "python"
     elif opts.changed and not expected_checkout and (not opts.plan or opts.audit_selection):
         plan["workspace"] = affected.workspace_id()
     if opts.audit_selection:
         plan["baseline"] = affected.reference(opts.audit_selection, plan)
-    if opts.plan or opts.profile != "targeted" or any(
-            items[key]["provider"] in ("python", "atlas") for key in plan["selected"]):
-        expected = checkout_python_cases(items)
-        plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
     if opts.profile == "targeted" and not opts.changed and not expected_checkout and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
-        if not scoped:
+        if not (managed_scoped or python_scoped):
             source = source or affected.verified_source()
             if source:
                 plan["workspace"], seal = source

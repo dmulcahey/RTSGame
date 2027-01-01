@@ -196,7 +196,9 @@ class ProviderInventory(unittest.TestCase):
         release = ".agents/skills/crossing-release/scripts/test_release.py"
         providers = {local: self.test, edition: self.root / edition, release: self.root / release}
         prefix = "import unittest\nclass Case(unittest.TestCase):\n"
-        passing = "    def test_control(self): self.assertEqual(1, 1)\n"
+        passing = ("    def test_control(self):\n"
+                   "        print('provider test body ran')\n"
+                   "        self.assertEqual(1, 1)\n")
         retained = "    def test_retained(self): self.assertEqual(2, 2)\n"
         for path in providers.values():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,6 +231,7 @@ class ProviderInventory(unittest.TestCase):
             outcome = checks.runner.read(self.root / "all/results.json")
             for key, expected in cases.items():
                 self.assertEqual(outcome[key]["python"]["executed"], expected)
+                self.assertIn("provider test body ran", Path(outcome[key]["evidence"]).read_text())
 
             contract.unlink()
             with self.assertRaisesRegex(ValueError, "Missing checkout Python case inventory"):
@@ -253,12 +256,20 @@ class ProviderInventory(unittest.TestCase):
                     ("missing-live", prefix + passing, "Missing: ['test_declared.Case.test_retained']"),
                     ("extra-live", prefix + passing + retained.replace("test_retained", "test_added") + retained,
                      "Extra: ['test_declared.Case.test_added']"),
+                    ("renamed-live", prefix + passing + retained.replace("test_retained", "test_added"),
+                     "Missing: ['test_declared.Case.test_retained']. Extra: ['test_declared.Case.test_added']"),
                     ("skipped-live", prefix + passing + retained.replace("self.assertEqual(2, 2)", "self.skipTest('sentinel')"),
                      "Mandatory assertions missing, skipped")):
                 with self.subTest(label=label):
                     self.test.write_text(source)
                     self.assertEqual(run(label, local), 1)
-                    self.assertIn(reason, (self.root / label / "check-001.log").read_text())
+                    log = (self.root / label / "check-001.log").read_text()
+                    self.assertIn(reason, log)
+                    if label == "skipped-live":
+                        self.assertIn("provider test body ran", log)
+                    else:
+                        self.assertNotIn("provider test body ran", log)
+                        self.assertNotIn(checks.UNIT_RESULTS, log)
             self.test.write_text(prefix + passing + retained)
             self.assertEqual(run("restored"), 0)
 
@@ -317,6 +328,25 @@ class ProviderInventory(unittest.TestCase):
             self.assertEqual(linked.returncode, 1, linked.stderr)
             self.assertIn("Link in ", linked.stderr)
             self.assertEqual(linked.stdout, "")
+
+        # Equal-size, equal-mtime source exposes a timestamp-valid stale
+        # bytecode file. The production worker must bypass it at startup.
+        import py_compile
+        bootstrap = self.root / "scope_bootstrap.py"
+        bootstrap.write_text("VALUE = 'cached'\n")
+        before = bootstrap.stat()
+        py_compile.compile(str(bootstrap), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        bootstrap.write_text("VALUE = 'source'\n")
+        os.utime(bootstrap, ns=(before.st_atime_ns, before.st_mtime_ns))
+        argv = [sys.executable, "-E", "-s", "-B", "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); from scope_bootstrap import VALUE; print(VALUE)",
+                str(self.root)]
+        for scoped, expected in ((False, "cached"), (True, "source")):
+            log = self.root / f"bootstrap-{expected}.log"
+            worker = checks.Check("bootstrap", argv, None, log, self.project, 10, 1, scoped_python=scoped)
+            (_, status, _, _, _), = checks.execute(worker)
+            self.assertEqual(status, 0, log.read_text())
+            self.assertEqual(log.read_text().strip(), expected)
 
 
 class Dispatch(unittest.TestCase):
@@ -1089,7 +1119,14 @@ esac
                 with self.assertRaises(InterruptedError):
                     checks.main(argv)
                 producer.assert_called_once_with("checks", checks.PROJECT)
-                prepare.assert_called_once_with(wait=normal)
+                # A normal targeted checkout also supplies the verified source
+                # projection. Never infer readiness from the working directory.
+                seal = checks.PROJECT.parent / checks.workspace.SEAL
+                if profile == "targeted" and seal.is_file():
+                    prepare.assert_called_once_with(wait=normal, projection_inputs={
+                        "source_seal": json.loads(seal.read_bytes())})
+                else:
+                    prepare.assert_called_once_with(wait=normal)
                 opts = checks.options(argv)
                 plan = dict(selected=["a.sh", "Tools/test_route.py", "scenario-examples", "scorecard"],
                             inventory={"a.sh": dict(provider="shell"), "Tools/test_route.py": dict(provider="python"),
@@ -2302,6 +2339,12 @@ class Reuse(unittest.TestCase):
         project.mkdir()
         (self.root / checks.workspace.SEAL).touch()
         managed = dict(provider="managed", recording="Managed", host=False)
+        participant = "Tools/test_multiplayer.py"
+        scoped_inventory = {key: managed, "ROSTER_SCHEMA": managed,
+                            participant: dict(provider="python"), "HOSTED": dict(managed, host=True)}
+        (project / "Tools").mkdir()
+        (project / participant).write_text("participant provider")
+        (self.root / checks.CHECKOUT_INVENTORY).write_text("participant registration")
         observed, admission = {"mesh": "input"}, {"reader": "input"}
         approval = "a"*64
 
@@ -2317,9 +2360,12 @@ class Reuse(unittest.TestCase):
             patch.object(checks.workspace_lifecycle, "check_seal"),
             patch.object(checks.scenario, "prepare", side_effect=prepare_scoped),
             patch.object(checks.discovery, "suites", return_value=({}, {})),
-            patch.object(checks, "inventory", return_value={key: managed, "HOSTED": dict(managed, host=True)}),
+            patch.object(checks, "inventory", return_value=scoped_inventory),
+            patch.object(checks, "checkout_python_contract",
+                         return_value=({participant: ["test_multiplayer.Multiplayer.test_product"]}, {participant})),
             patch.object(checks.affected, "managed_inputs", return_value=observed) as observe,
             patch.object(checks.affected, "verified_managed_source", return_value=("scope", {}, approval)) as verify,
+            patch.object(checks.affected, "verified_python_source", return_value="scope") as seal_python,
             patch.object(checks.affected, "verified_source", return_value=("full", {})) as full,
             patch.object(checks.affected, "dependencies", return_value=deps) as dependencies,
             patch.object(checks, "dispatch", side_effect=lambda opts, plan: plan),
@@ -2331,6 +2377,19 @@ class Reuse(unittest.TestCase):
             observe.assert_called_once_with(plan, build, observed)
             verify.assert_called_once_with(observed, admission)
             dependencies.assert_called_once_with(plan, {}, build, managed=(approval, observed))
+            full.assert_not_called()
+            affected = checks.options(["targeted", "--changed", "Crossing/Tools/multiplayer.py"])
+            plan = checks._dispatch(affected)
+            self.assertEqual(plan["selected"], ["ROSTER_SCHEMA", participant])
+            self.assertEqual(plan["scopedPython"], [participant])
+            self.assertEqual(plan["workspace"], "scope")
+            full.assert_not_called()
+            seal_python.reset_mock()
+            with patch.object(checks.scenario.projections, "check", side_effect=AssertionError("unused projection")):
+                python_only = checks._dispatch(checks.options(["targeted", participant]))
+            self.assertEqual((python_only["sourceScope"], python_only["scopedPython"]), ("python", [participant]))
+            self.assertEqual(python_only["workspace"], "scope")
+            seal_python.assert_called_once()
             full.assert_not_called()
             mixed = checks._dispatch(checks.options(["targeted", key, "HOSTED"]))
             self.assertEqual(mixed["workspace"], "full")
@@ -2556,7 +2615,7 @@ class StageDefaults(unittest.TestCase):
         inventory = {"NETWORK": dict(provider="native"), "ROLE_HOST": dict(provider="native"),
                      "ROSTER_SCHEMA": dict(provider="managed"), "SCENARIOS": dict(provider="managed"),
                      "SCALE_OPENING": dict(provider="managed"), "UNRELATED": dict(provider="managed"),
-                     "Tools/test_scenario.py": dict(provider="python")}
+                     "Tools/test_scenario.py": dict(provider="python"), "Tools/test_multiplayer.py": dict(provider="python")}
         capabilities = {"network": ["NETWORK", "ROSTER_SCHEMA", "ROLE_HOST"],
                         "movement": ["SCALE_OPENING", "SCENARIOS"]}
         with patch.object(checks, "inventory", return_value=inventory), \
@@ -2565,8 +2624,9 @@ class StageDefaults(unittest.TestCase):
                 patch.object(checks.affected, "workspace_id", return_value=None), \
                 patch.object(checks.scenario, "prepare", side_effect=lambda **kw: nullcontext((dll, build))), \
                 patch.object(checks.discovery, "suites", return_value=({}, capabilities)), \
-                patch.object(checks, "checkout_python_cases",
-                             return_value={"Tools/test_scenario.py": ["test_scenario.Fixture.test_control"]}), \
+                patch.object(checks, "checkout_python_contract",
+                             return_value=({"Tools/test_scenario.py": ["test_scenario.Fixture.test_control"],
+                                            "Tools/test_multiplayer.py": ["test_multiplayer.Multiplayer.test_product"]}, set())), \
                 patch.object(checks, "dispatch", return_value=0) as dispatch:
             with self.assertRaisesRegex(ValueError, "purpose"):
                 checks.main(["targeted", "cap:network", "--allow-native", "1"])
@@ -2577,7 +2637,7 @@ class StageDefaults(unittest.TestCase):
                     self.assertEqual(checks.main(["targeted", "--changed", f"Crossing/{changed}",
                                                   "--allow-native", allow_native]), 0)
                     plan = dispatch.call_args.args[1]
-                    expected = ["ROSTER_SCHEMA", "SCENARIOS", "Tools/test_scenario.py"]
+                    expected = ["ROSTER_SCHEMA", "SCENARIOS", "Tools/test_scenario.py", "Tools/test_multiplayer.py"]
                     if allow_native == "1":
                         expected.insert(0, "ROLE_HOST")
                     self.assertEqual(plan["selected"], expected)

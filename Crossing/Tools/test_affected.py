@@ -6,7 +6,7 @@ No game build, licensing service or installed application is involved.
 """
 import ast
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -64,6 +64,13 @@ class Routing(unittest.TestCase):
         # Check both compiler inputs and the live consumer. A changed
         # helper must still be routed to its original checks as well.
         runtime = checks.inventory({"SCENARIOS": dict(execution="managed")})
+        participant = dict(inventory, ROSTER_SCHEMA=dict(provider="managed", recording="Managed", host=False))
+        for path in ("Tools/multiplayer.py", "Tools/test_multiplayer.py"):
+            plan = affected.selection([path], {}, participant)
+            self.assertEqual(plan["area"], "participant lint")
+            self.assertEqual(set(plan["checks"]), {"ROSTER_SCHEMA", "Tools/test_multiplayer.py"})
+            with self.assertRaisesRegex(ValueError, "Missing affected providers.*ROSTER_SCHEMA"):
+                affected.selection([path], {}, inventory)
         adapters = "Tools/test_generate_semantic_adapters.py"
         required = {"SCENARIOS", "Tools/test_scenario.py", adapters}
         for path in ("Tools/preparation_operations.json", "Tools/generate_semantic_adapters.py",
@@ -551,11 +558,13 @@ class WarmInputs(unittest.TestCase):
             self.assertNotEqual(original, inputs())
 
         self.assertTrue(affected.managed_scope(plan))
-        for affected_change in (dict(areas=["formation", "sight"], unclassified=[]),
-                                dict(areas=["boundary"], unclassified=["unknown"])):
-            self.assertFalse(affected.managed_scope(dict(plan, affected=affected_change)))
         mixed = dict(plan, selected=[key, self.key], inventory=plan["inventory"] | self.first["inventory"])
         self.assertFalse(affected.managed_scope(mixed))
+        auxiliary = "Tools/test_multiplayer.py"
+        mixed = dict(plan, selected=[key, auxiliary], inventory=plan["inventory"] | {auxiliary: dict(provider="python")})
+        self.assertFalse(affected.managed_scope(mixed))
+        self.assertTrue(affected.managed_scope(mixed, {auxiliary}))
+        self.assertFalse(affected.managed_scope(dict(mixed, selected=[auxiliary]), {auxiliary}))
         self.assertFalse(affected.managed_scope(dict(plan, purpose="official")))
 
         consumed = self.write("Crossing/Assets/Valley/Patrol.asset", b"mesh")
@@ -587,6 +596,56 @@ class WarmInputs(unittest.TestCase):
             consumed.write_bytes(b"changed mesh")
             with self.assertRaisesRegex(ValueError, "Changed managed input"):
                 affected.recheck_managed_inputs(actual, admission)
+
+        python = self.write("Crossing/Tools/multiplayer.py", b"# imported reader\n")
+        editor = self.write("Crossing/Assets/Editor/Example.cs", b"class Example {}\n")
+        observed = {path.relative_to(self.root).as_posix(): workspace.sha(path) for path in (python, editor)}
+        seal = dict(observed)
+        checks.atomic(self.root / workspace.SEAL, dict(path=str(self.root), files=seal))
+        with patch.object(workspace, "lease", side_effect=lambda *args, **kwargs: nullcontext(
+                dict(files=seal, executables=[]))), \
+                patch.object(affected.workspace_lifecycle, "check_seal"):
+            identity = affected.verified_python_source(observed)
+            for path in (python, editor):
+                prior = path.read_bytes()
+                path.write_bytes(prior + b" ")
+                with self.assertRaisesRegex(ValueError, f"Changed scoped Python input .*{path.name}"):
+                    affected.verified_python_source(observed, identity=identity)
+                path.write_bytes(prior)
+            self.assertEqual(affected.verified_python_source(observed, identity=identity), identity)
+
+            key = "Tools/test_multiplayer.py"
+            added = editor.with_name("ArrivesAfterWorker.cs")
+            for change in (None, python, editor, added):
+                out = self.base / (change.name if change else "accepted")
+                opts = checks.options(["targeted", key, "--out", str(out)])
+                opts.python_source = {}
+                plan = dict(selected=[key], inventory={key: dict(provider="python")}, workspace=identity,
+                            scopedPython=[key], sourceScope="python")
+
+                def worker(_, plan, folder, order, suites, results):
+                    results[key] = dict(status=0, python=dict(inputs=observed))
+                    checks.atomic(folder / "results.json", results)
+                    if change == added:
+                        change.write_text("class ArrivesAfterWorker {}\n")
+                    elif change:
+                        change.write_bytes(change.read_bytes() + b" ")
+
+                with patch.object(checks, "execute_plan", side_effect=worker), \
+                        patch.object(affected, "workspace_id", side_effect=AssertionError("full source scan")):
+                    if change == added:
+                        with self.assertRaisesRegex(ValueError, "Changed scoped multiplayer source membership"):
+                            checks.dispatch(opts, plan)
+                        added.unlink()
+                    elif change:
+                        prior = change.read_bytes()
+                        with self.assertRaisesRegex(ValueError, "Changed scoped Python input"):
+                            checks.dispatch(opts, plan)
+                        change.write_bytes(prior)
+                    else:
+                        self.assertEqual(checks.dispatch(opts, plan), 0)
+                summary = checks.runner.read(out / "summary.json")
+                self.assertIs(summary["complete"], change is None)
 
     def test_registry_and_selector_changes_cannot_preserve_the_verdict(self):
         registry = checks.coverage_registry

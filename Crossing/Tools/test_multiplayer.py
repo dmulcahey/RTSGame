@@ -1,4 +1,6 @@
 """Participant guard controls and production scan for quick, integration and full."""
+from contextlib import contextmanager
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,9 +10,29 @@ import compile as preflight
 import multiplayer
 
 
+@contextmanager
+def sealed_source(project, seal):
+    consumed = False
+    inputs = {}
+
+    def check():
+        nonlocal consumed
+        consumed = True
+        inputs.update(multiplayer.check(project, seal=seal))
+
+    with patch.object(Multiplayer, 'check_product', staticmethod(check)):
+        yield inputs
+    if not consumed:
+        raise ValueError('Scoped participant reader did not run')
+
+
 class Multiplayer(unittest.TestCase):
-    def test_product(self):
+    @staticmethod
+    def check_product():
         multiplayer.check(preflight.PROJECT)
+
+    def test_product(self):
+        self.check_product()
 
     def test_lobby_pairing_is_explicit(self):
         # The production lobby checks the invited peers. A name alone
@@ -149,7 +171,7 @@ class Multiplayer(unittest.TestCase):
 
     def test_require_roster_on_synthetic_scenario(self):
         with tempfile.TemporaryDirectory() as root:
-            project = Path(root)
+            project = Path(root).resolve()
             path = project/'Tests'/'Report.cs'
             path.parent.mkdir()
             for ctor in ('new DuelView()', 'new DuelView { Seat=seat, Units=new[]{actor} }'):
@@ -158,6 +180,27 @@ class Multiplayer(unittest.TestCase):
                     multiplayer.check(project)
                 path.write_text('var page = new DuelView[capacity]; var view = ' + ctor + '.WithRoster(players);')
                 multiplayer.check(project)
+            # Bind the bytes this reader actually consumes. A missing
+            # unrelated asset cannot satisfy or invalidate this C# claim.
+            content = path.read_bytes()
+            seal = dict(files={'Crossing/Tests/Report.cs': hashlib.sha256(content).hexdigest(),
+                               'Crossing/Assets/Unrelated.png': 'f' * 64}, executables=[])
+            with sealed_source(project, seal):
+                self.check_product()
+            with self.assertRaisesRegex(ValueError, 'reader did not run'), sealed_source(project, seal):
+                pass
+            path.write_bytes(content + b' ')
+            with self.assertRaisesRegex(ValueError, 'Changed scoped multiplayer input'):
+                multiplayer.check(project, seal=seal)
+            path.write_bytes(content)
+            extra = path.with_name('Additional.cs')
+            extra.write_bytes(content)
+            with self.assertRaisesRegex(ValueError, 'Extra:.*Additional.cs'):
+                multiplayer.check(project, seal=seal)
+            extra.unlink()
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'Missing:.*Report.cs'):
+                multiplayer.check(project, seal=seal)
 
     def test_mutual_defeat_is_not_a_third_seat(self):
         with tempfile.TemporaryDirectory() as root:

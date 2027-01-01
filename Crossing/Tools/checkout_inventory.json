@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "sealedSourcePython": ["Tools/test_multiplayer.py"],
   "baseline": "14d9240fc9718720e31ccf9b76755d1893fe1f8c",
   "privateHostFamilies": {
     "case:public/RECORDED_PAIR/RecordedPair.Run": {

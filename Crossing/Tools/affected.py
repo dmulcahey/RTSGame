@@ -9,7 +9,9 @@ import sys
 
 import scenario
 from scenario import PROJECT, digest, runner
+import multiplayer
 import workspace
+import workspace_lifecycle
 from Atlas.evidence import revisions
 
 GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkdn", ".mdtxt", ".rmd", ".qmd"}
@@ -88,6 +90,8 @@ def owner(path):
         return "examples"
     if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
         return "routing"
+    if path in ("Tools/multiplayer.py", "Tools/test_multiplayer.py"):
+        return "participant lint"
     if path in ("Tools/watch-landscape.json", "Tools/watch.py"):
         return "watch"
     if path in VISUAL:
@@ -232,6 +236,8 @@ def owner_checks(area, paths):
         required.update((EXAMPLES, "scenario-examples", "Tools/test_positions.py", "Tools/test_checks.py"))
     elif area == "examples":
         required.update((EXAMPLES, "scenario-examples", "Tools/test_checks.py"))
+    elif area == "participant lint":
+        required.update(("ROSTER_SCHEMA", "Tools/test_multiplayer.py"))
     elif area in ("routing", "registry"):
         required.update(("Tools/test_checks.py", "Tools/test_affected.py", "Tools/test_scenario.py"))
         if area == "registry":
@@ -334,6 +340,8 @@ def selection(changed, capabilities, items):
         needs.extend(line for line in followup if line not in needs)
     if unclassified:
         needs.append("Trace consumers of unclassified inputs and exercise any remaining checks directly.")
+    if any(multiplayer.source_kind(Path(path)) for path in paths):
+        required.add("Tools/test_multiplayer.py")
 
     # Compiled membership is authoritative. A missing provider is a coverage
     # error even when executing it would require a separate grant.
@@ -378,11 +386,33 @@ def workspace_id():
     return source[0] if source else None
 
 
-def managed_scope(plan):
-    change = plan.get("affected")
-    return (plan["profile"] == "targeted" and plan["purpose"] == "local" and plan["selected"]
-            and (change is None or len(change["areas"]) == 1 and not change["unclassified"])
-            and all(scope(key, plan["inventory"][key]) == "suite" for key in plan["selected"]))
+def verified_python_source(observed, *, identity=None):
+    root = PROJECT.parent
+    with workspace.lease(root, None, read_only=True) as seal:
+        workspace_lifecycle.check_seal(root, seal)
+        current = digest(root / workspace.SEAL)
+        if identity is not None and current != identity:
+            raise ValueError("Changed scoped Python workspace")
+        executables = set(seal["executables"])
+        for key, stamp in observed.items():
+            workspace.controlled(key)
+            path = workspace.input_path(root, key)
+            if (not workspace.is_digest(stamp) or seal["files"].get(key) != stamp or not path.is_file()
+                    or bool(path.stat().st_mode & 0o111) != (key in executables) or digest(path) != stamp):
+                raise ValueError(f"Changed scoped Python input {key}")
+        if scanned := multiplayer.sealed_source_files(observed):
+            expected = multiplayer.sealed_source_files(seal["files"])
+            current_paths = multiplayer.source_files(PROJECT).keys()
+            if scanned != expected or scanned != current_paths:
+                raise ValueError("Changed scoped multiplayer source membership during checks")
+        return current
+
+
+def managed_scope(plan, sealed_python=frozenset()):
+    selected = set(plan["selected"])
+    suites = {key for key in selected if scope(key, plan["inventory"][key]) == "suite"}
+    return (plan["profile"] == "targeted" and plan["purpose"] == "local" and bool(suites)
+            and selected - suites <= sealed_python)
 
 
 def managed_inputs(plan, build, projected):
@@ -404,8 +434,8 @@ def managed_inputs(plan, build, projected):
 
     add(build["source"]["files"], compiler=True)
     add(scenario.harness())
-    runtime = {path for key in plan["selected"] for path in
-               scenario.runtime_files(["suite", key], plan["inventory"], 0)}
+    suites = [key for key in plan["selected"] if scope(key, plan["inventory"][key]) == "suite"]
+    runtime = {path for key in suites for path in scenario.runtime_files(["suite", key], plan["inventory"], 0)}
     runtime.update(PROJECT / key for key in (
         "Tools/check.sh", ROUTING, "Tools/checks.py", "Tools/workspace.py",
         "Tools/workspace_lifecycle.py", "Tools/KitTransfer/source_rights.py",
@@ -528,6 +558,10 @@ def dependencies(plan, seal, build, *, managed=None):
         raise ValueError("Missing verified project approval identity")
     policies = plan["inventory"]
     kinds = {k: scope(k, policies[k]) for k in plan["selected"]}
+    if managed:
+        # Scoped Python providers execute their own reader and assertions on
+        # each invocation. A managed observation cannot stand in for them.
+        kinds = {key: kind for key, kind in kinds.items() if kind == "suite"}
     files = seal["files"]
     executable = set(seal["executables"])
     def group(predicate):
