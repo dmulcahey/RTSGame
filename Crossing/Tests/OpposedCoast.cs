@@ -7,25 +7,14 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        public static void OpposedCoast()
-        {
-            foreach(int seat in new[]{0,1})
-            {
-                var map=RidgeMap.Generate(615,seat==1);
-                var cfg=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0));
-                if(seat==1) SharedBerth(map);
-                Exchange(map,cfg,seat);
-                ChannelChoice(map,cfg,seat);
-                PortRecovery(map,cfg,seat);
-                CoverCargo(map,cfg,seat);
-                foreach(var obstacle in new[]{Hull.Ferry,Hull.Worker,Hull.Heavy})
-                    ContestedLanding(map,cfg,seat,obstacle);
-            }
-        }
+        public static void OpposedCoast() => global::Checks.RunFamilies("OPPOSED_COAST");
+
+        internal static (RidgeMap Map,RidgeConfig Config) OpposedCoastInputs(int seat) =>
+            (RidgeMap.Generate(615,seat==1),Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0)));
 
         // Both actors can bid for overlapping footprints. Losing the
         // public crossings cuts one approach, independently of section.
-        private static void SharedBerth(RidgeMap map)
+        internal static void SharedBerth(RidgeMap map)
         {
             Require(!map.PublicMask.IsEmpty,map.Code+" missing public crossing control");
             for(int draw=0;draw<map.PairedDrawCount;draw++)
@@ -115,6 +104,23 @@ namespace Crossing
                 .ToArray();
         }
 
+        private static (int X,int Y) ChannelMidpoint((int X,int Y) start,
+            System.Collections.Generic.Stack<(int X,int Y)> route)
+        {
+            double left=RidgeStanding.RouteLength(start.X,start.Y,route)/2;
+            foreach(var next in route)
+            {
+                double length=Battlefield.Length(next.X-start.X,next.Y-start.Y);
+                if(length==0) continue;
+                if(left<=length)
+                    return (start.X+(int)Math.Round((next.X-start.X)*left/length),
+                        start.Y+(int)Math.Round((next.Y-start.Y)*left/length));
+                left-=length;
+                start=next;
+            }
+            return start;
+        }
+
         private static (ShoreSite[] Piers,(int X,int Y) Meeting,ShoreSite Battery)
             ExchangeSites(Duel d,int rival)
         {
@@ -127,16 +133,27 @@ namespace Crossing
                 CrossingGap(p.Landing,p.LandingBerth)<=cfg.Reach(Hull.Heavy) &&
                 map.FireLine(p.Landing.X,p.Landing.Y,p.LandingBerth.X,p.LandingBerth.Y)).ToArray();
             int sight=cfg.Sight(Hull.Cutter);
-            // Fight in the same open reach. The two berths start out of
-            // sight. No actor or waypoint is planted at a fixed map axis.
+            int connected=0;
+            // Fight midway along a navigable channel. A headland can sit
+            // between the slips without separating the two fleets.
             foreach(var a in firstQuays)
             foreach(var b in secondQuays.OrderBy(q=>CrossingGap(q.Exit,a.Exit)))
             {
-                var m=(X:(a.Exit.X+b.Exit.X)/2,Y:(a.Exit.Y+b.Exit.Y)/2);
-                if(CrossingGap(a.Berth,b.Berth)<=2*sight ||
-                    CrossingGap(a.Exit,m)<=map.Marine.Separation ||
-                    !RidgeFleet.Clear(map,0,a.Exit.X,a.Exit.Y,m.X,m.Y) ||
-                    !RidgeFleet.Clear(map,1,b.Exit.X,b.Exit.Y,m.X,m.Y))continue;
+                if(CrossingGap(a.Berth,b.Berth)<=2*sight) continue;
+                var first=RidgeSiting.Site(map,0,0,Hull.Dock,a.X,a.Y,a.Heading);
+                var second=RidgeSiting.Site(map,0,1,Hull.Dock,b.X,b.Y,b.Heading);
+                if(first.Overlaps(second)) continue;
+                var occupied=map.WithSites(map.Structures.Append(first).Append(second).ToArray(),map.Supports);
+                var channel=RidgeFleet.Route(occupied,a.Exit.X,a.Exit.Y,b.Exit.X,b.Exit.Y);
+                if(channel==null) continue;
+                var m=ChannelMidpoint(a.Exit,channel);
+                if(RidgeFleet.InApproach(a,m.X,m.Y) || RidgeFleet.InApproach(b,m.X,m.Y) ||
+                    !RidgeFleet.Clear(occupied,0,m.X,m.Y,m.X,m.Y) ||
+                    RidgeFleet.Route(occupied,a.Berth.X,a.Berth.Y,m.X,m.Y,0)==null ||
+                    RidgeFleet.Route(occupied,b.Berth.X,b.Berth.Y,m.X,m.Y,1)==null ||
+                    RidgeFleet.Route(occupied,m.X,m.Y,a.Berth.X,a.Berth.Y,0)==null ||
+                    RidgeFleet.Route(occupied,m.X,m.Y,b.Berth.X,b.Berth.Y,1)==null) continue;
+                connected++;
                 var ours=rival==1 ? a : b;
                 foreach(var gun in guns.OrderBy(g=>CrossingGap(g.LandingBerth,m)))
                 {
@@ -144,11 +161,12 @@ namespace Crossing
                     if(CrossingGap(gun.Landing,ours.Berth)<=2*sight ||
                         RidgeFleet.InApproach(a,p.X,p.Y) || RidgeFleet.InApproach(b,p.X,p.Y) ||
                         CrossingGap(a.Berth,p)<=sight || CrossingGap(b.Berth,p)<=sight ||
-                        !RidgeFleet.Clear(map,1-rival,m.X,m.Y,p.X,p.Y))continue;
+                        RidgeFleet.Route(occupied,ours.Berth.X,ours.Berth.Y,p.X,p.Y,1-rival)==null) continue;
                     return (new[]{a,b},m,gun);
                 }
             }
-            throw new InvalidOperationException($"{map.Code} missing contested channel piers={firstQuays.Length}/{secondQuays.Length} batteries={guns.Length}");
+            throw new InvalidOperationException($"{map.Code} missing contested channel piers={firstQuays.Length}/{secondQuays.Length} " +
+                $"connected={connected} batteries={guns.Length}");
         }
 
         private static int Voyage(Duel game,int seat,int id,(int X,int Y) destination) =>
@@ -165,9 +183,11 @@ namespace Crossing
 
         // Stage only two builders and a shore battery. Both crews build a
         // dock and pay for a cutter. No hull is moved or damaged by a fixture.
-        private static void Exchange(RidgeMap map,RidgeConfig cfg,int seat)
+        internal static void Exchange(RidgeMap map,RidgeConfig cfg,int seat)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            // Commit the generated opening before staging an in-play engagement.
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Cutter readiness");
             int rival=1-seat;
             var (slip,meeting,shore)=ExchangeSites(d,rival);
             var batteries=shore.Landing;
@@ -178,7 +198,6 @@ namespace Crossing
                 crew[n]=Own(d,n,Hull.Worker).Id;
                 d.StageReach(crew[n],slip[n].Service);
             }
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Cutter readiness");
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             for(int n=0;n<2;n++)
                 Scenario.Order(d,n,new Directive(Maneuver.PlaceDock,crew[n],slip[n].X,slip[n].Y,slip[n].Heading));
@@ -247,7 +266,7 @@ namespace Crossing
                 $"fog, paid return service and shore hit at {d.Tick}");
         }
 
-        private static void ChannelChoice(RidgeMap map,RidgeConfig cfg,int seat)
+        internal static void ChannelChoice(RidgeMap map,RidgeConfig cfg,int seat)
         {
             // The same first dock and skimmer are visible to both planners.
             // Only the outbound spotter can see a vessel plugging the channel.
@@ -255,6 +274,7 @@ namespace Crossing
             foreach(bool spare in new[]{false,true})
             {
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Channel choice readiness");
                 var field=d.View(seat).Layout;
                 int range=cfg.Sight(Hull.Skimmer);
                 (int X,int Y) Station(ShoreSite p,bool close)=>p.At(p.Pier.ExitDistance+
@@ -270,7 +290,6 @@ namespace Crossing
                 int second=spare ? TestPier(d,seat,backup) : 0;
                 d.StageEstuary(seat,Hull.Skimmer,Station(a,sight));
                 int rival=d.StageEstuary(1-seat,Hull.Ferry,a.Exit);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Channel choice readiness");
                 d.StageReach(Own(d,seat,Hull.Worker).Id,backup.Service);
                 d.Step();
                 var v=d.View(seat);
@@ -283,11 +302,14 @@ namespace Crossing
                 if(rebuilding)
                 {
                     Require(ours.All(c=>c.Kind!=Hull.Dock || c.Jobs.Length==0),"New order in denied channel");
-                    continue;
                 }
-                var job=ours.Single(c=>c.Kind==Hull.Dock && c.Jobs.Length>0);
-                Require(job.Jobs.Single().Kind==Hull.Cutter && job.Id==(sight ? second : first),
-                    $"AI chose dock {job.Id} while opposing ferry visible={sight}");
+                else
+                {
+                    var job=ours.Single(c=>c.Kind==Hull.Dock && c.Jobs.Length>0);
+                    Require(job.Jobs.Single().Kind==Hull.Cutter && job.Id==(sight ? second : first),
+                        $"AI chose dock {job.Id} while opposing ferry visible={sight}");
+                }
+                Console.WriteLine($"CHANNEL_CHOICE seat={seat} sight={sight} spare={spare}");
             }
             Console.WriteLine($"PASS shipping seat={seat} choose free slip on sight, keep hidden control");
         }
@@ -295,19 +317,22 @@ namespace Crossing
         // Start with one damaged pier, a collector over real geology and
         // an enemy cutter broadside. The opponent owns all economic orders
         // for this player from the first tick until the same load is banked.
-        private static void PortRecovery(RidgeMap map,RidgeConfig cfg,int seat)
+        internal static void PortRecovery(RidgeMap map,RidgeConfig cfg,int seat)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             // Combatants already in weapon range are an in-play fixture.
             // Commit the unmodified opening first, then stage the incident.
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Port recovery readiness");
-            var field=d.View(seat).Layout;
+            var view=d.View(seat);
+            var field=view.Layout;
             // Only fixture placement uses the host's occupied deposits.
             // The controller receives its usual seat report.
             var deposits=d.CheckpointTerrain;
             // A bar can move around a headland. Check a real active bed
             // and a complete broadside, preserving a second undenied slip.
             var quays=Quays(d,seat).ToArray();
+            var rival=d.View(1-seat).Own;
+            int gunReach=cfg.Reach(Hull.Cutter);
             var pairs=from id in Enumerable.Range(field.DrySites,field.SiteTotal-field.DrySites)
                 where field.WetNode(id) && field.Active(cfg,id)
                 let bed=(deposits.Site(id).X,deposits.Site(id).Y)
@@ -317,8 +342,11 @@ namespace Crossing
                     RidgeFleet.Clear(field,seat,port.Exit.X,port.Exit.Y,bed.X,bed.Y)
                 from sign in new[]{1,-1}
                 let gun=port.At(port.Pier.BerthDistance,sign*(port.Pier.DockHalf+field.Marine.StandOff))
+                let hull=RidgeBody.From(Hull.Cutter,gun.X,gun.Y,0,1,0,rival,field.Scale)
+                let shot=hull.To(RidgeBody.From(Hull.Dock,port.X,port.Y,port.Heading,0,0,view.Own,field.Scale))
+                let exposure=hull.To(RidgeBody.Point(bed.X,bed.Y))
                 where RidgeFleet.Navigable(field,gun.X,gun.Y) &&
-                    field.FireLine(gun.X,gun.Y,port.Berth.X,port.Berth.Y) &&
+                    shot.Within(field,gunReach) && !exposure.Within(field,gunReach) &&
                     !RidgeFleet.InApproach(port,gun.X,gun.Y)
                 orderby distance
                 select (id,bed,port,gun);
@@ -334,13 +362,18 @@ namespace Crossing
             int cutter=d.StageEstuary(1-seat,Hull.Cutter,opening.gun);
             Order(d,1-seat,Maneuver.Stance,cutter,(int)FirePolicy.Hold);
             d.Step();
+            var survey=d.View(seat);
+            Require(survey.Observed(opening.id) && survey.Remaining[opening.id]>=cfg.SkimmerLoad,
+                $"{map.Code} skimmer cannot survey a full load at shoal {opening.id} ({shoal})");
             d.Think(seat);
             var claim=Actor(d,seat,boat);
-            Require(claim.State==Work.Gather && claim.NodeId==opening.id && map.WetNode(claim.NodeId),"Skimmer idle before dock loss");
+            Require(claim.State==Work.Gather && claim.NodeId==opening.id && map.WetNode(claim.NodeId),
+                $"Skimmer {boat} did not claim surveyed shoal {opening.id} before dock loss: " +
+                $"{claim.State}, source {claim.NodeId}, destination {claim.TargetX}/{claim.TargetY}");
             for(int i=0;i<=cfg.SkimmerTicks && Actor(d,seat,boat).Cargo==0;i++)
             {
                 d.Step();
-                d.Think(seat);
+                if((d.Tick-1)%cfg.ThinkTicks==0) d.Think(seat);
             }
             var inbound=Actor(d,seat,boat);
             Require(inbound.Cargo==cfg.SkimmerLoad && (inbound.TargetX,inbound.TargetY)==a.Berth && inbound.Crew.Credits==0,
@@ -351,8 +384,12 @@ namespace Crossing
                 d.View(seat).Units.All(c=>c.Id!=pier) && Actor(d,seat,boat).Standby==Standby.NoReceiver,
                 "Did not lose the only working pier while loaded");
             int loss=d.Tick,paid=0,ready=0;
+            int stop=checked(loss+300*Duel.Rate);
+            int sailTick=-1, moved=0, lastMotion=0, longestWait=0;
+            double travelledMm=0;
+            (int X,int Y) previous=default;
             ShoreSite slip=default;
-            while(d.Winner<0 && d.Tick-loss<300*Duel.Rate)
+            while(d.Winner<0 && d.Tick<stop)
             {
                 if((d.Tick-1)%cfg.ThinkTicks==0)
                 {
@@ -376,17 +413,61 @@ namespace Crossing
                 d.Step();
                 var now=Actor(d,seat,boat);
                 Require(now.Crew.Lineage==claim.Crew.Lineage,"Replaced the original skimmer");
-                if(now.Cargo==cfg.SkimmerLoad && now.Crew.Credits==0) continue;
+                if(now.Cargo==cfg.SkimmerLoad && now.Crew.Credits==0)
+                {
+                    // Keep the commissioning watchdog. Once the loaded
+                    // vessel takes the real replacement route, price that
+                    // journey once. Retries cannot extend its deadline.
+                    if(sailTick<0 && ready>0 && now.State==Work.Return && (now.TargetX,now.TargetY)==slip.Berth &&
+                        d.OrderedNorth(boat) is { Length: > 0 } path && path[^1]==slip.Berth)
+                    {
+                        int travel=Voyage(d,seat,boat,slip.Berth);
+                        stop=Math.Max(stop,checked(d.Tick+travel));
+                        sailTick=lastMotion=d.Tick;
+                        previous=(now.X,now.Y);
+                        var course=new System.Collections.Generic.Stack<(int X,int Y)>(path.Reverse());
+                        double plannedMm=RidgeStanding.RouteLength(now.X,now.Y,course);
+                        Console.WriteLine($"PORT_RECOVERY_ROUTE seat={seat} tick={sailTick} receiver={d.HarvestSample(boat).Receiver} " +
+                            $"start={previous} first={path[0]} berth={slip.Berth} turns={path.Length} speed={now.Speed} " +
+                            $"plannedMm={plannedMm:F0} travel={travel} deadline={stop}");
+                    }
+                    if(sailTick>=0 && previous!=(now.X,now.Y))
+                    {
+                        moved++;
+                        travelledMm+=Battlefield.Length(now.X-previous.X,now.Y-previous.Y);
+                        longestWait=Math.Max(longestWait,d.Tick-lastMotion-1);
+                        lastMotion=d.Tick;
+                        previous=(now.X,now.Y);
+                    }
+                    continue;
+                }
                 Require(ready>paid && paid>loss && At(now,slip.Berth) && now.Cargo==0 && now.Crew.Credits==1,
                     "Missing or duplicate recovery receipt at the commissioned replacement");
                 Console.WriteLine($"PASS port recovery seat={seat} lost={loss} paid={paid} online={ready} " +
                     $"boat={boat} delivered={d.Tick}");
                 return;
             }
-            throw new InvalidOperationException($"Recovery stalled on seat {seat}, lost={loss}, paid={paid}, ready={ready}");
+            var stalled=Actor(d,seat,boat);
+            var remaining=d.OrderedNorth(boat);
+            var next=remaining.Length>0 ? remaining[0] : (stalled.TargetX,stalled.TargetY);
+            var report=d.View(seat);
+            var pathLeft=new System.Collections.Generic.Stack<(int X,int Y)>(remaining.Reverse());
+            double remainingMm=RidgeStanding.RouteLength(stalled.X,stalled.Y,pathLeft);
+            bool knownLegClear=RidgeFleet.Clear(report.Layout,seat,stalled.X,stalled.Y,next.Item1,next.Item2);
+            var blockers=report.Units.Where(u=>u.Id!=boat && RidgeStats.Marine(u.Kind) &&
+                RidgeFleet.Obstructs(u.X,u.Y,stalled.X,stalled.Y,next.Item1,next.Item2,report.Layout.Marine.Separation))
+                .Select(u=>$"{u.Kind}#{u.Id}/seat{u.Seat}");
+            throw new InvalidOperationException($"Recovery stalled on seat {seat}, lost={loss}, paid={paid}, ready={ready}, " +
+                $"sailTick={sailTick}, tick={d.Tick}, deadline={stop}, moved={moved}, travelledMm={travelledMm:F0}, lastMotion={lastMotion}, " +
+                $"longestWait={(sailTick<0 ? 0 : Math.Max(longestWait,d.Tick-lastMotion))}, " +
+                $"receiver={d.HarvestSample(boat).Receiver}, cargo={stalled.Cargo}, " +
+                $"position={stalled.X}/{stalled.Y}, target={stalled.TargetX}/{stalled.TargetY}, next={next}, " +
+                $"remainingTurns={remaining.Length}, remainingMm={remainingMm:F0}, status={stalled.State}/{stalled.Standby}, " +
+                $"knownLegClear={knownLegClear}, speed={stalled.Speed}, " +
+                $"routeHeld={stalled.RouteHeld}, visibleBlockers={string.Join(',',blockers)}");
         }
 
-        private static void CoverCargo(RidgeMap map,RidgeConfig cfg,int seat)
+        internal static void CoverCargo(RidgeMap map,RidgeConfig cfg,int seat)
         {
             // A closer idle enemy should not distract the escort from an
             // actual shot on the full workboat. Stage only the opening hulls.
@@ -395,6 +476,7 @@ namespace Crossing
             var field=d.View(seat).Layout;
             int rival=1-seat;
             var deposits=d.CheckpointTerrain;
+            const int attackerDistance=22000,escortDistance=47000,decoyDistance=67000;
             // Keep the measured spacings. Rotate the whole formation on a
             // real ore bed. The line must clear the installed pier and the
             // target must have a route back with cargo.
@@ -422,20 +504,31 @@ namespace Crossing
                     var pier=RidgeSiting.Site(field,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
                     var built=field.WithSites(field.Structures.Append(pier).ToArray(),field.Supports);
                     foreach(var yaw in Enumerable.Range(0,16).Select(n=>n*RidgeHeading.Turn/16)
-                        .OrderByDescending(n=>CrossingGap(Position(q.X,q.Y,n,67000),dock.Exit)))
+                        .OrderByDescending(n=>CrossingGap(Position(q.X,q.Y,n,decoyDistance),dock.Exit)))
                     {
-                        var target=Position(q.X,q.Y,yaw,67000);
-                        if(RidgeFleet.Clear(built,rival,q.X,q.Y,target.X,target.Y))return (i,dock,q,yaw);
+                        var target=Position(q.X,q.Y,yaw,decoyDistance);
+                        if(!RidgeFleet.Clear(built,rival,q.X,q.Y,target.X,target.Y)) continue;
+                        // The halted attacker can still obstruct traffic.
+                        // Keep all three hulls clear of the physical return
+                        // route so this case isolates the escort decision.
+                        bool Blocks(int distance)
+                        {
+                            var ship=Position(q.X,q.Y,yaw,distance);
+                            return RidgeFleet.Obstructs(ship.X,ship.Y,q.X,q.Y,dock.Exit.X,dock.Exit.Y,
+                                field.Marine.Separation) || RidgeFleet.InApproach(dock,ship.X,ship.Y);
+                        }
+                        if(Blocks(attackerDistance) || Blocks(escortDistance) || Blocks(decoyDistance)) continue;
+                        return (i,dock,q,yaw);
                     }
                 }
                 throw new InvalidOperationException($"No clear broadside on {map.Code} seat {seat} beds={beds.Length} piers={quays.Length}");
             }
             var (node,p,shoal,heading)=Broadside();
-            TestPier(d,seat,p);
+            int pierId=TestPier(d,seat,p);
             int boat=d.StageEstuary(seat,Hull.Skimmer,shoal);
-            int guard=d.StageEstuary(seat,Hull.Cutter,Position(shoal.X,shoal.Y,heading,47000));
-            int gun=d.StageEstuary(rival,Hull.Cutter,Position(shoal.X,shoal.Y,heading,22000));
-            int decoy=d.StageEstuary(rival,Hull.Cutter,Position(shoal.X,shoal.Y,heading,67000));
+            int guard=d.StageEstuary(seat,Hull.Cutter,Position(shoal.X,shoal.Y,heading,escortDistance));
+            int gun=d.StageEstuary(rival,Hull.Cutter,Position(shoal.X,shoal.Y,heading,attackerDistance));
+            int decoy=d.StageEstuary(rival,Hull.Cutter,Position(shoal.X,shoal.Y,heading,decoyDistance));
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Order(d,rival,Maneuver.Stance,decoy,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Stance,guard,(int)FirePolicy.Hold);
@@ -453,20 +546,62 @@ namespace Crossing
             Until(d,4*Duel.Rate,()=>d.View(seat).Events.Any(e=>e.Source==guard && e.Target==gun && e.Damage>0),
                 "Cutter failed to close and fire on the attacker");
             var shot=d.Tick;
-            // The attacker disengages. The original cargo must reach the
+            // The attacker stops firing. The original cargo must reach the
             // working dock without escort orders replacing the return trip.
             Order(d,rival,Maneuver.Stop,gun);
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
-            Until(d,Voyage(d,seat,boat,p.Berth),()=>At(Actor(d,seat,boat),p.Berth),"Escorted load never reached the pier");
-            var paid=Actor(d,seat,boat);
+            int arrivalBy=checked(d.Tick+Voyage(d,seat,boat,p.Berth));
+            int heldAt=0,resumedAt=0,releaseBy=0,departing=0;
+            Contact paid;
+            while(true)
+            {
+                var report=d.View(seat);
+                paid=report.Units.Single(c=>c.Seat==seat && c.Id==boat);
+                if(At(paid,p.Berth)) break;
+                var haul=d.HarvestSample(boat);
+                if(heldAt==0 && paid.State==Work.Return && paid.Standby==Standby.Stalled &&
+                    haul.Receiver<0 && d.OrderedNorth(boat).Length==0)
+                {
+                    // A paid launch can briefly own the same slip. Bound
+                    // the wait by its actual departure, then charge only
+                    // the time for which the loaded vessel lost its route.
+                    var ferry=report.Units.SingleOrDefault(c=>c.Seat==seat && c.Kind==Hull.Ferry &&
+                        c.State==Work.Move && RidgeFleet.InApproach(p,c.X,c.Y));
+                    if(ferry!=null && !RidgeFleet.InApproach(p,ferry.TargetX,ferry.TargetY))
+                    {
+                        Require(haul.Cargo==inbound.Cargo && haul.Source==node && paid.Crew.Credits==0,
+                            "Launch hold changed the pending load");
+                        departing=ferry.Id;
+                        heldAt=d.Tick;
+                        releaseBy=checked(d.Tick+Voyage(d,seat,departing,(ferry.TargetX,ferry.TargetY))+Duel.Rate);
+                    }
+                }
+                if(heldAt>0 && resumedAt==0 && haul.Receiver==pierId)
+                {
+                    var ferry=report.Units.Single(c=>c.Seat==seat && c.Id==departing);
+                    Require(!RidgeFleet.InApproach(p,ferry.X,ferry.Y) && haul.Cargo==inbound.Cargo &&
+                        haul.Source==node && d.OrderedNorth(boat).LastOrDefault()==p.Berth,
+                        "Loaded skimmer resumed before its actual berth cleared");
+                    resumedAt=d.Tick;
+                    arrivalBy=checked(arrivalBy+resumedAt-heldAt);
+                }
+                int deadline=heldAt>0 && resumedAt==0 ? releaseBy : arrivalBy;
+                if(d.Tick>=deadline || d.Winner>=0)
+                    throw Scenario.Timeout(d,$"Escorted load never reached the pier (held={heldAt}, resumed={resumedAt})");
+                int before=d.Tick;
+                d.Step();
+                if(d.Tick==before) throw Scenario.Timeout(d,"Escorted load return did not advance");
+            }
             Require(paid.Crew.Lineage==inbound.Crew.Lineage && paid.Crew.Credits==1 && paid.Cargo==0,
                 "Missing convoy receipt");
-            Console.WriteLine($"PASS convoy seat={seat} loaded skimmer={boat} defended={shot} delivered={d.Tick}");
+            Console.WriteLine($"PASS convoy seat={seat} loaded skimmer={boat} defended={shot} delivered={d.Tick}, " +
+                $"launch={departing} held={heldAt} resumed={resumedAt}");
         }
 
-        private static void ContestedLanding(RidgeMap map,RidgeConfig cfg,int seat,Hull obstacle)
+        internal static void ContestedLanding(RidgeMap map,RidgeConfig cfg,int seat,Hull obstacle)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Contested shore readiness");
             // A commissioned ferry has a home port. Give this control a
             // working slip so it isolates landing orders. ChannelChoice
             // and PortRecovery exercise the missing-port policy separately.
@@ -510,7 +645,6 @@ namespace Crossing
             d.StageReach(patrol,home.Landing);
             int rival=obstacle==Hull.Ferry ? d.StageEstuary(1-seat,obstacle,denied.LandingBerth) :
                 d.FleetActor(1-seat,obstacle,obstacle==Hull.Worker ? denied.Landing : Gun(denied));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Contested shore readiness");
             Require(d.View(seat).Units.All(c=>c.Id!=rival),"Premature intelligence");
             if(obstacle==Hull.Heavy)
             {

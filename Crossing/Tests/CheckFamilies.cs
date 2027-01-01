@@ -84,6 +84,45 @@ internal static partial class Checks
         }
     }
 
+    // The draw count belongs to the reopened role survey. Listing a different
+    // suite must not construct terrain for this one. Every job opens its own duel.
+    private static readonly Lazy<Family[]> RoleCases = new(() =>
+        FromProbe(NetworkChecks.RoleSurvey, RoleSurveyFamilies()).ToArray());
+    private static IEnumerable<Family> RoleSurveyFamilies()
+    {
+        yield return new("OccupiedWorkshopApproach", NetworkChecks.OccupiedWorkshopApproach);
+        yield return new("RotatedRamp", NetworkChecks.RoleSurveyRotatedRamp);
+        int count = NetworkChecks.RoleSurveyDrawCount();
+        if (count == 0) throw new InvalidDataException("Empty reopened workshop survey.");
+        foreach (bool fog in new[] { false, true })
+            foreach (int draw in Enumerable.Range(0, count))
+                yield return new($"{(fog ? "Fog" : "Open")}.{draw}", () => NetworkChecks.RoleSurveyDraw(draw, fog));
+    }
+
+    private static readonly Family[] OpposedCases =
+        FromProbe(DuelChecks.OpposedCoast, OpposedCoastFamilies()).ToArray();
+    private static IEnumerable<Family> OpposedCoastFamilies()
+    {
+        foreach (int seat in new[] { 0, 1 })
+        {
+            // Each probe gets the original seat-specific coast and preset.
+            void Run(Action<RidgeMap, RidgeConfig, int> test)
+            {
+                var (map, config) = DuelChecks.OpposedCoastInputs(seat);
+                test(map, config, seat);
+            }
+            if (seat == 1)
+                yield return new("SharedBerth", () => DuelChecks.SharedBerth(DuelChecks.OpposedCoastInputs(seat).Map));
+            yield return new($"Exchange.{seat}", () => Run(DuelChecks.Exchange));
+            yield return new($"ChannelChoice.{seat}", () => Run(DuelChecks.ChannelChoice));
+            yield return new($"PortRecovery.{seat}", () => Run(DuelChecks.PortRecovery));
+            yield return new($"CoverCargo.{seat}", () => Run(DuelChecks.CoverCargo));
+            foreach (var hull in new[] { Hull.Ferry, Hull.Worker, Hull.Heavy })
+                yield return new($"Landing.{seat}.{hull}", () => Run((map, cfg, owner) =>
+                    DuelChecks.ContestedLanding(map, cfg, owner, hull)));
+        }
+    }
+
     private static IEnumerable<Family> ReachFamilies() =>
         FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
 
@@ -156,6 +195,8 @@ internal static partial class Checks
         }
         var required = suite switch
         {
+            "ROLE_SURVEY" => RoleCases.Value,
+            "OPPOSED_COAST" => OpposedCases,
             "ACTIVE_ROSTER" => ActiveCases,
             "FLIGHT_CONTACTS" => FlightContactCases,
             "TRAIL" => TrailCases,
@@ -197,7 +238,7 @@ internal static partial class Checks
 
     // Run at schema admission and on job listings, including when a caller
     // selected the schema suite separately. No game or helper is started.
-    private static void CheckFamilyDiscovery()
+    private static void CheckFamilyDiscovery(bool inspectRoleBoard = true)
     {
         if (!official) CheckLocalNetworkRefusal();
         static void Reject(string suite, Family[] invalid)
@@ -208,7 +249,14 @@ internal static partial class Checks
         }
         foreach (string suite in Defaults.Concat(Suites.Where(s => s.LocalFamilies).Select(s => s.Key)).Distinct())
         {
+            if (suite == "ROLE_SURVEY" && !inspectRoleBoard) continue;
             var cases = Discover(suite);
+            if (suite is "OPPOSED_COAST" or "ROLE_SURVEY")
+            {
+                Reject(suite, cases.Skip(1).ToArray());
+                Reject(suite, cases.Select(f => f == cases[^1] ? f with { Test = cases[0].Test } : f).ToArray());
+                Reject(suite, cases.Select(f => f == cases[0] ? f with { Owner = null } : f).ToArray());
+            }
             Reject(suite, cases.Append(cases[0]).ToArray());
             if (suite is "RECORDED_PAIR" or "FRONTIER")
             {
@@ -628,7 +676,7 @@ internal static partial class Checks
         pairedScale = !stage && args.Length >= 3 && args[1] == "SCALE" && args[2] == "--paired";
         int index = stage ? (stageReuse ? 2 : 1) : pairedScale ? 3 : 2;
         bool listing = args.Length == index;
-        if (listing) CheckFamilyDiscovery();
+        if (listing) CheckFamilyDiscovery(inspectRoleBoard: !stage && args[1] == "ROLE_SURVEY");
         bool named = !stage && official && OpeningSuite(args[1]);
         int supplied = args.Length - index;
         bool batch = named && supplied > 2;

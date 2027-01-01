@@ -20,6 +20,114 @@
     }
   },
   "scenarioInputs": {
+    "workshop-fog-9": {
+      "workshop-fog-9": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.9": {
+      "workshop-fog-9": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-33": {
+      "workshop-fog-33": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.33": {
+      "workshop-fog-33": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-94": {
+      "workshop-fog-94": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.94": {
+      "workshop-fog-94": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-101": {
+      "workshop-fog-101": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.101": {
+      "workshop-fog-101": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-154": {
+      "workshop-fog-154": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.154": {
+      "workshop-fog-154": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-184": {
+      "workshop-fog-184": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.184": {
+      "workshop-fog-184": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-190": {
+      "workshop-fog-190": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.190": {
+      "workshop-fog-190": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-207": {
+      "workshop-fog-207": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.207": {
+      "workshop-fog-207": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "workshop-fog-220": {
+      "workshop-fog-220": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ROLE_SURVEY.Fog.220": {
+      "workshop-fog-220": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "harvest-eight-retarget": {
       "harvest-eight-retarget": [
         "original.rcm",
@@ -750,6 +858,73 @@
     ]
   },
   "managedProbeChildren": {
+    "NetworkChecks.RoleSurvey": [
+      "OccupiedWorkshopApproach", "RotatedRamp", "Open.0", "Open.1", "Open.2", "Open.3", "Open.4", "Open.5",
+      "Open.6", "Open.7", "Open.8", "Open.9", "Open.10", "Open.11", "Open.12", "Open.13",
+      "Open.14", "Open.15", "Open.16", "Open.17", "Open.18", "Open.19", "Open.20", "Open.21",
+      "Open.22", "Open.23", "Open.24", "Open.25", "Open.26", "Open.27", "Open.28", "Open.29",
+      "Open.30", "Open.31", "Open.32", "Open.33", "Open.34", "Open.35", "Open.36", "Open.37",
+      "Open.38", "Open.39", "Open.40", "Open.41", "Open.42", "Open.43", "Open.44", "Open.45",
+      "Open.46", "Open.47", "Open.48", "Open.49", "Open.50", "Open.51", "Open.52", "Open.53",
+      "Open.54", "Open.55", "Open.56", "Open.57", "Open.58", "Open.59", "Open.60", "Open.61",
+      "Open.62", "Open.63", "Open.64", "Open.65", "Open.66", "Open.67", "Open.68", "Open.69",
+      "Open.70", "Open.71", "Open.72", "Open.73", "Open.74", "Open.75", "Open.76", "Open.77",
+      "Open.78", "Open.79", "Open.80", "Open.81", "Open.82", "Open.83", "Open.84", "Open.85",
+      "Open.86", "Open.87", "Open.88", "Open.89", "Open.90", "Open.91", "Open.92", "Open.93",
+      "Open.94", "Open.95", "Open.96", "Open.97", "Open.98", "Open.99", "Open.100", "Open.101",
+      "Open.102", "Open.103", "Open.104", "Open.105", "Open.106", "Open.107", "Open.108", "Open.109",
+      "Open.110", "Open.111", "Open.112", "Open.113", "Open.114", "Open.115", "Open.116", "Open.117",
+      "Open.118", "Open.119", "Open.120", "Open.121", "Open.122", "Open.123", "Open.124", "Open.125",
+      "Open.126", "Open.127", "Open.128", "Open.129", "Open.130", "Open.131", "Open.132", "Open.133",
+      "Open.134", "Open.135", "Open.136", "Open.137", "Open.138", "Open.139", "Open.140", "Open.141",
+      "Open.142", "Open.143", "Open.144", "Open.145", "Open.146", "Open.147", "Open.148", "Open.149",
+      "Open.150", "Open.151", "Open.152", "Open.153", "Open.154", "Open.155", "Open.156", "Open.157",
+      "Open.158", "Open.159", "Open.160", "Open.161", "Open.162", "Open.163", "Open.164", "Open.165",
+      "Open.166", "Open.167", "Open.168", "Open.169", "Open.170", "Open.171", "Open.172", "Open.173",
+      "Open.174", "Open.175", "Open.176", "Open.177", "Open.178", "Open.179", "Open.180", "Open.181",
+      "Open.182", "Open.183", "Open.184", "Open.185", "Open.186", "Open.187", "Open.188", "Open.189",
+      "Open.190", "Open.191", "Open.192", "Open.193", "Open.194", "Open.195", "Open.196", "Open.197",
+      "Open.198", "Open.199", "Open.200", "Open.201", "Open.202", "Open.203", "Open.204", "Open.205",
+      "Open.206", "Open.207", "Open.208", "Open.209", "Open.210", "Open.211", "Open.212", "Open.213",
+      "Open.214", "Open.215", "Open.216", "Open.217", "Open.218", "Open.219", "Open.220", "Open.221",
+      "Open.222", "Open.223", "Open.224", "Open.225", "Open.226", "Open.227", "Open.228", "Open.229",
+      "Open.230", "Open.231", "Open.232", "Open.233", "Open.234", "Open.235", "Open.236", "Open.237",
+      "Open.238", "Open.239", "Fog.0", "Fog.1", "Fog.2", "Fog.3", "Fog.4", "Fog.5",
+      "Fog.6", "Fog.7", "Fog.8", "Fog.9", "Fog.10", "Fog.11", "Fog.12", "Fog.13",
+      "Fog.14", "Fog.15", "Fog.16", "Fog.17", "Fog.18", "Fog.19", "Fog.20", "Fog.21",
+      "Fog.22", "Fog.23", "Fog.24", "Fog.25", "Fog.26", "Fog.27", "Fog.28", "Fog.29",
+      "Fog.30", "Fog.31", "Fog.32", "Fog.33", "Fog.34", "Fog.35", "Fog.36", "Fog.37",
+      "Fog.38", "Fog.39", "Fog.40", "Fog.41", "Fog.42", "Fog.43", "Fog.44", "Fog.45",
+      "Fog.46", "Fog.47", "Fog.48", "Fog.49", "Fog.50", "Fog.51", "Fog.52", "Fog.53",
+      "Fog.54", "Fog.55", "Fog.56", "Fog.57", "Fog.58", "Fog.59", "Fog.60", "Fog.61",
+      "Fog.62", "Fog.63", "Fog.64", "Fog.65", "Fog.66", "Fog.67", "Fog.68", "Fog.69",
+      "Fog.70", "Fog.71", "Fog.72", "Fog.73", "Fog.74", "Fog.75", "Fog.76", "Fog.77",
+      "Fog.78", "Fog.79", "Fog.80", "Fog.81", "Fog.82", "Fog.83", "Fog.84", "Fog.85",
+      "Fog.86", "Fog.87", "Fog.88", "Fog.89", "Fog.90", "Fog.91", "Fog.92", "Fog.93",
+      "Fog.94", "Fog.95", "Fog.96", "Fog.97", "Fog.98", "Fog.99", "Fog.100", "Fog.101",
+      "Fog.102", "Fog.103", "Fog.104", "Fog.105", "Fog.106", "Fog.107", "Fog.108", "Fog.109",
+      "Fog.110", "Fog.111", "Fog.112", "Fog.113", "Fog.114", "Fog.115", "Fog.116", "Fog.117",
+      "Fog.118", "Fog.119", "Fog.120", "Fog.121", "Fog.122", "Fog.123", "Fog.124", "Fog.125",
+      "Fog.126", "Fog.127", "Fog.128", "Fog.129", "Fog.130", "Fog.131", "Fog.132", "Fog.133",
+      "Fog.134", "Fog.135", "Fog.136", "Fog.137", "Fog.138", "Fog.139", "Fog.140", "Fog.141",
+      "Fog.142", "Fog.143", "Fog.144", "Fog.145", "Fog.146", "Fog.147", "Fog.148", "Fog.149",
+      "Fog.150", "Fog.151", "Fog.152", "Fog.153", "Fog.154", "Fog.155", "Fog.156", "Fog.157",
+      "Fog.158", "Fog.159", "Fog.160", "Fog.161", "Fog.162", "Fog.163", "Fog.164", "Fog.165",
+      "Fog.166", "Fog.167", "Fog.168", "Fog.169", "Fog.170", "Fog.171", "Fog.172", "Fog.173",
+      "Fog.174", "Fog.175", "Fog.176", "Fog.177", "Fog.178", "Fog.179", "Fog.180", "Fog.181",
+      "Fog.182", "Fog.183", "Fog.184", "Fog.185", "Fog.186", "Fog.187", "Fog.188", "Fog.189",
+      "Fog.190", "Fog.191", "Fog.192", "Fog.193", "Fog.194", "Fog.195", "Fog.196", "Fog.197",
+      "Fog.198", "Fog.199", "Fog.200", "Fog.201", "Fog.202", "Fog.203", "Fog.204", "Fog.205",
+      "Fog.206", "Fog.207", "Fog.208", "Fog.209", "Fog.210", "Fog.211", "Fog.212", "Fog.213",
+      "Fog.214", "Fog.215", "Fog.216", "Fog.217", "Fog.218", "Fog.219", "Fog.220", "Fog.221",
+      "Fog.222", "Fog.223", "Fog.224", "Fog.225", "Fog.226", "Fog.227", "Fog.228", "Fog.229",
+      "Fog.230", "Fog.231", "Fog.232", "Fog.233", "Fog.234", "Fog.235", "Fog.236", "Fog.237",
+      "Fog.238", "Fog.239"
+    ],
+    "DuelChecks.OpposedCoast": [
+      "SharedBerth", "Exchange.0", "ChannelChoice.0", "PortRecovery.0", "CoverCargo.0", "Landing.0.Ferry", "Landing.0.Worker", "Landing.0.Heavy",
+      "Exchange.1", "ChannelChoice.1", "PortRecovery.1", "CoverCargo.1", "Landing.1.Ferry", "Landing.1.Worker", "Landing.1.Heavy"
+    ],
     "Checks.Estuary": [
       "DuelChecks.CoastChecks", "DuelChecks.WoodlandSurveys", "DuelChecks.WoodlandChecks",
       "DuelChecks.WorkerClearing",
@@ -3673,6 +3848,7 @@
     ["tool:public/dispatch/T/checks/compare", "mixed-portable-with-effect-gate", "Fixture-based comparison ordinary; actual benchmark data retains separate authorization", "Produce two deliberate matched/unmatched synthetic inputs during ordinary proof, without historical baseline"]
   ],
   "dynamicSources": [
+    ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "Crossing/Tests/RoleHost.cs", "Reopened production 68231W, all 240 paired deployments in open and fog. Both seats per draw. West faction swaps with fog."],
     ["case:public/SCALE_OPENING/DuelChecks.OpeningDeliveries", "Crossing/Tests/ScaleOpenings.cs", "One realized production wide draw set, actual requested/assigned tuples and every ordered worker slot. Both legal seats per group. Stage alias only with identical controls"],
     ["case:public/SCALE/ScaleOpenings", "Crossing/Tests/ScaleOpenings.cs", "Original survey opportunities and prior distinct manual/blocked/regression branches. Keep width and requested draw live assignment and separate walk/paid journey"],
     ["case:public/STANDARD/DuelChecks.StandardChecks", "Crossing/Tests/RidgeStandardChecks.cs", "RIDGE_SEEDS default, exact ordered unique district selection, compact/full and both faction seats. Separate static survey from actual played travel and economy"],
@@ -3980,6 +4156,22 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", ["FactionResponse", "FactionCare/Custodians/seat-0", "FactionCare/Custodians/seat-1", "FactionCare/FarShore/seat-0", "FactionCare/FarShore/seat-1", "FactionBlockade/seat-0", "FactionBlockade/seat-1", "Opening/FarShore", "Opening/Custodians", "Guided/FarShore", "Guided/Custodians"], ["SurveyDispatch"]]
     ],
     "childSelectors": [
+      ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "OccupiedWorkshopApproach", "ROLE_SURVEY.OccupiedWorkshopApproach"],
+      ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "RotatedRamp", "ROLE_SURVEY.RotatedRamp"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "exchange/seat-0", "OPPOSED_COAST.Exchange.0"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "channel-choice/seat-0", "OPPOSED_COAST.ChannelChoice.0"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "port-recovery/seat-0", "OPPOSED_COAST.PortRecovery.0"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "cover-cargo/seat-0", "OPPOSED_COAST.CoverCargo.0"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-0/ferry", "OPPOSED_COAST.Landing.0.Ferry"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-0/worker", "OPPOSED_COAST.Landing.0.Worker"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-0/heavy", "OPPOSED_COAST.Landing.0.Heavy"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "exchange/seat-1", "OPPOSED_COAST.Exchange.1"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "channel-choice/seat-1", "OPPOSED_COAST.ChannelChoice.1"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "port-recovery/seat-1", "OPPOSED_COAST.PortRecovery.1"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "cover-cargo/seat-1", "OPPOSED_COAST.CoverCargo.1"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-1/ferry", "OPPOSED_COAST.Landing.1.Ferry"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-1/worker", "OPPOSED_COAST.Landing.1.Worker"],
+      ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "landing/seat-1/heavy", "OPPOSED_COAST.Landing.1.Heavy"],
       ["case:public/FLIGHT_CONTACTS/DuelChecks.FlightContacts", "dock-approach/seat-0/normal", "FLIGHT_CONTACTS.dock-approach.seat-0.normal"],
       ["case:public/FLIGHT_CONTACTS/DuelChecks.FlightContacts", "dock-approach/seat-0/canted", "FLIGHT_CONTACTS.dock-approach.seat-0.canted"],
       ["case:public/FLIGHT_CONTACTS/DuelChecks.FlightContacts", "dock-approach/seat-1/normal", "FLIGHT_CONTACTS.dock-approach.seat-1.normal"],

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "workshop-fog-190",
+  "selector": "ROLE_SURVEY.Fog.190",
+  "start": 0,
+  "through": 2301,
+  "archiveSha256": "EF2A8153FE1356827D460C344D0B4A2A75AF69C8ED0566083FED3B961D1742FC"
+}

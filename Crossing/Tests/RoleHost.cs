@@ -30,18 +30,37 @@ internal static partial class NetworkChecks
         return config;
     }
 
-    private static RidgeMap RoleBoard()
+    // The blueprint keeps public terrain separate from each duel's private
+    // deployment and mutable observations.
+    private static readonly Lazy<RidgeMap> roleSurvey=new(()=>
     {
         var map=RidgeMap.Generate(68231,false);
         Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) && loaded.Coast.Shores.Length>0 &&
             loaded.Code==map.Code,"paired workshop coast did not reopen");
         return loaded;
-    }
+    });
+
+    private static RidgeMap RoleBoard() => roleSurvey.Value;
 
     // A 68231 opening can fit a Hall near the builder but has no room
     // there for a Cradle to exit. Inspect the production doors farther out
     // and price a real walk from this report, including turns round obstacles.
     private static RidgeSite RoleLot(DuelView v,int worker,Hull kind,Hull product,out int walkTicks)
+    {
+        if(TryRoleLot(v,worker,kind,product,0,out var site,out walkTicks,out var detail)) return site;
+        int quarter=RidgeHeading.QuarterTurn;
+        var attempts=new List<string> { $"0: {detail}" };
+        foreach(int heading in new[]{quarter,quarter/2,3*quarter/2})
+        {
+            if(TryRoleLot(v,worker,kind,product,heading,out site,out walkTicks,out detail)) return site;
+            attempts.Add($"{heading}: {detail}");
+        }
+        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {v.Layout.Code} seat {v.Seat} pad {v.HomePad} · " +
+            string.Join(" · ",attempts));
+    }
+
+    private static bool TryRoleLot(DuelView v,int worker,Hull kind,Hull product,int heading,
+        out RidgeSite selected,out int walkTicks,out string detail)
     {
         var crew=Actor(v,worker);
         var map=v.Layout;
@@ -53,21 +72,39 @@ internal static partial class NetworkChecks
         // displacing the builder or moving the foundation.
         int apron=map.Scale.Service(Hull.Worker)+map.Scale.Gap(Hull.Worker,Hull.Patrol);
         const int pitch=2*RidgeLayout.Clearance;
+        var doors=new List<(int X,int Y)>(RidgeSite.ExitCount);
+        var faces=new List<(int X,int Y)>();
+        int exitGap=map.Scale.Gap(product,Hull.Worker);
+        int accepted=0, oneDoor=0, twoDoors=0, anySafeFace=0;
         for(int ring=1;ring*pitch<=8*RidgeHomestead.Radius;ring++)
         for(int dx=-ring;dx<=ring;dx++)
         for(int dy=-ring;dy<=ring;dy++)
         {
             if(Math.Abs(dx)!=ring && Math.Abs(dy)!=ring) continue;
-            var site=RidgeSiting.Site(map,0,v.Seat,kind,crew.X+pitch*dx,crew.Y+pitch*dy);
-            if(site.Blocks(crew.X,crew.Y,apron) || RidgeSiting.Probe(v,worker,kind,site.X,site.Y)!="" ||
+            var site=RidgeSiting.Site(map,0,v.Seat,kind,crew.X+pitch*dx,crew.Y+pitch*dy,heading);
+            if(site.Blocks(crew.X,crew.Y,apron) || RidgeSiting.Probe(v,worker,kind,site.X,site.Y,heading)!="" ||
                 RidgeSiting.InUse(v,site,worker)) continue;
-            int doors=0;
+            accepted++;
+            doors.Clear();
             for(int slot=0;slot<RidgeSite.ExitCount;slot++)
-                if(Free(product,RidgeConvoy.Door(site,product,slot)) && ++doors==2) break;
-            if(doors<2) continue;
-            foreach(var p in RidgeSiting.WorkFaces(map,site))
             {
-                if(!Free(Hull.Worker,p)) continue;
+                var door=RidgeConvoy.Door(site,product,slot);
+                if(Free(product,door)) doors.Add(door);
+            }
+            if(doors.Count!=0) oneDoor++;
+            if(doors.Count<2) continue;
+            twoDoors++;
+            // The ordinary build order chooses the stand and the worker
+            // stays there after construction. A corner stand can obstruct
+            // two doors on adjacent walls at once.
+            faces.Clear();
+            foreach(var p in RidgeSiting.WorkFaces(map,site))
+                if(Free(Hull.Worker,p)) faces.Add(p);
+            if(faces.Exists(p=>doors.TrueForAll(door=>
+                RidgeFleet.Obstructs(p.X,p.Y,door.X,door.Y,door.X,door.Y,exitGap)))) continue;
+            if(faces.Count!=0) anySafeFace++;
+            foreach(var p in faces)
+            {
                 double mm;
                 if(RidgeConvoy.Clear(map,Hull.Worker,crew.X,crew.Y,p.X,p.Y))
                     mm=Battlefield.Length(p.X-crew.X,p.Y-crew.Y);
@@ -80,10 +117,15 @@ internal static partial class NetworkChecks
                     mm=RidgeStanding.RouteLength(crew.X,crew.Y,route);
                 }
                 walkTicks=checked((int)Math.Ceiling(mm*Duel.Rate/v.Config.Speed(Hull.Worker,v.Own)));
-                return site;
+                selected=site;
+                detail="";
+                return true;
             }
         }
-        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {map.Code} seat {v.Seat} pad {v.HomePad}");
+        selected=default;
+        walkTicks=0;
+        detail=$"{accepted} fit, {oneDoor} with an exit, {twoDoors} with at least two exits, {anySafeFace} with a non-obstructing frontage";
+        return false;
     }
 
     private static void RoleOrders(RidgeMap map,RidgeConfig rules,Side west,Func<int,DuelView> view,
@@ -101,6 +143,65 @@ internal static partial class NetworkChecks
         FieldOp Assignment(int seat) => seat==cu ? FieldOp.BridgeKit : FieldOp.Survey;
         int Target(int seat) => seat==cu ? producers[cu] : 0;
         Contact? Find(int seat,Hull kind) => view(seat).Units.Find(c=>c.Seat==seat && c.Kind==kind);
+        RidgeSite SurveyLot(int seat,out int walk)
+        {
+            var v=view(seat);
+            var scout=Actor(v,workers[seat]);
+            var home=(scout.X,scout.Y);
+            bool Walk((int X,int Y) point,SeamMask? initial)
+            {
+                var current=view(seat);
+                var observer=Actor(current,scout.Id);
+                if((observer.X,observer.Y)==point)
+                {
+                    if(initial==null && observer.State!=Work.Idle)
+                    {
+                        send(seat,new Directive(Maneuver.Stop,scout.Id));
+                        wait(()=>Actor(view(seat),scout.Id).State==Work.Idle,$"seat {seat} could not stop after scouting",0);
+                    }
+                    return true;
+                }
+                if(current.Units.Exists(c=>c.Id!=observer.Id && c.Health>0 && c.Speed>0 && !RidgeStats.Marine(c.Kind) &&
+                    RidgeFleet.Obstructs(c.X,c.Y,point.X,point.Y,point.X,point.Y,current.Layout.Scale.Gap(observer.Kind,c.Kind)))) return false;
+                var route=Duel.FieldRoute(observer.X,observer.Y,point.X,point.Y,current.Layout,observer.Kind);
+                if(route==null) return false;
+                double span=RidgeStanding.RouteLength(observer.X,observer.Y,route);
+                int ticks=checked((int)Math.Ceiling(span*Duel.Rate/rules.Speed(observer.Kind,current.Own)));
+                send(seat,new Directive(Maneuver.March,scout.Id,point.X,point.Y));
+                wait(() =>
+                {
+                    var seen=view(seat);
+                    var moving=Actor(seen,scout.Id);
+                    return (moving.X,moving.Y)==point || initial is { } known && seen.Layout.DisclosedDeposits!=known;
+                },$"seat {seat} could not inspect the proposed specialist lot from {point.X}/{point.Y}",ticks);
+                return true;
+            }
+
+            var product=Product(seat);
+            while(true)
+            {
+                v=view(seat);
+                var lot=RoleLot(v,workers[seat],Site(seat),product,out walk);
+                if(!rules.Fog) return lot;
+                // Scout the footprint and the actual release area before
+                // paying. An observed deposit can invalidate the proposal.
+                var known=v.Layout.DisclosedDeposits;
+                var points=new List<(int X,int Y)> { (lot.X,lot.Y) };
+                for(int i=0;i<RidgeSite.ExitCount;i++)
+                {
+                    var door=RidgeConvoy.Door(lot,product,i);
+                    if(RidgeConvoy.Fits(v.Layout,product,door.X,door.Y)) points.Add(door);
+                }
+                bool inspected=false;
+                foreach(var point in points)
+                {
+                    inspected|=Walk(point,known);
+                    if(view(seat).Layout.DisclosedDeposits!=known) break;
+                }
+                Require(inspected && Walk(home,null),$"seat {seat} could not inspect or leave the specialist lot");
+                if(view(seat).Layout.DisclosedDeposits==known) return lot;
+            }
+        }
         void Both(Func<int,bool> test,string label,int walkTicks=0)
         {
             try { wait(()=>test(0) && test(1),label,walkTicks); }
@@ -111,9 +212,32 @@ internal static partial class NetworkChecks
                     var v=view(seat);
                     var worker=v.Units.Find(c=>c.Id==workers[seat]);
                     var producer=Find(seat,Site(seat));
+                    string clearance="";
+                    if(producer is { State: Work.Blocked, BuildTicks: 0, Queued: >0 })
+                    {
+                        var site=new RidgeSite(producer);
+                        Hull product=Product(seat);
+                        string exits=string.Join(" ",Enumerable.Range(0,RidgeSite.ExitCount).Select(index=>
+                        {
+                            var p=RidgeConvoy.Door(site,product,index);
+                            if(!RidgeConvoy.Fits(v.Layout,product,p.X,p.Y)) return $"{index}:terrain";
+                            return $"{index}:"+string.Join(",",v.Units.Where(c=>c.Health>0 && c.Speed>0 &&
+                                !RidgeStats.Marine(c.Kind) && RidgeFleet.Obstructs(c.X,c.Y,p.X,p.Y,p.X,p.Y,
+                                    v.Layout.Scale.Gap(product,c.Kind))).Select(c=>c.Id));
+                        }));
+                        clearance=$" exits [{exits}]";
+                    }
+                    else if(worker is { Placement: true } && producer==null)
+                    {
+                        var site=lots[seat];
+                        clearance=$" lot {site.X}/{site.Y}/{site.Heading} visible fit {v.Layout.Fits(site)}" +
+                            $" occupied {RidgeSiting.InUse(v,site,worker.Id)} work distance {site.Distance(worker.X,worker.Y):F1}";
+                    }
                     return $"seat {seat} tick {v.Tick} worker {worker?.Id} {worker?.State} at {worker?.X}/{worker?.Y}" +
                         $" toward {worker?.TargetX}/{worker?.TargetY} held {worker?.RouteHeld}" +
-                        $" foundation {worker?.FoundationId} build {producer?.BuildTicks} queue {producer?.QueueTicks}";
+                        $" foundation {worker?.FoundationId} producer {producer?.Id} {producer?.State}" +
+                        $" build {producer?.BuildTicks} jobs {producer?.Queued} queue {producer?.QueueTicks}" +
+                        $" deploy {producer?.DeployTicks} paid {producer?.PaidAlloy}{clearance}";
                 }
                 throw new InvalidOperationException($"{error.Message} · {State(0)} · {State(1)}",error);
             }
@@ -151,12 +275,16 @@ internal static partial class NetworkChecks
 
         foreach(int seat in seats)
         {
-            var v=view(seat);
-            var p=lots[seat]=RoleLot(v,workers[seat],Site(seat),Product(seat),out int walk);
+            lots[seat]=SurveyLot(seat,out int walk);
             maxWalk=Math.Max(maxWalk,walk);
+        }
+        foreach(int seat in seats)
+        {
+            var p=lots[seat];
+            var v=view(seat);
             Require(RidgeSiting.Ready(v,workers[seat],Site(1-seat))!="","foreign building preview");
-            send(seat,new Directive(RidgeSiting.Action(Site(1-seat)),workers[seat],p.X,p.Y));
-            send(1-seat,new Directive(RidgeSiting.Action(Site(seat)),workers[seat],p.X,p.Y));
+            send(seat,new Directive(RidgeSiting.Action(Site(1-seat)),workers[seat],p.X,p.Y,p.Heading));
+            send(1-seat,new Directive(RidgeSiting.Action(Site(seat)),workers[seat],p.X,p.Y,p.Heading));
             send(seat,new Directive(Maneuver.Train,Headquarters(v).Id,(int)Product(seat),-1));
         }
         Barrier();
@@ -166,7 +294,7 @@ internal static partial class NetworkChecks
             Require(!Actor(v,workers[seat]).Placement && v.Stock==rules.StartAlloy &&
                 Headquarters(v).Queued==0,"wrong builder or invalid recruit changed a seat");
             var p=lots[seat];
-            send(seat,new Directive(RidgeSiting.Action(Site(seat)),workers[seat],p.X,p.Y));
+            send(seat,new Directive(RidgeSiting.Action(Site(seat)),workers[seat],p.X,p.Y,p.Heading));
         }
         Both(s=>Actor(view(s),workers[s]).Placement,"missing specialist placement");
         foreach(int seat in seats)
@@ -174,6 +302,7 @@ internal static partial class NetworkChecks
             var v=view(seat);
             var plan=Actor(v,workers[seat]);
             Require(plan.PlannedKind==Site(seat) && plan.PlannedX==lots[seat].X && plan.PlannedY==lots[seat].Y &&
+                plan.PlannedHeading==lots[seat].Heading &&
                 v.Stock==rules.StartAlloy-rules.Price(Site(seat)),"specialist footprint moved or debited incorrectly");
             PrivateView(view(1-seat));
         }
@@ -183,7 +312,7 @@ internal static partial class NetworkChecks
             var v=view(seat);
             var site=Find(seat,Site(seat))!;
             producers[seat]=site.Id;
-            Require(site.X==lots[seat].X && site.Y==lots[seat].Y &&
+            Require(site.X==lots[seat].X && site.Y==lots[seat].Y && site.Heading==lots[seat].Heading &&
                 RidgeDesigns.Eligible(v,site,Product(seat))=="" && RidgeDesigns.Eligible(v,site,Product(1-seat))!="",
                 "producer identity or owner preview");
             send(seat,new Directive(Maneuver.Train,site.Id,(int)Product(1-seat)));
@@ -311,7 +440,7 @@ internal static partial class NetworkChecks
         int builder=Opening(west,1).Id,opponent=Opening(east,1).Id;
         var lot=RoleLot(west,builder,Hull.Workshop,Hull.Thimble,out int walk);
         var hall=RoleLot(east,opponent,Hull.Hall,Hull.Cradle,out _);
-        var build=new Directive(Maneuver.PlaceWorkshop,builder,lot.X,lot.Y);
+        var build=new Directive(Maneuver.PlaceWorkshop,builder,lot.X,lot.Y,lot.Heading);
         Require(control.Apply(0,build),"Unobstructed workshop order");
         var preferred=Actor(control.View(0),builder);
         var guard=west.Units.Last(c=>c.Seat==0 && c.Kind==Hull.Patrol);
@@ -324,7 +453,7 @@ internal static partial class NetworkChecks
         int gap=before.Layout.Scale.Gap(Hull.Worker,blocking.Kind);
         Require(game.Tick==control.Tick && blocking.Kind==Hull.Patrol && blocking.Seat==0 &&
             RidgeFleet.Obstructs(blocking.X,blocking.Y,preferred.TargetX,preferred.TargetY,preferred.TargetX,preferred.TargetY,gap) &&
-            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,opponent,hall.X,hall.Y)),
+            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,opponent,hall.X,hall.Y,hall.Heading)),
             "Occupied workshop approach was not reproduced");
         var paid=RoundTrip(game.View(0),previous:before);
         var redirected=Actor(paid,builder);
@@ -412,53 +541,72 @@ internal static partial class NetworkChecks
         throw new InvalidOperationException($"No supported rotated ramp control on {map.Code}");
     }
 
+    internal static void RoleSurvey() => Checks.RunFamilies("ROLE_SURVEY");
+
+    internal static int RoleSurveyDrawCount() => RoleBoard().PairedDrawCount;
+
+    internal static void RoleSurveyRotatedRamp() => RotatedRamp(RoleBoard());
+
+    // These draws exposed physical deposits under proposed foundations or
+    // exits. Re-run the same hidden world before the first legal observation.
+    internal static IReadOnlyList<int> RecordedRoleDraws { get; } = Array.AsReadOnly(new[]{9,33,94,101,154,184,190,207,220});
+    internal static string WorkshopRecipe(int draw) => $"workshop-fog-{draw}";
+    internal sealed record WorkshopOpening(int Draw, int West, int East);
+
+    internal static bool AtWorkshopOpening(Duel game, WorkshopOpening expected, int draw)
+    {
+        var map=RoleBoard();
+        return expected.Draw==draw && !game.StagedSource && game.Tick==0 &&
+            expected.West==map.PairedHome(draw,0) && expected.East==map.PairedHome(draw,1) &&
+            game.View(0).HomePad==expected.West && game.View(1).HomePad==expected.East &&
+            game.Config.Equals(RoleRules(true));
+    }
+
     // Every private start pair must support the same script before handing
     // the draw to a real helper. No injected actors or unfiltered reports.
-    internal static void RoleSurvey()
+    internal static void RoleSurveyDraw(int start,bool fog)
     {
-        OccupiedWorkshopApproach();
         var map=RoleBoard();
-        RotatedRamp(map);
-        foreach(bool fog in new[]{false,true})
+        if((uint)start>=map.PairedDrawCount) throw new ArgumentOutOfRangeException(nameof(start));
+        Side west=fog ? Side.FarShore : Side.Custodians;
+        var rules=RoleRules(fog);
+        Duel d;
+        if(fog && RecordedRoleDraws.Contains(start))
         {
-            Side west=fog ? Side.FarShore : Side.Custodians;
-            var rules=RoleRules(fog);
-            int last=0;
-            for(int start=0;start<map.PairedDrawCount;start++)
-            {
-                var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
-                    freePlacement:true);
-                var orders=new[]{new Queue<Directive>(),new Queue<Directive>()};
-                // Deliver one stream a few steps late. A negative control
-                // cannot pass just because we read the pre-order frame.
-                var lag=new int[2];
-                void Send(int seat,Directive order)
-                {
-                    if(orders[seat].Count==0 && seat==start%2) lag[seat]=2;
-                    orders[seat].Enqueue(order);
-                }
-                var previous=new DuelView?[orders.Length];
-                DuelView View(int seat)=>previous[seat]=RoundTrip(d.View(seat),previous:previous[seat]);
-                void WaitFor(Func<bool> test,string why,int walkTicks)
-                {
-                    int limit=600+walkTicks;
-                    while(!test())
-                    {
-                        if(--limit==0 || d.Winner!=-1)
-                            throw new InvalidOperationException($"draw {start} tick {d.Tick} · {why}");
-                        for(int seat=0;seat<2;seat++)
-                        {
-                            if(lag[seat]>0) {lag[seat]--;continue;}
-                            while(orders[seat].TryDequeue(out var order)) d.Apply(seat,order);
-                        }
-                        if(d.AllActiveSeatsReady && d.Winner<0) d.Step();
-                    }
-                }
-                RoleOrders(map,rules,west,View,Send,WaitFor);
-                last=Math.Max(last,d.Tick);
-            }
-            Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, {west} west, fog {fog}, every draw through tick {last}");
+            var (restored,expected)=Scenario.Situation.Load<WorkshopOpening>(WorkshopRecipe(start));
+            Require(AtWorkshopOpening(restored,expected,start),"Recorded homes do not select the requested role draw");
+            d=restored;
         }
+        else d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
+            freePlacement:true);
+        var orders=new[]{new Queue<Directive>(),new Queue<Directive>()};
+        // Deliver one stream a few steps late. A negative control cannot
+        // pass just because we read the pre-order frame.
+        var lag=new int[2];
+        void Send(int seat,Directive order)
+        {
+            if(orders[seat].Count==0 && seat==start%2) lag[seat]=2;
+            orders[seat].Enqueue(order);
+        }
+        var previous=new DuelView?[orders.Length];
+        DuelView View(int seat)=>previous[seat]=RoundTrip(d.View(seat),previous:previous[seat]);
+        void WaitFor(Func<bool> test,string why,int walkTicks)
+        {
+            int limit=600+walkTicks;
+            while(!test())
+            {
+                if(--limit==0 || d.Winner!=-1)
+                    throw new InvalidOperationException($"draw {start} fog {fog} tick {d.Tick} · {why}");
+                for(int seat=0;seat<2;seat++)
+                {
+                    if(lag[seat]>0) {lag[seat]--;continue;}
+                    while(orders[seat].TryDequeue(out var order)) d.Apply(seat,order);
+                }
+                if(d.AllActiveSeatsReady && d.Winner<0) d.Step();
+            }
+        }
+        RoleOrders(map,rules,west,View,Send,WaitFor);
+        Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, {west} west, fog {fog}, draw {start}/{map.PairedDrawCount} through tick {d.Tick}");
     }
 
     internal static void RoleHost(string exe)

@@ -116,12 +116,13 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "paired host ticket"):
                 checkout.verify_pair_tickets(catalogue, bad)
         self.check_frontier_host_tickets(catalogue)
+        self.check_role_coast_tickets(catalogue)
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (467, 0, 658, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (483, 0, 642, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 2)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -307,6 +308,66 @@ class Dispatch(unittest.TestCase):
             log.write_text("\n".join([*outcomes, *records]) + "\n")
             with self.assertRaisesRegex(ValueError, "Frontier fog and clear outcomes"):
                 checkout.verify_frontier_histories(log, retained)
+
+    def check_role_coast_tickets(self, catalogue):
+        for provider, owner, count in (("ROLE_SURVEY", "NetworkChecks.RoleSurvey", 482),
+                                       ("OPPOSED_COAST", "DuelChecks.OpposedCoast", 15)):
+            jobs = [dict(suite=provider, key=f"{provider}.{name}", owner=owner)
+                    for name in catalogue["managedProbeChildren"][owner]]
+            self.assertEqual(len(jobs), count)
+            checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
+            for bad in (jobs[1:], [jobs[1], *jobs[1:]], [dict(jobs[0], owner="Other"), *jobs[1:]],
+                        [dict(jobs[0], key=f"{provider}.Other"), *jobs[1:]]):
+                with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+                    checkout.scenario.verify_recorded_cases(bad, catalogue, provider)
+
+        log = self.folder / "role-coast.log"
+
+        def verify(selector, *lines):
+            log.write_text("PASS family execution\n" + "\n".join(lines) + "\n")
+            return checkout.verify_role_coast_outcome(log, selector)
+
+        draw = "PASS DL45 paired survey A1234567, FarShore west, fog True, draw 239/240 through tick 300"
+        self.assertEqual(verify("ROLE_SURVEY.Fog.239", draw), "A1234567")
+        open_draw = draw.replace("FarShore west, fog True", "Custodians west, fog False")
+        self.assertEqual(verify("ROLE_SURVEY.Open.239", open_draw), "A1234567")
+        for lines in ((), (draw, draw), (open_draw,), (draw.replace("239/240", "238/240"),),
+                      (draw.replace("239/240", "239/241"),), (draw.replace("FarShore", "Custodians"),)):
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("ROLE_SURVEY.Fog.239", *lines)
+
+        channel = ["CHANNEL_CHOICE seat=1 sight=False spare=False",
+                   "CHANNEL_CHOICE seat=1 sight=False spare=True",
+                   "CHANNEL_CHOICE seat=1 sight=True spare=False",
+                   "CHANNEL_CHOICE seat=1 sight=True spare=True",
+                   "PASS shipping seat=1 choose free slip on sight, keep hidden control"]
+        verify("OPPOSED_COAST.ChannelChoice.1", *channel)
+        for lines in (channel[1:], [channel[1], *channel[1:]], channel[::-1],
+                      [channel[0].replace("seat=1", "seat=0"), *channel[1:]]):
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("OPPOSED_COAST.ChannelChoice.1", *lines)
+
+        berth = "PASS A1234567 shared shore=2 spacing=1 mm both denials and reopenings"
+        landing = "PASS denied berth seat=0 obstacle=Heavy redirected=12, landed crew=14 at 175"
+        recovery = "PASS port recovery seat=1 lost=12 paid=20 online=30 boat=5 delivered=99"
+        verify("OPPOSED_COAST.SharedBerth", berth)
+        verify("OPPOSED_COAST.Landing.0.Heavy", landing)
+        verify("OPPOSED_COAST.PortRecovery.1", recovery)
+        waited = "PASS convoy seat=0 loaded skimmer=23 defended=122 delivered=1968, launch=31 held=863 resumed=1223"
+        direct = "PASS convoy seat=1 loaded skimmer=24 defended=122 delivered=2042, launch=0 held=0 resumed=0"
+        verify("OPPOSED_COAST.CoverCargo.0", waited)
+        verify("OPPOSED_COAST.CoverCargo.1", direct)
+        for bad in (waited.partition(", launch=")[0], waited.replace("launch=31", "launch=0"),
+                    waited.replace("launch=31", "launch=23"), waited.replace("held=863", "held=121"),
+                    waited.replace("resumed=1223", "resumed=863"), waited.replace("resumed=1223", "resumed=1968"),
+                    direct.replace("resumed=0", "resumed=100"), direct.replace("defended=122", "defended=2042")):
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify("OPPOSED_COAST.CoverCargo." + bad.split("seat=")[1][0], bad)
+        for selector, line in (("OPPOSED_COAST.SharedBerth", berth.replace("reopenings", "one reopening")),
+                               ("OPPOSED_COAST.Landing.0.Worker", landing),
+                               ("OPPOSED_COAST.PortRecovery.1", recovery.replace("online=30", "online=20"))):
+            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                verify(selector, line)
 
     def check_reviewed_active_roster(self, catalogue, items, reviewed):
         provider = "ACTIVE_ROSTER"

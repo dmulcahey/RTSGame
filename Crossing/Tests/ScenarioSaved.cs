@@ -603,6 +603,11 @@ namespace Crossing
                 recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
                     "Eight-seat Watch before the first pursuit and paid harvest orders",
                     DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
+                foreach (int draw in NetworkChecks.RecordedRoleDraws)
+                    recipes.Add(NetworkChecks.WorkshopRecipe(draw), Define(
+                        () => AuthorWorkshop(draw), "Paired fog opening before any scouting or construction",
+                        (game, expected) => NetworkChecks.AtWorkshopOpening(game, expected, draw),
+                        historyInputs: 0, verifyHistory: (game, cut) => VerifyWorkshop(draw, cut)));
                 return recipes;
             }
 
@@ -667,6 +672,38 @@ namespace Crossing
                     history.Input(0).Tick != game.Tick || !Attack(history.Input(0), expected.Primary) ||
                     !history.Inputs.Any(input => input.Tick > game.Tick && Attack(input, expected.Alternate)))
                     throw new InvalidDataException("Harvest cut differs from the original pursuing guard or alternate Patrol.");
+            }
+
+            private static RecordedMatch WorkshopSource(int draw)
+            {
+                string id = NetworkChecks.WorkshopRecipe(draw);
+                var (bytes, entry) = RecordedSource(id);
+                var history = RecordedMatch.Read(bytes);
+                if (entry != Json(new {
+                    format = 1, origin = "simulator-generated", recipe = id,
+                    selector = $"ROLE_SURVEY.Fog.{draw}", start = history.StartTick,
+                    through = history.EndTick, archiveSha256 = Hash(bytes)
+                }) || history.Staged || history.StartTick != 0 || history.InputCount == 0)
+                    throw new InvalidDataException("Changed workshop source or role selector.");
+                return history;
+            }
+
+            private static (Duel Game, NetworkChecks.WorkshopOpening Inputs) AuthorWorkshop(int draw)
+            {
+                var history = WorkshopSource(draw);
+                history.Verify();
+                var game = history.Fork(0, 0);
+                Record(game, history.SnapshotEvery, history.FingerprintEvery, seed: history.Seed);
+                return (game, new NetworkChecks.WorkshopOpening(draw, game.View(0).HomePad, game.View(1).HomePad));
+            }
+
+            private static void VerifyWorkshop(int draw, RecordedMatch cut)
+            {
+                var history = WorkshopSource(draw);
+                if (cut.StartTick != 0 || cut.EndTick != 0 || cut.Staged || cut.Seed != history.Seed ||
+                    !cut.Marks[0].Hash.SequenceEqual(history.Marks[0].Hash) ||
+                    cut.Timeline.Knowledge.WindowBytes != 0 || history.Timeline.Knowledge.WindowBytes != 0)
+                    throw new InvalidDataException("Workshop opening changed physical state or initial knowledge.");
             }
 
             internal static RidgeMap Proposals(RidgeMap survey)

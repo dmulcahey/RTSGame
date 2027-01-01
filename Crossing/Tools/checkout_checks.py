@@ -637,6 +637,30 @@ def compiler_partition_suffix(root, predicate):
     return f"{parent}.Original.{digest}"
 
 
+ROLE_SURVEY_ROOT = "case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey"
+OPPOSED_COAST_ROOT = "case:public/OPPOSED_COAST/DuelChecks.OpposedCoast"
+# This regression covers the reopened 68231 wide survey. Each executed draw
+# also reports the live count so a change to the survey cannot go unnoticed.
+ROLE_SURVEY_DRAWS = 240
+ROLE_SURVEY_FIXED = ("OccupiedWorkshopApproach", "RotatedRamp")
+COAST_JOURNEYS = {"exchange": "Exchange", "channel-choice": "ChannelChoice",
+                  "port-recovery": "PortRecovery", "cover-cargo": "CoverCargo"}
+LANDING_OBSTACLES = ("Ferry", "Worker", "Heavy")
+ROLE_COAST_BINDINGS = {
+    **{(ROLE_SURVEY_ROOT, name): name for name in ROLE_SURVEY_FIXED},
+    **{(OPPOSED_COAST_ROOT, f"{name}/seat-{seat}"): f"{method}.{seat}"
+       for name, method in COAST_JOURNEYS.items() for seat in (0, 1)},
+    **{(OPPOSED_COAST_ROOT, f"landing/seat-{seat}/{hull.lower()}"): f"Landing.{seat}.{hull}"
+       for seat in (0, 1) for hull in LANDING_OBSTACLES},
+}
+ROLE_COAST_TICKETS = {
+    ROLE_SURVEY_ROOT: {*ROLE_SURVEY_FIXED, *(f"{mode}.{draw}" for mode in ("Open", "Fog")
+                                            for draw in range(ROLE_SURVEY_DRAWS))},
+    OPPOSED_COAST_ROOT: {"SharedBerth", *(suffix for (root, _), suffix in ROLE_COAST_BINDINGS.items()
+                                         if root == OPPOSED_COAST_ROOT)},
+}
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -766,8 +790,19 @@ def reviewed_gameplay(catalogue, admissions):
     roster_tickets = set(ACTIVE_ROSTER_BINDINGS.values()) | {"QueueBounds", "Maneuvers.2", "Maneuvers.8"}
     workspace.require(len(roster_expansion) == len(roster_tickets) and set(roster_expansion) == roster_tickets,
                       "Missing, duplicate or substituted Active Roster ticket")
+    role_coast = {(root, name): kind for root, name, kind in additional if root in ROLE_COAST_TICKETS}
+    workspace.require(role_coast == {key: short if key[1].startswith("channel-choice/") else eligible
+                                     for key in ROLE_COAST_BINDINGS},
+                      "Missing or reclassified original Role Survey or Opposed Coast case")
+    for root, tickets in ROLE_COAST_TICKETS.items():
+        registered = catalogue["managedProbeChildren"].get(root.rsplit("/", 1)[-1], ())
+        workspace.require(len(registered) == len(tickets) and set(registered) == tickets,
+                          f"Missing, duplicate or substituted ticket for {root}")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in ROLE_COAST_BINDINGS:
+            expected.append((root, name, f"{provider}.{ROLE_COAST_BINDINGS[root, name]}"))
+            continue
         if (root, name) in compiler_rows:
             suffix = compiler_rows[root, name]
             workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
@@ -1245,6 +1280,70 @@ def verify_reviewed_roster_outcomes(path, selector):
     lines = path.read_text().splitlines()
     observed = [i for line in lines for i, pattern in enumerate(patterns) if re.fullmatch(pattern, line)]
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
+
+
+def verify_role_coast_outcome(path, selector):
+    provider, _, suffix = selector.partition(".")
+    parts = suffix.split(".")
+    method = parts[0]
+    positive = r"[1-9][0-9]*"
+    board = r"[0-9A-F]{8}"
+    wire = r"[A-Z0-9]{4}"
+    if provider == "ROLE_SURVEY":
+        if method == "OccupiedWorkshopApproach":
+            expected = (rf"PASS {wire} occupied workshop approach, parked patrol #{positive} and payment, tick {positive}",)
+        elif method == "RotatedRamp":
+            expected = (rf"PASS {wire} rotated Hall, registered door, hidden target and one mm beyond reach",)
+        else:
+            fog = method == "Fog"
+            west = "FarShore" if fog else "Custodians"
+            expected = (rf"PASS {wire} paired survey ({board}), {west} west, fog {fog}, "
+                        rf"draw {parts[1]}/{ROLE_SURVEY_DRAWS} through tick {positive}",)
+        prefixes = ("occupied workshop approach,", "rotated Hall,", "paired survey ")
+        rows = [line for line in path.read_text().splitlines() if line.startswith("PASS ")
+                and line.split(" ", 2)[-1].startswith(prefixes)]
+    else:
+        lines = path.read_text().splitlines()
+        prefixes = ("PASS naval exchange ", "PASS shipping ", "PASS port recovery ", "PASS convoy ",
+                    "PASS denied berth ", "CHANNEL_CHOICE ")
+        rows = [line for line in lines if line.startswith(prefixes)
+                or line.startswith("PASS ") and " shared shore=" in line]
+        if method == "SharedBerth":
+            expected = (rf"PASS {board} shared shore=[0-9]+ spacing={positive} mm both denials and reopenings",)
+        else:
+            seat = parts[1]
+            patterns = {
+                "Exchange": rf"PASS naval exchange seat={seat} paid cutters {positive}/{positive} volley={positive} "
+                            rf"fog, paid return service and shore hit at {positive}",
+                "ChannelChoice": f"PASS shipping seat={seat} choose free slip on sight, keep hidden control",
+                "PortRecovery": rf"PASS port recovery seat={seat} lost=({positive}) paid=({positive}) online=({positive}) "
+                                rf"boat={positive} delivered=({positive})",
+                "CoverCargo": (rf"PASS convoy seat={seat} loaded skimmer=({positive}) defended=({positive}) "
+                               rf"delivered=({positive}), launch=(0|{positive}) held=(0|{positive}) resumed=(0|{positive})"),
+            }
+            if method == "Landing":
+                expected = (rf"PASS denied berth seat={seat} obstacle={parts[2]} redirected={positive}, "
+                            rf"landed crew={positive} at {positive}",)
+            else:
+                expected = (patterns[method],)
+                if method == "ChannelChoice":
+                    expected = tuple(f"CHANNEL_CHOICE seat={seat} sight={sight} spare={spare}"
+                                     for sight in (False, True) for spare in (False, True)) + expected
+    error = f"Missing or changed original probe outcomes for {selector}"
+    workspace.require(len(rows) == len(expected), error)
+    matches = [re.fullmatch(pattern, line) for pattern, line in zip(expected, rows, strict=True)]
+    workspace.require(all(matches), error)
+    if provider == "ROLE_SURVEY" and method in {"Open", "Fog"}:
+        return matches[0][1]
+    if method == "PortRecovery":
+        loss, paid, online, delivered = map(int, matches[0].groups())
+        workspace.require(loss < paid < online < delivered, error)
+    if method == "CoverCargo":
+        boat, defended, delivered, launch, held, resumed = map(int, matches[0].groups())
+        uninterrupted = (launch, held, resumed) == (0, 0, 0)
+        released = launch > 0 and launch != boat and defended <= held < resumed < delivered
+        workspace.require(defended < delivered and (uninterrupted or released), error)
+    return None
 
 
 REVIEWED_DUE_OUTCOMES = {
@@ -2042,6 +2141,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
         ticket_providers.add("SHARED_ROUTE")
     if "RECORDED_PAIR" in results:
         ticket_providers.add("RECORDED_PAIR")
+    role_coast = {root.split("/")[1]: tickets for root, tickets in ROLE_COAST_TICKETS.items()}
+    ticket_providers.update(role_coast.keys() & results.keys())
     review = catalogue["reviewedGameplayDue"]
     owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
     reviewed_owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
@@ -2063,6 +2164,10 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 workspace.require(expected <= {job["key"] for job in jobs} and
                                   all(job["suite"] == provider for job in jobs),
                                   "Compiled Shared Route cases omit or substitute a reviewed case")
+            if provider in role_coast:
+                expected = {f"{provider}.{suffix}" for suffix in role_coast[provider]}
+                workspace.require(len(jobs) == len(expected) and {job["key"] for job in jobs} == expected,
+                                  f"Missing, duplicate or substituted {provider} ticket")
             outcome, = (row for row in batch["results"] if row["key"] == provider)
             workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
                               and set(outcome["assertions"]) == {job["key"] for job in jobs}
@@ -2085,11 +2190,15 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 members = {selector for root, predicate, selector in review["childSelectors"]
                            if (root, predicate) in ROSTER_AI_BUNDLES}
                 verify_roster_ai_captures(path.parent / provider, outcome, members)
+            role_boards = set()
             for job in jobs:
                 selector = job["key"]
                 log = path.parent / provider / "parts" / selector / "output.log"
                 if selector in REVIEWED_ROSTER_OUTCOMES:
                     verify_reviewed_roster_outcomes(log, selector)
+                if provider in role_coast:
+                    if board := verify_role_coast_outcome(log, selector):
+                        role_boards.add(board)
                 if selector in reviewed_owners and provider in scenario.RECORDED_CASE_SUITES:
                     owner = reviewed_owners[selector]
                     suffix = selector.removeprefix(provider + ".")
@@ -2098,6 +2207,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                                       (suffix == owner or suffix.startswith(owner + ".")),
                                       f"Changed reviewed probe owner for {selector}")
                     verify_reviewed_probe_outcomes(log, selector)
+            if provider == "ROLE_SURVEY":
+                workspace.require(len(role_boards) == 1, "Role Survey deployment draws changed the reopened board")
             if managed_execution is not None:
                 reused = {job["key"] for job, ticket in zip(jobs, outcome["tickets"], strict=True)
                           if "reused" in ticket}

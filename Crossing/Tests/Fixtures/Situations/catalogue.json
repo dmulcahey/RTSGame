@@ -767,6 +767,33 @@
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_SECOND": [
       "retake-recovery-1"
     ],
+    "ROLE_SURVEY.Fog.101": [
+      "workshop-fog-101"
+    ],
+    "ROLE_SURVEY.Fog.154": [
+      "workshop-fog-154"
+    ],
+    "ROLE_SURVEY.Fog.184": [
+      "workshop-fog-184"
+    ],
+    "ROLE_SURVEY.Fog.190": [
+      "workshop-fog-190"
+    ],
+    "ROLE_SURVEY.Fog.207": [
+      "workshop-fog-207"
+    ],
+    "ROLE_SURVEY.Fog.220": [
+      "workshop-fog-220"
+    ],
+    "ROLE_SURVEY.Fog.33": [
+      "workshop-fog-33"
+    ],
+    "ROLE_SURVEY.Fog.9": [
+      "workshop-fog-9"
+    ],
+    "ROLE_SURVEY.Fog.94": [
+      "workshop-fog-94"
+    ],
     "ROSTER_AI.eight-ai": [
       "roster-controllers-eight-ai"
     ],
