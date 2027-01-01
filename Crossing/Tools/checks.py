@@ -54,6 +54,14 @@ ADMISSION = MANAGED_TESTS | {
     "EVENT_BATCH", "PUBLICATION", "WORLD_PUBLICATION", "WATCH_READBACK",
     "ACTIVE_SCALE", "SCENARIO_LIMITS", "diagnostic-build",
 }
+SUITE_SELECTOR = re.compile(r"[A-Z][A-Z0-9_]*")
+CAP_SELECTOR = re.compile(r"cap:[A-Za-z0-9][A-Za-z0-9_-]*")
+COMPILER_ERROR = re.compile(
+    r"^(?:.+?\(\d+(?:,\d+)?\):\s*(?:fatal\s+)?error\s+[A-Z]{2,}\d+:\s*.+"
+    r"|(?:MSBUILD|CSC|VBC|DOTNET)\s*:\s*error\s+[A-Z]{2,}\d+:\s*.+"
+    r"|.+?:\d+(?::\d+)?:\s*(?:fatal\s+)?error:\s*.+)"
+)
+ASSERTION_FAILURE_MARKER = "SCENARIO_ASSERTION_FAILURE "
 
 
 def provider_path(name):
@@ -1277,7 +1285,8 @@ def execute(check, *, schedule=None, settled=None):
 def first_error(log):
     with log.open(errors="replace") as lines:
         for line in lines:
-            if re.match(r"^(?:.+:\d+: .+ ==> |FAIL:|ERROR:|[\w.]+(?:Exception|Error):|Expected |Check exceeded)", line):
+            if (re.match(r"^(?:.+:\d+: .+ ==> |FAIL:|ERROR:|[\w.]+(?:Exception|Error):|Expected |Check exceeded)", line)
+                    or COMPILER_ERROR.match(line)):
                 return line.strip()[:320]
 
 
@@ -1754,6 +1763,525 @@ def require_scope(purpose, keys, profile=None):
         scenario.require_duration(purpose, scorecard.requested_ticks())
 
 
+def _read_json(root, path, expected_sha=None):
+    file = workspace.input_path(root, Path(os.path.abspath(path)).relative_to(root).as_posix())
+    scenario.require_case_file(file, nonempty=False)
+    digest = workspace.sha(file)
+    if expected_sha is not None and digest != expected_sha:
+        raise ValueError(f"Digest mismatch for {file.name}")
+    data = json.loads(file.read_bytes(), object_pairs_hook=workspace.unique)
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {file.name}")
+    return data, digest
+
+
+def _log_markers(root, path, expected_sha=None, *, suite_owner=None, case_key=None):
+    log = workspace.input_path(root, Path(os.path.abspath(path)).relative_to(root).as_posix())
+    if not (log.exists() or log.is_symlink()):
+        raise FileNotFoundError(f"Missing evidence file: {log.name}")
+    scenario.require_case_log(log)
+    digest = workspace.sha(log)
+    if expected_sha is not None and digest != expected_sha:
+        raise ValueError(f"Log digest mismatch for {log.name}")
+    primary, assertion, refusal, compiler, fatal = [], [], [], [], False
+    for raw in log.read_bytes().splitlines():
+        line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if line.startswith(scenario.PRIMARY_FAILURE):
+            parsed = scenario.primary_failure(line, suite_owner, case_key) if suite_owner and case_key else None
+            if parsed is None:
+                raise ValueError("Malformed SCENARIO_PRIMARY_FAILURE marker")
+            primary.append(parsed)
+        elif line.startswith(ASSERTION_FAILURE_MARKER):
+            payload = json.loads(line[len(ASSERTION_FAILURE_MARKER):], object_pairs_hook=workspace.unique)
+            fail = payload.get("Failure") if isinstance(payload, dict) else None
+            if (not isinstance(payload, dict) or payload.get("Schema") != 1 or type(payload["Schema"]) is not int
+                    or not isinstance(fail, dict) or not isinstance(fail.get("Mismatches"), list) or not fail["Mismatches"]):
+                raise ValueError("Invalid SCENARIO_ASSERTION_FAILURE marker")
+            assertion.append(fail)
+        elif line.startswith(scenario.REFUSAL_MARKER):
+            if not line.startswith(scenario.REFUSAL_MARKER + " ") or len(line) > 256:
+                raise ValueError("Invalid SCENARIO_REFUSAL marker")
+            row = json.loads(line[len(scenario.REFUSAL_MARKER) + 1:], object_pairs_hook=workspace.unique)
+            if (not isinstance(row, dict) or set(row) != {"schema", "code"}
+                    or type(row["schema"]) is not int or row["schema"] != 1
+                    or not isinstance(row["code"], str) or not row["code"].strip()):
+                raise ValueError("Invalid SCENARIO_REFUSAL marker")
+            refusal.append(row["code"])
+        fatal = fatal or line.startswith(scenario.FATAL_MARKERS)
+        if COMPILER_ERROR.match(line) and len(compiler) < 5:
+            compiler.append(line.strip()[:320])
+    if max(len(primary), len(assertion), len(refusal)) > 1:
+        raise ValueError("Ambiguous duplicate typed markers in log")
+    return dict(sha256=digest, primary=primary[0] if primary else None, assertion=assertion[0] if assertion else None,
+                refusal=refusal[0] if refusal else None, compiler=compiler, fatal=fatal)
+
+
+def _bundle_facts(root, case_dir, case_key):
+    replay = dict(bundle=None, history=None, checkpoint=None, lastKnown=None, situations=None)
+    rec = dict(expected=None, actual=None, failingTick=None, assertion=None, message=None)
+    failed = case_dir / "records/failed"
+    if not (failed.exists() or failed.is_symlink()):
+        return replay, rec
+    scenario.require_case_directory(case_dir / "records")
+    scenario.require_case_directory(failed)
+    bundles = sorted(failed.iterdir())
+    if len(bundles) > 1:
+        raise ValueError("Ambiguous multiple failed bundles")
+    if len(bundles) != 1:
+        return replay, rec
+    bundle = bundles[0]
+    scenario.require_case_directory(bundle)
+    cdoc = _read_json(root, bundle / "case.json")[0] if (bundle / "case.json").exists() or (bundle / "case.json").is_symlink() else None
+    fdoc = _read_json(root, bundle / "failure.json")[0] if (bundle / "failure.json").exists() or (bundle / "failure.json").is_symlink() else None
+    if cdoc is not None and fdoc is not None:
+        for k in ("expected", "actual", "message"):
+            if k in cdoc and k in fdoc and cdoc[k] != fdoc[k]:
+                raise ValueError(f"Contradictory {k} between case.json and failure.json")
+    if cdoc is not None:
+        owner = f"{cdoc['suite']}.{cdoc['family']}" if cdoc.get("suite") and cdoc.get("family") else cdoc.get("suite")
+        if case_key and owner and owner not in (case_key, cdoc.get("suite")):
+            raise ValueError(f"Failed bundle owner mismatch: {owner} != {case_key}")
+    replay["bundle"] = str(bundle)
+    for name, field in (("history.rcm", "history"), ("checkpoint.rcm", "checkpoint")):
+        if (p := bundle / name).exists() or p.is_symlink():
+            scenario.require_case_file(p)
+            replay[field] = str(p)
+    src = fdoc if fdoc is not None else (cdoc or {})
+    for k in ("expected", "actual"):
+        if src.get(k) is not None:
+            rec[k] = src[k]
+    if type(src.get("failingTick")) is int and src["failingTick"] >= 0:
+        rec["failingTick"] = src["failingTick"]
+    for k, lim in (("assertion", 240), ("message", 320)):
+        if isinstance(src.get(k), str) and src[k].strip():
+            rec[k] = src[k].strip()[:lim]
+    return replay, rec
+
+
+def explain(folder, case=None):
+    """Read-only JSON projection over one existing invocation's structured outcomes."""
+    raw = Path(os.path.abspath(folder))
+    unavailable = []
+    ctx = dict(complete=None, purpose=None, profile=None, provider={}, case_info={},
+               identity={}, replay={}, prior=None, batch_path=None, batch_sealed=False)
+
+    def out(cls, phase, cause, *, valid=True, expected=None, actual=None, tick=None):
+        prov = {**dict(key=None, kind=None, status=None), **ctx["provider"]}
+        cinfo = {**dict(requested=case, key=None, originalId=None, originalPredicate=None,
+                        owner=None, assertion=None, ticket=None), **ctx["case_info"]}
+        ident = {**dict(workspace=None, build=None, assembly=None, source=None, log=None, evidence=None), **ctx["identity"]}
+        rep = {**dict(bundle=None, history=None, checkpoint=None, lastKnown=None, situations=None), **ctx["replay"]}
+        if not valid and cls in ("pass", "expected-negative"):
+            cls, phase = "unknown", "evidence"
+        if cls == "assertion-failure" and rep["bundle"] and (Path(rep["bundle"]) / "managed.json").is_file():
+            step = f"Reproduce via Tools/scenario.sh regress {rep['bundle']}"
+        elif cls == "assertion-failure" and rep["history"] and tick is not None:
+            step = f"Inspect via Tools/scenario.sh replay {rep['history']} --at {tick}"
+        elif cls == "assertion-failure" and ctx["batch_path"] and ctx["batch_sealed"]:
+            step = f"Retry via Tools/scenario.sh batch --retry {ctx['batch_path']} --first --out NEW_FOLDER"
+        elif cls == "incomplete" and phase == "reuse":
+            step = f"Run {prov['key'] or cinfo['key']} fresh without --reuse for current acceptance."
+        else:
+            step = {
+                "pass": "Verified current pass; no rerun needed.",
+                "expected-negative": "Verified expected negative control; no action needed.",
+                "assertion-failure": f"Inspect {ident['evidence'] or 'failing log'} and rerun targeted.",
+                "preflight-compiler-infra": f"Fix {phase} error in {ident['evidence'] or raw} and rerun.",
+                "blocked": f"Clear {phase} blocker before rerunning.",
+                "incomplete": "Run a fresh invocation to completion.",
+                "missing": "Verify invocation folder and --case key, then run fresh.",
+                "unknown": "Do not accept this evidence; inspect unavailable details and rerun fresh.",
+            }[cls]
+        return dict(
+            schema=1,
+            invocation=dict(folder=str(raw), complete=ctx["complete"], purpose=ctx["purpose"],
+                            profile=ctx["profile"], evidenceValid=valid),
+            provider=prov, case=cinfo, classification=cls, phase=phase, cause=cause,
+            expected=expected, actual=actual, failingTick=tick, identity=ident,
+            replay=rep, prior=ctx["prior"], unavailable=list(unavailable), nextStep=step,
+        )
+
+    def refusal_out(code, status, resolved):
+        if resolved in EXAMPLE_REFUSALS:
+            exp = dict(refusalCode=EXAMPLE_REFUSALS[resolved], status=1)
+            return out("expected-negative" if status == 1 and code == EXAMPLE_REFUSALS[resolved] else "assertion-failure",
+                       "refusal", code, expected=exp, actual=dict(refusalCode=code, status=status))
+        unavailable.append("Unregistered refusal is not a declared expected-negative control")
+        return out("unknown", "refusal", f"Unregistered refusal: {code}",
+                   actual=dict(refusalCode=code, status=status), valid=False)
+
+    def example_refusal_out(cases_dir, name):
+        ctx["provider"] = dict(key="scenario-examples", kind="examples", status=None)
+        ctx["case_info"] = dict(key=name)
+        if name not in EXAMPLE_REFUSALS:
+            unavailable.append(f"Unregistered refusal control: {name}")
+            return out("unknown", "refusal", unavailable[-1], valid=False)
+        status_file, log_file = cases_dir / f"{name}-status.json", cases_dir / f"{name}.log"
+        if not ((status_file.exists() or status_file.is_symlink()) and (log_file.exists() or log_file.is_symlink())):
+            unavailable.append(f"Missing expected-negative control: {name}")
+            return out("missing", "evidence", unavailable[-1], valid=False)
+        exp = dict(refusalCode=EXAMPLE_REFUSALS[name], status=1)
+        try:
+            verify_example_refusal(cases_dir, name)
+            ctx["provider"]["status"] = 1
+            ctx["identity"].update(log=workspace.sha(log_file), evidence=str(log_file))
+            return out("expected-negative", "refusal", EXAMPLE_REFUSALS[name], expected=exp, actual=exp)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            try:
+                st = example_json(cases_dir, name + "-status.json")
+                lf = _log_markers(cases_dir, log_file)
+                if isinstance(st, dict) and type(st.get("status")) is int and lf["refusal"] is not None:
+                    ctx["provider"]["status"] = st["status"]
+                    ctx["identity"].update(log=lf["sha256"], evidence=str(log_file))
+                    return out("assertion-failure", "refusal", lf["refusal"], expected=exp,
+                               actual=dict(refusalCode=lf["refusal"], status=st["status"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            unavailable.append(str(exc))
+            return out("unknown", "evidence", str(exc), valid=False)
+
+    if not (raw.exists() or raw.is_symlink()):
+        unavailable.append(f"Missing invocation folder: {raw.name}")
+        return out("missing", "evidence", unavailable[-1], valid=False)
+    try:
+        scenario.require_case_directory(raw)
+        root, checkout_inv, wrapper_plan = raw, None, None
+        if (root / "inventory.json").exists() and not (root / "summary.json").exists() and not (root / "receipt.json").exists():
+            checkout_inv, _ = _read_json(root, root / "inventory.json")
+            if (root / "plan.json").exists() or (root / "plan.json").is_symlink():
+                wrapper_plan, _ = _read_json(root, root / "plan.json")
+            scenario.require_case_directory(root / "checks")
+            root = root / "checks"
+        plan = results = summary = batch = build_doc = batch_path = None
+        batch_sealed = False
+        has_checks = any((root / n).exists() or (root / n).is_symlink() for n in ("plan.json", "results.json", "summary.json"))
+        has_batch = (root / "receipt.json").exists() or (root / "receipt.json").is_symlink()
+        if not has_checks and not has_batch:
+            if case is not None and (case in EXAMPLE_REFUSALS or (root / f"{case}-status.json").exists()
+                                      or (root / f"{case}-status.json").is_symlink() or any(root.glob("*-status.json"))):
+                return example_refusal_out(root, case)
+            unavailable.append("No plan.json, summary.json, results.json or receipt.json found")
+            return out("missing", "evidence", unavailable[-1], valid=False)
+        if has_checks:
+            if not ((root / "summary.json").exists() or (root / "summary.json").is_symlink()):
+                raise ValueError("Missing summary.json in checks invocation")
+            summary, _ = _read_json(root, root / "summary.json")
+            plan, _ = _read_json(root, root / "plan.json", expected_sha=summary.get("plan"))
+            if wrapper_plan is not None and (
+                    wrapper_plan.get("invocation") != str(root)
+                    or wrapper_plan.get("workspace") is not None and wrapper_plan["workspace"] != plan.get("workspace")):
+                raise ValueError("Stale checkout wrapper plan.json")
+            if summary.get("results") is not None or (root / "results.json").exists() or (root / "results.json").is_symlink():
+                results, _ = _read_json(root, root / "results.json", expected_sha=summary.get("results"))
+            if (root / "suites/receipt.json").exists() or (root / "suites/receipt.json").is_symlink():
+                batch_path = root / "suites/receipt.json"
+        else:
+            batch_path = root / "receipt.json"
+        if batch_path is not None:
+            batch, batch_sha = _read_json(root, batch_path, expected_sha=(summary or {}).get("suiteReceipt") or None)
+            seal = batch_path.parent / "receipt.sha256"
+            if batch.get("complete") is True:
+                scenario.require_case_file(seal)
+                if seal.read_text().strip() != batch_sha:
+                    raise ValueError("Batch receipt.sha256 mismatch")
+                batch_sealed = True
+            if (batch_path.parent / "build.json").exists() or (batch_path.parent / "build.json").is_symlink():
+                build_doc, _ = _read_json(root, batch_path.parent / "build.json", expected_sha=batch.get("build"))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        unavailable.append(str(exc))
+        return out("unknown", "evidence", str(exc), valid=False)
+
+    ctx.update(
+        complete=(summary or batch or {}).get("complete"),
+        purpose=(plan or batch or {}).get("purpose"),
+        profile=(plan or {}).get("profile"), batch_path=batch_path, batch_sealed=batch_sealed,
+        identity=dict(
+            workspace=(plan or {}).get("workspace"),
+            build=(plan or {}).get("build") or (build_id(build_doc) if build_doc and {"source", "outputs"} <= build_doc.keys() else None),
+            assembly=(plan or {}).get("assembly") or (batch or {}).get("assembly"),
+            source=(batch or {}).get("source"),
+        ),
+    )
+
+    inv_map, selected, res_map = (plan or {}).get("inventory", {}), (plan or {}).get("selected", []), results or {}
+    fams = (batch or {}).get("families", {})
+    batch_rows = {r["key"]: r for r in (batch or {}).get("results", ()) if isinstance(r, dict) and isinstance(r.get("key"), str)}
+
+    target = case or (summary or {}).get("firstFailure") or (batch or {}).get("firstFailure")
+    if target is None:
+        if len(selected) == 1:
+            target = selected[0]
+        elif len(batch_rows) == 1:
+            target = next(iter(batch_rows))
+        elif (summary or {}).get("blocker"):
+            return out("blocked", "admission", str(summary["blocker"])[:320])
+        else:
+            unavailable.append("Multiple cases with no unique firstFailure; pass --case KEY")
+            return out("unknown", "evidence", unavailable[-1], valid=False)
+
+    provider_key = provider_kind = family_job = unit_case = None
+    resolved = target
+    if target in res_map or target in selected or target in inv_map or target == "diagnostic-build" and target in (summary or {}).get("missing", ()):
+        provider_key, provider_kind = target, ("diagnostic" if target == "diagnostic-build" else inv_map.get(target, {}).get("provider"))
+    elif target in batch_rows:
+        provider_key, provider_kind = target, inv_map.get(target, {}).get("provider") or "batch"
+    else:
+        fam_hits = [(sk, j) for sk, jobs in fams.items() for j in jobs if isinstance(j, dict) and j.get("key") == target]
+        py_hits = list(dict.fromkeys([pk for pk, cs in ((plan or {}).get("pythonCases") or {}).items() if target in cs]
+                                     + [pk for pk, r in res_map.items() if target in ((r.get("python") or {}).get("declared") or ())]))
+        if len(fam_hits) > 1 or len(py_hits) > 1:
+            unavailable.append(f"Ambiguous selector {target}")
+            return out("unknown", "evidence", unavailable[-1], valid=False)
+        if len(fam_hits) == 1:
+            provider_key, family_job = fam_hits[0]
+            provider_kind = inv_map.get(provider_key, {}).get("provider") or "managed"
+        elif len(py_hits) == 1:
+            provider_key, unit_case = py_hits[0], target
+            provider_kind = inv_map.get(provider_key, {}).get("provider") or "python"
+        elif "scenario-examples" in res_map and isinstance(res_map["scenario-examples"].get("evidence"), str):
+            ex_dir = Path(os.path.abspath(res_map["scenario-examples"]["evidence"])).with_suffix("") / "examples"
+            if target in EXAMPLE_REFUSALS or (ex_dir / f"{target}-status.json").exists() or (ex_dir / f"{target}-status.json").is_symlink():
+                try:
+                    ex_dir.relative_to(root)
+                    scenario.require_case_directory(ex_dir)
+                except (OSError, ValueError) as exc:
+                    unavailable.append(str(exc))
+                    return out("unknown", "evidence", str(exc), valid=False)
+                return example_refusal_out(ex_dir, target)
+
+    if provider_key is None or (provider_key not in res_map and provider_key not in batch_rows and provider_key not in selected):
+        ctx.update(provider=dict(key=provider_key or target, kind=provider_kind), case_info=dict(key=resolved))
+        if target in (summary or {}).get("heldOfficial", ()):
+            return out("blocked", "held-official", f"{target} requires --purpose official")
+        if target in (summary or {}).get("heldNative", ()):
+            ctx["provider"]["kind"] = "native"
+            return out("blocked", "held-native", f"{target} requires --allow-native 1")
+        ctx["provider"]["key"] = provider_key
+        return out("missing", "evidence", f"{target} not recorded in this invocation")
+
+    provider_row, suite_row = res_map.get(provider_key), batch_rows.get(provider_key)
+    if family_job is None and suite_row and suite_row.get("status") and isinstance(suite_row.get("diagnosticCase"), str):
+        if match := next((j for j in fams.get(provider_key, ()) if j.get("key") == suite_row["diagnosticCase"]), None):
+            family_job, resolved = match, match["key"]
+    ticket_row = (next((t for j, t in zip(fams[provider_key], suite_row["tickets"]) if j.get("key") == family_job["key"]), None)
+                  if family_job and suite_row and isinstance(suite_row.get("tickets"), list)
+                  and len(fams.get(provider_key, ())) == len(suite_row["tickets"]) else None)
+
+    orig_id = orig_pred = None
+    if isinstance(checkout_inv, dict):
+        reviewed = checkout_inv.get("reviewedGameplay") or {}
+        bindings = [r for g in (reviewed, reviewed.get("supplemental")) if isinstance(g, dict) for r in (g.get("caseBindings") or ()) if isinstance(r, dict)]
+        hits = [r for r in bindings if resolved in (r.get("selector"), r.get("assertedWith")) or resolved in (r.get("selectors") or ())]
+        if len(hits) == 1 and isinstance(hits[0].get("root"), str) and hits[0]["root"]:
+            orig_id, orig_pred = hits[0]["root"], hits[0].get("predicate")
+        elif len(hits) > 1:
+            unavailable.append(f"Ambiguous inventory.json caseBindings for {resolved}")
+        else:
+            unavailable.append(f"No exact inventory.json caseBinding for {resolved}")
+    else:
+        unavailable.append("originalId unavailable without checkout inventory.json")
+
+    ctx["provider"] = dict(key=provider_key, kind=provider_kind, status=None)
+    ctx["case_info"] = dict(key=resolved, originalId=orig_id, originalPredicate=orig_pred,
+                            owner=family_job.get("owner") if family_job else None,
+                            ticket=family_job.get("ticket") if family_job else None)
+    ctx["replay"] = dict(situations=(build_doc or {}).get("situations", {}).get(resolved) or (build_doc or {}).get("situations", {}).get(provider_key))
+    if isinstance(provider_row, dict) and isinstance(provider_row.get("origin"), dict):
+        ctx["prior"] = dict(recordedOrigin=provider_row["origin"], verified=False)
+        unavailable.append("Recorded origin reference not re-verified in read-only explain")
+    elif isinstance(batch, dict) and isinstance(batch.get("prior"), dict):
+        ctx["prior"] = dict(recordedPrior=batch["prior"], verified=False)
+        unavailable.append("Recorded batch prior reference not re-verified in read-only explain")
+
+    if provider_row is None and suite_row is None:
+        if (summary or {}).get("blocker"):
+            return out("blocked", "admission", str(summary["blocker"])[:320])
+        return out("incomplete" if ctx["complete"] is False else "missing",
+                   "interrupted" if ctx["complete"] is False else "evidence", f"No settled result for {resolved}")
+
+    if (isinstance(provider_row, dict) and ("origin" in provider_row or provider_row.get("decision") in ("reused", "reprocessed"))
+            or isinstance(ticket_row, dict) and "reused" in ticket_row):
+        src_row = ticket_row if (isinstance(ticket_row, dict) and "reused" in ticket_row) else provider_row
+        ctx["provider"]["status"], ctx["identity"]["log"] = src_row.get("status"), src_row.get("log")
+        return out("incomplete", "reuse", "Historical receipt reused; not fresh current acceptance")
+
+    if suite_row is not None and (provider_kind in ("managed", "native", "batch") or not has_checks):
+        suite_dir = batch_path.parent / suite_row["key"]
+        case_dir = (suite_dir / "parts" / family_job["key"]) if family_job else suite_dir
+        log_path = case_dir / "output.log"
+        own_diag = family_job is None or suite_row.get("diagnosticCase") == family_job["key"]
+        try:
+            if provider_row is not None and (provider_row.get("status") != suite_row.get("status") or provider_row.get("log") != suite_row.get("log")):
+                raise ValueError("results.json disagrees with suites/receipt.json")
+            if family_job is not None and (not isinstance(ticket_row, dict) or ticket_row.get("ticket") != family_job["ticket"]):
+                raise ValueError("Missing or mismatched family ticket")
+            status = ticket_row["status"] if family_job else suite_row["status"]
+            exp_log = ticket_row["log"] if family_job else suite_row["log"]
+            slot_exp = ticket_row.get("slotWaitExpired") if family_job else suite_row.get("slotWaitExpired")
+            suite_owner = suite_row["args"][1] if suite_row.get("args", [])[:1] == ["suite"] and len(suite_row["args"]) == 2 else None
+            lf = _log_markers(root, log_path, exp_log, suite_owner=suite_owner, case_key=resolved)
+            rep, b_rec = _bundle_facts(root, case_dir, resolved)
+            rep["situations"] = ctx["replay"]["situations"]
+            if own_diag and isinstance(suite_row.get("lastKnown"), dict):
+                rep["lastKnown"] = suite_row["lastKnown"]
+        except FileNotFoundError as exc:
+            unavailable.append(str(exc))
+            return out("missing", "evidence", str(exc), valid=False)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            unavailable.append(str(exc))
+            return out("unknown", "evidence", str(exc), valid=False)
+        ctx["identity"].update(log=lf["sha256"], evidence=str(log_path))
+        ctx["provider"]["status"], ctx["replay"] = status, rep
+        if status == 0:
+            if not batch_sealed:
+                return out("incomplete", "interrupted", "Batch is incomplete or unsealed")
+            try:
+                if family_job:
+                    hosts = []
+                    frep, assertions = scenario.family_log(log_path, family_job, 0, exp_log, hosts=hosts)
+                    scenario.family_host_evidence(case_dir, family_job, hosts, 0)
+                    if (not isinstance(suite_row.get("assertions"), dict)
+                            or suite_row["assertions"].get(family_job["key"]) != assertions):
+                        raise ValueError("Missing or mismatched family assertion digest")
+                    if "simulation" in ticket_row and not scenario.same_simulation(
+                            ticket_row["simulation"], scenario.simulation(case_dir, bool(suite_row.get("native")), frep["recorded"])):
+                        raise ValueError("Changed passing sibling histories")
+                else:
+                    scenario.verify_settled_case(suite_dir, fams.get(suite_row["key"]), suite_row)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                unavailable.append(str(exc))
+                return out("unknown", "unverified", str(exc), valid=False)
+            return out("pass", "complete", None)
+        if slot_exp is not None:
+            res_cls = family_job.get("resource") if family_job else (None if "tickets" in suite_row else "native")
+            if isolation.valid_wait_expired(slot_exp, resource=res_cls):
+                return out("blocked", "scheduler", f"Slot wait expired ({slot_exp['resource']}: {slot_exp['reason']})", actual=dict(slotWaitExpired=slot_exp))
+            unavailable.append("Invalid slotWaitExpired payload")
+            return out("unknown", "evidence", unavailable[-1], valid=False)
+        if suite_row.get("changedDependency"):
+            return out("preflight-compiler-infra", "admission", suite_row.get("error") or "Pinned comparison input changed", actual=suite_row["changedDependency"])
+        if own_diag and suite_row.get("wallTimeout") is True or status == 124:
+            tick = rep["lastKnown"]["state"]["Tick"] if isinstance(rep.get("lastKnown"), dict) and isinstance(rep["lastKnown"].get("state"), dict) else None
+            return out("preflight-compiler-infra", "timeout", "Wall timeout", actual=dict(status=status, wallTimeout=True), tick=tick)
+        if own_diag and suite_row.get("hostEvidenceInvalid") is True:
+            return out("preflight-compiler-infra", "host-evidence", suite_row.get("error") or "Invalid host evidence", actual=dict(status=status, hostEvidenceInvalid=True))
+        if lf["refusal"] and not lf["primary"] and not lf["assertion"]:
+            return refusal_out(lf["refusal"], status, resolved)
+        if lf["assertion"]:
+            af, mm = lf["assertion"], lf["assertion"]["Mismatches"]
+            if len(mm) == 1 and isinstance(mm[0], dict):
+                ctx["case_info"]["assertion"], exp, act = mm[0].get("Path"), mm[0].get("Expected"), mm[0].get("Actual")
+            else:
+                exp, act = [m.get("Expected") for m in mm if isinstance(m, dict)], [m.get("Actual") for m in mm if isinstance(m, dict)]
+            return out("assertion-failure", "assertion", (suite_row.get("error") if own_diag else None) or "Assertion mismatch",
+                       expected=exp, actual=act, tick=af.get("Tick") if type(af.get("Tick")) is int else b_rec["failingTick"])
+        pf = lf["primary"] or (suite_row.get("primaryFailure") if own_diag and isinstance(suite_row.get("primaryFailure"), dict) else None)
+        if pf is not None or rep["bundle"] is not None:
+            assertion_id = (pf.get("assertion") if pf else None) or b_rec["assertion"]
+            ctx["case_info"]["assertion"] = assertion_id
+            if assertion_id is None:
+                unavailable.append("assertion ID not recorded in typed failure evidence")
+            cause = ((pf.get("message") or pf.get("assertion") or pf.get("reason")) if pf else None) or b_rec["message"] or (suite_row.get("error") if own_diag else None) or f"{resolved} failed"
+            tick = pf["failingTick"] if pf and type(pf.get("failingTick")) is int else b_rec["failingTick"]
+            if b_rec["expected"] is None and b_rec["actual"] is None:
+                unavailable.append("expected/actual not recorded in typed failure evidence")
+            return out("assertion-failure", "assertion", str(cause)[:320], expected=b_rec["expected"], actual=b_rec["actual"], tick=tick)
+        if lf["compiler"]:
+            return out("preflight-compiler-infra", "compile", lf["compiler"][0], actual=dict(status=status, compilerErrors=lf["compiler"]))
+        if status < 0 or status >= 128:
+            return out("preflight-compiler-infra", "crash", f"Process terminated with status {status}", actual=dict(status=status))
+        unavailable.append("No typed failure marker recorded for non-zero suite exit")
+        return out("unknown", "unknown", f"Non-zero exit ({status}) without typed failure evidence", actual=dict(status=status))
+
+    try:
+        status = provider_row["status"]
+        if type(status) is not int:
+            raise ValueError("Non-integer provider exit status")
+        log_path = Path(provider_row["evidence"])
+        lf = _log_markers(root, log_path, provider_row.get("log"))
+    except FileNotFoundError as exc:
+        unavailable.append(str(exc))
+        return out("missing", "evidence", str(exc), valid=False)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        unavailable.append(str(exc))
+        return out("unknown", "evidence", str(exc), valid=False)
+    ctx["identity"].update(log=lf["sha256"], evidence=str(log_path))
+    ctx["provider"]["status"] = status
+    if (slot_exp := provider_row.get("slotWaitExpired")) is not None:
+        if isolation.valid_wait_expired(slot_exp):
+            return out("blocked", "scheduler", f"Slot wait expired ({slot_exp['resource']}: {slot_exp['reason']})", actual=dict(slotWaitExpired=slot_exp))
+        unavailable.append("Invalid slotWaitExpired payload")
+        return out("unknown", "evidence", unavailable[-1], valid=False)
+    if provider_kind in ("python", "atlas"):
+        rec_py = provider_row.get("python")
+        py_sha = rec_py.get("sha256") if isinstance(rec_py, dict) else None
+        planned = ((plan or {}).get("pythonCases") or {}).get(provider_key)
+        observed = unit_report(log_path, provider_key, py_sha, planned if status == 0 else None,
+                               scoped=provider_key in ((plan or {}).get("scopedPython") or ())) if workspace.is_digest(py_sha) else None
+        if rec_py is not None and observed != rec_py:
+            unavailable.append("results.json python report disagrees with UNIT_RESULTS in log")
+            return out("unknown", "evidence", unavailable[-1], valid=False)
+        if status == 0:
+            if observed is None or sorted(observed["executed"]) != observed["declared"] or any(r["status"] != "passed" for r in observed["results"]) or not unit_completed(log_path, py_sha):
+                unavailable.append("Missing verified UNIT_RESULTS or UNIT_COMPLETED witness")
+                return out("unknown", "evidence", unavailable[-1], valid=False)
+            return out("pass", "complete", None)
+        if status == 124:
+            return out("preflight-compiler-infra", "timeout", "Wall timeout", actual=dict(status=status))
+        if observed is not None:
+            if planned is not None and observed["declared"] != planned:
+                return out("preflight-compiler-infra", "admission", f"Checkout Python cases differ for {provider_key}",
+                           expected=planned, actual=observed["declared"])
+            chosen = unit_case or next((r["id"] for r in observed["results"] if r["status"] != "passed"), None)
+            st = next((r["status"] for r in observed["results"] if r["id"] == chosen), None)
+            if chosen:
+                ctx["case_info"].update(key=chosen, assertion=chosen)
+            if st in ("skipped", "not-run", "expected-failure", "passed"):
+                return out("incomplete", "assertion", f"Python case {chosen} status={st} without completion", actual=dict(status=status, caseStatus=st))
+            if st in ("failed", "unexpected-success", "error"):
+                is_comp = st == "error" and bool(lf["compiler"])
+                return out("preflight-compiler-infra" if is_comp else "assertion-failure", "compile" if is_comp else "assertion",
+                           lf["compiler"][0] if is_comp else str(provider_row.get("cause") or f"{chosen} {st}")[:320],
+                           actual=dict(status=status, caseStatus=st))
+        if lf["compiler"]:
+            return out("preflight-compiler-infra", "compile", lf["compiler"][0], actual=dict(status=status, compilerErrors=lf["compiler"]))
+        unavailable.append("No typed Python failure evidence in log")
+        return out("unknown", "unknown", f"Non-zero exit ({status}) without typed failure evidence", actual=dict(status=status))
+    if provider_key == "diagnostic-build":
+        if status == 0:
+            try:
+                diagnostic_worker(root)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                unavailable.append(str(exc))
+                return out("unknown", "evidence", str(exc), valid=False)
+            return out("pass", "preflight", None)
+        return out("preflight-compiler-infra", "compile" if lf["compiler"] else "preflight",
+                   lf["compiler"][0] if lf["compiler"] else str(provider_row.get("cause") or f"diagnostic-build exited {status}")[:320],
+                   actual=dict(status=status, compilerErrors=lf["compiler"]) if lf["compiler"] else dict(status=status))
+    if status == 0:
+        unavailable.append("Zero-exit provider has no typed pass verification")
+        return out("unknown", "unverified", unavailable[-1], actual=dict(status=0), valid=False)
+    if lf["refusal"]:
+        return refusal_out(lf["refusal"], status, resolved)
+    if status == 124:
+        return out("preflight-compiler-infra", "timeout", "Wall timeout", actual=dict(status=status))
+    if provider_kind == "shell" or lf["compiler"]:
+        return out("preflight-compiler-infra", "compile",
+                   lf["compiler"][0] if lf["compiler"] else str(provider_row.get("cause") or f"{provider_key} failed")[:320],
+                   actual=dict(status=status))
+    unavailable.append("No typed failure marker recorded for non-zero provider exit")
+    return out("unknown", "unknown", f"Non-zero exit ({status}) without typed failure evidence", actual=dict(status=status))
+
+
+def explain_cli(argv):
+    parser = argparse.ArgumentParser(prog="checks.py explain", description="Explain one check or case outcome as JSON.", allow_abbrev=False)
+    parser.add_argument("folder", type=Path, help="Existing invocation evidence directory")
+    parser.add_argument("--case", default=None, help="Provider key, family case selector or unit case ID")
+    opts = parser.parse_args(argv)
+    print(json.dumps(explain(opts.folder, opts.case), indent=2))
+    return 0
+
+
 def main(argv):
     entered = time.monotonic()
     os.umask(0o077)
@@ -1777,6 +2305,8 @@ def main(argv):
         return unit_checks(Path(argv[1]), expected, expected_cases=cases, scoped=scoped is not None)
     if argv == ["_skill_shell"]:
         return skill_shell()
+    if argv[:1] == ["explain"]:
+        return explain_cli(argv[1:])
     opts = options(argv)
     opts.entered = entered
     if not opts.plan:
@@ -1797,6 +2327,8 @@ def _dispatch(opts):
         raise ValueError("Duplicate dispatch is not allowed")
     if not opts.plan and "compare" in opts.selectors and "scorecard" not in opts.selectors and not opts.pair:
         raise ValueError("Select scorecard or supply --pair LEFT RIGHT for compare")
+    if not opts.plan and "scorecard" in opts.selectors and opts.worker is None and not (TOOLS / "compile.py").is_file():
+        raise ValueError("Supply --worker or install the diagnostic preflight provider")
     for path in [*(opts.pair or ()), opts.worker, opts.expect]:
         if path is not None:
             path.resolve(strict=True)
@@ -1828,7 +2360,7 @@ def _dispatch(opts):
     if opts.profile == "targeted" and opts.selectors and not opts.expect and not opts.changed and not opts.plan:
         local = inventory({})
         for key in opts.selectors:
-            if (key.startswith(("Tools/", "Tests/", "Diagnostics/")) or key.endswith((".sh", ".py"))) and key not in local:
+            if key not in local and not SUITE_SELECTOR.fullmatch(key) and not CAP_SELECTOR.fullmatch(key):
                 raise ValueError(f"Missing requested provider {key}")
     if local and all(key in local and local[key]["provider"] in ("shell", "control", "python", "atlas", "blender")
                      for key in opts.selectors):
@@ -1842,7 +2374,7 @@ def _dispatch(opts):
         plan = dict(inventoryScope="tools", assembly=None, builds=0, build=None)
     else:
         if not opts.plan and not opts.reuse and (opts.profile != "targeted" or any(
-                k.startswith("cap:") or re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in opts.selectors)):
+                k.startswith("cap:") or SUITE_SELECTOR.fullmatch(k) for k in opts.selectors)):
             isolation.require_counter_access("native")
         # MSBuild imports environment properties even when every sealed
         # file is unchanged. Validate with the same SDK path as a fresh run.

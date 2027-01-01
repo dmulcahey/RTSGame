@@ -1,7 +1,9 @@
 """Adverse controls for the checkout result join without launching an Editor."""
 
+from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -3109,3 +3111,281 @@ class EditorOutcome(unittest.TestCase):
             workspace.restore_editor_import(root, seal, engine)
             self.assertEqual({path: (root / path).read_bytes() for path in after},
                              {path: before[path] for path in after})
+
+
+class ExplainAndAdmission(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+
+    def _wjson(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+        return workspace.sha(path)
+
+    def _py_run(self, name, *, status=0, case_status="passed", with_unit=True, with_done=True,
+                extra="", origin=None, decision=None, declared=None, planned=None,
+                slot_exp=None, missing_summary=False, dup_key=False, tamper_log=False):
+        folder, key, sha = self.root / name, "Tools/test_guard.py", "a" * 64
+        folder.mkdir(parents=True, exist_ok=True)
+        decl = list(declared or ["test_guard.Guard.test_actual"])
+        rep = dict(provider=key, sha256=sha, declared=decl, executed=decl,
+                   results=[dict(id=c, status=case_status) for c in decl])
+        lines = ([extra.rstrip("\n")] if extra else []) + (
+            [checks.UNIT_RESULTS + json.dumps(rep, separators=(",", ":"))] if with_unit else []) + (
+            [checks.UNIT_COMPLETED + sha] if with_done else [])
+        log = folder / "check-001.log"
+        log.write_text(("\n".join(lines) + "\n") if lines else "")
+        log_sha = workspace.sha(log)
+        if tamper_log:
+            log.write_text(log.read_text() + "tampered\n")
+        p_sha = self._wjson(folder / "plan.json", dict(
+            profile="targeted", purpose="local", workspace="b" * 64, selected=[key],
+            inventory={key: dict(provider="python")}, pythonCases={key: list(planned or decl)}))
+        row = dict(status=status, evidence=str(log), log=log_sha,
+                   **({"python": rep} if with_unit else {}),
+                   **({"origin": origin} if origin is not None else {}),
+                   **({"decision": decision} if decision is not None else {}),
+                   **({"slotWaitExpired": slot_exp} if slot_exp is not None else {}))
+        res_path = folder / "results.json"
+        if dup_key:
+            item = json.dumps(row)
+            res_path.write_text(f'{{"{key}":{item},"{key}":{item}}}')
+            r_sha = workspace.sha(res_path)
+        else:
+            r_sha = self._wjson(res_path, {key: row})
+        if not missing_summary:
+            self._wjson(folder / "summary.json", dict(
+                complete=True, blocker=None, missing=[], passed=int(status == 0), requested=1,
+                failed=int(status != 0), causes={}, plan=p_sha, results=r_sha,
+                firstFailure=key if status else None))
+        return folder, key, decl[0]
+
+    def _fam_run(self, name, *, msg="Depot loss mismatch", expected=40, actual=25, tick=120,
+                 assertion="DepotDeliveryCount", reason="AssertionFailed", bundle=True,
+                 suite_pass=False, extra_a="", sibling_reused=None, tamper_seal=False,
+                 wall_timeout=False, changed_dep=None, wrapper=False, stale_wrapper=False,
+                 ambig_binding=False):
+        run_root = self.root / name
+        folder = (run_root / "checks") if wrapper else run_root
+        sdir, suite = folder / "suites", "TEST_SUITE"
+        ca, cb, ta, tb = f"{suite}.CaseA", f"{suite}.CaseB", "A" * 64, "B" * 64
+        pa, pb = sdir / suite / "parts" / ca, sdir / suite / "parts" / cb
+        pa.mkdir(parents=True, exist_ok=True)
+        pb.mkdir(parents=True, exist_ok=True)
+        log_b = f"PASS CaseB\nFAMILY {cb} passed elapsed_us=12\nSTAGE verified {cb} {tb}\n"
+        (pb / "output.log").write_text(log_b)
+        sha_b = workspace.sha(pb / "output.log")
+        if suite_pass:
+            log_a, st_a = f"PASS CaseA\n{extra_a}FAMILY {ca} passed elapsed_us=10\nSTAGE verified {ca} {ta}\n", 0
+        else:
+            lines = [extra_a.rstrip("\n")] if extra_a else []
+            if not wall_timeout and changed_dep is None:
+                pf = dict(schema=2, suite=suite, family="CaseA", reason=reason,
+                          assertion=assertion, failingTick=tick, message=msg)
+                lines += [checkout.scenario.PRIMARY_FAILURE + json.dumps(pf, separators=(",", ":")),
+                          f"FAMILY {ca} failed elapsed_us=15", f"FAILED local case {ca} {ta}"]
+            log_a, st_a = "\n".join(lines) + "\n", (124 if wall_timeout else 1)
+        (pa / "output.log").write_text(log_a)
+        sha_a = workspace.sha(pa / "output.log")
+        if bundle and not suite_pass:
+            bdir = pa / "records/failed/bundle-1"
+            self._wjson(bdir / "case.json", dict(format=2, suite=suite, family="CaseA", matches=1, hosts=0, message=msg, expected=expected, actual=actual))
+            self._wjson(bdir / "failure.json", dict(name="CaseA", failingTick=tick, message=msg, assertion=assertion, expected=expected, actual=actual))
+            self._wjson(bdir / "managed.json", dict(format=1, evidence="C" * 64))
+            (bdir / "history.rcm").write_bytes(b"match")
+        comb = sdir / suite / "output.log"
+        comb.write_text(log_a + log_b)
+        slog_sha = workspace.sha(comb)
+        asm = "d" * 64
+        build = dict(source=dict(profile=dict(TargetPath="/tmp/Checks.dll")), outputs={"Checks.dll": asm}, situations={ca: ["recipe-a"]})
+        b_sha = self._wjson(sdir / "build.json", build)
+        jobs = [dict(key=k, suite=suite, ticket=t, resource="native", owner="DuelChecks.TestSuite", command=["--suite-jobs", suite])
+                for k, t in ((ca, ta), (cb, tb))]
+        t_b = dict(ticket=tb, log=sha_b, status=0,
+                   **({} if suite_pass else dict(simulation=checkout.scenario.simulation(pb, False, []))),
+                   **({"reused": sibling_reused} if sibling_reused else {}))
+        srow = dict(key=suite, args=["suite", suite], inputs={}, status=0 if suite_pass else st_a,
+                    pass_lines=2 if suite_pass else 1, recorded=[], native=False, log=slog_sha,
+                    assertions={ca: checkout.scenario.fingerprint(["PASS CaseA"] if suite_pass else []),
+                                cb: checkout.scenario.fingerprint(["PASS CaseB"])},
+                    tickets=[dict(ticket=ta, log=sha_a, status=st_a), t_b])
+        if suite_pass:
+            srow["simulation"] = checkout.scenario.simulation(sdir / suite, False, [])
+        else:
+            srow.update(error=msg, diagnosticCase=ca, lastKnown=dict(state=dict(Tick=tick), events=[]))
+            if wall_timeout:
+                srow["wallTimeout"] = True
+            if changed_dep is not None:
+                srow["changedDependency"] = changed_dep
+        r_sha = self._wjson(sdir / "receipt.json", dict(
+            schema=checkout.scenario.BATCH_SCHEMA, purpose="local", families={suite: jobs}, source="e" * 64,
+            assembly=asm, target="Checks.dll", build=b_sha, requested=1, results=[srow], complete=True,
+            failures=int(not suite_pass), firstFailure=None if suite_pass else suite))
+        (sdir / "receipt.sha256").write_text(("0" * 64 if tamper_seal else r_sha) + "\n")
+        p_sha = self._wjson(folder / "plan.json", dict(
+            profile="targeted", purpose="local", workspace="2" * 64, build=checks.build_id(build),
+            assembly=asm, selected=[suite], inventory={suite: dict(provider="managed")}))
+        res_sha = self._wjson(folder / "results.json", {suite: dict(status=srow["status"], evidence=str(comb), log=slog_sha)})
+        self._wjson(folder / "summary.json", dict(
+            complete=True, blocker=None, missing=[], passed=int(suite_pass), requested=1, failed=int(not suite_pass),
+            causes={}, plan=p_sha, results=res_sha, suiteReceipt=r_sha, firstFailure=None if suite_pass else suite))
+        if wrapper:
+            rid = f"case:public/{suite}/DuelChecks.TestSuite"
+            bindings = [dict(root=rid, predicate="case-a/delivery", selector=ca), dict(root=rid, predicate="case-b/control", selector=cb)]
+            if ambig_binding:
+                bindings.append(dict(root=rid + "2", predicate="dup", selector=ca))
+            self._wjson(run_root / "plan.json", dict(invocation=str(folder), workspace=("stale" if stale_wrapper else "2" * 64)))
+            self._wjson(run_root / "inventory.json", dict(reviewedGameplay=dict(caseBindings=bindings, supplemental=dict(caseBindings=[]))))
+        return (run_root if wrapper else folder), ca, cb
+
+    def test_explain_typed_success_failure_and_expected_negative(self):
+        # Real checkout wrapper has inventory.json + plan.json + checks/ child.
+        run_dir, ca, cb = self._fam_run("cold-red", wrapper=True)
+        rep = checks.explain(run_dir, ca)
+        self.assertTrue(rep["invocation"]["evidenceValid"])
+        self.assertEqual(rep["provider"], dict(key="TEST_SUITE", kind="managed", status=1))
+        self.assertEqual((rep["case"]["originalId"], rep["case"]["originalPredicate"], rep["case"]["owner"], rep["case"]["assertion"]),
+                         ("case:public/TEST_SUITE/DuelChecks.TestSuite", "case-a/delivery", "DuelChecks.TestSuite", "DepotDeliveryCount"))
+        self.assertEqual((rep["classification"], rep["phase"], rep["expected"], rep["actual"], rep["failingTick"]),
+                         ("assertion-failure", "assertion", 40, 25, 120))
+        self.assertEqual((rep["replay"]["situations"], rep["replay"]["lastKnown"]["state"]["Tick"]), (["recipe-a"], 120))
+        self.assertIn("Tools/scenario.sh regress", rep["nextStep"])
+        self.assertEqual((checks.explain(run_dir)["case"]["key"], checks.explain(run_dir, cb)["classification"]), (ca, "pass"))
+        # Stale wrapper plan and ambiguous caseBinding are rejected / left unbound.
+        self.assertEqual(checks.explain(self._fam_run("stale-wrap", wrapper=True, stale_wrapper=True)[0], ca)["classification"], "unknown")
+        amb = checks.explain(self._fam_run("ambig-wrap", wrapper=True, ambig_binding=True)[0], ca)
+        self.assertIsNone(amb["case"]["originalId"])
+        self.assertTrue(any("Ambiguous" in u for u in amb["unavailable"]))
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(checks.cli(["explain", str(run_dir), "--case", ca]), 0)
+        self.assertEqual(json.loads(out.getvalue()), rep)
+        # Null assertion & expected stay None (never fabricate assertion ID from reason like InvalidDataException).
+        null_rep = checks.explain(self._fam_run("null-assert", bundle=False, assertion=None, reason="InvalidDataException")[0], ca)
+        self.assertEqual((null_rep["classification"], null_rep["case"]["assertion"], null_rep["expected"], null_rep["actual"]),
+                         ("assertion-failure", None, None, None))
+        self.assertTrue(any("assertion ID" in u for u in null_rep["unavailable"]) and any("expected/actual" in u for u in null_rep["unavailable"]))
+        # Green Python & suite controls (both family and whole-suite verified via scenario owner readers).
+        gp, pk, pc = self._py_run("green-py", status=0)
+        self.assertEqual((checks.explain(gp, pk)["classification"], checks.explain(gp, pc)["classification"]), ("pass", "pass"))
+        gf = self._fam_run("green-fam", suite_pass=True)[0]
+        self.assertEqual((checks.explain(gf, ca)["classification"], checks.explain(gf, "TEST_SUITE")["classification"]), ("pass", "pass"))
+        # Declared expected-negative controls under <checks>/check-001/examples via verify_example_refusal.
+        inv = self.root / "examples-run"
+        ex_log = inv / "check-001.log"
+        ex_dir = inv / "check-001/examples"
+        ex_dir.mkdir(parents=True)
+        ex_log.write_text("ok\n")
+        p_sha = self._wjson(inv / "plan.json", dict(profile="targeted", purpose="local", selected=["scenario-examples"],
+                                                    inventory={"scenario-examples": dict(provider="examples")}))
+        r_sha = self._wjson(inv / "results.json", {"scenario-examples": dict(status=0, evidence=str(ex_log), log=workspace.sha(ex_log))})
+        self._wjson(inv / "summary.json", dict(complete=True, blocker=None, missing=[], passed=1, requested=1, failed=0, causes={}, plan=p_sha, results=r_sha, firstFailure=None))
+        # Unverified arbitrary status=0 provider is never reported as pass.
+        self.assertEqual(checks.explain(inv, "scenario-examples")["classification"], "unknown")
+        # Missing declared control -> missing.
+        self.assertEqual((checks.explain(inv, "invalid-suite")["classification"], checks.explain(ex_dir, "invalid-suite")["classification"]), ("missing", "missing"))
+        # Valid declared control -> expected-negative from both invocation and examples dir.
+        self._wjson(ex_dir / "invalid-suite-status.json", dict(status=1))
+        (ex_dir / "invalid-suite.log").write_text('SCENARIO_REFUSAL {"schema":1,"code":"unknown-suite"}\n')
+        for target_dir in (inv, ex_dir):
+            neg = checks.explain(target_dir, "invalid-suite")
+            self.assertEqual((neg["classification"], neg["phase"], neg["expected"], neg["actual"]),
+                             ("expected-negative", "refusal", dict(refusalCode="unknown-suite", status=1), dict(refusalCode="unknown-suite", status=1)))
+        # Wrong refusal code -> assertion-failure; unregistered refusal -> NEVER expected-negative (unknown).
+        (ex_dir / "invalid-suite.log").write_text('SCENARIO_REFUSAL {"schema":1,"code":"menu-recording-mismatch"}\n')
+        self.assertEqual(checks.explain(ex_dir, "invalid-suite")["classification"], "assertion-failure")
+        self._wjson(ex_dir / "unregistered-status.json", dict(status=1))
+        (ex_dir / "unregistered.log").write_text('SCENARIO_REFUSAL {"schema":1,"code":"unknown-suite"}\n')
+        self.assertEqual(checks.explain(ex_dir, "unregistered")["classification"], "unknown")
+        self.assertEqual(checks.explain(inv, "unregistered")["classification"], "unknown")
+
+    def test_explain_preflight_compiler_blocked_and_earliest_admission(self):
+        # Diagnostic compiler failure, withheld scorecard, held gates, input/inventory mismatches -> preflight/blocked.
+        f = self.root / "pf-red"
+        f.mkdir()
+        err = "Diagnostics/Program.cs(14,9): error CS0103: The name 'missing' does not exist"
+        (f / "check-001.log").write_text(f"Build started\n{err}\n")
+        self.assertEqual(checks.first_error(f / "check-001.log"), err)
+        p_sha = self._wjson(f / "plan.json", dict(profile="targeted", purpose="official", selected=["scorecard"], inventory={"scorecard": dict(provider="diagnostic")}))
+        r_sha = self._wjson(f / "results.json", {"diagnostic-build": dict(status=1, evidence=str(f / "check-001.log"), log=workspace.sha(f / "check-001.log"))})
+        self._wjson(f / "summary.json", dict(complete=False, blocker="Admission failed: diagnostic-build", missing=["scorecard"],
+                                             passed=0, requested=2, failed=1, causes={}, plan=p_sha, results=r_sha,
+                                             firstFailure="diagnostic-build", heldOfficial=["SCALE"], heldNative=["ROLE_HOST"]))
+        pf = checks.explain(f, "diagnostic-build")
+        self.assertEqual((pf["classification"], pf["phase"], pf["actual"]["compilerErrors"]), ("preflight-compiler-infra", "compile", [err]))
+        self.assertEqual((checks.explain(f, "scorecard")["classification"], checks.explain(f, "SCALE")["phase"], checks.explain(f, "ROLE_HOST")["phase"]),
+                         ("blocked", "held-official", "held-native"))
+        # Changed dependency & Python inventory mismatch are preflight/admission failures; heuristic failures stay assertion-failure.
+        self.assertEqual(checks.explain(self._fam_run("cdep", bundle=False, changed_dep=dict(kind="case-input"))[0], "TEST_SUITE.CaseA")["classification"], "preflight-compiler-infra")
+        mm_dir, pk, _ = self._py_run("py-mm", status=1, with_done=False, declared=["a.T.t1"], planned=["a.T.t1", "a.T.t2"])
+        self.assertEqual(checks.explain(mm_dir, pk)["classification"], "preflight-compiler-infra")
+        self.assertEqual(checks.explain(self._fam_run("heur", bundle=False, msg="Heuristic route unreachable (physical impossibility)")[0], "TEST_SUITE.CaseA")["classification"], "assertion-failure")
+        self.assertEqual(checks.explain(self._fam_run("wt", wall_timeout=True, bundle=False)[0], "TEST_SUITE.CaseA")["phase"], "timeout")
+        sl, pk, _ = self._py_run("slot", status=1, with_unit=False, with_done=False,
+                                 slot_exp=dict(resource="light", reason="exclusive request ahead", elapsed_s=600.003, wait_s=600.0))
+        self.assertEqual((checks.explain(sl, pk)["classification"], checks.explain(sl, pk)["phase"]), ("blocked", "scheduler"))
+        # O(1) earliest admission rejects stale selectors and missing compile.py before scenario.prepare().
+        with patch.object(checks, "TOOLS", self.root / "no-tools"), patch.object(checks, "inventory", return_value={}), \
+                patch.object(checks.scenario, "prepare") as prepare:
+            for bad in ("Tools/test_missing.py", "SCENARIOS.CaseChild", "cap:"):
+                with self.assertRaisesRegex(ValueError, "Missing requested provider"):
+                    checks._dispatch(checks.options(["targeted", bad]))
+            with self.assertRaisesRegex(ValueError, "diagnostic preflight provider"):
+                checks._dispatch(checks.options(["targeted", "scorecard", "--purpose", "official"]))
+            prepare.assert_not_called()
+
+    def test_explain_adverse_truncated_corrupt_pass_strings_and_reuse(self):
+        # Never trust bare PASS strings or unverified completion.
+        for name, kw in (("ps-fail", dict(status=1, with_unit=False, with_done=False, extra="PASS ok\n")),
+                         ("ps-0-nounit", dict(status=0, with_unit=False, with_done=False, extra="PASS ok\n")),
+                         ("ps-0-nodone", dict(status=0, with_done=False))):
+            d, pk, _ = self._py_run(name, **kw)
+            self.assertEqual(checks.explain(d, pk)["classification"], "unknown")
+        self.assertEqual(checks.explain(self._fam_run("fatal-pass", suite_pass=True, extra_a="FAILED hidden\n")[0], "TEST_SUITE.CaseA")["classification"], "unknown")
+        # Duplicate FAMILY passed or manually forged pass_lines / missing typed evidence -> unknown/unverified.
+        dup_fam = checks.explain(self._fam_run("dup-fam", suite_pass=True, extra_a="FAMILY TEST_SUITE.CaseA passed elapsed_us=10\n")[0], "TEST_SUITE.CaseA")
+        self.assertEqual((dup_fam["classification"], dup_fam["phase"]), ("unknown", "unverified"))
+        forged = self.root / "forged-pass-lines"
+        flog = forged / "FORGED/output.log"
+        flog.parent.mkdir(parents=True)
+        flog.write_text("ok without assertion\n")
+        frow = dict(key="FORGED", args=["suite", "FORGED"], inputs={}, status=0, pass_lines=1, recorded=[], native=False,
+                    log=workspace.sha(flog), simulation=checkout.scenario.simulation(forged / "FORGED", False, []))
+        f_sha = self._wjson(forged / "receipt.json", dict(
+            schema=checkout.scenario.BATCH_SCHEMA, purpose="local", families={}, source="e" * 64,
+            assembly="d" * 64, target="Checks.dll", requested=1, results=[frow], complete=True, failures=0, firstFailure=None))
+        (forged / "receipt.sha256").write_text(f_sha + "\n")
+        forged_rep = checks.explain(forged, "FORGED")
+        self.assertEqual((forged_rep["classification"], forged_rep["phase"], forged_rep["invocation"]["evidenceValid"]), ("unknown", "unverified", False))
+        # Missing typed assertion digest on a passing family case -> unknown/unverified.
+        no_assert = self._fam_run("no-assert", suite_pass=True)[0]
+        rec = json.loads((no_assert / "suites/receipt.json").read_bytes())
+        rec["results"][0].pop("assertions")
+        na_sha = self._wjson(no_assert / "suites/receipt.json", rec)
+        (no_assert / "suites/receipt.sha256").write_text(na_sha + "\n")
+        summary_doc = json.loads((no_assert / "summary.json").read_bytes())
+        summary_doc["suiteReceipt"] = na_sha
+        self._wjson(no_assert / "summary.json", summary_doc)
+        na_rep = checks.explain(no_assert, "TEST_SUITE.CaseA")
+        self.assertEqual((na_rep["classification"], na_rep["phase"]), ("unknown", "unverified"))
+        # Historical reuse is incomplete, never pass; recorded origin is labeled unverified.
+        reused, pk, _ = self._py_run("reused-py", status=0, origin=dict(path="/prior", sha256="f" * 64), decision="reused")
+        rrep = checks.explain(reused, pk)
+        self.assertEqual((rrep["classification"], rrep["phase"], rrep["prior"]["verified"]), ("incomplete", "reuse", False))
+        self.assertEqual(checks.explain(self._fam_run("reused-fam", sibling_reused="9" * 64)[0], "TEST_SUITE.CaseB")["phase"], "reuse")
+        # Truncated/corrupt/symlink/missing evidence fails closed.
+        for d, ck in ((self._py_run("dup-k", dup_key=True)[0], pk), (self._py_run("tamp-log", tamper_log=True)[0], pk),
+                      (self._py_run("no-sum", missing_summary=True)[0], pk),
+                      (self._fam_run("bad-seal", suite_pass=True, tamper_seal=True)[0], "TEST_SUITE.CaseA")):
+            self.assertEqual(checks.explain(d, ck)["classification"], "unknown")
+        trunc = self.root / "trunc"
+        trunc.mkdir()
+        (trunc / "summary.json").write_text('{"complete": true')
+        self.assertEqual(checks.explain(trunc, pk)["classification"], "unknown")
+        self.assertEqual(checks.explain(self.root / "missing-dir", "X")["classification"], "missing")
+        sel, pk, _ = self._py_run("sel-miss", status=0)
+        self.assertEqual(checks.explain(sel, "UNSELECTED")["classification"], "missing")
+        (sel / "check-001.log").unlink()
+        self.assertEqual(checks.explain(sel, pk)["classification"], "missing")
