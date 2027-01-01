@@ -97,9 +97,57 @@ var duelType=compilation.GetTypeByMetadataName("Crossing.Duel") ?? throw new Inv
 foreach(var row in operations)
     if(duelType.GetMembers(row.Key).OfType<IMethodSymbol>().Count(SupportedMethod)!=1)
         throw new InvalidDataException("Catalogue signature differs from compiled helper: "+row.Key);
-string[] openings={"DeployedMatch","Match","ScaleBattle","Open","CrossingMatch","DeployedFieldDeck","ProjectRoad","OpenCrossingSettlement","CapacityGame","AdminEconomy"};
+string[] readyOpenings={"DeployedMatch","Match","CrossingMatch","DeployedFieldDeck","ProjectRoad","OpenCrossingSettlement"};
+string[] openings=readyOpenings.Concat(new[]{"ScaleBattle","Open","CapacityGame","AdminEconomy"}).ToArray();
 bool ReturnsGame(ITypeSymbol type) => type.ToDisplayString()=="Crossing.Duel" ||
     type is INamedTypeSymbol tuple && tuple.IsTupleType && tuple.TupleElements.Count(e=>e.Type.ToDisplayString()=="Crossing.Duel")==1;
+bool OrdinaryPair(SemanticModel model,InvocationExpressionSyntax call) =>
+    CompilerFacts.Operation(model,call) is Microsoft.CodeAnalysis.Operations.IInvocationOperation op &&
+    !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" && (!arg.Value.ConstantValue.HasValue || arg.Value.ConstantValue.Value is not false));
+bool Same(ISymbol? left,ISymbol? right) => left!=null && SymbolEqualityComparer.Default.Equals(left,right);
+// Only these two production getters were reviewed as stable. This binds their
+// identity and shape, not their bodies: review them again if either changes.
+IPropertySymbol? ReviewedGetter(INamedTypeSymbol? owner,string name) =>
+    owner?.GetMembers(name).OfType<IPropertySymbol>().SingleOrDefault(p=>p.IsStatic && p.GetMethod!=null &&
+        p.SetMethod==null && p.Parameters.Length==0 && p.RefKind==RefKind.None && Same(p.Type,owner));
+var mapType=compilation.GetTypeByMetadataName("Crossing.RidgeMap");
+var referenceMap=ReviewedGetter(mapType,"Reference");
+var standardConfig=ReviewedGetter(compilation.GetTypeByMetadataName("Crossing.RidgeConfig"),"Standard");
+var proposals=compilation.GetTypeByMetadataName("Crossing.Scenario+Situation")?.GetMembers("Proposals").OfType<IMethodSymbol>()
+    .SingleOrDefault(m=>m.IsStatic && !m.IsGenericMethod && m.Parameters.Length==1 &&
+        m.Parameters[0].RefKind==RefKind.None && Same(m.Parameters[0].Type,mapType) && Same(m.ReturnType,mapType));
+// A forwarded opening takes only constants, the two reviewed production getters
+// and the exact map proposal helper. Anything else, or a conversion that
+// would run user code, is refused.
+bool PureArgument(SemanticModel model,ExpressionSyntax value)
+{
+    if(model.GetConversion(value).IsUserDefined)return false;
+    if(model.GetConstantValue(value).HasValue)return true;
+    if(value is InvocationExpressionSyntax call)
+        return Same(proposals,Method(model,call)) && call.ArgumentList.Arguments.Count==1 &&
+            PureArgument(model,call.ArgumentList.Arguments[0].Expression);
+    if(value is not (MemberAccessExpressionSyntax or IdentifierNameSyntax))return false;
+    var symbol=CompilerFacts.Symbol(model,value).Symbol;
+    return Same(referenceMap,symbol) || Same(standardConfig,symbol);
+}
+// A parameterless one-expression method that only returns an ordinary ready
+// opening is that opening. Anything else stays its own, unrecognized method.
+IMethodSymbol? Opener(SemanticModel model,InvocationExpressionSyntax call)
+{
+    var method=Method(model,call);
+    if(method is not { IsStatic:true,IsGenericMethod:false } || method.Parameters.Length!=0 ||
+       method.ContainingType.ToDisplayString()!="Crossing.DuelChecks" || method.ReturnType.ToDisplayString()!="Crossing.Duel" ||
+       method.DeclaringSyntaxReferences.Length!=1 ||
+       method.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax { ExpressionBody:{ Expression:InvocationExpressionSyntax inner } })
+        return method;
+    var owner=CompilerFacts.Model(compilation,inner.SyntaxTree);
+    var target=Method(owner,inner);
+    if(target==null || target.ContainingType.ToDisplayString()!="Crossing.DuelChecks" ||
+       target.ReturnType.ToDisplayString()!="Crossing.Duel" || !readyOpenings.Contains(target.Name) || !OrdinaryPair(owner,inner) ||
+       !inner.ArgumentList.Arguments.All(a=>PureArgument(owner,a.Expression)))
+        return method;
+    return target;
+}
 var all = new List<object>();
 var loopDomains = new List<object>();
 var phaseMarkers = new List<object>();
@@ -244,22 +292,17 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                 var prior=stmts[idx];var next=stmts[idx+1];
                 var targetGames=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
                 string? factory=null;
-                bool Ordinary(IMethodSymbol m,InvocationExpressionSyntax call)
-                {
-                    if(CompilerFacts.Operation(model,call) is not Microsoft.CodeAnalysis.Operations.IInvocationOperation op)return false;
-                    return !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" && (!arg.Value.ConstantValue.HasValue || arg.Value.ConstantValue.Value is not false));
-                }
                 if(prior is LocalDeclarationStatementSyntax or ExpressionStatementSyntax)
                 {
                     var declared=CompilerFacts.Flow(model,prior)?.VariablesDeclared.OfType<ILocalSymbol>()
                         .Where(l=>l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray() ?? Array.Empty<ILocalSymbol>();
                     var openCalls=CompilerFacts.Calls(prior,true)
-                        .Where(call=>Method(model,call) is {} m && m.ContainingType.ToDisplayString()=="Crossing.DuelChecks" &&
-                        (m.Name is "DeployedMatch" or "Match" or "CrossingMatch" or "DeployedFieldDeck" or "ProjectRoad" or "OpenCrossingSettlement") &&
-                        ReturnsGame(m.ReturnType) && Ordinary(m,call)).ToArray();
+                        .Where(call=>Opener(model,call) is {} m && m.ContainingType.ToDisplayString()=="Crossing.DuelChecks" &&
+                        readyOpenings.Contains(m.Name) &&
+                        ReturnsGame(m.ReturnType) && OrdinaryPair(model,call)).ToArray();
                     if(declared.Length==1 && openCalls.Length==1)
                     {
-                        targetGames.Add(declared[0]);factory=Method(model,openCalls[0])!.Name;
+                        targetGames.Add(declared[0]);factory=Opener(model,openCalls[0])!.Name;
                     }
                 }
                 // Explicit paired Ready is allowed only as the exact
@@ -270,7 +313,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     var priorFlow=CompilerFacts.Flow(model,stmts[idx-1]);
                     var declared=priorFlow?.VariablesDeclared.OfType<ILocalSymbol>().Where(l=>l.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)=="global::Crossing.Duel").ToArray() ?? Array.Empty<ILocalSymbol>();
                     var open=stmts[idx-1].DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Where(call=>Method(model,call) is {} m &&
-                        m.ContainingType.ToDisplayString()=="Crossing.Scenario" && m.Name=="Open" && Ordinary(m,call)).ToArray();
+                        m.ContainingType.ToDisplayString()=="Crossing.Scenario" && m.Name=="Open" && OrdinaryPair(model,call)).ToArray();
                     if(declared.Length==1 && open.Length==1)
                     {
                         var g=declared[0];
@@ -485,8 +528,10 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             bool failed=false;
             foreach(var c in calls)
             {
-                var name=Method(model,c);
+                var name=Opener(model,c);
                 if(name==null){failed=true;break;}
+                // An unrecognized factory may hide a solo, staged or impure world.
+                if(name.ContainingType.ToDisplayString()=="Crossing.DuelChecks" && ReturnsGame(name.ReturnType) && !openings.Contains(name.Name)){failed=true;break;}
                 if(SupportedMethod(name) && !SupportedCall(model,c)){failed=true;break;}
                 if(name.Name is "Require" or "Assert" or "Until" or "Probe" or "CaptureCheckpoint" or "Fork" or "Staged" or "Step"){failed=true;break;}
                 if(name.ContainingType.ToDisplayString()=="Crossing.Duel" && name.ReturnsVoid && !SupportedCall(model,c)){failed=true;break;}
@@ -512,7 +557,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                     if(decl==null){failed=true;break;}
                     opened.Add(decl);openingFactory=name.Name;
                     if(name.Name is "CapacityGame" or "ScaleBattle" or "AdminEconomy"){failed=true;break;}
-                    readyFrontier=name.Name is "DeployedMatch" or "Match" or "CrossingMatch" or "DeployedFieldDeck" or "ProjectRoad" or "OpenCrossingSettlement";
+                    readyFrontier=readyOpenings.Contains(name.Name);
                 }
                 if(SupportedCall(model,c) && name.ContainingType.ToDisplayString()=="Crossing.Duel" && c.Expression is MemberAccessExpressionSyntax access)
                 {
@@ -522,7 +567,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
                 }
             }
             if(failed || opened.Count>1)break;
-            bool factoryCut=(readyFrontier && calls.Any(c=>openings.Contains(Method(model,c)?.Name ?? "") && Method(model,c) is {} factory && ReturnsGame(factory.ReturnType))) || (opened.Count==1 && openingFactory=="Open" && calls.Count(c=>Method(model,c)?.Name=="CapacityStart")==1);
+            bool factoryCut=(readyFrontier && calls.Any(c=>Opener(model,c) is {} factory && openings.Contains(factory.Name) && ReturnsGame(factory.ReturnType))) || (opened.Count==1 && openingFactory=="Open" && calls.Count(c=>Method(model,c)?.Name=="CapacityStart")==1);
             if(opened.Count!=1 || (!factoryCut && (fixtures==0 || !calls.Any(c=>SupportedCall(model,c)))))continue;
             var flow=CompilerFacts.Flow(model,statements[0],st);
             if(flow?.Succeeded!=true)continue;

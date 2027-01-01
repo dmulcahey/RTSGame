@@ -873,17 +873,19 @@ namespace Crossing
 
         private static void CheckStandingServiceCompetition(int seat,bool ammunition)
         {
+            var match=StandingServiceMatch();
             string kind=ammunition ? "ammunition" : "repair";
             Scenario.ObserveOutcome($"StandingChecks/ServiceCompetition-{kind}/seat-{seat}",
-                StandingServiceMatch().ServiceCompetition(seat,ammunition),casePrefix:StandingOutcomePrefix);
+                match.ServiceCompetition(seat,ammunition),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceCompetition-{(ammunition ? "ammunition" : "repair")} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release");
         }
 
         private static void CheckStandingServiceDemand(int seat,bool ammunition)
         {
+            var match=StandingServiceMatch();
             string kind=ammunition ? "ammunition" : "repair";
             Scenario.ObserveOutcome($"StandingChecks/ServiceDemand-{kind}/seat-{seat}",
-                StandingServiceMatch().ServiceDemand(seat,ammunition),casePrefix:StandingOutcomePrefix);
+                match.ServiceDemand(seat,ammunition),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceDemand-{(ammunition ? "ammunition" : "repair")} seat-{seat}: shared roster, sixteen warnings and budget refusals");
         }
 
