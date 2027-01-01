@@ -36,6 +36,7 @@ namespace Crossing
             int r=Math.Max(x,tx)+hx+1,b=Math.Max(y,ty)+hy+1;
             if(l<=OriginX-map.LandMargin || r>=OriginX+map.LandMargin || t<=map.ShelfTop || b>=map.Bottom)
                 throw new InvalidOperationException("Use the inland oracle away from the outer sheet.");
+            if(UnsupportedTreadEdge(map,x,y,tx,ty,hx,hy)) return false;
             for(int j=surface.Top+(t-surface.Top)/pitch*pitch;j<=b;j+=pitch)
             for(int i=surface.Left+(l-surface.Left)/pitch*pitch;i<=r;i+=pitch)
             {
@@ -57,6 +58,48 @@ namespace Crossing
                 if(Blocks(true,ne-nw,se-ne) || Blocks(false,se-sw,sw-nw)) return false;
             }
             return true;
+        }
+
+        // A flat terrain triangle can still meet the side of raised steel.
+        // Intersect the centre segment with the constructed rail edges and
+        // compare two independently reconstructed support heights there.
+        private static bool UnsupportedTreadEdge(RidgeMap map,int x,int y,int tx,int ty,int hx,int hy)
+        {
+            const int pitch=RidgeMap.ReliefPitch;
+            var grid=map.ReliefSurface;
+            double moveX=tx-x,moveY=ty-y;
+            static double Cross(double ax,double ay,double bx,double by)=>ax*by-ay*bx;
+            foreach(ref readonly var span in map.TidalSpans)
+            {
+                double runX=span.TX-span.X,runY=span.TY-span.Y;
+                double divisor=Cross(moveX,moveY,runX,runY);
+                if(divisor==0) continue;
+                double length=Math.Sqrt(runX*runX+runY*runY);
+                for(int side=-1;side<=1;side+=2)
+                {
+                    double nx=-side*runY/length,ny=side*runX/length;
+                    double railX=span.X+span.HalfWidth*nx,railY=span.Y+span.HalfWidth*ny;
+                    double ax=railX-x,ay=railY-y;
+                    // A centre on the rail belongs to the tread. Moving
+                    // into it from the rail does not change the support.
+                    if((ax*nx+ay*ny>=0)==((railX-tx)*nx+(railY-ty)*ny>=0)) continue;
+                    double axis=Cross(ax,ay,moveX,moveY)/divisor;
+                    if(axis<=0 || axis>=1) continue;
+                    double step=Cross(ax,ay,runX,runY)/divisor;
+                    if(step<0 || step>1) continue;
+                    double px=x+step*moveX-grid.Left,py=y+step*moveY-grid.Top;
+                    int col=(int)px/pitch,row=(int)py/pitch;
+                    double u=px/pitch-col,v=py/pitch-row;
+                    double bare=(1-Math.Max(u,v))*grid.Height(col,row)+Math.Min(u,v)*grid.Height(col+1,row+1)+
+                        Math.Abs(u-v)*(u>v ? grid.Height(col+1,row) : grid.Height(col,row+1));
+                    bare=Math.Round(bare,MidpointRounding.AwayFromZero);
+                    double steel=(1-axis)*span.StartHeight+axis*span.EndHeight;
+                    double footprint=Math.Min(pitch,2*(Math.Abs(nx)*hx+Math.Abs(ny)*hy));
+                    double allowed=Math.Max(1,RidgeMap.CliffRise*footprint/pitch);
+                    if(Math.Abs(steel-bare)>allowed) return true;
+                }
+            }
+            return false;
         }
 
         // A bank box is a search bound. A dry margin inside it permits a
