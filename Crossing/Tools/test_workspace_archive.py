@@ -1,7 +1,8 @@
 """Early retirement controls for missing historical source hashes and interrupted writes.
 
 The source owner must prove a fresh reconstruction before releasing its lease.
-These offline fixtures depend on Darwin, local Git and pinned Python Zstandard.
+These offline fixtures depend on Darwin, local Git, pinned Python Zstandard
+and an independent Zstandard command-line reader for the stored objects.
 Only synthetic data is read. Cost scales with this small corpus, not project
 history. Revisit the controls when source metadata, storage or Git policy changes.
 """
@@ -19,6 +20,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import toolchain
 import workspace_archive as archive
 
 
@@ -82,7 +84,13 @@ class Archive(unittest.TestCase):
         self.assertEqual(self.store.stat().st_mode & 0o077, 0)
         self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o400)
         self.assertEqual(self.obj.stat().st_mode & 0o777, 0o400)
-        self.assertEqual(subprocess.check_output(['zstd', '-dq', '-c', self.obj]), self.a.read_bytes())
+        reader = toolchain.executable('zstd', 'ZSTD_BIN')
+        with mock.patch.dict(os.environ, ZSTD_BIN=str(self.root / 'missing-zstd'),
+                             PATH=os.pathsep.join((str(reader.parent), os.defpath))):
+            with self.assertRaisesRegex(ValueError, 'Missing zstd'):
+                toolchain.executable('zstd', 'ZSTD_BIN')
+        decoded = subprocess.check_output([reader, '-dq', '-c', self.obj], timeout=15)
+        self.assertEqual(decoded, self.a.read_bytes())
         second = self.pack('second')
         self.assertNotEqual(result['sha256'], second['sha256'])
         self.assertEqual(len(list((self.store/'objects').iterdir())), 3)
