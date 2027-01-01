@@ -191,7 +191,9 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
         complete = plan.get("completeVariants") is True and set(qualified) == set(recipes)
         if complete:
             caller = plan.get("callerAnchors", [])
-            if not caller or any(source.count(anchor) != 1 for anchor in caller):
+            # A call anchor must not match inside the generated Author<Method> fallback.
+            if not caller or any(len(re.findall(r"(?<![A-Za-z0-9_])" + re.escape(anchor), source)) != 1
+                                 for anchor in caller):
                 raise ValueError("Missing exact caller-domain proof")
         if not qualified:
             # No actual cut occurred: exactly restore the original source.
@@ -258,6 +260,46 @@ def captured_recipes(original, selectors):
     return result
 
 
+def compiler_partition(inventory, selector):
+    """The registered compiler partition [root, name, suffix, parent] whose
+    stable selector is this one, or None. Registration alone proves no call."""
+    rows = inventory["reviewedGameplayDue"].get("compilerPartitions", [])
+    if not isinstance(rows, list) or not all(
+            isinstance(row, list) and len(row) == 4 and all(isinstance(v, str) for v in row)
+            and row[0].startswith("case:public/") for row in rows):
+        raise ValueError("Invalid compiler partition")
+    found = [row for row in rows
+             if row[0].removeprefix("case:public/").partition("/")[0] + "." + row[2] == selector]
+    if len(found) > 1:
+        raise ValueError(f"Repeated compiler partition: {selector}")
+    if not found:
+        return None
+    # The frozen root and predicate, never a listed child, own the identity.
+    from checkout_checks import compiler_partition_parent, compiler_partition_suffix
+    root, name, suffix, parent = found[0]
+    if parent != compiler_partition_parent(root, name) or suffix != compiler_partition_suffix(root, name):
+        raise ValueError(f"Misbound compiler partition: {selector}")
+    return found[0]
+
+
+def partition_segments(row, selector, inventory):
+    """(scope, trailing name segments) when a registered partition binds this
+    selector to row's method at its reviewed root and caller scope, else None.
+    A nested aggregate names its parent first; a whole owner names none."""
+    partition = compiler_partition(inventory, selector)
+    if partition is None:
+        return None
+    root, name, _, parent = partition
+    reviewed = [(r, n) for r, n, key in inventory["reviewedGameplayDue"]["childSelectors"] if key == selector]
+    prefix, _, short = parent.partition(".")
+    scope = [] if parent == root.rpartition("/")[2] else [short]
+    segments = name.split("/")
+    if (reviewed != [(root, name)] or prefix != row["declaringType"].rpartition(".")[2] or
+            not IDENTIFIER.fullmatch(short) or segments[:len(scope) + 1] != [*scope, row["method"]]):
+        raise ValueError(f"Compiler partition does not bind {row['method']}: {selector}")
+    return (root, parent), segments[len(scope) + 1:]
+
+
 def owning_cases(inventory, selector, grouped):
     """Bind the original predicate and every admitted case that runs its body."""
     reviewed = [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"]
@@ -266,11 +308,16 @@ def owning_cases(inventory, selector, grouped):
         raise ValueError(f"Expected one reviewed predicate: {selector}")
     root, predicate = reviewed[0]
     leaf = selector.partition(".")[2]
+    partition = compiler_partition(inventory, selector)
+    partitioned = partition is not None and partition[0] == root
     cases = []
     for key, provider, owner, _, _, reference in inventory["managedRoutes"]:
-        if owner != leaf and reference != root:
+        # A registered partition child runs as its own job under its
+        # canonical root, which then has no separate aggregate case.
+        canonical = partitioned and key == root
+        if owner != leaf and reference != root and not canonical:
             continue
-        if owner in grouped(provider):
+        if owner in grouped(provider) or canonical:
             if leaf not in inventory["managedProbeChildren"].get(owner, ()):
                 raise ValueError(f"Unregistered case: {provider}.{leaf}")
             cases.append(provider + "." + leaf)
@@ -281,12 +328,13 @@ def owning_cases(inventory, selector, grouped):
     return root, predicate, cases
 
 
-def variant_domain(row, variants, reviewed):
+def variant_domain(row, variants, inventory):
     """Refuse obvious omissions early. Passing this is not a domain proof.
 
     Loops and selector numbers cannot bind a selector to this method or its
     arguments, so parameterized plans never claim complete variants.
     """
+    reviewed = inventory["reviewedGameplayDue"]["childSelectors"]
     args = [tuple(v["args"]) for v in variants]
     types = [p["type"] for p in row["parameters"]]
     if any(len(a) != len(types) or any(t not in ARGUMENT or not isinstance(v, str) or not ARGUMENT[t].fullmatch(v)
@@ -295,20 +343,46 @@ def variant_domain(row, variants, reviewed):
     columns = [set(column) for column in zip(*args)]
     if len(set(args)) != len(args) or set(args) != set(product(*columns)):
         raise ValueError(f"Incomplete argument domain for {row['method']}")
+    bound = [partition_segments(row, v["selector"], inventory) for v in variants]
+    if any(b is None for b in bound) and any(b is not None for b in bound):
+        raise ValueError(f"Mixed compiler partitions for {row['method']}")
     if not types:
         # The unique parameterless declaration is the whole argument domain.
-        return [row["header"]]
+        if any(b is not None and b[1] for b in bound):
+            raise ValueError(f"Compiler partition names arguments of {row['method']}")
+        return [row["header"]], True
     if len(row["callers"]) != 1 or row["callers"][0]["path"] != row["path"]:
         raise ValueError(f"Expected one local call site for {row['method']}")
     call = row["callers"][0]
     loops = {loop["variable"]: loop["domain"] for loop in call["loops"]}
     for index, (kind, argument, column) in enumerate(zip(types, call["arguments"], columns, strict=True)):
         if argument["expression"] in loops:
+            if bound[0] is not None:
+                raise ValueError(f"Unsupported partitioned loop domain for {row['method']}")
             values = re.fullmatch(r"new\s*\[\]\s*\{([^{}]*)\}", loops[argument["expression"]])
             if not values or {v.strip() for v in values[1].split(",")} != column:
                 raise ValueError(f"Changed loop domain for {row['method']}")
         elif argument["constant"] or len(call["forLoops"]) != 1 or kind != "int":
             raise ValueError(f"Unsupported argument domain for {row['method']}")
+        elif bound[0] is not None:
+            # Stable partition selectors: the one real for-loop bounds the
+            # argument, and every registered partition of this call is requested.
+            # Roslyn keeps the statement's trailing trivia. The bound is read
+            # as a short literal and compared without materialising a range.
+            loop = re.fullmatch(r"\s*for\s*\(\s*int\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*([1-9][0-9]{0,8})\s*;\s*\1\s*\+\+\s*\)\s*",
+                                call["forLoops"][0])
+            scope = {b[0] for b in bound}
+            registered = set()
+            for p in inventory["reviewedGameplayDue"]["compilerPartitions"]:
+                skip = 0 if p[3] == p[0].rpartition("/")[2] else 1
+                if (p[0], p[3]) in scope and p[1].split("/")[skip:skip + 1] == [row["method"]]:
+                    registered.add(p[0].removeprefix("case:public/").partition("/")[0] + "." + p[2])
+            requested = {v["selector"] for v in variants}
+            if (not loop or len(types) != 1 or loop[1] != argument["expression"] or len(scope) != 1 or
+                    registered != requested or
+                    len(column) != int(loop[2]) or any(int(v) >= int(loop[2]) for v in column) or
+                    any(b[1] != [f"{loop[1]}-{v['args'][index]}"] for b, v in zip(bound, variants))):
+                raise ValueError(f"Changed partitioned cases for {row['method']}")
         else:
             requested = {v["selector"] for v in variants}
             families = {selector.rpartition(".")[0] for selector in requested}
@@ -316,7 +390,9 @@ def variant_domain(row, variants, reviewed):
                         if key.rpartition(".")[0] in families and key.rpartition(".")[2].isdecimal()}
             if requested != numbered or any(v["selector"].rpartition(".")[2] != v["args"][index] for v in variants):
                 raise ValueError(f"Changed numbered cases for {row['method']}")
-    return [call["anchor"]]
+    # Only a finite compiler partition proves the whole domain: one local
+    # caller and for-loop, one argument, and every in-range value requested.
+    return [call["anchor"]], bound[0] is not None
 
 
 def compiler_plans(facts, inventory, requests, grouped, captured=None):
@@ -343,11 +419,13 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         row = found[0]
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
             raise ValueError(f"Unsupported compiler candidate for {method}")
-        anchors = variant_domain(row, request["variants"], inventory["reviewedGameplayDue"]["childSelectors"])
+        anchors, complete = variant_domain(row, request["variants"], inventory)
         variants = []
         for variant in request["variants"]:
             root, predicate, cases = owning_cases(inventory, variant["selector"], grouped)
-            if not row["parameters"] and predicate != method:
+            # variant_domain has already bound a partitioned leaf to this method.
+            if not row["parameters"] and predicate != method and partition_segments(
+                    row, variant["selector"], inventory) is None:
                 raise ValueError(f"Selector does not run {method}")
             variants.append({"args": variant["args"], "recipe": variant["recipe"], "cases": cases,
                              "originalRoot": root, "originalPredicate": predicate})
@@ -366,7 +444,7 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             "parameters": row["parameters"], "outputs": row["outputs"], "bindings": row["bindings"],
             "variants": variants, "boundary": request["boundary"],
             "assertionTrace": request.get("assertionTrace", True),
-            "completeVariants": not row["parameters"], "callerAnchors": anchors,
+            "completeVariants": complete, "callerAnchors": anchors,
             "retireGenericTimeline": request.get("retire", False)})
     return plans
 

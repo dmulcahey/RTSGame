@@ -206,11 +206,91 @@ def focused_sessions(catalogue):
     return children
 
 
+COMPILER_OWNER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*")
+COMPILER_SIBLING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def compiler_partition_rows(catalogue):
+    review = catalogue.get("reviewedGameplayDue", {})
+    if not isinstance(review, dict):
+        raise ValueError("Invalid reviewed gameplay catalogue")
+    partitions = review.get("compilerPartitions", [])
+    live = review.get("compilerPartitionLive", [])
+    if not isinstance(partitions, list) or not isinstance(live, list):
+        raise ValueError("Invalid compiler partition registration")
+    return partitions, live
+
+
+def compiler_partitions_by_root(catalogue, all_routes):
+    """Validate and index exact registered compiler partition and live-sibling leaves."""
+    partitions, live = compiler_partition_rows(catalogue)
+    if not partitions and not live:
+        return {}
+    from checkout_checks import compiler_partition_parent, compiler_partition_suffix
+
+    review = catalogue["reviewedGameplayDue"]
+    known_originals = None
+    if "unbound" in review:
+        unbound = review["unbound"]
+        if not isinstance(unbound, list) or any(
+                not isinstance(entry, list) or len(entry) != 3 or not isinstance(entry[0], str)
+                or not isinstance(entry[1], list) or not isinstance(entry[2], list)
+                or any(not isinstance(pred, str) for pred in (*entry[1], *entry[2]))
+                for entry in unbound):
+            raise ValueError("Invalid reviewed gameplay catalogue")
+        known_originals = {(entry_root, pred) for entry_root, eligible, short in unbound
+                           for pred in (*eligible, *short)}
+    by_root = {}
+    groups = set()
+    seen_predicates = set()
+    seen_names = set()
+    for kind, rows in (("original", partitions), ("live", live)):
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 4 or any(not isinstance(value, str) or not value for value in row):
+                raise ValueError("Invalid compiler partition registration")
+            root, member, name, actual_owner = row
+            if root not in all_routes or not COMPILER_OWNER.fullmatch(actual_owner):
+                raise ValueError("Invalid compiler partition registration")
+            route_suite, route_owner, counterpart = all_routes[root]
+            if root != f"case:public/{route_suite}/{route_owner}":
+                raise ValueError("Invalid compiler partition registration")
+            if (isinstance(counterpart, str) and counterpart != root
+                    and counterpart in all_routes and all_routes[counterpart][1] == route_owner):
+                raise ValueError("Compiler partition must target the canonical route")
+            if kind == "original":
+                if known_originals is not None and (root, member) not in known_originals:
+                    raise ValueError("Unreviewed compiler partition predicate")
+                if actual_owner != compiler_partition_parent(root, member):
+                    raise ValueError("Compiler partition actual assertion owner differs")
+                if name != compiler_partition_suffix(root, member):
+                    raise ValueError("Invalid compiler partition registration")
+                if (root, member) in seen_predicates:
+                    raise ValueError("Duplicate compiler partition registration")
+                seen_predicates.add((root, member))
+                groups.add((root, actual_owner))
+            else:
+                if (root, actual_owner) not in groups:
+                    raise ValueError("Unpaired compiler partition live sibling")
+                if not COMPILER_SIBLING.fullmatch(member) or name != f"{actual_owner}.Live.{member}":
+                    raise ValueError("Invalid compiler partition registration")
+            if (root, name) in seen_names:
+                raise ValueError("Duplicate compiler partition registration")
+            seen_names.add((root, name))
+            by_root.setdefault(root, []).append((name, actual_owner))
+    return by_root
+
+
 def verify_recorded_cases(jobs, catalogue, provider):
     """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
     prefix = f"case:public/{provider}/"
     owners_required = provider in OWNER_BOUND_CASE_SUITES
-    routes = [(key, owner) for key, suite, owner, *_ in catalogue["managedRoutes"] if suite == provider]
+    all_routes = {}
+    for key, suite, owner, *rest in catalogue["managedRoutes"]:
+        counterpart = rest[2] if len(rest) >= 3 else None
+        if key in all_routes:
+            raise ValueError("Recorded scenario cases have an invalid original owner")
+        all_routes[key] = (suite, owner, counterpart)
+    routes = [(key, owner) for key, (suite, owner, _) in all_routes.items() if suite == provider]
     expected = dict(routes)
     if owners_required:
         # Every frozen owner must contribute its own fully enumerated family.
@@ -218,17 +298,33 @@ def verify_recorded_cases(jobs, catalogue, provider):
         if (not frozen or len(routes) != len(expected) or not frozen <= expected.keys()
                 or any(key != prefix + owner for key, owner in routes)):
             raise ValueError("Recorded scenario cases have an invalid original owner")
-        parents = routes
+        parents = list(routes)
     else:
         parents = [(prefix + owner, owner) for owner in grouped_probes(provider)]
 
-    compiler_rows = [row for row in catalogue.get("reviewedGameplayDue",{}).get("compilerPartitions",[])
-                     if row[0].startswith(prefix)]
-    for root,_,_,_ in compiler_rows:
-        parent=(root,root.removeprefix(prefix))
-        if parent not in parents:parents.append(parent)
+    base_parents = {parent for parent, _ in parents}
+    compiler_by_root = compiler_partitions_by_root(catalogue, all_routes)
+    source_roots = {}
+    for root in compiler_by_root:
+        if root.startswith(prefix):
+            _, owner, _ = all_routes[root]
+            parent = (root, owner)
+            if parent not in parents:
+                parents.append(parent)
+            source_roots[root] = root
+    for parent, owner in parents:
+        if parent not in all_routes:
+            continue
+        _, route_owner, counterpart = all_routes[parent]
+        if isinstance(counterpart, str) and counterpart != parent and counterpart in compiler_by_root:
+            if (parent in source_roots or counterpart not in all_routes
+                    or all_routes[counterpart][1] != route_owner or route_owner != owner):
+                raise ValueError("Conflicting or misbound compiler partition alias")
+            source_roots[parent] = counterpart
+
     expansions = catalogue.get("managedProbeChildren")
     child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"
+    generated_owners = {}
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         scoped = owner in (*PROJECT_PROBES, "NetworkChecks.Run", "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
@@ -240,28 +336,46 @@ def verify_recorded_cases(jobs, catalogue, provider):
             pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?)"
         if owner == "DuelChecks.TacticalIntegration":
             pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"
-        generated = [name for root,_,name,_ in compiler_rows if root==parent]
-        if generated:
-            if not isinstance(children,list) or not set(generated)<=set(children):
-                raise ValueError("Missing exact compiler-owned child")
-            pattern=rf"(?:{pattern}|{'|'.join(re.escape(name) for name in generated)})"
         if owner == "DuelChecks.CoastExpedition":
             pattern = r"FerryRecovery\.[01]|DetachedRamp|AutonomousExpedition"
         if owner == "DuelChecks.IndustrialHarvest":
             pattern = r"[a-z][a-z-]*"
+        source_rows = compiler_by_root.get(source_roots.get(parent), ())
+        generated = {name: actual_owner for name, actual_owner in source_rows}
+        whole_partition = parent not in base_parents
+        if generated:
+            if not isinstance(children, list) or any(not isinstance(name, str) for name in children):
+                raise ValueError("Recorded scenario cases have an invalid probe expansion")
+            if not generated.keys() <= set(children):
+                raise ValueError("Missing exact compiler-owned child")
+            if whole_partition and set(children) != generated.keys():
+                raise ValueError("Recorded scenario cases have an invalid probe expansion")
+            if any(actual in children for actual in generated.values()):
+                raise ValueError("Recorded scenario cases have an invalid probe expansion")
         if (parent not in expected or not isinstance(children, list) or not children
                 or any(not isinstance(name, str)
-                       or not re.fullmatch(pattern, name)
+                       or (name not in generated and (whole_partition or not re.fullmatch(pattern, name)))
                        or len(provider) + 1 + len(name) > 80
                        or prefix + name in expected for name in children)
                 or len(set(children)) != len(children)):
             raise ValueError("Recorded scenario cases have an invalid probe expansion")
         del expected[parent]
-        expected.update((prefix + name, owner) for name in children)
+        for name in children:
+            child_key = prefix + name
+            if name in generated:
+                if child_key in generated_owners:
+                    raise ValueError("Duplicate compiler partition registration")
+                generated_owners[child_key] = generated[name]
+                expected[child_key] = generated[name]
+            else:
+                expected[child_key] = owner
     observed = [prefix + row["key"].removeprefix(provider + ".") for row in jobs]
-    generated_owners={prefix+name:actual_parent for _,_,name,actual_parent in compiler_rows}
-    if len(generated_owners)!=len(compiler_rows) or any(job.get("owner")!=generated_owners[key]
-               for key,job in zip(observed,jobs,strict=True) if key in generated_owners):
+    generated_actual_owners = set(generated_owners.values())
+    if any(job.get("owner") != generated_owners[key]
+           for key, job in zip(observed, jobs, strict=True) if key in generated_owners):
+        raise ValueError("Compiler partition actual assertion owner differs")
+    if any(job.get("owner") in generated_actual_owners and job.get("owner") != expected.get(key)
+           for key, job in zip(observed, jobs, strict=True) if key not in generated_owners):
         raise ValueError("Compiler partition actual assertion owner differs")
     if provider == "RIDGE_FOCUS":
         hosts = {prefix + name for name, count in focused_sessions(catalogue).items() if count}
@@ -308,11 +422,14 @@ def discover_jobs(dll, command, *, env=None):
     elif any(row["suite"] != command[command.index("--suite-jobs")+1] for row in jobs):
         raise ValueError("Substituted compiled suite")
     else:
-        provider=jobs[0]["suite"]
-        catalogue=runner.read(PROJECT / "Tools/checkout_inventory.json")
-        if provider in RECORDED_CASE_SUITES or any(row[0].startswith(f"case:public/{provider}/")
-                for row in catalogue.get("reviewedGameplayDue",{}).get("compilerPartitions",[])):
-            verify_recorded_cases(jobs,catalogue,provider)
+        provider = jobs[0]["suite"]
+        catalogue = runner.read(PROJECT / "Tools/checkout_inventory.json")
+        partitions, live = compiler_partition_rows(catalogue)
+        if provider in RECORDED_CASE_SUITES or any(
+                not isinstance(row, list) or not row or not isinstance(row[0], str)
+                or row[0].startswith(f"case:public/{provider}/")
+                for row in (*partitions, *live)):
+            verify_recorded_cases(jobs, catalogue, provider)
     return jobs
 
 

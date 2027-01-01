@@ -35,7 +35,11 @@ internal static partial class Checks
     {
         foreach (var probe in probes)
         {
-            if (probe==DuelChecks.RetakeChecks)
+            if (DuelChecks.CompilerPartition(probe) is Family[] generated)
+            {
+                foreach (var item in generated) yield return item;
+            }
+            else if (probe==DuelChecks.RetakeChecks)
             {
                 foreach (var item in DuelChecks.RetakeFamilies()) yield return item;
             }

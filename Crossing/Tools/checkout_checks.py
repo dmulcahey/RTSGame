@@ -553,12 +553,41 @@ def reviewed_gameplay(catalogue, admissions):
                           and suffix == compiler_partition_suffix(root, predicate)
                           for root, predicate, suffix, parent in partitions),
                       "Missing, duplicated or misbound compiler partition original")
-    partition_groups = {(root, parent) for root, _, _, parent in partitions}
-    for root, parent in partition_groups:
-        original_group = {(original_root, predicate) for original_root, predicate in known_originals
-                          if original_root == root and compiler_partition_parent(root, predicate) == parent}
-        workspace.require(original_group <= compiler_rows.keys(),
+    live_rows = review.get("compilerPartitionLive", [])
+    workspace.require(isinstance(live_rows, list) and all(isinstance(row, list) and len(row) == 4 and
+                      all(isinstance(value, str) for value in row) for row in live_rows),
+                      "Malformed live compiler partitions")
+    partition_groups = {}
+    for root, predicate, suffix, parent in partitions:
+        partition_groups.setdefault((root, parent), []).append(dict(predicate=predicate, selector=suffix))
+    workspace.require(all((root, parent) in partition_groups for root, _, _, parent in live_rows),
+                      "Live compiler partition has no independent group")
+    live_originals = set()
+    if partition_groups:
+        # The generator imports this module's canonical identities.
+        from generate_preparation_partitions import (IDENT, dispatch_entries, live_selector, original_prefix,
+                                                     owned_predicates)
+    for (root, parent), leaves in partition_groups.items():
+        group = [predicate for original_root, predicate, _ in additional
+                 if original_root == root and compiler_partition_parent(root, predicate) == parent]
+        live = [dict(method=method, selector=suffix,
+                     predicates=owned_predicates(group, original_prefix(root, parent) + method))
+                for live_root, method, suffix, live_parent in live_rows if (live_root, live_parent) == (root, parent)]
+        workspace.require(all(IDENT.fullmatch(row["method"]) and row["predicates"]
+                              and row["selector"] == live_selector(parent, row["method"]) for row in live),
+                          "Unknown or misbound live compiler partition original")
+        retained = [predicate for row in live for predicate in row["predicates"]]
+        accounted = [leaf["predicate"] for leaf in leaves] + retained
+        workspace.require(len(accounted) == len(group) and set(accounted) == set(group),
                           "Incomplete compiler partition original group")
+        # Each invocation is dispatched once, in frozen order. A whole owner has no other children.
+        owner = root.rsplit("/", 1)[-1]
+        dispatched = [child for child in catalogue["managedProbeChildren"].get(owner, ())
+                      if owner == parent or child == parent or child.startswith(parent + ".")]
+        workspace.require(dispatched == [row["selector"] for row, _ in
+                                         dispatch_entries(dict(leaves=leaves, live=live, frozen=group))],
+                          "Missing, duplicated or reordered compiler partition dispatch")
+        live_originals.update((root, predicate) for predicate in retained)
     shared = [(root, name, "SHARED_ROUTE." + name) for root, name, _ in fixed if root == route]
     supplied_shared = [tuple(row) for row in children if row[0] == route]
     workspace.require(len(supplied_shared) == len(shared) and set(supplied_shared) == set(shared),
@@ -644,6 +673,9 @@ def reviewed_gameplay(catalogue, admissions):
             workspace.require(suffix in catalogue["managedProbeChildren"].get(owner, ()),
                               "Compiler partition is not registered")
             expected.append((root, name, f"{provider}.{suffix}"))
+            continue
+        if (root, name) in live_originals:
+            # The original call still runs. It qualifies none of its predicates.
             continue
         if (root, name) in FLIGHT_TRAIL_BINDINGS:
             selector = FLIGHT_TRAIL_BINDINGS[root, name]
@@ -862,13 +894,15 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     review = catalogue["reviewedGameplayDue"]
     for root, _, selector in review["childSelectors"]:
         bindings.setdefault(root, []).append(selector)
+    partition_roots = {row[0] for row in review.get("compilerPartitions", [])}
 
     rows, selector_owners, unreviewed = {}, {}, {}
     expanded_owners = set()
     for root, provider, owner, _, admission, counterpart in catalogue["managedRoutes"]:
         selectors = bindings.get(root, [])
         if provider in scenario.RECORDED_CASE_SUITES:
-            partitioned_owner = provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)
+            partitioned_owner = (provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)
+                                 or root in partition_roots)
             children = expansions.get(owner, [owner]) if partitioned_owner else [owner]
             workspace.require(isinstance(children, list) and bool(children)
                               and all(isinstance(child, str) and bool(child) for child in children),
@@ -1645,6 +1679,14 @@ def verify_coast_expedition_tickets(provider, jobs):
                       f"Missing, duplicate or substituted Coast Expedition ticket for {provider}")
 
 
+def reviewed_probe_owners(review, owner_by_root):
+    """A generated leaf reports the aggregate that owns its assertion, not the group that lists it."""
+    owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
+    owners.update((f"{root.split('/')[1]}.{suffix}", parent)
+                  for root, _, suffix, parent in review.get("compilerPartitions", []))
+    return owners
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
@@ -1693,7 +1735,7 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     ticket_providers.update(role_coast.keys() & results.keys())
     review = catalogue["reviewedGameplayDue"]
     owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
-    reviewed_owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
+    reviewed_owners = reviewed_probe_owners(review, owner_by_root)
     if ticket_providers or direct_families:
         path = folder / "suites" / "receipt.json"
         batch = record(path)

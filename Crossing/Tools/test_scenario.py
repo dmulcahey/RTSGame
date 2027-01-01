@@ -3597,6 +3597,288 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid original owner"):
             discover(suite, jobs)
 
+    def test_compiler_partitions_bind_direct_alias_and_whole_owner_executions(self):
+        from checkout_checks import compiler_partition_suffix
+
+        focus_root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+        landmark_root = "case:public/RIDGE_ROLES/DuelChecks.LandmarkChecks"
+        site_root = "case:public/SITING/DuelChecks.SiteTrial"
+        outpost_root = "case:public/OUTPOST/DuelChecks.OutpostChecks"
+        field_a = compiler_partition_suffix(focus_root, "FieldDecisions/ScoutApproach/seat-0")
+        field_b = compiler_partition_suffix(focus_root, "FieldDecisions/MobileService/seat-0")
+        landmark_a = compiler_partition_suffix(landmark_root, "UnsafeFreightCheck")
+        landmark_b = compiler_partition_suffix(landmark_root, "DestroyedLiftRestoreCheck")
+        landmark_live_a = "DuelChecks.LandmarkChecks.Live.FreightProfiles"
+        landmark_live_b = "DuelChecks.LandmarkChecks.Live.ConcurrentLiftRestoreCheck"
+        outpost_a = compiler_partition_suffix(outpost_root, "defeat/seat-0")
+        outpost_live = "DuelChecks.OutpostChecks.Live.BerthFallback"
+
+        def make_catalogue():
+            return {
+                "managedRoutes": [
+                    ["case:public/RIDGE_SCENARIOS/NetworkChecks.DeadPosition", "RIDGE_SCENARIOS", "NetworkChecks.DeadPosition", "Crossing/Tests/NetworkChecks.cs", "ordinary", None],
+                    [focus_root, "RIDGE_SCENARIOS", "DuelChecks.RidgeFocus", "Crossing/Tests/RidgeChecks.cs", "ordinary", focus_root],
+                    ["case:public/RIDGE_MANAGED/DuelChecks.RidgeFocus", "RIDGE_MANAGED", "DuelChecks.RidgeFocus", "Crossing/Tests/RidgeChecks.cs", "ordinary", focus_root],
+                    ["case:public/RIDGE_MANAGED/DuelChecks.SiteTrial", "RIDGE_MANAGED", "DuelChecks.SiteTrial", "Crossing/Tests/RidgeSitingChecks.cs", "ordinary", site_root],
+                    ["case:public/RIDGE_MANAGED/DuelChecks.ReachChecks", "RIDGE_MANAGED", "DuelChecks.ReachChecks", "Crossing/Tests/RidgeReachChecks.cs", "ordinary", None],
+                    ["case:public/RIDGE_FOCUS/DuelChecks.RidgeFocus", "RIDGE_FOCUS", "DuelChecks.RidgeFocus", "Crossing/Tests/RidgeChecks.cs", "ordinary", focus_root],
+                    ["case:public/RIDGE_FOCUS/DuelChecks.SiteTrial", "RIDGE_FOCUS", "DuelChecks.SiteTrial", "Crossing/Tests/RidgeSitingChecks.cs", "ordinary", site_root],
+                    ["case:public/RIDGE_FOCUS/NetworkChecks.Run", "RIDGE_FOCUS", "NetworkChecks.Run", "Crossing/Tests/NetworkChecks.cs", "ordinary", None],
+                    [site_root, "SITING", "DuelChecks.SiteTrial", "Crossing/Tests/RidgeSitingChecks.cs", "ordinary", site_root],
+                    [landmark_root, "RIDGE_ROLES", "DuelChecks.LandmarkChecks", "Crossing/Tests/LandmarkChecks.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.FieldReports", "RIDGE_ROLES", "DuelChecks.FieldReports", "Crossing/Tests/FieldReports.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.BayTraffic", "RIDGE_ROLES", "DuelChecks.BayTraffic", "Crossing/Tests/BayTraffic.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.PowerCut", "RIDGE_ROLES", "DuelChecks.PowerCut", "Crossing/Tests/PowerCut.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration", "RIDGE_ROLES", "DuelChecks.TacticalIntegration", "Crossing/Tests/TacticalIntegration.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.ScoutOrders", "RIDGE_ROLES", "DuelChecks.ScoutOrders", "Crossing/Tests/ScoutOrders.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.IndustrialHarvest", "RIDGE_ROLES", "DuelChecks.IndustrialHarvest", "Crossing/Tests/IndustrialHarvest.cs", "ordinary", None],
+                    ["case:public/RIDGE_ROLES/DuelChecks.Endings", "RIDGE_ROLES", "DuelChecks.Endings", "Crossing/Tests/Endings.cs", "ordinary", None],
+                    ["case:public/ESTUARY/Checks.Estuary", "ESTUARY", "Checks.Estuary", "Crossing/Tests/Checks.cs", "ordinary", None],
+                    [outpost_root, "OUTPOST", "DuelChecks.OutpostChecks", "Crossing/Tests/OutpostChecks.cs", "ordinary", None],
+                ],
+                "privateHostFamilies": {
+                    "case:public/RIDGE_FOCUS/NetworkChecks.Run": {"sessions": {"PresetLimits": 1}},
+                },
+                "managedProbeChildren": {
+                    "DuelChecks.RidgeFocus": ["DuelChecks.RuleCatalogue", field_a, field_b],
+                    "DuelChecks.SiteTrial": ["DuelChecks.SiteTrial.CompactCrossing"],
+                    "NetworkChecks.Run": ["NetworkChecks.Run.PresetLimits"],
+                    "DuelChecks.LandmarkChecks": [landmark_a, landmark_b, landmark_live_a, landmark_live_b],
+                    "DuelChecks.BayTraffic": ["DuelChecks.BayTraffic.Procession.0"],
+                    "DuelChecks.PowerCut": ["DuelChecks.PowerCut.Clinic.0"],
+                    "DuelChecks.TacticalIntegration": ["DuelChecks.TacticalCrew"],
+                    "DuelChecks.ScoutOrders": ["DuelChecks.ScoutOrders.PrivateLanding"],
+                    "DuelChecks.IndustrialHarvest": ["mine-worker"],
+                    "DuelChecks.Endings": ["DuelChecks.Endings.LastWatch"],
+                    "Checks.Estuary": ["DuelChecks.CoastChecks"],
+                    "DuelChecks.OutpostChecks": [outpost_a, outpost_live],
+                },
+                "reviewedGameplayDue": {
+                    "unbound": [
+                        [focus_root, ["FieldDecisions/ScoutApproach/seat-0", "FieldDecisions/MobileService/seat-0"], []],
+                        [landmark_root, ["UnsafeFreightCheck", "DestroyedLiftRestoreCheck"], []],
+                        [outpost_root, ["defeat/seat-0"], []],
+                    ],
+                    "compilerPartitions": [
+                        [focus_root, "FieldDecisions/ScoutApproach/seat-0", field_a, "DuelChecks.FieldDecisions"],
+                        [focus_root, "FieldDecisions/MobileService/seat-0", field_b, "DuelChecks.FieldDecisions"],
+                        [landmark_root, "UnsafeFreightCheck", landmark_a, "DuelChecks.LandmarkChecks"],
+                        [landmark_root, "DestroyedLiftRestoreCheck", landmark_b, "DuelChecks.LandmarkChecks"],
+                        [outpost_root, "defeat/seat-0", outpost_a, "DuelChecks.OutpostChecks"],
+                    ],
+                    "compilerPartitionLive": [
+                        [landmark_root, "FreightProfiles", landmark_live_a, "DuelChecks.LandmarkChecks"],
+                        [landmark_root, "ConcurrentLiftRestoreCheck", landmark_live_b, "DuelChecks.LandmarkChecks"],
+                        [outpost_root, "BerthFallback", outpost_live, "DuelChecks.OutpostChecks"],
+                    ],
+                },
+            }
+
+        inventory = self.root / "Tools/checkout_inventory.json"
+        inventory.parent.mkdir(exist_ok=True)
+        dll = self.root / "Checks.dll"
+
+        def write_catalogue(data):
+            inventory.write_text(json.dumps(data))
+
+        def discover(suite, jobs):
+            output = Namespace(stdout=json.dumps(jobs).encode())
+            with patch.object(scenario, "PROJECT", self.root), patch.object(scenario.isolation, "command", return_value=output):
+                return scenario.discover_jobs(dll, ["--suite-jobs", suite])
+
+        def make_jobs(suite, specs, *, resource="native"):
+            rows = []
+            for index, (name, owner, host_evidence) in enumerate(specs, 1):
+                row = dict(key=f"{suite}.{name}", suite=suite, resource=resource,
+                           ticket=f"{index:064X}", openings=False)
+                if owner is not None:
+                    row["owner"] = owner
+                if host_evidence is not None:
+                    row["hostEvidence"] = host_evidence
+                rows.append(row)
+            return rows
+
+        write_catalogue(make_catalogue())
+        scenarios_jobs = make_jobs("RIDGE_SCENARIOS", [
+            ("NetworkChecks.DeadPosition", "NetworkChecks.DeadPosition", None),
+            ("DuelChecks.RuleCatalogue", "DuelChecks.RidgeFocus", None),
+            (field_a, "DuelChecks.FieldDecisions", None),
+            (field_b, "DuelChecks.FieldDecisions", None),
+        ])
+        managed_jobs = make_jobs("RIDGE_MANAGED", [
+            ("DuelChecks.RuleCatalogue", "DuelChecks.RidgeFocus", None),
+            (field_a, "DuelChecks.FieldDecisions", None),
+            (field_b, "DuelChecks.FieldDecisions", None),
+            ("DuelChecks.SiteTrial.CompactCrossing", "DuelChecks.SiteTrial", None),
+            ("DuelChecks.ReachChecks", "DuelChecks.ReachChecks", None),
+        ])
+        focus_jobs = make_jobs("RIDGE_FOCUS", [
+            ("DuelChecks.RidgeFocus", "DuelChecks.RidgeFocus", False),
+            ("DuelChecks.SiteTrial.CompactCrossing", "DuelChecks.SiteTrial", False),
+            ("NetworkChecks.Run.PresetLimits", "NetworkChecks.Run", True),
+        ])
+        roles_jobs = make_jobs("RIDGE_ROLES", [
+            (landmark_a, "DuelChecks.LandmarkChecks", None),
+            (landmark_b, "DuelChecks.LandmarkChecks", None),
+            (landmark_live_a, "DuelChecks.LandmarkChecks", None),
+            (landmark_live_b, "DuelChecks.LandmarkChecks", None),
+            ("DuelChecks.FieldReports", None, None),
+            ("DuelChecks.BayTraffic.Procession.0", "DuelChecks.BayTraffic", None),
+            ("DuelChecks.PowerCut.Clinic.0", "DuelChecks.PowerCut", None),
+            ("DuelChecks.TacticalCrew", "DuelChecks.TacticalIntegration", None),
+            ("DuelChecks.ScoutOrders.PrivateLanding", "DuelChecks.ScoutOrders", None),
+            ("mine-worker", "DuelChecks.IndustrialHarvest", None),
+            ("DuelChecks.Endings.LastWatch", "DuelChecks.Endings", None),
+        ])
+        estuary_jobs = make_jobs("ESTUARY", [("DuelChecks.CoastChecks", "Checks.Estuary", None)])
+        outpost_jobs = make_jobs("OUTPOST", [
+            (outpost_a, "DuelChecks.OutpostChecks", None),
+            (outpost_live, "DuelChecks.OutpostChecks", None),
+        ])
+
+        for suite, jobs in (("RIDGE_SCENARIOS", scenarios_jobs), ("RIDGE_MANAGED", managed_jobs),
+                            ("RIDGE_FOCUS", focus_jobs), ("RIDGE_ROLES", roles_jobs),
+                            ("ESTUARY", estuary_jobs), ("OUTPOST", outpost_jobs)):
+            with self.subTest(positive=suite):
+                self.assertEqual(discover(suite, jobs[::-1]), jobs[::-1])
+
+        # Direct, alias and whole-owner executions all reject missing, duplicate,
+        # substituted leaves and wrong/missing/spoofed owners.
+        for suite, jobs, target_idx, wrong_owner, sibling_idx, spoof_owner in (
+            ("RIDGE_SCENARIOS", scenarios_jobs, 2, "DuelChecks.RidgeFocus", 1, "DuelChecks.FieldDecisions"),
+            ("RIDGE_MANAGED", managed_jobs, 1, "DuelChecks.RidgeFocus", 0, "DuelChecks.FieldDecisions"),
+            ("RIDGE_ROLES", roles_jobs, 0, "DuelChecks.Other", 4, "DuelChecks.LandmarkChecks"),
+            ("RIDGE_ROLES", roles_jobs, 2, "DuelChecks.FreightProfiles", 4, "DuelChecks.LandmarkChecks"),
+            ("OUTPOST", outpost_jobs, 1, "DuelChecks.BerthFallback", None, None),
+        ):
+            target = jobs[target_idx]
+            rest = [row for idx, row in enumerate(jobs) if idx != target_idx]
+            unregistered = target["key"].rsplit(".", 1)[0] + ".ffffffffffffffffffff"
+            for bad in (
+                rest,
+                [*jobs, dict(target, ticket="F" * 64)],
+                [*rest, dict(target, key=unregistered)],
+                [*rest, dict(target, owner=wrong_owner)],
+                [*rest, {k: v for k, v in target.items() if k != "owner"}],
+            ):
+                with self.subTest(suite=suite, target=target["key"], bad=bad[0]["key"]):
+                    with self.assertRaises(ValueError):
+                        discover(suite, bad)
+            if sibling_idx is not None:
+                spoofed = [dict(row, owner=spoof_owner) if idx == sibling_idx else row
+                           for idx, row in enumerate(jobs)]
+                with self.assertRaisesRegex(ValueError, "actual assertion owner differs"):
+                    discover(suite, spoofed)
+
+        # Unpartitioned RIDGE_FOCUS must not accept RidgeFocus compiler leaves.
+        expanded_focus = make_jobs("RIDGE_FOCUS", [
+            ("DuelChecks.RuleCatalogue", "DuelChecks.RidgeFocus", False),
+            (field_a, "DuelChecks.FieldDecisions", False),
+            (field_b, "DuelChecks.FieldDecisions", False),
+            ("DuelChecks.SiteTrial.CompactCrossing", "DuelChecks.SiteTrial", False),
+            ("NetworkChecks.Run.PresetLimits", "NetworkChecks.Run", True),
+        ])
+        with self.assertRaises(ValueError):
+            discover("RIDGE_FOCUS", expanded_focus)
+
+        # Inventory mutations: unregistered dotted IDs, lingering replaced parent,
+        # missing registered leaf, extra child on whole-owner partition, unpaired live
+        # sibling, alias-targeted partition, and unpartitioned provider protection.
+        def check_bad_catalogue(suite, jobs, mutate, pattern):
+            data = make_catalogue()
+            mutate(data)
+            write_catalogue(data)
+            with self.assertRaisesRegex(ValueError, pattern):
+                discover(suite, jobs)
+
+        unreg_field = "DuelChecks.FieldDecisions.Original.ffffffffffffffffffff"
+        unreg_live = "DuelChecks.LandmarkChecks.Live.OtherSibling"
+        check_bad_catalogue("RIDGE_SCENARIOS", scenarios_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.RidgeFocus"].append(unreg_field),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_MANAGED", managed_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.RidgeFocus"].append(unreg_field),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_MANAGED", managed_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.RidgeFocus"].append("DuelChecks.FieldDecisions"),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_MANAGED", managed_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.RidgeFocus"].remove(field_b),
+                            "Missing exact compiler-owned child")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.LandmarkChecks"].append("DuelChecks.Extra"),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.LandmarkChecks"].append(unreg_live),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["managedProbeChildren"]["DuelChecks.LandmarkChecks"].remove(landmark_live_a),
+                            "Missing exact compiler-owned child")
+        check_bad_catalogue("ESTUARY", estuary_jobs,
+                            lambda d: d["managedProbeChildren"]["Checks.Estuary"].append(field_a),
+                            "invalid probe expansion")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["reviewedGameplayDue"]["compilerPartitionLive"].append(
+                                ["case:public/RIDGE_ROLES/DuelChecks.FieldReports", "Extra",
+                                 "DuelChecks.FieldReports.Live.Extra", "DuelChecks.FieldReports"]),
+                            "Unpaired compiler partition live sibling")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["reviewedGameplayDue"]["compilerPartitions"][2].__setitem__(3, "DuelChecks.Other"),
+                            "actual assertion owner differs")
+        check_bad_catalogue("RIDGE_ROLES", roles_jobs,
+                            lambda d: d["reviewedGameplayDue"]["compilerPartitions"][2].__setitem__(
+                                2, "DuelChecks.LandmarkChecks.Original.short"),
+                            "Invalid compiler partition registration")
+        check_bad_catalogue("RIDGE_MANAGED", managed_jobs,
+                            lambda d: d["reviewedGameplayDue"]["compilerPartitions"][0].__setitem__(
+                                0, "case:public/RIDGE_MANAGED/DuelChecks.RidgeFocus"),
+                            "canonical route")
+        check_bad_catalogue("RIDGE_SCENARIOS", scenarios_jobs,
+                            lambda d: d["reviewedGameplayDue"]["compilerPartitions"].append(
+                                d["reviewedGameplayDue"]["compilerPartitions"][0]),
+                            "Duplicate compiler partition registration")
+
+        # Simultaneous job + catalogue forgery must fail against unchanged root+predicate:
+        # substituted 20-hex suffix hash, wrong family, and unreviewed predicate.
+        def swap_leaf(jobs, suite, old_name, new_name, new_owner=None):
+            return [dict(row, key=f"{suite}.{new_name}",
+                         **({} if new_owner is None else {"owner": new_owner}))
+                    if row["key"] == f"{suite}.{old_name}" else row for row in jobs]
+
+        forged_landmark = "DuelChecks.LandmarkChecks.Original." + "d" * 20
+        def forge_landmark(d):
+            d["reviewedGameplayDue"]["compilerPartitions"][2][2] = forged_landmark
+            d["managedProbeChildren"]["DuelChecks.LandmarkChecks"][0] = forged_landmark
+        check_bad_catalogue("RIDGE_ROLES", swap_leaf(roles_jobs, "RIDGE_ROLES", landmark_a, forged_landmark),
+                            forge_landmark, "Invalid compiler partition registration")
+
+        forged_field = "DuelChecks.FieldDecisions.Original." + "d" * 20
+        def forge_field_hash(d):
+            d["reviewedGameplayDue"]["compilerPartitions"][0][2] = forged_field
+            d["managedProbeChildren"]["DuelChecks.RidgeFocus"][1] = forged_field
+        for suite, jobs in (("RIDGE_SCENARIOS", scenarios_jobs), ("RIDGE_MANAGED", managed_jobs)):
+            check_bad_catalogue(suite, swap_leaf(jobs, suite, field_a, forged_field),
+                                forge_field_hash, "Invalid compiler partition registration")
+
+        wrong_family_leaf = "DuelChecks.StandingInteractions.Original." + field_a.rsplit(".", 1)[1]
+        def forge_wrong_family(d):
+            d["reviewedGameplayDue"]["compilerPartitions"][0][2] = wrong_family_leaf
+            d["reviewedGameplayDue"]["compilerPartitions"][0][3] = "DuelChecks.StandingInteractions"
+            d["managedProbeChildren"]["DuelChecks.RidgeFocus"][1] = wrong_family_leaf
+        for suite, jobs in (("RIDGE_SCENARIOS", scenarios_jobs), ("RIDGE_MANAGED", managed_jobs)):
+            check_bad_catalogue(suite, swap_leaf(jobs, suite, field_a, wrong_family_leaf, "DuelChecks.StandingInteractions"),
+                                forge_wrong_family, "actual assertion owner differs")
+
+        unreviewed_pred = "FieldDecisions/ForgedArm/seat-0"
+        unreviewed_leaf = compiler_partition_suffix(focus_root, unreviewed_pred)
+        def forge_unreviewed_predicate(d):
+            d["reviewedGameplayDue"]["compilerPartitions"][0][1] = unreviewed_pred
+            d["reviewedGameplayDue"]["compilerPartitions"][0][2] = unreviewed_leaf
+            d["managedProbeChildren"]["DuelChecks.RidgeFocus"][1] = unreviewed_leaf
+        for suite, jobs in (("RIDGE_SCENARIOS", scenarios_jobs), ("RIDGE_MANAGED", managed_jobs)):
+            check_bad_catalogue(suite, swap_leaf(jobs, suite, field_a, unreviewed_leaf),
+                                forge_unreviewed_predicate, "Unreviewed compiler partition predicate")
+
     def test_opening_packet_preserves_case_evidence_and_exact_unfinished_prefix(self):
         suite = "SCALE_OPENING"
         row = dict(key=suite, args=["suite", suite], inputs={})

@@ -9,11 +9,75 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import checkout_checks as checkout
 from checkout_checks import checks, workspace
+from generate_preparation_partitions import dispatcher_source, verify_partition_source
+
+
+FOCUS_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+LANDMARK_ROOT = "case:public/RIDGE_ROLES/DuelChecks.LandmarkChecks"
+LANDMARKS = "DuelChecks.LandmarkChecks"
+# The 30 reviewed originals with an independent call, in frozen order. Never derive these from the inventory.
+PARTITIONS = (
+    (FOCUS_ROOT, "DuelChecks.FieldDecisions", (
+        "FieldDecisions/ScoutApproach/seat-0", "FieldDecisions/MobileService/seat-0",
+        "FieldDecisions/ScoutApproach/seat-1", "FieldDecisions/MobileService/seat-1")),
+    (FOCUS_ROOT, "DuelChecks.StandingInteractions", (
+        "StandingInteractions/BlockReplacement/seat-0", "StandingInteractions/GuardSight/seat-0",
+        "StandingInteractions/ServiceAgain/seat-0", "StandingInteractions/BlockReplacement/seat-1",
+        "StandingInteractions/GuardSight/seat-1", "StandingInteractions/ServiceAgain/seat-1")),
+    (LANDMARK_ROOT, LANDMARKS, (
+        "UnsafeFreightCheck", "DestroyedLiftRestoreCheck", "ConcourseCheck/seat-0", "ConcourseCheck/seat-1",
+        "PartialLiftCheck/seat-0", "PartialLiftCheck/seat-1", "HouseTripCheck/seat-0", "HouseTripCheck/seat-1",
+        "ReturnTripCheck/seat-0", "ReturnTripCheck/seat-1", "FreightLossCheck/seat-0", "FreightLossCheck/seat-1",
+        "LocalRecoveryCheck/seat-0", "LocalRecoveryCheck/seat-1", "BlockedLandingCheck/seat-0",
+        "BlockedLandingCheck/seat-1", "FreightBridgeCheck/seat-0", "FreightBridgeCheck/seat-1",
+        "RelocatedSurveyCheck/seat-0", "RelocatedSurveyCheck/seat-1")),
+)
+# These landmark calls still run, but none of their originals is qualified.
+LIVE_CALLS = {
+    "FreightProfiles": ("FreightProfiles/Workshop/advance", "FreightProfiles/Workshop/return",
+                        "FreightProfiles/Radiator/advance", "FreightProfiles/Radiator/return"),
+    "ConcurrentLiftRestoreCheck": ("ConcurrentLiftRestoreCheck",),
+}
+
+
+def partition_states(catalogue):
+    """Return the unpartitioned and emitted inventories, whichever one is tracked."""
+    rows = [[root, name, f"{parent}.Original." + hashlib.sha256(f"{root}\0{name}".encode()).hexdigest()[:20], parent]
+            for root, parent, names in PARTITIONS for name in names]
+    bindings = [[root, name, f"{root.split('/')[1]}.{suffix}"] for root, name, suffix, _ in rows]
+    live = [[LANDMARK_ROOT, method, f"{LANDMARKS}.Live.{method}", LANDMARKS] for method in LIVE_CALLS]
+    calls = {parent: [row[2] for row in rows if row[3] == parent] for _, parent, _ in PARTITIONS}
+    # Frozen order: the freight profiles, one leaf, the concurrent lift, then the other leaves.
+    landmark_calls = calls.pop(LANDMARKS)
+    landmark_calls[:1] = [live[0][2], landmark_calls[0], live[1][2]]
+
+    original = deepcopy(catalogue)
+    due, expansions = original["reviewedGameplayDue"], original["managedProbeChildren"]
+    if "compilerPartitions" in due:
+        del due["compilerPartitions"], due["compilerPartitionLive"], due["childSelectors"][:len(bindings)]
+        del expansions[LANDMARKS]
+        focus = expansions["DuelChecks.RidgeFocus"]
+        for parent, suffixes in calls.items():
+            start = focus.index(suffixes[0])
+            focus[start:start + len(suffixes)] = [parent]
+
+    # Rebuild the emission from the reviewed identities, so any tracked deviation shows.
+    emitted = deepcopy(original)
+    due, expansions = emitted["reviewedGameplayDue"], emitted["managedProbeChildren"]
+    due.update(compilerPartitions=rows, compilerPartitionLive=live)
+    due["childSelectors"][:0] = bindings
+    expansions[LANDMARKS] = landmark_calls
+    focus = expansions["DuelChecks.RidgeFocus"]
+    for parent, suffixes in calls.items():
+        start = focus.index(parent)
+        focus[start:start + 1] = suffixes
+    return original, emitted
 
 
 class Dispatch(unittest.TestCase):
@@ -139,12 +203,22 @@ class Dispatch(unittest.TestCase):
         self.check_frontier_host_tickets(catalogue)
         self.check_role_coast_tickets(catalogue)
         items = catalogue["inventory"]
-        _, _, _, reviewed = checkout.inventory(catalogue, items)
-        self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
-                         (1127, 637, 490))
-        self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 597, False))
-        self.assertEqual(reviewed["coupledAssertionBindings"], 33)
+        # Check both inventories whichever one is tracked. The tracked one must match exactly.
+        original, emitted = partition_states(catalogue)
+        partitioned = catalogue == emitted
+        self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
+        verify_partition_source(checkout.ROOT, catalogue)
+        reports = []
+        for state, exact, unbound in ((original, 497, 597), (emitted, 527, 567)):
+            _, _, _, report = checkout.inventory(state, items)
+            self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
+                             (1127, 637, 490))
+            self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
+                              report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
+            self.assertEqual(report["coupledAssertionBindings"], 33)
+            reports.append(report)
+        reviewed = reports[partitioned]
+        self.check_partitioned_originals(emitted, items, *reports)
         self.check_coast_expedition_bindings(catalogue, items, reviewed)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -153,7 +227,7 @@ class Dispatch(unittest.TestCase):
                       "FieldDecisions/ScoutApproach/seat-1", "FieldDecisions/MobileService/seat-1"]
         parent = "DuelChecks.FieldDecisions"
         rows = [[root, name, checkout.compiler_partition_suffix(root, name), parent] for name in predicates]
-        generated = deepcopy(catalogue)
+        generated = deepcopy(original)
         generated["reviewedGameplayDue"]["compilerPartitions"] = rows
         children = generated["managedProbeChildren"]["DuelChecks.RidgeFocus"]
         children.remove(parent)
@@ -161,7 +235,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], reviewed["exactSelectorAndPredicates"] + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 497 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -219,6 +293,10 @@ class Dispatch(unittest.TestCase):
         self.assertIsNone(case["selector"])
         self.assertEqual(case["execution"], "unbound")
         # Even if discovery and the worker both omit the same case the checkout must refuse.
+        # A generated ticket reports the aggregate that owns its assertion.
+        due = catalogue["reviewedGameplayDue"]
+        ticket_owners = {suffix: parent for rows in ("compilerPartitions", "compilerPartitionLive")
+                         for _, _, suffix, parent in due.get(rows, ())}
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -260,16 +338,17 @@ class Dispatch(unittest.TestCase):
             "RETAKE": ("RetakeChecks.CONTEST_SECOND", "RetakeChecks.RETAKE_RACE", "RetakeChecks.RETAKE_PRESSURE",
                        "RetakeChecks.REFIT_FIRST_INTERRUPTED", "RetakeChecks.REFIT_SECOND_COMMITTED"),
         }.items():
-            jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=owner)
+            jobs = [dict(suite=suite, key=f"{suite}.{name}", owner=ticket_owners.get(name, owner))
                     for _, suite, owner, *_ in catalogue["managedRoutes"]
                     if suite == provider for name in
                     ([owner] if (provider, owner) in {("RIDGE_MANAGED", "DuelChecks.ReachChecks"),
                                                      ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 116, "RIDGE_ROLES": 107}
+            # Ten Focus leaves replace two aggregates. Twenty-two landmark calls replace one.
+            counts = {"RIDGE_SCENARIOS": (84, 92), "RIDGE_MANAGED": (116, 124), "RIDGE_ROLES": (107, 128)}
             if provider in counts:
-                self.assertEqual(len(jobs), counts[provider])
+                self.assertEqual(len(jobs), counts[provider][partitioned])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
                 children = catalogue["managedProbeChildren"][parent]
                 if provider == "RIDGE_ROLES":
@@ -284,7 +363,7 @@ class Dispatch(unittest.TestCase):
                             children + ["DuelChecks.WatchParity"], children + [None]):
                     damaged = deepcopy(catalogue)
                     damaged["managedProbeChildren"][parent] = bad
-                    with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
+                    with self.assertRaisesRegex(ValueError, "Recorded scenario cases|Missing exact compiler-owned child"):
                         checkout.scenario.verify_recorded_cases(jobs, damaged, provider)
             checkout.scenario.verify_recorded_cases(jobs[::-1], catalogue, provider)
             for missing in samples:
@@ -315,6 +394,106 @@ class Dispatch(unittest.TestCase):
         self.check_reviewed_active_roster(catalogue, items, reviewed)
         self.check_reviewed_roster_outcomes(catalogue, items)
         self.check_contention_evidence(catalogue)
+
+    def check_partitioned_originals(self, emitted, items, before, after):
+        """Only the 30 reviewed identities gain a binding. Every live original stays due."""
+        was, now = ({(row["root"], row["predicate"]): row for row in report["caseBindings"]} for report in (before, after))
+        bound = {(root, name): selector for root, name, selector in emitted["reviewedGameplayDue"]["childSelectors"][:30]}
+        self.assertEqual(bound.keys(), {(root, name) for root, _, names in PARTITIONS for name in names})
+        self.assertEqual(list(now), list(was))
+        self.assertEqual({key: row["classification"] for key, row in now.items()},
+                         {key: row["classification"] for key, row in was.items()})
+        self.assertEqual({key: row["selector"] for key, row in now.items() if row["selector"] != was[key]["selector"]}, bound)
+        self.assertEqual({key: row for key, row in now.items() if key not in bound},
+                         {key: row for key, row in was.items() if key not in bound})
+        for name in (name for names in LIVE_CALLS.values() for name in names):
+            row = now[LANDMARK_ROOT, name]
+            self.assertEqual((row["selector"], row["execution"]), (None, "unbound"))
+        for key in ("aliases", "reviewedRoots", "supplemental"):
+            self.assertEqual(after[key], before[key])
+        self.assertCountEqual(after["dispatchCoverage"]["routes"][LANDMARK_ROOT]["cataloguedSelectors"],
+                              ["RIDGE_ROLES." + name for name in emitted["managedProbeChildren"][LANDMARKS]])
+        route_owners = {root: owner for root, _, owner, *_ in emitted["managedRoutes"]}
+        review = emitted["reviewedGameplayDue"]
+        self.assertEqual(checkout.reviewed_probe_owners(review, route_owners), {
+            **{selector: route_owners[root] for root, _, selector in review["childSelectors"][30:]},
+            **{bound[root, name]: parent for root, parent, names in PARTITIONS for name in names}})
+
+        # The checkout reads the generated calls before it accepts this inventory.
+        plans = []
+        for root, parent, names in PARTITIONS:
+            calls = LIVE_CALLS if parent == LANDMARKS else {}
+            family = parent.removeprefix("DuelChecks.")
+            members = {*names, *(name for held in calls.values() for name in held)}
+            leaves = []
+            for name in names:
+                method, *seat = name.removeprefix(family + "/").split("/")
+                leaves.append(dict(predicate=name, selector=bound[root, name].split(".", 1)[1], method=method,
+                                   args=[value.removeprefix("seat-") for value in seat]))
+            plans.append(dict(parent=family, leaves=leaves, frozen=[name for key, name in was if key == root and name in members],
+                              live=[dict(method=method, args=[], selector=f"{parent}.Live.{method}", predicates=held)
+                                    for method, held in calls.items()]))
+        freight, lift = (row[2] for row in emitted["reviewedGameplayDue"]["compilerPartitionLive"])
+        path = self.root / "Crossing/Tests/GeneratedPreparationPartitions.cs"
+        path.parent.mkdir(exist_ok=True)
+        source = dispatcher_source(plans)
+        path.write_text(source)
+        verify_partition_source(self.root, emitted)
+        for damaged in ("".join(line for line in source.splitlines(True) if freight not in line),
+                        source.replace("ConcurrentLiftRestoreCheck()", "DestroyedLiftRestoreCheck()", 1),
+                        source.replace("UnsafeFreightCheck()", "FreightProfiles()", 1)):
+            self.assertNotEqual(damaged, source)
+            path.write_text(damaged)
+            with self.assertRaisesRegex(ValueError, "Generated dispatcher differs"):
+                verify_partition_source(self.root, emitted)
+
+        def live_row(method):
+            return [LANDMARK_ROOT, method, f"{LANDMARKS}.Live.{method}", LANDMARKS]
+
+        def swap(rows, first, second, column):
+            rows[first][column], rows[second][column] = rows[second][column], rows[first][column]
+
+        incomplete, unknown = "Incomplete compiler partition", "live compiler partition original"
+        misbound, orphan = "misbound compiler partition", "no independent group"
+        dispatch, binding = "compiler partition dispatch", "reviewed gameplay case selector"
+        # Leaves and bindings start with the 10 Focus rows, then the 20 landmark rows.
+        for label, pattern, change in (
+                ("no live rows", incomplete, lambda d: d.live.clear()),
+                ("missing live row", incomplete, lambda d: d.live.pop()),
+                ("repeated live row", incomplete, lambda d: d.live.append(d.live[0])),
+                ("live and independent", incomplete, lambda d: d.live.append(live_row("UnsafeFreightCheck"))),
+                ("renamed original", incomplete, lambda d: d.frozen.__setitem__(3, "FreightProfile/Radiator/return")),
+                ("missing original", "Missing or reclassified reviewed gameplay case", lambda d: d.frozen.pop(3)),
+                ("unknown live row", unknown, lambda d: d.live.append(live_row("ShelterLift"))),
+                ("partial live family", unknown, lambda d: d.live.__setitem__(0, live_row("FreightProfiles/Workshop"))),
+                ("swapped live selectors", unknown, lambda d: swap(d.live, 0, 1, 2)),
+                ("swapped live methods", unknown, lambda d: swap(d.live, 0, 1, 1)),
+                ("foreign live root", orphan, lambda d: d.live[0].__setitem__(0, FOCUS_ROOT)),
+                ("only live rows", orphan, lambda d: d.leaves.__delitem__(slice(10, None))),
+                ("malformed live row", "Malformed live compiler partitions", lambda d: d.live[0].pop()),
+                ("promoted live row", misbound, lambda d: d.leaves.append(d.live.pop())),
+                ("missing leaf", incomplete, lambda d: d.leaves.pop()),
+                ("repeated leaf", misbound, lambda d: d.leaves.append(d.leaves[-1])),
+                ("swapped leaves", misbound, lambda d: swap(d.leaves, 10, 11, 2)),
+                ("malformed leaf", "Malformed compiler partitions", lambda d: d.leaves[-1].pop()),
+                ("undispatched live call", dispatch, lambda d: d.calls.remove(freight)),
+                ("undispatched leaf", dispatch, lambda d: d.calls.pop()),
+                ("repeated live call", dispatch, lambda d: d.calls.append(lift)),
+                ("unknown live call", dispatch, lambda d: d.calls.append(LANDMARKS + ".Live.ShelterLift")),
+                ("foreign child", dispatch, lambda d: d.calls.append("DuelChecks.ScoutReports")),
+                ("reordered calls", dispatch, lambda d: d.calls.reverse()),
+                ("missing leaf binding", binding, lambda d: d.bound.pop(10)),
+                ("swapped leaf bindings", binding, lambda d: swap(d.bound, 10, 11, 2)),
+                ("credited live predicate", binding, lambda d: d.bound.append(
+                    [LANDMARK_ROOT, "ConcurrentLiftRestoreCheck", "RIDGE_ROLES." + lift])),
+                ("credited live selector", binding, lambda d: d.bound[10].__setitem__(2, "RIDGE_ROLES." + lift))):
+            damaged = deepcopy(emitted)
+            due = damaged["reviewedGameplayDue"]
+            change(SimpleNamespace(leaves=due["compilerPartitions"], live=due["compilerPartitionLive"],
+                                   bound=due["childSelectors"], calls=damaged["managedProbeChildren"][LANDMARKS],
+                                   frozen=next(names for root, names, _ in due["unbound"] if root == LANDMARK_ROOT)))
+            with self.assertRaisesRegex(ValueError, pattern, msg=label):
+                checkout.inventory(damaged, items)
 
     def check_frontier_host_tickets(self, catalogue):
         provider = "FRONTIER"

@@ -352,5 +352,189 @@ class CompilerTimelinePreparation(unittest.TestCase):
             compiler_timeline(source.replace("Check(0,false)","Check(0,true)"),registry,catalogue,self.plan,retire=True)
 
 
+class CompilerPartitionCases(unittest.TestCase):
+    """Stable .Original.<hash> selectors registered by compiler partitions.
+
+    Identities come from checkout_checks; routes follow the production shape:
+    the nested Focus root has a managed alias and a genuine Focus aggregate,
+    while a whole owner such as LandmarkChecks runs only its child jobs."""
+    NESTED = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+    WHOLE = "case:public/RIDGE_ROLES/DuelChecks.LandmarkChecks"
+    # Roslyn reports the for statement with its trailing trivia.
+    LOOP = "for (int seat=0;seat<2;seat++)\n            "
+
+    @staticmethod
+    def grouped(provider):
+        return ("DuelChecks.RidgeFocus",) if provider in ("RIDGE_SCENARIOS", "RIDGE_MANAGED") else ()
+
+    def candidate(self, method="Check", parameters=(("int", "seat"),), loop=LOOP):
+        header = (f"        private static void {method}(" + ", ".join(f"{t} {n}" for t, n in parameters) +
+                  ")\n        {\n")
+        prefix = header + "            var d=OpenBoard();\n            int actor=Own(d,0);\n"
+        call = {"path":"Crossing/Tests/Cases.cs","anchor":f"{method}(seat)",
+                "arguments":[{"expression":n,"constant":False} for _, n in parameters],"forLoops":[loop],"loops":[]}
+        return {"path":"Crossing/Tests/Cases.cs","method":method,"declaringType":"Crossing.DuelChecks","game":"d",
+                "inherited":False,"invalid":[],"qualification":"typed-liveout-candidate","callers":[call],
+                "parameters":[{"type":t,"name":n} for t, n in parameters],"header":header,"prefix":prefix,
+                "outputs":[{"type":"int","name":"Actor","expression":"actor"}],
+                "bindings":[{"local":"actor","expression":"values.Actor"}],
+                "prefixSha256":hashlib.sha256(prefix.encode()).hexdigest(),"sourceSha256":"0"*64}
+
+    def layout(self, root, method="Check", tails=("seat-0", "seat-1")):
+        from checkout_checks import compiler_partition_parent, compiler_partition_suffix
+        provider, owner = root.split("/")[1], root.rpartition("/")[2]
+        family = ["FieldDecisions"] if root == self.NESTED else []
+        partitions, reviewed = [], []
+        for tail in tails:
+            name = "/".join([*family, method, *([tail] if tail else [])])
+            suffix = compiler_partition_suffix(root, name)
+            partitions.append([root, name, suffix, compiler_partition_parent(root, name)])
+            reviewed.append([root, name, provider + "." + suffix])
+        routes = [[root, provider, owner, "x.cs", "ordinary", None],
+                  ["case:public/OTHER/DuelChecks.Else", "OTHER", "DuelChecks.Else", "x.cs", "ordinary", None]]
+        if family:
+            routes += [["case:public/RIDGE_MANAGED/DuelChecks.RidgeFocus", "RIDGE_MANAGED", owner, "x.cs", "ordinary", root],
+                       ["case:public/RIDGE_FOCUS/DuelChecks.RidgeFocus", "RIDGE_FOCUS", owner, "x.cs", "ordinary", root]]
+        inventory = {"reviewedGameplayDue":{"childSelectors":reviewed,"compilerPartitions":partitions},
+                     "managedProbeChildren":{owner:[p[2] for p in partitions]},"managedRoutes":routes}
+        return inventory, [key for _, _, key in reviewed]
+
+    def derive(self, inventory, selectors, args=(["0"], ["1"]), method="DuelChecks.Check", candidate=None):
+        variants = [{"selector":s,"recipe":f"part-{n}","args":a} for n, (s, a) in enumerate(zip(selectors, args))]
+        facts = {"schema":1,"compilerErrors":0,"candidates":[candidate or self.candidate()]}
+        request = {"method":method,"boundary":"Before the check","assertionTrace":False,"variants":variants}
+        plan, = convert_preparation.compiler_plans(facts, inventory, [request], self.grouped)
+        return plan
+
+    def test_nested_and_whole_owner_seat_partitions(self):
+        nested, keys = self.layout(self.NESTED)
+        self.assertTrue(all(".DuelChecks.FieldDecisions.Original." in key for key in keys))
+        plan = self.derive(nested, keys)
+        # The root's own provider, the managed alias and the genuine Focus aggregate.
+        self.assertEqual([v["cases"] for v in plan["variants"]],
+                         [[k, "RIDGE_MANAGED." + k.partition(".")[2], "RIDGE_FOCUS.DuelChecks.RidgeFocus"] for k in keys])
+        self.assertEqual(plan["callerAnchors"], ["Check(seat)"])
+        # Every in-range value of the one proved loop is a registered, requested partition.
+        self.assertIs(plan["completeVariants"], True)
+
+        whole, keys = self.layout(self.WHOLE)
+        self.assertTrue(all(key.startswith("RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.") for key in keys))
+        plan = self.derive(whole, keys)
+        # The whole owner compiles only child jobs, never an aggregate case.
+        self.assertEqual([v["cases"] for v in plan["variants"]], [[k] for k in keys])
+        candidate = self.candidate()
+        source, _, catalogue = compiler_timeline(candidate["prefix"] + "            Require(actor>0);\n        }\n",
+                                                 "                return recipes;\n", {"version":1,"cases":{}}, plan)
+        self.assertIn('0 => "part-0"', source)
+        self.assertEqual(catalogue["cases"], {keys[0]: ["part-0"], keys[1]: ["part-1"]})
+        # Without its registered partition the whole owner is still refused.
+        unregistered = {**whole, "reviewedGameplayDue":{**whole["reviewedGameplayDue"], "compilerPartitions":[]}}
+        with self.assertRaises(ValueError):
+            self.derive(unregistered, keys)
+
+    def test_complete_partition_retirement(self):
+        whole, keys = self.layout(self.WHOLE)
+        request = {"method":"DuelChecks.Check","boundary":"Before the check","assertionTrace":False,
+                   "variants":[{"selector":k,"recipe":f"part-{n}","args":[str(n)]} for n, k in enumerate(keys)]}
+        facts = {"schema":1,"compilerErrors":0,"candidates":[self.candidate()]}
+        captured = lambda selectors: {k: (f"part-{keys.index(k)}",) for k in selectors}
+        plan, = convert_preparation.compiler_plans(facts, whole, [{**request, "retire":True}], self.grouped, captured)
+        self.assertIs(plan["completeVariants"], True)
+        self.assertTrue(plan["retireGenericTimeline"])
+        caller = "        private static void Cases()\n        {\n            " + self.LOOP + "Check(seat);\n        }\n"
+        original = caller + self.candidate()["prefix"] + "            Require(actor>0);\n        }\n"
+        registry = "                return recipes;\n"
+        source, registry, catalogue = compiler_timeline(original, registry, {"version":1,"cases":{}}, plan)
+        self.assertIn(": AuthorCheck(seat);", source)
+        retired, changed, same = compiler_timeline(source, registry, catalogue, plan, retire=True)
+        self.assertNotIn("AuthorCheck", retired + changed)
+        self.assertIn('_ => throw new ArgumentOutOfRangeException("prepared variant")', retired)
+        self.assertTrue(retired.endswith("            Require(actor>0);\n        }\n"))
+        self.assertEqual(same, catalogue)
+        # A qualified subset keeps the author for the live unqualified seat.
+        partial, _, _ = compiler_timeline(source, registry, catalogue, {**plan, "qualified":["part-0"]}, retire=True)
+        self.assertIn(": AuthorCheck(seat);", partial)
+        # A changed or duplicated real caller refuses complete retirement.
+        for label, edited in (("changed caller", source.replace("            Check(seat);", "            Check(1-seat);")),
+                              ("second caller", source.replace("            Check(seat);",
+                                                               "            Check(seat);\n            Check(seat);"))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "caller-domain"):
+                compiler_timeline(edited, registry, catalogue, plan, retire=True)
+        # Retirement still needs each selector's own captured recipe.
+        swapped = lambda selectors: {k: (f"part-{1 - keys.index(k)}",) for k in selectors}
+        for label, evidence in (("swapped capture", swapped), ("no capture", None)):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "captured recipe"):
+                convert_preparation.compiler_plans(facts, whole, [{**request, "retire":True}], self.grouped, evidence)
+        # Omitted, extra or reloop-changed variants never reach a complete plan.
+        extra = {**request, "variants":[*request["variants"], {"selector":keys[0] + "x","recipe":"part-2","args":["2"]}]}
+        for label, changed_request, changed_facts in (
+                ("omitted seat", {**request, "variants":request["variants"][1:]}, facts),
+                ("extra seat", extra, facts),
+                ("changed loop", request, {**facts, "candidates":[self.candidate(loop="for (int seat=1;seat<2;seat++)")]}),
+                ("second call site", request, {**facts, "candidates":[{**self.candidate(),
+                    "callers":[*self.candidate()["callers"]] * 2}]})):
+            with self.subTest(label), self.assertRaises(ValueError):
+                convert_preparation.compiler_plans(changed_facts, whole, [{**changed_request, "retire":True}],
+                                                   self.grouped, captured)
+
+    def test_parameterless_partition_leaf(self):
+        inventory, keys = self.layout(self.NESTED, "Build", (None,))
+        build = self.candidate("Build", ())
+        plan = self.derive(inventory, keys, ([],), "DuelChecks.Build", build)
+        self.assertIs(plan["completeVariants"], True)
+        self.assertEqual(plan["variants"][0]["cases"][0], keys[0])
+        seated, seated_keys = self.layout(self.NESTED, "Build", ("seat-0",))
+        with self.assertRaises(ValueError):
+            self.derive(seated, seated_keys, ([],), "DuelChecks.Build", build)
+
+    def test_partition_negatives(self):
+        for root in (self.NESTED, self.WHOLE):
+            inventory, keys = self.layout(root)
+            due = inventory["reviewedGameplayDue"]
+            other, other_keys = self.layout(root, "Other")
+            scoped = [[r, n, s, "DuelChecks.Elsewhere"] for r, n, s, _ in due["compilerPartitions"]]
+            moved = [["case:public/RIDGE_MANAGED/DuelChecks.Moved", n, k] for _, n, k in due["childSelectors"]]
+            # Consistently forged partition, reviewed row and both child lists.
+            forged_suffix = due["compilerPartitions"][1][2].rpartition(".")[0] + "." + "0" * 20
+            forged_key = keys[1].partition(".")[0] + "." + forged_suffix
+            forged = {**inventory,
+                      "reviewedGameplayDue":{**due,
+                          "compilerPartitions":[due["compilerPartitions"][0], [*due["compilerPartitions"][1][:2],
+                                                forged_suffix, due["compilerPartitions"][1][3]]],
+                          "childSelectors":[due["childSelectors"][0], [*due["childSelectors"][1][:2], forged_key]]},
+                      "managedProbeChildren":{owner:[*children[:1], forged_suffix]
+                                              for owner, children in inventory["managedProbeChildren"].items()}}
+            cases = {
+                "incomplete domain": (inventory, keys[1:], (["1"],), None),
+                "forged suffix": (forged, [keys[0], forged_key], (["0"], ["1"]), None),
+                "trailing changed bound": (inventory, keys, (["0"], ["1"]),
+                                           self.candidate(loop="for (int seat=0;seat<=1;seat++)\n            ")),
+                "huge bound": (inventory, keys, (["0"], ["1"]),
+                               self.candidate(loop="for (int seat=0;seat<" + "9" * 40 + ";seat++)\n")),
+                "swapped seats": (inventory, keys, (["1"], ["0"]), None),
+                "missing variant": (inventory, keys[:1], (["0"],), None),
+                "changed selector": (inventory, [keys[0], keys[1] + "0"], (["0"], ["1"]), None),
+                "wrong method": (other, other_keys, (["0"], ["1"]), None),
+                "wrong scope": ({**inventory, "reviewedGameplayDue":{**due, "compilerPartitions":scoped}},
+                                keys, (["0"], ["1"]), None),
+                "wrong root": ({**inventory, "reviewedGameplayDue":{**due, "childSelectors":moved}},
+                               keys, (["0"], ["1"]), None),
+                "mixed registration": ({**inventory, "reviewedGameplayDue":{
+                    **due, "compilerPartitions":due["compilerPartitions"][:1]}}, keys, (["0"], ["1"]), None),
+                "repeated partition": ({**inventory, "reviewedGameplayDue":{
+                    **due, "compilerPartitions":due["compilerPartitions"] * 2}}, keys, (["0"], ["1"]), None),
+                "malformed partition": ({**inventory, "reviewedGameplayDue":{
+                    **due, "compilerPartitions":[p[:3] for p in due["compilerPartitions"]]}}, keys, (["0"], ["1"]), None),
+                "other loop variable": (inventory, keys, (["0"], ["1"]),
+                                        self.candidate(parameters=(("int", "bank"),), loop="for(int bank=0;bank<2;bank++)")),
+                "wider loop": (inventory, keys, (["0"], ["1"]), self.candidate(loop="for(int seat=0;seat<3;seat++)")),
+                "second argument": (inventory, keys, (["0", "false"], ["1", "false"]),
+                                    self.candidate(parameters=(("int", "seat"), ("bool", "mode")))),
+            }
+            for name, (changed, selectors, args, candidate) in cases.items():
+                with self.subTest(root=root, case=name), self.assertRaises(ValueError):
+                    self.derive(changed, selectors, args, candidate=candidate)
+
+
 if __name__ == "__main__":
     unittest.main()
