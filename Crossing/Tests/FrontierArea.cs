@@ -73,9 +73,9 @@ namespace Crossing
             }
         }
 
-        // The first northern host order on 68231 and both reserve claims
-        // on 615 previously failed before the keeper could assign a lane.
-        private static void FrontierClaims(RidgeMap map,bool reserve)
+        // Test both original series even where a founding crew is cut off.
+        // A separate crew position on the far side earns no home-route credit.
+        private static void FrontierClaims(RidgeMap map,bool reserve,bool compact)
         {
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Claim readiness");
@@ -114,34 +114,86 @@ namespace Crossing
                         At(Actor(game,seat,worker.Id),(worker.X,worker.Y)),
                         $"{map.Code} lost dated survey {node} or moved claimant {worker.Id}");
                 }
-                Order(game,seat,Maneuver.Gather,worker.Id,node);
-                var issued=Actor(game,seat,worker.Id);
-                Require(issued.NodeId==node && issued.State==Work.Gather && !issued.RouteHeld,
-                    $"{map.Code} lost claim {node} by worker {worker.Id}");
-                var view=game.View(seat);
-                var occupied=view.Layout;
-                // The seated district on compact 68231 severed a worker
-                // corridor. A bare survey hides that failure.
-                if(view.Own==Side.Custodians)
+                var knownView=game.View(seat);
+                var claimant=knownView.Units.Single(u=>u.Id==worker.Id);
+                Require(RidgeStanding.WorkerGatherEligibility(knownView,claimant,node).Length==0,
+                    $"{map.Code} seat {seat} not authorized after survey of {node}");
+                // These separate components were checked on the occupied
+                // terrain. The static proof must hold before staging a worker.
+                bool detached=compact || seat==(reserve ? 1 : 0);
+                if(detached)
                 {
-                    var hall=view.HomeWorks.Footprint(seat,view.Own);
-                    var service=view.HomeWorks.Service(seat,map);
-                    Require(occupied.Supports.Any(s=>s.SameOccupancy(hall)) &&
-                        occupied.Supports.Any(s=>s.SameOccupancy(service)),
-                        $"{map.Code} claim {node} missing occupied civic works");
+                    var field=knownView.Layout;
+                    for(int slot=0;slot<SlotCount;slot++)
+                    {
+                        var face=field.PickupAt(node,slot);
+                        var trip=RidgeConvoy.PlanLeg(null,field,Hull.Worker,worker.X,worker.Y,face.X,face.Y);
+                        Require(trip.Resolution==Battlefield.RouteResolution.Unreachable,
+                            $"{map.Code} {seat} unproved separation at {node}/{slot}");
+                    }
+                    // A disconnected expansion must not mask a blocked
+                    // departure at these same occupied works.
+                    Claim(HomeNode(knownView.HomePad));
+                    var assigned=Actor(game,seat,worker.Id);
+                    var prior=game.OrderedNorth(worker.Id);
+                    Require(At(assigned,(worker.X,worker.Y)) && prior.Length>0 &&
+                        (assigned.TargetX,assigned.TargetY)!=(worker.X,worker.Y),
+                        $"{map.Code} did not dispatch worker {worker.Id} from its occupied start");
+                    Require(!game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node)),
+                        $"{map.Code} accepted unreachable claim {node}");
+                    var after=Actor(game,seat,worker.Id);
+                    Require(At(after,(worker.X,worker.Y)) && after.State==assigned.State &&
+                        after.NodeId==assigned.NodeId && after.RouteHeld==assigned.RouteHeld &&
+                        (after.TargetX,after.TargetY)==(assigned.TargetX,assigned.TargetY) &&
+                        prior.SequenceEqual(game.OrderedNorth(worker.Id)),
+                        $"{map.Code} refusal changed worker {worker.Id}");
+                    var middle=field.PickupAt(node,SlotCount/2);
+                    int r=field.Scale.Service(Hull.Worker);
+                    // Use an actual, reachable dry stand beyond the loading row.
+                    // It must leave the claimant a nonzero route in both directions.
+                    var approach=(from depth in new[]{4,3,2}
+                                  from offset in new[]{2,-2,1,-1,0}
+                                  let at=(X:middle.X+offset*r,Y:middle.Y+depth*r)
+                                  where game.OpenForStage(worker.Id,at.X,at.Y) &&
+                                      RidgeConvoy.Clear(field,Hull.Worker,at.X,at.Y,middle.X,middle.Y) &&
+                                      RidgeConvoy.Clear(field,Hull.Worker,middle.X,middle.Y,at.X,at.Y)
+                                  select at).Take(1).ToArray();
+                    Require(approach.Length!=0,$"{map.Code} no local approach at {node}");
+                    game.StageReach(worker.Id,approach[0]);
                 }
-                var from=(issued.X,issued.Y);
-                var to=(issued.TargetX,issued.TargetY);
-                var path=game.OrderedNorth(worker.Id);
-                Require(Enumerable.Range(0,SlotCount).Any(slot=>occupied.PickupAt(node,slot)==to),
-                    $"{map.Code} claim {node} did not target a berth at {to}");
-                SurveyTrip(occupied,from,to,path,$"{map.Code} claim {node}");
-                foreach(var p in path)
+                Claim(node);
+
+                void Claim(int target)
                 {
-                    Require(RidgeConvoy.Clear(occupied,Hull.Worker,from.X,from.Y,p.X,p.Y) &&
-                        RidgeConvoy.Clear(occupied,Hull.Worker,p.X,p.Y,from.X,from.Y),
-                        $"{map.Code} claim {node} worker passage blocked between {from} and {p}");
-                    from=p;
+                    Order(game,seat,Maneuver.Gather,worker.Id,target);
+                    var issued=Actor(game,seat,worker.Id);
+                    Require(issued.NodeId==target && issued.State==Work.Gather && !issued.RouteHeld,
+                        $"{map.Code} lost claim {target} by worker {worker.Id}");
+                    var view=game.View(seat);
+                    var occupied=view.Layout;
+                    // The seated district on compact 68231 severed a worker
+                    // corridor. A bare survey hides that failure.
+                    if(view.Own==Side.Custodians)
+                    {
+                        var hall=view.HomeWorks.Footprint(seat,view.Own);
+                        var service=view.HomeWorks.Service(seat,map);
+                        Require(occupied.Supports.Any(s=>s.SameOccupancy(hall)) &&
+                            occupied.Supports.Any(s=>s.SameOccupancy(service)),
+                            $"{map.Code} claim {target} missing occupied civic works");
+                    }
+                    var from=(issued.X,issued.Y);
+                    var to=(issued.TargetX,issued.TargetY);
+                    var path=game.OrderedNorth(worker.Id);
+                    Require(Enumerable.Range(0,SlotCount).Any(slot=>occupied.PickupAt(target,slot)==to),
+                        $"{map.Code} claim {target} did not target a berth at {to}");
+                    SurveyTrip(occupied,from,to,path,$"{map.Code} claim {target}");
+                    foreach(var p in path)
+                    {
+                        Require(RidgeConvoy.Clear(occupied,Hull.Worker,from.X,from.Y,p.X,p.Y) &&
+                            RidgeConvoy.Clear(occupied,Hull.Worker,p.X,p.Y,from.X,from.Y),
+                            $"{map.Code} claim {target} worker passage blocked between {from} and {p}");
+                        from=p;
+                    }
                 }
             }
         }
@@ -160,13 +212,16 @@ namespace Crossing
                 for(int i=0;i<4;i++)
                 {
                     var survey=i==0 ? basis : RidgeMap.Generate(seed,compact,expanded:i>=2,rich:(i&1)!=0);
+                    // Area, berth and order checks must consume the same
+                    // authorized deposits, including after occupied grading.
+                    survey=Scenario.Situation.Proposals(survey);
                     var deployment=RidgeDeployment.CreatePair(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false),
                         survey,cfg,0);
                     var first=deployment.Home(0);
                     var second=deployment.Home(1);
                     var m=OccupiedPair(deployment);
                     FrontierBerths(m);
-                    if(i==3 && (seed==ProjectSeed || seed==615)) FrontierClaims(survey,seed==615);
+                    if(i==3 && (seed==ProjectSeed || seed==615)) FrontierClaims(survey,seed==615,compact);
                     Require(m.Expanded==(i>=2) && m.Rich==((i&1)!=0) && m.SourceSeed==basis.SourceSeed,
                         "Resource settings changed the source seed or count");
                     var ids=Enumerable.Range(0,m.DrySites).Where(id=>m.Active(cfg,id) &&

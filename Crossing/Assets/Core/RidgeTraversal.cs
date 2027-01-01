@@ -325,9 +325,9 @@ namespace Crossing
         // A wet witness must be strictly submerged on the unclamped inland
         // grid and inside an installed tidal wall. Never infer water from a
         // broad-phase inlet box alone, or treat a deck as a blocked cell.
-        internal bool TerrainBarrier(int x,int y) =>
+        internal bool TerrainBarrier(int x,int y,int supportHalf=0) =>
             !Battlefield.Clear(terrain,x,y,x,y,index:terrainIndex) ||
-            !Supported(new Footing(x,y,x,y,0,0,CliffRise,CliffRise)) ||
+            !Supported(new Footing(x,y,x,y,supportHalf,supportHalf,CliffRise,CliffRise)) ||
             y>ShelfTop && y<Bottom && Math.Abs(x-OriginX)<LandMargin &&
             TidalBank(x,y) && InlandGrade(x,y)<RidgeCoast.Water && !TidalSupport(x,y,out _);
 
@@ -530,20 +530,17 @@ namespace Crossing
         private static bool TerrainPocket(RidgeMap map,double sx,double sy,int tx,int ty,int half,
             int budget=2*TrailSide)
         {
-            const int pitch=RidgeMap.ReliefPitch,offset=pitch/2;
+            const int coarse=RidgeMap.ReliefPitch;
             int left=OriginX-map.Margin;
-            if(half<=offset+1 || !(sx>=left && sx<=OriginX+map.Margin &&
+            if(half<=coarse/2+1 || !(sx>=left && sx<=OriginX+map.Margin &&
                sy>=map.Top && sy<=map.Bottom) || !map.Contains(tx,ty)) return false;
             // Anchor cells to the actual travel bounds, as in CrossSections.
             // The inland relief grid can be shifted by half a cell, leaving
             // false openings between obstacles on the occupied chart.
-            int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
             // The same two-sided budget as the final survey search.
             // A FIFO needs only coordinates and a hash chain, so even
             // that many cells fit inside the previous scratch allowance.
             var coast=map.Coast;
-            int columns=(2*map.Margin/pitch+1)|1;
-            int Bucket(int x,int y)=>((y-map.Top)/pitch*columns+(x-left)/pitch)%TrailSide;
             var heads=ArrayPool<int>.Shared.Rent(TrailSide);
             var points=ArrayPool<(int X,int Y,int Next)>.Shared.Rent(budget);
             try
@@ -551,7 +548,14 @@ namespace Crossing
                 // Exhaustion on a broad plain says nothing about a small
                 // basin at the other end. Only a full search may reuse
                 // this scratch from there. Keep short apron quotes one-way.
-                return Sealed(sx,sy,tx,ty) ?? (budget>TrailSide && Sealed(tx,ty,sx,sy)==true);
+                var first=Sealed(sx,sy,tx,ty,coarse);
+                if(first==true || budget<=TrailSide) return first==true;
+                if(!first.HasValue && Sealed(tx,ty,sx,sy,coarse)==true) return true;
+                // Coarse cells can connect across a gap too narrow for
+                // this hull. Failure to disprove a route cannot certify it.
+                // Reuse the queue at finer resolution. A full queue
+                // still cannot establish separation.
+                return Sealed(sx,sy,tx,ty,coarse/2) ?? Sealed(tx,ty,sx,sy,coarse/2)==true;
             }
             finally
             {
@@ -562,8 +566,17 @@ namespace Crossing
             // Null means this queue filled. Reverse only the undirected
             // necessary condition, never a movement sweep. A moving
             // worker's original position remains exact on either pass.
-            bool? Sealed(double ax,double ay,double goalX,double goalY)
+            bool? Sealed(double ax,double ay,double goalX,double goalY,int pitch)
             {
+                int offset=pitch/2;
+                // A legal square sweep covers this central square even
+                // at a cell corner, allowing a millimetre for rounding.
+                // Only slope support uses it. Disc-shaped stems and live
+                // traffic cannot be tested with this erosion.
+                int support=pitch==coarse ? 0 : half-offset-1;
+                int columns=(2*map.Margin/pitch+1)|1;
+                int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
+                int Bucket(int x,int y)=>((y-map.Top)/pitch*columns+(x-left)/pitch)%TrailSide;
                 int startX=Centre(ax,left),startY=Centre(ay,map.Top);
                 if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
                 Array.Clear(heads,0,TrailSide);
@@ -574,7 +587,7 @@ namespace Crossing
                 {
                     int x=points[from].X,y=points[from].Y;
                     if(Math.Abs(goalX-x)<=offset && Math.Abs(goalY-y)<=offset) return false;
-                    if(from!=0 && (map.TerrainBarrier(x,y) || coast.WaterIndex.Contains(x,y) ||
+                    if(from!=0 && (map.TerrainBarrier(x,y,support) || coast.WaterIndex.Contains(x,y) ||
                         !coast.CutsClear(x,y,x,y,0,0))) continue;
                     for(int j=-1;j<=1;j++)
                     for(int i=-1;i<=1;i++)
