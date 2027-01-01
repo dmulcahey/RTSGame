@@ -41,13 +41,7 @@ namespace Crossing
             private const int VertexBytes=44; // ValleyMesh.SurfaceVertex, verified again on the actual mesh.
             private const string Bank="Tidal approaches and waterline strata";
             private const string Stone="Inland stone ";
-            // ValleyScene.Lamp: transfer, two sets of inspection/tower/pier,
-            // and one shadowed pendant per market. The fracture point uses six
-            // faces even at zero intensity. Do not infer this from the per-object
-            // additional-light limit. URP allocates one slice per spot.
-            private const int Spots=1+2*3+RidgeMap.Banks,Points=1,Cascades=4;
-            private const int CubeFaces=6;
-            private const int LocalSlices=Spots+CubeFaces*Points;
+            private const int Cascades=4,CubeFaces=6;
 
             // One bounded preview bake. Bind both uploaded textures to the
             // measured survey family before admitting a draw. Changing an
@@ -280,7 +274,7 @@ namespace Crossing
                 Measure(lens,mirror.isActiveAndEnabled ? mirror : null,false,live);
             }
 
-            private static int Lights()
+            private static long Lights()
             {
                 if(GraphicsSettings.currentRenderPipeline is not UniversalRenderPipelineAsset pipeline ||
                    pipeline.shadowCascadeCount!=Cascades || !pipeline.supportsMainLightShadows ||
@@ -300,11 +294,13 @@ namespace Crossing
                 return Slices(main,spot,point);
             }
 
-            internal static int Slices(int main,int spot,int point)
+            // Budget every active shadow caster, including occupied worksites.
+            // This is a conservative face count before URP culling, not an allocation.
+            private static long Slices(int main,int spot,int point)
             {
-                if(main!=1 || (uint)spot>Spots || (uint)point>Points)
+                if(main!=1 || spot<0 || point<0)
                     throw new InvalidOperationException($"Unknown shadow volume: keys={main} spots={spot} points={point}.");
-                return spot+CubeFaces*point;
+                return spot+(long)CubeFaces*point;
             }
 
             // MeshRenderer repeats its last submesh for surplus materials.
@@ -429,7 +425,7 @@ namespace Crossing
                 if(cube && live) throw new InvalidOperationException("Ordinary Watch has no cube budget.");
                 if(Terrain.activeTerrains.Length!=0)
                     throw new InvalidOperationException("Terrain bypasses mesh inventory.");
-                int local=Lights();
+                long local=Lights();
                 int count=cube ? CubeFaces : mirror==null ? 1 : 2;
                 var faces=new Face[count];
                 var direct=cube ? null : GeometryUtility.CalculateFrustumPlanes(lens);
@@ -527,7 +523,7 @@ namespace Crossing
                 // passes. No implication that all run. No post-process or
                 // compute accounting. Occasional parcel bake is outside this.
                 const int geometryPasses=4;
-                int slices=Cascades+local;
+                long slices=Cascades+local;
                 long references=checked(colors*geometryPasses+casters*slices);
                 long commands=checked(drawsTotal*geometryPasses+shadowDraws*slices);
                 Debug.Log($"LANDSCAPE STATIC cube={cube} views={count} meshes={meshes} source={all/3} "+
@@ -650,10 +646,14 @@ namespace Crossing
                 Reject(()=>CheckSource(0,InlandIndices,InlandPages));
                 Reject(()=>CheckSource(BakeIndices,InlandIndices+ushort.MaxValue,InlandPages));
                 Reject(()=>CheckSource(BakeIndices,InlandIndices,InlandPages+1));
-                if(Slices(1,Spots,Points)!=LocalSlices) throw new InvalidOperationException("Missing punctual faces.");
-                Reject(()=>Slices(1,Spots+1,Points));
-                Reject(()=>Slices(1,Spots,Points+1));
-                Reject(()=>Slices(0,Spots,Points));
+                // The occupied 68231 opening reported 47 spots and a point light.
+                if(Slices(1,0,0)!=0 || Slices(1,9,1)!=15 || Slices(1,47,1)!=53 ||
+                   Slices(1,1,2)!=13 || Slices(1,0,int.MaxValue)!=12884901882L)
+                    throw new InvalidOperationException("Incorrect punctual shadow face count.");
+                Reject(()=>Slices(0,47,1));
+                Reject(()=>Slices(2,47,1));
+                Reject(()=>Slices(1,-1,0));
+                Reject(()=>Slices(1,0,-1));
                 // Ordinary live effects have explicit, finite geometry. Keep
                 // the last allowed capacity and the first rejected value.
                 int ceiling=RidgeEffects.TracePool.BatchLimit;

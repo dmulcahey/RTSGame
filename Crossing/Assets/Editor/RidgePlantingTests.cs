@@ -132,6 +132,7 @@ namespace Crossing.Editor
         public void PlantWorkBoundsAndDelayedCompletion()
         {
             RidgePlanting.CheckSubmissionBudget();
+            RidgePlanting.CheckLandscapeEnvelope();
             // A clipped or withdrawn member must never survive in a far stand.
             // Exercise the same projected limits and resident grants without a GPU.
             RidgePlanting.CheckHorizonScale();
