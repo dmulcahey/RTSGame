@@ -271,6 +271,7 @@ def run(task):
     result=dict(action='run',check=name,folder=str(folder),revision=revision,commands=[],status='hold',
                 timeout_seconds=timeout)
     try:
+        geometry = verdict_digest = None
         if spec['type'] == 'retained':
             with (root/spec['capture']/'output/metal.log').open(errors='replace') as log:
                 result['driver_frames'] = check_unity_groups(spec, log)
@@ -296,14 +297,20 @@ def run(task):
                     result['driver_frames'] = check_unity_groups(spec, log)
         if spec['type'] in ('compare','preflight'):
             [verdict] = ledger.run_files(out, ['preflight.json'])
-            screen = ledger.parse(verdict.read_text())
+            verdict_bytes = verdict.read_bytes()
+            screen = ledger.parse(verdict_bytes)
             geometry = screen.get('status')
             ledger.require(geometry in ('Pass', 'Hold', 'Unverified'), 'Invalid Atlas geometry verdict')
+            verdict_digest = hashlib.sha256(verdict_bytes).hexdigest()
+        proof, review = run_evidence(root, spec, folder)
+        evidence = ledger.hashes(folder, proof)
+        if verdict_digest is not None:
+            ledger.require(evidence.get('output/preflight.json') == verdict_digest,
+                           'Atlas geometry verdict changed before sealing')
             result['geometry'] = geometry
             if spec['type']=='preflight' and geometry!='Pass':
                 raise ValueError('Correct evaluated geometry before export')
-        proof, review = run_evidence(root, spec, folder)
-        result['evidence'] = ledger.hashes(folder, proof)
+        result['evidence'] = evidence
         if review:
             result['review_outputs'] = review
         result['status']='pass'

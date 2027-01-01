@@ -547,6 +547,32 @@ class AtlasCommands(unittest.TestCase):
         self.assertIn("Invalid Atlas geometry verdict", malformed["results"][0]["error"])
         self.assertNotIn("component", malformed["reuse"])
 
+        verdict = "Pass"
+        run_evidence = cli["run_evidence"]
+
+        replaced = False
+
+        def replace_before_sealing(root, spec, folder):
+            nonlocal replaced
+            if not replaced:
+                path = folder/"output/preflight.json"
+                screen = json.loads(path.read_bytes())
+                self.assertEqual(screen["status"], "Pass")
+                screen["status"] = "Hold"
+                path.write_text(json.dumps(screen))
+                replaced = True
+            return run_evidence(root, spec, folder)
+
+        with patch.dict(cli["run"].__globals__, run_evidence=replace_before_sealing):
+            swapped, code = cli["main"](self.options("compare", "--force"))
+        self.assertTrue(replaced)
+        self.assertEqual(code, 1)
+        self.assertEqual(swapped["states"]["component"], "hold")
+        self.assertIn("Atlas geometry verdict changed before sealing", swapped["results"][0]["error"])
+        self.assertNotIn("component", swapped["geometry"])
+        self.assertNotIn("component", swapped["reuse"])
+        self.assertNotIn("component", self.invoke("state")["geometry"])
+
     def test_focus_cannot_promote_an_unreviewed_or_stale_revision(self):
         revision = self.invoke("state")["revision"]
         brief = self.root/"focus.json"
