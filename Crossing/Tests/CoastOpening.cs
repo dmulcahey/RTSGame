@@ -874,16 +874,21 @@ namespace Crossing
             var cfg=RidgeConfig.Standard;
             CheckWoodedShelf(cfg);
             CheckApron(cfg);
-            void Check(int seed,int seat,bool detached)
+            void Check(int seed,int seat,(int First,int Second)? mainland)
             {
-                var map=RidgeMap.Generate(seed,!detached,cfg.CoverCount);
-                if(detached) map=Scenario.Situation.Proposals(map);
-                int draw=detached ? map.PairedDrawCount-1 : 0;
+                bool detached=!mainland.HasValue;
+                var map=Scenario.Situation.Proposals(RidgeMap.Generate(seed,!detached,cfg.CoverCount));
+                int draw=mainland is { } pads ? RidgeDeployment.PairedDraw(map,pads.First,pads.Second) :
+                    map.PairedDrawCount-1;
+                Require(draw>=0,$"{map.Code}: missing mainland districts {mainland}");
                 var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,deployments:draw);
                 Scenario.Order(game,0,Ready);
                 Scenario.Order(game,1,Ready);
                 game.Step();
                 var view=game.View(seat);
+                if(mainland.HasValue)
+                    Require((game.View(0).HomePad,game.View(1).HomePad)==mainland.Value,
+                        $"{map.Code}: occupied start differs from mainland draw {mainland}");
                 Directive order;
                 if(detached)
                 {
@@ -910,10 +915,12 @@ namespace Crossing
                     throw new InvalidOperationException($"{map.Code}: no occupied coastal offer for seat {seat}");
                 CompleteCoastalOrder(game,seat,order,detached);
             }
-            Check(615,1,true);
-            Check(68231,0,false);
-            Check(68231,1,false);
-            Check(0,1,false);
+            Check(615,1,null);
+            // Swap the same served homeland between the two factions.
+            // Draw zero can silently move the second player inland.
+            Check(68231,0,(34,0));
+            Check(68231,1,(14,34));
+            Check(0,1,(3,36));
             Console.WriteLine("PASS isolated dock refused, local detour and occupied mainland launches");
         }
 
