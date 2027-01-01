@@ -1496,6 +1496,22 @@ class StageSmoke(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "one signed comparison"):
                 smoke.release.read_stage_receipt(log)
 
+            unrelated = root / "unrelated-checkout"
+            unrelated.mkdir(mode=0o700)
+            (unrelated / ".git").mkdir(mode=0o700)
+            for path, refusal in ((unrelated, "outside checkouts"),
+                                  (Path("/"), "isolated temporary directory")):
+                with self.subTest(temp_parent=path), patch.dict(os.environ, TMPDIR=str(path)), \
+                        patch.object(smoke.tempfile, "TemporaryDirectory", wraps=tempfile.TemporaryDirectory) as allocate, \
+                        patch.object(smoke.isolation, "slot") as reserve, \
+                        patch.object(smoke.isolation, "command") as launch, \
+                        self.assertRaisesRegex(ValueError, refusal):
+                    smoke.run_player(root, stamp, 0, False, None, root, False)
+                allocate.assert_not_called()
+                reserve.assert_not_called()
+                launch.assert_not_called()
+            self.assertEqual(list(unrelated.iterdir()), [unrelated / ".git"])
+
             def owned_launch(*args, **kwargs):
                 with self.assertRaisesRegex(ValueError, "Another Stage operation"):
                     with smoke.stage_guard.hold(root / "Crossing"):
@@ -1546,6 +1562,9 @@ class StageSmoke(unittest.TestCase):
                 self.assertNotIn("CROSSING_WATCH_OUTPUT", env)
                 self.assertEqual(env["HOME"], env["CFFIXED_USER_HOME"])
                 self.assertEqual(env["HOME"], env["DOTNET_CLI_HOME"])
+                temp_parent = Path(os.environ.get("TMPDIR") or smoke.isolation.LOCK.parent).resolve()
+                self.assertEqual(Path(env["TMPDIR"]).parent, temp_parent)
+                self.assertEqual(Path(env["HOME"]).parent, Path(env["TMPDIR"]))
                 self.assertFalse(Path(env["HOME"]).exists())
 
                 with self.assertRaisesRegex(ValueError, "requested smoke entry"):

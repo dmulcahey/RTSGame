@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1039,6 +1040,22 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, contract
     check_routes(realtime, menu, solo, host, draws, installed, supply, compact, diagnostic_repeat)
     require(not host or (not menu and not solo and draws is None and not installed), "Host needs a fresh Stage profile")
     require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
+    user_temp = isolation.LOCK.parent.resolve(strict=True)
+    temp_parent = Path(os.environ.get("TMPDIR") or user_temp)
+    require(temp_parent.is_absolute(), "Expected an absolute Stage temporary directory")
+    temp_parent = temp_parent.resolve(strict=True)
+    require(not any(os.path.lexists(path / name) for path in (temp_parent, *temp_parent.parents)
+                    for name in (".git", workspace.SEAL)), "Keep the Stage temporary directory outside checkouts")
+    if temp_parent == Path("/tmp").resolve(strict=True):
+        info = temp_parent.stat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & stat.S_ISVTX,
+                "Expected the protected system temporary directory")
+    elif temp_parent == user_temp:
+        info = temp_parent.stat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+                "Expected the owned user temporary directory")
+    else:
+        release.private(temp_parent)
     if contract is None and (menu or solo or host):
         contract = survey_contract(project)
         fresh_survey(project, compact=compact, contract=contract)
@@ -1053,7 +1070,7 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, contract
     custody = nullcontext() if installed else stage_guard.hold(
         project / "Crossing", inherited=stage_guard.inherited_descriptor(), shared=True)
     with custody as stage, isolation.slot("player", wait=wait, project=project), \
-            tempfile.TemporaryDirectory(prefix="crossing-stage-", dir="/private/tmp") as tmp:
+            tempfile.TemporaryDirectory(prefix="crossing-stage-", dir=temp_parent) as tmp:
         root = release.private(Path(tmp))
         bindings = player_native.Bindings(project / "Crossing")
         verify()
