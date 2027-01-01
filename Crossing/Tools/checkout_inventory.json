@@ -168,6 +168,36 @@
         "source.json"
       ]
     },
+    "RIDGE_ROLES.DuelChecks.TacticalDetourFirstFog": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.TacticalDetourFirstOpen": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.TacticalDetourSecondFog": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.TacticalDetourSecondOpen": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.TacticalBlockedSecondFog": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.TacticalBlockedSecondOpen": {
+      "detour-0-fog": [
+        "deposits.json"
+      ]
+    },
     "escort-deck-entrance": {
       "tactical-escort-turn": [
         "original.rcm",
@@ -972,6 +1002,8 @@
       "DuelChecks.TacticalDetourFirstOpen",
       "DuelChecks.TacticalDetourSecondFog",
       "DuelChecks.TacticalDetourSecondOpen",
+      "DuelChecks.TacticalBlockedSecondFog",
+      "DuelChecks.TacticalBlockedSecondOpen",
       "DuelChecks.TacticalCrossings",
       "DuelChecks.EscortBoundaryConvoy",
       "DuelChecks.EscortBoundaryFirstFog",

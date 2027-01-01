@@ -481,6 +481,8 @@ namespace Crossing
             for(int seat=0;seat<2;seat++) WalkingCrest(seat);
         }
 
+        internal static void TacticalBlockedSecondFog() => VeteranDetour(1,true,blocked:true);
+        internal static void TacticalBlockedSecondOpen() => VeteranDetour(1,false,blocked:true);
         internal static void TacticalDetourFirstFog() => VeteranDetour(0,true);
         internal static void TacticalDetourFirstOpen() => VeteranDetour(0,false);
         internal static void TacticalDetourSecondFog() => VeteranDetour(1,true);
@@ -1290,7 +1292,7 @@ namespace Crossing
                 $"Deck witness on {ground.Code} span {span} accepted off-deck or closed ground at the same X");
         }
 
-        private static void VeteranDetour(int bank,bool fog)
+        private static void VeteranDetour(int seat,bool fog,bool blocked=false)
         {
             var settings=RiverSettings(fog).ToArray();
             settings[GridField("weatherTicks")]=300;
@@ -1298,64 +1300,116 @@ namespace Crossing
             settings[GridField("magazine")]=3;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Detour settings");
             var survey=PassageBoard(m=>SurveyedTrip.TryDetour(m,out _,out _),"veteran detour");
-            var d=CrossingMatch(survey,cfg);
-            var map=d.View(bank).Layout;
-            Require(SurveyedTrip.TryDetour(map,out int entry,out int remote),"No occupied veteran bypass");
-            int direction=bank==0?-1:1;
-            int guard=Own(d,bank,Hull.Patrol).Id;
+            // Restore the actual deposit draw. The original second home
+            // has no receiver lane from the surviving ramp. Keep it as a
+            // negative and use both factions at the accessible home too.
+            var authority=Scenario.Situation.DepositSurvey(survey,"detour-0-fog","RIDGE_ROLES.DuelChecks.TacticalIntegration");
+            bool reversed=seat==1 && !blocked;
+            int draw=reversed ? RidgeDeployment.PairedDraw(authority,0,30) : 0;
+            Require(!reversed || draw==10,"The reversed occupied detour is unavailable");
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,survey:authority,deployments:draw);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.Deployment!.RequestedDraw==draw &&
+                d.StartDraw==(reversed?10:165) && d.View(reversed?0:1).HomePad==0 &&
+                d.View(reversed?1:0).HomePad==30,"Occupied detour or home assignment changed");
+            var map=d.View(seat).Layout;
+            Require(SurveyedTrip.TryDetour(map,out int entry,out int backup) && entry==2 && backup==1,
+                "Original patrol detour disappeared");
+            var hqSite=Own(d,seat,Hull.Base);
+            int end=RidgeBridgePermit.EndOf(map,entry,hqSite.X,hqSite.Y);
+            int direction=end==0?-1:1;
+            int guard=Own(d,seat,Hull.Patrol).Id;
             d.CrewLane(guard,-direction*19500);
             for(int i=0;i<cfg.VeteranKills;i++)
-                EarnGuardCredit(d,bank);
+                EarnGuardCredit(d,seat,patrol:guard);
             d.StageReach(guard,(map.SpanX(entry)-direction*19500,map.SpanY(entry)));
-            var start=Actor(d,bank,guard).Crew;
-            string name=start.Name(d.View(bank).Own);
+            var start=Actor(d,seat,guard).Crew;
+            string name=start.Name(d.View(seat).Own);
             Require(start.Rank>0 && start.Lineage==guard && start.Credits==cfg.VeteranKills,"No veteran");
-            Order(d,bank,Maneuver.Stance,guard,(int)FirePolicy.Hold);
+            Order(d,seat,Maneuver.Stance,guard,(int)FirePolicy.Hold);
             // Let the clock retire the veteran's earlier shots. Stage the
             // bridge crews only when their third volley will precede rain.
             int breach=cfg.WeatherTicks-2-2*cfg.Period(Hull.Heavy);
             Advance(d,breach-d.Tick);
-            Require(d.Tick==breach && d.View(bank).Events.All(e=>e.Source!=guard),
+            Require(d.Tick==breach && d.View(seat).Events.All(e=>e.Source!=guard),
                 "Earlier veteran shots survived until the breach");
-            int gun=d.SpanFixture(bank,Hull.Heavy,entry,-direction*6000);
-            int enemy=d.SpanFixture(1-bank,Hull.Heavy,entry,direction*6000);
-            var stand=CrewStand(map,entry,bank);
-            int fitter=d.StageCrossingActor(bank,Hull.Worker,stand.X,stand.Y);
-            int load=d.SpanFixture(bank,Hull.Worker,entry,-direction*17000,0,true);
-            var home=map.BridgeAnchor(entry,bank);
+            int gun=d.SpanFixture(seat,Hull.Heavy,entry,-direction*6000);
+            int enemy=d.SpanFixture(1-seat,Hull.Heavy,entry,direction*6000);
+            var stand=CrewStand(map,entry,end);
+            int fitter=d.StageCrossingActor(seat,Hull.Worker,stand.X,stand.Y);
+            int load=d.SpanFixture(seat,Hull.Worker,entry,-direction*17000,0,true);
+            var home=map.BridgeAnchor(entry,end);
             var goal=(home.X+direction*7500,home.Y);
-            Order(d,bank,Maneuver.Escort,guard,load);
-            March(d,bank,load,goal);
-            Order(d,bank,Maneuver.Attack,gun,enemy);
-            Order(d,1-bank,Maneuver.Breach,enemy,entry);
-            Until(d,2*Duel.Rate,()=>d.View(bank).Passages[entry].Warning>0,"Bridge did not close");
-            var warning=ShelterPacket(d,bank);
+            Order(d,seat,Maneuver.Escort,guard,load);
+            March(d,seat,load,goal);
+            Order(d,seat,Maneuver.Attack,gun,enemy);
+            Order(d,1-seat,Maneuver.Breach,enemy,entry);
+            Until(d,2*Duel.Rate,()=>d.View(seat).Passages[entry].Warning>0,"Bridge did not close");
+            var warning=ShelterPacket(d,seat);
             Require(warning.Units.Single(c=>c.Id==load).RouteHeld==fog &&
                 warning.Units.Single(c=>c.Id==guard).EscortId==load,"Private hold lost the assignment");
             Require(d.Tick==cfg.WeatherTicks-1 && warning.Units.Single(c=>c.Id==gun).Rounds==0 &&
-                Actor(d,1-bank,enemy).Rounds==0 && warning.Events.Count(e=>e.Source==gun && e.Target==enemy)==3,
+                Actor(d,1-seat,enemy).Rounds==0 && warning.Events.Count(e=>e.Source==gun && e.Target==enemy)==3,
                 "Bridge fire and covering volley did not each spend three rounds");
             d.Step();
-            var rain=ShelterPacket(d,bank);
+            var rain=ShelterPacket(d,seat);
             Require(rain.Units.Any(c=>c.Id==enemy)!=fog &&
                 (!fog || rain.Units.Single(c=>c.Id==gun).AttackId<0),"Rain left an illegal target");
-            Order(d,bank,Maneuver.Stop,gun);
-            Order(d,bank,Maneuver.Stance,gun,(int)FirePolicy.Hold);
+            Order(d,seat,Maneuver.Stop,gun);
+            Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Advance(d,warning.Passages[entry].Warning-1);
-            Order(d,bank,Maneuver.Gather,load,HomeNode(warning.HomePad));
-            int guardCross=0,loadCross=0,arrival=0,stalls=0,blindHolds=0;
-            int Approach(int side)
+            int node=HomeNode(warning.HomePad);
+            var origin=d.CrewStepSample(load,guard);
+            var closed=d.OccupiedFixtureGround;
+            Require(d.Tick==329 && !closed.Open(entry) && closed.Open(backup) &&
+                origin.InSight && origin.Cargo==7 && origin.Escort==load && d.HarvestSample(load).Source==node,
+                "Breach, screen or origin of the paid load changed");
+            var gather=new Directive(Maneuver.Gather,load,node);
+            Require(!d.Apply(1-seat,gather),"An opponent could reassign the loaded worker");
+            Require(d.Apply(seat,gather,out var receipt) && receipt.Stage==RidgeOrderStage.Accepted &&
+                receipt.Reason==RidgeReason.None,"The lawful Gather order was rejected");
+            var travel=d.OrderedNorth(load);
+            if(blocked)
             {
-                var far=map.BridgeAnchor(remote,side);
-                var near=map.BridgeAnchor(entry,side);
-                return Math.Abs(far.X-near.X)+Math.Abs(far.Y-near.Y);
+                var held=ShelterPacket(d,seat);
+                var carrier=held.Units.Single(c=>c.Id==load);
+                var actual=d.HarvestSample(load);
+                var now=d.CrewStepSample(load,guard);
+                Require(held.HomePad==0 && held.Stock==cfg.StartAlloy && held.Delivered==0 &&
+                    actual.Source==node && actual.Cargo==7 && actual.Receiver<0 && travel.Length==0 &&
+                    carrier.HasOwnerFacts && carrier.State==Work.Return && !carrier.RouteHeld &&
+                    (carrier.TargetX,carrier.TargetY)==(carrier.X,carrier.Y) &&
+                    (now.X,now.Y,now.GX,now.GY)==(origin.X,origin.Y,origin.GX,origin.GY) &&
+                    now.Escort==load && now.InSight && now.Free && d.Tick==329,
+                    $"An inaccessible receiver kept a stale March, accepted payment or changed escort: {now}, cargo {actual}");
+                Console.WriteLine($"PASS blocked occupied return seat {seat}, fog {fog}, accepted Gather at {d.Tick}, cargo {now.Cargo}.");
+                return;
             }
-            // Keep the original local work allowance. Add travel to the
-            // surveyed crossing and back only for the closed-span leg.
+
+            // The unoccupied patrol travels between two abutments. The
+            // loaded trip starts on the surviving steel and ends at HQ.
+            // Bind its alternate before stepping either actor.
+            int remote=Enumerable.Range(0,closed.PublicCount).FirstOrDefault(id=>id!=entry && closed.Open(id) &&
+                Duel.CrossesDeck(closed,id,origin.X,origin.Y,travel),-1);
+            Require(remote>=0 && !Duel.CrossesDeck(closed,entry,origin.X,origin.Y,travel),
+                $"The admitted loaded route has no usable bypass on {closed.Code}");
+            CheckVeteranDeckCenter(closed,remote);
+            int guardCross=0,loadCross=0,arrival=0,stalls=0,blindHolds=0;
             int speed=cfg.Speed(Hull.Worker,warning.Own);
             int budget=400000*Duel.Rate/speed;
-            long detour=Approach(0)+Approach(1)+(long)Math.Ceiling(map.Deck(remote).Length);
-            long outbound=budget+detour*Duel.Rate/speed;
+            int WalkTicks(int actor,int velocity)
+            {
+                var point=d.PassageLocation(actor);
+                var turns=new Stack<(int X,int Y)>(d.OrderedNorth(actor).Reverse());
+                double length=RidgeStanding.RouteLength(point.X,point.Y,turns);
+                return checked((int)Math.Ceiling(length*Duel.Rate/velocity));
+            }
+            int outbound=checked(budget+WalkTicks(load,speed)+cfg.WorksSeat);
+            bool AtReceiverFace(int x,int y)
+            {
+                var worker=Actor(d,seat,load);
+                return (worker.TargetX,worker.TargetY)==(x,y) && SupplyFace(hqSite,(x,y));
+            }
+            int commission=-1;
             var previous=d.CrewStepSample(load,guard);
             for(int tick=0;tick<outbound;tick++)
             {
@@ -1375,12 +1429,12 @@ namespace Crossing
                     && p.Escort==load && p.Free && p.InSight))
                 {
                     var physical=d.OccupiedFixtureGround;
-                    var known=d.View(bank).Layout;
+                    var known=d.View(seat).Layout;
                     bool CarrierStep(RidgeMap ground)=>ground.FireLine(previous.GX,previous.GY,p.X,p.Y);
                     bool GuardStep(RidgeMap ground)=>ground.FireLine(p.GX,p.GY,previous.X,previous.Y);
                     bool Both(RidgeMap ground)=>ground.FireLine(p.GX,p.GY,p.X,p.Y);
                     var route=d.OrderedNorth(load);
-                    throw Scenario.Assertion($"Load or screen lost on {physical.Code} seat {bank} fog={fog}, tick {d.Tick}: " +
+                    throw Scenario.Assertion($"Load or screen lost on {physical.Code} seat {seat} fog={fog}, tick {d.Tick}: " +
                         $"previous {previous}, current {p}; physical rays carrier {CarrierStep(physical)}, " +
                         $"guard {GuardStep(physical)}, both {Both(physical)}; known rays carrier {CarrierStep(known)}, " +
                         $"guard {GuardStep(known)}, both {Both(known)}; main {entry} open={known.Open(entry)}, " +
@@ -1388,6 +1442,20 @@ namespace Crossing
                         "Keep the intact load or credit it once, and keep the same free escort in sight");
                 }
                 previous=p;
+                // Congestion can legally change the receiver slot mid-trip.
+                if(commission<0 && warning.Own==Side.FarShore && p.Cargo==7 &&
+                    d.HarvestSample(load).Receiver==hqSite.Id && AtReceiverFace(p.X,p.Y))
+                {
+                    var held=d.View(seat);
+                    Require(held.HomeWorks.Phase==SitePhase.Cold && held.Stock==cfg.StartAlloy &&
+                        held.Delivered==0 && d.HarvestSample(load).Receiver==hqSite.Id,
+                        "The uncommissioned receiving face lost or credited the load");
+                    Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                    commission=d.Tick;
+                }
+                if(p.Cargo==0 && warning.Own==Side.FarShore)
+                    Require(commission>=0 && d.Tick>=commission+cfg.WorksSeat && d.View(seat).HomeWorks.Online,
+                        "A cold works accepted the delivery");
                 if(p.Status==Standby.Stalled) stalls++;
                 if(loadCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,remote,p.X,p.Y))
                     loadCross=d.Tick;
@@ -1406,60 +1474,164 @@ namespace Crossing
                 throw Scenario.Assertion($"Detour stalled {d.CrewStepSample(load,guard)}",
                     "Both actors cross, deliver and regroup without a stall");
             }
-            Order(d,bank,Maneuver.Stop,guard);
-            Order(d,bank,Maneuver.Stop,load);
+            var arrived=d.CrewStepSample(load,guard);
+            Require(!d.Apply(1-seat,new Directive(Maneuver.Stop,guard)) &&
+                d.CrewStepSample(load,guard)==arrived && Actor(d,seat,guard).Fire==FirePolicy.Hold,
+                "A rival stopped the escort or changed its fire policy");
+            Order(d,seat,Maneuver.Stop,guard);
+            Order(d,seat,Maneuver.Stop,load);
             var stop=d.PassageLocation(guard);
-            Order(d,bank,Maneuver.Engineer,fitter,entry);
-            Until(d,10*Duel.Rate,()=>d.View(bank).Layout.Open(entry),"Bridge did not reopen");
-            var release=ShelterPacket(d,bank);
+            var stopped=Actor(d,seat,guard);
+            Require(d.OrderedNorth(guard).Length==0 && d.OrderedNorth(load).Length==0 &&
+                stopped.EscortId==0 && stopped.Fire==FirePolicy.Hold && stopped.Crew.Equals(start),
+                "Ordinary Stop lost the veteran or silently released Hold Fire");
+            Scenario.Order(d,seat,new Directive(Maneuver.Stop,guard,flags:OrderFlags.Reset));
+            Require(Actor(d,seat,guard).Fire==FirePolicy.Free,"Explicit reset did not release Hold Fire");
+            var repairing=d.View(seat);
+            var permit=RidgeBridgePermit.Preview(repairing,entry);
+            Require(!repairing.Layout.Open(entry) && !d.OccupiedFixtureGround.Open(entry),"Detour ended with open direct crossing");
+            Order(d,seat,Maneuver.Engineer,fitter,entry);
+            Require(d.View(seat).Stock==repairing.Stock-permit.Alloy,"Wrong repair charge");
+            int travelTicks=WalkTicks(fitter,speed);
+            Until(d,checked(travelTicks+2*Duel.Rate),()=>Actor(d,seat,fitter).Standby==Standby.Unsafe,
+                "An occupied or contested crossing did not pause repair");
+            var paused=d.View(seat);
+            Require(paused.Passages[entry].Left==permit.Ticks && Actor(d,seat,fitter).PaidAlloy==permit.Alloy,
+                "Work advanced or spent the held material under an occupied repair");
+            var gunHere=d.PassageLocation(gun);
+            var enemyHere=d.PassageLocation(enemy);
+            int Leave(int who,int id)
+            {
+                var local=d.View(who);
+                var unit=Actor(d,who,id);
+                var field=local.Layout;
+                int side=RidgeBridgePermit.EndOf(field,entry,unit.X,unit.Y);
+                var a=field.BridgeAnchor(entry,side);
+                int offset=field.Scale.Service(Hull.Heavy)+field.Scale.Service(Hull.Worker);
+                var vacate=(X:a.X+(side==0?-offset:offset),Y:a.Y-offset);
+                return WalkTo(who,id,vacate);
+            }
+            int WalkTo(int who,int actor,(int X,int Y) target)
+            {
+                March(d,who,actor,target);
+                return WalkTicks(actor,Actor(d,who,actor).Speed);
+            }
+            int withdraw=Math.Max(Leave(seat,gun),Leave(1-seat,enemy));
+            Until(d,checked(withdraw+permit.Ticks+2*Duel.Rate),()=>d.OccupiedFixtureGround.Open(entry),
+                "Paid repair did not reopen the crossing after withdrawal");
+            bool OriginalPlates(RidgeMap field)=>field.Open(entry) &&
+                field.BridgeAnchor(entry,0)==map.BridgeAnchor(entry,0) &&
+                field.BridgeAnchor(entry,1)==map.BridgeAnchor(entry,1);
+            int repaired=d.Tick;
+            Require(OriginalPlates(d.OccupiedFixtureGround) && d.View(seat).Stock==repairing.Stock-permit.Alloy,
+                "The repair moved a landing or charged twice");
+            Until(d,RidgeTactics.Phases*cfg.WeatherTicks,()=>d.View(seat).Layout.Open(entry),
+                "The owner never observed the reopened crossing");
+            var opened=ShelterPacket(d,seat);
+            Require(OriginalPlates(opened.Layout) && (opened.Passages[entry].Seen ||
+                opened.Passages[entry].LastSeen>=repaired) && opened.Stock==repairing.Stock-permit.Alloy,
+                $"Missing repaired landing or charge at {d.Tick} (repair {repaired}, seen {opened.Passages[entry].LastSeen})");
+            // Advance onto the far side, then place the rival one original
+            // firing interval farther inland. Do not order opposing hulls
+            // to pass through each other on the narrow deck.
+            int outGun=WalkTo(seat,gun,enemyHere);
+            Until(d,outGun+3*Duel.Rate,()=>At(Actor(d,seat,gun),enemyHere),"Advance gun across reopened deck");
+            var rivalHere=(X:2*enemyHere.X-gunHere.X,Y:enemyHere.Y);
+            int outOther=WalkTo(1-seat,enemy,rivalHere);
+            Until(d,outOther+3*Duel.Rate,()=>At(Actor(d,1-seat,enemy),rivalHere),"Rival return to range on reopened deck");
+            var release=ShelterPacket(d,seat);
             var final=release.Units.Single(c=>c.Crew.Lineage==guard);
             Require(final.Id==guard && final.Crew.Equals(start) && final.Crew.Name(release.Own)==name &&
                 final.EscortId==0 && final.Fire==FirePolicy.Free && d.PassageLocation(guard)==stop &&
                 release.Units.Single(c=>c.Id==load).Cargo==0 && release.Delivered==7,
                 "Repair revived a stopped assignment, changed the crew or lost the delivery");
-            int hq=Own(d,bank,Hull.Base).Id;
-            Order(d,bank,Maneuver.Shelter,guard,hq);
-            Until(d,60*Duel.Rate,()=>d.View(bank).Residents.Any(r=>r.Id==guard),"Garrison after detour");
-            var inside=ShelterPacket(d,bank);
-            Require(inside.Units.All(c=>c.Id!=guard) && inside.Residents.Single(c=>c.Id==guard).Crew.Equals(start)
-                && ShelterPacket(d,1-bank).Residents.All(c=>c.Id!=guard),"Garrison duplicated or exposed crew");
-            Order(d,bank,Maneuver.Evacuate,hq,guard);
+            int hq=Own(d,seat,Hull.Base).Id;
+            Order(d,seat,Maneuver.Shelter,guard,hq);
+            Until(d,60*Duel.Rate,()=>d.View(seat).Residents.Any(r=>r.Id==guard),"Garrison after detour");
+            var inside=ShelterPacket(d,seat);
+            Require(inside.Units.All(c=>c.Id!=guard) && inside.Residents.Single(c=>c.Id==guard && c.Host==hq).Crew.Equals(start)
+                && ShelterPacket(d,1-seat).Residents.All(c=>c.Id!=guard),"Garrison duplicated or exposed crew");
+            Order(d,seat,Maneuver.Evacuate,hq,guard);
             d.Step();
-            var back=ShelterPacket(d,bank);
-            Require(back.Residents.All(c=>c.Id!=guard) && back.Units.Single(c=>c.Id==guard).Crew.Equals(start) &&
-                back.Evacuated==1 && back.Delivered==7,"Evacuation lost the original veteran");
+            var back=ShelterPacket(d,seat);
+            var veteran=back.Units.Single(c=>c.Id==guard);
+            var house=new RidgeSite(back.Units.Single(c=>c.Id==hq));
+            Require(back.Residents.All(c=>c.Id!=guard) && veteran.Crew.Equals(start) &&
+                Enumerable.Range(0,RidgeSite.ExitCount).Any(slot=>
+                    RidgeConvoy.Door(house,Hull.Patrol,slot)==(veteran.X,veteran.Y)) &&
+                back.Evacuated==inside.Evacuated+1 && back.Delivered==7,
+                "Evacuation lost the original veteran or bypassed the physical HQ exits");
             // Send the original carrier back out. This time the gun is on
             // the far bank and the shortest legal route is the repaired span.
             CheckVeteranDeckCenter(d.OccupiedFixtureGround,entry);
-            Order(d,bank,Maneuver.Resupply,load,gun);
-            int packCross=0,supplied=0;
-            for(int i=0;i<budget;i++)
+            Order(d,seat,Maneuver.Resupply,load,gun);
+            int packCross=0,supplied=0,paid=-1;
+            int dispatch=checked(budget+WalkTicks(load,speed)+cfg.PackTicks);
+            for(int i=0;i<dispatch;i++)
             {
                 d.Step();
                 var carrier=d.PassageLocation(load);
+                if(paid<0 && Actor(d,seat,load).AmmoPack==cfg.Magazine)
+                {
+                    paid=d.Tick;
+                    var course=d.OrderedNorth(load);
+                    Require(Duel.CrossesDeck(d.OccupiedFixtureGround,entry,carrier.X,carrier.Y,course),
+                        "The paid carrier was not sent across the repaired span");
+                    dispatch=checked(i+budget+WalkTicks(load,speed));
+                }
                 if(packCross==0 && VeteranAtDeckCenter(d.OccupiedFixtureGround,entry,carrier.X,carrier.Y))
                 {
-                    Require(Actor(d,bank,load).AmmoPack==cfg.Magazine,
+                    Require(Actor(d,seat,load).AmmoPack==cfg.Magazine,
                         $"Carrier reached the repaired deck center without its paid pack at tick {d.Tick}, {carrier}");
                     packCross=d.Tick;
                 }
-                if(i%Duel.Rate==0 && Actor(d,bank,gun).Rounds==cfg.Magazine)
+                if(i%Duel.Rate==0 && Actor(d,seat,gun).Rounds==cfg.Magazine)
                 {
                     supplied=d.Tick;
                     break;
                 }
             }
-            var ready=ShelterPacket(d,bank);
-            Require(packCross>0 && supplied>packCross && ready.Stock==back.Stock-cfg.PackCost &&
+            var ready=ShelterPacket(d,seat);
+            Require(paid>0 && packCross>paid && supplied>packCross && ready.Stock==back.Stock-cfg.PackCost &&
                 ready.Units.Single(c=>c.Id==load).AmmoPack==0,"Missing or duplicated dispatch");
-            Until(d,4*cfg.WeatherTicks,()=>d.View(bank).Units.Any(c=>c.Id==enemy),"No daylight contact");
-            Order(d,bank,Maneuver.Attack,gun,enemy);
+            // A friendly contact can guide pursuit beyond the gun's
+            // own rain-limited sight. Fork here to keep the firing positions
+            // identical for the clear-weather comparison.
+            var armed=ready.Units.Single(c=>c.Id==gun);
+            var rival=ready.Units.Single(c=>c.Id==enemy);
+            Require(armed.Fire==FirePolicy.Hold && armed.Rounds==cfg.Magazine &&
+                At(armed,enemyHere) && At(rival,rivalHere),"The firing pair moved or lost its Hold order");
+            if(fog)
+            {
+                Require(RidgeTactics.Phase(cfg,d.Tick)==1 && !RidgeTargeting.Shot(ready,armed,rival).InReach,
+                    "Expected team contact outside the Heavy's rain-limited reach");
+                var chase=Scenario.Fork(d.Recording!.Capture(),d.Tick,openingTerrain:authority);
+                Order(chase,seat,Maneuver.Attack,gun,enemy);
+                chase.Step();
+                var wet=ShelterPacket(chase,seat);
+                var pursuing=wet.Units.Single(c=>c.Id==gun);
+                Require(pursuing.State==Work.Attack && !At(pursuing,enemyHere) &&
+                    pursuing.Rounds==cfg.Magazine && wet.Stock==ready.Stock &&
+                    Actor(chase,1-seat,enemy).Health==rival.Health &&
+                    wet.Events.All(e=>e.Source!=gun || e.Tick!=chase.Tick),
+                    "An accepted pursuit through rain fired, spent a round or failed to close");
+                Until(d,RidgeTactics.Phases*cfg.WeatherTicks,()=>RidgeTactics.Phase(cfg,d.Tick)==0,
+                    "The weather cycle failed to return to daylight");
+            }
+            var clear=ShelterPacket(d,seat);
+            var still=clear.Units.Single(c=>c.Id==gun);
+            var seen=clear.Units.Single(c=>c.Id==enemy);
+            Require(At(still,enemyHere) && At(seen,rivalHere) && still.Fire==FirePolicy.Hold &&
+                still.Rounds==cfg.Magazine && seen.Health==rival.Health &&
+                RidgeTargeting.Shot(clear,still,seen).InReach,"A clear shot was not available from the original positions");
+            Order(d,seat,Maneuver.Attack,gun,enemy);
             d.Step();
-            var reply=ShelterPacket(d,bank);
-            Require(reply.Events.Count(e=>e.Source==gun && e.Target==enemy && e.Tick==d.Tick)==1 &&
+            var reply=ShelterPacket(d,seat);
+            var hits=reply.Events.Where(e=>e.Source==gun && e.Target==enemy && e.Tick==d.Tick).ToArray();
+            Require(hits.Length==1 && hits[0].Damage>0 && Actor(d,1-seat,enemy).Health==seen.Health-hits[0].Damage &&
                 reply.Units.Single(c=>c.Id==gun).Rounds==cfg.Magazine-1 && reply.Stock==ready.Stock,
                 "No return fire after the single paid dispatch");
-            Console.WriteLine($"PASS {name} bank {bank} fog={fog}, detour cargo/guard ticks {loadCross}/{guardCross}, " +
+            Console.WriteLine($"PASS {name} seat {seat} fog={fog}, detour cargo/guard ticks {loadCross}/{guardCross}, " +
                 $"regroup {arrival}, blind holds {blindHolds}, stalls {stalls}, delivery, evacuation, " +
                 $"paid deck crossing {packCross}, rearmed at {supplied}, return fire {d.Tick}.");
         }
