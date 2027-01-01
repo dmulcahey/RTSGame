@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Crossing
@@ -59,12 +60,88 @@ namespace Crossing
                     .WithRoster(RidgeRoster.Pair(v.Participants[0].Faction,v.Participants[1].Faction,false));
                 if(planner.ScoutChoice(clear,scout,null,sites,out _).Goal!=0 ||
                     !SurveyLeg(clear,scout,ref x,ref y)) return false;
+                ScoutLookoutSides(clear,yard);
                 planner.search.RemoveRange(1,2);
                 planner.Retry(clear,0);
                 planner.observedTick=v.Tick+v.Config.ThinkTicks;
                 if(planner.Destination(clear,scout)!=-1) return false;
                 planner.observedTick+=v.Config.ThinkTicks;
                 return planner.Destination(clear,scout)==0;
+            }
+
+            private static void ScoutLookoutSides(DuelView view,RidgeSite yard)
+            {
+                var map=view.Layout;
+                int pitch=RidgeMap.ReliefPitch;
+                int sight=RidgeAdvance.Sight(view,Hull.Scout);
+                var steps=new (int X,int Y)[] { (-pitch,0),(pitch,0),(0,-pitch),(0,pitch) };
+                var planner=new RidgeOpponent { observedTick=view.Tick };
+                foreach(var goal in Nearest((yard.X,yard.Y),long.MaxValue))
+                {
+                    if(map.Blocked(goal.X,goal.Y)) continue;
+                    planner.search.Clear();
+                    planner.search.Add(new Observation(goal.X,goal.Y));
+                    var west=Scout(-1,out var westLookout);
+                    var east=Scout(1,out var eastLookout);
+                    if(west==null || east==null) continue;
+
+                    // Share the actual prepared row across both sides and
+                    // return to the first side in the same planning cut.
+                    var prepared=new ScoutBatch.Lookout[1];
+                    Check(west,westLookout,prepared);
+                    Check(east,eastLookout,prepared);
+                    Check(west,westLookout,prepared);
+                    return;
+
+                    Contact? Scout(int side,out (int X,int Y) point)
+                    {
+                        Contact At(int x,int y)=>new() { Id=side<0 ? 1 : 2,Kind=Hull.Scout,Seat=view.Seat,
+                            X=x,Y=y,State=Work.Idle,TargetX=x,TargetY=y };
+                        point=planner.Lookout(view,At(goal.X+side*pitch,goal.Y),0,0,out bool blocked);
+                        if(blocked || side*(point.X-goal.X)<=0 ||
+                            !RidgeConvoy.Fits(map,Hull.Scout,point.X,point.Y)) return null;
+                        foreach(var origin in Nearest(point,Squared(sight)))
+                        {
+                            if(origin==point || side*(origin.X-goal.X)<=0 ||
+                                !RidgeConvoy.Clear(map,Hull.Scout,origin.X,origin.Y,point.X,point.Y)) continue;
+                            var scout=At(origin.X,origin.Y);
+                            int x=point.X,y=point.Y;
+                            if(SurveyLeg(view,scout,ref x,ref y) && (x,y)==point) return scout;
+                        }
+                        return null;
+                    }
+
+                    void Check(Contact scout,(int X,int Y) expected,ScoutBatch.Lookout[] sites)
+                    {
+                        var choice=planner.ScoutChoice(view,scout,null,sites,out var order);
+                        if(choice.Goal!=0 || choice.Slot<0 || order.Action!=Maneuver.March ||
+                            order.Unit!=scout.Id || (order.X,order.Y)!=expected)
+                            throw new InvalidOperationException($"{map.Code} seat {view.Seat}: scout {scout.Id} " +
+                                $"reused an opposite lookout; expected {expected}, got ({order.X},{order.Y})");
+                    }
+                }
+                throw new InvalidOperationException($"{map.Code} seat {view.Seat}: missing lawful approaches to both sides of a lookout");
+
+                IEnumerable<(int X,int Y)> Nearest((int X,int Y) centre,long radiusSquared)
+                {
+                    var pending=new SortedSet<(long Distance,int X,int Y)>();
+                    var seen=new HashSet<(int X,int Y)>();
+                    Add(centre.X,centre.Y);
+                    while(pending.Count>0)
+                    {
+                        var next=pending.Min;
+                        pending.Remove(next);
+                        yield return (next.X,next.Y);
+                        foreach(var step in steps) Add(next.X+step.X,next.Y+step.Y);
+                    }
+
+                    void Add(int x,int y)
+                    {
+                        long square=Squared(x-centre.X)+Squared(y-centre.Y);
+                        if(square<=radiusSquared && map.Contains(x,y) && seen.Add((x,y)))
+                            pending.Add((square,x,y));
+                    }
+                }
             }
 
             // Probe a legal apron beyond this district. Do not sweep every
