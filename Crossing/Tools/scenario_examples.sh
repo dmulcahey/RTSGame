@@ -93,6 +93,43 @@ JSON
 "$scenario" record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/produced-solo.rcm" > "$cases/produced-solo.json"
 "$scenario" run "$cases/admin.json" "$cases/solo.rcm" --output "$cases/edited"
 
+# Query the effect of a single ordinary Rally command on the same checkout
+# Solo recording. The original worker position supplies the expected RallyX.
+cat > "$cases/rally.json" <<'JSON'
+{"version":3,"tick":1,"perspective":0,
+ "actors":{"base":{"kind":"Base","seat":0},"worker":{"kind":"Worker","seat":0,"index":0}},
+ "steps":[{"expect":{"view.Tick":1,"base.RallyX":0}},
+          {"remember":{"x":"worker.X","y":"worker.Y"}},
+          {"order":{"action":"Rally","unit":"base","x":"$x","y":"$y"}},
+          {"expect":{"view.Tick":1,"base.RallyX":"$x","base.RallyY":"$y"}}]}
+JSON
+"$scenario" replay "$cases/solo.rcm" --case "$cases/rally.json" > "$cases/rally-opening.json"
+"$scenario" run "$cases/rally.json" "$cases/solo.rcm" --output "$cases/rally"
+set -- "$cases/rally/regressions"/run-*/history.rcm
+test "$#" -eq 1
+test -f "$1"
+rally_history="$1"
+actor="$("$python" -B - "$cases/rally-opening.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    print(json.load(source)["cursor"]["actors"]["base"]["id"])
+PY
+)"
+replay_why() {
+  "$scenario" replay "$rally_history" --why "$actor" --from 1 --at 1 --change first "$@"
+}
+replay_why --seat 0 --field RallyX > "$cases/why-owner.json"
+replay_why --seat 1 --field RallyX > "$cases/why-other-seat.json"
+replay_why --seat 0 --field RallyX --inputs 0 > "$cases/why-before-rally.json"
+if replay_why --seat 0 --field InvalidField > "$cases/why-invalid.json" 2> "$cases/why-invalid.log"; then
+  status=0
+else
+  status=$?
+fi
+printf '{"status":%d}\n' "$status" > "$cases/why-invalid-status.json"
+
 # 6. Pin the original clock result for both regression entrypoints.
 set -- "$cases/first/regressions"/run-*
 test "$#" -eq 1

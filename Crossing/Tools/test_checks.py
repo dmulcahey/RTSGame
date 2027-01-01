@@ -679,6 +679,8 @@ if [[ "$2" == - ]]; then
     printf '%064d' 1 > "$TMPDIR/examples/game.sha256"
     printf '%064d' 2 > "$TMPDIR/examples/produced-watch.sha256"
     printf '%064d' 3 > "$TMPDIR/examples/produced-solo.sha256"
+  elif [[ "$3" == "$TMPDIR/examples/rally-opening.json" ]]; then
+    printf '3\n'
   fi
   exit 0
 fi
@@ -746,11 +748,19 @@ case "$1" in
       fi
     fi;;
   record) printf 'history' > "${!#}";;
+  replay)
+    if [[ "$*" == *"--field InvalidField" ]]; then
+      echo 'Unsupported field'
+      exit 2
+    fi;;
   run)
     if [[ "${!#}" == "$cases/first" ]]; then
       mkdir -p "$cases/first/regressions/run-1"
       echo '{}' > "$cases/first/regressions/run-1/baseline.json"
       if [[ "$fault" == duplicate ]]; then mkdir "$cases/first/regressions/run-2"; fi
+    elif [[ "${!#}" == "$cases/rally" ]]; then
+      mkdir -p "$cases/rally/regressions/run-1"
+      printf 'history' > "$cases/rally/regressions/run-1/history.rcm"
     fi;;
   batch)
     if [[ "${!#}" == branches ]]; then
@@ -810,7 +820,8 @@ esac
                              ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
                 "fixture list list suite suite rules rules local-settings local-settings record batch batch replay "
-                "batch batch run record run run regress batch batch batch --help record record record record "
+                "batch batch run record run replay run replay replay replay replay run regress batch batch batch "
+                "--help record record record record "
                 "verify verify verify verify record verify run replay verify verify verify verify verify verify").split())
             self.assertEqual((work / "archive-trace").read_text().splitlines(), [
                 f"produced-{mode}.rcm {digest:064d}"
@@ -832,9 +843,19 @@ esac
                 {"key": "layout", "args": ["suite", "LAYOUT"]},
                 {"key": "at-89", "args": ["replay", "game.rcm", "--at", "89"]},
             ])
-            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[18])
-            self.assertEqual(calls[21], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
-            self.assertEqual(calls[22], f"batch --retry {cases}/failed/receipt.json --out {cases}/retry-all")
+            cause = f"replay {cases}/rally/regressions/run-1/history.rcm --why 3 --from 1 --at 1 --change first"
+            self.assertEqual(calls[18:24], [
+                f"replay {cases}/solo.rcm --case {cases}/rally.json",
+                f"run {cases}/rally.json {cases}/solo.rcm --output {cases}/rally",
+                f"{cause} --seat 0 --field RallyX",
+                f"{cause} --seat 1 --field RallyX",
+                f"{cause} --seat 0 --field RallyX --inputs 0",
+                f"{cause} --seat 0 --field InvalidField",
+            ])
+            self.assertEqual(checks.runner.read(cases / "why-invalid-status.json"), {"status": 2})
+            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[24])
+            self.assertEqual(calls[27], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
+            self.assertEqual(calls[28], f"batch --retry {cases}/failed/receipt.json --out {cases}/retry-all")
             self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1", "retry-all 1"])
             rows = json.loads((cases / "branches.json").read_text())
             self.assertEqual([r["key"] for r in rows], ["history", "at-89", "west-window", "control", "fresh"])
@@ -1106,6 +1127,56 @@ esac
         self.example_comparison(history, point, "again", comparison)
         with self.assertRaisesRegex(ValueError, "wrong-tick"):
             checks.verify_examples(root)
+
+        # Rally causality and privacy are decided by the current typed output.
+        solo = root / "solo.rcm"
+        solo.write_bytes(b"Synthetic Solo test input")
+        actors = dict(base=dict(id=3, kind="Base", seat=0),
+                      worker=dict(id=5, kind="Worker", seat=0, x=1700))
+        rally = dict(Tick=1, Applied=5, original=dict(Solo=True, Staged=False),
+                     cursor=dict(tick=1, applied=5, last=5, pov=0, actors=actors,
+                                 sourceSha256=checks.scenario.digest(solo)))
+        expected = dict(actor=3, field="RallyX", at=1, change="first")
+        effect = dict(Tick=1, Before=0, After=1700, Phase="Command",
+                      PrecedingOrder=dict(Tick=1, Action="Rally"), ConfirmedCause="Rally")
+        outputs = {
+            "rally-opening": rally,
+            "why-owner": dict(expected, seat=0, result=effect),
+            "why-other-seat": dict(expected, seat=1, result=None),
+            "why-before-rally": dict(expected, seat=0, result=None),
+            "why-invalid-status": {"status": 2},
+        }
+        for name, data in outputs.items():
+            checks.runner.save(root / (name + ".json"), data)
+        invalid = root / "why-invalid.json"
+        invalid.touch()
+        for diagnostic in ("Choose a supported field.\n", "Unrecognized replay field.\n"):
+            (root / "why-invalid.log").write_text(diagnostic)
+            checks.verify_example_why(root)
+        for name, altered, message in (
+            ("rally-opening", dict(rally, cursor=dict(rally["cursor"], sourceSha256="0" * 64)),
+             "Rally opening"),
+            ("why-owner", dict(outputs["why-owner"], actor=4), "why-owner"),
+            ("why-owner", dict(outputs["why-owner"], result=dict(effect, After=1701)), "why-owner"),
+            ("why-owner", dict(outputs["why-owner"], result=dict(effect, Before=False)), "why-owner"),
+            ("why-owner", dict(outputs["why-owner"], result=dict(effect, ConfirmedCause=None)), "why-owner"),
+            ("why-other-seat", dict(outputs["why-other-seat"], result=effect), "why-other-seat"),
+            ("why-before-rally", dict(outputs["why-before-rally"], result=effect), "why-before-rally"),
+            ("why-invalid-status", {"status": 0}, "Invalid replay field"),
+        ):
+            with self.subTest(name=name, message=message):
+                path = root / (name + ".json")
+                checks.runner.save(path, altered)
+                with self.assertRaisesRegex(ValueError, message):
+                    checks.verify_example_why(root)
+                checks.runner.save(path, outputs[name])
+        (root / "why-owner.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            checks.verify_example_why(root)
+        checks.runner.save(root / "why-owner.json", outputs["why-owner"])
+        invalid.write_text("Unexpected result")
+        with self.assertRaisesRegex(ValueError, "Invalid replay field"):
+            checks.verify_example_why(root)
 
     def test_wait_reaches_preparation_and_only_owned_slots(self):
         # Keep deliberate dispatch failures out of the enclosing project's

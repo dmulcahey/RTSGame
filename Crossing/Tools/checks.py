@@ -837,6 +837,7 @@ def verify_example_commands(cases):
                       == ((), [failed_row["error"]]),
                       "Scenario example retry-all changed the intended wrong-tick assertion")
     verify_example_recordings(cases)
+    verify_example_why(cases)
     verify_example_positions(cases)
 
 
@@ -890,6 +891,7 @@ def verify_example_recordings(cases):
         ("check", "clock.json", "game.rcm", 3, 89, 91),
         ("repeat", "clock.json", "game.rcm", 3, 89, 91),
         ("edited", "admin.json", "solo.rcm", 6, 0, 2),
+        ("rally", "rally.json", "solo.rcm", 5, 1, 1),
         ("staged-proof", "staged-subjects.json", "staged.rcm", 3, 15, 15),
     ):
         runs = tuple((cases / name / "regressions").glob("run-*"))
@@ -901,6 +903,11 @@ def verify_example_recordings(cases):
                           and baseline["recording"].lower() == example_digest(run, "original.rcm") == example_digest(cases, source)
                           and baseline["history"].lower() == example_digest(run, "history.rcm"),
                           f"Scenario example run changed inputs or output: {name}")
+        if name == "rally":
+            evidence = baseline["evidence"]
+            workspace.require(evidence["Solo"] is True and evidence["Staged"] is False
+                              and evidence["InputCount"] == 1,
+                              "Rally replay requires one ordinary Solo command")
         if name == "first":
             prior = baseline
         if name in {"check", "repeat"}:
@@ -909,6 +916,36 @@ def verify_example_recordings(cases):
                               and {key: value for key, value in baseline.items() if key != "replay"}
                               == {key: value for key, value in prior.items() if key != "replay"},
                               f"Scenario example run failed its original clock regression: {name}")
+
+
+def verify_example_why(cases):
+    opening = example_json(cases, "rally-opening.json")
+    cursor = opening["cursor"]
+    base, worker = (cursor["actors"][name] for name in ("base", "worker"))
+    actor, x = base["id"], worker["x"]
+    workspace.require(opening["original"]["Solo"] is True and opening["original"]["Staged"] is False
+                      and cursor["sourceSha256"] == example_digest(cases, "solo.rcm")
+                      and opening["Applied"] == cursor["applied"] == cursor["last"]
+                      and (opening["Tick"], cursor["tick"], cursor["pov"], base["kind"], base["seat"],
+                           worker["kind"], worker["seat"]) == (1, 1, 0, "Base", 0, "Worker", 0)
+                      and type(actor) is int and actor > 0 and type(x) is int and x != 0,
+                      "Wrong Solo Rally opening cursor or actors")
+    expected = dict(actor=actor, field="RallyX", at=1, change="first")
+    effect = dict(Tick=1, Before=0, After=x, Phase="Command",
+                  PrecedingOrder=dict(Tick=1, Action="Rally"), ConfirmedCause="Rally")
+    for name, seat, change in (("why-owner", 0, effect), ("why-other-seat", 1, None),
+                               ("why-before-rally", 0, None)):
+        result = example_json(cases, name + ".json")
+        workspace.require(result == dict(expected, seat=seat, result=change)
+                          and all(type(result[key]) is int for key in ("seat", "actor", "at"))
+                          and (change is None or (
+                              all(type(result["result"][key]) is int for key in ("Tick", "Before", "After"))
+                              and type(result["result"]["PrecedingOrder"]["Tick"]) is int)),
+                          f"Wrong RallyX replay observation: {name}")
+    refusal = example_json(cases, "why-invalid-status.json")
+    workspace.require(refusal == {"status": 2} and type(refusal["status"]) is int
+                      and not workspace.input_path(cases, "why-invalid.json").read_bytes(),
+                      "Invalid replay field did not refuse without an observation")
 
 
 def verify_example_positions(cases):
