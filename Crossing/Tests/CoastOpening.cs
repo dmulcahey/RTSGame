@@ -690,28 +690,67 @@ namespace Crossing
             int pad=v.HomePad;
             var guards=v.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).ToArray();
             var lead=guards[1];
+            var homeGuards=guards.Where(c=>c.Id!=lead.Id && map.InHomeland(pad,c.X,c.Y)).ToArray();
+            Require(homeGuards.Length>=2,$"{map.Code}: missing two home patrols for the retry");
+            var closed=map.WithPassages(map.OpenMask.Except(map.PublicMask));
+            bool SurvivesDeckLoss(Contact rider,IEnumerable<(int X,int Y)> route)
+            {
+                var from=(rider.X,rider.Y);
+                foreach(var to in route)
+                {
+                    if(!RidgeConvoy.Clear(closed,rider.Kind,from.X,from.Y,to.X,to.Y)) return false;
+                    from=to;
+                }
+                return true;
+            }
+            int wall=map.Scale.Wall(Hull.Patrol)+1;
             var islands=map.Coast.Islands.ToArray()
-                .Select(a=>(X:(a.L+a.R)/2,Y:(a.T+a.B)/2))
-                .Where(q=>game.OpenForStage(lead.Id,q.X,q.Y) &&
-                    map.Coast.Disconnected(q.X,q.Y,lead.X,lead.Y) && RidgeConvoy.Fits(map,Hull.Patrol,q.X,q.Y))
+                .Where(a=>a.R-a.L>=2*wall && a.B-a.T>=2*wall)
                 .ToArray();
-            foreach(var p in map.Coast.Beaches(lead.X,lead.Y,false)
+            // Project from the islands as well as the opening. The nearest
+            // usable ramp and the nearest fitting island stand may both
+            // fall between the survey's regularly sampled positions.
+            var ramps=map.Coast.Beaches(lead.X,lead.Y,false)
+                .Concat(islands.SelectMany(a=>map.Coast.Beaches((a.L+a.R)/2,(a.T+a.B)/2,false)))
+                .DistinctBy(p=>(p.X,p.Y,p.Region));
+            foreach(var p in ramps
                 .OrderBy(p=>Battlefield.Length(lead.X-p.Landing.X,lead.Y-p.Landing.Y)))
             {
                 var wet=p.LandingBerth;
                 var lip=p.Landing;
-                if(!map.MainlandAccess(pad,lip.X,lip.Y) || !RidgeFleet.TryLanding(map,p.X,p.Y,out _) ||
+                if(map.Coast.Island(lip.X,lip.Y) || !RidgeFleet.TryLanding(map,p.X,p.Y,out _) ||
                     !RidgeFleet.TryRamp(map,wet.X,wet.Y,out var rampSite) || rampSite.Landing!=lip ||
                     !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y)) continue;
                 double Range(int x,int y)=>Battlefield.Length(x-wet.X,y-wet.Y);
                 double closest=guards.Where(c=>c.Id!=lead.Id).Min(c=>Range(c.X,c.Y));
-                var island=islands.FirstOrDefault(q=>!map.InHomeland(pad,q.X,q.Y) && Range(q.X,q.Y)<closest &&
-                    map.Coast.Disconnected(q.X,q.Y,lip.X,lip.Y));
-                if(island==default) continue;
+                var island=(from a in islands
+                    let x=Math.Clamp(wet.X,a.L+wall,a.R-wall)
+                    let y=Math.Clamp(wet.Y,a.T+wall,a.B-wall)
+                    let midX=(a.L+a.R)/2
+                    let midY=(a.T+a.B)/2
+                    from q in new[] { (X:x,Y:y),(X:midX,Y:y),(X:x,Y:midY),(X:midX,Y:midY) }
+                    where Range(q.X,q.Y)<closest && !map.InHomeland(pad,q.X,q.Y) &&
+                        map.Coast.Disconnected(q.X,q.Y,lip.X,lip.Y) &&
+                        RidgeConvoy.Fits(map,Hull.Patrol,q.X,q.Y) && game.OpenForStage(lead.Id,q.X,q.Y)
+                    select ((int X,int Y)?)q).FirstOrDefault();
+                if(island is not { } isolated) continue;
+                // The closest eligible Patrol makes the real walk. The
+                // simulated refusal only needs a second route on the
+                // reported chart, as checked by the independent retry.
+                var preferred=homeGuards.OrderBy(c=>Range(c.X,c.Y)).First();
+                if(Duel.FieldRoute(preferred.X,preferred.Y,lip.X,lip.Y,map,preferred.Kind)==null) continue;
+                int step=map.Scale.Gap(Hull.Patrol,Hull.Patrol)/2;
+                var near=(from offset in new[] { (In:step,Across:0),(In:step,Across:step),
+                        (In:step,Across:-step),(In:0,Across:step),(In:0,Across:-step) }
+                    let q=p.At(-p.Step-offset.In,offset.Across)
+                    where q!=lip && game.OpenForStage(preferred.Id,q.X,q.Y) &&
+                        RidgeConvoy.Clear(closed,Hull.Patrol,q.X,q.Y,lip.X,lip.Y)
+                    select ((int X,int Y)?)q).FirstOrDefault();
+                if(near is not { } pickup) continue;
                 Console.WriteLine($"Ferry {map.Code} {seat} ramp={lip} island={island} rejected={lead.Id}");
-                Require(Duel.FieldRoute(island.X,island.Y,lip.X,lip.Y,map,Hull.Patrol)==null,
+                Require(Duel.FieldRoute(isolated.X,isolated.Y,lip.X,lip.Y,map,Hull.Patrol)==null,
                     "Isolated patrol has a route to the boarding lip");
-                game.StageReach(lead.Id,island);
+                game.StageReach(lead.Id,isolated);
                 int ship=game.StageEstuary(seat,Hull.Ferry,wet);
                 int Board(Duel match)
                 {
@@ -755,23 +794,68 @@ namespace Crossing
                 Require(!map.PublicMask.IsEmpty && game.PhysicalSpanMask.IsEmpty && intact.PhysicalSpanMask==map.PublicMask,
                     "Missing real bridge contrast for the ferry");
                 int passenger=Board(game);
+                Require(passenger==preferred.Id,"The ferry chose a different rider than the verified walk");
                 Require(Board(intact)==passenger && game.View(seat).Layout.OpenMask==map.PublicMask &&
                     game.OrderedNorth(passenger).SequenceEqual(intact.OrderedNorth(passenger)) &&
                     SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(intact.View(seat))),
                     "Hidden deck loss disclosed by embarkation");
-                int walk=OrderedTravelTicks(game,seat,passenger,lip);
-                int ramp=RidgeGangway.OpenTicks+Duel.Rate+
-                    (int)Math.Ceiling((double)RidgeGangway.Length(v.Own,0,map.Scale)*Duel.Rate/lead.Speed);
-                int turns=game.OrderedNorth(passenger).Length;
-                Advance(game,walk);
-                Until(game,turns+cfg.ThinkTicks+ramp,
-                    ()=>game.View(seat).Residents.Any(g=>g.Id==passenger && g.Host==ship && g.Ramp==0),
-                    "Alternate patrol missed its ferry");
-                Require(!game.View(1-seat).Residents.Any(c=>c.Id==passenger),"Passenger manifest leaked");
-                Console.WriteLine($"PASS alternate patrol {passenger} boarded at {game.Tick}, intact and hidden loss agree");
+                bool Finish(Duel match,bool allowsHold)
+                {
+                    var start=Actor(match,seat,passenger);
+                    int travel=OrderedTravelTicks(match,seat,passenger,lip);
+                    int ramp=RidgeGangway.OpenTicks+Duel.Rate+
+                        (int)Math.Ceiling((double)RidgeGangway.Length(v.Own,0,map.Scale)*Duel.Rate/start.Speed);
+                    int grace=match.OrderedNorth(passenger).Length+cfg.ThinkTicks+ramp;
+                    int arrival=match.Tick+travel;
+                    bool aboard=false;
+                    Until(match,travel+grace,()=>
+                    {
+                        if(match.Tick<arrival && match.Tick%Duel.Rate!=0) return false;
+                        var poll=new Duel.ScenarioPoll(match,seat);
+                        if(poll.Actor(passenger) is not { } crew)
+                            return aboard=poll.View.Residents.Any(g=>g.Id==passenger && g.Host==ship && g.Ramp==0);
+                        if(crew.BoardingId==ship) return false;
+                        Require(allowsHold && crew.State==Work.Idle && crew.RouteHeld &&
+                            crew.Standby==Standby.Unsafe && !At(crew,(start.X,start.Y)) && !At(crew,lip),
+                            $"Unexpected boarding interruption at {match.Tick} {crew.State}/{crew.Standby} ({crew.X},{crew.Y})");
+                        return true;
+                    },"Alternate patrol missed its ferry");
+                    Require(!match.View(1-seat).Residents.Any(c=>c.Id==passenger),"Passenger manifest leaked");
+                    return aboard;
+                }
+                bool usesCutDeck=!SurvivesDeckLoss(Actor(game,seat,passenger),game.OrderedNorth(passenger));
+                var accepted=usesCutDeck ? game.Recording!.Capture() : null;
+                if(!Finish(game,usesCutDeck))
+                {
+                    // Keep the full opening: the real hidden loss stopped the
+                    // march. Verify the same claim in a separate restored
+                    // cut from a dry approach to this exact ramp.
+                    Console.WriteLine($"PASS {map.Code} boarding patrol {passenger} held after reaching the hidden loss at {game.Tick}");
+                    var local=Scenario.Fork(accepted!,accepted!.EndTick);
+                    Require(local.PhysicalSpanMask.IsEmpty && Actor(local,seat,passenger).BoardingId==ship &&
+                        At(Actor(local,seat,ship),wet),"Wrong restored ferry or passage state");
+                    local.StageReach(passenger,pickup);
+                    int issued=0;
+                    Duel.PlanHarbour(local.View(seat),false,(owner,o)=>
+                    {
+                        Require(owner==seat && o.Action==Maneuver.Shelter && o.Unit==passenger &&
+                            o.X==ship && issued==0,"Planner did not choose the original patrol and ferry at the local pickup");
+                        if(!local.Apply(owner,o)) return false;
+                        issued++;
+                        return true;
+                    });
+                    var ready=Actor(local,seat,passenger);
+                    Require(issued==1 && At(ready,pickup) && ready.BoardingId==ship &&
+                        ready.Standby==Standby.Ready && local.OrderedNorth(passenger).Length>0 &&
+                        SurvivesDeckLoss(ready,local.OrderedNorth(passenger)),"No valid local boarding walk or reservation");
+                    Require(Finish(local,false),"Restored local patrol did not board");
+                    Console.WriteLine($"PASS alternate patrol {passenger} boarded ferry {ship} from a restored local approach at {local.Tick}");
+                }
+                else Console.WriteLine($"PASS alternate patrol {passenger} boarded at {game.Tick}, intact and hidden loss agree");
                 return;
             }
-            throw new InvalidOperationException($"{map.Code}: missing an isolated patrol nearer the ramp ({islands.Length} sites)");
+            throw new InvalidOperationException(
+                $"{map.Code}: no ramp with a closer isolated patrol, an opening route and a clear local pickup ({islands.Length} island sites)");
         }
 
         // Occupied 68231W. The second crew exhausted its search at five
