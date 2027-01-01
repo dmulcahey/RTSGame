@@ -504,6 +504,8 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(plan["unclassified"], [])
 
     def test_changed_paths_refuse_invalid_inputs_and_modes(self):
+        import checkout_checks
+
         opts = checks.options(["targeted", "B"])
         with self.assertRaisesRegex(ValueError, "trusted helper"):
             checks.dispatch(opts, dict(inventory=self.items, selected=self.choose("targeted", "B")))
@@ -515,6 +517,39 @@ class Dispatch(unittest.TestCase):
                          ["targeted", "--audit-selection", "run"], ["full", "--changed", "x", "--audit-selection", "run"]):
                 with self.assertRaises(SystemExit):
                     checks.options(args)
+        self.addCleanup(os.umask, os.umask(0o077))
+        run = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "run"
+        checkout_args = ["checkout_checks", "affected", "--revision", "a" * 40, "--run-dir", str(run)]
+        for paths, reason in (
+                (("Crossing/Tests/NetworkChecks.cs", "Tests/NetworkChecks.cs"), "Duplicate changed path"),
+                (("../Tests/NetworkChecks.cs",), "Unsafe path"),
+                (("design/private.md",), "private review owner")):
+            flags = [arg for path in paths for arg in ("--changed", path)]
+            with self.subTest(paths=paths), patch.object(checks.isolation, "producer") as producer, \
+                    patch.object(sys, "argv", checkout_args + flags), \
+                    patch.object(checkout_checks, "checkout") as prepare:
+                with self.assertRaisesRegex(ValueError, reason):
+                    checks.main(["targeted", *flags])
+                with self.assertRaisesRegex(ValueError, reason):
+                    checkout_checks.main()
+                producer.assert_not_called()
+                prepare.assert_not_called()
+                self.assertFalse(run.exists())
+
+        # Root and Crossing copies are distinct; both entry points must
+        # reach dispatch without rewriting the caller's path spellings.
+        valid = ["README.md", "Crossing/README.md", "Crossing/Tools/affected.py"]
+        flags = [arg for path in valid for arg in ("--changed", path)]
+        with patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(checks, "_dispatch", return_value=0) as dispatch:
+            self.assertEqual(checks.main(["targeted", *flags]), 0)
+            self.assertEqual(dispatch.call_args.args[0].changed, valid)
+        with patch.object(sys, "argv", checkout_args + flags), \
+                patch.object(checkout_checks, "checkout", side_effect=RuntimeError("checkout reached")) as prepare:
+            with self.assertRaisesRegex(RuntimeError, "checkout reached"):
+                checkout_checks.main()
+            self.assertEqual(prepare.call_args.args[0].changed, valid)
+        self.assertEqual(checks.affected.changed_paths(valid), [*valid[:2], "Tools/affected.py"])
 
     def test_match_against_full_and_detect_omitted_failures(self):
         inventory = {k: dict(provider="shell") for k in ("one.sh", "two.sh", "three.sh")}

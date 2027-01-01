@@ -97,13 +97,20 @@ class Routing(unittest.TestCase):
                      "Tests/ScenarioPreparationOperationCatalogue.g.cs", "Tests/ScenarioSemanticSetup.cs",
                      "Tools/preparation_source.py", "Tests/RidgeShelterChecks.cs"):
             with self.subTest(preparation=path):
-                plan = affected.selection(["Crossing/" + path], {}, runtime)
-                self.assertLessEqual(required, set(plan["checks"]))
+                available = runtime
+                expected = required
                 if path.endswith("RidgeShelterChecks.cs"):
-                    self.assertIn("boundary", plan["areas"])
-                for name in required:
+                    available = runtime | {"DUEL_MANAGED": dict(provider="managed")}
+                    expected = required | {"DUEL_MANAGED"}
+                plan = affected.selection(["Crossing/" + path], {}, available)
+                self.assertLessEqual(expected, set(plan["checks"]))
+                if path.endswith("RidgeShelterChecks.cs"):
+                    self.assertEqual(plan["areas"], ["preparation", "test sources"])
+                    self.assertEqual(plan["official"], ["DUEL_MANAGED"])
+                    self.assertFalse(plan["unclassified"])
+                for name in expected:
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
-                        affected.selection([path], {}, {k: v for k, v in runtime.items() if k != name})
+                        affected.selection([path], {}, {k: v for k, v in available.items() if k != name})
         generators = {"Tools/test_generate_preparation_markers.py", "Tools/test_generate_preparation_partitions.py"}
         converter = "Tools/test_convert_preparation.py"
         for path, consumers in (
@@ -237,6 +244,48 @@ class Routing(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"Missing affected providers:.*{missing}"):
                     affected.selection([changed], capabilities,
                                        {key: row for key, row in catalogue.items() if key != missing})
+
+    def test_csharp_producers_route_to_reviewed_providers(self):
+        index = json.loads((ROOT / "Crossing/Tools/checkout_inventory.json").read_bytes())
+        items = index["inventory"]
+        native = {"FRONTIER", "RIDGE_FOCUS", "SITING_HOST", "TRAIL_HOST"}
+        network = native | {"NETWORK", "RIDGE_SCENARIOS"}
+        lint = {"Tools/test_multiplayer.py"}
+        plans = {
+            "CoastExpedition": {"COAST_EXPEDITION", "RIDGE_OPENINGS"} | network | lint,
+            "NetworkChecks": network | {"SIGHT_SHOT"} | lint,
+            "ScenarioCase": {"SCENARIOS", "SCENARIO_LIMITS", "SYNTHETIC_INPUT", "scenario-examples"} | network | lint,
+            "ScenarioCommand": {"scenario-examples", "ROSTER_TOOLS"} | lint,
+        }
+        for name, required in plans.items():
+            path = f"Crossing/Tests/{name}.cs"
+            with self.subTest(producer=name):
+                plan = affected.selection([path], {}, items)
+                self.assertEqual(plan["areas"], ["test sources"])
+                self.assertFalse(plan["unclassified"])
+                self.assertEqual(set(plan["checks"]), required)
+                self.assertEqual(set(plan["official"]), required & {"NETWORK"})
+                self.assertEqual(set(affected.authorized_checks(plan, items, "local", False)),
+                                 required - native - {"NETWORK"})
+                self.assertEqual(set(affected.authorized_checks(plan, items, "local", True)),
+                                 required - {"NETWORK"})
+                for missing in required:
+                    with self.assertRaisesRegex(ValueError, f"Missing affected providers:.*{missing}"):
+                        affected.selection([path], {}, {key: row for key, row in items.items() if key != missing})
+        changed = [f"Crossing/Tests/{name}.cs" for name in plans]
+        mixed = affected.selection([*changed, "Crossing/Tools/affected.py"], {}, items)
+        expected = set().union(*plans.values(), {"Tools/test_checks.py", "Tools/test_affected.py", "Tools/test_scenario.py"})
+        self.assertEqual(mixed["areas"], ["routing", "test sources"])
+        self.assertEqual(mixed["checks"], [key for key in items if key in expected])
+        self.assertFalse(mixed["unclassified"])
+        unknown = affected.selection([*changed, "Tests/UnknownCase.cs"], {}, items)
+        self.assertEqual(unknown["unclassified"], ["Tests/UnknownCase.cs"])
+        self.assertEqual(set(unknown["checks"]), set().union(*plans.values(), {"Tools/test_scenario.py"}))
+        self.assertIn("Trace consumers of unclassified inputs", " ".join(unknown["followup"]))
+        index["managedRoutes"] = [row for row in index["managedRoutes"] if not row[3].endswith("/TransportChecks.cs")]
+        with patch.object(affected.scenario, "scenario_source_index", return_value=json.dumps(index).encode()):
+            with self.assertRaisesRegex(ValueError, "Unbound test helper consumer: Tests/TransportChecks.cs"):
+                affected.selection(["Tests/NetworkChecks.cs", "Tests/TransportChecks.cs"], {}, items)
 
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):

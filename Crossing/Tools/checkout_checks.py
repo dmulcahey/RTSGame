@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 
+import affected
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, observed_target_case,
@@ -1881,6 +1882,8 @@ def main():
     opts = parser.parse_args()
     workspace.require(bool(opts.changed) == (opts.mode == "affected"),
                       "Only affected requires one or more --changed paths")
+    if opts.changed:
+        affected.changed_paths(opts.changed)
     workspace.require(len(opts.editor_role) == len(set(opts.editor_role))
                       and (not opts.editor_role or opts.mode in {"discover", "editor", "portable"})
                       and (opts.mode != "editor" or len(opts.editor_role) == 1),
@@ -1945,7 +1948,7 @@ def main():
         if opts.mode == "affected":
             args = ["targeted", *native_arg]
             for path in opts.changed:
-                args += ["--changed", workspace.relative(path)]
+                args += ["--changed", path]
         elif opts.mode == "quick":
             args = ["quick", *native_arg]
         else:

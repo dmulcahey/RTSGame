@@ -74,6 +74,13 @@ CODEC_FORMATS = {
     "Assets/Core/MatchStream.cs", "Assets/Core/MatchFile.cs", "Assets/Core/OpponentState.cs",
     "Assets/Core/MatchChain.cs", "Server/HostRecordings.cs", "Native/PrivateMatch.c",
 }
+# These test helpers are called from a different case source than the one
+# that defines them. Resolve both sources through the same checkout inventory.
+CASE_CONSUMERS = {
+    "Tests/CoastExpedition.cs": ("Tests/NetworkChecks.cs",),  # Battlefield.ClosedPatrolPocket
+    "Tests/NetworkChecks.cs": ("Tests/TransportChecks.cs",),  # NetworkChecks.FiringLane
+    "Tests/ScenarioCase.cs": ("Tests/ScenarioCaseChecks.cs", "Tests/NetworkChecks.cs"),  # Run, VerifySynthetic, OpenOccupied
+}
 
 
 def repository_key(provider):
@@ -306,7 +313,43 @@ def boundary_checks(path, items):
     return direct | {"Tools/test_checks.py", "Tools/test_workflow.py"}, (), True
 
 
-def selection(changed, capabilities, items):
+def test_source_routes(paths):
+    sources = {path for path in paths if path.startswith("Tests/") and path.endswith(".cs")}
+    if not sources:
+        return {}, []
+    consumers = {path: CASE_CONSUMERS.get(path, ()) for path in sources}
+    dependents = {dependent for group in consumers.values() for dependent in group}
+    relevant = sources | dependents
+    catalogue = json.loads(scenario.scenario_source_index(), object_pairs_hook=workspace.unique)
+    if (catalogue.get("managedRouteColumns") !=
+            ["originalId", "provider", "originalOwner", "sourceFile", "admission", "referenceIfSameInputs"]
+            or catalogue.get("nonSuiteRouteColumns") != ["originalId", "sourceFile", "owner", "admission", "binding"]):
+        raise ValueError("Unknown checkout test source route format")
+    providers = {path: set() for path in relevant}
+    followup = []
+    for _, provider, _, source, _, _ in catalogue["managedRoutes"]:
+        path = source.removeprefix("Crossing/")
+        if path in relevant:
+            providers[path].add(provider)
+    for route, source, _, _, binding in catalogue["nonSuiteRoutes"]:
+        path = source.removeprefix("Crossing/")
+        if path in relevant:
+            if "provider" in binding:
+                providers[path].add(binding["provider"])
+            else:
+                followup.append(f"{route}: {binding.get('held') or binding['blocked']}")
+    for fixture in catalogue["checkoutRecordingInputs"].values():
+        path = fixture["producer"].removeprefix("Crossing/")
+        if path in relevant:
+            providers[path].update(fixture["readers"])
+    for dependent in sorted(dependents):
+        if not providers[dependent]:
+            raise ValueError(f"Unbound test helper consumer: {dependent}")
+    return {path: providers[path].union(*(providers[consumer] for consumer in group))
+            for path, group in consumers.items()}, followup
+
+
+def changed_paths(changed):
     if not changed:
         raise ValueError("Missing changed paths")
     # Root and project guides and filters can change independently.
@@ -321,10 +364,21 @@ def selection(changed, capabilities, items):
         raise ValueError("Duplicate changed path")
     if any(path == "design" or path.startswith("design/") for path in paths):
         raise ValueError("Use the private review owner. These inputs have no verified public workspace identity.")
+    return paths
 
+
+def selection(changed, capabilities, items):
+    paths = changed_paths(changed)
+    source_routes, needs = test_source_routes(paths)
     by_area = {}
     for path in paths:
-        by_area.setdefault(owner(path) or "boundary", []).append(path)
+        area = owner(path)
+        if area:
+            by_area.setdefault(area, []).append(path)
+        if source_routes.get(path):
+            by_area.setdefault("test sources", []).append(path)
+        elif not area:
+            by_area.setdefault("boundary", []).append(path)
     # A helper still owns its gameplay checks when the compiler also
     # consumes its exact signature. Read the same catalogue as the adapter.
     if any(p.startswith("Tests/") and p.endswith(".cs") for p in paths):
@@ -332,8 +386,11 @@ def selection(changed, capabilities, items):
         helpers = {op["signature"]["path"].removeprefix("Crossing/") for op in load(PROJECT / OPERATIONS)}
         for helper in sorted(helpers.intersection(paths)):
             by_area.setdefault("preparation", []).append(helper)
-    required, tags, needs, unclassified = set(), {}, [], []
+    required, tags, unclassified = set(), {}, []
     for area, owned_paths in sorted(by_area.items()):
+        if area == "test sources":
+            required.update(provider for path in owned_paths for provider in source_routes[path])
+            continue
         if area == "boundary":
             for path in owned_paths:
                 checks, roles, unresolved = boundary_checks(path, items)

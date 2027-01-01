@@ -571,6 +571,7 @@ def options(argv):
             opts.changed = runner.read(opts.audit_selection / "plan.json")["affected"]["changed"]
         if not isinstance(opts.changed, list) or not opts.changed:
             raise ValueError("Missing changed paths")
+        affected.changed_paths(opts.changed)
     return opts
 
 
