@@ -42,12 +42,12 @@ namespace Crossing
             item.Accepted && item.Order.Unit == actor &&
             (PlanRow.Allowed(item.Order.Action) || item.Order.Action is Maneuver.TuneActor or Maneuver.FoundHome);
 
-        internal static Difference? First(RecordedMatch source, Action<Duel> configure)
+        internal static Difference? First(RecordedMatch source, Action<Duel> configure, RidgeMap? terrain = null)
         {
             // This diagnostic compares every operation. A normal replay can
             // pass all recorded marks after a later order repairs a transient.
-            var expected = source.Open(source.StartTick, 0);
-            var actual = source.Open(source.StartTick, 0);
+            var expected = Open(source, source.StartTick, 0, terrain);
+            var actual = Open(source, source.StartTick, 0, terrain);
             configure(actual.Game);
             while (expected.Tick < source.EndTick || expected.Applied < source.InputCount)
             {
@@ -64,8 +64,9 @@ namespace Crossing
                 var observed = actual.Game.SaveState();
                 if (expected.Game.SaveState().AsSpan().SequenceEqual(observed)) continue;
 
-                source.Verify(); // Reject a broken control before attribution.
-                var (phase, field) = Locate(source, configure, tick, applied, end, count);
+                // Reject a broken control before attribution.
+                Scenario.VerifyHistory(source, null, terrain);
+                var (phase, field) = Locate(source, configure, tick, applied, end, count, terrain);
                 // For a simulation step the most recent accepted actor order is
                 // context only. A matching actor ID does not establish causality.
                 int? related = input ? applied : null;
@@ -76,24 +77,29 @@ namespace Crossing
                     if (Addresses(item, field.Actor)) related = i;
                 }
                 return new Difference(end, count, phase, field, related,
-                    Reduce(source, configure, related ?? applied, end, count, observed));
+                    Reduce(source, configure, related ?? applied, end, count, observed, terrain));
             }
             return null;
         }
 
+        // Restore each cursor separately. The checkpoint reader validates
+        // the shared ground against this recording before restoring its world.
+        private static MatchCursor Open(RecordedMatch source, int tick, int applied, RidgeMap? terrain) =>
+            source.Timeline.Open(source.Timeline.At(tick, applied), terrain);
+
         // Bisect the removable input prefix. Keep a cut only when replaying the
         // window reproduces the same bad bytes. Never drop the related command.
         private static RecordedMatch Reduce(RecordedMatch source, Action<Duel> configure, int limit,
-            int tick, int count, byte[] failed)
+            int tick, int count, byte[] failed, RidgeMap? terrain)
         {
             int lo = 0, hi = limit + 1;
-            var clip = source.Window(source.StartTick, tick, 0, count);
+            var clip = source.Window(source.StartTick, tick, terrain, 0, count);
             while (hi - lo > 1)
             {
                 int mid = lo + (hi - lo) / 2;
                 int from = mid < count ? source.Input(mid).Tick : tick - 1;
-                var test = source.Window(from, tick, mid, count);
-                var cursor = test.Open(from, 0);
+                var test = source.Window(from, tick, terrain, mid, count);
+                var cursor = Open(test, from, 0, terrain);
                 try { Replay(test, cursor, configure, tick, test.InputCount); }
                 catch (InvalidDataException) when (cursor.Tick == tick && cursor.Applied == test.InputCount)
                 {
@@ -108,10 +114,10 @@ namespace Crossing
         // A boundary observes the phase that just finished. Retain only hashes
         // for one operation, then revisit the mismatching boundary for its fields.
         private static (RidgePhase, Field) Locate(RecordedMatch source, Action<Duel> configure,
-            int tick, int applied, int end, int count)
+            int tick, int applied, int end, int count, RidgeMap? terrain)
         {
-            var reference = source.Open(tick, applied);
-            var trial = source.Open(source.StartTick, 0);
+            var reference = Open(source, tick, applied, terrain);
+            var trial = Open(source, source.StartTick, 0, terrain);
             Replay(source, trial, configure, tick, applied);
             var phases = new Queue<(RidgePhase Next, byte[] Hash)>();
             reference.Game.PhaseChanged += next =>
@@ -129,7 +135,7 @@ namespace Crossing
                 }
                 if (point.Hash.AsSpan().SequenceEqual(MatchRecording.Fingerprint(trial.Game.PhaseBytes())))
                 { phase = next; return; }
-                var prior = source.Open(tick, applied);
+                var prior = Open(source, tick, applied, terrain);
                 prior.Game.PhaseChanged += boundary =>
                 {
                     if (boundary == next) field = prior.Game.FirstDifference(trial.Game);

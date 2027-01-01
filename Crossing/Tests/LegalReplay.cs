@@ -14,12 +14,12 @@ namespace Crossing
         internal sealed record Signature(string Assertion, int Tick, RidgePhase Phase,
             ReplayDivergence.Field Field, MatchInput Context);
         internal sealed record Finding(Signature Key, int Applied, int Related, RecordedMatch? Window = null);
-        internal sealed record Trial(int Seed, RecordedMatch Match, Func<RecordedMatch, Finding?> Probe);
+        internal sealed record Trial(int Seed, RecordedMatch Match, RidgeMap Terrain, Func<RecordedMatch, Finding?> Probe);
         internal sealed record Case(Trial Source, Finding Failure, RecordedMatch Reduced, string Folder);
 
-        internal static Finding? Difference(RecordedMatch match, Action<Duel> configure)
+        internal static Finding? Difference(RecordedMatch match, Action<Duel> configure, RidgeMap? terrain = null)
         {
-            var diff = ReplayDivergence.First(match, configure);
+            var diff = ReplayDivergence.First(match, configure, terrain);
             if (diff == null) return null;
             int input = diff.RelatedInput ?? throw new InvalidDataException("No related order to reduce.");
             return new Finding(new Signature("replay", diff.Tick, diff.Phase, diff.Field, match.Input(input)),
@@ -32,10 +32,10 @@ namespace Crossing
 
         // Reissue through the authority. Refused orders, injected fixtures,
         // controller state and held steps cannot be silently edited or skipped.
-        internal static RecordedMatch? Reissue(RecordedMatch source, IEnumerable<MatchInput> orders)
+        internal static RecordedMatch? Reissue(RecordedMatch source, IEnumerable<MatchInput> orders, RidgeMap? terrain = null)
         {
             if (!Eligible(source)) return null;
-            var game = source.Fork(source.StartTick, 0);
+            var game = source.Timeline.Open(source.Timeline.At(source.StartTick, 0), terrain).VerifiedGame;
             using var capture = game.Record(source.SnapshotEvery, source.FingerprintEvery, seed: source.Seed);
             bool Reach(int tick)
             {
@@ -53,7 +53,7 @@ namespace Crossing
                     !game.Apply(item.Seat, item.Order)) return null;
             if (!Reach(source.EndTick)) return null;
             var result = capture.Capture();
-            result.Verify();
+            Scenario.VerifyHistory(result, null, terrain);
             return result;
         }
 
@@ -70,7 +70,7 @@ namespace Crossing
             // Do not claim a global minimum or edit the opening checkpoint.
             for (int i = best.InputCount - 1; i >= 0; i--)
             {
-                var cut = Reissue(best, best.Inputs.Where((_, j) => j != i));
+                var cut = Reissue(best, best.Inputs.Where((_, j) => j != i), trial.Terrain);
                 if (cut != null && Eligible(cut) && trial.Probe(cut)?.Key == failure.Key) best = cut;
             }
             return best;
@@ -85,7 +85,7 @@ namespace Crossing
             {
                 if (!Eligible(trial.Match))
                     throw new InvalidDataException("Expected a bounded legal player branch.");
-                trial.Match.Verify();
+                Scenario.VerifyHistory(trial.Match, null, trial.Terrain);
                 if (trial.Probe(trial.Match) is Finding fault) failures.Add((trial, fault));
             }
             var cases = new List<Case>();
@@ -105,11 +105,12 @@ namespace Crossing
                 var cmd = item.Order;
                 var error = Scenario.Assertion(key.Field.ToString(), key.Assertion);
                 error.Data["Actual"] = key.Field.Actual;
-                Diagnose(folder, trial.Match, trial.Match.Fork(key.Tick, fault.Applied), key.Assertion,
+                var observed = trial.Match.Timeline.Open(trial.Match.Timeline.At(key.Tick, fault.Applied), trial.Terrain).VerifiedGame;
+                Diagnose(folder, trial.Match, observed, key.Assertion,
                     error, "Tools/scenario.sh suite LEGAL_EXPLORE", key.Field.Expected.ToString(), announce:false);
                 bool command = fault.Applied > 0 && trial.Match.Input(fault.Applied - 1).Tick == key.Tick;
                 int tick = command ? key.Tick : key.Tick - 1, applied = command ? fault.Applied - 1 : fault.Applied;
-                var prior = trial.Match.Window(tick, tick, applied, applied);
+                var prior = trial.Match.Window(tick, tick, trial.Terrain, applied, applied);
                 Save(Path.Combine(folder, "before.rcm"), prior.Encode());
                 Write(folder, "cause.json", new {
                     injected, key.Assertion, key.Tick, phase = key.Phase.ToString(), key.Field, members,
@@ -149,8 +150,11 @@ namespace Crossing
         internal static void Promote(Case issue, RecordedMatch neighbor, Func<RecordedMatch, Finding?> fixedProbe,
             Func<RecordedMatch, object> script)
         {
-            var full = RecordedMatch.Read(Read(Path.Combine(issue.Folder, "history.rcm")));
-            var small = RecordedMatch.Read(Read(Path.Combine(issue.Folder, "reduced.rcm")));
+            var terrain = issue.Source.Terrain;
+            var full = RecordedMatch.Read(Read(Path.Combine(issue.Folder, "history.rcm")), issue.Source.Match.Scale,
+                out _, openingTerrain: terrain);
+            var small = RecordedMatch.Read(Read(Path.Combine(issue.Folder, "reduced.rcm")), issue.Reduced.Scale,
+                out _, openingTerrain: terrain);
             if (!full.Encode().SequenceEqual(issue.Source.Match.Encode()) ||
                 !small.Encode().SequenceEqual(issue.Reduced.Encode()))
                 throw new InvalidDataException("Retained failure or reduction changed.");
@@ -159,9 +163,9 @@ namespace Crossing
                 !small.Marks[0].Hash.SequenceEqual(neighbor.Marks[0].Hash) ||
                 neighbor.InputCount != small.InputCount || neighbor.Inputs.Zip(small.Inputs).Count(p => !p.First.Equals(p.Second)) != 1)
                 throw new InvalidDataException("Expected one different legal order from the same opening.");
-            full.Verify();
-            small.Verify();
-            neighbor.Verify();
+            Scenario.VerifyHistory(full, null, terrain);
+            Scenario.VerifyHistory(small, null, terrain);
+            Scenario.VerifyHistory(neighbor, null, terrain);
             if (issue.Source.Probe(full)?.Key != issue.Failure.Key || issue.Source.Probe(small)?.Key != issue.Failure.Key ||
                 fixedProbe(full) != null || fixedProbe(small) != null || fixedProbe(neighbor) != null ||
                 issue.Source.Probe(neighbor) != null)

@@ -15,16 +15,18 @@ namespace Crossing
             var trials = new List<Trial>();
             OpeningSearch(trials);
             BridgeSearch(trials);
+            Console.WriteLine("Legal exploration: building and commissioning the ferry opening");
             FerrySearch(trials);
+            Console.WriteLine("Legal exploration: checking the recorded branches");
             // Ferry reversals also have legal, non-staged pause pairs. Only the
             // gather opening supplies a worker and its independent reserve edit.
             var opening = trials.Where(t => !t.Match.Staged && t.Match.InputCount >= 2 &&
                 t.Match.Input(0).Order.Action == Maneuver.Gather && t.Match.Input(1).Order.Action == Maneuver.Reserve)
                 .MaxBy(t => t.Match.InputCount) ?? throw new InvalidOperationException("Missing recorded gather and reserve opening");
             var paused = opening.Match;
-            Require(Reissue(paused, paused.Inputs.Where(i => i.Order.Action != Maneuver.Pause)) == null,
+            Require(Reissue(paused, paused.Inputs.Where(i => i.Order.Action != Maneuver.Pause), opening.Terrain) == null,
                 "Dropped the pause that authorizes a step");
-            var repeated = Reissue(paused, paused.Inputs);
+            var repeated = Reissue(paused, paused.Inputs, opening.Terrain);
             Require(repeated?.FinalFingerprint == paused.FinalFingerprint, "Reissue changed a legal command sequence");
             var script = ScriptFor(paused,
                 new { worker = new { id = paused.Input(0).Order.Unit, seat = 0 } },
@@ -38,17 +40,17 @@ namespace Crossing
                 string.Join(", ", issues.Select(c => c.Folder)));
             Console.WriteLine($"PASS {trials.Count} branches ({trials.Count(t => t.Match.Staged)} staged), seeds {string.Join(',', trials.Select(t => t.Seed))}, " +
                 $"{trials.Sum(t => t.Match.InputCount)} accepted orders, pause/restore, combat, collapse, passengers");
-            ReductionControls();
+            ReductionControls(opening);
             ExploreVariants(trials, opening);
         }
 
         // Verify the shared opening once. Only the bounded player alternatives
         // after that checkpoint are eligible for reduction.
-        private static void Search(List<Trial> trials, RecordedMatch opening, int seed,
+        private static void Search(List<Trial> trials, RecordedMatch opening, RidgeMap terrain, int seed,
             Action<Duel, Random> play, Func<RecordedMatch, Finding?> check)
         {
-            var game = opening.Fork(opening.EndTick);
-            using var capture = Scenario.Record(game, 32, 8);
+            var game = OpenLegal(opening, terrain, opening.EndTick).VerifiedGame;
+            using var capture = Scenario.Record(game, 32, 8, openingTerrain: terrain);
             try { play(game, new Random(seed)); }
             catch (Exception error)
             {
@@ -56,11 +58,14 @@ namespace Crossing
                 error.Data["Actual"] = new { seed, error.Message, game.Tick, capture.InputCount };
                 throw;
             }
-            var match = RecordedMatch.Read(capture.Capture().Encode());
+            var match = RecordedMatch.Read(capture.Capture().Encode(), game.Scale, out _, openingTerrain: terrain);
             Require(match.Staged == opening.Staged && Eligible(match),
                 $"Exploration budget or provenance, seed {seed}");
-            trials.Add(new Trial(seed, match, check));
+            trials.Add(new Trial(seed, match, terrain, check));
         }
+
+        private static MatchCursor OpenLegal(RecordedMatch match, RidgeMap terrain, int tick, int applied = -1) =>
+            match.Timeline.Open(match.Timeline.At(tick, applied), terrain);
 
         private static void PauseAndLoad(Duel game, Random choices)
         {
@@ -72,8 +77,9 @@ namespace Crossing
             }
             Order(game, 0, Maneuver.Pause, 1);
             Order(game, 0, Maneuver.Step, 0);
-            var saved = RecordedMatch.Read(game.Recording!.Capture().Encode());
-            var loaded = saved.Fork(tick, saved.InputCount);
+            var saved = RecordedMatch.Read(game.Recording!.Capture().Encode(), game.Scale, out var terrain,
+                openingTerrain: game.CheckpointTerrain.DepositGround());
+            var loaded = saved.Timeline.Open(saved.Timeline.At(tick, saved.InputCount), terrain).VerifiedGame;
             Require(loaded.Paused && loaded.SaveState().SequenceEqual(game.SaveState()), "Lost paused input cursor");
             loaded.Step();
             game.Step();
@@ -97,11 +103,11 @@ namespace Crossing
         private static void OpeningSearch(List<Trial> trials)
         {
             var position = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, Duel.Rate, solo:true);
-            position.Verify();
+            var terrain = Scenario.VerifyHistory(position, null).VerifiedGame.CheckpointTerrain.DepositGround();
             Require(!position.Staged && position.Seed==ScenarioRules.DefaultSeed && position.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 !Eligible(position), "Missing AI checkpoint or admitted controller edits");
             foreach (int seed in new[] { 109, 113, 127 })
-                Search(trials, position, seed, (d, rng) =>
+                Search(trials, position, terrain, seed, (d, rng) =>
                 {
                     var view = d.View(0);
                     var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).ToArray();
@@ -113,7 +119,8 @@ namespace Crossing
                 {
                     int at = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Reserve);
                     return at < 0 ? null : CheckOrder(history, Maneuver.Reserve, "reserve across load", history.EndTick,
-                        null, "KeepAlloy", history.Input(at).Order.X, history.Fork(history.EndTick).View(0).KeepAlloy);
+                        null, "KeepAlloy", history.Input(at).Order.X,
+                        OpenLegal(history, terrain, history.EndTick).VerifiedGame.View(0).KeepAlloy);
                 });
         }
 
@@ -161,9 +168,10 @@ namespace Crossing
             fixture.Step();
             int start = fixture.Tick;
             var position = fixture.Recording!.Capture();
-            position.Verify();
+            var terrain = fixture.CheckpointTerrain.DepositGround();
+            Scenario.VerifyHistory(position, null, terrain);
             foreach (int seed in new[] { 73, 83, 89, 97 })
-                Search(trials, position, seed, (d, rng) =>
+                Search(trials, position, terrain, seed, (d, rng) =>
                 {
                     void Fire() => Order(d, 0, Maneuver.Stance, shooter, (int)FirePolicy.Free);
                     bool first = rng.Next(2) == 0;
@@ -178,7 +186,7 @@ namespace Crossing
                 {
                     // A guard launch exposes a direction only. The later impact
                     // must name the actual target in the same authorized sighting.
-                    var cursor = history.Open(start + 1, history.Position(start + 1, true));
+                    var cursor = OpenLegal(history, terrain, start + 1, history.Position(start + 1, true));
                     var volley = cursor.Game.View(0);
                     var rival = volley.Units.SingleOrDefault(c => c.Id == target);
                     var launch = volley.Events.FirstOrDefault(e => e.Tick == volley.Tick &&
@@ -195,7 +203,7 @@ namespace Crossing
                                 e.LaunchSerial == launch.Serial && e.Target == target && rival.InSighting(e));
                             if (seen) break;
                         }
-                    var last = history.Fork(history.EndTick);
+                    var last = OpenLegal(history, terrain, history.EndTick).VerifiedGame;
                     return CheckOrder(history, Maneuver.Stance, "combat sight", volley.Tick, shooter, "visible shot", true, seen)
                         ?? CheckOrder(history, Maneuver.Breach, "bridge collapse", last.Tick, gun, "open", false,
                             last.View(0).Layout.Open(deck))
@@ -210,6 +218,7 @@ namespace Crossing
             var cfg = CapacityRules(("startAlloy", 1200), ("weatherTicks", 0), ("fog", 0),
                 ("Worker.speedMm", RidgeConfig.Setting(GridField("Worker.speedMm")).Max));
             var fixture = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo:true, survey:chart);
+            var openingTerrain = fixture.CheckpointTerrain.DepositGround();
             var view = fixture.View(0);
             var map = view.Layout;
             int builder = Own(fixture, 0, Hull.Worker).Id;
@@ -267,14 +276,17 @@ namespace Crossing
             Until(fixture, road, () => At(Actor(fixture, 0, worker), p.Landing), "loaded worker at beach");
             Require(Actor(fixture, 1, worker).Id == worker && Actor(fixture, 0, worker).Cargo == cargo,
                 "Rival must see the worker before boarding and the load must reach shore");
-            var position = fixture.Recording!.Capture();
-            position.Verify();
-            Require(!position.Staged && position.Fork(position.StartTick,0).View(0).Layout.SameSurvey(chart),
+            Console.WriteLine($"Legal exploration: verifying the ferry opening through tick {fixture.Tick}");
+            var (position, end) = Scenario.ReplayExport(fixture, fixture.Recording!, openingTerrain);
+            var initial = position.Timeline.Open(position.Timeline.At(position.StartTick, 0), openingTerrain).VerifiedGame;
+            Require(!position.Staged && initial.View(0).Layout.SameSurvey(chart),
                 "Ferry exploration requires a live opening on the selected survey");
 
             // An entire walk to the deck and back can exceed the reduction window.
             // Exercise that journey separately from the early reversals below.
-            var crossing = Scenario.Fork(position, position.EndTick);
+            Console.WriteLine("Legal exploration: checking the full deck journey");
+            var terrain = end.VerifiedGame.CheckpointTerrain.DepositGround();
+            var crossing = Scenario.Fork(position, position.EndTick, openingTerrain: terrain);
             Order(crossing, 0, Maneuver.Shelter, worker, ferry);
             int ramp = RidgeGangway.Length(view.Own, 0, map.Scale) * Duel.Rate / Actor(fixture, 0, worker).Speed + Duel.Rate;
             Until(crossing, ramp, () => crossing.View(0).Residents.Any(r => r.Id == worker && r.Host == ferry && r.Ramp == 0),
@@ -284,10 +296,12 @@ namespace Crossing
             Order(crossing, 0, Maneuver.Evacuate, ferry);
             Until(crossing, ramp, () => crossing.View(0).Evacuated == 1, "Worker never returned from deck");
             Require(Actor(crossing, 0, worker).Cargo == cargo, "Deck crossing lost cargo");
-            crossing.Recording!.Capture().Verify();
+            Scenario.VerifyHistory(crossing.Recording!.Capture(), null, terrain);
+            Console.WriteLine("Legal exploration: checking the short ferry reversals");
             foreach (int seed in new[] { 101, 103, 107 })
-                Search(trials, position, seed, (d, rng) =>
+                Search(trials, position, terrain, seed, (d, rng) =>
                 {
+                    Console.WriteLine($"Legal exploration: ferry reversal {seed}, tick {d.Tick}");
                     Order(d, 0, Maneuver.Shelter, worker, ferry);
                     PauseAndLoad(d, rng);
                     Advance(d, rng.Next(5, 16));
@@ -299,8 +313,8 @@ namespace Crossing
                     var exit = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Evacuate);
                     if (exit < 0) return null;
                     int tick = history.Input(exit).Tick;
-                    var held = history.Fork(tick, exit);
-                    var last = history.Fork(history.EndTick).View(0);
+                    var held = OpenLegal(history, terrain, tick, exit).VerifiedGame;
+                    var last = OpenLegal(history, terrain, history.EndTick).VerifiedGame.View(0);
                     bool privateCrew = held.View(0).Residents.Count(r => r.Id == worker && r.Host == ferry) == 1 &&
                         held.View(1).Residents.Length == 0 && held.View(1).Units.All(u => u.Id != worker);
                     return CheckOrder(history, Maneuver.Shelter, "private passenger", tick, worker, "resident", true, privateCrew)
@@ -312,35 +326,48 @@ namespace Crossing
 
         // A deliberately injected divergence exercises the same diagnosis as
         // a failing candidate. No fault, trigger or switch ships in the game.
-        private static void ReductionControls()
+        private static void ReductionControls(Trial trial)
         {
-            var fixture = Match(solo:true);
-            Advance(fixture, 4);
+            // Use the same occupied opening before the first Gather. Only the
+            // rally and reserve inputs belong to each reduction experiment.
+            Console.WriteLine("Legal exploration: preparing the injected reduction branches");
+            var opening = trial.Match;
+            var start = opening.Timeline.At(opening.StartTick, 0);
+            var terrain = trial.Terrain;
+            var fixture = opening.Timeline.Open(start, terrain).VerifiedGame;
             int actor = Own(fixture, 0, Hull.Base).Id;
-            int x = OriginX + 18000, y = fixture.View(0).Layout.MainY;
-            var start = fixture.Recording!.Capture();
-            Finding? Bad(RecordedMatch m) => Difference(m, d => d.InjectRallyOffset(actor, 7, RidgePhase.Combat));
-            Finding? Fixed(RecordedMatch m) => Difference(m, _ => { });
+            const int variantOffset = 1000;
+            var road = fixture.RuleMap(0);
+            var worker = fixture.View(0).Units.FirstOrDefault(u => u.Seat == 0 && u.Kind == Hull.Worker &&
+                !road.Blocked(u.X, u.Y) && !road.Blocked(u.X, u.Y + variantOffset) &&
+                !road.Blocked(u.X + variantOffset, u.Y)) ?? throw new InvalidOperationException("Missing legal rally variants");
+            int x = worker.X, y = worker.Y;
+            int faultTick = fixture.Tick + 3;
+            Finding? Bad(RecordedMatch m) => Difference(m, d => d.InjectRallyOffset(actor, faultTick, RidgePhase.Combat), terrain);
+            Finding? Fixed(RecordedMatch m) => Difference(m, _ => { }, terrain);
             Trial Branch(int seed, int offset)
             {
-                var game = start.Fork(start.EndTick);
-                using var recording = Scenario.Record(game, 8, 4);
+                var game = opening.Timeline.Open(start, terrain).VerifiedGame;
+                using var recording = Scenario.Record(game, 8, 4, openingTerrain: terrain);
                 Advance(game, 1);
                 Order(game, 0, Maneuver.Rally, actor, x, y + offset);
                 Order(game, 0, Maneuver.Reserve, 0, 20 + seed, 10);
                 Advance(game, 5);
-                return new Trial(seed, recording.Capture(), Bad);
+                return new Trial(seed, recording.Capture(), terrain, Bad);
             }
-            var groups = Investigate(new[] { Branch(1, 0), Branch(2, 0), Branch(3, 1000) }, injected:true);
+            var branches = new[] { Branch(1, 0), Branch(2, 0), Branch(3, variantOffset) };
+            Console.WriteLine("Legal exploration: diagnosing and reducing the injected faults");
+            var groups = Investigate(branches, injected:true);
             Require(groups.Length == 2 && groups[0].Failure.Key.Field == new ReplayDivergence.Field(actor, "RallyX", x, x + 1)
-                && groups[0].Failure.Key.Phase == RidgePhase.Travel && groups[0].Failure.Key.Tick == 7 &&
+                && groups[0].Failure.Key.Phase == RidgePhase.Travel && groups[0].Failure.Key.Tick == faultTick &&
                 groups.All(item => item.Reduced.InputCount == 1 && item.Reduced.Input(0).Order.Action == Maneuver.Rally),
                 "Lost exact failure, command distinction or reduction");
+            Console.WriteLine("Legal exploration: checking promotion refusals and the corrected neighbor");
             var sample = groups[0];
             var small = sample.Reduced;
             RecordedMatch? Change(int owner, int goal, int? tick = null) => Reissue(small, new[] {
                 new MatchInput(tick ?? small.Input(0).Tick, owner, new Directive(Maneuver.Rally, actor, goal, y), InputOrigin.Player, true)
-            });
+            }, terrain);
             Require(Change(1, x) == null, "Reduction admitted another seat's order");
             // The identical order just after the faulty phase must pass
             // under both the original and corrected implementations.
@@ -364,14 +391,29 @@ namespace Crossing
             Reject(sample with { Failure = groups[1].Failure }, neighbor, Fixed);
             Reject(sample, neighbor, Bad);
             Reject(sample, small, Fixed);
-            Reject(sample, Change(0, x + 1000)!, Fixed);
+            Reject(sample, Change(0, x + variantOffset)!, Fixed);
             // A tick-early rally can reach identical bytes. It is still the
             // wrong regression, even when all three predicates pass.
             var early = Reissue(small, new[] { new MatchInput(small.StartTick, 0, small.Input(0).Order,
-                InputOrigin.Player, true) })!;
+                InputOrigin.Player, true) }, terrain)!;
             Require(early.FinalFingerprint == small.FinalFingerprint, "Missing convergent control");
             Reject(sample, neighbor, Fixed, _ => RallyScript(early, true));
             Promote(sample, neighbor, Fixed, Script);
+
+            Console.WriteLine("Legal exploration: comparing cold replay and checked survey reuse");
+            var cold = Scenario.VerifyHistory(small, null);
+            var warm = Scenario.VerifyHistory(small, null, terrain);
+            Require(cold.Tick == warm.Tick && cold.Applied == warm.Applied &&
+                cold.Game.SaveState().SequenceEqual(warm.Game.SaveState()) &&
+                Enumerable.Range(0, cold.Game.SeatCount).All(s =>
+                    ObservationBytes(cold.Game.View(s)).SequenceEqual(ObservationBytes(warm.Game.View(s)))),
+                "Checked survey reuse changed replay state or private reports");
+            var wrong = RidgeMap.Generate(ScenarioRules.DefaultSeed, compact:true).WithPrivateDeposits();
+            Require(!wrong.SameSurvey(terrain), "Missing different-survey control");
+            bool configured = false, rejected = false;
+            try { ReplayDivergence.First(small, _ => configured = true, wrong); }
+            catch (InvalidDataException e) when (e.Message == "Deployment survey changed during replay.") { rejected = true; }
+            Require(rejected && !configured, "Divergence analysis accepted a different survey");
             Console.WriteLine($"PASS injected fault: three branches, two causes, {sample.Source.Match.InputCount} to " +
                 $"{small.InputCount} orders. Matched failure, fixed replay and neighboring regression in {sample.Folder}");
         }

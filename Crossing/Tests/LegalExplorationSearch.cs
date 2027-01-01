@@ -30,22 +30,24 @@ namespace Crossing
         private static void ExploreVariants(List<Trial> trials, Trial opening)
         {
             EvolveOrders(opening);
-            ExploreClock(opening.Match);
+            ExploreClock(opening);
             int pairs = 0, watches = 0;
             bool priorSight = false;
             foreach (var trial in trials)
             {
                 var match = trial.Match;
+                var terrain = trial.Terrain;
+                Console.WriteLine($"Legal exploration: checking restore and playback variants for seed {trial.Seed}");
                 // Resume both before and after the pending step is serialized.
                 int index = match.Inputs.FindIndex(i => i.Order.Action == Maneuver.Step);
                 Require(index >= 0, $"Missing paused operation, seed {trial.Seed}");
                 int tick = match.Input(index).Tick;
-                var live = match.Fork(tick, index);
+                var live = OpenLegal(match, terrain, tick, index).VerifiedGame;
                 // A replay checkpoint has a separate private knowledge snapshot.
                 // Restore it at the same pending operation as the authoritative bytes.
-                var pending = match.Fork(tick, index + 1);
+                var pending = OpenLegal(match, terrain, tick, index + 1).VerifiedGame;
                 var knowledge = pending.CaptureKnowledge();
-                var loaded = Duel.RestoreState(pending.SaveState(), match.Scale);
+                var loaded = Duel.RestoreState(pending.SaveState(), match.Scale, terrain);
                 loaded.RestoreKnowledge(knowledge);
                 for (int seat = 0; seat < pending.SeatCount; seat++)
                 {
@@ -92,15 +94,22 @@ namespace Crossing
                     (Maneuver.Gather, Maneuver.Reserve) or (Maneuver.Stance, Maneuver.Breach) or (Maneuver.Breach, Maneuver.Stance))
                 {
                     (orders[0], orders[1]) = (orders[1], orders[0]);
-                    var swapped = Reissue(match, orders);
-                    Require(swapped?.FinalFingerprint == match.FinalFingerprint && Enumerable.Range(0, 2).All(s =>
-                        ObservationBytes(swapped.Fork(match.EndTick).View(s)).SequenceEqual(ObservationBytes(match.Fork(match.EndTick).View(s)))),
+                    var swapped = Reissue(match, orders, terrain) ??
+                        throw new InvalidOperationException($"Independent same-tick order refused, seed {trial.Seed}");
+                    var originalEnd = OpenLegal(match, terrain, match.EndTick).VerifiedGame;
+                    var swappedEnd = OpenLegal(swapped, terrain, match.EndTick).VerifiedGame;
+                    Require(swapped.FinalFingerprint == match.FinalFingerprint && Enumerable.Range(0, 2).All(s =>
+                        ObservationBytes(swappedEnd.View(s)).SequenceEqual(ObservationBytes(originalEnd.View(s)))),
                         $"Independent same-tick order permutation, seed {trial.Seed}");
                     pairs++;
                 }
                 if (match.Staged) continue; // Player playback forbids fixtures.
-                var normal = new RidgeWatch(match);
-                var fast = new RidgeWatch(match) { SpeedTenths = RidgeWatch.Maximum, PlaybackPaused = false };
+                // Both cadences of the first played match restore without shared ground.
+                var watchGround = watches == 0 ? null : terrain;
+                using var normalSource = new MatchChainPlayback(match, watchGround);
+                using var fastSource = new MatchChainPlayback(match, watchGround);
+                var normal = new RidgeWatch(normalSource);
+                var fast = new RidgeWatch(fastSource) { SpeedTenths = RidgeWatch.Maximum, PlaybackPaused = false };
                 for (int i = match.StartTick; i < match.EndTick; i++) normal.SingleStep();
                 fast.Advance(long.MaxValue);
                 Require(normal.Finished && fast.Finished && Enumerable.Range(0, 2).All(s =>
@@ -115,9 +124,9 @@ namespace Crossing
 
         // Count observed actor transitions, never elapsed time, random
         // coordinates or differences between raw recording bytes.
-        private static int WorkerTransitions(RecordedMatch match)
+        private static int WorkerTransitions(RecordedMatch match, RidgeMap terrain)
         {
-            var cursor = match.Open(match.StartTick, 0);
+            var cursor = OpenLegal(match, terrain, match.StartTick, 0);
             var seen = new HashSet<(int Id, Work Before, Work After)>();
             for (int i = 0; i < match.InputCount; i++)
             {
@@ -137,7 +146,8 @@ namespace Crossing
             const int seed = 81253, generations = 3, children = 4;
             var rng = new Random(seed);
             var best = opening.Match;
-            var workers = best.Fork(best.StartTick, 0).View(0).Units
+            var terrain = opening.Terrain;
+            var workers = OpenLegal(best, terrain, best.StartTick, 0).VerifiedGame.View(0).Units
                 .Where(u => u.Seat == 0 && u.Kind == Hull.Worker).Select(u => u.Id).Order().ToArray();
             int node = best.Input(0).Order.X;
             // Mutate redundant pause/resume pairs, preserving the final
@@ -146,7 +156,7 @@ namespace Crossing
             int pairs = (best.Inputs.FindIndex(i => i.Order.Action == Maneuver.Step) - 1 - first) / 2;
             Require(first >= 0 && pairs > 0 && workers.Length >= 2 && best.Input(0).Order.Action == Maneuver.Gather,
                 "Missing evolutionary starting position");
-            int baseline = WorkerTransitions(best), score = baseline;
+            int baseline = WorkerTransitions(best, terrain), score = baseline;
             var candidates = new List<Trial>();
             var scores = new int[generations];
             for (int generation = 0; generation < generations; generation++)
@@ -163,10 +173,10 @@ namespace Crossing
                             new Directive(Maneuver.Gather, worker, node);
                         inputs[j] = new MatchInput(inputs[j].Tick, 0, command, InputOrigin.Player, true);
                     }
-                    var attempt = Reissue(parent, inputs);
+                    var attempt = Reissue(parent, inputs, terrain);
                     if (attempt == null) continue;
-                    candidates.Add(new Trial(seed, attempt, opening.Probe));
-                    int fitness = WorkerTransitions(attempt);
+                    candidates.Add(new Trial(seed, attempt, terrain, opening.Probe));
+                    int fitness = WorkerTransitions(attempt, terrain);
                     if (fitness > score) { best = attempt; score = fitness; }
                 }
                 scores[generation] = score;
@@ -180,7 +190,7 @@ namespace Crossing
             ScenarioFiles.Save(path, retained);
             var winner = RecordedMatch.Read(ScenarioFiles.Read(path));
             winner.Verify();
-            Require(WorkerTransitions(winner) == score && winner.FinalFingerprint == best.FinalFingerprint &&
+            Require(WorkerTransitions(winner, terrain) == score && winner.FinalFingerprint == best.FinalFingerprint &&
                 winner.Inputs.SequenceEqual(best.Inputs) && opening.Probe(winner) == null, "Evolved replay changed");
             ScenarioFiles.Write(folder, "selection.json", new { seed, generations, children, origin = opening.Seed,
                 accepted = candidates.Count, baseline, scores, score, winner.FinalFingerprint, hash = ScenarioFiles.Hash(retained) });
@@ -190,20 +200,22 @@ namespace Crossing
 
         // Enumerate same-tick clock operations, then exercise one update
         // wherever authorized. Only exact checkpoint bytes merge nodes.
-        private static void ExploreClock(RecordedMatch opening)
+        private static void ExploreClock(Trial trial)
         {
             const int depth = 3;
             var actions = new[] { new Directive(Maneuver.Pause, 1), new Directive(Maneuver.Pause),
                 new Directive(Maneuver.Step), new Directive(Maneuver.Reserve, 0, 20, 10) };
+            var opening = trial.Match;
+            var terrain = trial.Terrain;
             int start = opening.StartTick;
-            var root = opening.Fork(start, 0);
+            var root = OpenLegal(opening, terrain, start, 0).VerifiedGame;
             var visited = new HashSet<string>(StringComparer.Ordinal) { Convert.ToBase64String(root.SaveState()) };
             var queue = new Queue<Directive[]>();
             queue.Enqueue(Array.Empty<Directive>());
             Finding? Probe(RecordedMatch match, bool drop)
             {
-                var game = match.Fork(start, match.InputCount);
-                var restored = Duel.RestoreState(game.SaveState(), match.Scale);
+                var game = OpenLegal(match, terrain, start, match.InputCount).VerifiedGame;
+                var restored = Duel.RestoreState(game.SaveState(), match.Scale, terrain);
                 if (drop) restored.InjectLostStep();
                 restored.Step();
                 if (restored.Tick == match.EndTick) return null;
@@ -219,7 +231,7 @@ namespace Crossing
             {
                 foreach (var action in actions)
                 {
-                    var game = opening.Fork(start, 0);
+                    var game = OpenLegal(opening, terrain, start, 0).VerifiedGame;
                     using var recording = game.Record();
                     foreach (var item in prefix) Scenario.Order(game, 0, item);
                     if (!game.Apply(0, action)) { refused++; continue; }
@@ -228,17 +240,17 @@ namespace Crossing
                     if (prefix.Length + 1 < depth) queue.Enqueue(prefix.Append(action).ToArray());
                     if (game.Paused && !game.StepPending)
                     {
-                        var held = Duel.RestoreState(state, opening.Scale);
+                        var held = Duel.RestoreState(state, opening.Scale, terrain);
                         held.Step();
                         Require(state.SequenceEqual(held.SaveState()), "Held clock changed after restore");
                         continue;
                     }
                     game.Step();
                     var match = recording.Capture();
-                    match.Verify();
+                    Scenario.VerifyHistory(match, null, terrain);
                     Require(Eligible(match) && Probe(match, false) == null, "Clean restore broke a clock edge");
                     if (Probe(match, true) != null)
-                        shortest ??= new Trial(0, match, m => Probe(m, true));
+                        shortest ??= new Trial(0, match, terrain, m => Probe(m, true));
                 }
             }
             Require(duplicates > 0 && refused > 0 && shortest?.Match.InputCount == 2 &&
@@ -247,7 +259,7 @@ namespace Crossing
             var issue = Investigate(new[] { shortest! }, injected:true).Single();
             var commands = issue.Reduced.Inputs.ToArray();
             commands[1] = new MatchInput(start, 0, new Directive(Maneuver.Pause), InputOrigin.Player, true);
-            var neighbor = Reissue(issue.Reduced, commands) ?? throw new InvalidDataException("Missing clean resume");
+            var neighbor = Reissue(issue.Reduced, commands, terrain) ?? throw new InvalidDataException("Missing clean resume");
             int worker = Own(root, 0, Hull.Worker).Id;
             Promote(issue, neighbor, m => Probe(m, false), m => ScriptFor(m,
                 new { worker = new { id = worker, seat = 0 } }, new Dictionary<string, object> {
