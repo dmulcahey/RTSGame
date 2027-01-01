@@ -1178,11 +1178,17 @@
     "SIGHT_SHOT.SightShot": [
       "sight-shot-approach"
     ],
-    "SITING.DuelChecks.SiteTrial": [
-      "site-trial-compact-crossing",
-      "site-haul-frontage",
-      "site-displaced-pickup",
+    "SITING.DuelChecks.SiteTrial.CompactCrossing": [
+      "site-trial-compact-crossing"
+    ],
+    "SITING.DuelChecks.SiteTrial.DisplacedPickup": [
+      "site-displaced-pickup"
+    ],
+    "SITING.DuelChecks.SiteTrial.FreeReservations.Held": [
       "site-held-reservation"
+    ],
+    "SITING.DuelChecks.SiteTrial.HaulFrontage": [
+      "site-haul-frontage"
     ],
     "STANDARD.DuelChecks.CheckAllDoctrines": [
       "doctrine-funded-0-1",

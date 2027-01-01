@@ -24,6 +24,9 @@ internal static partial class Checks
         DuelChecks.EstuaryAI
     };
 
+    private static Action[] SitingProbes() =>
+        new Action[] { DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity };
+
     private static IEnumerable<Action> LocalEstuaryProbes() => EstuaryProbes().Append(DuelChecks.RidgeAdminV2);
 
     // Each original probe owned a separate Scenario.Run scope. Keep all
@@ -401,7 +404,8 @@ internal static partial class Checks
             () => ProbeFamilies(LocalEstuaryProbes(), originalTitle:true)),
         new("ESTUARY_HOST", Policy.Host, "coast network", () => NetworkChecks.CoastHost(Host)),
         new("SITING_HOST", Policy.Host, "construction network", NetworkChecks.FreeHost),
-        new("SITING", Policy.Managed, "construction", () => RunProbes(DuelChecks.RidgeAdminV2, DuelChecks.SiteTrial, DuelChecks.WatchParity)),
+        new("SITING", Policy.Managed, "construction", () => RunFamilies("SITING"),
+            () => ProbeFamilies(SitingProbes(), originalTitle:true)),
         new("TRAIL", Policy.Managed, "movement", () => RunFamilies("TRAIL"), () => TrailCases),
         new("TRAIL_HOST", Policy.Host, "movement network", () => NetworkChecks.LiveCrossings(Host)),
         new("FRONTIER", Policy.Host, "movement network combat", () => RunFamilies("FRONTIER"), FrontierFamilies),

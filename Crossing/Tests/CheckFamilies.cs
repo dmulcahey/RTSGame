@@ -217,6 +217,7 @@ internal static partial class Checks
             "RIDGE_ROLES" => RoleProbes(),
             "RIDGE_OPENINGS" => OpeningProbes(),
             "ESTUARY" => LocalEstuaryProbes(),
+            "SITING" => SitingProbes(),
             "RIDGE_SCENARIOS" => RidgeScenarioProbes(),
             "RIDGE_MANAGED" => RidgeManagedProbes(),
             _ => null
@@ -288,15 +289,15 @@ internal static partial class Checks
                 Reject(suite, cases.Where(c => c != open).ToArray());
                 Reject(suite, cases.Select(c => c == open ? c with { Test = blocked.Test } : c).ToArray());
             }
+            if (suite is "RIDGE_MANAGED" or "SITING")
+            {
+                var trialCase = SiteCases[0];
+                Reject(suite, cases.Where(c => c != trialCase).ToArray());
+                Reject(suite, cases.Select(c => c == trialCase ? c with { Test = SiteCases[1].Test } : c).ToArray());
+                Reject(suite, cases.Select(c => c == trialCase ? c with { Owner = null } : c).ToArray());
+            }
             if (suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
             {
-                if (suite == "RIDGE_MANAGED")
-                {
-                    var trialCase = SiteCases[0];
-                    Reject(suite, cases.Where(c => c != trialCase).ToArray());
-                    Reject(suite, cases.Select(c => c == trialCase ? c with { Test = SiteCases[1].Test } : c).ToArray());
-                    Reject(suite, cases.Select(c => c == trialCase ? c with { Owner = null } : c).ToArray());
-                }
                 var assigned = cases.Single(c => c.Name == "DuelChecks.StandingChecks.SurveyedThreatAssigned");
                 var reversed = cases.Single(c => c.Name == "DuelChecks.StandingChecks.SurveyedThreatReversed");
                 Reject(suite, cases.Where(c => c != assigned).ToArray());

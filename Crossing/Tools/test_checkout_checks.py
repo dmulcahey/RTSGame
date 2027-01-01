@@ -122,7 +122,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (483, 0, 642, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (485, 0, 640, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 2)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -1033,18 +1033,20 @@ class Dispatch(unittest.TestCase):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = deepcopy(catalogue["inventory"])
         for provider in ("SITING", "RIDGE_FOCUS", "RIDGE_MANAGED", "BOARD_LIBRARY"):
-            items[provider]["localFamilies"] = provider in ("RIDGE_MANAGED", "BOARD_LIBRARY")
+            items[provider]["localFamilies"] = provider in ("RIDGE_MANAGED", "SITING", "BOARD_LIBRARY")
         coverage = checkout.managed_dispatch_coverage(catalogue, items, [])
         routes = coverage["routes"]
         direct = "RIDGE_MANAGED.DuelChecks.SiteTrial"
         leaf = direct + ".CompactCrossing"
-        aggregates = ("SITING.DuelChecks.SiteTrial", "RIDGE_FOCUS.DuelChecks.SiteTrial",
+        site = "SITING.DuelChecks.SiteTrial"
+        site_leaf = site + ".FreeReservations.Held"
+        aggregates = ("RIDGE_FOCUS.DuelChecks.SiteTrial",
                       "RIDGE_FOCUS.DuelChecks.ReachChecks")
 
         def owner(key):
             return routes["case:public/" + key.replace(".", "/", 1)]
 
-        saved = {key: ("named-situation",) for key in (leaf, *aggregates)}
+        saved = {key: ("named-situation",) for key in (leaf, site_leaf, *aggregates)}
         wrong = ("SITING.DuelChecks.ReachChecks", "BOARD_LIBRARY.DuelChecks.CarryingChecks",
                  "ridge_focus.DuelChecks.SiteTrial")
         saved.update({key: ("unclaimed",) for key in wrong})
@@ -1067,12 +1069,14 @@ class Dispatch(unittest.TestCase):
                     "FreeReservations.1", "FreeMemory.1", "FreeReservations.Held",
                     "FreeSupply", "FreeBankChecks", "FreeCampus", "TerrainOccupancy"]
         self.assertCountEqual(owner(direct)["cataloguedSelectors"], [direct + "." + name for name in expected])
+        self.assertCountEqual(owner(site)["cataloguedSelectors"], [site + "." + name for name in expected])
+        self.assertNotIn("cataloguedAggregateOwner", owner(site))
         self.assertNotIn("cataloguedAggregateOwner", owner(direct))
         for key in aggregates:
             self.assertEqual(owner(key)["cataloguedAggregateOwner"], key)
             self.assertEqual(owner(key)["cataloguedSelectors"], [])
-        for key in (leaf, *aggregates):
-            route = owner(direct if key == leaf else key)
+        for key in (leaf, site_leaf, *aggregates):
+            route = owner({leaf: direct, site_leaf: site}.get(key, key))
             self.assertEqual(route["savedSituations"], {key: ("named-situation",)})
             self.assertEqual(route["scenarioInputs"], {key: {
                 "direct": {}, "savedSituationAuthors": {"named-situation": sources["named-situation"]}}})

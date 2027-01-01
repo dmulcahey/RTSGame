@@ -116,20 +116,26 @@
         "source.json"
       ]
     },
-    "SITING.DuelChecks.SiteTrial": {
-      "site-held-reservation": [
+    "SITING.DuelChecks.SiteTrial.CompactCrossing": {
+      "site-trial-compact-crossing": [
         "original.rcm",
         "source.json"
-      ],
+      ]
+    },
+    "SITING.DuelChecks.SiteTrial.DisplacedPickup": {
       "site-displaced-pickup": [
         "original.rcm",
         "source.json"
-      ],
-      "site-haul-frontage": [
+      ]
+    },
+    "SITING.DuelChecks.SiteTrial.FreeReservations.Held": {
+      "site-held-reservation": [
         "original.rcm",
         "source.json"
-      ],
-      "site-trial-compact-crossing": [
+      ]
+    },
+    "SITING.DuelChecks.SiteTrial.HaulFrontage": {
+      "site-haul-frontage": [
         "original.rcm",
         "source.json"
       ]
@@ -4336,6 +4342,8 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", ["FactionResponse", "FactionCare/Custodians/seat-0", "FactionCare/Custodians/seat-1", "FactionCare/FarShore/seat-0", "FactionCare/FarShore/seat-1", "FactionBlockade/seat-0", "FactionBlockade/seat-1", "Opening/FarShore", "Opening/Custodians", "Guided/FarShore", "Guided/Custodians"], ["SurveyDispatch"]]
     ],
     "childSelectors": [
+      ["case:public/SITING/DuelChecks.SiteTrial", "HaulFrontage", "SITING.DuelChecks.SiteTrial.HaulFrontage"],
+      ["case:public/SITING/DuelChecks.SiteTrial", "DisplacedPickup", "SITING.DuelChecks.SiteTrial.DisplacedPickup"],
       ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "OccupiedWorkshopApproach", "ROLE_SURVEY.OccupiedWorkshopApproach"],
       ["case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey", "RotatedRamp", "ROLE_SURVEY.RotatedRamp"],
       ["case:public/OPPOSED_COAST/DuelChecks.OpposedCoast", "exchange/seat-0", "OPPOSED_COAST.Exchange.0"],
