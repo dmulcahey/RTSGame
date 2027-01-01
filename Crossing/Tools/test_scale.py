@@ -205,7 +205,7 @@ class RosterStorage(unittest.TestCase):
             except (KeyError, ValueError):
                 return False
 
-        def open_scopes(prefix):
+        def open_scopes(prefix, *, keep_parenthesized=False):
             # Drop sibling blocks with their headers. Keep enclosing
             # parameters and declarations, even across an inner block.
             scopes = ['']
@@ -216,7 +216,21 @@ class RosterStorage(unittest.TestCase):
                     if len(scopes) == 1:
                         return []
                     scopes.pop()
-                    before, _, header = scopes[-1].rpartition(';')
+                    parent = scopes[-1]
+                    before, _, header = parent.rpartition(';')
+                    if keep_parenthesized:
+                        depth, boundary = 0, 0
+                        for token in re.finditer(r'[();]', parent):
+                            depth += (token[0] == '(') - (token[0] == ')')
+                            if token[0] == ';' and not depth:
+                                boundary = token.start()
+                        if depth > 0:
+                            # A condition can contain an initializer or a
+                            # statement lambda. Its closing brace ends only
+                            # the nested expression, not the loop header.
+                            scopes[-1] += ' '
+                            continue
+                        before, header = parent[:boundary], parent[boundary:]
                     # An object initializer ends the expression, not the
                     # variable's lifetime in the surrounding block.
                     scopes[-1] = (scopes[-1] if re.search(r'=\s*new\b', header) else before) + ';'
@@ -265,6 +279,52 @@ class RosterStorage(unittest.TestCase):
             except ValueError:
                 return None
 
+        def pair_alias(prefix, name):
+            # A clock bound may be stored once and also used in arithmetic
+            # before the allocation. Prove the local's binding and that every
+            # intervening use is an arithmetic read within its own block.
+            name = re.escape(name)
+            for binding in re.finditer(r'\b(?:int|var)\s+@?' + name +
+                                       r'\s*=\s*(@?\w+)\s*;', prefix):
+                rest = prefix[binding.end():]
+                if len(open_scopes(rest)) != 1 or re.search(r'#|\b(?:for|foreach|while|do|goto)\b', rest):
+                    continue
+                reads = r'(?<!\+)[+*]\s*@?\b' + name + r'\b\s*(?!\+\+|--)(?=[;+*/%\-)])'
+                if not re.search(r'\b' + name + r'\b', re.sub(reads, '', rest)):
+                    return binding[1].lstrip('@')
+            return None
+
+        def pair_in_loop(scopes):
+            # Stack allocations belong to the nearest callable body. A
+            # local function gets its own frame even when declared in a
+            # loop. Match balanced headers so a previous for statement
+            # cannot consume the parameters of a following function.
+            headers = re.compile(r'\b(?:(for|foreach|while)\s*\(|(do)\b|'
+                                 r'(?:void|bool|int|long|float|double)\s+@?\w+\s*\()')
+            for level, scope in enumerate(reversed(scopes)):
+                for header in reversed(list(headers.finditer(scope))):
+                    end = header.end()
+                    if not header[2]:
+                        depth, separates_for_initializer = 1, False
+                        for token in re.finditer(r'[();]', scope[end:]):
+                            depth += (token[0] == '(') - (token[0] == ')')
+                            if token[0] == ';' and depth == 1:
+                                separates_for_initializer = True
+                            if depth == 0:
+                                end += token.end()
+                                break
+                        if depth:
+                            if header[1] == 'while' or (header[1] == 'for' and separates_for_initializer):
+                                return True
+                            continue
+                    tail = scope[end:]
+                    if header[1] or header[2]:
+                        if ';' not in tail:
+                            return True
+                    elif level and not tail.strip():
+                        return False
+            return False
+
         def pair_extent(source, start, count, max_pairs):
             # The caller accounts for both coordinates. A count must resolve
             # to a visible constant or a fixed rule on the simulation clock.
@@ -273,30 +333,38 @@ class RosterStorage(unittest.TestCase):
             if not base:
                 return False
             name = base[1]
+            provider = pair_alias(source[:start], name) or name
             # A declaration compiled out of this configuration cannot
             # prove an array size. Reject conditional definitions.
             depth = 0
-            for token in re.finditer(r'(?m)^\s*#\s*(if|endif)\b|\bint\s+' + name + r'\b', source):
+            names = r'(?:' + re.escape(name) + '|' + re.escape(provider) + ')'
+            for token in re.finditer(r'(?m)^\s*#\s*(if|endif)\b|\b(?:int|var)\s+@?' + names + r'\b', source):
                 if token[1]:
                     depth += 1 if token[1] == 'if' else -1
                 elif depth:
                     return False
-            scopes = open_scopes(source[:start])
-            if any(re.search(r'\b(?:for|foreach|while)\s*\([^{}]*\)\s*$|\bdo\s*$', scope)
-                   for scope in scopes[:-1]):
+            scopes = open_scopes(source[:start], keep_parenthesized=True)
+            if pair_in_loop(scopes):
                 return False
             if count.isdecimal():
                 return 0 < int(count) <= max_pairs
             visible = ' '.join(scopes)
-            local = re.findall(r'\bconst\s+int\s+' + name + r'\s*=\s*(\d+)\s*;', visible)
+            if re.search(r'\bvar\s*\([^;=]*\b' + names + r'\b[^;=]*\)\s*=', visible):
+                return False
+            constant = r'\bconst\s+int\s+@?' + name + r'\s*=\s*(\d+)\s*;'
+            local = re.findall(constant, visible)
             try:
                 if len(local) == 1:
+                    bindings = re.sub(constant, '', visible)
+                    if re.search(r'\b(?!return\b|throw\b|case\b)\w+\s+@?' + name +
+                                 r'\b(?=\s*[=,;)])', bindings):
+                        return False
                     return 0 < limits.integer(count, {name: int(local[0])}, name) <= max_pairs
-                if (re.search(r'\bMath\b(?!\s*\.)|\b(?:var|int)\s+Rate\b', source) or
-                        re.search(r'\b\w+\s+' + name + r'\b(?!\s*=>)', visible)):
+                if (re.search(r'\bMath\b(?!\s*\.)|\b(?:var|int)\s+@?Rate\b', source) or
+                        re.search(r'\b\w+\s+@?' + provider + r'\b(?!\s*=>)', visible)):
                     return False
                 property_expression = limits.one(
-                    declared(source, 'Duel'), r'\bprivate\s+static\s+int\s+' + name + r'\s*=>\s*([^;]+);', name)
+                    declared(source, 'Duel'), r'\bprivate\s+static\s+int\s+@?' + provider + r'\s*=>\s*([^;]+);', provider)
                 rate = limits.constants(declared(duel, 'Duel'))['Rate']
                 ticks = limits.integer(rate, {}, 'Duel.Rate')
                 extent = limits.integer(''.join(property_expression.split()), {'Rate': ticks}, name)
@@ -601,6 +669,8 @@ class RosterStorage(unittest.TestCase):
         self.assertTrue(list(unsafe(cue, caller='Other.cs')))
         escort = (core/'RidgeEscort.cs').read_text()
         self.assertFalse(list(unsafe(escort, caller='RidgeEscort.cs')))
+        self.assertFalse(list(unsafe(escort.replace('interval', 'period'), caller='RidgeEscort.cs')))
+        self.assertFalse(list(unsafe(escort.replace('[interval]', '[EscortInterval]'), caller='RidgeEscort.cs')))
         for pair, maximum in (('(int,int)', 64), ('(int X, int Y)', 64),
                               ('(double,double)', 32), ('(double X, double Y)', 32)):
             for extent in (1, 32, 33, 64, 65, 256):
@@ -612,12 +682,51 @@ class RosterStorage(unittest.TestCase):
                 escort.replace('const int directions=32;', 'const int directions=64;'),
                 escort.replace('const int directions=32;', '\n#if NEVER\nconst int directions=32;\n#endif\n'),
                 escort.replace('const int directions=32;', 'int directions=units.Count;'),
-                escort.replace('[EscortInterval]', '[units.Count]'),
-                escort.replace('[EscortInterval]', '[interval]'),
+                escort.replace('[interval]', '[units.Count]'),
+                escort.replace('int interval = EscortInterval;', 'int interval = units.Count;'),
+                escort.replace('int interval = EscortInterval;', 'int interval = EscortInterval; interval++;'),
+                escort.replace('int interval = EscortInterval;', 'int interval = EscortInterval; ++interval;'),
+                escort.replace('int interval = EscortInterval;', 'int interval = EscortInterval; Change(ref interval);'),
+                escort.replace('int interval = EscortInterval;', 'int interval = EscortInterval; (interval, x) = Next();'),
+                escort.replace('int interval = EscortInterval;', 'int interval = EscortInterval; x += interval++;'),
+                escort.replace('int interval = EscortInterval;', '\n#if NEVER\nint interval = EscortInterval;\n#endif\n'),
+                escort.replace('Span<(double X,double Y)> previewStrides=stackalloc (double,double)[interval];',
+                               'for (int i = 0; i < units.Count; i++) Use(stackalloc (double,double)[interval]);'),
                 escort.replace('Rate / 5', 'Rate * 5'),
                 escort.replace('Rate / 5', 'units.Count')):
             self.assertNotEqual(escort, changed)
             self.assertTrue(list(unsafe(changed, caller='RidgeEscort.cs')))
+        ledger = (core/'RidgeFlightLedger.cs').read_text()
+        self.assertEqual([], list(unsafe(ledger, caller='RidgeFlightLedger.cs')))
+        allocation = 'Span<(double X,double Y)> first=stackalloc (double,double)[8];'
+        for replacement in ('while(More()) { ' + allocation + ' }',
+                            'while(More()) Use(stackalloc (double,double)[8]);',
+                            'while(More(stackalloc (double,double)[8])) Step();',
+                            'for(int i=0; More(stackalloc (double,double)[8]); i++) Step();',
+                            'for(int i=0; More(); Use(stackalloc (double,double)[8])) Step();',
+                            'while(More(new Options { Limit = 1 })) Use(stackalloc (double,double)[8]);',
+                            'while(More(() => { return true; })) Use(stackalloc (double,double)[8]);',
+                            allocation.replace('[8]', '[units.Count]'),
+                            allocation.replace('[8]', '[33]')):
+            self.assertIn(allocation, ledger)
+            self.assertEqual(1, len(list(unsafe(ledger.replace(allocation, replacement),
+                                                caller='RidgeFlightLedger.cs'))))
+        inside_loop = ('void Outer() { while (More()) { bool Clip(int x) { '
+                       + allocation + ' return true; } Use(Clip(0)); } }')
+        self.assertEqual([], list(unsafe(inside_loop)))
+        self.assertEqual(1, len(list(unsafe(inside_loop.replace(allocation, 'while(More()) { ' + allocation + ' }')))))
+        for condition in ('More(new Options { Limit = 1 })', 'More(() => { return true; })'):
+            self.assertEqual([], list(unsafe('void Outer() { while (' + condition +
+                                              ') Step(); ' + allocation + ' }')))
+        local_extent = allocation.replace('[8]', '[strides]')
+        self.assertEqual([], list(unsafe('void F() { const int strides=8; ' + local_extent + ' }')))
+        self.assertEqual(1, len(list(unsafe('class C { const int strides=8; void F(int strides) { ' +
+                                            local_extent + ' } }'))))
+        self.assertEqual(1, len(list(unsafe('class C { const int strides=8; void F() { '
+                                            'var (strides, other) = Bounds(); ' + local_extent + ' } }'))))
+        self.assertEqual([], list(unsafe('void F() { const int strides=8; var (left, right) = Bounds(); ' +
+                                         local_extent + ' }')))
+        self.assertEqual([], list(unsafe('for(Use(stackalloc (double,double)[8]); More(); Step()) Work();')))
         self.assertFalse(list(unsafe(field + method + 'if(test){return;}' + ray)))
         self.assertTrue(list(unsafe(field + method + 'while(more){step();}' + ray)))
         actual = (core/'RidgeFiring.cs').read_text()
