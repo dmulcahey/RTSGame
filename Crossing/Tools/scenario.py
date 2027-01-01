@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import fcntl
+from functools import lru_cache
 import hashlib
 from itertools import groupby
 import json
@@ -29,6 +30,8 @@ OPENING_SUITES = frozenset(("SCALE", "SCALE_OPENING"))
 OPENING_PACKET_LIMIT = 8
 HOST = PROJECT / "Builds/Host/CrossingServer"
 FIELD_RULES = Path("Assets/StreamingAssets/field-rules.json")
+SCENARIO_SOURCE_INDEX = "Tools/checkout_inventory.json"
+SCENARIO_SOURCES = Path("Tests/Fixtures/Scenarios")
 STAGE_DEFAULTS = ["--stage-defaults"]
 STAGE_REUSE = [*STAGE_DEFAULTS, "--reuse-openings"]
 sys.path.insert(0, str(PROJECT / "Diagnostics"))
@@ -1034,6 +1037,13 @@ def case_inputs(args):
     return {} if args[0] == "suite" else hashes(paths(args)[1])
 
 
+def regression_bundle_inputs(row):
+    from workspace import SITUATION_CATALOGUE
+
+    selected = {SCENARIO_SOURCE_INDEX, Path(SITUATION_CATALOGUE).relative_to("Crossing").as_posix()}
+    return {key: value for key, value in row.get("inputs", {}).items() if key not in selected}
+
+
 def freeze_inputs(row, folder, copies):
     """Share each read-only match or script once. Preserve original paths for retry."""
     args = row["args"]
@@ -1138,18 +1148,36 @@ def situation_files(bindings):
             yield path
 
 
-def scenario_sources(ids=(), *, cases=None, fragment=None):
-    """Checkout inputs for recorded or survey-authored cases. Never collect neighbours."""
-    from workspace import situation_id, unique
+@lru_cache(maxsize=1)
+def _source_bindings(data):
+    # One batch can select hundreds of cases. Reuse only the parsed index
+    # for identical bytes. Each consumer still checks its actual input files.
+    from workspace import unique
+    inventory = json.loads(data, object_pairs_hook=unique)
+    sources = inventory.get("scenarioInputs")
+    if not isinstance(sources, dict):
+        raise ValueError("Missing scenario input inventory")
+    owners = {key: (key,) for key in sources}
+    return sources, nested_situation_bindings(owners, inventory.get("scenarioNestedRuns", {}))
 
-    index = PROJECT / "Tools/checkout_inventory.json"
+
+def scenario_source_index():
+    index = PROJECT / SCENARIO_SOURCE_INDEX
     require_case_file(index)
-    sources = json.loads(index.read_bytes(), object_pairs_hook=unique)["scenarioInputs"]
-    root = PROJECT / "Tests/Fixtures/Scenarios"
+    return index.read_bytes()
+
+
+def scenario_sources(ids=(), *, cases=None, fragment=None, source_index=None):
+    """Checkout inputs for recorded or survey-authored cases. Never collect neighbours."""
+    from workspace import situation_id
+
+    sources, owners = _source_bindings(scenario_source_index() if source_index is None else source_index)
+    root = PROJECT / SCENARIO_SOURCES
     if cases is not None:
         # The same case selectors bind playback and its required author
         # material. Other recordings in the checkout remain out of scope.
-        ids = situation_bindings(cases, sources, fragment)
+        groups = situation_bindings(cases, owners, fragment)
+        ids = {key for selected in groups.values() for key in selected}
     selected = set()
     for name in sorted(set(ids)):
         groups = sources.get(name, {})
@@ -2365,17 +2393,18 @@ def compare_situation(dll, args, runtime):
             print(f"Preserved {kind} failure in {evidence}", file=sys.stderr)
 
 
-def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
+def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None, source_index=None):
     """Freeze only the production helper, rule and fixture inputs consumed by this case."""
     suite = args[1] if args[0] == "suite" else None
     bundle = automatic(args)
     if case_uses_host(args, names, fragment) or bundle and allow_native:
         yield HOST
     if suite == "SYNTHETIC_INPUT":
-        yield from scenario_sources([suite])
-    recorded = {"RIDGE_OPENINGS", "OPPOSED_COAST", "ROLE_SURVEY", "ACTIVE_ROSTER", "COMBAT_ARCHIVE", "FLIGHT_CONTACTS", "HARVEST_LANES", "RIDGE_ROLES", "ROSTER_AI_ORDERS", "ROSTER_WIRE"}
-    if suite in recorded or bundle and recorded.intersection(requested_suites([args])):
-        yield from scenario_sources(cases=args, fragment=fragment)
+        yield from scenario_sources([suite], source_index=source_index)
+    elif suite is not None or bundle:
+        # Select by the same catalogue keys as the runner. A new family
+        # must never need a second opt-in here for its authored inputs.
+        yield from scenario_sources(cases=args, fragment=fragment, source_index=source_index)
     if suite is not None or bundle:
         if catalogue is None:
             catalogue = situation_catalogue(runtime=True)
@@ -2779,7 +2808,7 @@ def case_process(records, runtime, *, frozen_root=None, runtime_parent=None):
             relative = path.relative_to(PROJECT)
             target = project / relative
             source = path if frozen_root is None else frozen_root / relative
-            saved = path.is_relative_to(situations) or path.is_relative_to(PROJECT / "Tests/Fixtures/Scenarios")
+            saved = path.is_relative_to(situations) or path.is_relative_to(PROJECT / SCENARIO_SOURCES)
             if saved:
                 require_case_directory(source.parent)
                 require_case_file(source)
@@ -2822,7 +2851,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
             # lease below the receipt directory can block the entire checkout.
             # Keep the private working directory separate from durable output.
             with case_process(folder / "records", runtime, frozen_root=getattr(opts, "frozen_root", None)) as (project, env):
-                if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
+                if args[0] == "regress" and case_inputs(row["args"]) != regression_bundle_inputs(row):
                     raise ValueError("Inputs changed before the case")
                 try:
                     code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
@@ -2834,7 +2863,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                     code = 124
                     wall_timeout = True
                     stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound.\n".encode())
-                if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
+                if args[0] == "regress" and case_inputs(row["args"]) != regression_bundle_inputs(row):
                     raise ValueError("Inputs changed during the case")
         except (OSError, ValueError, SystemExit) as exc:
             if wall_timeout or fragment or getattr(opts, "purpose", "local") == "official" or (
@@ -3840,9 +3869,18 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     copies = {}
     commands = [freeze_inputs(row, frozen.parent.parent / "inputs", copies) for row in rows]
     prefix = Path(SITUATIONS).relative_to("Crossing").as_posix() + "/"
-    if opts.compare and workload(rows) != workload([
-            dict(row, inputs={key: value for key, value in row["inputs"].items() if not key.startswith(prefix)})
-            if requested_suites([row["args"]]) else row for row in prior]):
+
+    def command_inputs(row):
+        match row["args"][0]:
+            case "suite":
+                return {key: value for key, value in row["inputs"].items()
+                        if not key.startswith(prefix) and key != SCENARIO_SOURCE_INDEX}
+            case "regress":
+                return regression_bundle_inputs(row)
+            case _:
+                return row["inputs"]
+
+    if opts.compare and workload(rows) != workload([dict(row, inputs=command_inputs(row)) for row in prior]):
         for previous, row in zip(prior, rows, strict=True):
             if previous["inputs"] != row["inputs"]:
                 changed = changed_case_input(previous["inputs"], row["inputs"])
@@ -3855,32 +3893,60 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     use_catalogue = any(requested_suites([row["args"]]) for row in rows)
     catalogue = situation_catalogue(runtime=True) if use_catalogue else {}
     bindings = {r["key"]: situation_bindings(r["args"], catalogue) for r in rows}
-    required, family_runtime = {}, {}
-    for row in rows:
-        key, args = row["key"], row["args"]
-        jobs = families.get(key)
-        if jobs:
-            if not bindings[key].keys() <= {job["key"] for job in jobs}:
-                raise ValueError(f"Saved situation catalogue differs from compiled cases for {key}")
-            for job in jobs:
-                family_runtime[job["key"]] = tuple(runtime_files(args, names, opts.allow_native, job, catalogue=catalogue))
-            required[key] = {p for job in jobs for p in family_runtime[job["key"]]}
-        else:
-            required[key] = set(runtime_files(args, names, opts.allow_native, catalogue=catalogue))
+    def route_runtime(index, situations):
+        required, family_runtime = {}, {}
+        for row in rows:
+            key, args = row["key"], row["args"]
+            jobs = families.get(key)
+            if jobs:
+                if not bindings[key].keys() <= {job["key"] for job in jobs}:
+                    raise ValueError(f"Saved situation catalogue differs from compiled cases for {key}")
+                for job in jobs:
+                    family_runtime[job["key"]] = tuple(runtime_files(
+                        args, names, opts.allow_native, job, catalogue=situations, source_index=index))
+                required[key] = {p for job in jobs for p in family_runtime[job["key"]]}
+            else:
+                required[key] = set(runtime_files(args, names, opts.allow_native,
+                                                  catalogue=situations, source_index=index))
+        return required, family_runtime
+
+    source_index = scenario_source_index() if use_catalogue else None
+    required, family_runtime = route_runtime(source_index, catalogue)
     opts.family_runtime = family_runtime
     runtime = {file for files in required.values() for file in files}
     if HOST in runtime:
         managed.require_host(PROJECT)
     build["runtime"] = hashes(runtime)
     pinned = {file: build["runtime"][str(file.relative_to(PROJECT))] for file in runtime}
+
+    def runtime_hashes(files):
+        return {str(file.relative_to(PROJECT)): pinned[file] for file in files}
+
+    # A sibling may still consume a file removed from this case, leaving
+    # the aggregate runtime hashes unchanged.
+    build["familyRuntime"] = {case: fingerprint(runtime_hashes(files))
+                              for case, files in family_runtime.items()}
     situation_rows = {case: ids for binding in bindings.values() for case, ids in binding.items()}
     if situation_rows:
         build["situations"] = situation_rows
     for row in rows:
-        if binding := bindings[row["key"]]:
-            row["inputs"].update({str(path.relative_to(PROJECT)): pinned[path] for path in required[row["key"]]
-                                  if path.relative_to(PROJECT).as_posix().startswith(prefix)})
-            row["inputs"][Path(SITUATION_CATALOGUE).relative_to("Crossing").as_posix()] = fingerprint(binding)
+        key = row["key"]
+        suite = row["args"][0] == "suite"
+        if binding := bindings[key]:
+            saved = {path: digest for path, digest in runtime_hashes(required[key]).items() if path.startswith(prefix)}
+            if suite:
+                row["inputs"].update(saved)
+            row["inputs"][Path(SITUATION_CATALOGUE).relative_to("Crossing").as_posix()] = (
+                fingerprint(binding if suite else [binding, saved]))
+        if suite or automatic(row["args"]):
+            jobs = families.get(key)
+            scopes = ({job["key"]: family_runtime[job["key"]] for job in jobs} if jobs else {key: required[key]})
+            authored = {case: runtime_hashes(file for file in files if file.is_relative_to(PROJECT / SCENARIO_SOURCES))
+                        for case, files in scopes.items()}
+            if any(authored.values()):
+                # Bind the selected source paths and bytes per case without
+                # requiring identical builds when comparing behavior.
+                row["inputs"][SCENARIO_SOURCE_INDEX] = fingerprint(authored)
     requested = workload(rows)
     if opts.compare and requested != workload(prior):
         for previous, row in zip(prior, rows, strict=True):
@@ -3888,7 +3954,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
                 case_update(dict(row, changedDependency=changed_case_input(previous["inputs"], row["inputs"])),
                             "blocked", None, coverage=dict(required=len(rows), settled=0))
                 break
-        raise ValueError("Changed batch workload or saved situation inputs")
+        raise ValueError("Changed batch workload or fixture inputs")
     atomic(out / "build.json", build)
     receipt = out / "receipt.json"
     if opts.compare:
@@ -3930,9 +3996,9 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
             managed.require_host(PROJECT)
         current = situation_catalogue(runtime=True) if use_catalogue else {}
         current_bindings = {row["key"]: situation_bindings(row["args"], current) for row in rows}
-        if current_bindings == bindings:
-            for _ in situation_files(situation_rows):
-                pass
+        current_index = scenario_source_index() if use_catalogue else None
+        if route_runtime(current_index, current) != (required, family_runtime):
+            raise ValueError("Scenario input selection changed during batch. Results remain unsealed.")
         if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
                 or projections.check(PROJECT)[0] != build["catalogue"]
                 or source and parent != digest(source)
@@ -3974,8 +4040,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
             ticket = job["ticket"]
             case = job["key"]
             if (ticket not in proofs or old_build.get("situations", {}).get(case) != situation_rows.get(case)
-                    or any(old_build["runtime"].get(str(file.relative_to(PROJECT))) != pinned[file]
-                           for file in family_runtime[case])):
+                    or old_build.get("familyRuntime", {}).get(case) != build["familyRuntime"][case]):
                 continue
             folder = out / key / "parts" / job["key"]
             reused = restore_part(folder, prior_root / job["key"], job, row, proofs[ticket], parent)
@@ -4013,7 +4078,8 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
                     first_failure=status.get("firstFailure"))
         raise
     verify_scope()
-    if any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"] for row in results):
+    if any(row["args"][0] == "regress" and case_inputs(row["args"]) != regression_bundle_inputs(row)
+           for row in results):
         raise ValueError("Case input changed during batch. Results remain unsealed.")
     for row in results:
         verify_settled_case(out / row["key"], families.get(row["key"]), row)

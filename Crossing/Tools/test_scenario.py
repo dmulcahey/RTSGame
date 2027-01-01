@@ -49,7 +49,7 @@ class Batches(unittest.TestCase):
         index = project / "Tools/checkout_inventory.json"
         index.parent.mkdir(exist_ok=True)
         if not index.exists():
-            index.write_text("{}")
+            index.write_text('{"scenarioInputs": {}}')
         return catalogue
 
     def scenario_sources(self, sources):
@@ -89,11 +89,22 @@ class Batches(unittest.TestCase):
         beta = self.situation_bundle(catalogue, "beta")
         self.situation_bundle(catalogue, "unrelated")
         consumer = {"M.Harness": {"suites": ["N"], "cases": []}}
-        (self.root / "Tools/checkout_inventory.json").write_text(json.dumps({"scenarioNestedRuns": consumer}))
+        source = self.root / "Tests/Fixtures/Scenarios/source"
+        source.mkdir(parents=True)
+        raw = source / "original.rcm"
+        raw.write_bytes(b"synthetic input")
+        inventory = self.root / "Tools/checkout_inventory.json"
+        inventory.write_text(json.dumps({"scenarioNestedRuns": consumer, "scenarioInputs": {
+            "N.A": {"source": [raw.name]}, "P.C": {"not-selected": ["original.rcm"]}}}))
         args, job = ["suite", "M"], {"key": "M.Harness"}
         with patch.object(scenario, "PROJECT", self.root):
             files = set(scenario.runtime_files(args, self.names, False, job))
-            self.assertEqual(files, set(alpha.iterdir()) | set(beta.iterdir()))
+            self.assertEqual(files, set(alpha.iterdir()) | set(beta.iterdir()) | {raw})
+            inventory.write_text(json.dumps({"scenarioNestedRuns": consumer}))
+            with self.assertRaisesRegex(ValueError, "Missing scenario input inventory"):
+                list(scenario.runtime_files(args, self.names, False, job))
+            inventory.write_text(json.dumps({"scenarioNestedRuns": consumer, "scenarioInputs": {
+                "N.A": {"source": [raw.name]}}}))
             self.assertNotIn(job["key"], scenario.situation_catalogue())
             frozen = {p: scenario.digest(p) for p in files}
             original = (alpha / "original.rcm").read_bytes()
@@ -235,9 +246,25 @@ class Batches(unittest.TestCase):
                 return list(scenario.runtime_files(["suite", roster], rows, False, job))
             self.assertEqual(selected(haul), issues)
             self.assertEqual(selected({"key": roster + ".ControllerReadiness"}), [])
+            # A newly registered suite has no name in the executable. Only
+            # its recorded member is entitled to this exact source pair.
+            other = "NEW_OPENING"
+            peer = {"key": other + ".Paid"}
+            borrowed = {"key": other + ".Unrelated"}
+            rows[other] = entry(other)
+            def routed(job):
+                return list(scenario.runtime_files(["suite", other], rows, False, job))
+            self.assertEqual(routed(peer), [])
+            families[peer["key"]] = families[haul["key"]]
+            self.scenario_sources(families)
+            self.assertEqual(routed(peer), issues)
+            self.assertEqual(routed(borrowed), [])
+            self.assertEqual(routed({"members": [peer, borrowed]}), issues)
             (projects / "issues/original.rcm").unlink()
             with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
                 selected(haul)
+            with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
+                routed(peer)
 
     def test_saved_situation_scope_and_frozen_companions(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "N.C": ["unused"]})
@@ -2033,6 +2060,26 @@ class Batches(unittest.TestCase):
         catalogue = self.situation_catalogue(project, {"M.A": ["alpha"], "M.B": ["beta"]})
         alpha = self.situation_bundle(catalogue, "alpha")
         self.situation_bundle(catalogue, "beta")
+        author = project / "Tests/Fixtures/Scenarios/shared-author/original.rcm"
+        author.parent.mkdir(parents=True)
+        author.write_bytes(b"recorded author input")
+        unrelated_directory = author.parent.with_name("unrelated")
+        unrelated_directory.mkdir()
+        author_backup = self.root / "original-author.rcm"
+        directory_backup = self.root / "original-author-directory"
+        bundle = self.root / "managed-regression"
+        inventory = project / "Tools/checkout_inventory.json"
+        author_a = True
+
+        def write_author_routes(*, include_a=True, unrelated=False):
+            sources = {"M.C": {author.parent.name: [author.name]}}
+            if include_a:
+                sources["M.A"] = sources["M.C"]
+            if unrelated:
+                sources["N.Other"] = {"unavailable": ["original.rcm"]}
+            inventory.write_text(json.dumps({"scenarioInputs": sources}))
+
+        write_author_routes()
         cleaned, invoked = [], []
         mode = ""
         private = False
@@ -2040,12 +2087,23 @@ class Batches(unittest.TestCase):
 
         def run(dll, args, native, *rest, env, stdout, fragment, purpose, project, **kwargs):
             self.assertEqual((purpose, native), ("local", private))
+            if args[0] == "regress":
+                self.assertTrue((project / author.relative_to(self.root / "Crossing")).is_file())
+                self.assertTrue((project / "Tests/Fixtures/Situations/alpha/expected.json").is_file())
+                invoked.append("regress")
+                stdout.write(b"PASS managed regression\n")
+                return 0
             key = fragment["key"]
             invoked.append(key)
             fixtures = project / "Tests/Fixtures/Situations"
             expected = {"M.A": ["alpha"], "M.B": ["beta"], "M.C": []}[key]
             self.assertEqual(sorted(p.name for p in fixtures.iterdir()) if fixtures.exists() else [], expected)
-            if mode in ("failed", "failed-stale", "failed-log", "failed-build", "failed-input") and key == "M.B":
+            raw = project / author.relative_to(self.root / "Crossing")
+            self.assertEqual(raw.exists(), key == "M.C" or key == "M.A" and author_a)
+            if key == "M.A" and mode in ("live-author-removed", "live-author-unrelated"):
+                write_author_routes(include_a=mode != "live-author-removed",
+                                    unrelated=mode == "live-author-unrelated")
+            if mode.startswith("failed") and key == "M.B":
                 stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
                 return 3
             if private and fragment["hostEvidence"]:
@@ -2084,10 +2142,24 @@ class Batches(unittest.TestCase):
                     yield i, result
                     if mode == "duplicate":
                         yield i, result
+                # Alter source files after the workers used their frozen
+                # copies. The catalogue and their results stay identical.
+                if mode == "live-author-extra":
+                    (author.parent / "unlisted.json").write_text("{}")
+                if mode == "live-author-link":
+                    author.rename(author_backup)
+                    author.symlink_to(author_backup)
+                if mode == "live-author-directory-link":
+                    author.parent.rename(directory_backup)
+                    author.parent.symlink_to(directory_backup, target_is_directory=True)
+                if mode == "live-unrelated-extra":
+                    (unrelated_directory / "unlisted.json").write_text("{}")
+                if mode == "live-regress-bundle":
+                    (bundle / "original.rcm").write_bytes(b"different bundle after the worker")
             finally:
                 cleaned.append(mode)
 
-        def batch(name, retry=None, *, changed=False, compare=None):
+        def batch(name, retry=None, *, changed=False, compare=None, plan=None):
             nonlocal mode
             mode = name
             invoked.clear()
@@ -2096,7 +2168,8 @@ class Batches(unittest.TestCase):
             args = ["--out", str(out), "--no-build", "--jobs", "3", "--timeout", "1", "--wait", "0",
                     *(["--allow-native", "1"] if private else []),
                     *(["--retry", str(retry)] if retry else
-                      ["--compare", str(compare), "M"] if compare else ["M"])]
+                      (["--compare", str(compare)] if compare else []) +
+                      (["--plan", str(plan)] if plan else ["M"]))]
             harness = {"verifier": "changed" if changed else "baseline"}
             build = dict(source=source, outputs=outputs, builds=0)
             with patch.object(scenario, "PROJECT", project), patch.object(scenario, "invoke", run), \
@@ -2124,6 +2197,8 @@ class Batches(unittest.TestCase):
                                          ("failed-log", "resume-log", ["M.B", "M.C"]),
                                          ("failed-build", "resume-build", ["M.A", "M.B", "M.C"]),
                                          ("failed-input", "resume-input", ["M.A", "M.B"]),
+                                         ("failed-author-removed", "resume-author-removed", ["M.A", "M.B"]),
+                                         ("failed-author-unrelated", "resume-author-unrelated", ["M.B"]),
                                          ("lost", "resume-lost", ["M.B", "M.C"])):
             with self.subTest(initial=initial):
                 receipt = self.root / initial / "receipt.json"
@@ -2145,23 +2220,101 @@ class Batches(unittest.TestCase):
                     (receipt.parent / "M/parts/M.C/output.log").write_bytes(b"changed")
                 if initial == "failed-input":
                     (alpha / "expected.json").write_bytes(b"new expectation")
+                if initial in ("failed-author-removed", "failed-author-unrelated"):
+                    author_a = initial != "failed-author-removed"
+                    # M.C still consumes the exact file, so the aggregate
+                    # file set and bytes cannot detect M.A's removed binding.
+                    write_author_routes(include_a=author_a, unrelated=author_a)
                 status, result = batch(retry, receipt, changed=initial == "failed-build")
                 self.assertEqual(status, 0)
                 self.assertEqual(invoked, expected)
+                if initial == "failed-author-removed":
+                    prior_runtime = runner.read(receipt.parent / "build.json")["runtime"]
+                    self.assertEqual(runner.read(result.parent / "build.json")["runtime"], prior_runtime)
                 row = scenario.reference(result, target)[1][0]
                 self.assertEqual((row["assertions"], row["simulation"]), (baseline["assertions"], baseline["simulation"]))
                 self.assertEqual(row["caseMetrics"], baseline["caseMetrics"])
                 self.assertEqual(["reused" in t for t in row["tickets"]], [job["key"] not in expected for job in jobs])
                 self.assertTrue(all(t.get("reused", scenario.digest(receipt)) == scenario.digest(receipt)
                                     for t in row["tickets"]))
+                if initial == "failed-input":
+                    (alpha / "expected.json").write_bytes(b"alpha/expected.json")
+                author_a = True
+                write_author_routes()
 
-        (alpha / "expected.json").write_bytes(b"alpha/expected.json")
+        with self.assertRaisesRegex(ValueError, "Results remain unsealed"):
+            batch("live-author-removed")
+        self.assertFalse((self.root / "live-author-removed/receipt.sha256").exists())
+        write_author_routes()
+        self.assertEqual(batch("live-author-unrelated")[0], 0)
+        write_author_routes()
+        with self.assertRaisesRegex(ValueError, "Incomplete or unlisted author source"):
+            batch("live-author-extra")
+        self.assertFalse((self.root / "live-author-extra/receipt.sha256").exists())
+        (author.parent / "unlisted.json").rename(self.root / "unlisted.json")
+        with self.assertRaisesRegex(ValueError, "linked or substituted case evidence file"):
+            batch("live-author-link")
+        self.assertFalse((self.root / "live-author-link/receipt.sha256").exists())
+        author.rename(self.root / "unexpected-author-link")
+        author_backup.rename(author)
+        with self.assertRaisesRegex(ValueError, "linked case directory"):
+            batch("live-author-directory-link")
+        self.assertFalse((self.root / "live-author-directory-link/receipt.sha256").exists())
+        author.parent.rename(self.root / "unexpected-author-directory-link")
+        directory_backup.rename(author.parent)
+        self.assertEqual(batch("live-unrelated-extra")[0], 0)
+
+        write_author_routes(include_a=False)
+        with self.assertRaisesRegex(ValueError, "Changed batch workload or fixture inputs"):
+            batch("compare-author-removed", compare=control)
+        self.assertEqual(invoked, [])
+        write_author_routes()
+        author.write_bytes(b"different recorded author input")
+        with self.assertRaisesRegex(ValueError, "Changed batch workload or fixture inputs"):
+            batch("compare-author-bytes", compare=control)
+        self.assertEqual(invoked, [])
+        author.write_bytes(b"recorded author input")
+        write_author_routes(unrelated=True)
+        dll.write_bytes(b"different assembly, same behavior")
+        self.assertEqual(batch("compare-author-unrelated", compare=control, changed=True)[0], 0)
+        self.assertEqual(invoked, ["M.A", "M.B", "M.C"])
+        dll.write_bytes(b"same assembly")
+        write_author_routes()
+
+        bundle.mkdir()
+        (bundle / "managed.json").write_text("{}")
+        (bundle / "case.json").write_text('{"suite":"M","family":"A"}')
+        original = bundle / "original.rcm"
+        original.write_bytes(b"managed replay")
+        plan = self.root / "managed-regression-plan.json"
+        plan.write_text(json.dumps([dict(key="regress", args=["regress", str(bundle)])]))
+        status, regress_control = batch("regress-control", plan=plan)
+        self.assertEqual(status, 0)
+        self.assertEqual(invoked, ["regress"])
+        for mutation in ("removed", "bytes"):
+            with self.subTest(mutation=mutation):
+                if mutation == "removed":
+                    write_author_routes(include_a=False)
+                else:
+                    author.write_bytes(b"changed authored input")
+                with self.assertRaisesRegex(ValueError, "Changed batch workload or fixture inputs"):
+                    batch(f"compare-regress-author-{mutation}", compare=regress_control, plan=plan)
+                self.assertEqual(invoked, [])
+                write_author_routes()
+                author.write_bytes(b"recorded author input")
+        write_author_routes(unrelated=True)
+        self.assertEqual(batch("compare-regress-unrelated", compare=regress_control, plan=plan)[0], 0)
+        write_author_routes()
+        with self.assertRaisesRegex(ValueError, "Case input changed during batch"):
+            batch("live-regress-bundle", plan=plan)
+        self.assertFalse((self.root / "live-regress-bundle/receipt.sha256").exists())
+
         self.situation_catalogue(project, {"M.RemovedCase": ["alpha"], "M.B": ["beta"]})
         with self.assertRaisesRegex(ValueError, "catalogue differs from compiled cases"):
             batch("removed-case")
         self.assertEqual(invoked, [])
         self.situation_catalogue(project, {"M.C": ["alpha"], "M.B": ["beta"]})
-        with self.assertRaisesRegex(ValueError, "Changed batch workload or saved situation inputs"):
+        with self.assertRaisesRegex(ValueError, "Changed batch workload or fixture inputs"):
             batch("compare-changed-membership", compare=control)
         self.assertEqual(invoked, [])
         self.situation_catalogue(project, {"M.A": ["alpha"], "M.B": ["beta"]})
