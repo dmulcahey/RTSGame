@@ -754,7 +754,7 @@ namespace Crossing
             Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} localScoutRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestLocalScoutMetres={longest*.001:F1}");
         }
         private static void CheckSurveyPairs(RidgeMap host,int seed,ref int paths,ref double minSpacing,
-            ref double longest,ref bool curved)
+            ref double longest,ref bool curved,Action<string>? progress=null)
         {
             var checkedHomes=new HashSet<(int Seat,int Pad)>();
             var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
@@ -774,6 +774,7 @@ namespace Crossing
                     int home=deployment[seat].Pad;
                     if(!checkedHomes.Add((seat,home))) continue;
                     string label=$"seed {seed} draw {deployment.AssignedDraw} seat {seat} home {home}";
+                    progress?.Invoke($"draw={deployment.AssignedDraw} seat={seat} home={home} foundation");
                     var start=deployment.Home(seat);
                     var site=start.Site;
                     var free=land.WithSites(land.Structures.Where(s=>s.Id!=site.Id).ToArray(),land.Supports);
@@ -791,7 +792,9 @@ namespace Crossing
                         Enumerable.Range(0,BerthCount).Select(site.Muster)
                             .Any(p=>RidgeConvoy.Fits(land,Hull.Patrol,p.X,p.Y)),
                         $"{label} no construction or muster space");
+                    progress?.Invoke($"draw={deployment.AssignedDraw} seat={seat} home={home} haul");
                     curved|=CheckHomeAccess(land,start,home,label,seed==0);
+                    progress?.Invoke($"draw={deployment.AssignedDraw} seat={seat} home={home} scout");
                     var distance=CheckScoutEgress(land,deployment,seat,label,seed==7);
                     Require(distance is >0,$"{label} no fitted Scout door clear of the opening crew");
                     longest=Math.Max(longest,distance!.Value);

@@ -1429,6 +1429,45 @@ class Batches(unittest.TestCase):
                     scenario.invoke("sealed", args, False, fragment=exact)
             execute.assert_called_once()
 
+    def test_local_private_host_ticket_requires_profile_opt_in_and_exact_host(self):
+        row = dict(key="P", args=["suite", "P"])
+        names = {"P": dict(entry("P", True), localFamilies=True, recording="PrivateHost")}
+        compiled = dict(key="P.lifecycle", suite="P", resource="native", ticket="A"*64,
+                        openings=False, hostEvidence=True)
+        opts = Namespace(purpose="local", allow_native=False, wait=0, timeout=1, opening_pair=None)
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext()), \
+             patch.object(scenario, "discover_jobs", return_value=[compiled]) as discover:
+            with self.assertRaisesRegex(ValueError, "explicit native opt-in"):
+                scenario.suite_jobs([row], "sealed", names, opts)
+            discover.assert_not_called()
+            opts.allow_native = True
+            job, = scenario.suite_jobs([row], "sealed", names, opts)["P"]
+            self.assertTrue(job["privateHost"])
+            for broken in (dict(compiled, hostEvidence="true"), dict(compiled, resource="managed")):
+                discover.return_value = [broken]
+                with self.assertRaises(ValueError):
+                    scenario.suite_jobs([row], "sealed", names, opts)
+            official = Namespace(purpose="official", allow_native=True, wait=0, opening_pair=None)
+            self.assertEqual(scenario.suite_jobs([row], "sealed", names, official), {})
+
+        host = self.root / "Builds/Host/CrossingServer"
+        host.parent.mkdir(parents=True)
+        host.write_bytes(b"sealed host")
+        host.chmod(0o500)
+        pinned = scenario.digest(host)
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext({"pressure":{"degraded":False}})), \
+             patch.object(scenario.runner, "command", return_value=Namespace(returncode=0)) as command:
+            args = dict(project=self.root, fragment=job, host_digest=pinned)
+            self.assertEqual(scenario.invoke("sealed", row["args"], True, **args), 0)
+            self.assertEqual(command.call_args.args[0], ["dotnet", "sealed", "--suite-jobs", "P", "A"*64])
+            with self.assertRaisesRegex(ValueError, "Invalid local suite ticket"):
+                scenario.invoke("sealed", row["args"], False, **args)
+            with self.assertRaisesRegex(ValueError, "Changed private-host executable"):
+                scenario.invoke("sealed", row["args"], True, **dict(args, host_digest="0"*64))
+            command.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "explicit native opt-in and a sealed helper"):
+            scenario.run_case("sealed", row, self.root, opts, names, runtime={}, fragment=job)
+
     def test_named_span_totals_require_each_measured_transition_once(self):
         # Two assertions can share a restored world. Reusing the whole case
         # rate for each one would hide the slow transition.
@@ -1728,6 +1767,85 @@ class Batches(unittest.TestCase):
         self.assertIsNone(scenario.restore_part(refused, archive, job, row, proof, "prior"))
         self.assertFalse(refused.exists())
 
+    def test_local_private_host_family_keeps_native_evidence_on_join_and_resume(self):
+        row = dict(key="N", args=["suite", "N"])
+        names = {"N": dict(entry("N", True), localFamilies=True, recording="PrivateHost")}
+        jobs = [dict(key=f"N.{name}", suite="N", ticket=token*64, privateHost=True,
+                     hostEvidence=required, command=["--suite-jobs", "N"], resource="native")
+                for name, token, required in (("lifecycle", "A", True), ("admission", "B", False))]
+        lifecycle, admission = jobs
+        suite = self.root / "N"
+        parts = suite / "parts"
+        parts.mkdir(parents=True)
+        history = Path("hosts-" + "1"*32) / ("host-" + "2"*32) / "completed" / ("host-" + "2"*32 + ".rcm")
+        completions = {}
+        for job in jobs:
+            folder = parts / job["key"]
+            folder.mkdir()
+            paths = ""
+            if job["hostEvidence"]:
+                file = folder / "records" / history
+                file.parent.mkdir(parents=True)
+                file.write_bytes(b"sealed host recording")
+                paths = f"HOST_EVIDENCE {history.as_posix()} {scenario.digest(file).upper()} {file.stat().st_size}\n"
+            expected = f"FAMILY {job['key']} passed elapsed_us=1\nSTAGE verified {job['key']} {job['ticket']}\n"
+            log = folder / "output.log"
+            log.write_text("PASS captured\n" + paths + expected)
+            with patch("builtins.print"):
+                proof = scenario.finish_case(row, folder, row["args"], True, job, 0, time.monotonic(), {})
+            self.assertEqual(proof.status, 0)
+            completions[job["ticket"]] = dict(proof.row, output=str(log))
+
+        item = (None, row, self.root, None, names, {}, row["args"])
+        accepted = scenario.joined_family(item, jobs, completions).row
+        self.assertTrue(accepted["native"])
+        scenario.verify_families(suite, jobs, accepted)
+        with self.assertRaisesRegex(ValueError, "Missing private-host"):
+            scenario.verify_families(suite, jobs, dict(accepted, native=False))
+        sealed = scenario.archive_parts(dict(results=[accepted]), row, jobs)
+        checkpoint = dict(results=[], familyProgress={"N": sealed})
+        recovered = scenario.archive_parts(checkpoint, row, jobs)
+        target = "Tests/bin/Checks.dll"
+        prior = self.root / "receipt.json"
+        build = self.root / "build.json"
+        pinned = "a"*64
+        source = dict(profile=dict(TargetPath=str(self.root / target)))
+        runner.save(build, dict(source=source, outputs={target: "assembly"},
+                                runtime={scenario.HOST.relative_to(scenario.PROJECT).as_posix(): pinned}))
+        manifest = dict(checkpoint, schema=scenario.BATCH_SCHEMA, complete=False, families={"N": jobs},
+                        build=scenario.digest(build), source=scenario.fingerprint(source), target=target,
+                        assembly="assembly", host=pinned)
+        for host in (pinned, "b"*64, None):
+            runner.save(prior, dict(manifest, host=host))
+            (self.root / "retry.sha256").write_text(scenario.digest(prior))
+            if host == pinned:
+                scenario.reference_stamp(prior, target, interrupted=True)
+            else:
+                with self.assertRaisesRegex(ValueError, "Missing or changed batch private-host identity"):
+                    scenario.reference_stamp(prior, target, interrupted=True)
+        with self.assertRaisesRegex(ValueError, "Substituted"):
+            scenario.archive_parts(dict(results=[dict(accepted, native=False)]), row, jobs)
+        restored = scenario.restore_part(self.root / "restored", parts / lifecycle["key"], lifecycle, row,
+                                         recovered[lifecycle["ticket"]], "prior")
+        self.assertTrue(restored["native"])
+        file = parts / lifecycle["key"] / "records" / history
+        file.write_bytes(b"changed")
+        self.assertIsNone(scenario.restore_part(self.root / "refused", parts / lifecycle["key"], lifecycle, row,
+                                                recovered[lifecycle["ticket"]], "prior"))
+        self.assertIsNotNone(scenario.restore_part(self.root / "admission", parts / admission["key"], admission, row,
+                                                   recovered[admission["ticket"]], "prior"))
+        with self.assertRaisesRegex(ValueError, "Changed native recording"):
+            scenario.verify_families(suite, jobs, accepted)
+
+        folder = self.root / "omitted"
+        folder.mkdir()
+        (folder / "output.log").write_text("PASS captured\n" + expected)
+        with patch("builtins.print"):
+            failure = scenario.finish_case(row, folder, row["args"], True, lifecycle, 0, time.monotonic(), {})
+        self.assertEqual(failure.status, 1)
+        self.assertTrue(failure.row["hostEvidenceInvalid"])
+        self.assertEqual(failure.row["error"], "Missing or unexpected private-host family evidence")
+
     def test_local_failure_must_match_current_ticket_to_continue(self):
         # Keep a bad case red without starving the rest of its independent
         # family. Unknown exits still stop submission and official uses drain.
@@ -1890,9 +2008,11 @@ class Batches(unittest.TestCase):
         self.situation_bundle(catalogue, "beta")
         cleaned, invoked = [], []
         mode = ""
+        private = False
+        host = project / "Builds/Host/CrossingServer"
 
         def run(dll, args, native, *rest, env, stdout, fragment, purpose, project, **kwargs):
-            self.assertEqual((purpose, native), ("local", False))
+            self.assertEqual((purpose, native), ("local", private))
             key = fragment["key"]
             invoked.append(key)
             fixtures = project / "Tests/Fixtures/Situations"
@@ -1901,6 +2021,24 @@ class Batches(unittest.TestCase):
             if mode in ("failed", "failed-stale", "failed-log", "failed-build", "failed-input") and key == "M.B":
                 stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
                 return 3
+            if private and fragment["hostEvidence"]:
+                failed = mode in ("bad-host-bytes", "missing-host-companion")
+                name = "host-" + "2"*32
+                relative = Path("hosts-" + "1"*32) / name / ("failed" if failed else "completed") / f"{name}.rcm"
+                recording = Path(env["CROSSING_RECORD_DIR"]) / relative
+                recording.parent.mkdir(parents=True)
+                recording.write_bytes(b"host evidence")
+                stdout.write(f"HOST_EVIDENCE {relative} {scenario.digest(recording).upper()} "
+                             f"{recording.stat().st_size}\n".encode())
+                if mode == "bad-host-bytes":
+                    note = recording.with_suffix(".txt")
+                    note.write_bytes(b"failure note")
+                    stdout.write(f"HOST_EVIDENCE {relative.with_suffix('.txt')} {scenario.digest(note).upper()} "
+                                 f"{note.stat().st_size}\n".encode())
+                    recording.write_bytes(b"changed bytes")
+                if failed:
+                    stdout.write(f"FAILED local case {key} {fragment['ticket']}\n".encode())
+                    return 1
             folder = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
             folder.mkdir(parents=True)
             (folder / "history.rcm").write_bytes(key.encode())
@@ -1929,11 +2067,13 @@ class Batches(unittest.TestCase):
             out = self.root / name
             outputs = {target: scenario.digest(dll)}
             args = ["--out", str(out), "--no-build", "--jobs", "3", "--timeout", "1", "--wait", "0",
+                    *(["--allow-native", "1"] if private else []),
                     *(["--retry", str(retry)] if retry else
                       ["--compare", str(compare), "M"] if compare else ["M"])]
             harness = {"verifier": "changed" if changed else "baseline"}
             build = dict(source=source, outputs=outputs, builds=0)
             with patch.object(scenario, "PROJECT", project), patch.object(scenario, "invoke", run), \
+                    patch.object(scenario, "HOST", host), patch.object(scenario.managed, "require_host"), \
                     patch.object(scenario, "suite_jobs", return_value={"M": jobs}), \
                     patch.object(scenario, "prepare", return_value=nullcontext((dll, build))), \
                     patch.object(scenario, "inputs", return_value=source), \
@@ -2009,6 +2149,36 @@ class Batches(unittest.TestCase):
         lost.write_bytes(lost.read_bytes() + b" ")
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             batch("resume-changed-receipt", lost)
+
+        private = True
+        names["M"].update(host=True, execution="native", recording="PrivateHost")
+        for job in jobs:
+            job.update(privateHost=True, hostEvidence=job["key"] == "M.B")
+        host.parent.mkdir(parents=True)
+        host.write_bytes(b"sealed executable")
+        for initial, expected, retry_due in (
+                ("bad-host-bytes", "Changed native recording evidence", ["M.B"]),
+                ("missing-host-companion", "Missing failed native recording companion", ["M.B", "M.C"])):
+            with self.subTest(initial=initial):
+                with self.assertRaisesRegex(scenario.UnfinishedFamily, expected):
+                    batch(initial)
+                receipt = self.root / initial / "receipt.json"
+                self.assertFalse((receipt.parent / "receipt.sha256").exists())
+                self.assertEqual((receipt.parent / "retry.sha256").read_text().strip(), scenario.digest(receipt))
+                incomplete = runner.read(receipt)
+                self.assertFalse(incomplete["complete"])
+                self.assertEqual(set(incomplete["familyProgress"]["M"]), {"A"*64, "C"*64})
+                self.assertEqual(incomplete["results"], [])
+                if initial == "missing-host-companion":
+                    damaged = receipt.parent / "M/parts/M.C/records/simulator/completed/history.rcm"
+                    damaged.write_bytes(b"changed previously valid history")
+                status, resumed = batch(f"resume-{initial}", receipt)
+                self.assertEqual(status, 0)
+                self.assertEqual(invoked, retry_due)
+                result, = scenario.reference(resumed, target)[1]
+                self.assertTrue(result["native"])
+                self.assertEqual([ticket["ticket"] for ticket in result["tickets"] if "reused" in ticket],
+                                 [job["ticket"] for job in jobs if job["key"] not in retry_due])
 
     def test_only_the_paired_scale_process_uses_the_shared_entry(self):
         # Exercise the launcher's ticket and opening-owner choices without

@@ -306,14 +306,47 @@ namespace Crossing
                     if (histories.Length > 1 || Volatile.Read(ref child.ExpectCompletion) &&
                         (histories.Length != 1 || Part(histories[0]) != "completed"))
                         throw new InvalidDataException("Missing or duplicate required native recording.");
-                    foreach (string history in histories) DeclareHistory(history, declarations);
+                    foreach (string history in histories) DeclareHistory(Original, history, declarations);
                 }
                 if (Histories(folder).Length != 0)
                     throw new InvalidDataException("Native case recording has no child owner.");
                 foreach (string declaration in declarations) Console.WriteLine(declaration);
             }
 
-            private void DeclareHistory(string history, List<string> declarations)
+            // The paired-host check intentionally rotates a separate private
+            // store. Capture only its verified controls before that store closes.
+            internal static void PublishPrivateRounds(string output, string root)
+            {
+                if (!OwnsRecordingRoot(output)) return;
+                string controls = Path.Combine(root, "controls");
+                string[] pair = PublishedHistories(root, "completed");
+                if (pair.Length != 2) throw new InvalidDataException("Missing paired host results.");
+                string solo = PublishedHistories(controls, "completed").Single();
+                string interrupted = PublishedHistories(controls, "failed").Single();
+                var declarations = new List<string>();
+                string target = DirectoryFor(Path.Combine(output, "hosts-" + Guid.NewGuid().ToString("N")));
+                foreach (string source in pair.Append(solo).Append(interrupted))
+                {
+                    string child = DirectoryFor(Path.Combine(target, "host-" + Guid.NewGuid().ToString("N")));
+                    string destination = Path.Combine(DirectoryFor(Path.Combine(child, Part(source))), Path.GetFileName(source));
+                    Copy(source, destination);
+                    if (Part(source) == "failed")
+                        Copy(Path.ChangeExtension(source, ".txt"), Path.ChangeExtension(destination, ".txt"));
+                    DeclareHistory(output, destination, declarations);
+                }
+                foreach (string line in declarations) Console.WriteLine(line);
+
+                static void Copy(string source, string destination)
+                {
+                    if (new FileInfo(source).LinkTarget != null)
+                        throw new InvalidDataException("Substituted paired recording.");
+                    File.Copy(source, destination);
+                    if (!Read(source).AsSpan().SequenceEqual(Read(destination)))
+                        throw new InvalidDataException("Changed paired recording.");
+                }
+            }
+
+            private static void DeclareHistory(string output, string history, List<string> declarations)
             {
                 bool interrupted = Part(history) == "failed";
                 Declare(history, IsChain(history), interrupted);
@@ -338,7 +371,7 @@ namespace Crossing
                     }
                     if (input.Length != bytes)
                         throw new InvalidDataException("Changed native recording evidence.");
-                    string relative = Path.GetRelativePath(Original, path).Replace(Path.DirectorySeparatorChar, '/');
+                    string relative = Path.GetRelativePath(output, path).Replace(Path.DirectorySeparatorChar, '/');
                     declarations.Add($"HOST_EVIDENCE {relative} {Convert.ToHexString(digest)} {bytes.ToString(CultureInfo.InvariantCulture)}");
                 }
             }

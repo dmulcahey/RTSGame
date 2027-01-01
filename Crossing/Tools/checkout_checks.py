@@ -1888,6 +1888,26 @@ def account_gameplay_timing(reviewed, managed_execution):
     reviewed["timingCoverage"] = totals
 
 
+def verify_pair_tickets(catalogue, jobs):
+    """The four independent survey rolls and one continuous lifecycle retain one original owner."""
+    root = "case:public/RECORDED_PAIR/RecordedPair.Run"
+    scope = catalogue["privateHostFamilies"][root]
+    seeds = scope["admissions"]
+    lifecycle = "RECORDED_PAIR." + scope["lifecycle"]
+    legal = {f"RECORDED_PAIR.Admission.{seed}": False for seed in seeds}
+    workspace.require(root in catalogue["originalManagedAdmissions"]["ordinary"]
+                      and seeds and all(type(seed) is int for seed in seeds)
+                      and len(legal) == len(seeds) and lifecycle not in legal,
+                      "Invalid original paired host coverage")
+    legal[lifecycle] = True
+    workspace.require(len(jobs) == len(legal) and {job["key"] for job in jobs} == legal.keys()
+                      and all(job["suite"] == "RECORDED_PAIR" and job["resource"] == "native"
+                              and job.get("privateHost") is True
+                              and job.get("hostEvidence") is legal[job["key"]] for job in jobs),
+                      "Missing or substituted paired host ticket")
+    return lifecycle, scope["retained"]
+
+
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
@@ -1911,6 +1931,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
         ticket_providers.add("ACTION_QUERY")
     if "SHARED_ROUTE" in results:
         ticket_providers.add("SHARED_ROUTE")
+    if "RECORDED_PAIR" in results:
+        ticket_providers.add("RECORDED_PAIR")
     review = catalogue["reviewedGameplayDue"]
     owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
     reviewed_owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
@@ -1939,6 +1961,14 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
             scenario.verify_families(path.parent / provider, jobs, outcome)
+            if provider == "RECORDED_PAIR":
+                # verify_families has already checked every host declaration,
+                # exact directory content, digest and interrupted companion.
+                life, required = verify_pair_tickets(catalogue, jobs)
+                records = path.parent / provider / "parts" / life / "records"
+                actual = Counter(file.parent.name for file in records.glob("hosts-*/host-*/*/*.rcm*"))
+                workspace.require(outcome["native"] is True and dict(actual) == required,
+                                  "Incomplete private match, rematch, disconnect or interrupted history")
             if provider == ROSTER_AI_PROVIDER:
                 members = {selector for root, predicate, selector in review["childSelectors"]
                            if (root, predicate) in ROSTER_AI_BUNDLES}

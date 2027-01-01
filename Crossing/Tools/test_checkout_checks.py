@@ -98,6 +98,19 @@ class Dispatch(unittest.TestCase):
 
     def test_managed_case_contract_survives_provider_dispatch(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        seeds = (2084856628, 1408601680, 2134721695, 1801307233)
+        owner = "RECORDED_PAIR"
+        def ticket(name, evidence=False):
+            return dict(suite=owner, key=owner+"."+name, resource="native",
+                        privateHost=True, hostEvidence=evidence)
+        rounds = ticket("RecordedRounds", True)
+        pair = [ticket(f"Admission.{seed}") for seed in seeds] + [rounds]
+        self.assertEqual(checkout.verify_pair_tickets(catalogue, pair[::-1]),
+                         (rounds["key"], {"completed": 3, "failed": 1}))
+        for bad in (pair[1:], pair[:-1], [pair[1], *pair[1:]], [ticket("Admission.19"), *pair[1:]],
+                    [*pair[:-1], dict(rounds, hostEvidence=False)], [dict(pair[0], privateHost=False), *pair[1:]]):
+            with self.assertRaisesRegex(ValueError, "paired host ticket"):
+                checkout.verify_pair_tickets(catalogue, bad)
         items = catalogue["inventory"]
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),

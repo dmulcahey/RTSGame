@@ -242,9 +242,10 @@ def discover_jobs(dll, command, *, env=None):
         if (not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key) or key.casefold() in keys
                 or not stage and row["suite"] in OPENING_SUITES
                 and (not key.startswith(row["suite"] + ".") or key == row["suite"] + ".")
-                or "members" in row
+                or "members" in row or "privateHost" in row
                 or not re.fullmatch("[A-F0-9]{64}", ticket) or ticket in tickets
                 or row["resource"] not in ("managed", "native")
+                or "hostEvidence" in row and type(row["hostEvidence"]) is not bool
                 or type(row["openings"]) is not bool
                 or row["openings"] and row["suite"] not in OPENING_SUITES
                 or stage and row["suite"] == "SCALE_OPENING"
@@ -435,7 +436,7 @@ class CaseWallTimeout(subprocess.TimeoutExpired):
 
 
 def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
-           menu_digest=None, purpose="local", fragment=None, **options):
+           menu_digest=None, purpose="local", fragment=None, host_digest=None, **options):
     args = list(args)
     require_scope(purpose, requested_suites([args]))
     stage_default = isinstance(fragment, dict) and fragment.get("command") in (STAGE_DEFAULTS, STAGE_REUSE)
@@ -445,12 +446,21 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
     if fragment is not None and purpose != "official":
         # The compiled reader checks local eligibility and binds the ticket to
         # its assembly and controls. Never take a worker command from a plan.
-        if (len(args) != 2 or args[0] != "suite" or native or menu_digest is not None
+        if (len(args) != 2 or args[0] != "suite" or menu_digest is not None
                 or not isinstance(fragment, dict) or fragment.get("suite") != args[1]
                 or fragment.get("command") != ["--suite-jobs", args[1]]
                 or fragment.get("resource") != "native" or fragment.get("openings") is not False
+                or native is not (fragment.get("privateHost") is True)
                 or not re.fullmatch("[A-F0-9]{64}", fragment.get("ticket", ""))):
             raise ValueError("Invalid local suite ticket")
+        if native:
+            if project is None or not isinstance(host_digest, str) or type(fragment.get("hostEvidence")) is not bool:
+                raise ValueError("Local private-host ticket requires an opted-in frozen host")
+            host = project / HOST.relative_to(PROJECT)
+            require_case_directory(host.parent)
+            require_case_file(host)
+            if not os.access(host, os.X_OK) or digest(host) != host_digest:
+                raise ValueError("Changed private-host executable before launch")
     cwd = Path.cwd()
     if project is not None:
         # Batch cases have an already qualified, private runtime and absolute inputs.
@@ -598,6 +608,11 @@ def reference_stamp(path, target, *, interrupted=False):
             or not Path(build["source"]["profile"]["TargetPath"]).is_absolute()
             or not Path(build["source"]["profile"]["TargetPath"]).match(target)):
         raise ValueError("Incomplete, changed or incompatible batch receipt")
+    if any(job.get("privateHost") is True for jobs in data.get("families", {}).values() for job in jobs):
+        pinned = data.get("host")
+        if (not isinstance(pinned, str) or not re.fullmatch("[0-9a-f]{64}", pinned)
+                or build.get("runtime", {}).get(HOST.relative_to(PROJECT).as_posix()) != pinned):
+            raise ValueError("Missing or changed batch private-host identity")
     return parent, data, build
 
 
@@ -2449,6 +2464,19 @@ def verify_host_evidence(folder, declarations):
     return {path: declared[name][0] for name, (path, _) in actual.items()}
 
 
+def family_host_evidence(folder, job, declarations, status=0):
+    files = verify_host_evidence(folder, declarations)
+    if job.get("privateHost") is True:
+        required = job.get("hostEvidence")
+        if type(required) is not bool:
+            raise ValueError("Missing compiled private-host evidence requirement")
+        if (not status and required and not any(
+                path.parent.name == "completed" and path.suffix in (".rcm", ".rcmc") for path in files)
+                or not required and files):
+            raise ValueError("Missing or unexpected private-host family evidence")
+    return files
+
+
 PRIMARY_FAILURE = "SCENARIO_PRIMARY_FAILURE "
 PRIMARY_FAILURE_LIMIT = 8192
 FATAL_MARKERS = ("FAILED", "FAIL ", "Unhandled", "Scenario failed.", PRIMARY_FAILURE)
@@ -2708,7 +2736,7 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
         data["coverage"] = coverage
     if first_failure is not None:
         data["firstFailure"] = first_failure
-    for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase"):
+    for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase", "hostEvidenceInvalid"):
         if key in row:
             data[key] = row[key]
     if (data.get("lastKnown") is not None and evidence is not None and Path(evidence).name == "output.log"
@@ -2747,7 +2775,7 @@ def case_process(records, runtime, *, frozen_root=None, runtime_parent=None):
                 require_case_directory(source.parent)
                 require_case_file(source)
             freeze(source, target, expected, path == HOST)
-            if saved or frozen_root is not None:
+            if saved or path == HOST or frozen_root is not None:
                 local[target] = expected
         yield project, env
         if any(path.resolve() != path or digest(path) != expected for path, expected in local.items()):
@@ -2761,6 +2789,14 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     if automatic(args) and opts.allow_native:
         args.extend(["--allow-native", "1"])
     native = case_uses_host(args, names, fragment)
+    host_options = {}
+    if fragment and getattr(opts, "purpose", "local") == "local" and native:
+        owner = names[row["args"][1]]
+        if (not getattr(opts, "allow_native", False) or owner["recording"] != "PrivateHost"
+                or owner["execution"] != "native" or owner.get("localFamilies") is not True
+                or fragment.get("privateHost") is not True or HOST not in (runtime or {})):
+            raise ValueError("Local private-host case requires explicit native opt-in and a sealed helper")
+        host_options["host_digest"] = runtime[HOST]
     log = folder / "output.log"
     started = time.monotonic()
     timing = {}
@@ -2776,7 +2812,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                 try:
                     code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
                                   purpose=getattr(opts, "purpose", "local"), fragment=fragment,
-                                  env=env, stdout=stream, stderr=subprocess.STDOUT)
+                                  env=env, stdout=stream, stderr=subprocess.STDOUT, **host_options)
                 except CaseWallTimeout:
                     # The child is retired. Verify the same input boundary as
                     # a normal return before allowing independent work to continue.
@@ -2807,12 +2843,18 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
         errors.insert(0, ((issue["assertion"] or issue["message"] or issue["reason"])
                           if issue else "Invalid primary failure diagnostic"))
         code = code or 1
-    if not code:
+    host_evidence_invalid = False
+    if not code or fragment and fragment.get("privateHost") is True:
         try:
-            verify_host_evidence(folder, hosts)
+            if fragment:
+                family_host_evidence(folder, fragment, hosts, code)
+            else:
+                verify_host_evidence(folder, hosts)
         except (OSError, ValueError) as error:
-            code = 1
-            errors.insert(0, str(error))
+            host_evidence_invalid = True
+            if not code:
+                code = 1
+                errors.insert(0, str(error))
     if fragment and not code:
         marker = f"STAGE verified {fragment['key']} {fragment['ticket']}"
         if not tail or tail[-1] != marker:
@@ -2829,6 +2871,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
         if code == 1 and tail and tail[-1] == f"FAILED local case {fragment['key']} {fragment['ticket']}":
             result["failedCase"] = fragment["key"]
     if code:
+        if host_evidence_invalid:
+            result["hostEvidenceInvalid"] = True
         if issue is not None:
             result["primaryFailure"] = issue
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
@@ -2984,8 +3028,9 @@ def suite_jobs(rows, frozen, names, opts):
         raise ValueError("Missing compiled local family registration: " + ", ".join(sorted(missing)))
     if local:
         require_scope("local", local)
-        if any(names[k]["host"] or names[k]["execution"] != "managed"
-               or names[k]["recording"] not in ("Managed", "ExplicitRecorder") for k in local):
+        if any((names[k]["host"], names[k]["execution"], names[k]["recording"]) not in (
+                (False, "managed", "Managed"), (False, "managed", "ExplicitRecorder"),
+                (True, "native", "PrivateHost")) for k in local):
             raise ValueError("Invalid local family owner")
     selected = [r for r in rows if r["args"][0] == "suite" and r["args"][1] in sharded | local]
     if not selected:
@@ -2995,6 +3040,9 @@ def suite_jobs(rows, frozen, names, opts):
     with isolation.slot("managed", opts.wait):
         for row in selected:
             suite = row["args"][1]
+            private = not official and names[suite]["host"]
+            if private and not getattr(opts, "allow_native", False):
+                raise ValueError("Local private-host suite requires explicit native opt-in")
             command = ["--suite-jobs", suite]
             if suite == "SCALE" and opts.opening_pair:
                 command.append("--paired")
@@ -3010,6 +3058,10 @@ def suite_jobs(rows, frozen, names, opts):
                 valid_openings = openings == 0
             if any(job["resource"] != resource for job in jobs) or not valid_openings:
                 raise ValueError("Changed suite resource or opening ownership")
+            if private and any(type(job.get("hostEvidence")) is not bool for job in jobs):
+                raise ValueError("Missing compiled private-host evidence requirement")
+            if not private and any(job.get("hostEvidence") for job in jobs):
+                raise ValueError("Unexpected private-host evidence requirement")
             keys = {job["key"].casefold() for job in jobs}
             tickets = {job["ticket"] for job in jobs}
             if (len(keys) != len(jobs) or len(tickets) != len(jobs) or seen_keys.intersection(keys)
@@ -3017,7 +3069,8 @@ def suite_jobs(rows, frozen, names, opts):
                 raise ValueError("Duplicate work across admitted suite assignments")
             seen_keys.update(keys)
             seen_tickets.update(tickets)
-            plans[row["key"]] = [dict(job, command=command) for job in jobs]
+            plans[row["key"]] = [dict(job, command=command, **({"privateHost": True} if private else {}))
+                                 for job in jobs]
     return plans
 
 
@@ -3161,8 +3214,18 @@ def verify_families(folder, jobs, result):
         hosts = []
         report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts)
         metrics.extend(report.get("caseMetrics", ()))
-        if not row["status"]:
-            verify_host_evidence(part.parent, hosts)
+        private = job.get("privateHost") is True
+        if private and result.get("native") is not True:
+            raise ValueError("Missing private-host family activation")
+        if not row["status"] or private:
+            try:
+                family_host_evidence(part.parent, job, hosts, row["status"])
+            except (OSError, ValueError) as error:
+                if private and row["status"]:
+                    # A failed native ticket cannot seal this family. The
+                    # independently checkpointed sibling passes can be retried.
+                    raise UnfinishedFamily(f"Invalid private-host evidence for failed case {key}: {error}") from error
+                raise
         if result["status"] and independently_failed and not row["status"]:
             if row.get("simulation") != simulation(part.parent, result["native"], report["recorded"]):
                 raise ValueError("Changed successful sibling histories")
@@ -3186,7 +3249,10 @@ def archive_parts(data, row, jobs):
         if not saved.keys() <= set(tickets):
             raise ValueError("Unexpected interrupted family ticket")
         return saved
-    if (result.get("native") is not False or [r["ticket"] for r in result["tickets"]] != tickets
+    native = jobs[0].get("privateHost") is True
+    if (any((job.get("privateHost") is True) != native for job in jobs)
+            or result.get("native") is not native
+            or [r["ticket"] for r in result["tickets"]] != tickets
             or set(result["assertions"]) != {j["key"] for j in jobs}
             or any(type(r["status"]) is not int for r in result["tickets"])):
         raise ValueError("Substituted or duplicate archived family ticket")
@@ -3201,12 +3267,13 @@ def archive_parts(data, row, jobs):
 def restore_part(folder, archived, job, row, proof, parent):
     """Copy only the verified part log and completed histories into this attempt."""
     log = archived / "output.log"
+    native = job.get("privateHost") is True
     try:
         if archived.resolve(strict=True) != archived:
             raise ValueError("Linked prior family folder")
         hosts = []
         evidence, assertions = family_log(log, job, 0, proof["log"], hosts=hosts)
-        host_files = verify_host_evidence(archived, hosts)
+        host_files = family_host_evidence(archived, job, hosts)
         if assertions != proof["assertions"] or set(proof) != {"log", "assertions", "simulation"}:
             raise ValueError("Changed prior family assertions")
         histories, drills = case_histories(archived)
@@ -3217,14 +3284,14 @@ def restore_part(folder, archived, job, row, proof, parent):
                 freeze(file, part / file.relative_to(archived), digest(file))
             for file, expected in host_files.items():
                 freeze(file, part / file.relative_to(archived), expected)
-            verify_host_evidence(part, hosts)
-            if proof["simulation"] != simulation(part, False, evidence["recorded"]):
+            family_host_evidence(part, job, hosts)
+            if proof["simulation"] != simulation(part, native, evidence["recorded"]):
                 raise ValueError("Changed prior family histories")
             part.rename(folder)
     except (OSError, ValueError):
         return None  # This ticket must run; its siblings may still qualify.
     now = time.monotonic()
-    return dict(row, **evidence, native=False, status=0, simulation=proof["simulation"],
+    return dict(row, **evidence, native=native, status=0, simulation=proof["simulation"],
                 output=str(folder / "output.log"), ticket=job["ticket"], reused=parent,
                 started=now, ended=now, timing={})
 
@@ -3866,14 +3933,15 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
 
     def checkpoint(base, job, result):
         row = base[1]
+        native = job.get("privateHost") is True
         path = out / row["key"] / "parts" / job["key"] / "output.log"
-        if (result["native"] is not False or result.get("output") != str(path)
+        if (result["native"] is not native or result.get("output") != str(path)
                 or any(result.get(k) != v for k, v in row.items())):
             raise ValueError("Changed local family result")
         hosts = []
         evidence, assertions = family_log(path, job, 0, result["log"], hosts=hosts)
-        verify_host_evidence(path.parent, hosts)
-        histories = simulation(path.parent, False, evidence["recorded"])
+        family_host_evidence(path.parent, job, hosts)
+        histories = simulation(path.parent, native, evidence["recorded"])
         if histories != result["simulation"] or any(result.get(k) != v for k, v in evidence.items()):
             raise ValueError("Changed local family evidence")
         status["familyProgress"].setdefault(row["key"], {})[job["ticket"]] = dict(

@@ -170,15 +170,6 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Cover a disjoint travel band, a remote harbour district and a
-        // service approach that used to cut the district off from both
-        // decks. On 1801307233 the east Patrol blocked the folded
-        // shop. Start with the host's actual roll, never a second draw.
-        internal static void PrivateSurveyAdmission()
-        {
-            foreach(int seed in new[]{2084856628,1408601680,2134721695,1801307233}) CheckAdmission(seed);
-        }
-
         internal static void AuthoredScoutApproach()
         {
             Check(68231,3,false);
@@ -302,8 +293,13 @@ namespace Crossing
             }
         }
 
-        private static void CheckAdmission(int seed)
+        // Cover a disjoint travel band, a remote harbour district and a
+        // service approach that used to cut the district off from both
+        // decks. On 1801307233 the east Patrol blocked the folded
+        // shop. Start with the host's actual roll, never a second draw.
+        internal static void PrivateSurveyAdmission(int seed)
         {
+            Console.WriteLine($"ADMISSION {seed} roll");
             var rules=RidgeConfig.Standard;
             Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var board) &&
                 board.SourceSeed==seed && board.Playable(rules),$"Rejected fresh private survey {seed}");
@@ -312,7 +308,9 @@ namespace Crossing
             int paths=0;
             double minSpacing=double.MaxValue,longest=0;
             bool curved=false;
-            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved);
+            Console.WriteLine($"ADMISSION {seed} board={board.Code} occupied starts");
+            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved,
+                progress:phase=>Console.WriteLine($"ADMISSION {seed} {phase}"));
             Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutExits={paths}");
         }
     }
@@ -321,8 +319,39 @@ namespace Crossing
 
 internal static class RecordedPair
 {
+    private sealed record Admission(int Seed)
+    {
+        public void Run() => DuelChecks.PrivateSurveyAdmission(Seed);
+    }
+
+    // Each roll is independent. Rematch, publication, interruption and
+    // rotation must all run in one owner with its own host and directory.
+    internal static IEnumerable<Checks.Family> Families(Action rounds)
+    {
+        foreach (int seed in new[] { 2084856628, 1408601680, 2134721695, 1801307233 })
+            yield return new($"Admission.{seed}", new Admission(seed).Run);
+        yield return new("RecordedRounds", rounds, HostEvidence: true);
+    }
+
+    internal static void Validate(Checks.Family[] cases, Action rounds)
+    {
+        var remaining = new HashSet<int> { 2084856628, 1408601680, 2134721695, 1801307233 };
+        bool lifecycle = false;
+        foreach (var item in cases)
+        {
+            if (item.Test == rounds && item.HostEvidence && item.Name == "RecordedRounds" && !lifecycle)
+                lifecycle = true;
+            else if (item.Test.Target is not Admission draw || item.Test != draw.Run || item.HostEvidence ||
+                item.Name != $"Admission.{draw.Seed}" || !remaining.Remove(draw.Seed))
+                throw new InvalidDataException("Substituted private survey or recording lifecycle.");
+        }
+        if (!lifecycle || remaining.Count != 0)
+            throw new InvalidDataException("A private survey or recording lifecycle is missing.");
+    }
+
     internal static void Run(string executable)
     {
+        string output = ScenarioFiles.Home;
         string[] keys = { "CROSSING_RECORD_DIR", "CROSSING_RECORD_SNAPSHOT", "CROSSING_RECORD_FINGERPRINT", "CROSSING_RECORD_KEEP" };
         var saved = keys.Select(Environment.GetEnvironmentVariable).ToArray();
         var root = Directory.CreateTempSubdirectory("crossing-pair-");
@@ -333,9 +362,9 @@ internal static class RecordedPair
             Environment.SetEnvironmentVariable(keys[2], "3");
             Environment.SetEnvironmentVariable(keys[3], "2");
             CheckAdmissionStatus();
-            DuelChecks.PrivateSurveyAdmission();
             CheckStorage(root.FullName);
             NetworkChecks.RecordedRounds(executable, root.FullName);
+            Scenario.NativeCapture.PublishPrivateRounds(output, root.FullName);
             Environment.SetEnvironmentVariable(keys[0], null);
             Environment.SetEnvironmentVariable(keys[1], "-1");
             Environment.SetEnvironmentVariable(keys[2], "0");

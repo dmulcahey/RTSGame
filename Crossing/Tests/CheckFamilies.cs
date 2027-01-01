@@ -11,7 +11,8 @@ internal static partial class Checks
 {
     // Serial runs and isolated tickets enumerate the same executable cases.
     // A family owns all steps sharing a duel, socket, recorder or replay.
-    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null, string? ProbeTitle = null, string? Owner = null)
+    internal sealed record Family(string Name, Action Test, bool Nested = false, bool? Finish = null, string? ProbeTitle = null, string? Owner = null,
+        bool HostEvidence = false)
     {
         internal static Family Probe(Action test, string? name = null) =>
             new(name ?? test.Method.Name, test, true);
@@ -122,6 +123,9 @@ internal static partial class Checks
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
+        if (suite == "RECORDED_PAIR") RecordedPair.Validate(families, RecordedRounds);
+        else if (families.Any(f => f.HostEvidence))
+            throw new InvalidDataException("Wrong owner for private host evidence.");
         if (suite == "REACH")
         {
             var expected = ReachFamilies().ToArray();
@@ -182,6 +186,16 @@ internal static partial class Checks
         {
             var cases = Discover(suite);
             Reject(suite, cases.Append(cases[0]).ToArray());
+            if (suite == "RECORDED_PAIR")
+            {
+                var round = cases.Single(c => c.HostEvidence);
+                var draws = cases.Where(c => !c.HostEvidence).ToArray();
+                foreach (var item in cases)
+                    Reject(suite, cases.Where(c => c != item).ToArray());
+                Reject(suite, cases.Select(c => c == draws[1] ? c with { Test = draws[0].Test } : c).ToArray());
+                Reject(suite, cases.Select(c => c == round ? c with { HostEvidence = false } : c).ToArray());
+                ValidateFamilies(suite, cases.Reverse().ToArray());
+            }
             if (suite == "ROSTER_COAST" || suite == "ROSTER_FFA")
             {
                 Reject(suite, new[] { cases.Single() with { Test = Resolve(suite).Test } });
@@ -579,7 +593,7 @@ internal static partial class Checks
         static string Hash(object data) => ScenarioFiles.Hash(Encoding.UTF8.GetBytes(ScenarioFiles.Json(data)));
         string Seal() => Hash(new { stage, stageReuse, official, pairedScale, build = typeof(Checks).Module.ModuleVersionId,
             controls = OpeningControls(), keep = HostRecordings.Keep,
-            due = named ? null : jobs.Select(j => new { j.Key, j.Resource, j.Openings, j.Case.Owner }) });
+            due = named ? null : jobs.Select(j => new { j.Key, j.Resource, j.Openings, j.Case.Owner, j.Case.HostEvidence }) });
         string seal = Seal();
         string Ticket(Job item) => Hash(new { seal, item.Key, item.Resource, item.Openings, item.Case.Owner });
         void VerifyControls()
@@ -595,7 +609,8 @@ internal static partial class Checks
         if (args.Length == index)
         {
             Console.Write(ScenarioFiles.Json(jobs.Select(j => new { key = j.Key, suite = j.Suite, owner = j.Case.Owner,
-                resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, timing = true, ticket = Ticket(j) })));
+                resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, timing = true,
+                hostEvidence = j.Case.HostEvidence, ticket = Ticket(j) })));
             return;
         }
         var job = jobs.SingleOrDefault(j => Ticket(j) == args[index]);

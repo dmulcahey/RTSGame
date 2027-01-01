@@ -239,6 +239,7 @@ internal static partial class Checks
         Dispatch(args);
     }
 
+    private static void RecordedRounds() => RecordedPair.Run(Host);
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
     // Every entry declares how it records and which process it needs.
     internal enum Policy { Managed, ExplicitRecorder, Host, PrivateHost, ManagedDrill, NativeDrill }
@@ -252,9 +253,10 @@ internal static partial class Checks
             _ => throw new InvalidOperationException("Unknown capture policy")
         };
         internal string Execution => NeedsHost ? "native" : "managed";
-        // Only independent managed fixtures may be split by a local batch.
-        // Official, host and drill jobs keep their separate admission rules.
-        internal bool LocalFamilies => Families != null && Recording is (Policy.Managed or Policy.ExplicitRecorder)
+        // A private host can declare separate jobs only when each owns
+        // its process and evidence. Native trust still applies to all of them.
+        internal bool LocalFamilies => Families != null &&
+            Recording is (Policy.Managed or Policy.ExplicitRecorder or Policy.PrivateHost)
             && !OfficialSuites.Split(' ').Contains(Key);
         internal object Description => new
         {
@@ -367,7 +369,8 @@ internal static partial class Checks
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),
         new("CHAIN_HOST", Policy.PrivateHost, "network", () => DuelChecks.PublishedHostChain(Host)),
-        new("RECORDED_PAIR", Policy.PrivateHost, "network", () => RecordedPair.Run(Host)),
+        new("RECORDED_PAIR", Policy.PrivateHost, "network", () => RunFamilies("RECORDED_PAIR"),
+            () => RecordedPair.Families(RecordedRounds)),
         new("SAVE_HOST", Policy.PrivateHost, "network", () => SaveHostChecks.Run(Host)),
         new("DRILL", Policy.NativeDrill, "movement network", DrillScenarios.Run, DrillScenarios.Families),
         new("DRILL_MANAGED", Policy.ManagedDrill, "movement", DrillScenarios.Managed),
