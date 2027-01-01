@@ -267,7 +267,7 @@ namespace Crossing
             {
                 var ore=map.Site(node);
                 if(!map.Active(cfg,node) || !RidgeFleet.Navigable(map,ore.X,ore.Y,seat)) continue;
-                foreach(var p in ChartBeaches(map.Coast,ore.X,ore.Y,true))
+                foreach(var p in map.Coast.Beaches(ore.X,ore.Y,true))
                 {
                     if(!RidgeFleet.InApproach(p,ore.X,ore.Y)) continue;
                     var dock=RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
@@ -299,7 +299,7 @@ namespace Crossing
             {
                 var ore=field.Site(node);
                 if(!field.Active(cfg,node)) continue;
-                foreach(var p in ChartBeaches(field.Coast,ore.X,ore.Y,true))
+                foreach(var p in field.Coast.Beaches(ore.X,ore.Y,true))
                 {
                     if(!RidgeFleet.InApproach(p,ore.X,ore.Y)) continue;
                     var dock=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
@@ -369,7 +369,7 @@ namespace Crossing
                 var ore=occupied.Site(node);
                 // The departing boat can identify the bar from the mouth.
                 // Verify the exact survey separately on its working leg.
-                foreach(var p in ChartBeaches(map.Coast,ore.X,ore.Y,true)
+                foreach(var p in map.Coast.Beaches(ore.X,ore.Y,true)
                     .Where(p=>RidgeFleet.InApproach(p,ore.X,ore.Y))
                     .OrderBy(p=>Battlefield.Length(ore.X-p.Berth.X,ore.Y-p.Berth.Y)))
                 {
@@ -618,7 +618,7 @@ namespace Crossing
                 .Where(q=>game.OpenForStage(lead.Id,q.X,q.Y) &&
                     map.Coast.Disconnected(q.X,q.Y,lead.X,lead.Y) && RidgeConvoy.Fits(map,Hull.Patrol,q.X,q.Y))
                 .ToArray();
-            foreach(var p in ChartBeaches(map.Coast,lead.X,lead.Y,false)
+            foreach(var p in map.Coast.Beaches(lead.X,lead.Y,false)
                 .OrderBy(p=>Battlefield.Length(lead.X-p.Landing.X,lead.Y-p.Landing.Y)))
             {
                 var wet=p.LandingBerth;
@@ -742,9 +742,7 @@ namespace Crossing
             Require(RidgeMap.TryRollBoard(615,true,cfg.CoverCount,null,out var survey),"Missing coast survey");
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,survey:survey,
                 deployments:survey.PairedDrawCount-1);
-            var v=game.View(1);
-            var map=v.Layout;
-            var hand=v.Units.First(c=>c.Seat==v.Seat && c.Kind==Hull.Worker);
+            var map=game.View(1).Layout;
             bool deck=false;
             for(int i=0;i<map.SpanCount;i++)
             {
@@ -756,7 +754,17 @@ namespace Crossing
                 deck=true;
             }
             Require(deck,"No crossing control");
-            foreach(var p in ChartBeaches(map.Coast,hand.X,hand.Y,true))
+
+            // The compact draw has a traversable deck. Use the wide
+            // survey to exercise a detached work face on an actual shore.
+            Require(RidgeMap.TryRollBoard(615,false,cfg.CoverCount,null,out var wide),"Missing wide survey");
+            var chart=Scenario.Situation.Proposals(wide);
+            var shelf=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,survey:chart,
+                deployments:chart.PairedDrawCount-1);
+            var v=shelf.View(1);
+            map=v.Layout;
+            var hand=v.Units.First(c=>c.Seat==v.Seat && c.Kind==Hull.Worker);
+            foreach(var p in map.Coast.Beaches(hand.X,hand.Y,true))
             {
                 var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
                 if(!map.Fits(lot) || !RidgeFleet.CanLaunch(map,p,v.Seat)) continue;
@@ -798,7 +806,7 @@ namespace Crossing
                     int pad=view.HomePad;
                     bool found=false;
                     order=default;
-                    foreach(var p in ChartBeaches(shore.Coast,hand.X,hand.Y,true)
+                    foreach(var p in shore.Coast.Beaches(hand.X,hand.Y,true)
                         .OrderBy(p=>Battlefield.Length(p.X-hand.X,p.Y-hand.Y)))
                     {
                         var lot=RidgeSiting.Site(shore,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
@@ -915,7 +923,7 @@ namespace Crossing
         {
             var map=view.Layout;
             var worker=view.ReportedContact(hand)!;
-            var beaches=ChartBeaches(map.Coast,worker.X,worker.Y,false)
+            var beaches=map.Coast.Beaches(worker.X,worker.Y,false)
                 .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
                     RidgeConvoy.Fits(map,Hull.Patrol,p.Landing.X,p.Landing.Y));
             var links=BoardingLinks(map,view.HomePad,beaches,Hull.Patrol).Where(p=>p.Turn.HasValue).ToArray();
@@ -926,7 +934,7 @@ namespace Crossing
             }
             int open=Retained(selected);
             Require(open>0,$"{map.Code} paid dock erased all {links.Length} connected boarding points");
-            foreach(var site in ChartBeaches(map.Coast,worker.X,worker.Y,true)
+            foreach(var site in map.Coast.Beaches(worker.X,worker.Y,true)
                 .OrderBy(p=>Battlefield.Length(p.X-selected.X,p.Y-selected.Y)))
             {
                 if(Retained(site)>0 || !RidgeFleet.CanLaunch(map,site,view.Seat) ||

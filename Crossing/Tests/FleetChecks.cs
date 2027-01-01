@@ -48,7 +48,7 @@ namespace Crossing
         private static ShoreSite FleetShore(RidgeMap m,int seat,Func<ShoreSite,bool>? accept=null)
         {
             var home=FleetOrigin(m,seat);
-            foreach(var p in ChartBeaches(m.Coast,home.X,home.Y,dock:true)
+            foreach(var p in m.Coast.Beaches(home.X,home.Y,dock:true)
                 .OrderBy(p=>(long)(p.X-home.X)*(p.X-home.X)+(long)(p.Y-home.Y)*(p.Y-home.Y)))
             {
                 if(m.Blocked(p.Service.X,p.Service.Y) ||
@@ -65,7 +65,7 @@ namespace Crossing
         private static ShoreSite FleetLanding(RidgeMap map,int seat)
         {
             var home=FleetOrigin(map,seat);
-            foreach(var beach in ChartBeaches(map.Coast,home.X,home.Y,dock:false)
+            foreach(var beach in map.Coast.Beaches(home.X,home.Y,dock:false)
                 .OrderBy(p=>(long)(p.X-home.X)*(p.X-home.X)+(long)(p.Y-home.Y)*(p.Y-home.Y)))
             {
                 var berth=beach.LandingBerth;

@@ -1263,7 +1263,7 @@ namespace Crossing
         private static ShoreSite SavedFleetSite(RidgeMap map,int seat,int x,int y,int heading)
         {
             var home=FleetOrigin(map,seat);
-            return ChartBeaches(map.Coast,home.X,home.Y,dock:true).First(p=>
+            return map.Coast.Beaches(home.X,home.Y,dock:true).First(p=>
                 (p.X,p.Y,p.Heading)==(x,y,heading));
         }
 

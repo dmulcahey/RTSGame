@@ -190,7 +190,7 @@ namespace Crossing
                 var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
                 return RidgeSiting.WorkFaces(map,lot).Any(q=>Walk(hand,q));
             }
-            var ramps=onlyRamp.HasValue ? new[]{onlyRamp.Value} : ChartBeaches(map.Coast,guard.X,guard.Y,false);
+            System.Collections.Generic.IEnumerable<ShoreSite> ramps=onlyRamp.HasValue ? new[]{onlyRamp.Value} : map.Coast.Beaches(guard.X,guard.Y,false);
             return DockCandidates(v,hand).Any(WorkFace) &&
                 ramps
                     .OrderBy(p=>Battlefield.Length(p.Landing.X-guard.X,p.Landing.Y-guard.Y))
@@ -219,7 +219,7 @@ namespace Crossing
                 if(!ExpeditionAccess(view)) continue;
                 var patrol=view.Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
                 var map=view.Layout;
-                foreach(var p in ChartBeaches(map.Coast,patrol.X,patrol.Y,false))
+                foreach(var p in map.Coast.Beaches(patrol.X,patrol.Y,false))
                 {
                     var lip=p.Landing;
                     if(!RidgeFleet.TryLanding(map,p.X,p.Y,out _) || !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y) ||

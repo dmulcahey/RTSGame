@@ -15,15 +15,10 @@ namespace Crossing
                 RidgeSiting.Probe(v,worker,Hull.Dock,p.X,p.Y,p.Heading).Length==0;
         }
 
-        // Shore sections describe geometry only. The worker can use any
-        // suitable coast. The current homeland ranks legal approaches.
-        private static System.Collections.Generic.IEnumerable<ShoreSite> ChartBeaches(RidgeCoast chart,int x,int y,bool dock)=>
-            Enumerable.Range(0,RidgeMap.Banks).SelectMany(section=>chart.Beaches(section,x,y,dock));
-
         internal static System.Collections.Generic.IEnumerable<ShoreSite> DockCandidates(DuelView v,Contact hand)
         {
             var map=v.Layout;
-            return ChartBeaches(map.Coast,hand.X,hand.Y,dock:true)
+            return map.Coast.Beaches(hand.X,hand.Y,dock:true)
                 .OrderByDescending(p=>map.MainlandAccess(v.HomePad,p.Service.X,p.Service.Y))
                 .ThenBy(p=>(long)(p.X-hand.X)*(p.X-hand.X)+(long)(p.Y-hand.Y)*(p.Y-hand.Y))
                 .Where(p=>DockAvailable(v,hand.Id,p));
@@ -223,7 +218,7 @@ namespace Crossing
                 var v=d.View(seat);
                 var hand=Own(d,seat,Hull.Worker);
                 var map=v.Layout;
-                var shores=ChartBeaches(map.Coast,hand.X,hand.Y,true);
+                var shores=map.Coast.Beaches(hand.X,hand.Y,true);
                 var before=SeatPacket(d.View(1-seat));
                 RidgeSite Lot(ShoreSite p)=>RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
                 Directive Build(ShoreSite p)=>new Directive(Maneuver.PlaceDock,hand.Id,p.X,p.Y,p.Heading);

@@ -145,7 +145,7 @@ namespace Crossing
             var view=game.View(seat);
             var chart=view.Layout;
             var home=chart.Pad(view.HomePad);
-            var landings=ChartBeaches(chart.Coast,home.X,home.Y,false).ToArray();
+            var landings=chart.Coast.Beaches(home.X,home.Y,false).ToArray();
             (int Grove,(int X,int Y) Hand,ShoreSite? Staged)? staged=null;
             for(int grove=RidgeFeature.Fixed;grove<RidgeFeature.WoodLimit;grove++)
             {

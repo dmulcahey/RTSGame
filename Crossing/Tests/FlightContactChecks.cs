@@ -103,7 +103,7 @@ namespace Crossing
         {
             var sea=map.Coast;
             var home=FleetOrigin(map,owner);
-            var banks=ChartBeaches(sea,home.X,home.Y,dock:true).ToArray();
+            var banks=sea.Beaches(home.X,home.Y,dock:true).ToArray();
             bool wetControl=owner==0 && yawOffset==0;
             (ShoreSite Dock,(int X,int Y) Gun,(int X,int Y) Crew)? shorelineCentre=null;
             int launchable=0, dryStands=0, exposed=0, clear=0, wetCentres=0, wetBodies=0;

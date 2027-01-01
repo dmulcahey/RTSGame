@@ -223,7 +223,7 @@ namespace Crossing
             map=live.Layout;
             var hand=Actor(fixture,0,builder);
             var carrier=Actor(fixture,0,worker);
-            var beaches=ChartBeaches(map.Coast,hand.X,hand.Y,dock:false)
+            var beaches=map.Coast.Beaches(hand.X,hand.Y,dock:false)
                 .Where(b=>RidgeFleet.TryLanding(map,b.X,b.Y,out _)).ToArray();
             var approaches=from id in Enumerable.Range(0,map.DrySites)
                 where map.CoastNode(id) && live.KnownSeam(id) && live.Remaining[id]>0 &&

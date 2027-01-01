@@ -75,10 +75,10 @@ namespace Crossing
             bool Possible(Contact u,(int X,int Y) q)=>
                 map.ConvoyWalls(u.Kind).Portals?.Disconnected(map,u.X,u.Y,q.X,q.Y)!=true;
             bool Inland((int X,int Y) q)=>map.MainlandAccess(homePad,q.X,q.Y);
-            var ramps=BoardingLinks(map,homePad,ChartBeaches(sea,patrol.X,patrol.Y,false)
+            var ramps=BoardingLinks(map,homePad,sea.Beaches(patrol.X,patrol.Y,false)
                 .Where(p=>Possible(patrol,p.Landing) && RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
                     RidgeConvoy.Fits(map,patrol.Kind,p.Landing.X,p.Landing.Y)),patrol.Kind);
-            var ports=ChartBeaches(sea,hand.X,hand.Y,true)
+            var ports=sea.Beaches(hand.X,hand.Y,true)
                 .Where(p=>RidgeFleet.CanLaunch(map,p,seat) &&
                     RidgeSiting.Probe(start,hand.Id,Hull.Dock,p.X,p.Y,p.Heading).Length==0)
                 .Select(p=>(p,lot:RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading)))
@@ -274,7 +274,7 @@ namespace Crossing
             bool Connected((int X,int Y) q)=>pads.Any(pad=>map.MainlandAccess(pad,q.X,q.Y));
             bool connected=Connected(lip);
             if(!connected)
-                Require(!ChartBeaches(sea,ship.X,ship.Y,false).Any(p=>
+                Require(!sea.Beaches(ship.X,ship.Y,false).Any(p=>
                     BeyondHome(p.Landing) &&
                     Connected(p.Landing) &&
                     RidgeFleet.TryLanding(aboard.Layout,p.X,p.Y,out _) &&
@@ -330,7 +330,7 @@ namespace Crossing
                     var open=game.View(seat);
                     var field=open.Layout;
                     var guard=Own(game,seat,Hull.Patrol);
-                    var dry=ChartBeaches(field.Coast,guard.X,guard.Y,false).First(site=>
+                    var dry=field.Coast.Beaches(guard.X,guard.Y,false).First(site=>
                         !field.InHomeland(open.HomePad,site.Landing.X,site.Landing.Y) &&
                         RidgeFleet.TryLanding(field,site.X,site.Y,out _) &&
                         RidgeConvoy.Fits(field,guard.Kind,site.Landing.X,site.Landing.Y)).Landing;
@@ -353,14 +353,14 @@ namespace Crossing
                     var guard=Own(game,seat,Hull.Patrol);
                     bool BeyondHome(ShoreSite p)=>!map.InHomeland(v.HomePad,p.Landing.X,p.Landing.Y);
                     bool Cut(ShoreSite p)=> p.DX!=0 && p.DY!=0;
-                    var docks=ChartBeaches(sea,home.X,home.Y,true).Where(Cut)
+                    var docks=sea.Beaches(home.X,home.Y,true).Where(Cut)
                         .Where(p=>RidgeFleet.CanLaunch(map,p,seat))
                         .Select(p=>(p,lot:RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading)))
                         .Where(c=>map.Fits(c.lot))
                         .SelectMany(c=>DockStations(map,c.p,c.lot)
                             .Where(q=>RidgeConvoy.Fits(map,Hull.Worker,q.X,q.Y))
                             .Take(1).Select(q=>(c.p,q))).ToArray();
-                    var beaches=ChartBeaches(sea,home.X,home.Y,false).Where(Cut)
+                    var beaches=sea.Beaches(home.X,home.Y,false).Where(Cut)
                         .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _)).ToArray();
                     var label=$"{seed}/{compact}/{seat}";
                     Console.WriteLine($"Oblique {label} docks={docks.Length} beaches={beaches.Length}");
@@ -426,7 +426,7 @@ namespace Crossing
                     var board=Duel.FerryDecision(v);
                     Require(board.HasValue && board.Value.Action==Maneuver.Shelter &&
                         board.Value.X==ferry.Id && board.Value.Unit==rider.Id,label+" no pick-up at angled ramp");
-                    var remote=ChartBeaches(sea,home.X,home.Y,false).Where(BeyondHome).First(p=>
+                    var remote=sea.Beaches(home.X,home.Y,false).Where(BeyondHome).First(p=>
                     {
                         var seaStop=p.At(p.Marine.FerryDistance+p.Marine.Separation);
                         return RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&

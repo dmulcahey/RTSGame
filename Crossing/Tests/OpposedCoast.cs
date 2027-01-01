@@ -107,7 +107,7 @@ namespace Crossing
         private static ShoreSite[] WarRamps(RidgeMap map,int pad)
         {
             var origin=map.Pad(pad);
-            return ChartBeaches(map.Coast,origin.X,origin.Y,false)
+            return map.Coast.Beaches(origin.X,origin.Y,false)
                 .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out var lip) && lip.Landing==p.Landing &&
                     RidgeFleet.TryRamp(map,p.LandingBerth.X,p.LandingBerth.Y,out var back) &&
                     back.Landing==p.Landing && back.Region==p.Region &&

@@ -109,7 +109,7 @@ namespace Crossing
         {
             var start=map.PickupAt(HomeNode(pad),SlotCount/2);
             Require(map.ClearedMask==0 && map.GroveCount>0,"Woodland dock needs intact stands");
-            var ports=ChartBeaches(map.Coast,start.X,start.Y,true)
+            var ports=map.Coast.Beaches(start.X,start.Y,true)
                 .OrderBy(p=>Battlefield.Length(p.X-start.X,p.Y-start.Y))
                 .Where(p=>RidgeFleet.CanLaunch(map,p,seat))
                 .Select(p=>(p,lot:RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading)))

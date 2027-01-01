@@ -343,7 +343,7 @@ namespace Crossing
             var field=view.Layout;
             var portals=field.ConvoyWalls(unit.Kind).Portals;
             bool Possible((int X,int Y) q)=>portals?.Disconnected(field,unit.X,unit.Y,q.X,q.Y)!=true;
-            var landfalls=BoardingLinks(field,view.HomePad,ChartBeaches(field.Coast,unit.X,unit.Y,false)
+            var landfalls=BoardingLinks(field,view.HomePad,field.Coast.Beaches(unit.X,unit.Y,false)
                 .Where(p=>Possible(p.Landing) && RidgeConvoy.Fits(field,unit.Kind,p.Landing.X,p.Landing.Y)),unit.Kind);
             return SlipOffer(view,unit,label,requiredBerths,landfalls,Possible) ??
                 throw new InvalidOperationException($"{label} seat={view.Seat} insufficient verified ports and ramps");
@@ -363,11 +363,11 @@ namespace Crossing
             // Preserve each surveyed projection, but evaluate the union
             // from the occupied home. Adjacent stands on a detached pier
             // should not each trigger a world search before the next pier.
-            var docks=ChartBeaches(coast,unit.X,unit.Y,true).ToList();
+            var docks=coast.Beaches(unit.X,unit.Y,true);
             foreach(int pad in field.Homelands)
             {
                 var anchor=field.Pad(pad);
-                docks.AddRange(ChartBeaches(coast,anchor.X,anchor.Y,true));
+                docks.AddRange(coast.Beaches(anchor.X,anchor.Y,true));
             }
             var offers=new List<(ShoreSite Dock,RidgeSite Lot,(int X,int Y) Point,int Rank,int Round,bool Clear)>();
             int fits=0,launches=0,faces=0,walks=0,returns=0;

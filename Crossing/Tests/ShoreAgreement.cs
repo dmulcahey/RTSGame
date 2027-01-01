@@ -115,7 +115,7 @@ namespace Crossing
                     $"route incomplete={incomplete}, reached={reached}, seated access failed={seatedFaceBlocked}. " +
                     $"Seated launch failed={seatedLaunchBlocked}, mission rejected={missionRejected}.");
             }
-            var frontage=ChartBeaches(board.Coast,hand.X,hand.Y,false)
+            var frontage=board.Coast.Beaches(hand.X,hand.Y,false)
                 .Where(p=>RidgeConvoy.Fits(board,hand.Kind,p.Landing.X,p.Landing.Y));
             if(BoardingLinks(board,view.HomePad,frontage,hand.Kind).Any(p=>p.Turn.HasValue) &&
                 Find(DockCandidates(view,hand)) is { } here)
@@ -136,7 +136,7 @@ namespace Crossing
             view=game.View(seat);
             board=view.Layout;
             hand=Actor(game,seat,id);
-            var options=ChartBeaches(board.Coast,hand.X,hand.Y,true)
+            var options=board.Coast.Beaches(hand.X,hand.Y,true)
                 .OrderBy(p=>Battlefield.Length(hand.X-p.Service.X,hand.Y-p.Service.Y))
                 .Where(p=>DockAvailable(view,hand.Id,p));
             if(Find(options) is { } away) return (id,away);
