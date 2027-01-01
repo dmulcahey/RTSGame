@@ -14,6 +14,160 @@ namespace Crossing
         internal static bool ReferenceCreated => reference.IsValueCreated;
     }
 
+    public sealed partial class RidgeMap
+    {
+        // A closed-cell witness fits inside every Scout centre represented
+        // by that cell or shared edge. Keep possible deck support open.
+        internal bool BlocksScoutWitness(int x,int y,int hx,int hy,int radius)
+        {
+            if(Coast.WaterIndex.Contains(x,y) || !Coast.CutsClear(x,y,x,y,hx,hy) ||
+                !RiverClear(x,y,x,y,radius,radius) || !TimberClear(x,y,x,y,radius,radius)) return true;
+            bool wet=TidalBank(x,y,hx,hy) && !DryTidalSweep(x,y,x,y,hx,hy);
+            int grade=TurnGrade(Hull.Scout);
+            if(!wet && Supported(new Footing(x,y,x,y,hx,hy,grade,grade))) return false;
+            foreach(ref readonly var deck in TidalSpans)
+                if(deck.Overlap(x-hx-ReliefPitch,y-hy-ReliefPitch,x+hx+ReliefPitch,y+hy+ReliefPitch))
+                    return false;
+            return true;
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        internal RidgeMap ScoutMarchChart(int id)
+        {
+            var scout=Find(id);
+            if(scout==null || scout.Kind!=Hull.Scout) throw new InvalidOperationException("Expected a live Scout.");
+            return PassagePlan(scout,scout.X,scout.Y);
+        }
+    }
+
+    public static partial class Battlefield
+    {
+        // This is an independent exhaustive negative control, not a route
+        // planner. Storage is proportional to the component explored.
+        internal static (bool Occupied,bool Authorized) ScoutSeparation(RidgeMap occupied,RidgeMap authorized,
+            (int X,int Y) start,(int X,int Y) goal,IReadOnlyList<(int X,int Y)>? connectedCourse=null)
+        {
+            if(!occupied.SameSurvey(authorized))
+                throw new InvalidOperationException("Scout control charts use different surveys.");
+            bool physical=Closed(occupied);
+            bool disclosed=ReferenceEquals(occupied,authorized) ? physical : Closed(authorized);
+            if(connectedCourse!=null && (physical || disclosed))
+                throw new InvalidOperationException("The separator rejected a real connected Scout course.");
+            return (physical,disclosed);
+
+            bool Closed(RidgeMap map)
+            {
+                const Hull hull=Hull.Scout;
+                const int pitch=RidgeMap.ReliefPitch/2, offset=pitch/2;
+                int wall=map.Scale.Wall(hull)-1;
+                int inside=wall-offset;
+                int disc=wall-(int)Math.Ceiling(Math.Sqrt(2)*offset);
+                var layer=map.ConvoyWalls(hull);
+                var portals=map.LandPortals(layer.Boxes,layer.HalfX,layer.HalfY,layer);
+                if(disc<=0 || RidgeConvoy.Large(hull) || layer.HalfX!=wall+1 ||
+                    layer.HalfY!=layer.HalfX || portals==null ||
+                    !RidgeConvoy.Fits(map,hull,start.X,start.Y) || !RidgeConvoy.Fits(map,hull,goal.X,goal.Y))
+                    throw new InvalidOperationException("Scout separator requires two fitting endpoints on the installed square layer.");
+
+                int left=RidgeLayout.OriginX-map.Margin, top=map.Top;
+                int columns=(2*map.Margin-1)/pitch+1, rows=(map.Bottom-top-1)/pitch+1;
+                int Column(int x)=>Math.Min(columns-1,(x-left)/pitch);
+                int Row(int y)=>Math.Min(rows-1,(y-top)/pitch);
+                (int X,int Y) Centre(int column,int row)=>(left+column*pitch+offset,top+row*pitch+offset);
+                bool Block(int x,int y,int hx,int hy,int radius)=>
+                    map.Contains(x,y) && map.BlocksScoutWitness(x,y,hx,hy,radius);
+                bool CellBlocked((int X,int Y) p)=>Block(p.X,p.Y,inside,inside,disc);
+                bool EdgeBlocked((int X,int Y) a,(int X,int Y) b)
+                {
+                    bool diagonal=a.X!=b.X && a.Y!=b.Y;
+                    return Block((a.X+b.X)/2,(a.Y+b.Y)/2,a.X==b.X ? inside : wall,
+                        a.Y==b.Y ? inside : wall,diagonal ? wall : inside);
+                }
+                bool Sweep((int X,int Y) a,(int X,int Y) b)=>RidgeConvoy.Clear(map,hull,a.X,a.Y,b.X,b.Y);
+
+                void VerifySweep((int X,int Y) a,(int X,int Y) b)
+                {
+                    int c0=Column(Math.Min(a.X,b.X)),c1=Column(Math.Max(a.X,b.X));
+                    int r0=Row(Math.Min(a.Y,b.Y)),r1=Row(Math.Max(a.Y,b.Y));
+                    for(int r=r0;r<=r1;r++)
+                    for(int c=c0;c<=c1;c++)
+                    {
+                        int x=left+c*pitch,y=top+r*pitch;
+                        if(Crosses(x,y,x+pitch,y+pitch) && CellBlocked(Centre(c,r)) ||
+                            c<c1 && Crosses(x+pitch,y,x+pitch,y+pitch) && EdgeBlocked(Centre(c,r),Centre(c+1,r)) ||
+                            r<r1 && Crosses(x,y+pitch,x+pitch,y+pitch) && EdgeBlocked(Centre(c,r),Centre(c,r+1)) ||
+                            c<c1 && r<r1 && Crosses(x+pitch,y+pitch,x+pitch,y+pitch) &&
+                                EdgeBlocked(Centre(c,r),Centre(c+1,r+1)))
+                            throw new InvalidOperationException($"Scout separator excludes a legal sweep {a} to {b}.");
+                    }
+
+                    bool Crosses(int l,int t,int r,int bottom)
+                    {
+                        double enter=0,leave=1;
+                        return Clip(a.X,b.X-a.X,l,r,ref enter,ref leave) &&
+                            Clip(a.Y,b.Y-a.Y,t,bottom,ref enter,ref leave);
+                    }
+                }
+
+                int deckSweeps=0;
+                foreach(ref readonly var deck in portals.Forward)
+                {
+                    var a=deck.From.Turn;
+                    var b=deck.To.Turn;
+                    if(!deck.Turns || !Sweep(a,b)) continue;
+                    VerifySweep(a,b);
+                    deckSweeps++;
+                }
+                if(deckSweeps==0)
+                    throw new InvalidOperationException("Scout separator lost every legal deck control.");
+                if(connectedCourse!=null)
+                {
+                    var prior=start;
+                    foreach(var point in connectedCourse)
+                    {
+                        if(!RidgeConvoy.Fits(map,hull,point.X,point.Y) || !Sweep(prior,point))
+                            throw new InvalidOperationException("Connected Scout control includes an illegal sweep.");
+                        VerifySweep(prior,point);
+                        prior=point;
+                    }
+                    if(connectedCourse.Count==0 || prior!=goal)
+                        throw new InvalidOperationException("Connected Scout control did not reach its goal.");
+                }
+
+                int first=Row(start.Y)*columns+Column(start.X);
+                int last=Row(goal.Y)*columns+Column(goal.X);
+                if(CellBlocked(Centre(first%columns,first/columns)) ||
+                    CellBlocked(Centre(last%columns,last/columns)))
+                    throw new InvalidOperationException("Scout separator excludes a fitting endpoint.");
+
+                var visited=new HashSet<int>{first};
+                var sealedCells=new HashSet<int>();
+                var queue=new Queue<int>();
+                queue.Enqueue(first);
+                while(queue.TryDequeue(out int index))
+                {
+                    if(index==last) return false;
+                    int col=index%columns,row=index/columns;
+                    var at=Centre(col,row);
+                    for(int r=Math.Max(0,row-1);r<=Math.Min(rows-1,row+1);r++)
+                    for(int c=Math.Max(0,col-1);c<=Math.Min(columns-1,col+1);c++)
+                    {
+                        int next=r*columns+c;
+                        if(visited.Contains(next) || sealedCells.Contains(next)) continue;
+                        var target=Centre(c,r);
+                        if(CellBlocked(target)) { sealedCells.Add(next); continue; }
+                        if(EdgeBlocked(at,target)) continue;
+                        visited.Add(next);
+                        queue.Enqueue(next);
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
     public static partial class DuelChecks
     {
         // Cover a disjoint travel band, a remote harbour district and a
@@ -27,169 +181,124 @@ namespace Crossing
 
         internal static void AuthoredScoutApproach()
         {
-            const int seed=2084856628,draw=0,seat=0,exit=0;
-            var rules=RidgeConfig.Standard;
-            Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var survey) &&
-                survey.MatchesDraw(seed,false,rules.CoverCount) && survey.Playable(rules),
-                "Authored Scout approach lost its public survey");
-            // Realize the public deposit proposals through the authority's
-            // validator. No coordinates or yields come from a private draw.
-            var deposits=Enumerable.Range(0,survey.SiteTotal).Select(id=>
-            {
-                var site=survey.Site(id);
-                return (Id:id,site.X,site.Y);
-            }).ToArray();
-            var authority=survey.WithDeposits(deposits,host:true,yields:new ushort[deposits.Length]);
-            var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
-            var deployment=RidgeDeployment.CreatePair(roster,authority,rules,draw);
-            Require(deployment.AssignedDraw==draw && deployment.DrawChange.Length==0,
-                "Authored Scout approach changed its paired assignment");
-            var land=OccupiedPair(deployment);
-            var from=RidgeConvoy.Door(deployment.Home(seat).Site,Hull.Scout,exit);
-            var target=deployment.Home(1-seat).Pickup;
-            Require(RidgeConvoy.Fits(land,Hull.Scout,from.X,from.Y) &&
-                RidgeConvoy.Fits(land,Hull.Scout,target.X,target.Y), "Authored Scout approach lost a fitting endpoint");
+            Check(68231,3,false);
+            Check(2084856628,0,true);
 
-            // A known body occupying the same pickup must be refused before
-            // route search. Clear the overlay for the real terrain check.
-            int half=checked(2*land.Scale.Wall(Hull.Scout));
-            var occupied=new List<(int L,int T,int R,int B)>
-                { (target.X-half,target.Y-half,target.X+half,target.Y+half) };
-            var blocked=RidgeConvoy.PlanLeg(null,land,Hull.Scout,from.X,from.Y,target.X,target.Y,occupied);
-            Require(blocked.Resolution==Battlefield.RouteResolution.Unreachable && blocked.AsStack()==null,
-                "A known occupied Scout pickup was accepted or left incomplete");
-
-            int paths=0;
-            var checkpoint=new Duel(deployment).CaptureCheckpoint();
-            try
+            static void Check(int seed,int draw,bool separated)
             {
-                ScoutApproach(land,deployment,seat,seed,$"authored seed {seed} draw {draw} seat {seat}",ref paths,checkpoint,exit);
-            }
-            catch(InvalidOperationException failure) when(failure.Data["Actual"]!=null)
-            {
-                // An independently swept continuation can explain a direct
-                // search failure. It cannot pass the production assertion.
-                try { CheckScoutTies(land,from,target,deployment[seat].Pad,deployment[1-seat].Pad); }
-                catch(Exception evidence) when(HostRecordings.OptionalCaptureError(evidence))
-                { Console.WriteLine($"SCOUT candidate witness rejected: {evidence.Message}"); }
-                throw;
-            }
-            Console.WriteLine($"PASS authored Scout approach on {land.Code} from exit {exit} and known occupied pickup refusal");
-        }
-
-        private static void CheckScoutTies(RidgeMap land,(int X,int Y) from,(int X,int Y) goal,int home,int far)
-        {
-            const Hull hull=Hull.Scout;
-            var portals=land.ConvoyWalls(hull).Portals;
-            if(portals==null || !land.TryRegion(from.X,from.Y,out var origin) ||
-                !land.TryRegion(goal.X,goal.Y,out var destination)) return;
-            var spans=new HashSet<int>();
-            var turns=new HashSet<(int X,int Y)>();
-            var serviceOrder=new List<(int X,int Y)>();
-            AddTurns(origin);
-            if(!origin.Equals(destination)) AddTurns(destination);
-            foreach(ref readonly var road in land.TravelApproaches)
-            {
-                if(!spans.Contains(road.Span)) continue;
-                Add((road.X,road.Y));
-                Add((road.TX,road.TY));
-            }
-            // Inspect two fixed transects through the middle first. A dry
-            // tie is legal, and no nominated turn requires using its deck.
-            int dx=goal.X-from.X,dy=goal.Y-from.Y;
-            double length=Battlefield.Length(dx,dy);
-            if(length==0 || turns.Count<4) return;
-            var quoted=new Dictionary<((int X,int Y) From,(int X,int Y) To),Battlefield.Leg>();
-            foreach(int side in new[]{-1,1})
-            {
-                double offset=side*Battlefield.CornerRows.District;
-                var waypoints=new List<(int X,int Y)> { from };
-                var unused=new HashSet<(int X,int Y)>(turns);
-                foreach(double fraction in new[]{.35,.45,.55,.65})
+                const int seat=0,exit=0;
+                var rules=RidgeConfig.Standard;
+                Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var survey) &&
+                    survey.MatchesDraw(seed,false,rules.CoverCount) && survey.Playable(rules),
+                    "Authored Scout approach lost its public survey");
+                // This is an authored coordinate, available from the
+                // advertised draw before we create either private home.
+                int advertised=survey.PairedHomes(draw).Second;
+                var proposal=RidgeHomestead.Opening(survey.ForDeployment(),1-seat,advertised,rules);
+                Require(proposal.Allowed,"The public approach to the selected district disappeared");
+                var target=proposal.Pickup;
+                var authority=Scenario.Situation.Proposals(survey);
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
+                    survey:authority,deployments:draw);
+                var deployment=game.Deployment!;
+                Require(deployment.AssignedDraw==draw && deployment.DrawChange.Length==0 &&
+                    deployment.RequestedDraw==draw,"Authored Scout approach changed its paired assignment");
+                var land=game.OccupiedFixtureGround;
+                var home=deployment.Home(seat);
+                // A functioning local departure is independent of the
+                // remote objective. Obstruct only the real launch doors.
+                Require(CheckScoutEgress(land,deployment,seat,"authored departure",true)>0,
+                    "No measured local Scout departure");
+                int last=land.Structures.Max(s=>s.Id);
+                var barriers=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>
                 {
-                    double x=from.X+fraction*dx-offset*dy/length;
-                    double y=from.Y+fraction*dy+offset*dx/length;
-                    var turn=unused.OrderBy(p=>Battlefield.Length(p.X-x,p.Y-y)).ThenBy(p=>p.X).ThenBy(p=>p.Y).First();
-                    waypoints.Add(turn);
-                    unused.Remove(turn);
-                }
-                waypoints.Add(goal);
-                var routes=new Stack<(int X,int Y)>?[waypoints.Count-1];
-                // Bound the diagnostic to three short interior queries per
-                // transect, then ask for its two terminal legs only if viable.
-                for(int i=1;i<routes.Length-1;i++) routes[i]=Quote(waypoints[i],waypoints[i+1]);
-                if(routes.Skip(1).Take(routes.Length-2).Any(path=>path==null)) continue;
-                routes[0]=Terminal(waypoints[0],waypoints[1],home);
-                routes[^1]=Terminal(waypoints[^2],waypoints[^1],far);
-                if(routes.Any(path=>path==null)) continue;
-                var joined=new Stack<(int X,int Y)>(routes.SelectMany(path=>path!).Reverse());
-                double metres=CheckSurveySegments(land,joined,from,goal,hull,"joined scout witness ")/1000;
-                Console.WriteLine($"SCOUT verified joined witness lengthM={metres:F0} turns={joined.Count}");
-                return;
-
-                Stack<(int X,int Y)>? Terminal((int X,int Y) a,(int X,int Y) b,int pad)
+                    var p=RidgeConvoy.Door(home.Site,Hull.Scout,i);
+                    return new RidgeSite(last+1+i,seat,Hull.Tower,p.X,p.Y,1,1,scale:land.Scale);
+                });
+                var shut=land.WithSites(land.Structures.Concat(barriers).ToArray(),land.Supports);
+                Require(CheckScoutEgress(shut,deployment,seat,"blocked departure",false)==null,
+                    "A Scout was routed from a fully obstructed headquarters");
+                var from=RidgeConvoy.Door(home.Site,Hull.Scout,exit);
+                Require(target==deployment.Home(1-seat).Pickup && advertised==deployment[1-seat].Pad,
+                    $"The controlled public approach {target} diverged from the occupied pickup {deployment.Home(1-seat).Pickup}");
+                Require(RidgeConvoy.Fits(land,Hull.Scout,from.X,from.Y) &&
+                    RidgeConvoy.Fits(land,Hull.Scout,target.X,target.Y),
+                    "Authored Scout approach lost a fitting endpoint");
+                int half=checked(2*land.Scale.Wall(Hull.Scout));
+                var occupied=new List<(int L,int T,int R,int B)>
+                    { (target.X-half,target.Y-half,target.X+half,target.Y+half) };
+                var blocked=RidgeConvoy.PlanLeg(null,land,Hull.Scout,from.X,from.Y,target.X,target.Y,occupied);
+                Require(blocked.Resolution==Battlefield.RouteResolution.Unreachable && blocked.AsStack()==null,
+                    "A known occupied Scout pickup was accepted or left incomplete");
+                var leg=RidgeConvoy.PlanLeg(null,land,Hull.Scout,from.X,from.Y,target.X,target.Y);
+                var path=leg.AsStack();
+                CapacityStart(game);
+                var post=Own(game,seat,Hull.Base);
+                if(new Duel.ScenarioPoll(game,seat).OwnCount(Hull.Scout)==0)
                 {
-                    // Prefer an existing service turn near the midpoint.
-                    // Its mainland label only ranks the query; both legs
-                    // still need the actual Scout's directed sweep.
-                    var split=ProgressTurn(a,b,pad);
-                    if(split is not { } turn) return null;
-                    var begin=Quote(a,turn);
-                    var end=Quote(turn,b);
-                    // If only one leg failed, split that leg once more.
-                    if(begin==null && end!=null) begin=TrySplit(a,turn);
-                    else if(begin!=null && end==null) end=TrySplit(turn,b);
-                    return Join(begin,end);
-
-                    Stack<(int X,int Y)>? TrySplit((int X,int Y) x,(int X,int Y) y) =>
-                        ProgressTurn(x,y,pad) is { } pivot ? Join(Quote(x,pivot),Quote(pivot,y)) : null;
+                    var train=new Directive(Maneuver.Train,post.Id,(int)Hull.Scout);
+                    bool paid=game.Apply(seat,train,out var training);
+                    Require(paid && training.Stage==RidgeOrderStage.Reserved && training.Ticket>0 &&
+                        training.Alloy==rules.Price(Hull.Scout) && training.Rare==rules.RareCost(Hull.Scout),
+                        "The opening did not accept ordinary paid Scout training");
+                    Scenario.Until(game,rules.Duration(Hull.Scout)+rules.DeployTicks+Duel.Rate,
+                        ()=>new Duel.ScenarioPoll(game,seat).OwnCount(Hull.Scout)>0,
+                        "Paid Scout did not launch from the occupied opening");
                 }
-
-                (int X,int Y)? ProgressTurn((int X,int Y) a,(int X,int Y) b,int pad)
+                var scout=Own(game,seat,Hull.Scout);
+                var actual=(scout.X,scout.Y);
+                var owner=game.View(seat);
+                var authorized=game.ScoutMarchChart(scout.Id);
+                Require(actual==from && owner.HomeFor(1-seat)<0 && !owner.KnownSeam(HomeNode(advertised)) &&
+                    owner.Units.All(c=>c.Seat==seat || c.Kind!=Hull.Base),
+                    "Wrong Scout launch or private home disclosed at launch");
+                // A new Scout may be following its existing deployment route.
+                // A refused command must leave that route intact.
+                var existing=game.OrderedNorth(scout.Id);
+                var before=(scout.State,scout.TargetX,scout.TargetY,scout.RouteHeld);
+                var signals=new List<RidgeRouteSignal>();
+                void Observe(int id,RidgeRouteSignal signal)
                 {
-                    double vx=b.X-a.X,vy=b.Y-a.Y,range=vx*vx+vy*vy;
-                    if(range==0) return null;
-                    double xmid=a.X+vx/2,ymid=a.Y+vy/2;
-                    return serviceOrder.Where(p=>!waypoints.Contains(p))
-                        .Select(p=>(Point:p,Along:((p.X-a.X)*vx+(p.Y-a.Y)*vy)/range))
-                        .Where(p=>p.Along>.15 && p.Along<.85)
-                        .OrderByDescending(p=>land.MainlandAccess(pad,p.Point.X,p.Point.Y))
-                        .ThenBy(p=>Battlefield.Length(p.Point.X-xmid,p.Point.Y-ymid))
-                        .Select(p=>((int X,int Y)?)p.Point).FirstOrDefault();
+                    if(id==scout.Id) signals.Add(signal);
                 }
-
-                Stack<(int X,int Y)>? Quote((int X,int Y) a,(int X,int Y) b)
+                bool accepted;
+                RidgeOrderResult result;
+                game.RouteObserved+=Observe;
+                try
                 {
-                    if(!quoted.TryGetValue((a,b),out var leg))
-                    {
-                        leg=RidgeConvoy.PlanLeg(null,land,hull,a.X,a.Y,b.X,b.Y);
-                        quoted.Add((a,b),leg);
-                    }
-                    Console.WriteLine($"SCOUT tie {a} -> {b} {leg.Resolution}");
-                    return leg.AsStack();
+                    accepted=game.Apply(seat,new Directive(Maneuver.March,scout.Id,target.X,target.Y),out result);
                 }
-
-                static Stack<(int X,int Y)>? Join(Stack<(int X,int Y)>? a,Stack<(int X,int Y)>? b) =>
-                    a==null || b==null ? null : new Stack<(int X,int Y)>(a.Concat(b).Reverse());
-            }
-            Console.WriteLine("SCOUT no joined witness from the tested ties");
-
-            void AddTurns(RidgeMap.LandRegion region)
-            {
-                foreach(ref readonly var leg in portals!.Outgoing(region))
+                finally { game.RouteObserved-=Observe; }
+                var live=Actor(game,seat,scout.Id);
+                var turns=game.OrderedNorth(scout.Id);
+                var proof=Battlefield.ScoutSeparation(game.OccupiedFixtureGround,authorized,from,target,path?.ToArray());
+                Console.WriteLine($"SCOUT {seed} draw {draw} {from}->{target} separation {proof}, " +
+                    $"plan {leg.Resolution}, March {result.Stage}/{result.Reason}, turns {existing.Length}->{turns.Length}");
+                Require(game.View(seat).HomeFor(1-seat)<0 && !game.View(seat).KnownSeam(HomeNode(advertised)),
+                    "A coordinate order disclosed an opposing home or resource");
+                Require(proof==(separated,separated),"Wrong physical or authorized Scout separator");
+                if(separated)
                 {
-                    if(!leg.Turns || !RidgeConvoy.Clear(land,hull,leg.From.Turn.X,leg.From.Turn.Y,
-                        leg.To.Turn.X,leg.To.Turn.Y)) continue;
-                    spans.Add(leg.Span);
-                    Add(leg.From.Turn);
-                    Add(leg.To.Turn);
+                    Require(path==null && leg.Resolution==Battlefield.RouteResolution.Incomplete,
+                        "The bounded search did not report the incomplete approach");
+                    Require(!accepted && existing.SequenceEqual(turns) && actual==(live.X,live.Y) &&
+                        (live.State,live.TargetX,live.TargetY,live.RouteHeld)==before &&
+                        result.Stage==RidgeOrderStage.Refused && result.Reason==RidgeReason.SearchIncomplete &&
+                        signals.Contains(RidgeRouteSignal.SearchIncomplete),
+                        "A bounded failure either installed an order or claimed proven unreachability");
+                    return;
                 }
-            }
-
-            void Add((int X,int Y) point)
-            {
-                if(point!=from && point!=goal && RidgeConvoy.Fits(land,hull,point.X,point.Y) && turns.Add(point))
-                    serviceOrder.Add(point);
+                Require(leg.Resolution==Battlefield.RouteResolution.Found && path!=null,
+                    "The connected Scout approach lost its planned route");
+                CheckScoutCourse(land,deployment,seat,from,target,path!,"occupied Scout course");
+                Require(accepted && result.Stage==RidgeOrderStage.Accepted && live.State==Work.Move && !live.RouteHeld &&
+                    (live.TargetX,live.TargetY)==target && turns.Length>0 && turns[^1]==target,
+                    "The paid Scout did not install its ordinary March");
+                CheckSurveySegments(authorized,new Stack<(int X,int Y)>(turns.Reverse()),actual,target,Hull.Scout,"Scout March ");
+                game.Step();
+                var moved=Actor(game,seat,scout.Id);
+                Require(!At(moved,actual) && RidgeConvoy.Clear(game.OccupiedFixtureGround,Hull.Scout,actual.X,actual.Y,moved.X,moved.Y),
+                    "The accepted Scout order did not take a supported step");
             }
         }
 
@@ -203,9 +312,8 @@ namespace Crossing
             int paths=0;
             double minSpacing=double.MaxValue,longest=0;
             bool curved=false;
-            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved,
-                retainFailedApproach:true);
-            Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutRoutes={paths}");
+            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved);
+            Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutExits={paths}");
         }
     }
 

@@ -582,14 +582,15 @@ namespace Crossing
             return map.WithSites(structures,supports);
         }
 
-        // A rally can select another clear door. An open deck may serve
-        // a spur without an independent route between the two settlements.
-        private static double ScoutApproach(RidgeMap land,RidgeDeployment deployment,int seat,int seed,
-            string label,ref int paths,Duel.RecordingCheckpoint? opening,int? selectedExit=null)
+        // The occupied opening needs a Scout departure, independently of
+        // whether the other district has an immediate land connection.
+        private static double? CheckScoutEgress(RidgeMap land,RidgeDeployment deployment,int seat,string label,
+            bool checkClosedCrossings)
         {
             var rules=deployment.Config;
-            int pad=deployment[seat].Pad,far=deployment[1-seat].Pad;
+            int pad=deployment[seat].Pad;
             var home=deployment.Home(seat);
+            var hq=home.Site;
             var crew=Enumerable.Range(0,home.Crew.Length).Where(i=>RidgeHomestead.Included(rules,i)).ToArray();
             if(deployment.Roster[seat].Faction==Side.FarShore && CampusReport.Enabled(true,rules))
             {
@@ -602,77 +603,88 @@ namespace Crossing
                         $"{label} automatic crew {i} at {p} blocks the Far Shore shop");
                 }
             }
-            var target=deployment.Home(1-seat).Pickup;
-            int tried=0,incomplete=0;
-            var attempts=opening.HasValue ? new List<(int Exit,int X,int Y,Battlefield.RouteResolution Result)>() : null;
-            int end=selectedExit.HasValue ? selectedExit.Value+1 : RidgeSite.ExitCount;
-            for(int i=selectedExit??0;i<end;i++)
+
+            bool FreeStand((int X,int Y) p)=>
+                RidgeConvoy.Fits(land,Hull.Scout,p.X,p.Y) && !crew.Any(i=>
+                    Duel.TargetOverlap(Hull.Scout,p.X,p.Y,RidgeHomestead.Role(i),
+                        home.Crew[i].X,home.Crew[i].Y,land.Scale));
+            var doors=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(hq,Hull.Scout,i))
+                .Where(FreeStand).ToArray();
+            if(doors.Length==0) return null;
+            var destinations=new List<(int X,int Y)>();
+            const int pitch=RidgeMap.AccessPitch;
+            int first=(RidgeHomestead.Radius+pitch-1)/pitch,last=RidgeHomestead.SearchReach/pitch;
+            for(int ring=first;ring<=last;ring++)
+            for(int y=-ring;y<=ring;y++)
+            for(int x=-ring;x<=ring;x++)
             {
-                var door=RidgeConvoy.Door(home.Site,Hull.Scout,i);
-                if(!RidgeConvoy.Fits(land,Hull.Scout,door.X,door.Y) ||
-                    crew.Any(n=>Duel.TargetOverlap(Hull.Scout,door.X,door.Y,RidgeHomestead.Role(n),
-                            home.Crew[n].X,home.Crew[n].Y,land.Scale))) continue;
-                tried++;
-                var leg=RidgeConvoy.PlanLeg(null,land,Hull.Scout,door.X,door.Y,target.X,target.Y);
-                if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete++;
-                attempts?.Add((i,door.X,door.Y,leg.Resolution));
-                var route=leg.AsStack();
-                if(route==null) continue;
-                double length=CheckSurveySegments(land,route,door,target,Hull.Scout,label+" ");
-                Require(land.InHomeland(far,target.X,target.Y),
-                    $"{label} route missed the opposite district {door} to {target}");
-                bool crossed=Enumerable.Range(0,land.SpanCount).Any(lane=>land.Open(lane) &&
-                    Duel.CrossesDeck(land,lane,door.X,door.Y,route));
-                // On wide 615, several paths bypass the vulnerable middle
-                // of both decks. Prove every leg still has physical support
-                // with both sections missing before accepting a bypass.
-                if(!crossed)
-                    CheckSurveySegments(land.WithPassages(default),route,door,target,Hull.Scout,label+" bypass ");
-                // Seed 7 exposed a fitting exit with no route. The same
-                // endpoints must remain legal when both spans are lost.
-                if(seed==7)
+                if(Math.Max(Math.Abs(x),Math.Abs(y))!=ring) continue;
+                var target=(X:hq.X+x*pitch,Y:hq.Y+y*pitch);
+                // Public mainland cells name useful ground outside the
+                // opening work area. Occupied clearance is checked separately.
+                if(!land.MainlandAccess(pad,target.X,target.Y) || !FreeStand(target)) continue;
+                foreach(var door in doors)
                 {
-                    var closed=land.WithPassages(default);
-                    for(int lane=0;lane<land.SpanCount;lane++)
-                        if(land.Open(lane))
-                            Require(!RidgeConvoy.Fits(closed,Hull.Scout,land.SpanX(lane),land.SpanY(lane)),
-                                $"{label} lost crossing {lane} still usable");
-                    Require(RidgeConvoy.Fits(closed,Hull.Scout,door.X,door.Y) &&
-                        RidgeConvoy.Fits(closed,Hull.Scout,target.X,target.Y),
-                        $"{label} closing a crossing removed an inland endpoint");
-                    var detour=RidgeConvoy.Plan(closed,Hull.Scout,door.X,door.Y,target.X,target.Y);
-                    if(detour!=null)
-                        CheckSurveySegments(closed,detour,door,target,Hull.Scout,label+" recovery ");
+                    if(!RidgeConvoy.Clear(land,Hull.Scout,door.X,door.Y,target.X,target.Y)) continue;
+                    var route=RidgeConvoy.PlanLeg(null,land,Hull.Scout,door.X,door.Y,target.X,target.Y).AsStack();
+                    Require(route!=null,$"{label} refused the clear Scout departure {door} to {target}");
+                    return CheckLocalCourse(door,target,route!);
                 }
-                paths++;
+                destinations.Add(target);
+            }
+
+            int incomplete=0,unreachable=0;
+            foreach(var target in destinations)
+            foreach(var door in doors)
+            {
+                var leg=RidgeConvoy.PlanLeg(null,land,Hull.Scout,door.X,door.Y,target.X,target.Y);
+                var route=leg.AsStack();
+                if(route!=null)
+                    return CheckLocalCourse(door,target,route);
+                if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete++;
+                else unreachable++;
+            }
+            throw new InvalidOperationException($"{label} has no verified local Scout departure on {land.Code}: " +
+                $"{doors.Length} fitted doors, {destinations.Count} fitted public stands, " +
+                $"{incomplete} incomplete and {unreachable} unreachable route queries");
+
+            double CheckLocalCourse((int X,int Y) from,(int X,int Y) target,Stack<(int X,int Y)> route)
+            {
+                double length=CheckSurveySegments(land,route,from,target,Hull.Scout,label+" local Scout ");
+                if(checkClosedCrossings) CheckScoutClosedCrossings(land,from,target,label);
                 return length;
             }
-            var failure=new InvalidOperationException($"{label} {land.Code} no verified scout route from {tried} fitting exits " +
-                $"at {home.Site.X}/{home.Site.Y} to {target}: {incomplete} Incomplete, {tried-incomplete} Unreachable");
-            if(opening is { } checkpoint)
-            {
-                string? recoveryError=null;
-                try
-                {
-                    var restored=checkpoint.Restore();
-                    using var evidence=Scenario.Record(restored,origin:"private scout approach");
-                    failure.Data["Match"]=restored;
-                    var terrain=restored.CheckpointTerrain;
-                    Require(terrain.HasPrivateDeposits && terrain.SameSurvey(land) &&
-                        terrain.SameDeposits(deployment.Map) && checkpoint.State.SequenceEqual(restored.SaveState()),
-                        "Recovered scout approach changed the occupied checkpoint");
-                    var pair=RidgeDeployment.CreatePair(deployment.Roster,terrain,restored.Config,deployment.RequestedDraw);
-                    Require(pair.AssignedDraw==deployment.AssignedDraw && pair[seat].Equals(deployment[seat]) &&
-                        pair[1-seat].Equals(deployment[1-seat]) && pair.Home(1-seat).Pickup==target,
-                        "Recovered scout approach changed a start or the target pickup");
-                }
-                catch(Exception error) when(HostRecordings.OptionalCaptureError(error)) { recoveryError=error.Message; }
-                failure.Data["Expected"]="A swept Scout route from a fitting headquarters exit to the selected opposing pickup";
-                failure.Data["Actual"]=new { seed, survey=land.SurveyStamp, deployment.RequestedDraw, deployment.AssignedDraw,
-                    seat, hull=Hull.Scout.ToString(), target=new { target.X,target.Y },
-                    attempts=attempts!.Select(row=>new { row.Exit,row.X,row.Y,result=row.Result.ToString() }).ToArray(), recoveryError };
-            }
-            throw failure;
+        }
+
+        // Remote Scout travel remains a separate positive, with real
+        // bridge traversal or a supported bypass on closed ground.
+        private static void CheckScoutCourse(RidgeMap land,RidgeDeployment deployment,int seat,
+            (int X,int Y) from,(int X,int Y) target,Stack<(int X,int Y)> route,string label)
+        {
+            CheckSurveySegments(land,route,from,target,Hull.Scout,label+" ");
+            Require(land.InHomeland(deployment[1-seat].Pad,target.X,target.Y),
+                $"{label} route missed the opposite district {from} to {target}");
+            bool crossed=Enumerable.Range(0,land.SpanCount).Any(lane=>land.Open(lane) &&
+                Duel.CrossesDeck(land,lane,from.X,from.Y,route));
+            if(!crossed)
+                CheckSurveySegments(land.WithPassages(default),route,from,target,Hull.Scout,label+" bypass ");
+            if(deployment.Map.SourceSeed==7) CheckScoutClosedCrossings(land,from,target,label);
+        }
+
+        private static void CheckScoutClosedCrossings(RidgeMap land,(int X,int Y) from,
+            (int X,int Y) target,string label)
+        {
+            var closed=land.WithPassages(default);
+            for(int lane=0;lane<land.SpanCount;lane++)
+                if(land.Open(lane))
+                    Require(!RidgeConvoy.Fits(closed,Hull.Scout,land.SpanX(lane),land.SpanY(lane)),
+                        $"{label} lost crossing {lane} still usable");
+            Require(RidgeConvoy.Fits(closed,Hull.Scout,from.X,from.Y) &&
+                RidgeConvoy.Fits(closed,Hull.Scout,target.X,target.Y),
+                $"{label} closing a crossing removed an inland endpoint");
+            var detour=RidgeConvoy.Plan(closed,Hull.Scout,from.X,from.Y,target.X,target.Y);
+            if(detour!=null)
+                CheckSurveySegments(closed,detour,from,target,Hull.Scout,label+" recovery ");
         }
 
         private static void Survey(int count)
@@ -737,12 +749,12 @@ namespace Crossing
                     privacy.Clear();
                 }
                 if((seed+1)%64==0)
-                    Console.WriteLine($"SURVEY completed {seed+1}/{count} on {m.Code}, {paths} routes");
+                    Console.WriteLine($"SURVEY completed {seed+1}/{count} on {m.Code}, {paths} local Scout departures");
             }
-            Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} districtRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestDistrictMetres={longest*.001:F1}");
+            Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} localScoutRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestLocalScoutMetres={longest*.001:F1}");
         }
         private static void CheckSurveyPairs(RidgeMap host,int seed,ref int paths,ref double minSpacing,
-            ref double longest,ref bool curved,bool retainFailedApproach=false)
+            ref double longest,ref bool curved)
         {
             var checkedHomes=new HashSet<(int Seat,int Pad)>();
             var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
@@ -757,9 +769,6 @@ namespace Crossing
                     (draw==deployment.AssignedDraw)==(deployment.DrawChange.Length==0),
                     $"{host.Code} unresolved opening substitution");
                 var land=OccupiedPair(deployment);
-                // The public seed cannot recreate the authority's sampled deposits.
-                // Pin this exact occupied opening before checking either direction.
-                var opening=retainFailedApproach ? new Duel(deployment).CaptureCheckpoint() : (Duel.RecordingCheckpoint?)null;
                 for(int seat=0;seat<roster.Count;seat++)
                 {
                     int home=deployment[seat].Pad;
@@ -783,7 +792,10 @@ namespace Crossing
                             .Any(p=>RidgeConvoy.Fits(land,Hull.Patrol,p.X,p.Y)),
                         $"{label} no construction or muster space");
                     curved|=CheckHomeAccess(land,start,home,label,seed==0);
-                    longest=Math.Max(longest,ScoutApproach(land,deployment,seat,seed,label,ref paths,opening));
+                    var distance=CheckScoutEgress(land,deployment,seat,label,seed==7);
+                    Require(distance is >0,$"{label} no fitted Scout door clear of the opening crew");
+                    longest=Math.Max(longest,distance!.Value);
+                    paths++;
                 }
             }
             Require(checkedHomes.Count>=roster.Count,$"{host.Code} missing occupied starts");
