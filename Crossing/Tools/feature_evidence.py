@@ -667,6 +667,15 @@ def verify_doctrine(row, name):
             f"Invalid laboratory identity, payment or training for {name}")
 
 
+def covered_region_expectations():
+    path = (Path(__file__).resolve().parents[1] / "Tests" / "Fixtures" / "Scenarios"
+            / "coast-covered-region" / "expected.json")
+    try:
+        return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    except OSError as exc:
+        raise ValueError("Missing tracked coastal region expectations") from exc
+
+
 def verify_coast_opening_outcome(observations, selector, error):
     suffix = selector.removeprefix("COAST_OPENING.")
     position = 0
@@ -733,15 +742,70 @@ def verify_coast_opening_outcome(observations, selector, error):
         require(launch["Remaining"] == launch["RemainingAfter"]
                           and launch["Node"] != launch["Claimed"] and launch["Dock"] != launch["Collector"], error)
     elif suffix == "CoveredRegion":
-        def pair(value, element):
-            return type(value) is list and len(value) == 2 and all(element(item) for item in value)
+        expected = covered_region_expectations()
+        require(type(expected) is dict and expected.keys() == {"schema", "retained", "compact"}
+                and type(expected["schema"]) is int and expected["schema"] == 1, error)
+        retained, compact = expected["retained"], expected["compact"]
+        identity = {"Board", "Survey", "Seed", "DepositRows"}
+        require(type(retained) is dict and retained.keys() == identity | {"Factions"}
+                and type(compact) is dict and compact.keys() == identity | {"InLane", "Outside", "ApronLimit"}, error)
+        for control in (retained, compact):
+            require(type(control["DepositRows"]) is str
+                    and re.fullmatch(r"[0-9A-F]{64}", control["DepositRows"])
+                    and control["DepositRows"] != "0" * 64, error)
+        require(retained["Factions"] == ["FarShore", "Custodians"]
+                and retained["Seed"] != compact["Seed"] and retained["Survey"] != compact["Survey"]
+                and retained["DepositRows"] != compact["DepositRows"], error)
 
-        for seat, seed in enumerate((116658273, 249806689)):
-            area = take(f"covered-region-seat-{seat}", Seat=seat, Seed=seed,
-                        Covered=lambda value: pair(value, nonnegative),
-                        Usable=lambda value: pair(value, lambda item: type(item) is bool))
-            require(any(count > 0 and not usable for count, usable
-                                  in zip(area["Covered"], area["Usable"], strict=True)), error)
+        def frontage(value, fields):
+            require(type(value) is dict and value.keys() == fields
+                    and all(type(item) is int for item in value.values()), error)
+            return value
+
+        dock_fields = {"Region", "DockX", "DockY", "Heading"}
+        in_lane = frontage(compact["InLane"], dock_fields | {"Node", "ShoalX", "ShoalY"})
+        outside = frontage(compact["Outside"], dock_fields)
+        apron_limit = compact["ApronLimit"]
+        require(type(apron_limit) is int and all(nonnegative(front["Region"]) and nonnegative(front["Heading"])
+                                                 for front in (in_lane, outside))
+                and nonnegative(in_lane["Node"])
+                and (in_lane["DockX"], in_lane["DockY"]) != (outside["DockX"], outside["DockY"]), error)
+
+        def from_control(control, name, **facts):
+            row = take(name, Seed=control["Seed"], DepositRows=control["DepositRows"], **facts)
+            require(row["Board"] == control["Board"] and row["Survey"] == control["Survey"]
+                    and type(control["Survey"]) is int and positive(control["Seed"]), error)
+            return row
+
+        def shore_regions(value):
+            return type(value) is list and all(
+                type(row) is dict and row.keys() == {"Region", "Covered", "Usable"}
+                and nonnegative(row["Region"]) and nonnegative(row["Covered"])
+                and type(row["Usable"]) is bool for row in value)
+
+        known_regions = None
+        for seat, faction in enumerate(retained["Factions"]):
+            area = from_control(retained, f"covered-region-seat-{seat}",
+                                Seat=seat, Faction=faction, Regions=shore_regions)
+            regions = area["Regions"]
+            ids = [row["Region"] for row in regions]
+            require(ids == sorted(set(ids)) and ids[:2] == [0, 1]
+                    and (known_regions is None or ids == known_regions), error)
+            require(any(row["Covered"] > 0 and not row["Usable"] for row in regions[:2]), error)
+            known_regions = ids
+
+        def refused(seat):
+            row = from_control(compact, f"covered-region-illegal-seat-{seat}", Seat=seat, **in_lane,
+                               InLane=True, Open=True, Covered=True, Service=True, Work=True, Fits=False,
+                               Launch=True, Apron=int, ApronLimit=apron_limit)
+            require(row["Apron"] > apron_limit, error)
+            return row["Apron"]
+
+        require(refused(1) == refused(0), error)
+        lawful = from_control(compact, "covered-region-valid-outside", Seat=1, **outside,
+                              InLane=False, Service=True, Work=True, Fits=True, Launch=True,
+                              Apron=int, ApronLimit=apron_limit)
+        require(lawful["Apron"] <= apron_limit, error)
     elif suffix == "ShortHaulHiddenDeparture":
         def departure(name, known):
             return take(name, Seat=0, Node=nonnegative, Dock=positive, Ferry=positive, StockDebit=positive,

@@ -685,21 +685,31 @@ namespace Crossing
         // Only the counterfactual station report sees the selected source.
         private static void CoveredRegion()
         {
-            var (game,inputs)=Scenario.Situation.Load<CoveredShortLaneInputs>(
+            var (game,_)=Scenario.Situation.Load<CoveredShortLaneInputs>(
                 "coast-covered-shoal",startGameplay:false);
-            CheckCoveredRegion(game.CheckpointTerrain,inputs.Seat,game.Config);
+            int retainedSeed=game.SourceSeed ?? throw new InvalidOperationException("Missing covered-region recording seed");
+            Require(retainedSeed==116658273 && game.SeatCount==2 && game.InPlay(0) && game.InPlay(1),
+                "Changed covered-region recording or participants");
+            var retained=game.CheckpointTerrain.ForDeployment();
+            var retainedRows=RegionalDepositRows(retained);
+            for(int seat=0;seat<game.SeatCount;seat++)
+                CheckCoveredRegion(retained,game.Participants,game.ActiveMask,seat,game.Config,retainedSeed,retainedRows);
+
             const int draw=249806689;
             Require(RidgeMap.TryRollBoard(draw,true,game.Config.CoverCount,null,out var original) &&
                 original.SourceSeed==draw,"Missing covered short-haul survey");
-            CheckCoveredRegion(Scenario.Situation.Proposals(original),1,game.Config);
+            CheckRefusedRegionalFrontage(Scenario.Situation.Proposals(original).ForDeployment(),game.Config,draw);
         }
 
-        private static void CheckCoveredRegion(RidgeMap map,int seat,RidgeConfig cfg)
+        private static void CheckCoveredRegion(RidgeMap deposits,RidgeRoster roster,int active,int seat,
+            RidgeConfig cfg,int seed,string depositRows)
         {
-            var deposits=map.ForDeployment();
-            Require(deposits.HasPrivateDeposits,"Missing installed regional sources");
-            var covered=new int[RidgeMap.Banks];
-            var usable=new bool[RidgeMap.Banks];
+            var faction=roster[seat].Faction;
+            var regions=new SortedDictionary<int,(int Covered,bool Usable)>();
+            foreach(var shore in deposits.Coast.Shores) regions[shore.Region]=default;
+            foreach(var cut in deposits.Coast.Cuts) regions[cut.Region]=default;
+            Require(Enumerable.Range(0,RidgeMap.Banks).All(regions.ContainsKey),
+                $"{deposits.Code}: missing a mainland shore region");
             for(int node=deposits.DrySites;node<deposits.SiteTotal;node++)
             {
                 if(!deposits.Active(cfg,node)) continue;
@@ -713,34 +723,122 @@ namespace Crossing
                     var built=field.WithSites(new[]{dock});
                     if(!RidgeFleet.CanLaunch(built,p,seat)) continue;
                     var mouth=p.Exit;
+                    var region=regions[p.Region];
                     if(RidgeFleet.Navigable(built,ore.X,ore.Y,seat))
                     {
-                        usable[p.Region]=true;
+                        regions[p.Region]=(region.Covered,true);
                         continue;
                     }
                     Require(!ShortTrip(built,p,seat,node) &&
                         RidgeFleet.Route(built,mouth.X,mouth.Y,ore.X,ore.Y,seat)==null,
-                        $"{map.Code}: launch into obstructed shoal {node}");
+                        $"{deposits.Code}: launch into obstructed shoal {node}");
                     if(!RidgeFleet.Navigable(field,ore.X,ore.Y,seat) ||
                         !RidgeFleet.Clear(field,seat,mouth.X,mouth.Y,ore.X,ore.Y)) continue;
                     // Counterfactual mouth query only. No staged hull or
                     // foundation enters the recorded delivery below.
                     var ferry=new Contact { Id=1,Seat=seat,Kind=Hull.Ferry,X=mouth.X,Y=mouth.Y,
-                        Speed=cfg.Speed(Hull.Ferry,seat==0 ? Side.FarShore : Side.Custodians) };
+                        Speed=cfg.Speed(Hull.Ferry,faction) };
                     bool Wait(RidgeMap chart)=>Duel.WaitingStation(
                         new DuelView { Seat=seat,Config=cfg,Layout=chart,Units=new[]{ferry} }
-                            .WithRoster(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false)),ferry,(ore.X,ore.Y));
+                            .WithRoster(roster,active),ferry,(ore.X,ore.Y));
                     Require(dock.Distance(ore.X,ore.Y)<=field.Marine.HullRadius && Wait(field) && !Wait(built),
-                        $"{map.Code}: ferry station at covered shoal {node}");
-                    covered[p.Region]++;
+                        $"{deposits.Code}: ferry station at covered shoal {node}");
+                    regions[p.Region]=(region.Covered+1,region.Usable);
                 }
             }
-            Require(Enumerable.Range(0,covered.Length).Any(i=>covered[i]>0 && !usable[i]),
-                $"{map.Code}: lost the fully blocked in-lane shoal control " +
-                $"covered={string.Join(",",covered)} usable={string.Join(",",usable)}");
-            Scenario.ObserveOutcome($"covered-region-seat-{seat}",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed,
-                Seat=seat, Covered=covered, Usable=usable });
-            Console.WriteLine($"PASS {map.Code} {covered.Sum()} formerly reachable stations covered by launchable docks seat {seat}");
+            var rows=regions.Select(r=>new { Region=r.Key, r.Value.Covered, r.Value.Usable }).ToArray();
+            Scenario.ObserveOutcome($"covered-region-seat-{seat}",new { Board=deposits.Code,
+                Survey=deposits.SurveyStamp, Seed=seed, Seat=seat, Faction=faction.ToString(),
+                DepositRows=depositRows, Regions=rows });
+            Require(rows.Any(r=>r.Region<RidgeMap.Banks && r.Covered>0 && !r.Usable),
+                $"{deposits.Code}: lost the fully blocked mainland in-lane shoal control for seat {seat} " +
+                $"regions={string.Join(",",rows.Select(r=>$"{r.Region}:{r.Covered}/{r.Usable}"))}");
+            Console.WriteLine($"PASS {deposits.Code} {rows.Sum(r=>r.Covered)} formerly reachable stations covered by launchable docks seat {seat}");
+        }
+
+        private static string RegionalDepositRows(RidgeMap authority)
+        {
+            Require(authority.HasPrivateDeposits,"Missing regional deposit authority");
+            using var rows=new System.IO.MemoryStream();
+            using(var writer=new System.IO.BinaryWriter(rows,System.Text.Encoding.UTF8,leaveOpen:true))
+            {
+                for(int id=0;id<authority.SiteTotal;id++)
+                {
+                    var row=authority.Site(id);
+                    writer.Write(id);
+                    writer.Write(row.X);
+                    writer.Write(row.Y);
+                    writer.Write((int)authority.DepositYield(id));
+                }
+            }
+            return ScenarioFiles.Hash(rows.ToArray());
+        }
+
+        // On the original compact survey, the dock can launch in a
+        // footprint projection but may not be placed over the high apron.
+        private static void CheckRefusedRegionalFrontage(RidgeMap deposits,RidgeConfig cfg,int seed)
+        {
+            const int seat=1,node=57;
+            var depositRows=RegionalDepositRows(deposits);
+            Require(deposits.WetNode(node) && deposits.Active(cfg,node),"Changed compact in-lane shoal");
+            var field=deposits.WithDisclosedDeposits(default(SeamMask).With(node));
+            var ore=field.Site(node);
+            Require(field.Coast.TryDock(-640796,-1329500,out var inLane,heading:2970),
+                "Changed compact in-lane frontage");
+            bool inApproach=RidgeFleet.InApproach(inLane,ore.X,ore.Y);
+
+            foreach(int owner in new[]{seat,0})
+            {
+                // The physical counterfactual keeps the survey and source
+                // fixed. Only the owner and launching seat change together.
+                var dock=RidgeSiting.Site(field,0,owner,Hull.Dock,inLane.X,inLane.Y,inLane.Heading);
+                var probe=ProbeRegionalDock(field,dock,inLane);
+                bool open=RidgeFleet.Navigable(field,ore.X,ore.Y,owner);
+                bool covered=dock.Distance(ore.X,ore.Y)<=field.Marine.HullRadius &&
+                    !RidgeFleet.Navigable(probe.Occupied,ore.X,ore.Y,owner);
+                Require(inApproach && open && covered && probe.Service && probe.Work && probe.Launch &&
+                    probe.Apron>RidgeCoast.BankHeight && !probe.Fits,
+                    $"{field.Code}: unsafe in-lane apron admitted or the physical control was lost for seat {owner}");
+                Scenario.ObserveOutcome($"covered-region-illegal-seat-{owner}",new { Board=field.Code,
+                    Survey=field.SurveyStamp, Seed=seed, Seat=owner, DepositRows=depositRows, Region=inLane.Region,
+                    Node=node, ShoalX=ore.X, ShoalY=ore.Y, DockX=inLane.X, DockY=inLane.Y, inLane.Heading,
+                    InLane=inApproach, Open=open, Covered=covered, probe.Service, probe.Apron,
+                    ApronLimit=RidgeCoast.BankHeight, probe.Work, probe.Fits, probe.Launch });
+            }
+
+            var bare=deposits.WithDisclosedDeposits(default);
+            Require(bare.Coast.TryDock(906500,-1305758,out var outside,heading:331),
+                "Changed compact legal frontage");
+            bool servesShoal=false;
+            for(int id=deposits.DrySites;id<deposits.SiteTotal;id++)
+            {
+                if(!deposits.Active(cfg,id)) continue;
+                var source=deposits.Site(id);
+                servesShoal|=RidgeFleet.InApproach(outside,source.X,source.Y);
+            }
+            var lawful=RidgeSiting.Site(bare,0,seat,Hull.Dock,outside.X,outside.Y,outside.Heading);
+            var control=ProbeRegionalDock(bare,lawful,outside);
+            Require(!servesShoal && control.Service && control.Work && control.Launch && control.Fits &&
+                control.Apron<=RidgeCoast.BankHeight,"Compact valid frontage did not remain usable outside every active shoal lane");
+            Scenario.ObserveOutcome("covered-region-valid-outside",new { Board=bare.Code, Survey=bare.SurveyStamp,
+                Seed=seed, Seat=seat, DepositRows=depositRows, Region=outside.Region, DockX=outside.X, DockY=outside.Y,
+                outside.Heading, InLane=servesShoal, control.Service, control.Apron, ApronLimit=RidgeCoast.BankHeight,
+                control.Work, control.Fits, control.Launch });
+        }
+
+        private static (int Apron,bool Service,bool Work,bool Fits,bool Launch,RidgeMap Occupied)
+            ProbeRegionalDock(RidgeMap field,RidgeSite dock,ShoreSite frontage)
+        {
+            Require(RidgeSiting.TryShore(field,dock,out var shore) && shore.X==frontage.X && shore.Y==frontage.Y &&
+                shore.Heading==frontage.Heading,"Regional dock did not resolve to the surveyed lip");
+            var size=field.Scale.Site(Hull.Dock);
+            Require(field.FreePlacement && dock.LocalHalfX==size.HalfX && dock.LocalHalfY==size.HalfY &&
+                field.SiteObstaclesClear(dock),"Regional control did not retain a clear dock footprint");
+            var pier=shore.Pier;
+            int apron=shore.Strip(-pier.DryLength,-1,pier.DockHalf).Grade(field).High;
+            var occupied=field.WithSites(new[]{dock});
+            return (apron,RidgeFleet.ServiceSlip(field,shore,dock),RidgeSiting.WorkFaces(field,dock).Any(),
+                field.Fits(dock),RidgeFleet.CanLaunch(occupied,shore,dock.Seat),occupied);
         }
 
         // Stage the supported dock and one parked hull. Both launches are

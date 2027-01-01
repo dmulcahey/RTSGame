@@ -402,6 +402,34 @@ class Dispatch(unittest.TestCase):
         disclosed_stop = row("disclosed-paid-departure", Seat=0, Node=67, Dock=21, Ferry=87, StockDebit=90,
                              KnownBefore=True, KnownAfter=True, BlocksSource=False, UsesNormalStop=False,
                              StopX=50, StopY=60)
+        regions = [dict(Region=0, Covered=4, Usable=False), dict(Region=1, Covered=1, Usable=True),
+                   dict(Region=7, Covered=2, Usable=False)]
+        retained = dict(Board="CA10FB3A", Survey=0xAC473D896657C6B3, Seed=116658273,
+                        DepositRows="A" * 64, Factions=["FarShore", "Custodians"])
+        compact = dict(Board="EB0A54D5", Survey=0x10000000FB0A54D5, Seed=249806689,
+                       DepositRows="B" * 64, ApronLimit=-3250,
+                       InLane=dict(Region=0, Node=57, ShoalX=-643000, ShoalY=-1347000,
+                                   DockX=-640796, DockY=-1329500, Heading=2970),
+                       Outside=dict(Region=1, DockX=906500, DockY=-1305758, Heading=331))
+        expected_regions = patch("feature_evidence.covered_region_expectations",
+                                 return_value=dict(schema=1, retained=retained, compact=compact))
+        expected_regions.start()
+        self.addCleanup(expected_regions.stop)
+        refused = dict(Seed=compact["Seed"], DepositRows=compact["DepositRows"], Apron=-2600,
+                       ApronLimit=compact["ApronLimit"], InLane=True, Open=True, Covered=True,
+                       Service=True, Work=True, Fits=False, Launch=True, **compact["InLane"])
+        lawful = dict(Seed=compact["Seed"], DepositRows=compact["DepositRows"], Apron=-3250,
+                      ApronLimit=compact["ApronLimit"], InLane=False, Service=True, Work=True,
+                      Fits=True, Launch=True, **compact["Outside"])
+        covered_regions = (
+            row("covered-region-seat-0", Seat=0, Seed=116658273, DepositRows="A" * 64,
+                Faction="FarShore", Regions=regions),
+            row("covered-region-seat-1", Seat=1, Seed=116658273, DepositRows="A" * 64,
+                Faction="Custodians", Regions=regions),
+            row("covered-region-illegal-seat-1", compact["Survey"], Seat=1, **refused),
+            row("covered-region-illegal-seat-0", compact["Survey"], Seat=0, **refused),
+            row("covered-region-valid-outside", compact["Survey"], Seat=1, **lawful),
+        )
         cases = {
             "WoodedShelf": (shelf, row("woodland-removal-contrast", Node=42, ClearedClosed=False, OccupiedClosed=True),
                             row("rich-wooded-work-faces", 0x01023456789ABCDE, Seed=68231, Rich=True, Node=33,
@@ -411,9 +439,7 @@ class Dispatch(unittest.TestCase):
                           Worker=3, LocalClosed=False, BudgetProvedClosure=False, InlandRoute=False)),
             "CoveredShoal": (wet_route, retained_ore),
             "ClosedShortLane": (closed,),
-            "CoveredRegion": (row("covered-region-seat-0", Seat=0, Seed=116658273, Covered=[4, 1], Usable=[False, True]),
-                              row("covered-region-seat-1", 0x01023456789ABCDE, Seat=1, Seed=249806689,
-                                  Covered=[0, 3], Usable=[True, False])),
+            "CoveredRegion": covered_regions,
             "ShortHaulHiddenDeparture": (hidden_stop, disclosed_stop),
             "ShortHaul": (placement, delivery),
             "ShortHaulStaged": (staged_placement, altered(delivery, Staged=True)),
@@ -441,6 +467,40 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify(case, rows, source="OtherCase")
         verify("AlternateFerryPickup", (hidden_loss, uninterrupted))
+        equivalent_regions = [dict(regions[0], Covered=6), *regions[1:]]
+        verify("CoveredRegion", (altered(covered_regions[0], Regions=equivalent_regions), *covered_regions[1:]))
+
+        for bad_regions in ([dict(regions[0], Usable=True), *regions[1:]],
+                            [regions[0], regions[2]], [*regions, regions[2]],
+                            [dict(regions[0], Region=False), *regions[1:]],
+                            [dict(regions[0], Covered=-1), *regions[1:]],
+                            [regions[0], regions[2], regions[1]],
+                            [{"Region": 0, "Covered": 4}, *regions[1:]]):
+            with self.subTest(regions=bad_regions), self.assertRaises(ValueError):
+                verify("CoveredRegion", (altered(covered_regions[0], Regions=bad_regions), *covered_regions[1:]))
+
+        for index, fields in (
+            (0, dict(Faction="Custodians")), (0, dict(Regions=regions[:2])),
+            (1, dict(Seed=249806689)), (1, dict(DepositRows="C" * 64)),
+            (2, dict(Fits=True)), (2, dict(Covered=False)), (2, dict(Launch=False)),
+            (2, dict(ShoalX=0)), (2, dict(Apron=-3250)), (2, dict(Apron=-2599)),
+            (3, dict(Heading=331)), (3, dict(Seat=1)),
+            (4, dict(InLane=True)), (4, dict(Fits=False)), (4, dict(Apron=-3249)),
+        ):
+            with self.subTest(index=index, fields=fields), self.assertRaises(ValueError):
+                changed = list(covered_regions)
+                changed[index] = altered(changed[index], **fields)
+                verify("CoveredRegion", changed)
+
+        for changed in (
+            (*covered_regions[:2], *covered_regions[3:]), covered_regions[:-1],
+            (*covered_regions[:3], covered_regions[2], covered_regions[-1]),
+            (*(altered(item, DepositRows="C" * 64) for item in covered_regions[:2]), *covered_regions[2:]),
+            (*covered_regions[:2], *(altered(item, Survey=0x10000000FB0A54D6, Board="EB0A54D6")
+                                     for item in covered_regions[2:])),
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                verify("CoveredRegion", changed, "PASS all requested regional checks\n")
 
         for case, bad in (
             ("OffChart.Detached615", cases["OffChart.Detached615Wide"]),
@@ -449,7 +509,6 @@ class Dispatch(unittest.TestCase):
             ("WoodedShelf", (altered(shelf, Resolutions=["Incomplete"] * 5), *cases["WoodedShelf"][1:])),
             ("CoveredShoal", (wet_route, altered(retained_ore, AfterX=3))),
             ("ClosedShortLane", (altered(closed, Claimed=67),)),
-            ("CoveredRegion", (altered(cases["CoveredRegion"][0], Usable=[True, True]), cases["CoveredRegion"][1])),
             ("ShortHaulHiddenDeparture", (hidden_stop, altered(disclosed_stop, BlocksSource=True))),
             ("ShortHaul", (placement, altered(delivery, Staged=True))),
             ("ShortHaulStaged", (placement, altered(delivery, Staged=True))),

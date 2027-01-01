@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "retained": {
+    "Seed": 116658273,
+    "Survey": 12413958558206903987,
+    "Board": "CA10FB3A",
+    "DepositRows": "E9CF37E24DD050A03B660B2F0E2D006300CACFC1A58C094E9F4B9194A6EB98B0",
+    "Factions": [
+      "FarShore",
+      "Custodians"
+    ]
+  },
+  "compact": {
+    "Seed": 249806689,
+    "Survey": 11259795241400041672,
+    "Board": "EB0A54D5",
+    "DepositRows": "C2DCEA958186744D7611C06C361D589A76E989A7250F82F2E55201D0B7665E5E",
+    "ApronLimit": -3250,
+    "InLane": {
+      "Region": 0,
+      "Node": 57,
+      "ShoalX": -671500,
+      "ShoalY": -1327600,
+      "DockX": -640796,
+      "DockY": -1329500,
+      "Heading": 2970
+    },
+    "Outside": {
+      "Region": 1,
+      "DockX": 906500,
+      "DockY": -1305758,
+      "Heading": 331
+    }
+  }
+}
