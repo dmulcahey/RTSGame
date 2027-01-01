@@ -378,6 +378,19 @@ namespace Crossing
         internal bool GroundPassage(double x,double y,double tx,double ty,int hx,int hy,int grade=CliffRise)=>
             Supported(new Footing(x,y,tx,ty,hx,hy,grade,grade)) && TimberClear(x,y,tx,ty,hx,hy) &&
             WreckClear(x,y,tx,ty,hx,hy);
+
+        internal bool SurveyApproachesStayInField()
+        {
+            // Corner and lattice searches already check their points.
+            // Road chains and compiled deck turns go directly to sweeps.
+            foreach(var road in TravelApproaches)
+                if(!Contains(road.X,road.Y) || !Contains(road.TX,road.TY)) return false;
+            if(CompilePortals(Clearance) is { } portals)
+                foreach(var leg in portals.Forward)
+                    if(leg.Turns && (!Contains(leg.From.Turn.X,leg.From.Turn.Y) ||
+                        !Contains(leg.To.Turn.X,leg.To.Turn.Y))) return false;
+            return true;
+        }
     }
 
     public static partial class Battlefield
@@ -541,6 +554,25 @@ namespace Crossing
             map.FreePlacement && !RidgeConvoy.Large(Hull.Worker) && budget>0 && budget<=TrailSide &&
             TerrainPocket(map,face.X,face.Y,sx,sy,map.Scale.Wall(Hull.Worker),budget);
 
+        // Loaded service uses the installed turning layer, including the
+        // occupied chart's supports and current passage geometry.
+        internal static bool IsolatedWorkerApproach(RidgeMap map,(int X,int Y) origin,(int X,int Y) stand,
+            bool survey=false)
+        {
+            if(!map.FreePlacement) return false;
+            // The advisory uses the survey walls and fixed clearance.
+            // Its component must close without assuming inset field walls.
+            if(survey) return !map.Clear(origin.X,origin.Y,stand.X,stand.Y) &&
+                map.SurveyApproachesStayInField() &&
+                TerrainPocket(map,origin.X,origin.Y,stand.X,stand.Y,Clearance,surveyBoundary:true);
+            if(RidgeConvoy.Large(Hull.Worker)) return false;
+            var layer=map.ConvoyWalls(Hull.Worker);
+            int half=map.Scale.Wall(Hull.Worker);
+            return layer.Boxes.Length>CornerRows.Limit && map.LandPortals(layer.Boxes,half,half,layer)!=null &&
+                !map.GroundPassage(origin.X,origin.Y,stand.X,stand.Y,half,half,layer.Grade) &&
+                TerrainPocket(map,origin.X,origin.Y,stand.X,stand.Y,half);
+        }
+
         // A negative proof for the installed square clearance layer only.
         // Every position in a cell covers its centre, with room for wire
         // rounding. Use closed cells. Even a diagonal through an exact
@@ -549,15 +581,15 @@ namespace Crossing
         // Only a wall containing every possible centre can close a
         // cell. A route hint or an obstacle near the centre cannot.
         // The installed convoy walls keep centres at least half-.5 mm
-        // inside the map. Even a clipped edge cell must therefore have an
-        // in-map witness. Continue through the outer coast beyond the
-        // relief grid. A full queue still proves nothing.
+        // inside the map. Survey routes can also reach the closed field
+        // edge, so retain their clipped cells even without an in-field
+        // midpoint. A full queue still proves nothing.
         private static bool TerrainPocket(RidgeMap map,double sx,double sy,int tx,int ty,int half,
-            int budget=2*TrailSide)
+            int budget=2*TrailSide,bool surveyBoundary=false)
         {
             const int coarse=RidgeMap.ReliefPitch;
-            int left=OriginX-map.Margin;
-            if(half<=coarse/2+1 || !(sx>=left && sx<=OriginX+map.Margin &&
+            int left=OriginX-map.Margin,right=OriginX+map.Margin;
+            if(half<=coarse/2+1 || !(sx>=left && sx<=right &&
                sy>=map.Top && sy<=map.Bottom) || !map.Contains(tx,ty)) return false;
             // Anchor cells to the actual travel bounds, as in CrossSections.
             // The inland relief grid can be shifted by half a cell, leaving
@@ -608,12 +640,19 @@ namespace Crossing
                 int disc=half-(int)Math.Ceiling(Math.Sqrt(2)*offset)-1;
                 int limit=cap??budget;
                 bool Barrier(int x,int y,int radius) =>
-                    map.BlocksCentre(x,y,support,radius,budget>TrailSide);
+                    (!surveyBoundary || map.Contains(x,y)) && map.BlocksCentre(x,y,support,radius,budget>TrailSide);
+                bool CellInField(int x,int y) => surveyBoundary ?
+                    x+offset>left && x-offset<right && y+offset>map.Top && y-offset<map.Bottom :
+                    map.Contains(x,y);
                 int columns=(2*map.Margin/pitch+1)|1;
-                int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
+                // An exact outer endpoint belongs to the last positive-area
+                // cell, even when its far face coincides with the field edge.
+                int Centre(double p,int lo,int hi)=>lo+pitch*(surveyBoundary && p==hi ?
+                    (hi-lo-1)/pitch : (int)Math.Floor((p-lo)/pitch))+offset;
                 int Bucket(int x,int y)=>((y-map.Top)/pitch*columns+(x-left)/pitch)%TrailSide;
-                int startX=Centre(ax,left),startY=Centre(ay,map.Top);
-                if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
+                int startX=Centre(ax,left,right),startY=Centre(ay,map.Top,map.Bottom);
+                if(!CellInField(startX,startY) ||
+                    (map.Contains(startX,startY) && map.TerrainBarrier(startX,startY))) return false;
                 Array.Clear(heads,0,TrailSide);
                 int count=1;
                 points[0]=(startX,startY,0);
@@ -628,7 +667,7 @@ namespace Crossing
                     {
                         if(Math.Abs(i)+Math.Abs(j)!=1) continue;
                         int a=x+i*pitch,b=y+j*pitch;
-                        if(!map.Contains(a,b)) continue;
+                        if(!CellInField(a,b)) continue;
                         int bucket=Bucket(a,b),id=heads[bucket]-1;
                         while(id>=0 && (points[id].X!=a || points[id].Y!=b)) id=points[id].Next-1;
                         if(id>=0) continue;

@@ -403,6 +403,33 @@ namespace Crossing
             throw new InvalidOperationException("Missing clear corner control");
         }
 
+        internal static void CheckReceivingBasin(RidgeMap map)
+        {
+            const int x=1549868,y=-910906,tx=238919,ty=-719081;
+            const int step=RidgeMap.ReliefPitch;
+            int half=map.Scale.Wall(Hull.Worker);
+            // Loading and the manual advisory both reach this basin's
+            // southern boundary. Neither route exists. A short flood
+            // still has to report an incomplete proof.
+            if(!IsolatedWorkerApproach(map,(tx,ty),(x,y)) ||
+                !IsolatedWorkerApproach(map,(tx,ty),(x,y),survey:true) ||
+                TerrainPocket(map,tx,ty,x,y,Clearance,TrailSide,surveyBoundary:true))
+                throw new InvalidOperationException("Wrong occupied receiver or advisory coverage");
+            bool boundary=false;
+            for(int col=OriginX-map.Margin+half;col+step<=OriginX+map.Margin-half;col+=step)
+            {
+                var from=(X:col,Y:map.Bottom);
+                var to=(X:col+step,Y:map.Bottom);
+                if(!map.Clear(from.X,from.Y,to.X,to.Y) || !map.Clear(to.X,to.Y,from.X,from.Y)) continue;
+                if(TerrainPocket(map,from.X,from.Y,to.X,to.Y,Clearance,surveyBoundary:true) ||
+                    TerrainPocket(map,to.X,to.Y,from.X,from.Y,Clearance,surveyBoundary:true))
+                    throw new InvalidOperationException("Closed a legal public survey along the field edge");
+                boundary=true;
+                break;
+            }
+            if(!boundary) throw new InvalidOperationException("Missing public survey boundary sweep");
+        }
+
         // The first field order on occupied 68231W, draw 165. Both ends
         // fit and share a dry district, but the worker's steep basin reaches
         // the south map edge. The old proof abandoned this command and ran

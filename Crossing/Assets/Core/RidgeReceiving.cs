@@ -40,6 +40,7 @@ namespace Crossing
             // Duplicate lane/face coordinates share a search. No path,
             // reservation, weapon or actor survives in this table.
             internal Dictionary<(int X,int Y,bool Survey),(int X,int Y)>? Misses;
+            internal Dictionary<(int X,int Y,bool Survey),((int X,int Y) Origin,bool Closed)>? LoadingPockets;
         }
 
         private Frontage? AccessFor(RidgeMap map,RidgeSite site)
@@ -92,6 +93,32 @@ namespace Crossing
             return path!=null && !survey && UsesTrafficLanes(map) ? TrafficLanes(path,x,y,map,Hull.Worker) : path;
         }
 
+        private static bool ClosedReceivingLane(Frontage? access,RidgeMap map,
+            (int X,int Y) origin,(int X,int Y) stand,bool survey=false)
+        {
+            if(access==null || Battlefield.CornerRows.WithinReach(origin.X,origin.Y,stand.X,stand.Y))
+                return false;
+            var rows=access.LoadingPockets??=new();
+            var key=(stand.X,stand.Y,survey);
+            if(rows.TryGetValue(key,out var prior) && prior.Origin==origin) return prior.Closed;
+            bool closed=false;
+            foreach(var (end,proof) in rows)
+            {
+                // Reaching this stand would also reach the certified closed
+                // end through a directed sweep on the same clearance layer.
+                if(end.Survey!=survey || !proof.Closed || proof.Origin!=origin) continue;
+                if(!(survey ? map.Clear(stand.X,stand.Y,end.X,end.Y) :
+                    map.TurnClear(Hull.Worker,stand.X,stand.Y,end.X,end.Y))) continue;
+                closed=true;
+                break;
+            }
+            // Remember that the bounded probe ran. A non-proof still goes
+            // through the same planner and retry path on every request.
+            if(!closed) closed=Battlefield.IsolatedWorkerApproach(map,origin,stand,survey);
+            rows[key]=(origin,closed);
+            return closed;
+        }
+
         // Keep distinct row lanes on parallel frontages. At a transverse
         // frontage numbered slots run along the incoming route, so the same
         // index can send a carrier through the entire crew. Match the
@@ -136,16 +163,16 @@ namespace Crossing
             if(lease.Boxes.Count!=0 || skipTerminal)
             {
                 bool found=ChooseReceiver(worker,node,slot,x,y,lease.Boxes,skipTerminal,
-                    out id,out dest,out path,out length,advisory:skipTerminal);
+                    out id,out dest,out path,out length,advisory:skipTerminal,probeLoading:true);
                 if(found || skipTerminal) return found;
             }
             // Keep a viable static approach when the only route must queue.
-            return ChooseReceiver(worker,node,slot,x,y,null,false,out id,out dest,out path,out length);
+            return ChooseReceiver(worker,node,slot,x,y,null,false,out id,out dest,out path,out length,probeLoading:true);
         }
 
         private bool ChooseReceiver(Unit worker,int node,int slot,int x,int y,
             List<(int L,int T,int R,int B)>? traffic,bool skipTerminal,out int id,out (int X,int Y) dest,
-            out Stack<(int X,int Y)>? path,out double length,bool advisory=true)
+            out Stack<(int X,int Y)>? path,out double length,bool advisory=true,bool probeLoading=false)
         {
             id=-1;
             dest=default;
@@ -178,7 +205,7 @@ namespace Crossing
             receivers.Sort((a,b)=>a.Bound!=b.Bound ? a.Bound.CompareTo(b.Bound) :
                 a.Site.Id.CompareTo(b.Site.Id));
             var choices=new List<(int X,int Y,double Bound)>();
-            List<(Frontage? Access,int Receiver,int X,int Y)>? warnings=null;
+            List<(Frontage? Access,int Receiver,int X,int Y,bool WorkerClosed)>? warnings=null;
             foreach(var receiver in receivers)
             {
                 if(receiver.Bound>length*length) break;
@@ -222,7 +249,9 @@ namespace Crossing
                     foreach(var p in choices)
                     {
                         if((usable || preferredDetoured) && p.Bound>length*length) break;
-                        var route=traffic is {Count:>0} ?
+                        bool closed=probeLoading && worker.Kind==Hull.Worker &&
+                            ClosedReceivingLane(access,map,(x,y),(p.X,p.Y));
+                        var route=closed ? null : traffic is {Count:>0} ?
                             RidgeConvoy.Plan(this,map,worker.Kind,x,y,p.X,p.Y,traffic) :
                             DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
                         if(!direct && !automatic && FrontierCampus.Applies(x,y,p.X,p.Y))
@@ -234,7 +263,7 @@ namespace Crossing
                             }
                             // An advisory route is only useful when no real
                             // receiving lane succeeds. Keep its original order.
-                            if(advisory && route==null && id<=0) (warnings??=new()).Add((access,site.Id,p.X,p.Y));
+                            if(advisory && route==null && id<=0) (warnings??=new()).Add((access,site.Id,p.X,p.Y,closed));
                         }
                         else if(automatic && !SafeTrip(worker,route,x,y)) continue;
                         if(route==null) continue;
@@ -256,6 +285,8 @@ namespace Crossing
             if(path==null && warnings!=null)
                 foreach(var warning in warnings)
                 {
+                    if(warning.WorkerClosed && ClosedReceivingLane(warning.Access,map,(x,y),(warning.X,warning.Y),
+                        survey:true)) continue;
                     if(DeliveryRoute(warning.Access,map,x,y,warning.X,warning.Y,survey:true)==null) continue;
                     id=warning.Receiver;
                     dest=(warning.X,warning.Y);

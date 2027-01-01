@@ -346,6 +346,7 @@ namespace Crossing
             var cfg=RidgeConfig.Standard;
             var unresolved=new List<string>();
             var basis=RidgeMap.Generate(seed,compact,expanded:false,rich:false);
+            if(seed==68231 && !compact) Battlefield.CheckReceivingBasin(basis.WithSites(Array.Empty<RidgeSite>()));
             var stock=new int[2*RidgeMap.Banks];
             for(int i=0;i<4;i++)
             {
