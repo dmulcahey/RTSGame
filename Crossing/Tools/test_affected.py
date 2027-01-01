@@ -270,18 +270,26 @@ class Routing(unittest.TestCase):
     def test_atlas_dispatch_and_heavy_stage_have_exact_routes(self):
         inventory = checks.inventory({"SCALE": dict(execution="managed")})
         cli = "Tools/Atlas/atlas_cli.py"
+        components = "Tools/Atlas/library/components.py"
+        evidence = "Tools/Atlas/evidence/atlas_evidence.py"
         heavy = "Tools/KitTransfer/Blender/heavy_stage.py"
         comparison = "Tools/KitTransfer/Blender/test_atlas_compare.py"
         base = {"Tools/Atlas/test_cli.py", "Tools/Atlas/evidence/test_revisions.py"}
+        library = {"Tools/Atlas/library/test_components.py", "Tools/Atlas/library/test_uses.py"}
         for paths, expected in (
-                ([cli], base),
+                ([cli], base | library),
+                ([components], base | library),
+                ([evidence], base | library | {"Tools/Atlas/evidence/test_evidence.py"}),
                 ([heavy], base | {comparison}),
                 ([comparison], base | {comparison}),
-                ([cli, heavy, comparison], base | {comparison})):
+                ([cli, components, heavy, comparison], base | library | {comparison})):
             with self.subTest(paths=paths):
                 plan = affected.selection(paths, {}, inventory)
                 self.assertEqual(plan["area"], "visual")
-                self.assertEqual(set(plan["checks"]), expected)
+                self.assertCountEqual(plan["checks"], expected)
+                self.assertEqual(plan["unclassified"], [])
+                self.assertEqual(checks.select(checks.options(["targeted", *plan["checks"]]), {}, inventory),
+                                 plan["checks"])
                 for provider in expected:
                     missing = {key: value for key, value in inventory.items() if key != provider}
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
@@ -293,6 +301,11 @@ class Routing(unittest.TestCase):
         self.assertEqual(plan["unclassified"], [new_adapter])
         self.assertEqual(set(plan["checks"]), base | {comparison, "Tools/KitTransfer/test_source_rights.py",
                                                       "Tools/KitTransfer/test_transfer.py"})
+        new_library_source = "Tools/Atlas/library/unlisted.py"
+        plan = affected.selection([components, new_library_source], {}, inventory)
+        self.assertEqual(plan["areas"], ["boundary", "visual"])
+        self.assertEqual(plan["unclassified"], [new_library_source])
+        self.assertCountEqual(plan["checks"], base | library)
         lod = affected.selection(["Tools/lod.py"], {}, inventory)
         self.assertEqual(lod["area"], "visual")
         self.assertEqual(set(lod["checks"]), base | {"Tools/test_lod.py", "Tools/Atlas/inspection/test_lod_views.py"})
@@ -301,9 +314,16 @@ class Routing(unittest.TestCase):
         inventory = checks.inventory({})
         edition = ".agents/skills/crossing-atlas-edition/scripts/"
         release_tools = ".agents/skills/crossing-release/scripts/"
-        paths = [edition + "check_edition.py", release_tools + "release.py",
+        edition_source = edition + "check_edition.py"
+        edition_provider = edition + "test_edition.py"
+        standalone = affected.selection([edition_source], {}, inventory)
+        self.assertEqual(standalone["checks"], [edition_provider])
+        self.assertEqual(standalone["unclassified"], [])
+        self.assertEqual(checks.select(checks.options(["targeted", edition_provider]), {}, inventory),
+                         standalone["checks"])
+        paths = [edition_source, release_tools + "release.py",
                  release_tools + "test_release.py", "Crossing/Tests/SCENARIOS.md"]
-        expected = {edition + "test_edition.py", release_tools + "test_release.py",
+        expected = {edition_provider, release_tools + "test_release.py",
                     "skill-shell", "Tools/test_workflow.py"}
         for changed in (paths, paths[::-1]):
             plan = affected.selection(changed, {}, inventory)
@@ -311,7 +331,7 @@ class Routing(unittest.TestCase):
             self.assertEqual(plan["checks"], [key for key in inventory if key in expected])
             self.assertEqual(plan["official"], [])
             self.assertEqual(plan["unclassified"], [])
-        inventory.pop(edition + "test_edition.py")
+        inventory.pop(edition_provider)
         with self.assertRaisesRegex(ValueError, "test_edition.py"):
             affected.selection(paths, {}, inventory)
 

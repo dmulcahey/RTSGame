@@ -38,13 +38,15 @@ SKILL_TESTS = {
 # Use the shared engine and export routes for inputs outside these adapters.
 ATLAS = "Tools/Atlas/"
 BLENDER = "Tools/KitTransfer/Blender/"
+ATLAS_COMPONENT_CHECKS = (ATLAS+"library/test_components.py", ATLAS+"library/test_uses.py")
 VISUAL = {
     **{"Tools/"+name: (BLENDER+"test_atlas_compare.py", BLENDER+"test_atlas_components.py",
                        BLENDER+"test_atlas_metrics.py") for name in revisions.COMPARE},
     "Tools/"+revisions.PREFLIGHT: (BLENDER+"test_atlas_preflight.py", BLENDER+"test_atlas_compare.py"),
     ATLAS+"preflight.py": (BLENDER+"test_atlas_preflight.py",),
     "Tools/"+revisions.STAGE: (BLENDER+"test_atlas_compare.py",),
-    ATLAS+"atlas_cli.py": (),
+    ATLAS+"atlas_cli.py": ATLAS_COMPONENT_CHECKS,
+    ATLAS+"library/components.py": ATLAS_COMPONENT_CHECKS,
     ATLAS+"inspection/stage.py": (ATLAS+"inspection/test_harness.py", ATLAS+"inspection/test_inspection.py",
                                   ATLAS+"inspection/test_lod_views.py"),
     BLENDER+"heavy_stage.py": (BLENDER+"test_atlas_compare.py",),
@@ -54,6 +56,7 @@ VISUAL = {
                                  ATLAS+"inspection/test_inspection.py", ATLAS+"inspection/test_lod_views.py",
                                  "Tools/test_watch_stops.py", "Tools/test_watch.py"),
     ATLAS+"motion/heavy_bounds.py": (BLENDER+"test_heavy_motion.py",),
+    ATLAS+"evidence/atlas_evidence.py": (ATLAS+"evidence/test_evidence.py", *ATLAS_COMPONENT_CHECKS),
     ATLAS+"evidence/revisions.py": (ATLAS+"evidence/test_evidence.py","Tools/test_affected.py"),
     ATLAS+"evidence/test_revisions.py": (ATLAS+"evidence/test_evidence.py",),
     ATLAS+"test_cli.py": (),
