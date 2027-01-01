@@ -105,6 +105,25 @@ if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   opts+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
 args=(-batchmode "${graphics[@]}" -projectPath "$PWD" -logFile)
+protected_editor() {
+  # Keep the scheduler and its process surveys outside the Editor sandbox.
+  run_editor ./Tools/python.sh -B -c '
+import os
+from pathlib import Path
+import sys
+
+project = Path.cwd()
+sys.path.insert(0, str(project / "Tools"))
+from editor_pipeline import editor_write_protection
+
+try:
+    mode = sys.argv.pop(1)
+    protection = editor_write_protection(project, build=mode == "build")
+    os.execv(protection[0], [*protection, *sys.argv[1:]])
+except (OSError, ValueError) as error:
+    sys.exit(f"Editor {mode} protection failed: {error}")
+' "$1" "$engine" "${args[@]}" "$2" "${opts[@]}"
+}
 if [[ "$1" == import ]]; then
   import_log() {
     ./Tools/python.sh -B -c '
@@ -129,26 +148,13 @@ except (OSError, ValueError) as error:
   read -r folder parent_identity folder_identity target_identity <<< "$binding"
   run_log="$PWD/Logs/$folder/import.log"
   result=0
-  # Keep the scheduler and its process surveys outside the Editor sandbox.
-  run_editor ./Tools/python.sh -B -c '
-import os
-from pathlib import Path
-import sys
-
-project = Path.cwd()
-sys.path.insert(0, str(project / "Tools"))
-from editor_pipeline import editor_write_protection
-
-try:
-    protection = editor_write_protection(project)
-    os.execv(protection[0], [*protection, *sys.argv[1:]])
-except (OSError, ValueError) as error:
-    sys.exit(f"Editor import protection failed: {error}")
-' "$engine" "${args[@]}" "$run_log" "${opts[@]}" || result=$?
+  protected_editor "$1" "$run_log" || result=$?
   if ! import_log "$folder" "$parent_identity" "$folder_identity" "$target_identity" "$result" && (( ! result )); then
     result=1
   fi
   exit "$result"
+elif [[ "$1" == build ]]; then
+  protected_editor "$1" "$PWD/$log"
 else
   run_editor "$engine" "${args[@]}" "$PWD/$log" "${opts[@]}"
 fi

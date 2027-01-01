@@ -12,7 +12,7 @@ import tempfile
 from typing import NamedTuple
 
 import lod
-from toolchain import resolve, CLI_ENV
+from toolchain import resolve, CLI_ENV, EDITOR_OFFLINE
 from workspace import PLUGIN, SEAL, input_path, require, sha, source_entries, source_rights, unique
 
 KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
@@ -30,10 +30,6 @@ IMPORTS = {
     'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta': (
         '9e08a2bad38fdfa1ee3109ee7de3bc99f1112fcd8d22cd725c6d798486029072',
         '5a311780a4b4095286d280098f20e1d0bc080ee8d15d4ab058dc46c92c21a498')}
-OFFLINE = '''(version 1)
-(allow default)
-(deny network-outbound (require-all (remote ip) (require-not (remote ip "localhost:*"))))
-(deny network-inbound (require-all (remote ip) (require-not (remote ip "localhost:*"))))'''
 
 
 class BlenderMaster(NamedTuple):
@@ -203,7 +199,7 @@ def batch(origin, root, folder, family, exchange, mode, wait, *, slots=None):
     engine = Path(info['paths']['editor'])
     identity = engine.stat()
     log = folder / f'{mode}.log'
-    cmd = ['/usr/bin/sandbox-exec', '-p', OFFLINE, info['paths']['editor'], '-batchmode',
+    cmd = ['/usr/bin/sandbox-exec', '-p', EDITOR_OFFLINE, info['paths']['editor'], '-batchmode',
            '-nographics', '-noaudio', '-quit', '-projectPath', project, '-logFile', log]
     if mode != 'Import':
         cmd += ['-executeMethod', f'Crossing.Editor.{writer(family)}.{mode}']

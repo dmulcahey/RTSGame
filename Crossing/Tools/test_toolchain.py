@@ -407,9 +407,6 @@ class Pipeline(unittest.TestCase):
             for saved_report in saved_reports:
                 saved_report.parent.mkdir(parents=True)
                 saved_report.write_text("existing")
-            scratch_report = account / "owned-results.xml"
-            with patch.object(editor_pipeline.pwd, "getpwuid", return_value=Mock(pw_dir=str(account))):
-                protection = editor_pipeline.editor_write_protection(toolchain.PROJECT)
             writer = """
                 report() { /bin/sh -c 'printf "%s" fresh > "$1"' report-writer "$1"; }
                 report "$1" || exit 3
@@ -418,13 +415,37 @@ class Pipeline(unittest.TestCase):
                     if report "$file"; then exit 4; fi
                 done
             """
-            result = subprocess.run([*protection, "/bin/sh", "-c", writer, "editor-writer",
-                                     scratch_report, *saved_reports],
+            for build in (False, True):
+                with self.subTest(build=build), patch.object(
+                        editor_pipeline.pwd, "getpwuid", return_value=Mock(pw_dir=str(account))):
+                    scratch_report = account / ("build.xml" if build else "import.xml")
+                    protection = editor_pipeline.editor_write_protection(toolchain.PROJECT, build=build)
+                    self.assertEqual(protection[-1].startswith(toolchain.EDITOR_OFFLINE), build)
+                    result = subprocess.run([*protection, "/bin/sh", "-c", writer, "editor-writer",
+                                             scratch_report, *saved_reports],
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(scratch_report.read_text(), "fresh")
+                    for saved_report in saved_reports:
+                        self.assertEqual(saved_report.read_text(), "existing")
+
+            # Unity and the package manager must still be able to rendezvous locally.
+            loopback = """
+import socket
+with socket.socket() as listener:
+    listener.settimeout(3)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    with socket.create_connection(listener.getsockname(), timeout=3) as client:
+        with listener.accept()[0] as peer:
+            client.sendall(b"ok")
+            peer.settimeout(3)
+            if peer.recv(2, socket.MSG_WAITALL) != b"ok":
+                raise RuntimeError("Incomplete Editor loopback")
+"""
+            result = subprocess.run([*protection, sys.executable, "-IB", "-c", loopback],
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(scratch_report.read_text(), "fresh")
-            for saved_report in saved_reports:
-                self.assertEqual(saved_report.read_text(), "existing")
 
     def test_completed_is_not_acceptance(self):
         for status in ("queued", "running", "failed", "cancelled", "superseded", "compiling", "resolving"):

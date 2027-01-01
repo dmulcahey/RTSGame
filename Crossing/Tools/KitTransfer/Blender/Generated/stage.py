@@ -350,7 +350,7 @@ def execute(base, seal, temp, input_dir, edits, wait, assemblies, reopen):
     result.mkdir()
     log=temp/'editor.log'
     engine=versions['paths']['editor']
-    args=['/usr/bin/sandbox-exec','-p',kit_editor.OFFLINE,engine,'-nographics','-batchmode','-noaudio',
+    args=['/usr/bin/sandbox-exec','-p',toolchain.EDITOR_OFFLINE,engine,'-nographics','-batchmode','-noaudio',
           '-quit','-projectPath',project,'-logFile',log,'-executeMethod','Crossing.GeneratedShapes.Extract']
     with tempfile.TemporaryDirectory(dir='/private/tmp',prefix='shape-') as short:
         with (temp/'unity.stdout').open('xb') as out, kit_editor.phase('editor',job,wait):

@@ -18,6 +18,11 @@ OPERATIONS = ("scenario", "check", "host", "native", "editor", "pipeline", "pref
 CLI_ENV = dict(UNITY_NO_UPDATE_CHECK="1", UNITY_NO_CRASH_REPORT="1", DO_NOT_TRACK="1",
                UNITY_NO_CLI_INVOKED_TELEMETRY="1", UNITY_NON_INTERACTIVE="1", UNITY_NO_BANNER="1")
 
+EDITOR_OFFLINE = '''(version 1)
+(allow default)
+(deny network-outbound (require-all (remote ip) (require-not (remote ip "localhost:*"))))
+(deny network-inbound (require-all (remote ip) (require-not (remote ip "localhost:*"))))'''
+
 
 def require(ok, remedy):
     if not ok:

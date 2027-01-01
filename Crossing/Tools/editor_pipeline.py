@@ -15,7 +15,7 @@ import tempfile
 import time
 from xml.etree import ElementTree
 
-from toolchain import CLI_ENV, PROJECT, read, require, resolve, scratch
+from toolchain import CLI_ENV, EDITOR_OFFLINE, PROJECT, read, require, resolve, scratch
 from unity_log import check_shutdown, verify_editor_log
 import workspace
 
@@ -50,7 +50,7 @@ def editor_player_identity(project):
     return identity["companyName"], identity["productName"]
 
 
-def editor_write_protection(project):
+def editor_write_protection(project, *, build=False):
     require(sys.platform == "darwin", "Editor write protection requires macOS.")
     company, product = editor_player_identity(project)
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
@@ -67,6 +67,11 @@ def editor_write_protection(project):
                 "Redirected macOS player data. Editor launch refused.")
         roots.extend((data.parent, alternate))
     profile = "(version 1)(allow default)"
+    if build:
+        # The generic IP exclusion alone rejects the package manager's local
+        # TCP handshake on macOS. Only allow endpoints on the loopback host.
+        profile = (EDITOR_OFFLINE + '(allow network-outbound (remote tcp "localhost:*"))'
+                   '(allow network-inbound (local tcp "localhost:*"))')
     command = ["/usr/bin/sandbox-exec"]
     for index, root in enumerate(roots):
         parameter = f"PLAYER_DATA_{index}"
