@@ -1,7 +1,7 @@
 import copy,json,tempfile,unittest
 from pathlib import Path
 from preparation_source import mask_source,close,digest
-from generate_semantic_adapters import load,wrapper,runtime,capture_values,changes
+from generate_semantic_adapters import load,wrapper,runtime,capture_values,changes,verify_generated_wrapper
 
 CATALOG=Path(__file__).with_name("preparation_operations.json")
 OPS=load(CATALOG)
@@ -65,6 +65,13 @@ class Tests(unittest.TestCase):
     def test_stale_source(self):
         src="        "+self.sig+self.body
         with self.assertRaises(ValueError):wrapper(src.replace("actor.Id","other.Id"),self.row(src),mask_source,close)
+        fixture = next(row for row in OPS if row["helper"] == "CapacityFixture")
+        source = (CATALOG.parents[2] / fixture["signature"]["path"]).read_text()
+        verify_generated_wrapper("// Unrelated file comment.\n" + source, fixture, mask_source, close)
+        changed = source.replace("RidgeAdd(seat, role, (x, y))", "RidgeAdd(seat, role, (x, x))", 1)
+        self.assertNotEqual(source, changed)
+        with self.assertRaisesRegex(ValueError, "Changed compiler helper body: CapacityFixture"):
+            verify_generated_wrapper(changed, fixture, mask_source, close)
     def test_duplicate(self):
         src="        "+self.sig+self.body;both=src+"\n"+src
         with self.assertRaises(ValueError):wrapper(both,self.row(both),mask_source,close)

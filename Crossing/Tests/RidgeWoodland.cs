@@ -158,6 +158,28 @@ namespace Crossing
             return __semanticResult;
         }
 
+        private int AtScreenSemanticCore(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
+        {
+            (int x,int y) Site()
+            {
+                if(!relay)
+                {
+                    var face=lane??ScreenFace(bank);
+                    return face.At(ScreenDistance(kind,dx),dy);
+                }
+                if(TryRelayPosition(bank,owner,kind,(long)dx*dx+(long)dy*dy,out var point)) return point;
+                throw new InvalidOperationException($"No clear {kind} approach to relay on {layout.Code} bank {bank} offset={dx},{dy}.");
+            }
+            var (x,y)=Site();
+            var probe=new Unit(0,owner,kind,x,y,sides[owner]);
+            if(!RidgeOpen(probe,x,y))
+                throw new InvalidOperationException($"No {kind} room at {x},{y} on {layout.Code} bank {bank} offset={dx},{dy} relay={relay}.");
+            using var edit=new Scenario.Edit(this);
+            var u=RidgeAdd(owner,kind,(x,y));
+            if(RidgeStanding.Armed(kind)) u.Fire=FirePolicy.Hold;
+            return u.Id;
+        }
+
         internal int RelayTestRadius(int bank,int owner,Hull kind,int preferred)
         {
             int stride=RidgeMap.ReliefPitch/8;
@@ -208,28 +230,6 @@ namespace Crossing
             }
             position=default;
             return false;
-        }
-
-        private int AtScreenSemanticCore(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
-        {
-            (int x,int y) Site()
-            {
-                if(!relay)
-                {
-                    var face=lane??ScreenFace(bank);
-                    return face.At(ScreenDistance(kind,dx),dy);
-                }
-                if(TryRelayPosition(bank,owner,kind,(long)dx*dx+(long)dy*dy,out var point)) return point;
-                throw new InvalidOperationException($"No clear {kind} approach to relay on {layout.Code} bank {bank} offset={dx},{dy}.");
-            }
-            var (x,y)=Site();
-            var probe=new Unit(0,owner,kind,x,y,sides[owner]);
-            if(!RidgeOpen(probe,x,y))
-                throw new InvalidOperationException($"No {kind} room at {x},{y} on {layout.Code} bank {bank} offset={dx},{dy} relay={relay}.");
-            using var edit=new Scenario.Edit(this);
-            var u=RidgeAdd(owner,kind,(x,y));
-            if(RidgeStanding.Armed(kind)) u.Fire=FirePolicy.Hold;
-            return u.Id;
         }
     }
     public static partial class DuelChecks

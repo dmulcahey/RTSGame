@@ -1352,7 +1352,7 @@
       "tag": "capacity-fixture",
       "signature": {
         "path": "Crossing/Tests/ScaledCapacityChecks.cs",
-        "anchorSha256": "0f708b9f4f9676e9ae2ef155e332c5a13e3bb4cdd4810ea22b9810cde6a585fc",
+        "anchorSha256": "d734e071737247ae0af43c1bf8c18fb776225911b03249c2b50d34ca6d7c9fa5",
         "line": 28,
         "parameters": [
           {
@@ -1846,7 +1846,7 @@
       "tag": "at-screen",
       "signature": {
         "path": "Crossing/Tests/RidgeWoodland.cs",
-        "anchorSha256": "68c23e17f15dd0cddab3db029260983cf34057e4cee3527994471814affe7433",
+        "anchorSha256": "2a9e5feb249cac2671fed85b1f3e95078ab79b5d617eb3cf5ae4b6f2f22691bf",
         "line": 143,
         "parameters": [
           {
