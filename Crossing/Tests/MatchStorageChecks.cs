@@ -8,6 +8,19 @@ using System.Threading;
 
 namespace Crossing
 {
+    public sealed partial class MatchRecording
+    {
+        // Exercise the production byte counter and the next real checkpoint
+        // without manufacturing a multi-gigabyte journal. The accounted
+        // pressure is test input and is not part of the replayable history.
+        internal void StageArchiveBytePressure()
+        {
+            int bytes=checked((int)(RemainingBytes-RecordedMatch.MarkBytes+1));
+            if(chain!=null || bytes<=0 || !Reserve(bytes))
+                throw new InvalidOperationException("Could not stage standalone archive byte pressure.");
+        }
+    }
+
     public static partial class DuelChecks
     {
         // Same private request frame as DuelSession. Exercise the production
@@ -707,37 +720,38 @@ namespace Crossing
                 var notices = new StringWriter();
                 using var owner = HostLibrary.Connect(true,request,reply,notices)!;
                 owner.Observe(record);
-                while (game.Recording != null && !record.NearLimit && game.Tick < 100000 && game.Winner == -1)
-                {
-                    if (game.Tick % 90 == 1)
-                    {
-                        var worker = Own(game,0,Hull.Worker);
-                        Order(game,0,Maneuver.March,worker.Id,worker.X + (game.Tick%180==1 ? 1100 : -1100),worker.Y);
-                    }
-                    game.Step();
-                }
-                if (game.Recording == null || !record.NearLimit)
-                    throw Scenario.Timeout(game, $"Expected warning before byte limit, {record.CapturedBytes} bytes, {record.Error}");
+                owner.Poll(game,0);
+                Require(notices.ToString().Length==0 && !record.NearLimit,"Ordinary opening warned of archive exhaustion.");
+                record.StageArchiveBytePressure();
+                Require(game.Recording==record && record.Error==null && record.NearLimit &&
+                    record.RemainingBytes==RecordedMatch.MarkBytes-1,
+                    "Expected a live standalone recorder one byte short of the minimum checkpoint reserve.");
+                owner.Poll(game,0);
                 owner.Poll(game,0);
                 Require(notices.ToString().Trim()==DuelSession.RecordingLow && record.ProjectedTicks <= 3 &&
                     record.RemainingEntries > 500000, "Byte pressure misattributed to entry growth");
+                byte[] nearLimit=game.SaveState();
                 var save = HostLibrary.Freeze(game).Export();
                 var original = owner.Library.Store("Near limit",save);
                 var old = owner.Library.Read(original.Id);
                 Require(old.FinalFingerprint == save.FinalFingerprint &&
-                    old.Fork(old.EndTick).SaveState().SequenceEqual(game.SaveState()), "Pressure save drift");
+                    old.Fork(old.EndTick).SaveState().SequenceEqual(nearLimit), "Pressure save drift");
                 string stored = Directory.GetFiles(folder).Single();
                 byte[] pin = MatchRecording.Fingerprint(File.ReadAllBytes(stored));
-                for (int n=0; n<10 && game.Recording!=null; n++) game.Step();
+                game.Step();
+                owner.Poll(game,0);
                 owner.Poll(game,0);
                 Require(record.Error?.Contains("byte limit")==true && game.Recording==null &&
                     record.LastSealedTick==game.Tick-1 && record.LastCheckpoint==record.LastSealedTick &&
-                    record.RemainingBytes < game.SaveState().Length + RecordedMatch.MarkBytes &&
+                    record.RemainingBytes < nearLimit.Length + RecordedMatch.MarkBytes &&
                     record.RemainingEntries>500000 && record.ProjectedTicks==0 &&
-                    notices.ToString().Contains(DuelSession.RecordingStopped), "Wrong exhaustion cause or prefix");
+                    notices.ToString().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries)
+                        .SequenceEqual(new[]{DuelSession.RecordingLow,DuelSession.RecordingStopped}),
+                    "Wrong exhaustion cause, prefix or owner warning sequence");
                 var prefix = record.LastValid();
                 prefix.Verify();
-                Require(prefix.EndTick==record.LastSealedTick && prefix.InputCount==record.LastSealedInput,
+                Require(prefix.EndTick==record.LastSealedTick && prefix.InputCount==record.LastSealedInput &&
+                    prefix.Fork(prefix.EndTick).SaveState().SequenceEqual(nearLimit),
                     "Unsealed operations survived exhaustion");
                 int after = game.Tick;
                 game.Step();
@@ -754,8 +768,87 @@ namespace Crossing
                 Console.WriteLine($"PASS {RecordedMatch.MaximumBytes} byte limit, {record.CapturedBytes} captured bytes, " +
                     $"{record.RemainingBytes} spare after terminal reserve, sealed {prefix.EndTick}/{prefix.InputCount}, " +
                     $"current {current.StartTick}/0, pressure save and recovered position");
+                StorageLimitContinuation(Path.Combine(folder,"continuation"));
             }
             finally { temp.Delete(true); }
+        }
+
+        private static void StorageLimitContinuation(string folder)
+        {
+            var game=StorageGame();
+            using var request=SaveRequest(folder,"After rollover",1,1,0,"After refusal");
+            using var reply=new SaveReply();
+            using var notices=new StringWriter();
+            long available=long.MaxValue;
+            using var owner=HostLibrary.Connect(true,request,reply,notices,_=>Volatile.Read(ref available))!;
+            // Two entries force real segment changes at completed operation
+            // boundaries. The decoder still enforces the production limits.
+            using var record=owner.OpenRecording(game,1,1,segmentEntries:2);
+            owner.Observe(record);
+            OpenStorageGame(game);
+            int openingTick=game.Tick;
+            long openingInput=record.AbsoluteInputCount;
+            byte[] opening=game.SaveState();
+            game.Step();
+            int savedTick=game.Tick;
+            long savedInput=record.AbsoluteInputCount;
+            byte[] saved=game.SaveState();
+            Require(record.HasRolled && record.SegmentStartTick==openingTick &&
+                savedTick==openingTick+1 && savedInput==openingInput && openingInput==2 &&
+                game.Recording==record && record.Error==null,
+                "A bounded rollover lost its clock, input cursor or live recorder.");
+            Require(SpinWait.SpinUntil(()=>{owner.Poll(game,1);return reply.Count==1;},10000),
+                "Chained save did not finish after rollover.");
+            var row=owner.Library.List().Single();
+            using(var playback=owner.Library.OpenPlayback(row.Id,atEnd:true))
+            {
+                Require(reply.ToString().Trim()=="SAVED" && notices.ToString().Length==0 &&
+                    playback.Complete && playback.SegmentCount>1 && playback.EndApplied==savedInput &&
+                    playback.Tick==savedTick && playback.Game.SaveState().SequenceEqual(saved),
+                    "Ordinary rollover stopped recording, warned, or changed the saved cut.");
+                playback.Seek(openingTick,openingInput);
+                Require(playback.Game.SaveState().SequenceEqual(opening),
+                    "The earlier cut no longer resolved across a sealed segment.");
+            }
+            string path=Directory.GetFiles(folder,"*.crossing-match").Single();
+            byte[] pinned=File.ReadAllBytes(path);
+
+            Volatile.Write(ref available,0);
+            game.Step();
+            owner.Poll(game,1);
+            owner.Poll(game,1);
+            Require(game.Tick==savedTick+1 && game.Recording==null &&
+                record.Error?.Contains("Not enough space to save this match.")==true &&
+                notices.ToString().Trim()==DuelSession.RecordingStopped,
+                "A real spool refusal was hidden, repeated or blocked live play.");
+            var recovered=record.RecoverChain();
+            using var bytes=new MemoryStream();
+            using(var prepared=recovered.Prepare(complete:false))
+            using(var output=new BinaryWriter(bytes,System.Text.Encoding.UTF8,leaveOpen:true))
+                prepared.Write(output);
+            bytes.Position=0;
+            var cut=MatchChain.Open(bytes,game.Scale,recover:true,openingTerrain:game.CheckpointTerrain);
+            Require(!cut.Complete && cut.Segments>1 && cut.EndTick==savedTick && cut.EndApplied==savedInput &&
+                cut.Cursor.VerifiedGame.SaveState().SequenceEqual(saved),
+                "Recovery dropped a completed cut or included the unrecorded next tick.");
+            bytes.Position=0;
+            RejectRecording(()=>MatchChain.Open(bytes,game.Scale,openingTerrain:game.CheckpointTerrain),
+                "The recovered prefix was accepted as a completed replay.");
+
+            Volatile.Write(ref available,long.MaxValue);
+            game.Step();
+            Require(game.Tick==savedTick+2,"Live play stalled after the spool refusal.");
+            Require(SpinWait.SpinUntil(()=>{owner.Poll(game,2);return reply.Count==2;},10000),
+                "Position save did not finish after the spool refusal.");
+            var latest=owner.Library.Read(owner.Library.List().Single(entry=>entry.Id!=row.Id).Id);
+            latest.Verify();
+            Require(reply.ToString().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries)
+                    .SequenceEqual(new[]{"SAVED","POSITION"}) &&
+                latest.StartTick==game.Tick && latest.EndTick==game.Tick && latest.InputCount==0 &&
+                latest.Fork(game.Tick).SaveState().SequenceEqual(game.SaveState()) &&
+                pinned.SequenceEqual(File.ReadAllBytes(path)),
+                "The recovery save invented history or changed the earlier chained save.");
+            Console.WriteLine($"PASS bounded host rollover, spool refusal, exact prefix {savedTick}/{savedInput} and isolated position save");
         }
     }
 }
