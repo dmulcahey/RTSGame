@@ -377,6 +377,9 @@ namespace Crossing
             private int viewer;
             private Task? release;
             private bool invited, deciding;
+            private bool openingConfirmed;
+            private long openingQueuedAt;
+            private readonly Func<long> openingClock;
             private (long Sequence, Directive Order)? pairTail;
             public long ReceivedOrders => commands.Received;
             public bool ReportDue { get; private set; }
@@ -421,9 +424,10 @@ namespace Crossing
 
             public void Resume(long serial) => views.Resume(serial);
 
-            public Peer(TcpClient client)
+            public Peer(TcpClient client, Func<long>? openingClock = null)
             {
                 socket = client;
+                this.openingClock = openingClock ?? Stopwatch.GetTimestamp;
                 socket.NoDelay = true;
                 // Keep stale views out of TCP's unreplaceable send backlog.
                 socket.SendBufferSize = 4096;
@@ -532,12 +536,14 @@ namespace Crossing
                             if (sequence != 0 || order.Unit != 0 || DirectiveCodec.Extended(order) ||
                                 (epoch == 0 ? revision != 0 : epoch != views.Epoch || !views.Acknowledge(revision)))
                                 return Stop("bad pulse");
+                            if (epoch != 0 && views.HasOfferedReport) openingConfirmed = true;
                             LastPulse = Stopwatch.GetTimestamp();
                             continue;
                         }
                         LastCommand = Stopwatch.GetTimestamp();
                         if (duel == null || order.Action > RidgeStanding.Last || epoch != views.Epoch)
                             return Stop("bad command");
+                        if (views.HasOfferedReport) openingConfirmed = true;
                         deciding = true;
                         bool ok = commands.Decide(duel, seat, sequence, order, out bool applied, out var result);
                         deciding = false;
@@ -556,7 +562,11 @@ namespace Crossing
                         transitions.Clear();
                         if (!Commands.CanIssue(duel, seat)) break;
                     }
-                    return true;
+                    // Settle the bounded prefix already buffered before judging
+                    // the opening deadline. An epoch-zero pulse cannot renew it.
+                    return openingConfirmed || openingQueuedAt == 0 || openingClock() - openingQueuedAt <
+                        (DuelSession.StartupTimeoutMs + DuelLink.FrameTimeoutMs) * Stopwatch.Frequency / 1000 ||
+                        Stop("opening report not confirmed");
                 }
                 // A simulation failure during a decision must reach the host.
                 // Only a peer input failure can withdraw the issuing player.
@@ -567,7 +577,7 @@ namespace Crossing
             {
                 due = false;
                 if (match == null || release != null || Disconnect.Length != 0) return false;
-                return views.Request(match, viewer, out due) || Stop(views.Failure);
+                return views.Request(match, viewer, out due, awaitingOpening: !openingConfirmed) || Stop(views.Failure);
             }
 
             public bool Send(DuelView? view, long source = 0)
@@ -582,7 +592,10 @@ namespace Crossing
                      view.Paired && !RidgeRoster.PairedLobby(view, Side, match.Solo)))
                     return Stop("invalid viewer assignment");
                 ReportDue = false;
-                return views.Send(view, source) || Stop(views.Failure.Length == 0 ? "invalid publication" : views.Failure);
+                if (!views.Send(view, source))
+                    return Stop(views.Failure.Length == 0 ? "invalid publication" : views.Failure);
+                if (view != null && openingQueuedAt == 0) openingQueuedAt = openingClock();
+                return true;
             }
 
             // Drain a departing seat's final decision without blocking survivors
@@ -639,6 +652,7 @@ namespace Crossing
             internal int SkippedBytes { get; private set; }
             internal bool Queued => views.Reader.TryPeek(out _);
             internal long Acknowledged => Interlocked.Read(ref acknowledged);
+            internal bool HasOfferedReport => Volatile.Read(ref offered) != 0;
 
             // The simulation owns the acknowledgement cursor. Under the
             // existing handoff lock include a cut already selected for encode,
@@ -722,7 +736,7 @@ namespace Crossing
             // facts even when the socket is busy. The next poll retries demand
             // against the current world, including on a paused tick. A final
             // cut cannot wait for another poll, so it gets the single tail slot.
-            internal bool Request(Duel game, int seat, out bool due)
+            internal bool Request(Duel game, int seat, out bool due, bool awaitingOpening = false)
             {
                 due = false;
                 if (!game.IsParticipantSeat(seat) || issuer != null && issuer != game.ReportIdentity ||
@@ -755,7 +769,11 @@ namespace Crossing
                     // Keep the demand live across skipped or failed preparation.
                     // Only a successful handoff consumes it.
                     deferred = true;
-                    due = queuedGeneration == releasedGeneration ||
+                    // A guest can spend its local startup window decoding the
+                    // first public survey. Pre-session pulses keep the seat
+                    // alive, but must not fill TCP with unacknowledged updates.
+                    // A revoked queued view releases its generation without offering a report.
+                    due = (queuedGeneration == releasedGeneration && (!awaitingOpening || !HasOfferedReport)) ||
                         game.Winner != RidgeOutcome.Playing || !game.InPlay(seat);
                     return true;
                 }

@@ -88,14 +88,14 @@ internal static partial class NetworkChecks
         private readonly bool paired;
         private DuelView? prior;
 
-        internal HostSeat(TcpListener listener, byte[] invite, Duel game, int seat)
+        internal HostSeat(TcpListener listener, byte[] invite, Duel game, int seat, Func<long>? openingClock = null)
         {
             this.seat = seat;
             paired = game.Participants.Paired;
             receiver = new DuelTransport.Receiver(preparedSurvey:game.View(seat).Layout.Survey);
             client.Connect((IPEndPoint)listener.LocalEndpoint);
             socket = listener.AcceptTcpClient();
-            Peer = new DuelHost.Peer(socket);
+            Peer = new DuelHost.Peer(socket,openingClock);
             var stream = client.GetStream();
             reader = new BinaryReader(stream, Encoding.UTF8, true);
             writer = new BinaryWriter(stream, Encoding.UTF8, true);
@@ -585,6 +585,8 @@ internal static partial class NetworkChecks
         Publish();
         owner.Read(false);
         var granted = observer.Read(false);
+        owner.Ack(reset:true);
+        Require(!peers.Receive(), "Opening confirmation changed delegated order authority");
         Require(granted.Controls(payer) && granted.ReportedContact(workerId)?.Seat == payer &&
             (worker.TargetX,worker.TargetY) != target, "Delegated March needs a visible foreign actor and a new target");
 
@@ -717,6 +719,8 @@ internal static partial class NetworkChecks
             Publish();
             var ownerView = owner.Read(false);
             var allyView = observer.Read(false);
+            owner.Ack(reset:true);
+            Require(!peers.Receive(), "Opening confirmation changed remapped seat authority");
             var ownerHeadquarters = Headquarters(ownerView);
             var allyHeadquarters = Headquarters(allyView);
             Require(ownerView.Layout.SameSurvey(opening.Map) && allyView.Layout.SameSurvey(opening.Map) &&

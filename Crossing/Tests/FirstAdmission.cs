@@ -94,6 +94,8 @@ internal static class FirstAdmission
             clock.Restart();
             for(int seat=0;seat<2;seat++)
             {
+                DuelTransport.WriteCommand(seat==0 ? first : second,reports[seat].Epoch,0,
+                    new Directive((Maneuver)DuelWire.Pulse));
                 var v=opening[seat];
                 Send(seat,Maneuver.Commit,1,v.Layout.Agreement(v.Config),v.ConfigRevision);
             }

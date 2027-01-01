@@ -1709,6 +1709,7 @@ internal static partial class NetworkChecks
         var local=Task.Run(()=>WaitForOpenings("stall host opening",active));
         ReadOpening(Task.WhenAll(first,local),output);
         var opening=first.Result;
+        DuelTransport.WriteCommand(output,reports.Epoch,0,new Directive((Maneuver)DuelWire.Pulse));
         Require(opening.Tick == 0 && opening.Layout.Scale.PhysicalRevision == RidgeScale.Default.PhysicalRevision &&
             opening.GuardSpeedMmPerSecond == Duel.GuardProjectileSpeed.Initial && opening.Config.Equals(RidgeConfig.Standard) &&
             opening.Stock == RidgeConfig.Standard.StartAlloy, "default Ridge match inherited another session");

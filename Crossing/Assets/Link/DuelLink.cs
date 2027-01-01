@@ -1912,7 +1912,9 @@ namespace Crossing
                     pending.Publish(outcomes, view);
                     session = reports.Epoch;
                     acknowledged = reports.Acknowledge;
-                    reply = acknowledged > 0;
+                    // A validated raw opening has no delta reference. Its
+                    // session epoch still releases the host's opening fence.
+                    reply = latest == null || acknowledged > 0;
                     if (reply) Monitor.Pulse(pending);
                     while (inbox.Count != 0 && (inbox.Peek().Serial <= view.EffectsThrough ||
                         view.Tick - inbox.Peek().Tick >= BattleEvent.NetworkTicks))

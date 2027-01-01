@@ -15,6 +15,8 @@ internal static partial class NetworkChecks
 {
     internal static void ReportDemandChecks()
     {
+        OpeningPublicationRequiresEpoch();
+        OpeningConfirmationAtDeadline();
         PrivateRows();
         IncrementalReports();
         StalledSeat();
@@ -26,6 +28,94 @@ internal static partial class NetworkChecks
         VolleyConnection(FrozenGame(), PlannedVolley);
         OrderOverflow(FrozenGame().View(0));
         Console.WriteLine("PASS private projection on demand, ordered retry, grant cut, recovery and bounded admission");
+    }
+
+    private static void OpeningPublicationRequiresEpoch()
+    {
+        var game=FrozenGame();
+        const int seat=0;
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        using var client=new TcpClient(AddressFamily.InterNetwork){ReceiveTimeout=2000};
+        client.Connect((IPEndPoint)listener.LocalEndpoint);
+        using var socket=listener.AcceptTcpClient();
+        using var peer=new DuelHost.Peer(socket);
+        using var stream=client.GetStream();
+        using var input=new BinaryReader(stream,Encoding.UTF8,true);
+        using var output=new BinaryWriter(stream,Encoding.UTF8,true);
+        byte[] invite=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        output.Write(DuelWire.Version);
+        output.Write(invite);
+        output.Write((byte)game.Participants[seat].Faction);
+        DuelTransport.WriteCapabilities(output);
+        Wait(()=>peer.CheckInvite(invite)==true,"opening publication admission");
+        Require(peer.Bind(game,seat),"opening publication seat");
+        var publish=game.NetworkPublisher();
+        void Send()
+        {
+            var world=publish(1<<seat);
+            Require(peer.Send(world.View(seat),world.Number),"opening publication send: "+peer.Disconnect);
+        }
+        using var receiver=new DuelTransport.Receiver(preparedSurvey:game.View(seat).Layout.Survey);
+        DuelView Read(DuelView? previous=null)
+        {
+            Require(input.ReadByte()==DuelTransport.Report,"expected raw opening report");
+            return receiver.Read(input,previous,out _);
+        }
+        void Pulse(int epoch)
+        {
+            DuelTransport.WriteCommand(output,epoch,0,new Directive((Maneuver)DuelWire.Pulse));
+            Wait(()=>socket.Available>=DuelTransport.CommandBytes,"opening publication pulse");
+            Require(peer.Receive(game,seat,out bool changed) && !changed,
+                "opening pulse changed authority or closed the seat: "+peer.Disconnect);
+        }
+        Require(peer.Request(out bool due) && due,"first publication was withheld");
+        Send();
+        var first=Read();
+        long initialRevision=receiver.Revision;
+        Pulse(0);
+        var held=Stopwatch.StartNew();
+        do
+        {
+            Require(peer.Request(out due) && !due && peer.Acknowledged==0,
+                "Unconfirmed opening admitted another report while reading the initial survey.");
+            Thread.Sleep(5);
+        } while(held.ElapsedMilliseconds<150);
+        // An uncompressed opening has no delta reference, and revision zero
+        // is still lawful once the validated session epoch is available.
+        Pulse(receiver.Epoch);
+        Wait(()=>peer.Request(out due) && due,"validated opening did not resume publication");
+        Send();
+        var next=Read(first);
+        Require(first.Seat==seat && next.Seat==seat && next.Tick==first.Tick &&
+            next.Winner==first.Winner && receiver.Revision>initialRevision && peer.ReceivedOrders==0,
+            "opening acknowledgement changed the private viewer, clock or command cursor");
+        Console.WriteLine("PASS first publication waits for its session epoch and resumes a raw reader without a delta acknowledgement");
+    }
+
+    private static void OpeningConfirmationAtDeadline()
+    {
+        var game=FrozenGame();
+        const int seat=0;
+        var pulse=new Directive((Maneuver)DuelWire.Pulse);
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        byte[] invite=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        foreach(bool confirmed in new[]{false,true})
+        {
+            long now=1;
+            using var client=new HostSeat(listener,invite,game,seat,()=>now);
+            var peer=client.Peer;
+            Require(peer.Bind(game,seat) && peer.Send(game.View(seat)),"deadline opening send");
+            var view=client.Read(false);
+            now+=(DuelSession.StartupTimeoutMs+DuelLink.FrameTimeoutMs)*Stopwatch.Frequency/1000;
+            client.Write(0,pulse,epoch:confirmed ? client.Epoch : 0);
+            Require(peer.Receive(game,seat,out bool changed)==confirmed && !changed &&
+                peer.ReceivedOrders==0 && peer.Acknowledged==0 && peer.LastPulse>0 && game.Tick==view.Tick &&
+                peer.Disconnect==(confirmed ? "" : "opening report not confirmed"),
+                "buffered session confirmation was lost at the cutoff or an epoch-zero pulse renewed the deadline");
+        }
+        Console.WriteLine("PASS buffered opening confirmation at cutoff, while an epoch-zero pulse cannot extend startup");
     }
 
     private static void ReceiptPublicationCut()
@@ -271,10 +361,10 @@ internal static partial class NetworkChecks
     }
 
     private static DuelView? Offer(DuelHost.ViewWriter writer, Duel game, int seat,
-        Func<int,Duel.WorldGeneration> publish)
+        Func<int,Duel.WorldGeneration> publish, bool awaitingOpening=false)
     {
         int before=game.ReportConstructions;
-        Require(writer.Request(game,seat,out bool due) && game.ReportConstructions==before,
+        Require(writer.Request(game,seat,out bool due,awaitingOpening) && game.ReportConstructions==before,
             "writer refused or materialized private demand");
         if (!due) return null;
         var world=publish(1<<seat);
@@ -642,19 +732,23 @@ internal static partial class NetworkChecks
         // Do not start the reader until a grant has been withdrawn. Unlike
         // a write already owned by the socket, this cut can still be revoked.
         Issue(1);
-        Require(Offer(writer,game,0,publish)?.Controls(1)==true,"missing queued grant");
+        Require(Offer(writer,game,0,publish,awaitingOpening:true)?.Controls(1)==true,"missing queued grant");
         long queued=Stopwatch.GetTimestamp();
         Issue(2);
-        Require(game.Apply(1,new Directive(Maneuver.Concede)) && Offer(writer,game,0,publish)==null,
+        Require(game.Apply(1,new Directive(Maneuver.Concede)) &&
+            Offer(writer,game,0,publish,awaitingOpening:true)==null,
             "grant loss projected a second queued copy");
         long held=Stopwatch.GetTimestamp()-queued;
         writer.Start(stream);
         try
         {
-            Wait(()=>Offer(writer,game,0,publish)!=null,"revocation blocked replacement");
+            Wait(()=>Offer(writer,game,0,publish,awaitingOpening:true)!=null,"revocation blocked replacement opening");
             Sent(writer,1);
-            Require(writer.MaxQueueTicks>=held && writer.Acknowledge(1) && writer.Acknowledged==1,
-                "queue delay missing or discarded grant consumed the replacement revision");
+            Require(Offer(writer,game,0,publish,awaitingOpening:true)==null,
+                "unconfirmed replacement opening released another report");
+            Require(writer.MaxQueueTicks>=held && writer.Acknowledge(1) && writer.Acknowledged==1 &&
+                writer.Request(game,0,out bool due) && due,
+                "queue delay missing, discarded grant consumed the replacement revision or confirmation did not resume demand");
         }
         finally { writer.Complete(); }
         stream.Position=0;
