@@ -20,6 +20,27 @@ namespace Crossing
         public bool Deployed, Fitted, Offline, Returning;
         public int SurveyX, SurveyY;
 
+        // This discriminates stored field work. Some orders change posture
+        // immediately and do not become a mode on the actor.
+        internal readonly bool ValidModeFor(Hull kind) => Mode switch
+        {
+            FieldOp.None => true,
+            FieldOp.Deploy => kind is Hull.Patrol or Hull.Heavy or Hull.Ward or Hull.Parasol,
+            FieldOp.Pack => kind is Hull.Mover or Hull.Workshop or Hull.Radiator,
+            FieldOp.Recover => kind is Hull.Cradle or Hull.Thimble,
+            FieldOp.Evacuate or FieldOp.BridgeKit => kind==Hull.Cradle,
+            FieldOp.Treat => kind==Hull.Clinic,
+            FieldOp.Repair => kind is Hull.Clinic or Hull.Thimble,
+            FieldOp.Dislodge => kind==Hull.Bailiff,
+            FieldOp.Transfer => kind is Hull.Sifter or Hull.Thimble,
+            FieldOp.Survey => kind==Hull.Thimble,
+            FieldOp.Cooling or FieldOp.Cover => kind==Hull.Parasol,
+            FieldOp.Sweep => kind==Hull.Eccentric,
+            FieldOp.MoveShop or FieldOp.Relocate or FieldOp.Return or FieldOp.Unload => kind==Hull.Mover,
+            FieldOp.Service => kind is Hull.Scout or Hull.Worker or Hull.Workshop or Hull.Procession,
+            _ => false
+        };
+
         // A Ward remembers its crew replacement count. A Mover retains
         // the detached building's identity. Only own or archive rows use this.
         internal readonly bool ValidOwnedLoad(Hull kind) => Load==0 || Load>0 &&

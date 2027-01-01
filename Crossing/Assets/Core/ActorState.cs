@@ -233,6 +233,7 @@ namespace Crossing
                 Unit.PendingOrders.Transfer(s,u,ref cold);
                 s.Field(ref u.Service); s.Field(ref cold.Veteran);
                 Detail(ref cold.Detail);
+                MatchStream.Check(cold.Detail.ValidModeFor(u.Kind),"Invalid saved field assignment.");
                 MatchStream.Check(cold.Detail.ValidOwnedLoad(u.Kind) &&
                     (u.Kind!=Hull.Mover || cold.Detail.Load==0 || RidgeCapacity.Issued(cold.Detail.Load,game.nextId)),
                     "Invalid saved field load.");
@@ -429,7 +430,7 @@ namespace Crossing
                 Detail(ref before);
                 // PickupStep refuses occupied or offline yards. Reapply that
                 // constraint before a reversal can restore a stranded yard.
-                MatchStream.Check(!before.Offline && before.Mode is not (FieldOp.Pack or FieldOp.Service),
+                MatchStream.Check(!before.Offline && before.Mode==FieldOp.None,
                     "Invalid saved lift origin.");
                 MatchStream.Check(before.ValidOwnedLoad(lot.Kind) && (mover.Detail.Load==0 ||
                     mover.Detail.Load==lot.Id && mover.Detail.Payload==lot.Kind), "Invalid saved lift payload.");

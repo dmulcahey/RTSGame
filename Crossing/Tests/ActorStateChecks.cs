@@ -137,6 +137,25 @@ namespace Crossing
         internal void CheckRestoredPackedOrigin(int mover,int lot) =>
             CheckRestoredActorOrigin(houseLifts.Single(lift=>lift.Mover.Id==mover && lift.Lot.Id==lot).Lot);
 
+        internal void CheckSavedWorkerMode(int workerId,int clinicId,List<string> accepted)
+        {
+            var state=SaveState();
+            var ground=CheckpointTerrain.DepositGround();
+            var restored=RestoreState(state,Scale,ground);
+            var expected=new FieldDetail { Mode=FieldOp.Service,Target=clinicId };
+            if(restored.Find(workerId)?.Detail.Equals(expected)!=true || !state.SequenceEqual(restored.SaveState()))
+                throw new InvalidOperationException("Saved clinic assignment lost its worker or changed the checkpoint.");
+
+            // Locate the genuine assignment and change only its discriminator.
+            int at=SavedPart(state,SavedWords((int)FieldOp.Service,clinicId,0,0,0,0,0,0,0,0,0,0,0));
+            foreach(var mode in new[]{FieldOp.Pack,FieldOp.StandDown})
+            {
+                var wrong=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(wrong.AsSpan(at),(int)mode);
+                RejectSavedActorState(wrong,"Invalid saved field assignment.",$"Worker {mode}",accepted,ground);
+            }
+        }
+
         internal void CheckSavedPackedTrainingClocks(int mover,int lot)
         {
             var site=houseLifts.Single(lift=>lift.Mover.Id==mover && lift.Lot.Id==lot).Lot;
@@ -303,7 +322,7 @@ namespace Crossing
             invalidOrigin[offline]=1;
             // Keep an original cold load of the changed lift origin.
             RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","offline origin");
-            foreach(var mode in new[]{FieldOp.Pack,FieldOp.Service})
+            foreach(var mode in new[]{FieldOp.Pack,FieldOp.Service,FieldOp.Deploy})
             {
                 invalidOrigin=state.ToArray();
                 BinaryPrimitives.WriteInt32LittleEndian(invalidOrigin.AsSpan(detail),(int)mode);
@@ -864,6 +883,48 @@ namespace Crossing
                 "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
             Scenario.Isolated(()=>DeployedMatch().CheckRoomLifetime());
             Scenario.Isolated(RejectActorHeaders);
+            CheckWorkerFieldMode();
+        }
+
+        private static void CheckWorkerFieldMode()
+        {
+            const int seat=0;
+            var config=Preset((GridField("fog"),0));
+            var survey=RidgeMap.Generate(ProjectSeed);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Clinic readiness");
+            var (x,y)=CivicGround(game.View(seat),28000,18000,(Hull.Clinic,-12500,0));
+            int clinic=game.CivicFixture(seat,Hull.Clinic,x-12500,y);
+            int worker=Own(game,seat,Hull.Worker).Id;
+            game.StageReach(worker,new RidgeSite(Actor(game,seat,clinic)).Approach(0));
+            CivicAction(game,seat,clinic,FieldOp.Service,worker);
+
+            var accepted=new List<string>();
+            game.CheckSavedWorkerMode(worker,clinic,accepted);
+            foreach(int viewer in new[]{seat,1-seat})
+            {
+                var view=game.View(viewer);
+                SeatPacket(view,out var report,preparedSurvey:view.Layout.Survey);
+                var actor=report.Units.Single(u=>u.Id==worker);
+                Require(actor.Detail.Mode==FieldOp.Service && actor.Detail.Target==(viewer==seat ? clinic : 0),
+                    "The staffing mode must survive the packet with its target private.");
+
+                // No supplemental fields: the discriminator itself is invalid.
+                foreach(var mode in new[]{FieldOp.Pack,FieldOp.StandDown})
+                {
+                    actor.Detail=new FieldDetail { Mode=mode };
+                    using var bytes=new MemoryStream();
+                    using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true))
+                        DuelWire.WriteView(writer,report);
+                    bytes.Position=0;
+                    using var reader=new BinaryReader(bytes);
+                    Require(reader.ReadByte()==DuelWire.Playing,"Wrong field mode packet.");
+                    try { DuelWire.ReadView(reader,scale:game.Scale,preparedSurvey:view.Layout.Survey); }
+                    catch(InvalidDataException e) when(e.Message=="Invalid field assignment") { continue; }
+                    accepted.Add($"seat {viewer} packet Worker {mode}");
+                }
+            }
+            Require(accepted.Count==0,"Accepted invalid field mode: "+string.Join(", ",accepted));
         }
 
         private static void RejectActorHeaders()

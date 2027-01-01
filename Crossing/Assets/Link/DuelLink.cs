@@ -1469,7 +1469,7 @@ namespace Crossing
             if((bits&16)!=0)
             {
                 d.Mode=(FieldOp)r.ReadByte();
-                if(d.Mode==FieldOp.None || d.Mode>FieldOp.StandDown || !own && kind==Hull.Base)
+                if(d.Mode==FieldOp.None || !d.ValidModeFor(kind))
                     throw new InvalidDataException("Invalid field assignment");
             }
             if((bits&32)==0) return d;
