@@ -68,6 +68,24 @@ internal static partial class Checks
         yield return new(nameof(FilmChecks), FilmChecks.Run);
     }
 
+    // Frozen delegates carry no socket, game or recording across cases.
+    // Every network lifecycle keeps the same abbreviated-mode operations.
+    private static readonly Family[] FocusCases = FocusFamilies().ToArray();
+    private static IEnumerable<Family> FocusFamilies()
+    {
+        foreach (Action test in new Action[] { Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus })
+        {
+            string owner = test.Method.DeclaringType!.Name + "." + test.Method.Name;
+            yield return new(owner, test, Nested: true, ProbeTitle: test.Method.Name, Owner: owner);
+        }
+        foreach (var child in FromProbe(NetworkChecks.Run, NetworkChecks.FocusProbes()))
+            yield return child with
+            {
+                Name = child.Owner + "." + child.Name, Nested = true, ProbeTitle = nameof(NetworkChecks.Run),
+                HostEvidence = child.Name is not ("Transport" or "Volley" or "RidgeAdmission")
+            };
+    }
+
     // Fog and open play share the host assertion. The area surveys each
     // retain all four resource profiles, independent of their neighbours.
     private static IEnumerable<Family> FrontierFamilies()
@@ -182,6 +200,11 @@ internal static partial class Checks
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
         if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
         if (suite == "RECORDED_PAIR") RecordedPair.Validate(families, RecordedRounds);
+        else if (suite == "RIDGE_FOCUS")
+        {
+            if (families.Length != FocusCases.Length || FocusCases.Any(f => !families.Contains(f)))
+                throw new InvalidDataException("Missing or substituted Ridge Focus probe or native recording owner.");
+        }
         else if (suite == "FRONTIER")
         {
             var expected = FrontierFamilies().ToArray();
@@ -264,6 +287,17 @@ internal static partial class Checks
                 Reject(suite, cases.Select(f => f == cases[0] ? f with { Owner = null } : f).ToArray());
             }
             Reject(suite, cases.Append(cases[0]).ToArray());
+            if (suite == "RIDGE_FOCUS")
+            {
+                foreach (var item in cases)
+                {
+                    Reject(suite, cases.Where(c => c != item).ToArray());
+                    Reject(suite, cases.Select(c => c == item ? c with { HostEvidence = !c.HostEvidence } : c).ToArray());
+                    Reject(suite, cases.Select(c => c == item ? c with { Owner = null } : c).ToArray());
+                }
+                Reject(suite, cases.Select(c => c == cases[1] ? c with { Test = cases[0].Test } : c).ToArray());
+                ValidateFamilies(suite, cases.Reverse().ToArray());
+            }
             if (suite is "RECORDED_PAIR" or "FRONTIER")
             {
                 var round = cases.Single(c => c.HostEvidence);

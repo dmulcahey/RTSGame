@@ -269,7 +269,7 @@ internal static partial class Checks
         // its process and evidence. Native trust still applies to all of them.
         internal bool LocalFamilies => Families != null &&
             (Recording is (Policy.Managed or Policy.ExplicitRecorder or Policy.PrivateHost) ||
-             Recording == Policy.Host && Key == "FRONTIER")
+             Recording == Policy.Host && Key is ("FRONTIER" or "RIDGE_FOCUS"))
             && !OfficialSuites.Split(' ').Contains(Key);
         internal object Description => new
         {
@@ -414,7 +414,7 @@ internal static partial class Checks
         new("STANDARD", Policy.Managed, "movement", DuelChecks.StandardChecks),
         new("RIDGE_SCENARIOS", Policy.Managed, "combat research supply", () => RunFamilies("RIDGE_SCENARIOS"),
             () => ProbeFamilies(RidgeScenarioProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_SCENARIOS"))),
-        new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
+        new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", RidgeFocusSuite, () => FocusCases),
         new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey, () => RoleCases.Value),
         new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunFamilies("RIDGE_MANAGED"),
             () => ProbeFamilies(RidgeManagedProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_MANAGED"))),
@@ -438,6 +438,14 @@ internal static partial class Checks
                 .OrderBy(k => k, StringComparer.Ordinal).Select(k => new { key = k, value = Environment.GetEnvironmentVariable(k) }),
             workers = Environment.ProcessorCount,
             rules = RidgeConfig.Standard.Digest, architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture })));
+
+    // Explicit whole-suite runs also own the privileged rule reference.
+    // Only a local ticket can select one independent recording lifetime.
+    private static void RidgeFocusSuite()
+    {
+        if (selected != null) RunFamilies("RIDGE_FOCUS");
+        else RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run);
+    }
 
     private static void BoardLibrary()
     {

@@ -860,7 +860,13 @@ internal static partial class NetworkChecks
     internal static ((int X,int Y) West,(int X,int Y) Middle,(int X,int Y) East) FiringLane(
         RidgeMap map,Hull hull,int gap,bool crossing=false)
     {
-        foreach(var lane in CrossingFiringLanes(map,hull,gap)) return lane;
+        foreach(var lane in CrossingFiringLanes(map,hull,gap))
+        {
+            // A slanted deck changes the distance between workers. The
+            // repair fixture requires actual separation equal to one gap.
+            if(hull==Hull.Worker && (lane.West.Y!=lane.Middle.Y || lane.East.Y!=lane.Middle.Y)) continue;
+            return lane;
+        }
         if(!crossing)
             foreach(int pad in map.Homelands)
                 foreach(var p in map.MainlandSites(pad))
@@ -1246,10 +1252,19 @@ internal static partial class NetworkChecks
             {
                 var opening=d.View(seat);
                 int hq=Headquarters(opening).Id;
-                Require((opening.Remaining[RidgeLayout.HomeNode(opening.HomePad)]==0)==exhausted &&
-                    !d.Apply(seat,new Directive(Maneuver.Train,hq,(int)Hull.Worker)) &&
-                    !d.Apply(seat,new Directive(Maneuver.Operate,hq,(int)FieldOp.Recover)),
-                    $"Unexpected last purchase or emergency crew for seat {seat}");
+                // An HQ may no longer see the seam after the last scout is lost.
+                // The reported opening allowance is not an extraction balance.
+                int node=RidgeLayout.HomeNode(opening.HomePad);
+                int remaining=d.SeamStock(node);
+                Require((remaining==0)==exhausted && remaining>=0, $"Wrong terminal reserve for seat {seat}");
+                Require(opening.KnownSeam(node) && (opening.Observed(node)
+                        ? opening.Remaining[node]==remaining
+                        : opening.Remaining[node]>0),
+                    $"Unobserved depletion leaked or current reading lost for seat {seat}");
+                bool trained=d.Apply(seat,new Directive(Maneuver.Train,hq,(int)Hull.Worker));
+                bool recovered=d.Apply(seat,new Directive(Maneuver.Operate,hq,(int)FieldOp.Recover));
+                Require(!trained && !recovered,
+                    $"Unexpected last purchase={trained} or emergency crew={recovered} for seat {seat}");
             }
             d.Step();
             Require(d.Winner == RidgeOutcome.Draw && d.Tick == 1, "No-action position still running");
@@ -1268,6 +1283,8 @@ internal static partial class NetworkChecks
             var opening=d.View(seat);
             int node=RidgeLayout.HomeNode(opening.HomePad);
             int hq=Headquarters(opening).Id;
+            int before=d.SeamStock(node);
+            Require(before>=d.Config.Load(false) && opening.KnownSeam(node), "No working home seam for paid recovery");
             Require(d.Winner<0 && opening.Layout.FreePlacement && opening.Stock==d.Config.Price(Hull.Worker) &&
                 d.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission)) &&
                 d.Apply(seat,new Directive(Maneuver.Train,hq,(int)Hull.Worker)), "Affordable worker did not preserve recovery");
@@ -1278,27 +1295,47 @@ internal static partial class NetworkChecks
             Require(d.Winner<0 && d.View(seat).Stock==0 &&
                 d.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node)), "Lost paid worker");
 
-            // Same twenty-second home haul as OpeningDeliveries. A credit
-            // must follow the new worker's return, never the extraction.
-            bool loaded=false;
-            Scenario.Until(d,20*Duel.Rate,()=>
+            // This worker starts at a training exit, not the founding haul slot.
+            // Fix each leg once at dispatch. A turn can consume the remainder of
+            // a movement tick. Waiting or choosing a new path earns no extension.
+            int Travel(Contact hand) => checked(DuelChecks.WorkLegTicks(d,seat,hand) +
+                Math.Max(0,d.OrderedNorth(hand.Id).Length-1));
+            var assigned=Actor(d.View(seat),worker.Id);
+            var pickup=(assigned.TargetX,assigned.TargetY);
+            int load=d.Config.Load(false);
+            Require(assigned.State==Work.Gather && assigned.NodeId==node && assigned.Cargo==0 &&
+                Enumerable.Range(0,RidgeLayout.SlotCount).Any(i=>opening.Layout.PickupAt(node,i)==pickup),
+                "Recovery order missed surveyed pickup");
+            Scenario.Until(d,checked(Travel(assigned)+d.Config.GatherTicks),()=>
             {
                 var v=d.View(seat);
                 var hand=Actor(v,worker.Id);
-                if(hand.Cargo>0)
-                {
-                    Require(hand.State==Work.Return && hand.Cargo==d.Config.Load(false) &&
-                        v.Delivered==0 && v.Stock==0,"Recovery paid in transit");
-                    loaded=true;
-                }
-                return v.Delivered>0;
+                Require(v.Delivered==0 && v.Stock==0 && before-d.SeamStock(node)==hand.Cargo,
+                    "Recovery paid before delivery or lost cargo");
+                return hand.Cargo>0;
+            },$"Recovery pickup failed for seat {seat}, worker {worker.Id}, seam {node}");
+            var loaded=Actor(d.View(seat),worker.Id);
+            var target=(loaded.TargetX,loaded.TargetY);
+            var home=new RidgeSite(Headquarters(opening));
+            Require(loaded.State==Work.Return && loaded.Cargo==load && (loaded.X,loaded.Y)==pickup &&
+                DuelChecks.ReceivingPoints(home).Contains(target),"Invalid recovery pickup or return face");
+            Scenario.Until(d,Travel(loaded),()=>
+            {
+                var v=d.View(seat);
+                if(v.Delivered>0) return true;
+                var hand=Actor(v,worker.Id);
+                Require(hand.State==Work.Return && hand.Cargo==load && v.Stock==0 &&
+                    d.SeamStock(node)==before-load,"Recovery paid in transit or lost its load");
+                return false;
             },$"Recovery delivery failed for seat {seat}, worker {worker.Id}, seam {node}");
             var received=RoundTrip(d.View(seat));
             var returned=Actor(received,worker.Id);
             int rack=opening.Own==Side.Custodians ? d.Config.WorksRelease : 0;
             int expected=(d.Config.Load(false)+rack)*d.Config.RecoveryRate(false)/100;
-            Require(loaded && returned.Cargo==0 && received.Stock==expected && received.Delivered==expected &&
-                received.Remaining[node]==opening.Remaining[node]-d.Config.Load(false) && d.Winner<0,
+            Require((returned.X,returned.Y)==target && returned.Cargo==0 && received.Stock==expected &&
+                received.Delivered==expected && received.Layout.Visible(returned.X,returned.Y,home.X,home.Y) &&
+                d.SeamStock(node)==before-d.Config.Load(false) &&
+                received.SurveyTicks[node]>=0 && received.Remaining[node]==d.SeamStock(node) && d.Winner<0,
                 $"Seat {seat} tick {d.Tick}, expected {expected}, stock {received.Stock}, delivered {received.Delivered}");
             Require(d.Apply(seat,new Directive(Maneuver.Concede)) && d.IsParticipantSeat(d.Winner) && d.Winner!=seat,"No concession");
             foreach(var role in new[]{Hull.Worker,Hull.Lead,Hull.Heavy,Hull.Patrol})
@@ -2849,9 +2886,11 @@ internal static partial class NetworkChecks
 
     // RIDGE_FOCUS keeps the original abbreviated network probes. The suite
     // sets its siege switch and restores recorded controls for regression.
+    internal static IEnumerable<Checks.Family> FocusProbes() => NetworkFamilies(officialOpenings: false);
+
     public static void Run()
     {
-        foreach (var family in NetworkFamilies(officialOpenings: false)) family.Test();
+        foreach (var family in FocusProbes()) family.Test();
     }
 
     // The packet, acknowledgement and retirement steps of one connection
@@ -3007,6 +3046,8 @@ namespace Crossing
                 var worker = game.RidgeAdd(0,Hull.Worker,lane.West);
                 var patient = game.RidgeAdd(0,Hull.Worker,lane.Middle);
                 game.RidgeAdd(1,Hull.Worker,lane.East);
+                if(!game.RepairReach(worker,patient) || !game.RepairReach(worker,patient,planning:true))
+                    throw new InvalidOperationException("Volley repair must start in physical and known service reach.");
                 patient.Health -= 7;
                 game.Recording?.Staged();
                 if (!game.Apply(0, new Directive(Maneuver.Repair, worker.Id, patient.Id)))

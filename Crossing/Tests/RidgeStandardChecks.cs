@@ -283,7 +283,7 @@ namespace Crossing
             return Math.Sqrt(dx*dx+dy*dy)*.001;
         }
 
-        private static IEnumerable<(int X,int Y)> ReceivingPoints(RidgeSite site)
+        internal static IEnumerable<(int X,int Y)> ReceivingPoints(RidgeSite site)
         {
             for(int i=0;i<SlotCount;i++)
             {
@@ -354,7 +354,7 @@ namespace Crossing
         // A displaced HQ can be much farther away. Allow its actual ordered
         // travel once per leg, with no extension on retries.
         private const int OpeningLimit=20*Rate;
-        private static int WorkLegTicks(Duel game,int seat,Contact hand) =>
+        internal static int WorkLegTicks(Duel game,int seat,Contact hand) =>
             OrderedTravelTicks(game,seat,hand.Id,(hand.TargetX,hand.TargetY));
 
         // One real gather for each participant. Check the first load at the instant

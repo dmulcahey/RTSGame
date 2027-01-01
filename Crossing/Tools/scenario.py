@@ -159,6 +159,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
     "FRONTIER": ("DuelChecks.FrontierArea",),
+    "RIDGE_FOCUS": ("NetworkChecks.Run",),
     "ESTUARY": ("Checks.Estuary",),
     "SITING": ("DuelChecks.SiteTrial",),
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.RecordedCrossings",
@@ -175,6 +176,19 @@ def grouped_probes(provider):
     if provider == "RIDGE_MANAGED":
         return ("DuelChecks.RidgeFocus", "DuelChecks.SiteTrial")
     return ("DuelChecks.RidgeFocus",) if provider in FOCUS_PROBE_SUITES else GROUPED_PROBES.get(provider, ())
+
+
+def focused_sessions(catalogue):
+    # One history per completed helper. A cancelled opening, an abandoned
+    # lobby and a refused launch do not produce a completed match.
+    root = "NetworkChecks.Run"
+    counts = catalogue["privateHostFamilies"]["case:public/RIDGE_FOCUS/" + root]["sessions"]
+    if not isinstance(counts, dict) or not counts or any(type(n) is not int or n < 0 for n in counts.values()):
+        raise ValueError("Invalid focused native session counts")
+    children = {root + "." + child: count for child, count in counts.items()}
+    if set(children) != set(catalogue["managedProbeChildren"][root]):
+        raise ValueError("Incomplete focused native session counts")
+    return children
 
 
 def verify_recorded_cases(jobs, catalogue, provider):
@@ -202,7 +216,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
     child_pattern = r"[A-Za-z0-9][A-Za-z0-9_.-]*" if owners_required else r"(?:DuelChecks|RetakeChecks)\.[A-Za-z0-9_]+"
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
-        scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
+        scoped = owner in (*PROJECT_PROBES, "NetworkChecks.Run", "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
                            "DuelChecks.FactionOpponent", "DuelChecks.SiteTrial", "DuelChecks.ActorStateChecks",
                            "DuelChecks.MatchStateChecks",
                            "DuelChecks.Endings")
@@ -232,10 +246,16 @@ def verify_recorded_cases(jobs, catalogue, provider):
     if len(generated_owners)!=len(compiler_rows) or any(job.get("owner")!=generated_owners[key]
                for key,job in zip(observed,jobs,strict=True) if key in generated_owners):
         raise ValueError("Compiler partition actual assertion owner differs")
+    if provider == "RIDGE_FOCUS":
+        hosts = {prefix + name for name, count in focused_sessions(catalogue).items() if count}
+        if (not hosts or not hosts <= expected.keys() or any(
+                job.get("hostEvidence") is not (key in hosts) or job.get("resource") != "native"
+                for job, key in zip(jobs, observed, strict=True))):
+            raise ValueError("Missing or substituted focused native recording owner")
     if (not expected or len(observed) != len(expected) or set(observed) != expected.keys()
             or len({key.casefold() for key in expected}) != len(expected)
             or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)
-            or (owners_required or provider == "FRONTIER") and any(
+            or (owners_required or provider in ("FRONTIER", "RIDGE_FOCUS")) and any(
                 job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
         raise ValueError("Recorded scenario cases differ from the checkout inventory")
 
@@ -2511,6 +2531,12 @@ def family_host_evidence(folder, job, declarations, status=0):
                 path.parent.name == "completed" and path.suffix in (".rcm", ".rcmc") for path in files)
                 or not required and files):
             raise ValueError("Missing or unexpected private-host family evidence")
+        if not status and job.get("suite") == "RIDGE_FOCUS":
+            counts = focused_sessions(runner.read(PROJECT / SCENARIO_SOURCE_INDEX))
+            count = counts.get(job["key"].removeprefix("RIDGE_FOCUS."), 0)
+            if (required != bool(count) or len(files) != count or
+                    any(p.parent.name != "completed" or p.suffix not in (".rcm", ".rcmc") for p in files)):
+                raise ValueError("Missing or unexpected focused host session")
         if not status and job.get("suite") == "FRONTIER":
             # Two distinct host roots are required, one fogged and one open.
             paired = job["key"] == "FRONTIER.NetworkChecks.Frontier"
@@ -2826,9 +2852,9 @@ def case_process(records, runtime, *, frozen_root=None, runtime_parent=None):
 
 
 def family_host_policy(suite):
-    # Standard host capture owns both Frontier sessions. Other native
-    # family suites rotate and publish their own isolated histories.
-    return "Host" if suite == "FRONTIER" else "PrivateHost"
+    # Ordinary host capture follows each launched helper. RecordedPair
+    # owns and publishes its separate private rotations.
+    return "Host" if suite in ("FRONTIER", "RIDGE_FOCUS") else "PrivateHost"
 
 
 def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment=None):

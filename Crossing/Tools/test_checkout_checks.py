@@ -1059,20 +1059,20 @@ class Dispatch(unittest.TestCase):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         items = deepcopy(catalogue["inventory"])
         for provider in ("SITING", "RIDGE_FOCUS", "RIDGE_MANAGED", "BOARD_LIBRARY"):
-            items[provider]["localFamilies"] = provider in ("RIDGE_MANAGED", "SITING", "BOARD_LIBRARY")
+            items[provider]["localFamilies"] = provider in ("RIDGE_MANAGED", "SITING", "BOARD_LIBRARY", "RIDGE_FOCUS")
         coverage = checkout.managed_dispatch_coverage(catalogue, items, [])
         routes = coverage["routes"]
         direct = "RIDGE_MANAGED.DuelChecks.SiteTrial"
         leaf = direct + ".CompactCrossing"
         site = "SITING.DuelChecks.SiteTrial"
         site_leaf = site + ".FreeReservations.Held"
-        aggregates = ("RIDGE_FOCUS.DuelChecks.SiteTrial",
-                      "RIDGE_FOCUS.DuelChecks.ReachChecks")
+        focused = ("RIDGE_FOCUS.DuelChecks.SiteTrial", "RIDGE_FOCUS.DuelChecks.ReachChecks")
+        aggregates = ("ARCHIVE_ASYNC.DuelChecks.ArchiveAsyncChecks", "EVENT_BATCH.EventBatchChecks.Run")
 
         def owner(key):
             return routes["case:public/" + key.replace(".", "/", 1)]
 
-        saved = {key: ("named-situation",) for key in (leaf, site_leaf, *aggregates)}
+        saved = {key: ("named-situation",) for key in (leaf, site_leaf, *focused, *aggregates)}
         wrong = ("SITING.DuelChecks.ReachChecks", "BOARD_LIBRARY.DuelChecks.CarryingChecks",
                  "ridge_focus.DuelChecks.SiteTrial")
         saved.update({key: ("unclaimed",) for key in wrong})
@@ -1098,10 +1098,13 @@ class Dispatch(unittest.TestCase):
         self.assertCountEqual(owner(site)["cataloguedSelectors"], [site + "." + name for name in expected])
         self.assertNotIn("cataloguedAggregateOwner", owner(site))
         self.assertNotIn("cataloguedAggregateOwner", owner(direct))
+        for key in focused:
+            self.assertEqual(owner(key)["cataloguedSelectors"], [key])
+            self.assertNotIn("cataloguedAggregateOwner", owner(key))
         for key in aggregates:
             self.assertEqual(owner(key)["cataloguedAggregateOwner"], key)
             self.assertEqual(owner(key)["cataloguedSelectors"], [])
-        for key in (leaf, site_leaf, *aggregates):
+        for key in (leaf, site_leaf, *focused, *aggregates):
             route = owner({leaf: direct, site_leaf: site}.get(key, key))
             self.assertEqual(route["savedSituations"], {key: ("named-situation",)})
             self.assertEqual(route["scenarioInputs"], {key: {

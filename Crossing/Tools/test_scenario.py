@@ -1794,6 +1794,26 @@ class Batches(unittest.TestCase):
         self.assertIsNone(scenario.restore_part(refused, archive, job, row, proof, "prior"))
         self.assertFalse(refused.exists())
 
+    def test_ridge_focus_uses_the_local_network_children_and_real_recording_owners(self):
+        source = json.loads(Path(scenario.__file__).with_name("checkout_inventory.json").read_text())
+        suite = "RIDGE_FOCUS"
+        self.assertEqual(scenario.family_host_policy(suite), "Host")
+        leaf = ["Checks.Estuary", "DuelChecks.SiteTrial", "DuelChecks.ReachChecks", "DuelChecks.RidgeFocus"]
+        native = ["PresetLimits", "Frontier", "LiveCrossings", "CoastHost", "RoleHost", "Ridge",
+                  "RidgeRematch", "FirstAdmission", "StalledReader"]
+        cases = [dict(suite=suite, resource="native", key=suite + "." + name, owner=name, hostEvidence=False)
+                 for name in leaf]
+        cases += [dict(suite=suite, resource="native", key=suite + ".NetworkChecks.Run." + name,
+                       owner="NetworkChecks.Run", hostEvidence=name in native)
+                  for name in ["Transport", "Volley", "RidgeAdmission", *native]]
+        scenario.verify_recorded_cases(cases[::-1], source, suite)
+        for bad in (cases[1:], cases + [cases[1]], [*cases[:-1], dict(cases[-1], hostEvidence=False)],
+                    [*cases[:-1], dict(cases[-1], owner="NetworkChecks.Frontier")],
+                    [*cases[:-1], dict(cases[-1], key=suite + ".NetworkChecks.Run.OpeningAvailability")],
+                    [*cases[:-1], dict(cases[-1], resource="managed")]):
+            with self.assertRaises(ValueError):
+                scenario.verify_recorded_cases(bad, source, suite)
+
     def test_frontier_keeps_the_fog_and_open_histories_together(self):
         job = dict(key="FRONTIER.NetworkChecks.Frontier", suite="FRONTIER", hostEvidence=True, privateHost=True)
         declarations = []
@@ -1807,6 +1827,14 @@ class Batches(unittest.TestCase):
             if n == "a":
                 with self.assertRaisesRegex(ValueError, "Frontier host pair"):
                     scenario.family_host_evidence(self.root, job, declarations)
+                focus = dict(job, suite="RIDGE_FOCUS", key="RIDGE_FOCUS.NetworkChecks.Run.LiveCrossings")
+                with self.assertRaisesRegex(ValueError, "focused host session"):
+                    scenario.family_host_evidence(self.root, focus, declarations)
+        self.assertEqual(len(scenario.family_host_evidence(self.root, focus, declarations)), 2)
+        for name in ("CoastHost", "RidgeRematch"):
+            with self.assertRaisesRegex(ValueError, "focused host session"):
+                scenario.family_host_evidence(self.root, dict(focus, key="RIDGE_FOCUS.NetworkChecks.Run." + name),
+                                              declarations)
         self.assertEqual(len(scenario.family_host_evidence(self.root, job, declarations)), 2)
         same_host = history.parent.parent.parent / ("host-" + "a" * 32) / "completed" / history.name
         history.rename(same_host)
