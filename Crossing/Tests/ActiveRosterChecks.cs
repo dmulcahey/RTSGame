@@ -379,9 +379,14 @@ namespace Crossing
             // before the reinforcements arrive. Keep any existing assignments.
             if(maneuvers)
                 foreach(var u in units)
-                    if(u.Kind==Hull.Worker && u.State==Work.Idle && !Apply(u.Seat,
-                        new Directive(Maneuver.Gather,u.Id,RidgeLayout.HomeNode(homePads[u.Seat]),flags:OrderFlags.Direct)))
-                        throw new InvalidOperationException($"Rejected opening harvest for worker {u.Id}.");
+                {
+                    if(u.Kind!=Hull.Worker || u.State!=Work.Idle) continue;
+                    int home=RidgeLayout.HomeNode(homePads[u.Seat]);
+                    var gather=new Directive(Maneuver.Gather,u.Id,home,flags:OrderFlags.Direct);
+                    if(!Apply(u.Seat,gather,out var result))
+                        throw new InvalidOperationException($"Rejected opening harvest for worker {u.Id}, seat {u.Seat} " +
+                            $"at ({u.MapX},{u.MapY}) on {BoardCode}, node {home}, tick {Tick}: {result.Stage}/{result.Reason}.");
+                }
 
             var marches=new List<(int Seat,Directive Order)>(missing);
             // The AI shares failed search goals across a seat. An island
@@ -2332,7 +2337,11 @@ namespace Crossing
         private static void CheckRenewalRoster(int active,int seats)
         {
             const int ticks=2*RenewalWindow;
-            var history=RenewalRoster(active,seats,ticks,out var bytes,out var reference);
+            // Replay the live renewal interval from its occupied opening. A fresh
+            // private deposit draw need not admit all five simultaneous claims.
+            byte[]? recorded=active==ActiveRosterColumnSize/2 && seats==RidgeCapacity.Participants
+                ? Scenario.Situation.ReadHostInput(Scenario.Situation.RenewalHalfEightRecipe).Bytes : null;
+            var history=RenewalRoster(active,seats,ticks,out var bytes,out var reference,openingBytes:recorded);
             FreshRenewal(bytes,active);
             RejectRecording(()=>RidgeWatchWorkload.Read(bytes,active,seats,ticks),"renewals as computer-only play");
             var opening=history.Fork(history.StartTick,0);

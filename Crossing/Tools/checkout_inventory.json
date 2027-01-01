@@ -347,6 +347,18 @@
         "source.json"
       ]
     },
+    "renewal-half-eight": {
+      "renewal-half-eight": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ACTIVE_ROSTER.RenewalHalf.8": {
+      "renewal-half-eight": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "ACTIVE_ROSTER.HarvestJourney.8": {
       "harvest-eight-retarget": [
         "original.rcm",

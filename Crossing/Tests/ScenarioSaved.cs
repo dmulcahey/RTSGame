@@ -20,6 +20,9 @@ namespace Crossing
     {
         internal sealed partial class Situation
         {
+            internal const string RenewalHalfEightRecipe = "renewal-half-eight";
+            private const string RenewalHalfEightCase = "ACTIVE_ROSTER.RenewalHalf.8";
+
             // Authoring and the expensive prefix proof are explicit operations.
             // Ordinary cases restore independent copies with the production reader.
             private sealed record Recipe(Type Shape, Func<(Duel Game, object Values)> Author,
@@ -661,6 +664,11 @@ namespace Crossing
                 recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
                     "Eight-seat Watch before the first pursuit and paid harvest orders",
                     DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
+                recipes.Add(RenewalHalfEightRecipe, Define(
+                    () => AuthorRecordedCut<RenewalHalfEightInputs>(RenewalHalfEightRecipe, RenewalHalfEightCase,
+                        AuthorRenewalHalfEight),
+                    "Original staged 256-mobile eight-seat renewal through its last owner input and final tick",
+                    AtRenewalHalfEightCut, historyInputs:2613, verifyHistory:VerifyRenewalHalfEightHistory));
                 recipes.Add(DuelChecks.FactionScoutLookoutRecipe, Define(
                     () => AuthorRecordedCut<DuelChecks.FactionScoutLookoutInputs>(DuelChecks.FactionScoutLookoutRecipe,
                         "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch", AuthorScoutLookout),
@@ -788,6 +796,35 @@ namespace Crossing
                 var pair = author(history);
                 Register(pair.Game, pair.Game.Continue(history), id, pair.Game.CheckpointTerrain);
                 return pair;
+            }
+
+            private sealed record RenewalHalfEightInputs(int Active, int Seats, int Steps);
+            private static readonly RenewalHalfEightInputs RenewalHalfEight = new(256, 8, 160);
+
+            private static (Duel Game, RenewalHalfEightInputs Inputs) AuthorRenewalHalfEight(RecordedMatch history)
+            {
+                var game = history.Fork(history.EndTick, history.InputCount);
+                return (game, RenewalHalfEight);
+            }
+
+            private static bool AtRenewalHalfEightCut(Duel game, RenewalHalfEightInputs inputs) =>
+                inputs == RenewalHalfEight && game.Tick == 1 + inputs.Steps && game.StagedSource &&
+                game.CanWatch && !game.Solo && game.AllActiveSeatsReady && game.CheckpointTerrain.HasPrivateDeposits &&
+                game.Participants.SameAs(new RidgeRoster(MatchFixtures.People(inputs.Seats))) &&
+                game.Config.Capacity == RidgeWatchWorkload.MobileAt(inputs.Active, inputs.Seats, 0);
+
+            private static void VerifyRenewalHalfEightHistory(Duel game, RecordedMatch history)
+            {
+                RecordedCut(RenewalHalfEightRecipe, RenewalHalfEightCase, history);
+                if (!history.StagedAtStart || history.StartTick != 1 || history.Marks[0].Applied != 0 ||
+                    history.EndTick != game.Tick || history.Seed != ScenarioRules.DefaultSeed ||
+                    history.Timeline.Knowledge.WindowBytes == 0 ||
+                    history.Inputs.Count(input => input.Origin == InputOrigin.Decision) != 24 ||
+                    history.Inputs.Count(input => input.Origin == InputOrigin.Controller) != 89 ||
+                    history.Inputs.Count(input => input.Origin == InputOrigin.Player && input.Accepted &&
+                        input.Order.Action == Maneuver.March) != 2500 ||
+                    history.Inputs.First(input => input.Origin == InputOrigin.Player).Tick != 81)
+                    throw new InvalidDataException("Changed staged eight-seat renewal origin, authority or input history.");
             }
 
             private static RecordedMatch HarvestRetargetSource()

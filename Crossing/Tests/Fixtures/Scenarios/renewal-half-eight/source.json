@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "renewal-half-eight",
+  "selector": "ACTIVE_ROSTER.RenewalHalf.8",
+  "seed": 68231,
+  "through": 161,
+  "applied": 2613,
+  "archiveSha256": "F3D15CEAF2EDF8F613A4E33AEEF9335A2CAFA951EEFF7AB9C4A9AF247C6E1A55"
+}
