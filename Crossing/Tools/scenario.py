@@ -597,6 +597,14 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                     raise
                 raise CaseWallTimeout(error.cmd, error.timeout, error.output, error.stderr) from error
             return lease["result"]
+    except isolation.SlotWaitExpired as exc:
+        if (not lease and timing is not None
+                and type(exc.elapsed) in (int, float) and math.isfinite(exc.elapsed) and exc.elapsed >= 0):
+            elapsed_s = round(exc.elapsed, 4)
+            if type(exc.wait) in (int, float) and math.isfinite(exc.wait) and elapsed_s < exc.wait <= exc.elapsed:
+                elapsed_s = exc.elapsed
+            timing.update(queue_s=elapsed_s, run_s=0)
+        raise
     finally:
         if timing is not None:
             timing.update({k: lease[k] for k in ("queue_s", "started_s", "ended_s", "run_s") if k in lease})
@@ -2908,6 +2916,12 @@ def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
 def verify_case_evidence(folder, row):
     if type(row.get("status")) is not int or type(row.get("pass_lines")) is not int:
         raise ValueError("Invalid case status or assertion count")
+    if "slotWaitExpired" in row:
+        family = "tickets" in row
+        if (row["status"] != 1 or "wallTimeout" in row
+                or not isolation.valid_wait_expired(row["slotWaitExpired"], resource=None if family else "native")
+                or not family and (row["pass_lines"] or row.get("recorded") or "caseMetrics" in row)):
+            raise ValueError("Invalid or passing slot wait expiry")
     hosts = []
     check_case_log(folder / "output.log", row, hosts=hosts)
     if "tickets" not in row and (not row["status"] or "simulation" in row or "outcome" in row):
@@ -3001,7 +3015,8 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
         data["coverage"] = coverage
     if first_failure is not None:
         data["firstFailure"] = first_failure
-    for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase", "hostEvidenceInvalid"):
+    for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase", "hostEvidenceInvalid",
+                "slotWaitExpired"):
         if key in row:
             data[key] = row[key]
     if (data.get("lastKnown") is not None and evidence is not None and Path(evidence).name == "output.log"
@@ -3060,8 +3075,9 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     if automatic(args) and opts.allow_native:
         args.extend(["--allow-native", "1"])
     native = case_uses_host(args, names, fragment)
+    purpose = getattr(opts, "purpose", "local")
     host_options = {}
-    if fragment and getattr(opts, "purpose", "local") == "local" and native:
+    if fragment and purpose == "local" and native:
         owner = names[row["args"][1]]
         if (not getattr(opts, "allow_native", False) or owner["recording"] != family_host_policy(row["args"][1])
                 or owner["execution"] != "native" or owner.get("localFamilies") is not True
@@ -3072,6 +3088,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     started = time.monotonic()
     timing = {}
     wall_timeout = False
+    wait_expired = None
     with log.open("xb") as stream:
         try:
             # The case operates only on frozen inputs. Holding an execution
@@ -3082,7 +3099,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                     raise ValueError("Inputs changed before the case")
                 try:
                     code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
-                                  purpose=getattr(opts, "purpose", "local"), fragment=fragment,
+                                  purpose=purpose, fragment=fragment,
                                   env=env, stdout=stream, stderr=subprocess.STDOUT, **host_options)
                 except CaseWallTimeout:
                     # The child is retired. Verify the same input boundary as
@@ -3090,22 +3107,41 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                     code = 124
                     wall_timeout = True
                     stream.write(f"\nERROR check exceeded {opts.timeout:g}s wall bound.\n".encode())
+                except isolation.SlotWaitExpired as exc:
+                    expected_resource = fragment["resource"] if fragment else "native"
+                    info = (None if purpose != "local" or timing.get("started_s") is not None
+                            else isolation.queued_wait_expired(exc, resource=expected_resource))
+                    if info is None:
+                        raise
+                    # Scheduler admission wait expired before starting the case.
+                    # Still verify frozen inputs on exit before continuing other local work.
+                    code = 1
+                    wait_expired = info
+                    stream.write(f"\nERROR {exc}\n".encode())
                 if args[0] == "regress" and case_inputs(row["args"]) != regression_bundle_inputs(row):
                     raise ValueError("Inputs changed during the case")
-        except (OSError, ValueError, SystemExit) as exc:
-            if wall_timeout or fragment or getattr(opts, "purpose", "local") == "official" or (
-                    isinstance(exc, SystemExit) and not isinstance(exc.code, str)):
+        except (OSError, ValueError) as exc:
+            if wall_timeout or wait_expired is not None or fragment or purpose == "official":
                 raise
             code = 1
             stream.write(f"\nERROR {exc}\n".encode())
-    return finish_case(row, folder, args, native, fragment, code, started, timing, wall_timeout=wall_timeout)
+    return finish_case(row, folder, args, native, fragment, code, started, timing,
+                       wall_timeout=wall_timeout, wait_expired=wait_expired)
 
 
-def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False):
+def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False, wait_expired=None):
+    if wait_expired is not None:
+        expected_resource = fragment.get("resource") if isinstance(fragment, dict) else "native" if fragment is None else None
+        if (expected_resource is None
+                or type(wall_timeout) is not bool or wall_timeout or type(code) is not int or code != 1
+                or not isolation.valid_wait_expired(wait_expired, resource=expected_resource)):
+            raise ValueError("Invalid slot wait expiry outcome")
     log = folder / "output.log"
     hosts = []
     claims = {}
     evidence, errors, tail = case_log(log, hosts=hosts, claims=claims)
+    if wait_expired is not None and (evidence["pass_lines"] or evidence["recorded"] or "caseMetrics" in evidence):
+        raise ValueError("Unexpected execution evidence for slot wait expiry")
     if not code and not fragment:
         try:
             require_direct_result(args, claims)
@@ -3158,6 +3194,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
         if wall_timeout:
             result["wallTimeout"] = True
+        if wait_expired is not None:
+            result["slotWaitExpired"] = wait_expired
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
     elif args[0] == "suite":
@@ -3173,7 +3211,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
             result["outcome"] = {k: state[k] for k in ("first", "last", "final", "history", "assertions", "evidence")}
     if result["status"]:
         result["lastKnown"] = last_case_state(folder / "records")
-        case_update(result, "timed-out" if wall_timeout else "failed",
+        state = "timed-out" if wall_timeout else "blocked" if wait_expired is not None else "failed"
+        case_update(result, state,
                     case_folder(Path(), row, fragment) / "output.log", case=key)
     return CaseCompletion(result["status"], native, result)
 
@@ -3386,7 +3425,7 @@ def joined_family(item, jobs, completed):
     if failure := next((r for r in results if r["status"]), None):
         merged.update(status=failure["status"], error=failure["error"],
                       bundles=[path for r in results for path in r.get("bundles", [])])
-        for field in ("lastKnown", "primaryFailure"):
+        for field in ("lastKnown", "primaryFailure", "slotWaitExpired"):
             if field in failure:
                 merged[field] = failure[field]
         merged["diagnosticCase"] = next(job["key"] for job, result in zip(jobs, results, strict=True)
@@ -3403,6 +3442,8 @@ def joined_family(item, jobs, completed):
         for ticket, result in zip(merged["tickets"], results, strict=True):
             if not ticket["status"]:
                 ticket["simulation"] = result["simulation"]
+            elif "slotWaitExpired" in result:
+                ticket["slotWaitExpired"] = result["slotWaitExpired"]
     for ticket, result in zip(merged["tickets"], results, strict=True):
         if "reused" in result:
             ticket["reused"] = result["reused"]
@@ -3518,10 +3559,16 @@ def verify_families(folder, jobs, result):
                 or row["ticket"] != ticket or result["args"] != ["suite", job["suite"]]
                 or type(row["status"]) is not int or row["status"] and not result["status"]):
             raise ValueError("Substituted check family")
+        if "slotWaitExpired" in row and (
+                row["status"] != 1
+                or not isolation.valid_wait_expired(row["slotWaitExpired"], resource=job.get("resource"))):
+            raise ValueError("Invalid or passing check family slot wait expiry")
         part = folder / "parts" / key / "output.log"
         hosts = []
         report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts,
                                         reach_samples=reach)
+        if "slotWaitExpired" in row and (report["pass_lines"] or report["recorded"] or "caseMetrics" in report):
+            raise ValueError("Unexpected execution evidence for check family slot wait expiry")
         metrics.extend(report.get("caseMetrics", ()))
         private = job.get("privateHost") is True
         if private and result.get("native") is not True:
@@ -3542,6 +3589,9 @@ def verify_families(folder, jobs, result):
             raise ValueError("Unexpected partial evidence")
         if assertions != result["assertions"][key]:
             raise ValueError("Changed check family assertions")
+    if "slotWaitExpired" in result and not any(
+            ticket.get("slotWaitExpired") == result["slotWaitExpired"] for ticket in receipts):
+        raise ValueError("Unowned check family slot wait expiry")
     if reach is not None:
         from feature_evidence import verify_reach_corpus
         verify_reach_corpus(reach)
@@ -3752,7 +3802,13 @@ def stop_submissions(result, *, official=False):
     else:
         row = checked_completion(result)
         code = row["status"] if official or "ticket" in row else 0
-        if not official and (code == 1 and row.get("failedCase") or code == 124 and row.get("wallTimeout") is True):
+        if not official and (
+                code == 1 and row.get("failedCase")
+                or code == 124 and row.get("wallTimeout") is True
+                or code == 1 and not row.get("wallTimeout")
+                and type(row.get("pass_lines")) is int and row["pass_lines"] == 0
+                and not row.get("recorded")
+                and isolation.valid_wait_expired(row.get("slotWaitExpired"))):
             return False
     if not code:
         return False
@@ -4039,7 +4095,10 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
                     status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
                     log = receipt.parent / row["key"] / "output.log"
                     diagnostic = row.get("primaryFailure", {})
+                    wait_expired = row.get("slotWaitExpired")
                     summary = (diagnostic.get("assertion") or diagnostic.get("message") or diagnostic.get("reason")
+                               or (f"Slot wait expired ({wait_expired['resource']}: {wait_expired['reason']})"
+                                   if isolation.valid_wait_expired(wait_expired) else None)
                                or ("Wall timeout" if row["status"] == 124 else f"Status {row['status']}"))
                     print(f"First failure {row['key']}: {summary}\n{log}", file=sys.stderr)
                 prefix += 1

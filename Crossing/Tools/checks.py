@@ -1105,6 +1105,7 @@ class Check:
     provider_sha256: str | None = None
     provider_cases: list | None = None
     scoped_python: bool = False
+    purpose: str = "local"
 
     @property
     def writes_project(self):
@@ -1214,6 +1215,7 @@ def execute(check, *, schedule=None, settled=None):
                 return [(check.name, 1, check.log, {}, reason)]
         receipt = None
         report = None
+        error = None
         try:
             with admission(check, work) as receipt:
                 if check.diagnostic_proof is not None:
@@ -1253,13 +1255,23 @@ def execute(check, *, schedule=None, settled=None):
                     verify_examples(work / "examples", complete=True)
                 if receipt is not None:
                     receipt["result"] = code
+        except isolation.SlotWaitExpired as exc:
+            info = (None if receipt is not None or check.purpose != "local" or check.resource is None
+                    else isolation.queued_wait_expired(exc, resource=check.resource))
+            if info is None:
+                raise
+            # Unstarted slot expiry is a blocked failure (status 1), never a runtime wall timeout (124).
+            error = f"ERROR: {exc}"
+            stream.write(f"{error}\n".encode())
+            receipt = dict(queue_s=info["elapsed_s"], run_s=0, slotWaitExpired=info)
+            code = 1
         except subprocess.TimeoutExpired:
             stream.write(b"\nCheck exceeded its wall limit.\n")
             code = 124
     timing = dict(receipt or {})
     if report is not None:
         timing["python"] = report
-    return [(check.name, code, check.log, timing, None)]
+    return [(check.name, code, check.log, timing, error)]
 
 
 def first_error(log):
@@ -1500,10 +1512,20 @@ def submit_job(item):
     return ProviderCompletion(rows[0][1], rows)
 
 
-def provider_rows(result):
+def provider_rows(result, resource=None):
     if (not isinstance(result, ProviderCompletion) or type(result.status) is not int
             or len(result.rows) != 1 or type(result.rows[0][1]) is not int or result.rows[0][1] != result.status):
         raise ValueError("Missing or substituted provider exit status")
+    timing = result.rows[0][3]
+    if isinstance(timing, dict) and "slotWaitExpired" in timing:
+        expired = timing["slotWaitExpired"]
+        if (resource is None or result.status != 1
+                or type(timing.get("run_s")) not in (int, float) or timing["run_s"] != 0
+                or type(timing.get("queue_s")) not in (int, float) or not math.isfinite(timing["queue_s"])
+                or "python" in timing
+                or not isolation.valid_wait_expired(expired, resource=resource)
+                or timing["queue_s"] != expired["elapsed_s"]):
+            raise ValueError("Invalid or passing provider slot wait expiry")
     return result.rows
 
 
@@ -1523,7 +1545,7 @@ def mixed(requested, providers, cases, limit, *, official=False):
         for index, result in submissions.completed(submit_job, providers, min(len(providers), width)):
             if type(index) is not int or not 0 <= index < len(providers):
                 raise ValueError("Unexpected provider index")
-            yield providers[index], provider_rows(result)
+            yield providers[index], provider_rows(result, providers[index].resource)
         return
     pending, ready = deque(cases), deque(providers)
     submitted = []
@@ -1556,7 +1578,7 @@ def mixed(requested, providers, cases, limit, *, official=False):
             active -= 1
             stopped = scenario.stop_submissions(result, official=official) or stopped
         else:
-            rows = provider_rows(result)
+            rows = provider_rows(result, key.resource)
             if key.writes_project:
                 writing = False
             if official:
@@ -1588,6 +1610,10 @@ def execute_plan(opts, plan, out, order, keys, results):
                 raise ValueError(f"Invalid status or missing evidence for {key}")
             row = dict(status=code, evidence=str(evidence), log=log)
             row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s", "nested", "python") if k in timing})
+            if provider_log is not None and "slotWaitExpired" in timing:
+                row["slotWaitExpired"] = timing["slotWaitExpired"]
+            elif provider_log is None and "slotWaitExpired" in accepted[key]:
+                row["slotWaitExpired"] = accepted[key]["slotWaitExpired"]
             if key in ("diagnostic-build", "scenario-examples"):
                 row["nested"] = list(nested_leases(evidence))
             if code:
@@ -1610,7 +1636,7 @@ def execute_plan(opts, plan, out, order, keys, results):
         return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait,
                      diagnostic_proof if name == "scorecard" else None, provider_sha256=source,
                      provider_cases=plan.get("pythonCases", {}).get(name),
-                     scoped_python=name in plan.get("scopedPython", ()))
+                     scoped_python=name in plan.get("scopedPython", ()), purpose=opts.purpose)
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
     deferred_index = len(providers) + 1
@@ -1697,7 +1723,7 @@ def execute_plan(opts, plan, out, order, keys, results):
         raise ValueError("Official checks failed. Remaining checks were not run.")
     for i, spec in enumerate(deferred(opts, out, selected, results, diagnostic_proof), deferred_index):
         job = task(i + int(prepare_worker and spec[0] != "scenario-examples"), spec)
-        record([job.name], execute(job), provider_log=job.log)
+        record([job.name], provider_rows(submit_job(job), job.resource), provider_log=job.log)
     if set(results) != set(order):
         raise ValueError("Mandatory checks were not dispatched")
 

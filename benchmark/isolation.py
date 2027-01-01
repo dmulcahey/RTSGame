@@ -573,7 +573,7 @@ def _admit(state, job, lease, receipt):
         prior = [item for item in prior if item.get('trial') == trial]
         active = [item for item in active if item.get('trial') == trial]
     if any(item['resource'] in EXCLUSIVE or item.get('trial') and not trial for item in active + prior):
-        return 'exclusive request ahead'
+        return _QueuedWait('exclusive request ahead')
     if resource in COST:
         # Only a solitary compiler or light check can use partial readings.
         # Retry a cached partial sample under this launcher's permissions
@@ -596,7 +596,7 @@ def _admit(state, job, lease, receipt):
                 relation = ('same' if item['project'][0] == job['project'][0] else
                             'ancestor' if item['project'][0] in job['project'] else 'descendant')
                 receipt['waiting_on'] = _reservation_context(item, relation, resource, data, active)
-                return 'project in use'
+                return _QueuedWait('project in use')
         active = [item for item in active if item['resource'] != 'maintenance']
         # Respect the first eligible peer. A waiter that cannot enter its
         # project (e.g. preflight behind its Editor) must not occupy every
@@ -608,7 +608,7 @@ def _admit(state, job, lease, receipt):
             if trial or not any(_overlap(item['project'], earlier['project'])
                                 for earlier in active + prior[:i]):
                 receipt['waiting_on'] = _reservation_context(item, 'class', resource, data, active)
-                return 'earlier request for this class'
+                return _QueuedWait('earlier request for this class')
         reduction = state.get('reduction', 0)
         slower = 0 if trial else state.get('rates', {}).get(resource, {}).get('reduction', 0)
         limit = max(1, job['limit'] >> max(reduction, slower))
@@ -623,11 +623,11 @@ def _admit(state, job, lease, receipt):
         if game_slot and not _player_room(data, hardware()):
             return room_reason
         if sum(item['resource'] == resource for item in active) >= limit:
-            return CLASS_LIMIT
+            return _QueuedWait(CLASS_LIMIT)
         host = hardware()
         tests = sum(item['resource'] in TEST_CLASSES for item in active)
         if resource in TEST_CLASSES and tests >= host_slot_ceiling(host):
-            return TEST_LIMIT
+            return _QueuedWait(TEST_LIMIT)
         if not _fit(active, prior, job['cost'], host, reduction):
             return 'aggregate CPU, memory or GPU budget'
         # The first eligible request can start on a quiet queue. A cheaper
@@ -650,7 +650,7 @@ def _admit(state, job, lease, receipt):
     try:
         fcntl.flock(lease, lock | fcntl.LOCK_NB)
     except BlockingIOError:
-        return 'measurement lock in use'
+        return _QueuedWait('measurement lock in use')
     if resource in COST:
         job['admitted_sample'] = state['sampled']
     job['active'] = True
@@ -770,11 +770,67 @@ def _same_project(project, job, source):
         raise SystemExit('Isolation project replaced while queued')
 
 
-def _remaining(receipt, started, wait):
+class _QueuedWait(str):
+    """Typed refusal from _admit for genuine queued scheduler contention."""
+
+
+def _restore_wait_expired(resource, elapsed, reason, wait, queued, state):
+    exc = SlotWaitExpired(resource, elapsed, reason, wait=wait, queued=queued)
+    exc.__dict__.update(state)
+    return exc
+
+
+class SlotWaitExpired(SystemExit):
+    """Typed scheduler slot admission wait expiry. Subclasses SystemExit for CLI compatibility."""
+
+    def __init__(self, resource, elapsed, reason, *, wait=None, queued=False):
+        if type(queued) is not bool:
+            raise TypeError('queued must be a bool')
+        self.resource = resource
+        self.elapsed = elapsed
+        self.reason = str(reason)
+        self.wait = wait
+        self.queued = queued
+        super().__init__(f'{resource} wait expired after {elapsed:.3f}s ({self.reason}).')
+
+    def __reduce__(self):
+        return (_restore_wait_expired,
+                (self.resource, self.elapsed, self.reason, self.wait, self.queued, dict(self.__dict__)))
+
+
+def valid_wait_expired(info, *, resource=None):
+    """Authoritative validator for serialized queued slot-wait expiry metadata."""
+    return (isinstance(info, dict) and set(info) == {'resource', 'reason', 'elapsed_s', 'wait_s'}
+            and type(info['resource']) is str and info['resource'] in COST
+            and (resource is None or info['resource'] == resource)
+            and type(info['reason']) is str and bool(info['reason'])
+            and type(info['elapsed_s']) in (int, float) and math.isfinite(info['elapsed_s'])
+            and type(info['wait_s']) in (int, float) and math.isfinite(info['wait_s'])
+            and info['elapsed_s'] >= info['wait_s'] >= 0)
+
+
+def queued_wait_expired(exc, *, resource=None):
+    """Serialize a typed queued SlotWaitExpired for local continuation, or return None."""
+    if (not isinstance(exc, SlotWaitExpired) or exc.queued is not True
+            or type(exc.elapsed) not in (int, float) or not math.isfinite(exc.elapsed)
+            or type(exc.wait) not in (int, float) or not math.isfinite(exc.wait)
+            or exc.elapsed < exc.wait):
+        return None
+    elapsed_s = round(exc.elapsed, 4)
+    if elapsed_s < exc.wait:
+        elapsed_s = exc.elapsed
+    info = dict(resource=exc.resource, reason=exc.reason,
+                elapsed_s=elapsed_s, wait_s=exc.wait)
+    return info if valid_wait_expired(info, resource=resource) else None
+
+
+def _remaining(receipt, started, wait, *, queued=False):
     now = time.monotonic()
+    elapsed = now - started
     left = started + wait - now
     if left <= 0:
-        raise SystemExit(f'{receipt["resource"]} wait expired after {now - started:.3f}s ({receipt["reason"]}).')
+        raise SlotWaitExpired(receipt['resource'], elapsed, receipt['reason'],
+                              wait=wait, queued=queued)
     return left
 
 
@@ -865,6 +921,8 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                 pending = None
                 disk_wait = 0
                 delay = .2
+                queued_wait = False
+                functional_wait = resource in COST and not trial and not landscape and not live_desk
                 while True:
                     try:
                         stack.enter_context(_workspace(source.path if source else project, job, receipt, pending))
@@ -896,7 +954,7 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                     with _registry() as state:
                         # A wakeup or registry lock can consume the entire remainder.
                         if contended:
-                            _remaining(receipt, started, wait)
+                            _remaining(receipt, started, wait, queued=queued_wait)
                         if pin is None:
                             pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
                             fcntl.flock(pin, fcntl.LOCK_EX)
@@ -920,19 +978,21 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
                     receipt['queue_s'] = round(time.monotonic() - started, 4)
                     if not reason:
                         break
-                    receipt['reason'] = reason
+                    receipt['reason'] = str(reason)
+                    queued_wait = functional_wait and isinstance(reason, _QueuedWait)
                     contended = live_desk or resource in COST and not trial
                     peers = desk_owners or ()
                     if contended and reason in (CLASS_LIMIT, TEST_LIMIT):
                         classes = TEST_CLASSES if reason == TEST_LIMIT else (resource,)
                         peers = [item['lease'] for item in state['jobs']
                                  if item['active'] and item['resource'] in classes]
-                    _pause(receipt, min(4 if desk_owners else .20, _remaining(receipt, started, wait)), peers)
+                    _pause(receipt, min(4 if desk_owners else .20,
+                                        _remaining(receipt, started, wait, queued=queued_wait)), peers)
                 _same_project(project, job, source)
                 # A successful sensor pass can itself be late. Unwind the lease
                 # before publishing credentials or starting the command clock.
                 if contended:
-                    _remaining(receipt, started, wait)
+                    _remaining(receipt, started, wait, queued=queued_wait)
                 begin = time.monotonic()
                 receipt.update(reason='admitted', result=0, started_s=begin)
                 os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -2520,6 +2521,183 @@ class Batches(unittest.TestCase):
                 launch.assert_called_once()
                 self.assertFalse((out / later[1]["key"]).exists())
 
+        def tamper_on_wait_expiry(resource, wait, project=None, **_):
+            frozen = project / relative
+            frozen.chmod(0o600)
+            frozen.write_bytes(b"changed while waiting")
+            raise scenario.isolation.SlotWaitExpired("native", 600.003, "exclusive request ahead", wait=600, queued=True)
+
+        tamper_out = self.root / "wait-tamper"
+        tamper_out.mkdir()
+        with patch.object(scenario, "PROJECT", checkout), \
+                patch.object(scenario.isolation, "slot", side_effect=tamper_on_wait_expiry):
+            with self.assertRaisesRegex(ValueError, "Changed frozen inputs"):
+                scenario.run_case(None, row, tamper_out, opts, self.names, runtime=runtime, fragment=job)
+
+    def test_local_slot_wait_expiry_preserves_siblings_and_fails_closed(self):
+        isolation = scenario.isolation
+        exc = isolation.SlotWaitExpired("native", 600.003, "exclusive request ahead", wait=600, queued=True)
+        exc.add_note("worker traceback")
+        self.assertIsInstance(exc, SystemExit)
+        self.assertEqual(exc.code, "native wait expired after 600.003s (exclusive request ahead).")
+        restored = pickle.loads(pickle.dumps(exc))
+        self.assertEqual((type(restored), restored.resource, restored.elapsed, restored.reason, restored.wait,
+                          restored.queued, restored.code, restored.__notes__),
+                         (isolation.SlotWaitExpired, "native", 600.003, "exclusive request ahead", 600,
+                          True, exc.code, ["worker traceback"]))
+        with self.assertRaises(TypeError):
+            isolation.SlotWaitExpired("native", 1.0, "exclusive request ahead", wait=0, queued=1)
+        with self.assertRaises(isolation.SlotWaitExpired) as default_wait:
+            isolation._remaining(dict(resource="native", reason="exclusive request ahead"), time.monotonic() - 1, 0)
+        self.assertFalse(default_wait.exception.queued)
+        # Rounding down cannot push a real expiry below its deadline; elapsed < wait is rejected.
+        sub_ms = isolation.SlotWaitExpired("native", 600.00004, "exclusive request ahead", wait=600.00004, queued=True)
+        self.assertEqual(isolation.queued_wait_expired(sub_ms, resource="native")["elapsed_s"], 600.00004)
+        self.assertIsNone(isolation.queued_wait_expired(
+            isolation.SlotWaitExpired("native", 0.1, "exclusive request ahead", wait=600, queued=True), resource="native"))
+
+        project = self.root / "slot-project"
+        project.mkdir()
+        host = dict(cpu_count=8, memory_mib=65536)
+        quiet = dict(ready=True, degraded=False, pressure_level=1, cpu_busy_pct=10, memory_free_pct=80, used_mib=8192,
+                     compressed_growth_mib_s=0, swap_growth_mib_s=0, disk_busy_pct=0, gpu_busy_pct=0)
+        for mode, resource, sensor, blocker_res, expected_queued, expected_reason in (
+                ("exclusive-ahead", "native", quiet, "measure", True, "exclusive request ahead"),
+                ("memory-pressure", "native", dict(quiet, pressure_level=2), None, False, "memory pressure"),
+                ("cpu-headroom", "native", dict(quiet, cpu_busy_pct=85), "native", False, "waiting for CPU headroom"),
+                ("budget", "native", quiet, "budget", False, "aggregate CPU, memory or GPU budget"),
+                ("measure", "measure", quiet, "native", False, "draining earlier work")):
+            with self.subTest(mode=mode), patch.object(isolation, "ROOT", project), \
+                    patch.object(isolation, "LOCK", self.root / f"lock-{mode}"), \
+                    patch.object(isolation, "hardware", return_value=host), \
+                    patch.object(isolation, "sample", return_value=sensor), \
+                    patch.object(isolation, "preflight"), \
+                    patch.object(isolation, "_workspace", return_value=nullcontext()), \
+                    redirect_stderr(io.StringIO()):
+                with tempfile.NamedTemporaryFile(dir=isolation._directory(), prefix="lease-", delete=False) as pin:
+                    fcntl.flock(pin, fcntl.LOCK_EX)
+                    if blocker_res is not None:
+                        cost = [0, host["memory_mib"], 0] if blocker_res == "budget" else [0, 0, 0]
+                        with isolation._registry() as state:
+                            state["jobs"].append(dict(resource="native" if blocker_res == "budget" else blocker_res,
+                                                      active=True, pid=os.getpid(), ticket="0" * 48,
+                                                      lease=Path(pin.name).name, project=[None], cost=cost))
+                    with self.assertRaises(isolation.SlotWaitExpired) as raised:
+                        with isolation._slot(resource, 0, None if resource == "measure" else project):
+                            self.fail("Expected wait expiry")
+                    self.assertEqual((raised.exception.resource, raised.exception.reason, raised.exception.wait,
+                                      raised.exception.queued), (resource, expected_reason, 0, expected_queued))
+
+        # Local mixed siblings (fragmented M + independent unfragmented N) continue on queued expiry.
+        opts = Namespace(purpose="local", timeout=5, wait=600, jobs=2, allow_native=0)
+        names = {**self.names, "N": dict(entry("N"), recording="ExplicitRecorder")}
+        m_row, n_row = dict(key="M", args=["suite", "M"], inputs={}), dict(key="N", args=["suite", "N"], inputs={})
+        jobs = [dict(key=f"M.{n}", suite="M", ticket=f"{i:064X}", command=["--suite-jobs", "M"],
+                     resource="native", openings=False) for i, n in enumerate(("blocked", "running", "pending"), 1)]
+        expected_info = dict(resource="native", reason="exclusive request ahead", elapsed_s=600.003, wait_s=600)
+        real_invoke = scenario.invoke
+        for expire_target in ("M.blocked", "N"):
+            out = self.root / f"mixed-{expire_target}"
+            out.mkdir()
+            calls = []
+            def tracked(dll, args, native, timeout, wait, *, fragment=None, **kwargs):
+                calls.append(fragment["key"] if fragment else args[1])
+                return real_invoke(dll, args, native, timeout, wait, fragment=fragment, **kwargs)
+            def slot_for(resource, wait, project=None, **_):
+                if calls[-1] == expire_target:
+                    raise isolation.SlotWaitExpired(resource, 600.003, "exclusive request ahead", wait=wait, queued=True)
+                return nullcontext(dict(resource=resource, queue_s=0.1, run_s=0.2, started_s=1.0, ended_s=1.2,
+                                        pressure={"degraded": False}))
+            def command(argv, *, stdout, **_):
+                key = calls[-1]
+                tail = f"FAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {argv[-1]}\n" if key.startswith("M.") else ""
+                stdout.write(f"PASS {key}\n{tail}".encode())
+                return Namespace(returncode=0)
+            def scheduler(fn, take, width):
+                q, idx = [x for _ in range(width) if (x := take()) is not None], 0
+                while q:
+                    yield idx, fn(q.pop(0))
+                    idx += 1
+                    while len(q) < width and (nxt := take()) is not None:
+                        q.append(nxt)
+            cases = [(0, (None, m_row, out, opts, names, {}, m_row["args"], jobs)),
+                     (1, (None, n_row, out, opts, names, {}, n_row["args"]))]
+            with self.subTest(expire_target=expire_target), patch.object(scenario.submissions, "completed", scheduler), \
+                    patch.object(scenario, "invoke", side_effect=tracked), \
+                    patch.object(scenario.isolation, "slot", side_effect=slot_for), \
+                    patch.object(scenario.runner, "command", side_effect=command), patch("builtins.print") as printed:
+                settled = dict(scenario.run_families(cases, lambda ready: scenario.direct_cases(ready, 2)))
+            m_res, n_res = settled[0], settled[1]
+            scenario.verify_settled_case(out / "M", jobs, m_res.row)
+            scenario.verify_settled_case(out / "N", None, n_res.row)
+            blocked_row = m_res.row if expire_target == "M.blocked" else n_res.row
+            self.assertEqual((m_res.status, n_res.status), (1, 0) if expire_target == "M.blocked" else (0, 1))
+            self.assertEqual(blocked_row["slotWaitExpired"], expected_info)
+            self.assertNotIn("wallTimeout", blocked_row)
+            self.assertEqual([(e["status"], e["slotWaitExpired"]) for e in status_events(printed)
+                              if e["case"] == expire_target and e["state"] == "blocked"], [(1, expected_info)])
+
+        # Adverse controls: official, non-queued, cancellations, unsafe/monitor, prose-only, malformed/boolean/elapsed<wait.
+        job = jobs[0]
+        for label, purpose, error in (
+                ("official", "official", exc),
+                ("memory-pressure", "local", isolation.SlotWaitExpired("native", 600.003, "memory pressure", wait=600, queued=False)),
+                ("cpu-headroom", "local", isolation.SlotWaitExpired("native", 600.003, "waiting for CPU headroom", wait=600, queued=False)),
+                ("elapsed-short", "local", isolation.SlotWaitExpired("native", 0.1, "exclusive request ahead", wait=600, queued=True)),
+                ("measure", "local", isolation.SlotWaitExpired("measure", 600.003, "exclusive request ahead", wait=600, queued=True)),
+                ("mismatched-res", "local", isolation.SlotWaitExpired("light", 600.003, "exclusive request ahead", wait=600, queued=True)),
+                ("sigterm", "local", SystemExit(143)), ("sigint", "local", KeyboardInterrupt()),
+                ("unsafe", "local", SystemExit("Unsafe isolation file")),
+                ("counters", "local", SystemExit("native requires full host counters (CPU unavailable).")),
+                ("replaced", "local", SystemExit("Isolation project replaced while queued")),
+                ("monitor", "local", RuntimeError("Player memory stop: player exceeded its memory reservation"))):
+            for fragment in (job, None):
+                out = self.root / f"adverse-{label}-{int(fragment is not None)}"
+                out.mkdir()
+                with self.subTest(label=label, fragment=bool(fragment)), patch.object(scenario.isolation, "slot", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        scenario.run_case(None, m_row, out, Namespace(purpose=purpose, timeout=5, wait=600),
+                                          self.names, fragment=fragment)
+
+        prose_dir = self.root / "prose"
+        prose_dir.mkdir()
+        (prose_dir / "output.log").write_text("ERROR native wait expired after 600.003s (exclusive request ahead).\n")
+        with patch("builtins.print"):
+            prose = scenario.finish_case(m_row, prose_dir, m_row["args"], False, job, 1, time.monotonic(), {})
+            typed = scenario.finish_case(m_row, prose_dir, m_row["args"], False, job, 1, time.monotonic(), {},
+                                         wait_expired=expected_info)
+        self.assertTrue(scenario.stop_submissions(prose))
+        self.assertFalse(scenario.stop_submissions(typed))
+        self.assertTrue(scenario.stop_submissions(typed, official=True))
+        for bad_row in (dict(typed.row, wallTimeout=True), dict(typed.row, pass_lines=False)):
+            self.assertTrue(scenario.stop_submissions(completion(bad_row)))
+        with self.assertRaisesRegex(RuntimeError, "status 124"):
+            scenario.stop_submissions(completion(dict(typed.row, status=124)))
+        for bad_info in (True, {}, dict(expected_info, resource="measure"), dict(expected_info, resource="light"),
+                         dict(expected_info, reason=""), dict(expected_info, elapsed_s=0.1),
+                         dict(expected_info, elapsed_s=True), dict(expected_info, wait_s=False),
+                         dict(expected_info, elapsed_s=float("inf"))):
+            self.assertFalse(isolation.valid_wait_expired(bad_info, resource="native"))
+            with self.assertRaisesRegex(ValueError, "slot wait expiry"):
+                scenario.verify_case_evidence(prose_dir, dict(typed.row, slotWaitExpired=bad_info))
+        for bad_status, bad_wall in ((0, False), (124, False), (1, True)):
+            with self.assertRaisesRegex(ValueError, "slot wait expiry"):
+                scenario.finish_case(m_row, prose_dir, m_row["args"], False, job, bad_status, time.monotonic(), {},
+                                     wall_timeout=bad_wall, wait_expired=expected_info)
+        forged_dir = self.root / "forged-family"
+        part = forged_dir / "parts" / job["key"]
+        part.mkdir(parents=True)
+        part_log = part / "output.log"
+        part_log.write_text(f"PASS {job['key']}\nFAMILY {job['key']} passed elapsed_us=1\nSTAGE verified {job['key']} {job['ticket']}\n")
+        forged_row = dict(m_row, status=0, pass_lines=1, native=False, recorded=[], log=scenario.digest(part_log),
+                          assertions={job["key"]: scenario.fingerprint([f"PASS {job['key']}"])},
+                          tickets=[dict(ticket=job["ticket"], log=scenario.digest(part_log), status=0, slotWaitExpired=expected_info)])
+        with self.assertRaisesRegex(ValueError, "slot wait expiry"):
+            scenario.verify_families(forged_dir, [job], forged_row)
+        with self.assertRaisesRegex(ValueError, "slot wait expiry"):
+            scenario.verify_case_evidence(part, dict(m_row, status=0, pass_lines=1, native=False, recorded=[],
+                                                     log=scenario.digest(part_log), slotWaitExpired=expected_info))
+
     def test_local_family_retry_restores_verified_siblings_and_reconciles_loss(self):
         project = self.root / "Crossing"
         dll = project / "Tests/bin/Checks.dll"
@@ -2579,6 +2757,12 @@ class Batches(unittest.TestCase):
             if mode.startswith("failed") and key == "M.B":
                 stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
                 return 3
+            if mode == "wait-expired" and key == "M.B":
+                exc = scenario.isolation.SlotWaitExpired(
+                    "native", 600.003, "exclusive request ahead", wait=rest[1], queued=True)
+                if kwargs.get("timing") is not None:
+                    kwargs["timing"].update(queue_s=round(exc.elapsed, 4), run_s=0)
+                raise exc
             if private and fragment["hostEvidence"]:
                 failed = mode in ("bad-host-bytes", "missing-host-companion")
                 name = "host-" + "2"*32
@@ -2666,6 +2850,7 @@ class Batches(unittest.TestCase):
         _, control = batch("fresh")
         baseline = scenario.reference(control, target)[1][0]
         for initial, retry, expected in (("failed", "resume-failed", ["M.B"]),
+                                         ("wait-expired", "resume-wait-expired", ["M.B"]),
                                          ("failed-stale", "resume-stale", ["M.A", "M.B"]),
                                          ("failed-log", "resume-log", ["M.B", "M.C"]),
                                          ("failed-build", "resume-build", ["M.A", "M.B", "M.C"]),
@@ -2686,7 +2871,12 @@ class Batches(unittest.TestCase):
                         scenario.reference(receipt, target)
                 else:
                     self.assertEqual(batch(initial)[0], 1)
-                    self.assertEqual(scenario.reference(receipt, target)[1][0]["status"], 3)
+                    settled = scenario.reference(receipt, target)[1][0]
+                    self.assertEqual(settled["status"], 1 if initial == "wait-expired" else 3)
+                    if initial == "wait-expired":
+                        self.assertEqual(settled["slotWaitExpired"]["reason"], "exclusive request ahead")
+                        self.assertEqual(settled["tickets"][1]["slotWaitExpired"], settled["slotWaitExpired"])
+                        self.assertEqual([t["status"] for t in settled["tickets"]], [0, 1, 0])
                 if initial == "failed-stale":
                     (receipt.parent / "M/parts/M.A/records/simulator/completed/history.rcm").write_bytes(b"changed")
                 if initial == "failed-log":

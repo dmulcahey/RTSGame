@@ -2235,6 +2235,116 @@ while not (Path(root) / other).is_file():
                     if initial != "failed":
                         self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
 
+    def test_local_provider_slot_wait_expiry_continues_siblings_and_keeps_gates(self):
+        isolation = checks.isolation
+        queued = isolation.SlotWaitExpired("light", 600.003, "exclusive request ahead", wait=600.0, queued=True)
+        expected = dict(resource="light", reason="exclusive request ahead", elapsed_s=600.003, wait_s=600.0)
+
+        def slot_for(resource, wait, project=None):
+            if project is not None and project.name in ("blocked", "check-001"):
+                raise queued
+            return nullcontext(dict(queue_s=0.1, run_s=0.2))
+
+        def run_cmd(argv, *, stdout, **_):
+            stdout.write(b"PASS sibling\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+        # 1. Local non-admission provider expiry continues sibling providers and suite cases in mixed().
+        blocked_job = checks.Check("blocked.sh", ["true"], "light", self.root / "blocked.log", self.root, 10, 600.0)
+        sibling_job = checks.Check("sibling.sh", ["true"], "light", self.root / "sibling.log", self.root, 10, 600.0)
+        suite_done = checks.scenario.CaseCompletion(0, False, dict(status=0, native=False))
+        def run_mixed(fn, take, width):
+            q, idx = [x for _ in range(width) if (x := take()) is not None], 0
+            while q:
+                yield idx, fn(q.pop(0))
+                idx += 1
+                while len(q) < width and (nxt := take()) is not None:
+                    q.append(nxt)
+        with patch.object(checks.isolation, "slot", side_effect=slot_for), \
+                patch.object(checks.runner, "command", side_effect=run_cmd), \
+                patch.object(checks.scenario, "submit", return_value=suite_done), \
+                patch.object(checks.submissions, "width", return_value=2), \
+                patch.object(checks.submissions, "completed", run_mixed):
+            yielded = list(checks.mixed(2, [blocked_job, sibling_job], [(0, "suite")], 1))
+        self.assertEqual([k for k, _ in yielded if isinstance(k, checks.Check)], [blocked_job, sibling_job])
+        outcomes = {k.name if isinstance(k, checks.Check) else k: v for k, v in yielded}
+        self.assertEqual(set(outcomes), {"blocked.sh", "sibling.sh", 0})
+        self.assertEqual((outcomes["blocked.sh"][0][1], outcomes["sibling.sh"][0][1], outcomes[0].status), (1, 0, 0))
+        self.assertEqual(outcomes["blocked.sh"][0][3], dict(queue_s=600.003, run_s=0, slotWaitExpired=expected))
+
+        # 2. Admission provider expiry (including the new adapter guard) records typed failure and blocks late checks.
+        project = self.root / "checkout/Crossing"
+        adapters = "Tools/test_generate_semantic_adapters.py"
+        (project / adapters).parent.mkdir(parents=True)
+        (project / adapters).write_text("# adapter guard\n")
+        (project / "Rules").mkdir()
+        (project / "Rules/RidgeScale.json").write_text("{}")
+        adm_out = self.root / "admission-blocked"
+        adm_plan = dict(selected=[adapters, "catalogue", "late.sh"],
+                        inventory={adapters: dict(provider="python"), "catalogue": dict(provider="control"),
+                                   "late.sh": dict(provider="shell")})
+        with patch.object(checks, "PROJECT", project), patch.object(checks.isolation, "slot", side_effect=slot_for), \
+                patch.object(checks.runner, "command", side_effect=run_cmd), \
+                patch.object(checks.submissions, "width", return_value=2), \
+                patch.object(checks.submissions, "completed",
+                             side_effect=lambda fn, jobs, w: [(i, fn(job)) for i, job in enumerate(jobs)]), \
+                patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, f"Admission failed: {adapters}"):
+                checks.dispatch(checks.options(["targeted", "--jobs", "2", "--out", str(adm_out), "--wait", "600"]), adm_plan)
+        adm_results = checks.runner.read(adm_out / "results.json")
+        self.assertEqual(list(adm_results), [adapters, "catalogue"])
+        self.assertEqual((adm_results[adapters]["status"], adm_results[adapters]["queue_s"],
+                          adm_results[adapters]["run_s"], adm_results[adapters]["slotWaitExpired"]),
+                         (1, 600.003, 0, expected))
+        self.assertEqual(checks.runner.read(adm_out / "summary.json")["missing"], ["late.sh"])
+
+        # 3. Official, measure, resource=None, mismatched/short/non-queued/started-slot, cancellation, unsafe,
+        #    and malformed/unbound/resource-less ProviderCompletion controls all fail closed.
+        for label, resource, purpose, error, after_admit in (
+                ("official", "light", "official", queued, False),
+                ("measure", "measure", "local",
+                 isolation.SlotWaitExpired("measure", 600.003, "exclusive request ahead", wait=600.0, queued=True), False),
+                ("self-scheduled", None, "local", queued, True),
+                ("mismatched-res", "managed", "local", queued, False),
+                ("elapsed-short", "light", "local",
+                 isolation.SlotWaitExpired("light", 0.1, "exclusive request ahead", wait=600.0, queued=True), False),
+                ("memory-pressure", "light", "local",
+                 isolation.SlotWaitExpired("light", 600.003, "memory pressure", wait=600.0, queued=False), False),
+                ("started-slot", "light", "local", queued, True),
+                ("sigterm", "light", "local", SystemExit(143), False),
+                ("sigint", "light", "local", KeyboardInterrupt(), False),
+                ("unsafe", "light", "local", SystemExit("Unsafe isolation file"), False)):
+            job = checks.Check(label, ["true"], resource, self.root / f"adverse-{label}.log", self.root, 10, 600.0, purpose=purpose)
+            slot_kwargs = dict(return_value=nullcontext({})) if after_admit else dict(side_effect=error)
+            cmd_kwargs = dict(side_effect=error) if after_admit else dict(return_value=subprocess.CompletedProcess(["true"], 0))
+            with self.subTest(label=label), patch.object(checks.isolation, "measurement_sessions", return_value=[]), \
+                    patch.object(checks.isolation, "slot", **slot_kwargs), \
+                    patch.object(checks.runner, "command", **cmd_kwargs) as cmd:
+                with self.assertRaises(type(error)):
+                    checks.execute(job)
+                if not after_admit:
+                    cmd.assert_not_called()
+
+        valid_timing = dict(queue_s=600.003, run_s=0, slotWaitExpired=expected)
+        self.assertEqual(len(checks.provider_rows(
+            checks.ProviderCompletion(1, [("a.sh", 1, blocked_job.log, valid_timing, "ERROR")]), "light")), 1)
+        for resource, status, timing in (
+                (None, 1, valid_timing),
+                ("light", 0, valid_timing), ("light", 124, valid_timing),
+                ("light", 1, dict(valid_timing, run_s=0.1)), ("light", 1, dict(valid_timing, run_s=False)),
+                ("light", 1, dict(valid_timing, queue_s=0.0)), ("light", 1, dict(valid_timing, queue_s=True)),
+                ("light", 1, {k: v for k, v in valid_timing.items() if k != "queue_s"}),
+                ("light", 1, dict(valid_timing, python={"provider": "a"})),
+                ("light", 1, dict(valid_timing, slotWaitExpired=dict(expected, elapsed_s=0.1))),
+                ("light", 1, dict(valid_timing, slotWaitExpired=dict(expected, resource="native"))),
+                ("light", 1, dict(valid_timing, slotWaitExpired=dict(expected, elapsed_s=True))),
+                ("light", 1, dict(valid_timing, slotWaitExpired=dict(expected, wait_s=False)))):
+            with self.subTest(resource=resource, status=status, timing=timing):
+                with self.assertRaisesRegex(ValueError, "slot wait expiry"):
+                    checks.provider_rows(
+                        checks.ProviderCompletion(status, [("a.sh", status, blocked_job.log, timing, "ERROR")]),
+                        resource)
+
     def test_mixed_dispatch_uses_owned_worker_completions(self):
         # Replay the single LAYOUT line from its real managed witness. The
         # fixture substitutes the launcher and transports, not the dispatch,
