@@ -83,9 +83,8 @@ internal sealed class DrillCase
         }, run.reproduce);
         // Publish only after the original check returned and each history
         // replayed from its stored bytes. Like drill-recovery, this goes to the
-        // owning family or direct managed suite. The stdio families own their
-        // transport observations.
-        if (!host) Scenario.ObserveOutcome("drill-case/" + Key(name), new { Recordings = recordings });
+        // owning family or direct managed suite, including stdio CheckLink families.
+        Scenario.ObserveOutcome("drill-case/" + Key(name), new { Recordings = recordings });
     }
 
     // Observation names are machine keys. Each recording keeps the actual

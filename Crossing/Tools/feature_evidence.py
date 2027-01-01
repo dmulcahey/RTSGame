@@ -413,7 +413,7 @@ DRILL_CHILD_PREFIX = "drill-case/"
 
 
 def drill_child_name(title):
-    """Observation name for a managed DrillCase.Check: DrillCase.Key of its title.
+    """Observation name for a DrillCase.Check: DrillCase.Key of its title.
     The actual title remains in each recording's Case."""
     return DRILL_CHILD_PREFIX + re.sub(r"[^A-Za-z0-9_./-]", "-", title)
 
@@ -1018,6 +1018,21 @@ def drill_fingerprint(value):
     return type(value) is str and re.fullmatch(r"[0-9A-F]{64}", value) is not None
 
 
+def verify_drill_recording(selector, row, title, *, North=drill_passage, Speed=positive_int,
+                           Spacing=positive_int, Orders=nonnegative_int, Refused=nonnegative_int,
+                           Staged=nonnegative_int, Generation=positive_int, Tick=nonnegative_int,
+                           Digest=drill_digest):
+    reason = f"Missing, repeated or unverified Drill child history for {selector}"
+    verify_probe_facts(row, selector, Case=title, Fingerprint=drill_fingerprint,
+                       North=North, Speed=Speed, Spacing=Spacing,
+                       Operations=positive_int, Marks=row.get("Operations"), Orders=Orders,
+                       Refused=Refused, Staged=Staged, Generation=Generation,
+                       Tick=Tick, Digest=Digest, ReplayGeneration=row.get("Generation"),
+                       ReplayTick=row.get("Tick"), ReplayDigest=row.get("Digest"))
+    # The opening mark carries neither an order nor a staged edit.
+    require(row["Orders"] + row["Refused"] + row["Staged"] < row["Marks"], reason)
+
+
 def verify_drill_managed(selector, observations):
     """Each managed DrillCase.Check reports its replayed stored histories, then the recovery."""
     expected = tuple(DRILL_MANAGED_CHILDREN.values())
@@ -1031,16 +1046,8 @@ def verify_drill_managed(selector, observations):
         recordings = facts["Recordings"]
         require(len(recordings) == histories and all(type(row) is dict for row in recordings), reason)
         for row in recordings:
-            verify_probe_facts(row, selector, Case=title, Fingerprint=drill_fingerprint,
-                               North=settings.get("North", drill_passage), Speed=settings.get("Speed", positive_int),
-                               Spacing=settings.get("Spacing", positive_int),
-                               Operations=positive_int, Marks=row.get("Operations"), Orders=nonnegative_int,
-                               Refused=nonnegative_int, Staged=nonnegative_int, Generation=positive_int,
-                               Tick=nonnegative_int, Digest=drill_digest, ReplayGeneration=row.get("Generation"),
-                               ReplayTick=row.get("Tick"), ReplayDigest=row.get("Digest"))
-            # The opening mark carries neither an order nor a staged edit.
-            require(row["Orders"] + row["Refused"] + row["Staged"] < row["Marks"] and
-                    row["Fingerprint"] not in fingerprints, reason)
+            verify_drill_recording(selector, row, title, **settings)
+            require(row["Fingerprint"] not in fingerprints, reason)
             fingerprints.add(row["Fingerprint"])
     rescue = children[-1]["Recordings"]
     require(any((row["Tick"], row["Digest"]) == (recovery["Tick"], recovery["Digest"]) for row in rescue),
@@ -1065,15 +1072,17 @@ def verify_drill_pipe(selector, observations):
 
 
 def verify_drill_link(selector, observations):
-    pause, refusals, hidden, contact, supersession, replay, closed = probe_observations(
+    passage = DRILL_LINK_CASES[selector]
+    title = f"CheckLink {passage}"
+    pause, refusals, hidden, contact, supersession, replay, closed, stored = probe_observations(
         observations, selector, "drill-link-pause", "drill-link-refusals", "drill-link-hidden",
-        "drill-link-contact", "drill-link-supersession", "drill-link-replay", "drill-link-exit")
+        "drill-link-contact", "drill-link-supersession", "drill-link-replay", "drill-link-exit",
+        drill_child_name(title))
     verify_probe_facts(pause, selector, Ready=True, Paused=True, Tick=positive_int,
                        LastVerifiedTick=pause.get("Tick"), Accepted=1, Acknowledgments=1,
                        ReplicaDigest=drill_digest, OfflineDigest=pause.get("ReplicaDigest"))
     verify_probe_facts(refusals, selector, Rejected=4, Accepted=1, Acknowledgments=1)
     verify_probe_facts(hidden, selector, KnownDown=False, WarningCount=0)
-    passage = DRILL_LINK_CASES[selector]
     verify_probe_facts(contact, selector, Passage=passage, KnownDown=True,
                        Holding=0 if passage == "Safe" else positive_int)
     verify_probe_facts(supersession, selector, BeaconInside=12, UnitX=int)
@@ -1085,6 +1094,14 @@ def verify_drill_link(selector, observations):
     require(supersession["UnitX"] < -10000 and replay["Verified"] > replay["Accepted"],
             f"Missing superseding movement or replay checkpoint for {selector}")
     verify_probe_facts(closed, selector, Exited=True, Ready=False)
+    verify_probe_facts(stored, selector, Recordings=list)
+    recordings = stored["Recordings"]
+    require(len(recordings) == 1 and type(recordings[0]) is dict,
+            f"Missing, repeated or unverified Drill child history for {selector}")
+    verify_drill_recording(selector, recordings[0], title, North=passage,
+                           Orders=replay["Accepted"], Refused=replay["Rejected"], Staged=0,
+                           Generation=replay["Generation"], Tick=replay["OfflineTick"],
+                           Digest=replay["ReplayDigest"])
     return {"passage": passage}
 
 

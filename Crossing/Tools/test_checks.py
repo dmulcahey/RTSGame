@@ -1,4 +1,5 @@
 """Dispatch contracts with disposable external modules and the real test loader."""
+import hashlib
 import json
 from io import StringIO
 import os
@@ -117,9 +118,9 @@ def family_fixture_timing(case):
 
 def drill_observations(case):
     from feature_evidence import DRILL_LINK_CASES
+    from test_feature_evidence import drill_link_observations, drill_managed_observations
 
     if case == "DRILL.Managed":
-        from test_feature_evidence import drill_managed_observations
         return drill_managed_observations()
     if case == "DRILL.CheckPipeBoundary":
         refused = dict(ExitCode=3, HasReply=False)
@@ -128,20 +129,42 @@ def drill_observations(case):
         return [("previous-hello", refused), ("missing-rules", refused),
                 ("truncated-frame-length", opened), ("truncated-frame-body", opened),
                 ("truncated-encoded-order", opened), ("fresh-clean-eof", dict(opened, ExitCode=0))]
+    return drill_link_observations(DRILL_LINK_CASES[case])
 
-    passage = DRILL_LINK_CASES[case]
-    return [
-        ("drill-link-pause", dict(Ready=True, Paused=True, Tick=2, LastVerifiedTick=2, Accepted=1,
-                                 Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
-        ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
-        ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
-        ("drill-link-contact", dict(Passage=passage, KnownDown=True, Holding=0 if passage == "Safe" else 12)),
-        ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
-        ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
-                                  Acknowledgments=490, ReplayTick=0, OfflineTick=0,
-                                  ReplayDigest=46, OfflineDigest=46)),
-        ("drill-link-exit", dict(Exited=True, Ready=False)),
-    ]
+
+def encode_drill_recording(recording, *, stdio, tick_offset=0):
+    body = json.dumps(dict(
+        Version=1, Revision=1, Protocol=0x31475243, Rate=60, FingerprintEvery=15,
+        Case=recording["Case"], StdioReference=stdio,
+        Initial=dict(north=recording["North"], speed=recording["Speed"], spacing=recording["Spacing"]),
+        Marks=[dict(Generation=recording["Generation"], Tick=recording["Tick"] + tick_offset,
+                    Digest=recording["Digest"], Order=None, Staged=None)],
+    )).encode("utf-8")
+    digest = hashlib.sha256(body)
+    return body + digest.digest(), digest.hexdigest().upper()
+
+
+def write_drill_histories(records_dir, observations, *, stdio, tick_offset=0, prefix="exercise"):
+    from feature_evidence import DRILL_CHILD_PREFIX
+
+    folder = records_dir / "drill/completed"
+    folder.mkdir(parents=True, exist_ok=True)
+    bound, recorded, paths = [], [], []
+    for name, facts in observations:
+        if not name.startswith(DRILL_CHILD_PREFIX):
+            bound.append((name, facts))
+            continue
+        entries = []
+        for entry in facts["Recordings"]:
+            raw, fp = encode_drill_recording(entry, stdio=stdio, tick_offset=tick_offset)
+            path = folder / f"{prefix}-{len(paths):02d}.drill"
+            path.write_bytes(raw)
+            paths.append(path)
+            entries.append(dict(entry, Fingerprint=fp))
+        staged = sum(1 for entry in entries if entry["Staged"] > 0)
+        recorded.append(f"RECORDED {entries[0]['Case']} {len(entries)} verified, {staged} staged")
+        bound.append((name, dict(facts, Recordings=entries)))
+    return bound, recorded, paths
 
 
 class ProviderInventory(unittest.TestCase):
@@ -3198,7 +3221,7 @@ class StageDefaults(unittest.TestCase):
         import os
         import signal
         from types import SimpleNamespace
-        from feature_evidence import DRILL_CASES, LAYOUT_CASES
+        from feature_evidence import DRILL_CASES, DRILL_LINK_CASES, LAYOUT_CASES
 
         scenario = checks.scenario
         self.addCleanup(os.umask, os.umask(0o077))
@@ -3345,7 +3368,18 @@ class StageDefaults(unittest.TestCase):
                         log.write(("SCENARIO_OBSERVATION " + json.dumps(observation) + "\n"
                                    "SCENARIO_TIMING " + json.dumps(metric) + "\n").encode())
                     elif key in DRILL_CASES:
-                        for name, facts in drill_observations(key):
+                        observations = drill_observations(key)
+                        recorded_lines = []
+                        if key == "DRILL.Managed" or key in DRILL_LINK_CASES:
+                            observations, recorded_lines, drill_paths = write_drill_histories(
+                                Path(env["CROSSING_RECORD_DIR"]), observations, stdio=key in DRILL_LINK_CASES)
+                            if fault == "substituted-drill-managed" and key == "DRILL.Managed":
+                                drill_paths[1].write_bytes(drill_paths[0].read_bytes())
+                            if fault == "substituted-drill-link" and key == "DRILL.CheckLink.Safe":
+                                forged, _ = encode_drill_recording(
+                                    observations[-1][1]["Recordings"][0], stdio=True, tick_offset=9)
+                                drill_paths[0].write_bytes(forged)
+                        for name, facts in observations:
                             if fault == "missing-drill-recovery" and name == "drill-recovery":
                                 continue
                             if fault == "invalid-drill-pipe" and name == "previous-hello":
@@ -3354,6 +3388,8 @@ class StageDefaults(unittest.TestCase):
                                 facts = dict(facts, Passage="Unknown")
                             observed = dict(Schema=1, CaseId=key, Name=name, Facts=facts)
                             log.write(("SCENARIO_OBSERVATION " + json.dumps(observed) + "\n").encode())
+                        for line in recorded_lines:
+                            log.write((line + "\n").encode())
                         log.write(("SCENARIO_TIMING " + json.dumps(family_fixture_timing(key)) + "\n").encode())
                     name = key.removeprefix("SCALE_OPENING.") if packet else key
                     log.write(f"PASS {name}\nFAMILY {key} passed elapsed_us=12\n".encode())
@@ -3389,6 +3425,14 @@ class StageDefaults(unittest.TestCase):
                 if fault == "corrupt" and isinstance(completion, scenario.OpeningCompletion):
                     log = Path(completion.cases[0].row["output"])
                     (log.parent / "records/simulator/completed/history.rcm").write_bytes(b"changed after replay")
+                if (fault == "corrupt-drill-link" and isinstance(completion, scenario.CaseCompletion)
+                        and item[-1]["key"] == "DRILL.CheckLink.Safe"):
+                    folder = Path(completion.row["output"]).parent
+                    target = next((folder / "records/drill/completed").glob("*.drill"))
+                    raw = target.read_bytes()
+                    target.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+                    completion.row["simulation"] = scenario.simulation(
+                        folder, completion.row["native"], completion.row["recorded"])
                 yield index, completion
                 if fault == "duplicate":
                     yield index, completion
@@ -3416,6 +3460,9 @@ class StageDefaults(unittest.TestCase):
                   "missing-drill-recovery": r"Missing, repeated or substituted observations for DRILL\.Managed",
                   "invalid-drill-pipe": r"Invalid HasReply observation for DRILL\.CheckPipeBoundary",
                   "wrong-drill-passage": r"Invalid Passage observation for DRILL\.CheckLink\.Closed",
+                  "substituted-drill-managed": r"Missing, extra or substituted drill recordings for DRILL\.Managed",
+                  "substituted-drill-link": r"Missing, extra or substituted drill recordings for DRILL\.CheckLink\.Safe",
+                  "corrupt-drill-link": "Corrupt drill recording body or trailer",
                   "owner": "differ from the compiled owner"}
         for reuse_openings, fault in [(False, f) for f in (None, *faults, "stack")] + [(True, None)]:
             seen, packet_count = [], []

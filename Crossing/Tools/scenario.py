@@ -856,6 +856,71 @@ def verify_survey_histories(folder, key, recorded, claim):
         raise ValueError(f"Missing or substituted {owner} histories for {key}")
 
 
+DRILL_MAX_BYTES = 4 * 1024 * 1024
+
+
+def read_drill_recording(path):
+    """Verify one .drill file's length, trailing 32-byte body SHA-256 and JSON header."""
+    from workspace import unique
+
+    with path.open("rb") as stream:
+        raw = stream.read(DRILL_MAX_BYTES + 1)
+    if len(raw) <= 32 or len(raw) > DRILL_MAX_BYTES:
+        raise ValueError(f"Invalid drill recording length: {path.name}")
+    body, trailer = raw[:-32], raw[-32:]
+    body_digest = hashlib.sha256(body)
+    if body_digest.digest() != trailer:
+        raise ValueError(f"Corrupt drill recording body or trailer: {path.name}")
+    try:
+        parsed = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ValueError(f"Malformed drill recording body: {path.name}") from error
+    if (not isinstance(parsed, dict)
+            or not isinstance(parsed.get("Case"), str) or not parsed["Case"]
+            or type(parsed.get("StdioReference")) is not bool):
+        raise ValueError(f"Invalid drill recording metadata: {path.name}")
+    return parsed["Case"], body_digest.hexdigest().upper(), parsed["StdioReference"]
+
+
+def verify_drill_recordings(folder, observations, owners):
+    """Bind already-validated drill-case/ Recordings to actual retained .drill bodies."""
+    from feature_evidence import DRILL_CHILD_PREFIX
+
+    expected = Counter()
+    allow_stdio = False
+    label = ", ".join(owner for owner, _ in owners)
+    for owner, stdio in owners:
+        allow_stdio = allow_stdio or stdio
+        owner_count = 0
+        for (case_id, name), facts in observations.items():
+            if case_id != owner or not name.startswith(DRILL_CHILD_PREFIX):
+                continue
+            recordings = facts.get("Recordings") if isinstance(facts, dict) else None
+            if not isinstance(recordings, list) or not recordings:
+                raise ValueError(f"Missing drill recordings in observation {owner}/{name}")
+            for entry in recordings:
+                case = entry.get("Case") if isinstance(entry, dict) else None
+                fp = entry.get("Fingerprint") if isinstance(entry, dict) else None
+                if (not isinstance(case, str) or not case
+                        or not isinstance(fp, str) or not re.fullmatch(r"[A-F0-9]{64}", fp)):
+                    raise ValueError(f"Invalid drill recording entry in observation {owner}/{name}")
+                expected[(case, fp, stdio)] += 1
+                owner_count += 1
+        if not owner_count:
+            raise ValueError(f"Missing drill recording observations for {owner}")
+    records, drills = case_histories(folder)
+    if records:
+        raise ValueError(f"Unexpected simulator recording alongside {label} drill histories")
+    actual = Counter()
+    for path in drills:
+        case_name, body_fp, stdio = read_drill_recording(path)
+        if stdio and not allow_stdio:
+            raise ValueError(f"Unexpected stdio drill recording for {label}: {path.name}")
+        actual[(case_name, body_fp, stdio)] += 1
+    if actual != expected:
+        raise ValueError(f"Missing, extra or substituted drill recordings for {label}")
+
+
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots,
@@ -2917,12 +2982,11 @@ def assertion_line(line, observations, diagnostics, boundaries, outcome):
         boundaries.append((outcome[1], outcome[2] == "passed", len(diagnostics)))
 
 
-def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None):
+def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None, check_recordings=True):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     family_contract = family_result_contracts().get(suite) if suite else None
-    if family_contract and claims is None:
-        claims = {}
+    validated = {} if claims is None else claims
     checksum = hashlib.sha256()
     prose, observations, boundaries, recorded, errors, tail = [], {}, [], [], [], []
     metrics, outcomes = {}, {}
@@ -2944,10 +3008,20 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
-    results = assertion_results(metrics, observations, prose, boundaries, claims)
+    results = assertion_results(metrics, observations, prose, boundaries, validated)
     timing = verified_timing(metrics, outcomes)
     if family_contract:
-        require_family_results(suite, family_contract[0], claims, outcomes, timing)
+        require_family_results(suite, family_contract[0], validated, outcomes, timing)
+    if (check_recordings and not any(line.startswith(FATAL_MARKERS) for line in errors)
+            and all(all(v) for v in outcomes.values())):
+        from feature_evidence import DRILL_LINK_CASES
+
+        drill_owners = [
+            *((owner, False) for owner in ("DRILL.Managed", "DRILL_MANAGED") if owner in validated),
+            *((owner, True) for owner in DRILL_LINK_CASES if owner in validated),
+        ]
+        if drill_owners:
+            verify_drill_recordings(path.parent, observations, drill_owners)
     if assertions is not None:
         assertions.extend(results)
     return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded, **timing), errors, tail
@@ -2958,7 +3032,8 @@ def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
     claims = {}
     direct = not result.get("status") and "ticket" not in result and "tickets" not in result
     suite = args[1] if direct and len(args) > 1 and args[0] == "suite" else None
-    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims, suite=suite)
+    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims,
+                                   suite=suite, check_recordings=not result.get("status"))
     if direct:
         require_direct_result(args, claims)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
@@ -3195,7 +3270,7 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     hosts = []
     claims = {}
     suite = args[1] if not code and not fragment and args[0] == "suite" else None
-    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite)
+    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code)
     if wait_expired is not None and (evidence["pass_lines"] or evidence["recorded"] or "caseMetrics" in evidence):
         raise ValueError("Unexpected execution evidence for slot wait expiry")
     if not code and not fragment:
@@ -3509,7 +3584,7 @@ def joined_family(item, jobs, completed):
 
 
 def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None):
-    from feature_evidence import DENIAL_OBSERVATIONS, LAND_ADMISSION
+    from feature_evidence import DENIAL_OBSERVATIONS, DRILL_LINK_CASES, LAND_ADMISSION
 
     key, ticket = job["key"], job["ticket"]
     require_case_log(part)
@@ -3585,6 +3660,8 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
         retained = Counter(digest(path).upper() for path in records)
         if len(claimed) != 2 or any(retained[archive] != count for archive, count in claimed.items()):
             raise ValueError(f"Unbound denial continuation histories for {key}")
+    if not status and (key == "DRILL.Managed" or key in DRILL_LINK_CASES):
+        verify_drill_recordings(part.parent, observations, ((key, key in DRILL_LINK_CASES),))
     return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
 
 

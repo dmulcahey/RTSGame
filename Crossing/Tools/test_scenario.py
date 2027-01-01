@@ -1817,6 +1817,195 @@ class Batches(unittest.TestCase):
         self.assertEqual(failed_mixed["status"], 1)
         self.assertEqual(failed_mixed["error"], "simulation differs from reference")
 
+    def test_drill_observations_bind_verified_bodies_across_reseal_and_reuse(self):
+        import hashlib
+        from feature_evidence import DRILL_CASES, DRILL_LINK_CASES
+        import test_checks
+        import test_feature_evidence
+
+        def obs(case_id, name, facts):
+            return "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=case_id, Name=name, Facts=facts)) + "\n"
+
+        def write_drill_suite(tag, *, pause_tick=2, stdio_offset=0, drop_observation=None):
+            out = self.root / tag
+            folder = out / "DRILL"
+            records = folder / "records"
+            lines, managed_paths, stdio_paths = [], [], {}
+            for family in DRILL_CASES:
+                if family in DRILL_LINK_CASES:
+                    passage = DRILL_LINK_CASES[family]
+                    raw_obs = test_feature_evidence.drill_link_observations(passage, pause_tick=pause_tick)
+                    bound, recorded, paths = test_checks.write_drill_histories(
+                        records, raw_obs, stdio=True, tick_offset=stdio_offset, prefix=f"stdio-{passage.lower()}")
+                    stdio_paths[passage] = paths[0]
+                elif family == "DRILL.Managed":
+                    bound, recorded, managed_paths = test_checks.write_drill_histories(
+                        records, test_checks.drill_observations(family), stdio=False, prefix="managed")
+                else:
+                    bound, recorded = test_checks.drill_observations(family), []
+                for name, facts in bound:
+                    if drop_observation == (family, name):
+                        continue
+                    lines.append(obs(family, name, facts))
+                lines.extend(line + "\n" for line in recorded)
+                lines.append(self.timing_marker(family))
+                lines.append(f"FAMILY {family} passed elapsed_us=5\n")
+            (folder / "output.log").write_text("".join(lines))
+            row = dict(key="DRILL", args=["suite", "DRILL"], inputs={})
+            with patch("builtins.print"):
+                done = scenario.finish_case(row, folder, row["args"], True, None, 0, time.monotonic(), {})
+            return out, folder, managed_paths, stdio_paths, done
+
+        def write_drill_managed_suite(tag, *, drop_observation=None):
+            out = self.root / tag
+            folder = out / "DRILL_MANAGED"
+            bound, recorded, managed_paths = test_checks.write_drill_histories(
+                folder / "records", test_feature_evidence.drill_managed_observations(), stdio=False, prefix="managed")
+            lines = [obs("DRILL_MANAGED", name, facts) for name, facts in bound if name != drop_observation]
+            lines.append(obs("DRILL_MANAGED", "case-complete", dict(Owner="DrillScenarios.Managed", Passed=True)))
+            lines.extend(line + "\n" for line in recorded)
+            (folder / "output.log").write_text("".join(lines))
+            row = dict(key="DRILL_MANAGED", args=["suite", "DRILL_MANAGED"], inputs={})
+            with patch("builtins.print"):
+                done = scenario.finish_case(row, folder, row["args"], False, None, 0, time.monotonic(), {})
+            return out, folder, managed_paths, done
+
+        def reseal(folder, row):
+            return dict(row, simulation=scenario.simulation(folder, row["native"], row["recorded"]))
+
+        # Full DRILL suite (26 managed + 3 stdio = 29 real typed observations and .drill histories).
+        _, drill_dir, m_files, s_files, done = write_drill_suite("drill-ok")
+        self.assertEqual(done.status, 0, done.row)
+        self.assertEqual((len(m_files), len(s_files)), (26, 3))
+        drill_row = done.row
+        self.assertEqual(drill_row["simulation"]["count"], 0)
+        self.assertEqual(drill_row["simulation"]["retained"]["count"], 29)
+        scenario.verify_settled_case(drill_dir, None, drill_row)
+        scenario.case_log(drill_dir / "output.log")
+
+        # Filename independence for both managed and native stdio files.
+        alt_m = m_files[-1].rename(m_files[-1].with_name("exercise-alt-m.drill"))
+        alt_s = s_files["Safe"].rename(s_files["Safe"].with_name("exercise-alt-s.drill"))
+        scenario.verify_settled_case(drill_dir, None, drill_row)
+        m_files[-1], s_files["Safe"] = alt_m.rename(m_files[-1]), alt_s.rename(s_files["Safe"])
+
+        # Resealed substitutions (managed/managed, same-Case HiddenUntilContact multiplicity,
+        # stdio/stdio, cross-kind managed<->stdio), forged bodies, corrupt bodies, malformed bytes, decoy .rcm.
+        orig_m0, orig_m1, orig_rescue = m_files[0].read_bytes(), m_files[1].read_bytes(), m_files[-1].read_bytes()
+        orig_s_unknown, orig_s_safe = s_files["Unknown"].read_bytes(), s_files["Safe"].read_bytes()
+        forged_managed, _ = test_checks.encode_drill_recording(
+            test_feature_evidence.drill_managed_observations()[-2][1]["Recordings"][0], stdio=False, tick_offset=99)
+        forged_stdio, _ = test_checks.encode_drill_recording(
+            test_feature_evidence.drill_link_observations("Safe")[-1][1]["Recordings"][0], stdio=True, tick_offset=99)
+        non_json = b"not-json"
+        for target, payload, message in (
+            (m_files[1], orig_m0, "drill recordings"),
+            (m_files[-1], orig_m1, "drill recordings"),
+            (s_files["Safe"], orig_s_unknown, "drill recordings"),
+            (m_files[-1], orig_s_safe, "drill recordings"),
+            (s_files["Safe"], orig_m0, "drill recordings"),
+            (m_files[-1], bytes([orig_rescue[0] ^ 1]) + orig_rescue[1:], "Corrupt drill recording"),
+            (s_files["Safe"], bytes([orig_s_safe[0] ^ 1]) + orig_s_safe[1:], "Corrupt drill recording"),
+            (m_files[-1], forged_managed, "drill recordings"),
+            (s_files["Safe"], forged_stdio, "drill recordings"),
+            (m_files[-1], b"short", "Invalid drill recording length"),
+            (s_files["Safe"], non_json + hashlib.sha256(non_json).digest(), "Malformed drill recording"),
+        ):
+            saved = target.read_bytes()
+            target.write_bytes(payload)
+            with self.assertRaisesRegex(ValueError, message):
+                scenario.verify_settled_case(drill_dir, None, reseal(drill_dir, drill_row))
+            target.write_bytes(saved)
+
+        m_files[-1].unlink()
+        decoy = drill_dir / "records/simulator/completed/decoy.rcm"
+        decoy.parent.mkdir(parents=True)
+        decoy.write_bytes(orig_rescue)
+        with self.assertRaisesRegex(ValueError, "Unexpected simulator recording"):
+            scenario.verify_settled_case(drill_dir, None, reseal(drill_dir, drill_row))
+        decoy.unlink()
+        m_files[-1].write_bytes(orig_rescue)
+
+        # Native cross-run --compare allows fresh stdio pause ticks and stdio fingerprints
+        # while binding each invocation's own 29 retained recordings on disk.
+        out2, drill_dir2, _, _, done2 = write_drill_suite("drill-run2", pause_tick=17, stdio_offset=15)
+        self.assertEqual(done2.status, 0, done2.row)
+        self.assertNotEqual(drill_row["simulation"]["retained"]["sha256"],
+                            done2.row["simulation"]["retained"]["sha256"])
+        rows = [dict(key="DRILL", args=["suite", "DRILL"], inputs={})]
+        status = dict(jobs=1, results=[], complete=False, workload=scenario.workload(rows))
+        delivered = completion(dict(done2.row, output=str(drill_dir2 / "output.log")))
+        with patch.object(scenario.submissions, "completed", return_value=[(0, delivered)]), patch("builtins.print"):
+            settled = scenario.execute([], rows, status, out2 / "receipt.json", [drill_row],
+                                       time.monotonic(), native_cases={"DRILL"})[0]
+        self.assertEqual(settled["status"], 0)
+        scenario.verify_settled_case(drill_dir2, None, settled)
+
+        # Direct DRILL_MANAGED (26 real typed observations and .drill histories, real direct owner).
+        _, dm_dir, dm_files, dm_done = write_drill_managed_suite("dm-ok")
+        self.assertEqual(dm_done.status, 0, dm_done.row)
+        self.assertEqual(len(dm_files), 26)
+        dm_row = dm_done.row
+        scenario.verify_settled_case(dm_dir, None, dm_row)
+        scenario.case_log(dm_dir / "output.log")
+        dm_orig = dm_files[-1].read_bytes()
+        for payload, message in (
+            (dm_files[0].read_bytes(), "drill recordings"),
+            (bytes([dm_orig[0] ^ 1]) + dm_orig[1:], "Corrupt drill recording"),
+            (orig_s_safe, "Unexpected stdio drill recording"),
+        ):
+            dm_files[-1].write_bytes(payload)
+            with self.assertRaisesRegex(ValueError, message):
+                scenario.verify_settled_case(dm_dir, None, reseal(dm_dir, dm_row))
+        dm_files[-1].write_bytes(dm_orig)
+
+        # Missing drill-case/ observations fail closed through the real typed verifier.
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+            write_drill_suite("drill-missing-managed", drop_observation=("DRILL.Managed", "drill-case/Rescue"))
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+            write_drill_suite("drill-missing-stdio", drop_observation=("DRILL.CheckLink.Safe", "drill-case/CheckLink-Safe"))
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted observations"):
+            write_drill_managed_suite("dm-missing-rescue", drop_observation="drill-case/Rescue")
+
+        # Real family_log / restore_part boundary for both DRILL.Managed and DRILL.CheckLink.Safe.
+        suite_row = dict(key="DRILL", args=["suite", "DRILL"], inputs={})
+        for key, token, native_part, raw_obs, swap_payload in (
+            ("DRILL.Managed", "A", False, test_checks.drill_observations("DRILL.Managed"), None),
+            ("DRILL.CheckLink.Safe", "B", True, test_checks.drill_observations("DRILL.CheckLink.Safe"), orig_s_unknown),
+        ):
+            job = dict(key=key, suite="DRILL", ticket=token * 64, privateHost=native_part,
+                       hostEvidence=False, command=["--suite-jobs", "DRILL"],
+                       resource="native" if native_part else "managed", timing=True)
+            part_dir = self.root / f"part-{token}"
+            bound, recorded, part_files = test_checks.write_drill_histories(
+                part_dir / "records", raw_obs, stdio=native_part, prefix=f"part-{token}")
+            part_log = part_dir / "output.log"
+            part_log.write_text(
+                "".join(obs(key, name, facts) for name, facts in bound)
+                + "".join(line + "\n" for line in recorded)
+                + self.timing_marker(key)
+                + f"FAMILY {key} passed elapsed_us=5\n"
+                + f"STAGE verified {key} {job['ticket']}\n")
+            report, digest = scenario.family_log(part_log, job, 0, scenario.digest(part_log))
+            proof = dict(log=report["log"], assertions=digest,
+                         simulation=scenario.simulation(part_dir, native_part, report["recorded"]))
+            self.assertIsNotNone(scenario.restore_part(self.root / f"restored-{token}", part_dir, job,
+                                                       suite_row, proof, "prior"))
+            target = part_files[-1]
+            orig_bytes = target.read_bytes()
+            substitute = part_files[0].read_bytes() if swap_payload is None else swap_payload
+            for payload, message in (
+                (substitute, "drill recordings"),
+                (bytes([orig_bytes[0] ^ 1]) + orig_bytes[1:], "Corrupt drill recording"),
+            ):
+                target.write_bytes(payload)
+                with self.assertRaisesRegex(ValueError, message):
+                    scenario.family_log(part_log, job, 0, report["log"])
+                resealed = dict(proof, simulation=scenario.simulation(part_dir, native_part, report["recorded"]))
+                self.assertIsNone(scenario.restore_part(self.root / f"refused-{token}", part_dir, job,
+                                                        suite_row, resealed, "prior"))
+            target.write_bytes(orig_bytes)
+
     def test_prebuild_suite_policy_and_local_scope(self):
         # Independent release expectations. Review these when moving any
         # suite into or out of the official run or changing family ownership.

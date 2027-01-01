@@ -159,6 +159,27 @@ def drill_managed_observations(recovery=RECOVERY):
     return rows + [("drill-recovery", recovery)]
 
 
+def drill_link_observations(passage, serial=None, *, pause_tick=2):
+    """Synthetic DRILL.CheckLink.<passage> stream including its replayed stored history."""
+    serial = {"Unknown": 501, "Safe": 502, "Closed": 503}[passage] if serial is None else serial
+    title = f"CheckLink {passage}"
+    return [
+        ("drill-link-pause", dict(Ready=True, Paused=True, Tick=pause_tick, LastVerifiedTick=pause_tick,
+                                  Accepted=1, Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
+        ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
+        ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
+        ("drill-link-contact", dict(Passage=passage, KnownDown=True, Holding=0 if passage == "Safe" else 12)),
+        ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
+        ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
+                                   Acknowledgments=490, ReplayTick=0, OfflineTick=0,
+                                   ReplayDigest=46, OfflineDigest=46)),
+        ("drill-link-exit", dict(Exited=True, Ready=False)),
+        (evidence.drill_child_name(title), dict(Recordings=[
+            drill_recording(title, serial, generation=2, tick=0, digest=46, orders=490, refused=4,
+                            staged=0, North=passage)])),
+    ]
+
+
 class DrillEvidence(unittest.TestCase):
     def verify(self, selector, rows, **changes):
         self.assertIn(selector, evidence.DRILL_CASES)
@@ -289,21 +310,12 @@ class DrillEvidence(unittest.TestCase):
     def test_managed_children_stay_out_of_stdio_families(self):
         child = drill_managed_observations()[0]
         selector = "DRILL.CheckLink.Safe"
-        rows = [
-            ("drill-link-pause", dict(Ready=True, Paused=True, Tick=2, LastVerifiedTick=2, Accepted=1,
-                                     Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
-            ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
-            ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
-            ("drill-link-contact", dict(Passage="Safe", KnownDown=True, Holding=0)),
-            ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
-            ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
-                                      Acknowledgments=490, ReplayTick=0, OfflineTick=0,
-                                      ReplayDigest=46, OfflineDigest=46)),
-            ("drill-link-exit", dict(Exited=True, Ready=False)),
-        ]
+        rows = drill_link_observations("Safe")
         self.assertEqual(self.verify(selector, rows), {"passage": "Safe"})
-        with self.assertRaises(ValueError):
-            self.verify(selector, [child] + rows)
+        for invalid in ([child] + rows, rows[:-1] + [child],
+                        rows[:-1] + [drill_link_observations("Unknown")[-1]]):
+            with self.assertRaises(ValueError):
+                self.verify(selector, invalid)
 
     def test_pipe_distinguishes_each_refusal_and_clean_exit(self):
         selector = "DRILL.CheckPipeBoundary"
@@ -328,27 +340,32 @@ class DrillEvidence(unittest.TestCase):
     def test_each_passage_requires_its_own_observations(self):
         for passage in ("Unknown", "Safe", "Closed"):
             selector = f"DRILL.CheckLink.{passage}"
-            rows = [
-                ("drill-link-pause", dict(Ready=True, Paused=True, Tick=2, LastVerifiedTick=2, Accepted=1,
-                                         Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
-                ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
-                ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
-                ("drill-link-contact", dict(Passage=passage, KnownDown=True, Holding=0 if passage == "Safe" else 12)),
-                ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
-                ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
-                                          Acknowledgments=490, ReplayTick=0, OfflineTick=0,
-                                          ReplayDigest=46, OfflineDigest=46)),
-                ("drill-link-exit", dict(Exited=True, Ready=False)),
-            ]
+            rows = drill_link_observations(passage)
+            other = "Safe" if passage != "Safe" else "Unknown"
+            recording = rows[-1][1]["Recordings"][0]
             with self.subTest(passage=passage):
                 self.assertEqual(self.verify(selector, rows), {"passage": passage})
                 with self.assertRaises(ValueError):
                     self.verify(selector, rows[:-1])
-                substitutions = ((0, dict(LastVerifiedTick=1)), (1, dict(Acknowledgments=2)),
-                                 (2, dict(WarningCount=1)), (3, dict(Passage="Other")),
-                                 (3, dict(Holding=1 if passage == "Safe" else 0)),
-                                 (4, dict(UnitX=-10000)), (5, dict(Verified=490)),
-                                 (5, dict(OfflineDigest=47)), (6, dict(Exited=1)))
+                substitutions = (
+                    (0, dict(LastVerifiedTick=1)), (1, dict(Acknowledgments=2)),
+                    (2, dict(WarningCount=1)), (3, dict(Passage="Other")),
+                    (3, dict(Holding=1 if passage == "Safe" else 0)),
+                    (4, dict(UnitX=-10000)), (5, dict(Verified=490)),
+                    (5, dict(OfflineDigest=47)), (6, dict(Exited=1)),
+                    (7, dict(Recordings=[])),
+                    (7, dict(Recordings=[recording, dict(recording, Fingerprint="F" * 64)])),
+                    (7, dict(Recordings=[dict(recording, Case=f"CheckLink {other}")])),
+                    (7, dict(Recordings=[dict(recording, North=other)])),
+                    (7, dict(Recordings=[dict(recording, Digest=47, ReplayDigest=47)])),
+                    (7, dict(Recordings=[dict(recording, Orders=489)])),
+                    (7, dict(Recordings=[dict(recording, Refused=3)])),
+                    (7, dict(Recordings=[dict(recording, Staged=1)])),
+                    (7, dict(Recordings=[dict(recording, Generation=1, ReplayGeneration=1)])),
+                    (7, dict(Recordings=[dict(recording, Tick=1, ReplayTick=1)])),
+                    (7, dict(Recordings=[dict(recording, Fingerprint="a" * 64)])),
+                    (7, dict(Recordings=[dict(recording, Operations=recording["Marks"] - 1)])),
+                )
                 for index, changes in substitutions:
                     invalid = rows.copy()
                     name, facts = rows[index]
