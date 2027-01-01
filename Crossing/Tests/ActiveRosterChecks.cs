@@ -747,17 +747,17 @@ namespace Crossing
         private const int CrossfireTicks=3;
 
         internal static RecordedMatch ActiveRoster(int active,int participants,int ticks,bool crossfire=false,
-            bool shuttle=false,bool maneuvers=false,bool pursuit=false,int[]? shares=null,bool harvestRenewal=false)
+            bool shuttle=false,bool maneuvers=false,int[]? shares=null,bool harvestRenewal=false)
         {
             if(ticks<(crossfire ? CrossfireTicks : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
             if(shuttle && crossfire || maneuvers && (shuttle || crossfire))
                 throw new ArgumentException("Choose one of worker shuttles, crossfire or maneuvers.");
             return RecordActiveRoster(RosterOpening(active,participants,computers:true,shares:shares),
-                active,ticks,crossfire,shuttle,maneuvers,pursuit,shares,harvestRenewal);
+                active,ticks,crossfire,shuttle,maneuvers,shares,harvestRenewal);
         }
 
         private static RecordedMatch RecordActiveRoster(Duel game,int active,int ticks,bool crossfire=false,
-            bool shuttle=false,bool maneuvers=false,bool pursuit=false,int[]? shares=null,bool harvestRenewal=false)
+            bool shuttle=false,bool maneuvers=false,int[]? shares=null,bool harvestRenewal=false)
         {
             game.WatchTick();
             long openingDamage=game.WatchDamage;
@@ -767,7 +767,6 @@ namespace Crossing
             var setup=maneuvers ? game.CaptureCheckpoint() : default;
             try
             {
-                if(pursuit) StageForwardPatrols(game,inRange:false);
                 founders=maneuvers ? game.WatchReport(RidgeWatch.All).Units
                     .Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToHashSet() : null;
                 game.StageWatchRoster(active,crossfire,shuttle || maneuvers ? ticks : 0,maneuvers,shares);
@@ -787,6 +786,13 @@ namespace Crossing
                 throw;
             }
             using var recording=Scenario.Record(game,watch:true);
+            return RunActiveRoster(game,recording,ticks,openingDamage,crossfire,shuttle || maneuvers,founders,harvestRenewal);
+        }
+
+        private static RecordedMatch RunActiveRoster(Duel game,MatchRecording recording,int ticks,long openingDamage,
+            bool crossfire,bool workerShuttle,HashSet<int>? founders,bool harvestRenewal,
+            HarvestRetargetInputs? retarget=null)
+        {
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
             var match=recording.Capture();
             Require(match.StagedAtStart && match.StartTick==1 && match.EndTick-match.StartTick==ticks &&
@@ -794,7 +800,7 @@ namespace Crossing
                     i.Origin is InputOrigin.Controller or InputOrigin.Decision),
                 "Staged Watch stopped early, had no combat or accepted a non-AI input.");
             if(crossfire) CheckCrossfire(match);
-            if(shuttle || maneuvers) CheckWorkerShuttle(match,founders);
+            if(workerShuttle) CheckWorkerShuttle(match,founders);
             if(!harvestRenewal) return match;
 
             // Keep the original staging and mixed-play cut. Founders can still
@@ -802,6 +808,7 @@ namespace Crossing
             int renewalEnd=game.Tick+game.Config.GatherTicks+game.Config.ThinkTicks;
             while(game.Tick<renewalEnd && game.Winner<0) game.WatchTick();
             Require(game.Tick==renewalEnd,"Watch ended before the harvest renewal observation.");
+            CheckRenewals(RecordedMatch.Read(recording.Capture().Encode()),ticks,recording,game,retarget);
             return recording.Capture();
         }
 
@@ -1723,66 +1730,72 @@ namespace Crossing
                 throw new InvalidDataException("No confirmed opening guard hit on an assigned forward patrol.");
         }
 
-        // Separate ordinary founding from the deliberately contested
-        // combat witness. Move real rival patrols onto open approaches
-        // after commitment. Let the ordinary AI choose and renew targets.
-        private static void StageForwardPatrols(Duel game,bool inRange)
+        // The separate close-range control stages real rivals on open
+        // approaches. The saved out-of-range pursuit starts from its own cut.
+        private static void StageForwardPatrols(Duel game)
         {
-            var layout=game.Deployment!;
+            var deployment=game.Deployment!;
             var all=game.WatchReport(RidgeWatch.All);
             var leads=all.Units.Where(c=>c.Kind==Hull.Lead).ToArray();
-            var selected=leads.SelectMany(a=>leads.Where(b=>game.Hostile(a.Seat,b.Seat)),
-                (a,b)=>(First:a,Second:b)).OrderByDescending(pair=>
-                (long)(pair.First.X-pair.Second.X)*(pair.First.X-pair.Second.X)+
-                (long)(pair.First.Y-pair.Second.Y)*(pair.First.Y-pair.Second.Y)).First();
-            var stationed=new HashSet<int>();
-            foreach(var guard in new[]{selected.First,selected.Second})
+            var pairs=from first in leads
+                from second in leads
+                where first.Id<second.Id && game.Hostile(first.Seat,second.Seat) &&
+                    deployment[first.Seat].Pad!=deployment[second.Seat].Pad
+                let dx=(long)first.X-second.X
+                let dy=(long)first.Y-second.Y
+                orderby dx*dx+dy*dy descending
+                select (First:first,Second:second);
+            foreach(var pair in pairs)
             {
-                var home=layout.Home(guard.Seat).Site;
-                var patrols=all.Units.Where(c=>c.Kind==Hull.Patrol && c.Seat!=selected.First.Seat &&
-                    c.Seat!=selected.Second.Seat && !stationed.Contains(c.Id) &&
-                    game.Hostile(guard.Seat,c.Seat)).Take(inRange ? 1 : 2).ToArray();
-                Require(patrols.Length==(inRange ? 1 : 2),"Missing a rival patrol for the staged encounter");
-                foreach(var patrol in patrols) stationed.Add(patrol.Id);
-                int step=RidgeLayout.Clearance;
-                int range=guard.Reach+(inRange ? -step : 3*step);
-                // The nearer intruder can already engage the supporting
-                // patrol. The other has a clear approach to the lead.
-                // Submit no orders for them. Reacquisition must follow
-                // real movement and the next authorized decision.
-                var support=all.Units.First(c=>c.Kind==Hull.Patrol && c.Seat==guard.Seat);
-                bool Approach(int dx,int dy,int hand)
+                var first=ForwardPatrols(game,all,pair.First,pair.Second);
+                if(first==null) continue;
+                var second=ForwardPatrols(game,all,pair.Second,pair.First,first);
+                if(second==null) continue;
+                foreach(var (actor,point) in first.Concat(second)) game.StageReach(actor.Id,point);
+                foreach(var (guard,rivals) in new[]{(pair.First,first),(pair.Second,second)})
                 {
-                    (int X,int Y) Place(int outwards,int across) =>
-                        (guard.X+dx*outwards-dy*hand*across,guard.Y+dy*outwards+dx*hand*across);
-                    var first=Place(range,inRange ? 0 : 2*step);
-                    var second=Place(range,-4*step);
-                    var flank=Place(6*step,7*step);
-                    bool Visible(Contact c,(int X,int Y) p)=>game.OpenForStage(c.Id,p.X,p.Y) &&
-                        all.Layout.FireLine(guard.X,guard.Y,p.X,p.Y) &&
-                        RidgeConvoy.Clear(all.Layout,guard.Kind,guard.X,guard.Y,p.X,p.Y);
-                    if(!Visible(patrols[0],first) || !inRange &&
-                        (!Visible(patrols[1],second) || !game.OpenForStage(support.Id,flank.X,flank.Y) ||
-                         !all.Layout.FireLine(first.X,first.Y,flank.X,flank.Y))) return false;
-                    game.StageReach(patrols[0].Id,first);
-                    if(!inRange)
+                    var view=game.View(guard.Seat);
+                    foreach(var (patrol,_) in rivals.Where(p=>view.Hostile(p.Actor.Seat)))
                     {
-                        game.StageReach(patrols[1].Id,second);
-                        game.StageReach(support.Id,flank);
+                        var target=view.ReportedContact(patrol.Id);
+                        Require(target!=null && RidgeTargeting.Line(guard,target).Within(view.Layout,guard.Reach),
+                            "Staged patrol missing from the requested engagement distance");
                     }
-                    return true;
                 }
-                var axes=new[]{(X:1,Y:0),(X:-1,Y:0),(X:0,Y:1),(X:0,Y:-1)};
-                Require(axes.OrderByDescending(a=>(guard.X-home.X)*a.X+(guard.Y-home.Y)*a.Y)
-                    .Any(a=>Approach(a.X,a.Y,1) || Approach(a.X,a.Y,-1)),"Missing a clear approach outside the HQ");
-                var view=game.View(guard.Seat);
-                foreach(var patrol in patrols)
-                {
-                    var target=view.ReportedContact(patrol.Id);
-                    Require(target!=null && RidgeTargeting.Line(guard,target).Within(view.Layout,guard.Reach)==inRange,
-                        "Staged patrol missing from the requested engagement distance");
-                }
+                return;
             }
+            throw new InvalidOperationException($"No clear scaled Patrol approaches at distinct occupied HQs on {all.Layout.Code}");
+        }
+
+        private static (Contact Actor,(int X,int Y) Point)[]? ForwardPatrols(Duel game,DuelView all,
+            Contact guard,Contact other,(Contact Actor,(int X,int Y) Point)[]? occupied=null)
+        {
+            var home=game.Deployment!.Home(guard.Seat).Site;
+            var field=all.Layout;
+            var patrol=all.Units.FirstOrDefault(c=>c.Kind==Hull.Patrol && c.Seat!=guard.Seat && c.Seat!=other.Seat &&
+                game.Hostile(guard.Seat,c.Seat) && (occupied==null || !occupied.Any(p=>p.Actor.Id==c.Id)));
+            if(patrol==null) return null;
+            int range=guard.Reach-RidgeLayout.Clearance;
+            // Preserve the four cardinal trials and include oblique approaches
+            // around the same HQ. Keep distances relative to the actual reach.
+            const int bearings=16;
+            var directions=Enumerable.Range(0,bearings)
+                .Select(i=>i*2*Math.PI/bearings)
+                .Select(a=>(X:Math.Cos(a),Y:Math.Sin(a)))
+                .OrderByDescending(a=>(guard.X-home.X)*a.X+(guard.Y-home.Y)*a.Y);
+            foreach(var (dx,dy) in directions)
+            {
+                var p=(X:guard.X+(int)Math.Round(dx*range),Y:guard.Y+(int)Math.Round(dy*range));
+                bool room=game.OpenForStage(patrol.Id,p.X,p.Y) &&
+                    (occupied==null || !occupied.Any(o=>Duel.TargetOverlap(patrol.Kind,p.X,p.Y,
+                        o.Actor.Kind,o.Point.X,o.Point.Y,field.Scale)));
+                if(room &&
+                    field.FireLine(guard.X,guard.Y,p.X,p.Y) &&
+                    RidgeConvoy.Clear(field,guard.Kind,guard.X,guard.Y,p.X,p.Y) &&
+                    RidgeConvoy.Clear(field,patrol.Kind,p.X,p.Y,guard.X,guard.Y))
+                    return new[]{(patrol,p)};
+            }
+            return null;
         }
 
         private static void CheckMusterFire(RidgeDeployment source)
@@ -1791,7 +1804,7 @@ namespace Crossing
             game.OpenAudience();
             game.WatchTick();
             Require(game.WatchDamage==0,"Hostile deployment fired before deliberate staging");
-            StageForwardPatrols(game,inRange:true);
+            StageForwardPatrols(game);
             using var recording=Scenario.Record(game,watch:true);
             for(int tick=0;tick<game.Config.ThinkTicks;tick++) game.WatchTick();
             var history=recording.Capture();
@@ -1813,21 +1826,62 @@ namespace Crossing
                 Require(opening.Units.Any(u=>u.Kind==kind),$"Missing {kind} in the mixed Watch opening");
         }
 
+        private static BattleEvent GuardRelease(DuelView report,int issued,int guard,int patrol)
+        {
+            var lead=report.ReportedContact(guard);
+            if(lead==null || lead.Health<=0 || lead.State!=Work.Idle || lead.AttackId>=0 ||
+                report.ReportedContact(patrol)!=null)
+                throw new InvalidDataException($"Lost guard {guard} assignment to {patrol} at {report.Tick}.");
+            var hit=report.Events.FirstOrDefault(e=>e.Tick>issued && e.Tick<=report.Tick && e.Target==patrol &&
+                e.Damage>0 && e.Lethal && !e.IsRepair && e.Phase is (RidgeEventPhase.Instant or RidgeEventPhase.Impact));
+            if(hit.Serial<=0)
+                throw new InvalidDataException($"Guard {guard} released {patrol} without a verified lethal hit by {report.Tick}.");
+            return hit;
+        }
+
+        private static (Contact Lead,Contact Target,RidgeMap Field) PursuitBeforeDeath(RecordedMatch history,
+            RidgeMap terrain,BattleEvent hit,int guard,int patrol)
+        {
+            // A death later in an interval must not excuse an earlier lost
+            // assignment. Use the last actual cut before the lethal step.
+            int tick=hit.Tick-1;
+            var game=history.Timeline.Open(history.Timeline.At(tick),terrain).Game;
+            var opening=game.WatchReport(RidgeWatch.All);
+            var lead=opening.ReportedContact(guard);
+            var target=opening.ReportedContact(patrol);
+            if(lead==null || lead.State!=Work.Attack || lead.AttackId!=patrol || target==null || target.Health<=0 ||
+                game.View(lead.Seat).ReportedContact(patrol)==null)
+                throw new InvalidDataException($"Guard {guard} lost {patrol} before the lethal hit at {hit.Tick}.");
+            return (lead,target,opening.Layout);
+        }
+
         // The first queued return proves movement. This compact replay also
         // covers repeated decisions, combat and an actual second harvest.
         // Revisit the sample interval if standard planning or haul times change.
-        private static void CheckRenewals(RecordedMatch history,int mixedTicks)
+        private static void CheckRenewals(RecordedMatch history,int mixedTicks,MatchRecording? recording=null,Duel? live=null,
+            HarvestRetargetInputs? retarget=null)
         {
-            var cursor=history.Open(history.StartTick,0);
+            Require((recording==null)==(live==null),"Renewal continuation needs both the recorder and its live match.");
+            var playback=history.Timeline;
+            if(recording!=null && live!=null)
+            {
+                Require(recording.Records(live) && live.Tick==history.EndTick,"Renewal continuation needs the original live record.");
+                playback=recording.Freeze();
+            }
+            var cursor=playback.Open(playback.At(history.StartTick,0),live?.CheckpointTerrain);
             var prior=cursor.Game.WatchReport(RidgeWatch.All);
             CheckWatchRoles(prior);
             int seats=prior.SeatCount,interval=prior.Config.ThinkTicks;
             int combatEnd=history.StartTick+3*prior.Config.GatherTicks;
             int mixedEnd=history.StartTick+mixedTicks;
             var guards=MusterAttacks(history,cursor.Game);
+            if(retarget!=null)
+                Require(guards.Contains((retarget.Guard,retarget.Primary)),"Missing the original legal pursuit in the saved opening.");
             // The staged pursuit starts outside range. Credit only
             // the current authorized assignment in each decision interval.
             var pursuit=guards.ToDictionary(p=>p.Guard,p=>p.Patrol);
+            // A released guard keeps its authority to acquire a new target.
+            var leads=pursuit.Keys.ToHashSet();
             bool retargeted=false;
             if(seats==RidgeCapacity.Participants)
             {
@@ -1837,34 +1891,118 @@ namespace Crossing
                 CheckMusterFire(deployment);
             }
             var founders=prior.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0)
-                .ToDictionary(c=>c.Id,c=>c.NodeId);
-            var delivered=new HashSet<int>();
+                .Select(c=>(c.Id,c.Seat,c.NodeId)).ToArray();
+            var paidAt=new int[founders.Length];
+            var workAt=new int[founders.Length];
+            var firstLeg=new ((int X,int Y) Goal,double Remaining)?[founders.Length];
+            var deadlines=new int[founders.Length];
+            var workers=new Contact?[founders.Length];
             var renewed=new HashSet<int>();
             var directed=new HashSet<int>();
             // Score the actual founding deposits and preserve per-seat delivery credits.
             var districts=Enumerable.Range(0,seats).Select(s=>RidgeLayout.HomeNode(prior.HomeFor(s))).ToHashSet();
-            int[] Credits() => Enumerable.Range(0,seats).Select(s=>cursor.Game.View(s).Delivered).ToArray();
-            var ledger=Credits();
+            int Credit(int seat) => cursor.Game.StudyStatus(seat).Delivered;
+            var ledger=Enumerable.Range(0,seats).Select(Credit).ToArray();
+            var stepCredit=new int[seats];
+            int cut=history.EndTick;
+            bool unpaid=false;
+            Contact? Worker(int i)
+            {
+                var (id,seat,node)=founders[i];
+                var crew=cursor.Game.RuleContact(seat,id);
+                return crew!=null && crew.Seat==seat && crew.Kind==Hull.Worker &&
+                    crew.NodeId==node && crew.Health>0 ? crew : null;
+            }
+            for(int i=0;i<workers.Length;i++) workers[i]=Worker(i);
+
+            ((int X,int Y) Goal,double Remaining)? PickupLeg(Contact? crew)
+            {
+                if(crew is not { State:Work.Gather,Cargo:0,RouteHeld:false,Standby:Standby.Ready,Speed:>0 })
+                    return null;
+                var route=cursor.Game.OrderedNorth(crew.Id);
+                var goal=(crew.TargetX,crew.TargetY);
+                if(route.Length==0 || route[^1]!=goal) return null;
+                return (goal,RidgeStanding.RouteLength(crew.X,crew.Y,new Stack<(int X,int Y)>(route.Reverse())));
+            }
+
+            int ExtensionTicks(double before,double remaining,int speed,bool held) =>
+                held || remaining<=0 || before<=remaining || speed<=0 ? 0 :
+                    checked((int)Math.Ceiling(remaining*Duel.Rate/speed)+interval);
+
             void CheckDistricts()
             {
-                if(!districts.SetEquals(renewed.Select(id=>founders[id])))
-                    throw new InvalidDataException($"Expected renewed harvest in each district. Alloy credits {string.Join(',',ledger)}.");
+                if(districts.SetEquals(renewed)) return;
+                var unfinished=Enumerable.Range(0,founders.Length).Where(i=>!renewed.Contains(founders[i].NodeId))
+                    .Select(i=>$"{founders[i].NodeId}/{founders[i].Id}: paid {paidAt[i]}, work {workAt[i]}, deadline {deadlines[i]}, " +
+                        (workers[i] is Contact crew ? $"{crew.State}/{crew.Standby}, cargo {crew.Cargo}" : "off assignment"));
+                throw new InvalidDataException($"Expected renewed harvest in each district. Alloy credits {string.Join(',',ledger)}. " +
+                    $"Missing districts {string.Join(',',districts.Except(renewed))}. Founders {string.Join("; ",unfinished)}.");
+            }
+
+            void ObserveHarvestThrough(int endTick)
+            {
+                while(cursor.Tick<endTick)
+                {
+                    int next=cursor.Tick+1;
+                    int decisions=playback.Position(cursor.Tick);
+                    if(decisions!=cursor.Applied)
+                    {
+                        cursor.Advance(cursor.Tick,decisions);
+                        for(int i=0;i<workers.Length;i++) workers[i]=Worker(i);
+                        for(int seat=0;seat<seats;seat++) ledger[seat]=Credit(seat);
+                    }
+                    // Bracket the simulation step with no intervening order. A
+                    // loaded worker can only resume gathering empty through
+                    // its receiving step. A teammate's credit alone cannot pay it.
+                    cursor.Advance(next,playback.Position(next,beforeOrders:true));
+                    for(int seat=0;seat<seats;seat++)
+                    {
+                        int credit=Credit(seat);
+                        stepCredit[seat]=credit-ledger[seat];
+                        ledger[seat]=credit;
+                    }
+                    bool loaded=false;
+                    for(int i=0;i<workers.Length;i++)
+                    {
+                        var before=workers[i];
+                        var crew=workers[i]=Worker(i);
+                        if(crew==null) continue;
+                        if(recording!=null && next==cut-interval && paidAt[i]>0 && workAt[i]==0)
+                            firstLeg[i]=PickupLeg(crew);
+                        if(crew.State==Work.Return && crew.Cargo>0) loaded=true;
+                        if(crew.State!=Work.Gather || crew.Cargo!=0) continue;
+                        if(paidAt[i]==0 && before is { State:Work.Return,Cargo:>0,CargoKind:0,Scrap:0 } &&
+                            stepCredit[crew.Seat]>0)
+                            paidAt[i]=next;
+                        if(workAt[i]==0 && paidAt[i]>0 && paidAt[i]<next && crew.WorkTicks>0 &&
+                            (next<=cut || next<=deadlines[i]))
+                        {
+                            workAt[i]=next;
+                            renewed.Add(founders[i].NodeId);
+                        }
+                    }
+                    if(!unpaid && loaded && ledger.All(c=>c==0))
+                    {
+                        RejectRecording(CheckDistricts,"a load in transit as renewed harvest");
+                        unpaid=true;
+                    }
+                }
             }
 
             int input=0,rounds=0;
-            bool unpaid=false;
             while(prior.Tick+interval<=history.EndTick)
             {
                 int tick=prior.Tick+interval;
                 int end=history.Position(tick,beforeOrders:true);
                 var decisions=new HashSet<int>();
+                bool authorizedRetarget=false;
                 while(input<end)
                 {
                     var item=history.Inputs[input++];
                     if(item.Origin==InputOrigin.Decision && item.Tick==prior.Tick) decisions.Add(item.Seat);
                     if(item.Origin!=InputOrigin.Controller || !item.Accepted) continue;
                     int id=item.Order.Unit;
-                    if(seats==RidgeCapacity.Participants && tick<=combatEnd && item.Tick!=history.StartTick && pursuit.ContainsKey(id))
+                    if(seats==RidgeCapacity.Participants && tick<=combatEnd && item.Tick!=history.StartTick && leads.Contains(id))
                     {
                         var view=cursor.Game.View(item.Seat);
                         var foe=view.ReportedContact(item.Order.X);
@@ -1873,27 +2011,44 @@ namespace Crossing
                             foe==null || foe.Kind!=Hull.Patrol || !view.Hostile(foe.Seat))
                             throw new InvalidDataException($"Invalid guard assignment for {id} at {item.Tick}.");
                         pursuit[id]=foe.Id;
+                        if(retarget!=null && item.Seat==retarget.GuardSeat && id==retarget.Guard && foe.Id==retarget.Alternate)
+                            authorizedRetarget=true;
                     }
                     if(item.Order.Action is Maneuver.March or Maneuver.Attack) directed.Add(item.Order.Unit);
                     else directed.Remove(item.Order.Unit);
                 }
-                cursor.Advance(tick,end);
+                ObserveHarvestThrough(tick);
                 var report=cursor.Game.WatchReport(RidgeWatch.All);
                 var old=prior.Units.ToDictionary(c=>c.Id);
                 if(seats==RidgeCapacity.Participants && tick<=combatEnd)
                 {
+                    var released=new List<int>();
                     foreach(var (guard,patrol) in pursuit)
                     {
                         var lead=report.ReportedContact(guard);
                         var target=report.ReportedContact(patrol);
+                        var field=report.Layout;
                         if(lead==null || target==null || lead.State!=Work.Attack || lead.AttackId!=patrol)
-                            throw new InvalidDataException($"Lost guard {guard} assignment to {patrol} at {tick}.");
+                        {
+                            var hit=GuardRelease(report,prior.Tick,guard,patrol);
+                            var withoutHit=report.WithEvents(report.Events.Where(e=>e.Serial!=hit.Serial).ToArray());
+                            RejectRecording(()=>GuardRelease(withoutHit,prior.Tick,guard,patrol),"a missing lethal release event");
+                            (lead,target,field)=PursuitBeforeDeath(history,cursor.Game.CheckpointTerrain.DepositGround(),hit,guard,patrol);
+                            released.Add(guard);
+                            Console.WriteLine($"Guard {guard} released Patrol {patrol} after lethal hit {hit.Serial} at tick {hit.Tick}.");
+                        }
                         if((lead.X,lead.Y)==(old[guard].X,old[guard].Y) &&
-                            (rounds==0 || !RidgeTargeting.Line(lead,target).Within(report.Layout,lead.Reach)))
+                            (rounds==0 || !RidgeTargeting.Line(lead,target).Within(field,lead.Reach)))
                             throw new InvalidDataException($"Guard {guard} stalled on approach to {patrol} through tick {tick}.");
-                        if(!guards.Contains((guard,patrol)) && GuardHit(report,prior.Tick,(guard,patrol)))
+                        if(!guards.Contains((guard,patrol)) && GuardHit(report,prior.Tick,(guard,patrol)) &&
+                            (retarget==null || authorizedRetarget && guard==retarget.Guard && patrol==retarget.Alternate))
+                        {
+                            var withoutFire=report.WithEvents(report.Events.Where(e=>e.Source!=guard || e.Target!=patrol).ToArray());
+                            Require(!GuardHit(withoutFire,prior.Tick,(guard,patrol)),"A retarget without its own hit was credited.");
                             retargeted=true;
+                        }
                     }
+                    foreach(int guard in released) pursuit.Remove(guard);
                 }
                 else if(rounds==0)
                     RejectRecording(()=>CheckGuardFire(report,prior.Tick,guards),"unrelated fire as an assigned guard hit");
@@ -1902,35 +2057,56 @@ namespace Crossing
                         directed.Contains(c.Id) && old.TryGetValue(c.Id,out var before) && (c.X!=before.X || c.Y!=before.Y))))
                     throw new InvalidDataException($"Missing decisions, AI-directed travel or damage through tick {tick}.");
 
-                var credit=Credits();
-                bool loaded=false;
-                foreach(var crew in report.Units)
-                {
-                    if(!founders.TryGetValue(crew.Id,out int node) || crew.NodeId!=node) continue;
-                    if(crew.State==Work.Return && crew.Cargo>0) loaded=true;
-                    if(crew.State!=Work.Gather || crew.Cargo!=0) continue;
-                    if(old.TryGetValue(crew.Id,out var carrier) && carrier.NodeId==node &&
-                        carrier.State==Work.Return && carrier.Cargo>0 && carrier.CargoKind==0 &&
-                        credit[crew.Seat]>ledger[crew.Seat]) delivered.Add(crew.Id);
-                    if(delivered.Contains(crew.Id) && crew.WorkTicks>0) renewed.Add(crew.Id);
-                }
                 prior=report;
-                ledger=credit;
                 if(tick<=mixedEnd) rounds++;
-                if(!unpaid && loaded && ledger.All(c=>c==0))
-                {
-                    RejectRecording(CheckDistricts,"a load in transit as renewed harvest");
-                    unpaid=true;
-                }
             }
             Require(unpaid,"Missed the negative control before the first alloy delivery.");
+            if(recording!=null && live!=null)
+            {
+                void CheckLiveCut() => Require(cursor.Tick==live.Tick && cursor.Applied==playback.End.Applied &&
+                    MatchRecording.Fingerprint(cursor.Game).SequenceEqual(MatchRecording.Fingerprint(live)),
+                    "The harvest replay differs from the live Watch cut.");
+                CheckLiveCut();
+                if(!districts.SetEquals(renewed))
+                {
+                    // A late witness already paid and must be closing on the
+                    // same pickup. Freeze each deadline from its issued route.
+                    RejectRecording(CheckDistricts,"the former cutoff without renewed extraction");
+                    for(int i=0;i<workers.Length;i++)
+                    {
+                        if(renewed.Contains(founders[i].NodeId) || workers[i] is not Contact crew ||
+                            firstLeg[i] is not {} before || PickupLeg(crew) is not {} now || before.Goal!=now.Goal)
+                            continue;
+                        int extra=ExtensionTicks(before.Remaining,now.Remaining,crew.Speed,crew.RouteHeld);
+                        if(extra==0) continue;
+                        Require(ExtensionTicks(now.Remaining,now.Remaining,crew.Speed,false)==0 &&
+                            ExtensionTicks(before.Remaining,now.Remaining,crew.Speed,true)==0,
+                            "A stationary or held pickup route received renewed harvest time.");
+                        deadlines[i]=checked(cut+extra);
+                    }
+                    var ready=Enumerable.Range(0,founders.Length).Where(i=>deadlines[i]>cut)
+                        .Select(i=>founders[i].NodeId);
+                    if(districts.IsSubsetOf(renewed.Concat(ready)))
+                    {
+                        int end=deadlines.Max();
+                        while(live.Tick<end && live.Winner<0) live.WatchTick();
+                        Require(live.Tick==end,"Watch ended before the routed harvest tail.");
+                        playback=recording.Freeze();
+                        var previous=cursor.Position;
+                        cursor.Follow(playback,previous,previous,default);
+                        ObserveHarvestThrough(end);
+                        CheckLiveCut();
+                        Console.WriteLine($"Verified harvest continuation from tick {cut} through {end}.");
+                    }
+                }
+            }
             CheckDistricts();
             if(seats==RidgeCapacity.Participants)
             {
                 Require(retargeted,"No confirmed fire on an authorized guard retarget.");
                 Console.WriteLine($"PASS {guards.Count} staged guard pursuits including a confirmed retarget.");
             }
-            Console.WriteLine($"PASS {rounds} mixed intervals on {seats} seats, {renewed.Count} returning harvesters " +
+            Console.WriteLine($"PASS {rounds} mixed intervals on {seats} seats, {workAt.Count(t=>t>0)} returning harvesters " +
                 $"across {districts.Count} districts. Alloy credits {string.Join(',',ledger)}.");
         }
 
@@ -2447,14 +2623,44 @@ namespace Crossing
                 $"{baseline.Minimum}, actor ticks {spread.ActorTicks} vs {baseline.ActorTicks}.");
         }
 
+        internal const string HarvestEightRetargetRecipe="harvest-eight-retarget";
+        internal sealed record HarvestRetargetInputs(int Mobiles,int GuardSeat,int Guard,int Primary,int Alternate);
+
+        internal static bool AtHarvestRetargetCut(Duel game,HarvestRetargetInputs expected)
+        {
+            if(game.Tick!=1 || !game.StagedSource || game.SeatCount!=RidgeCapacity.Participants ||
+                !game.AllActiveSeatsReady || expected.Mobiles!=ActiveRosterColumnSize/2 ||
+                (uint)expected.GuardSeat>=game.SeatCount || expected.Primary==expected.Alternate ||
+                game.Deployment is not RidgeDeployment deployment) return false;
+            var view=game.View(expected.GuardSeat);
+            var guard=view.ReportedContact(expected.Guard);
+            if(guard is not { Kind:Hull.Lead,Health:>0 } || guard.Seat!=expected.GuardSeat ||
+                (guard.X,guard.Y)!=deployment.Home(expected.GuardSeat).Crew[0]) return false;
+            bool RivalOutsideReach(int id) => view.ReportedContact(id) is { Kind:Hull.Patrol,Health:>0 } rival &&
+                view.Hostile(rival.Seat) && !RidgeTargeting.Line(guard,rival).Within(view.Layout,guard.Reach);
+            return RivalOutsideReach(expected.Primary) && RivalOutsideReach(expected.Alternate);
+        }
+
         private static void CheckActiveRosterHarvest(int participants)
         {
             // Keep the mixed commands and combat window. Observe the paid
             // return to the off-axis seam on the same recorded match.
             int mixedTicks=5*RidgeConfig.Standard.GatherTicks;
-            var renewed=ActiveRoster(ActiveRosterColumnSize/2,participants,mixedTicks,
-                maneuvers:true,pursuit:participants==RidgeCapacity.Participants,harvestRenewal:true);
-            CheckRenewals(RecordedMatch.Read(renewed.Encode()),mixedTicks);
+            if(participants==RidgeCapacity.Participants)
+            {
+                var (game,expected)=Scenario.Situation.Load<HarvestRetargetInputs>(HarvestEightRetargetRecipe);
+                Require(AtHarvestRetargetCut(game,expected),"Changed the saved eight-seat pursuit opening.");
+                game.CheckWatchOpening(expected.Mobiles);
+                var founders=Enumerable.Range(0,game.SeatCount)
+                    .SelectMany(seat=>Enumerable.Range(1,game.Config.StartingWorkers)
+                        .Select(slot=>RidgeHomestead.InitialHQ(seat,paired:false)+slot)).ToHashSet();
+                using var recording=game.Recording!;
+                RunActiveRoster(game,recording,mixedTicks,game.WatchDamage,crossfire:false,workerShuttle:true,
+                    founders,harvestRenewal:true,retarget:expected);
+                return;
+            }
+            ActiveRoster(ActiveRosterColumnSize/2,participants,mixedTicks,
+                maneuvers:true,harvestRenewal:true);
         }
 
         private static void CheckActiveRosterWatch(int participants)

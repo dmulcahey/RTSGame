@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "harvest-eight-retarget",
+  "selector": "ACTIVE_ROSTER.HarvestJourney.8",
+  "seed": 68231,
+  "start": 1,
+  "through": 781,
+  "archiveSha256": "6A18CD2D216F63C21D30F3C6F485DE0B70723D2EF124013124FCB830BBCA1C7E"
+}

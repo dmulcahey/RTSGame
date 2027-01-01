@@ -9,6 +9,13 @@ using static Crossing.ScenarioFiles;
 
 namespace Crossing
 {
+    internal sealed partial class MatchKnowledge
+    {
+        // The world fingerprint deliberately excludes the private observation window.
+        internal bool SameRecordedWindow(MatchKnowledge original) =>
+            WindowBytes > 0 && window.AsSpan().SequenceEqual(original.window);
+    }
+
     internal sealed partial class Scenario
     {
         internal sealed partial class Situation
@@ -593,7 +600,73 @@ namespace Crossing
                     "Actual repeated admission step boundary", markerCapture:true));
                 recipes.Add("framework-after-admission", DefineTimeline<ScenarioHarnessChecks.PreparationFrameworkOutputs>("framework-after-admission",
                     "After actual admission assertion", markerCapture:true));
+                recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
+                    "Eight-seat Watch before the first pursuit and paid harvest orders",
+                    DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
                 return recipes;
+            }
+
+            private static (byte[] Bytes, string Entry) RecordedSource(string id)
+            {
+                var folder = new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests", "Fixtures", "Scenarios", id)));
+                ScenarioCase.RequireUnlinked(folder);
+                var files = folder.GetFileSystemInfos();
+                if (files.Any(f => (f.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) ||
+                    !files.Select(f => f.Name).OrderBy(n => n, StringComparer.Ordinal)
+                        .SequenceEqual(new[] { "original.rcm", "source.json" }))
+                    throw new InvalidDataException("Incomplete or unlisted simulator source.");
+                return (Read(Path.Combine(folder.FullName, "original.rcm"), RecordedMatch.FileLimit),
+                    Text(Read(Path.Combine(folder.FullName, "source.json"), 1 << 20)));
+            }
+
+            private static RecordedMatch HarvestRetargetSource()
+            {
+                const string id = DuelChecks.HarvestEightRetargetRecipe;
+                var (bytes, entry) = RecordedSource(id);
+                var history = RecordedMatch.Read(bytes);
+                if (entry != Json(new {
+                    format = 1, origin = "simulator-generated", recipe = id,
+                    selector = "ACTIVE_ROSTER.HarvestJourney.8", seed = history.Seed,
+                    start = history.StartTick, through = history.EndTick, archiveSha256 = Hash(bytes)
+                }) || !history.StagedAtStart || history.InputCount == 0)
+                    throw new InvalidDataException("Unrecognized eight-seat harvest source.");
+                return history;
+            }
+
+            private static (Duel Game, DuelChecks.HarvestRetargetInputs Inputs) AuthorHarvestRetarget()
+            {
+                var history = HarvestRetargetSource();
+                history.Verify();
+                var game = history.Fork(history.StartTick, 0);
+                var capture = Record(game, history.SnapshotEvery, history.FingerprintEvery, watch: true, seed: history.Seed);
+                var inputs = new DuelChecks.HarvestRetargetInputs(256, 0, 1, 18, 19);
+                var cut = capture.Capture();
+                VerifyHarvestRetarget(game, cut, inputs);
+                // Keep every command, fingerprint and actor, dropping only private knowledge.
+                var stripped = new RecordedMatch(cut.Inputs, cut.Marks, cut.SnapshotEvery, cut.FingerprintEvery,
+                    cut.Seed, cut.StagedAtStart, cut.Scale, new MatchKnowledge(), openingTerrain: game.CheckpointTerrain);
+                try { VerifyHarvestRetarget(game, stripped, inputs); }
+                catch (InvalidDataException e) when (e.Message == MissingHarvestKnowledge) { return (game, inputs); }
+                throw new InvalidOperationException("Harvest cut accepted a missing observation window.");
+            }
+
+            private const string MissingHarvestKnowledge = "Harvest opening changed seat knowledge.";
+
+            // The retained pursuit establishes the original actors and the
+            // opening. The regression issues fresh AI decisions from that point.
+            private static void VerifyHarvestRetarget(Duel game, RecordedMatch cut, DuelChecks.HarvestRetargetInputs expected)
+            {
+                var history = HarvestRetargetSource();
+                if (!cut.Timeline.Knowledge.SameRecordedWindow(history.Timeline.Knowledge))
+                    throw new InvalidDataException(MissingHarvestKnowledge);
+                bool Attack(MatchInput input, int target) =>
+                    input.Seat == expected.GuardSeat && input.Accepted && input.Origin == InputOrigin.Controller &&
+                    input.Order.Same(new Directive(Maneuver.Attack, expected.Guard, target));
+                if (game.Tick != history.StartTick || cut.StartTick != history.StartTick ||
+                    !cut.Marks[0].Hash.SequenceEqual(history.Marks[0].Hash) ||
+                    history.Input(0).Tick != game.Tick || !Attack(history.Input(0), expected.Primary) ||
+                    !history.Inputs.Any(input => input.Tick > game.Tick && Attack(input, expected.Alternate)))
+                    throw new InvalidDataException("Harvest cut differs from the original pursuing guard or alternate Patrol.");
             }
 
             internal static RidgeMap Proposals(RidgeMap survey)

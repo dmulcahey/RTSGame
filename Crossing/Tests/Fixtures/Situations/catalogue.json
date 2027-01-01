@@ -6,6 +6,9 @@
     "ACTION_QUERY.GatherWhileCarrying.Seat1": [
       "action-query-courier-1"
     ],
+    "ACTIVE_ROSTER.HarvestJourney.8": [
+      "harvest-eight-retarget"
+    ],
     "ACTIVE_ROSTER.PackedCrossfire": [
       "engagement-order-batches"
     ],

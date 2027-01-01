@@ -20,6 +20,18 @@
     }
   },
   "scenarioInputs": {
+    "harvest-eight-retarget": {
+      "harvest-eight-retarget": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "ACTIVE_ROSTER.HarvestJourney.8": {
+      "harvest-eight-retarget": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "FLIGHT_CONTACTS.real-paid-guard-transit": {
       "combat-archive-live-flight-approach": [
         "deposits.json",

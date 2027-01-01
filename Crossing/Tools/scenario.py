@@ -2372,7 +2372,7 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
         yield HOST
     if suite == "SYNTHETIC_INPUT":
         yield from scenario_sources([suite])
-    recorded = {"COMBAT_ARCHIVE", "FLIGHT_CONTACTS", "HARVEST_LANES", "RIDGE_ROLES", "ROSTER_AI_ORDERS", "ROSTER_WIRE"}
+    recorded = {"ACTIVE_ROSTER", "COMBAT_ARCHIVE", "FLIGHT_CONTACTS", "HARVEST_LANES", "RIDGE_ROLES", "ROSTER_AI_ORDERS", "ROSTER_WIRE"}
     if suite in recorded or bundle and recorded.intersection(requested_suites([args])):
         yield from scenario_sources(cases=args, fragment=fragment)
     if suite is not None or bundle:
