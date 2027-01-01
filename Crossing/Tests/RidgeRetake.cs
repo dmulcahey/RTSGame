@@ -427,9 +427,9 @@ namespace Crossing
                 if (!Fits(Hull.Worker, bay) || !ground.Visible(bay.X, bay.Y, site.X, site.Y)) continue;
                 int sign = north ? -1 : 1;
                 var basis = site.ToLocal(bay.X, bay.Y);
-                int localX = (int)Math.Round(basis.X), localY = (int)Math.Round(basis.Y);
+                int bayX = (int)Math.Round(basis.X), bayY = (int)Math.Round(basis.Y);
                 (int X, int Y) Position(int along, int across = 0) =>
-                    site.ToWorld(localX + across, localY + sign * along);
+                    site.ToWorld(bayX + across, bayY + sign * along);
                 var worker = Position(run);
                 if (!Fits(Hull.Worker, worker) ||
                     !RidgeConvoy.Clear(ground, Hull.Worker, worker.X, worker.Y, bay.X, bay.Y) ||

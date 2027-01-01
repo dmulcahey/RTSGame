@@ -569,7 +569,7 @@ namespace Crossing
             {
                 if(d.Tick==8296)
                 {
-                    // A through-corner or sidestep cannot pre-empt the
+                    // A through-corner or sidestep cannot preempt the
                     // screened turn. Checking a displacement is read-only.
                     var prior=d.OrderedNorth(e.Worker);
                     Require(!bridge.Contains(first.X,first.Y) && bridge.Contains(-107352,-207704) &&

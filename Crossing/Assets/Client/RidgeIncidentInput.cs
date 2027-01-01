@@ -73,7 +73,7 @@ namespace Crossing
                 Press(0); // Cancel the group, leaving page one intact.
                 Paint(0,visible);
                 check(originalPage.AsSpan().SequenceEqual(PlanRow.Encode(plans)) && !ui.SameHit(previous,click),
-                    "cancel on page two removed a different order or re-used its stale binding");
+                    "cancel on page two removed a different order or reused its stale binding");
             }
             finally { ui.LayoutOnly=layoutOnly; }
         }
