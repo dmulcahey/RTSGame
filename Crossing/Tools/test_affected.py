@@ -35,6 +35,7 @@ with patch.object(sys, "path", [str((ROOT / RELEASE).parent), *sys.path]):
 class Routing(unittest.TestCase):
     def test_declared_changes_reach_the_actual_providers(self):
         inventory = checks.inventory({})
+        watch_readers = {"Tools/test_watch.py", "Tools/test_watch_stops.py", "Tools/test_watch_graphics.py"}
         for path, expected in (
                 ("Tools/scenario_examples.sh", {"Tools/scenario_examples.sh", "scenario-examples", "Tools/test_checks.py"}),
                 ("Diagnostics/registry.json", {"Diagnostics/test_registry.py", "Diagnostics/test_discovery.py",
@@ -46,6 +47,8 @@ class Routing(unittest.TestCase):
                 ("Tools/editor_pipeline.py", {"Tools/test_toolchain.py", "Tools/test_checks.py"}),
                 ("Tools/watch-landscape.json", {"Tools/test_watch.py", "Tools/test_watch_stops.py"}),
                 ("Tools/watch.py", {"Tools/test_watch.py", "Tools/test_watch_stops.py"}),
+                ("Tools/watch_graphics.py", watch_readers),
+                ("Tools/watch_stops.py", watch_readers),
                 ("Tools/dependencies/stage-imports.json", {"Tools/test_workspace.py",
                                                           "Tools/test_stage_build.py"}),
                 ("Tools/Atlas/inspection/stage.py", {"Tools/Atlas/inspection/test_harness.py",
@@ -61,6 +64,12 @@ class Routing(unittest.TestCase):
                 for name in expected:
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                         affected.selection([path], {}, {k: v for k, v in inventory.items() if k != name})
+        watch = affected.selection(["Crossing/Tools/watch_graphics.py", "Crossing/Tools/watch_stops.py",
+                                    "Crossing/Tools/Watch.md"], {}, inventory)
+        self.assertEqual(watch["areas"], ["guides", "watch"])
+        self.assertFalse(watch["unclassified"])
+        self.assertFalse(watch["official"])
+        self.assertCountEqual(watch["checks"], watch_readers | {"spelling", "skill-shell", "Tools/test_workflow.py"})
         # Check both compiler inputs and the live consumer. A changed
         # helper must still be routed to its original checks as well.
         runtime = checks.inventory({"SCENARIOS": dict(execution="managed")})

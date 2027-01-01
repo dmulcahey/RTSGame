@@ -92,7 +92,7 @@ def owner(path):
         return "routing"
     if path in ("Tools/multiplayer.py", "Tools/test_multiplayer.py"):
         return "participant lint"
-    if path in ("Tools/watch-landscape.json", "Tools/watch.py"):
+    if path in ("Tools/watch-landscape.json", "Tools/watch.py", "Tools/watch_graphics.py", "Tools/watch_stops.py"):
         return "watch"
     if path in VISUAL:
         return "visual"
@@ -266,6 +266,8 @@ def owner_checks(area, paths):
     if area in views:
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
         needs.append("Run matched offscreen Watch checks separately. Dispatcher tests cover the harness only.")
+    if area == "watch" and {"Tools/watch_graphics.py", "Tools/watch_stops.py"}.intersection(paths):
+        required.add("Tools/test_watch_graphics.py")
     return required, tags, needs
 
 
