@@ -318,12 +318,15 @@ namespace Crossing
             return coast.Clear(body);
         }
 
-        // Necessary clearance at a point, independent of occupancy and
-        // timber. Use the actual triangle test at the most permissive grade.
+        // A turn footprint covers this point. Use the uninflated obstacle
+        // rows from the same chart as the convoy layer, including standing
+        // woodland after cuts. Exclude sites, traffic and separating wrecks.
+        // Test the actual triangles at the most permissive grade.
         // A wet witness must be strictly submerged on the unclamped inland
         // grid and inside an installed tidal wall. Never infer water from a
         // broad-phase inlet box alone, or treat a deck as a blocked cell.
         internal bool TerrainBarrier(int x,int y) =>
+            !Battlefield.Clear(terrain,x,y,x,y,index:terrainIndex) ||
             !Supported(new Footing(x,y,x,y,0,0,CliffRise,CliffRise)) ||
             y>ShelfTop && y<Bottom && Math.Abs(x-OriginX)<LandMargin &&
             TidalBank(x,y) && InlandGrade(x,y)<RidgeCoast.Water && !TidalSupport(x,y,out _);
@@ -518,7 +521,8 @@ namespace Crossing
         // Every position in a cell covers its centre, with room for wire
         // rounding. Every continuous clear sweep therefore visits a chain
         // of possible cells, including diagonal and exact corner crossings.
-        // Exclude no cell on the evidence of a tree, structure or route hint.
+        // A solid grove wall is part of this map. A separate stem,
+        // structure or route hint alone cannot exclude a cell.
         // The installed convoy walls keep centres at least half-.5 mm
         // inside the map. Even a clipped edge cell must therefore have an
         // in-map witness. Continue through the outer coast beyond the

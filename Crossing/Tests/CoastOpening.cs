@@ -698,6 +698,43 @@ namespace Crossing
         }
 
         // Regression for the long, repeatedly failed eastern bids on 615C.
+        // Occupied 68231W. The loading row fits, but the second crew used to
+        // exhaust its search through standing woodland at all five faces.
+        // Remove only the cuttable obstacles on a separate chart. Losing a
+        // proof of closure does not by itself prove a route or a paid cut.
+        private static void CheckWoodedShelf(RidgeConfig cfg)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false,expanded:false,rich:false));
+            var deployment=RidgeDeployment.CreatePair(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false),
+                survey,cfg,0);
+            var map=OccupiedPair(deployment);
+            const int node=42;
+            var worker=deployment.Home(1).Crew[1];
+            Require(map.CoastNode(node) && !map.WetNode(node) && map.Active(cfg,node),"Missing dry coastal witness");
+            for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
+            {
+                var face=map.PickupAt(node,slot);
+                Require(RidgeConvoy.Fits(map,Hull.Worker,face.X,face.Y) &&
+                    Battlefield.IsolatedApron(map,worker.X,worker.Y,face) &&
+                    RidgeConvoy.PlanLeg(null,map,Hull.Worker,worker.X,worker.Y,face.X,face.Y).Resolution==
+                        Battlefield.RouteResolution.Unreachable,$"Unresolved occupied woodland edge {node}/{slot}");
+            }
+            var mid=map.PickupAt(node,RidgeLayout.SlotCount/2);
+            var side=map.PickupAt(node,0);
+            Require(!Battlefield.IsolatedApron(map,worker.X,worker.Y,mid,budget:1) &&
+                !Battlefield.IsolatedApron(map,side.X,side.Y,mid) &&
+                RidgeConvoy.Clear(map,Hull.Worker,side.X,side.Y,mid.X,mid.Y),"Refused a local loading row or an unfinished search");
+            ulong cuts=map.ClearedMask;
+            for(int district=0;district<RidgeMap.Banks;district++)
+            {
+                for(int k=0;k<map.CoverCount;k++) cuts|=1UL<<(district*RidgeFeature.PerBank+k);
+                for(int k=0;k<map.GroveCount;k++) cuts|=1UL<<RidgeFeature.Grove(district,k);
+            }
+            var cleared=map.WithClearings(cuts);
+            Require(!Battlefield.IsolatedApron(cleared,worker.X,worker.Y,mid) &&
+                Battlefield.IsolatedApron(map,worker.X,worker.Y,mid),"Closure leaked between occupied and cleared charts");
+        }
+
         // Find a real detached work face with a legal diagonal approach on
         // the shelf. Running out of proof space must give the router a turn.
         private static void CheckApron(RidgeConfig cfg)
@@ -743,6 +780,7 @@ namespace Crossing
         private static void OffChartCoasts()
         {
             var cfg=RidgeConfig.Standard;
+            CheckWoodedShelf(cfg);
             CheckApron(cfg);
             void Check(int seed,int seat,bool detached)
             {
