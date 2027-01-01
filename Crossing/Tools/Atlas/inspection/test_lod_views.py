@@ -1,8 +1,12 @@
 """Fabricated transition controls. Retained Watch runs go through the unmocked reader."""
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import base64
+import io
 import json
 from pathlib import Path
+import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -70,9 +74,21 @@ def fixture(n, cull=False):
     return [None,deepcopy(spec),records,result,seed,expected,*args]
 
 
+def run_cli(*argv):
+    """Run the actual lod_views entry point and return its exit code and streams."""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with patch.object(sys,'argv',['lod_views.py',*map(str,argv)]), redirect_stdout(out), redirect_stderr(err):
+        try:
+            views.main()
+        except SystemExit as exit:
+            code = exit.code
+    return code, out.getvalue(), err.getvalue()
+
+
 class Views(unittest.TestCase):
     def test_complete_watch_readback(self):
-        self._readback(False)
+        self._readback(False, cli=True)
 
     def test_collector_indexed_readback(self):
         self._readback(True)
@@ -80,7 +96,7 @@ class Views(unittest.TestCase):
     def test_instrument_indexed_readback(self):
         self._readback(True, instrument=True)
 
-    def _readback(self, shared, instrument=False):
+    def _readback(self, shared, instrument=False, cli=False):
         # Reuse Watch's fabricated cursor, images, meshes and camera. Exercise
         # the real PNG/face reader and the additional LOD checks together.
         from test_watch_stops import StopTests
@@ -93,6 +109,25 @@ class Views(unittest.TestCase):
         seed['lod'] = args[4]['lod']
         call = args[6:]
         subject='A'
+        if cli:
+            # Bind the tracked RidgeLod catalogue and seal the seed as a LOD
+            # overlay capture so lod_views.main rechecks it from disk.
+            catalogue, subject = lod.read(), 'QuayDolly'
+            digest = stops.sha((lod.ROOT/lod.SOURCE).read_bytes())
+            thresholds = catalogue.policy(subject)['thresholds']
+            self.assertEqual((catalogue.count(subject),thresholds[-1]),(2,0))
+            call = catalogue,subject,None,digest,GUARD
+            info = seed['lod']
+            info['source'] = digest
+            for i,(level,threshold) in enumerate(zip(info['groups'][0]['levels'],thresholds,strict=True)):
+                level.update(meshes=[f'{subject}_LOD{i}'],paths=[f'{GROUP}/{subject}_LOD{i}[{i}]'],
+                             threshold=threshold)
+            for row in capture.rows:
+                row['lod'] = deepcopy(info)
+            seal = capture.out/'identity.json'
+            seal.write_bytes(stops.canonical(dict(json.loads(seal.read_bytes()),lod=True)))
+            (capture.out/'summary.json').write_bytes(stops.canonical(capture.check()))
+            seed = deepcopy(capture.rows[0])
         if instrument:
             names=('ScoutMountCU','ScoutPaddleCU')
             subject=names[1]
@@ -135,9 +170,36 @@ class Views(unittest.TestCase):
         target = capture.out/'walk'
         target.mkdir()
         request = stops.canonical(spec)
-        sequence = stops.canonical(stops.prepare(spec,capture.source,lod=shared))
+        if cli:
+            scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            planned = scratch/'request.json'
+            self.assertEqual(run_cli(capture.out,'west',subject,'--plan',planned),
+                             (0,json.dumps(dict(kit=subject,samples=4,frames=12))+'\n',''))
+            request = planned.read_bytes()
+            self.assertEqual(request,stops.canonical(spec))
+            # Independent oracle: one boundary at 0.06 bracketed by 4%, and the
+            # seed lens, group size and bias give unit projected extent.
+            focal = .5*abs(seed['projection'][5])
+            extent = 2*1*1*focal
+            sizes = [thresholds[0]*1.04,thresholds[0]*.96]
+            steps = [('retreat',0,0),('retreat',1,1),('approach',1,1),('approach',0,0)]
+            written = json.loads(request)
+            self.assertEqual(written['expected'],[f'lod-{leg}-{i}'+suffix for leg,i,_ in steps
+                                                  for suffix in ('','-absent','-restored')])
+            self.assertEqual(written['identical'],[])
+            for shot,(leg,i,tier) in zip(written['shots'],steps,strict=True):
+                self.assertEqual((shot['name'],shot['action'],shot['isolate'],shot['guard'],shot['pose'][:3],
+                                  shot['pose'][4:],shot['cursor']),
+                                 (f'lod-{leg}-{i}','seek' if shot is written['shots'][0] else 'hold',
+                                  f'{GROUP}/{subject}_LOD{tier}[{tier}]',GUARD,[0,0,0],item['pose'][4:],
+                                  item['cursor']))
+                self.assertAlmostEqual(shot['pose'][3],extent/sizes[i],places=9)
+            code, _, err = run_cli(capture.out,'west',subject,'--plan',planned)
+            self.assertEqual((code,planned.read_bytes()),(2,request))
+            self.assertRegex(err,'^LOD inspection failed: .*File exists')
+        sequence = stops.canonical(stops.prepare(spec,capture.source,lod=shared or cli))
         identity = json.loads((capture.out/'identity.json').read_bytes())
-        identity.update(request=stops.sha(request), sequence=stops.sha(sequence), lod=shared)
+        identity.update(request=stops.sha(request), sequence=stops.sha(sequence), lod=shared or cli)
         files = {'request.json':request, 'sequence.json':sequence,
                  'case.json':(capture.out/'case.json').read_bytes(),
                  'unity.log':(capture.out/'unity.log').read_bytes(),
@@ -165,7 +227,7 @@ class Views(unittest.TestCase):
                 if shared:
                     batch(row,tier,suffix==hidden)
                 elif row['parts']:
-                    row['parts'][0].update(path=data['selected'][tier],group=GROUP,mesh=f'A_LOD{tier}',
+                    row['parts'][0].update(path=data['selected'][tier],group=GROUP,mesh=f'{subject}_LOD{tier}',
                                            tier=tier,draw=frame)
                 else:
                     row['lod']['groups'][0]['levels'][tier]['available']=[False]
@@ -176,6 +238,66 @@ class Views(unittest.TestCase):
         inputs = request, frames, summary
         result = views.inspect(target,*inputs,seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
+        if cli:
+            code, out, err = run_cli(capture.out,'west',subject,'--verify',target)
+            self.assertEqual((code,err),(0,''))
+            report = json.loads(out)
+            self.assertEqual(report,json.loads(json.dumps(result)))
+            self.assertEqual({k:report[k] for k in ('kit','profile','source','actor','recording','seed','group',
+                                                     'levels','guard','evidence','visual_verdict','metadata')},
+                             dict(kit=subject,profile=catalogue.kits[subject]['profile'],source=digest,
+                                  actor=seed['actor'],recording=capture.source,seed='west',group=GROUP,levels=2,
+                                  guard=GUARD,evidence='indexed native faces',visual_verdict='unverified',
+                                  metadata=summary['metadata']))
+            self.assertEqual([(r['name'],r['tier']) for r in report['samples']],
+                             [(f'lod-{leg}-{i}',tier) for leg,i,tier in steps])
+            for sample,(_,i,_) in zip(report['samples'],steps,strict=True):
+                self.assertAlmostEqual(sample['projected'],sizes[i],delta=5e-5*sizes[i])
+                self.assertGreater(sample['contribution'],0)
+            self.assertEqual([(t['leg'],t['levels'],t['shots']) for t in report['transitions']],
+                             [('retreat',[0,1],['lod-retreat-0','lod-retreat-1']),
+                              ('approach',[1,0],['lod-approach-1','lod-approach-0'])])
+
+            def altered(edit, seal=True):
+                copy = scratch/f'walk-{len(list(scratch.iterdir()))}'
+                shutil.copytree(target,copy)
+                stored = [json.loads(line) for line in (copy/'frames.jsonl').read_text().splitlines()]
+                edit(copy,{r['name']:r for r in stored})
+                (copy/'frames.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in stored))
+                if seal:
+                    (copy/'summary.json').write_bytes(stops.canonical(stops.verify(copy,capture.source)))
+                return copy
+
+            def substitute(_, rows):
+                for label in ('lod-retreat-0','lod-retreat-0-restored'):
+                    rows[label]['parts'][0].update(mesh=f'{subject}_LOD1',tier=1)
+
+            def unbind(_, rows):
+                for suffix in ('','-absent','-restored'):
+                    rows['lod-approach-0'+suffix]['lod']['groups'] = []
+
+            def stale(_, rows):
+                for row in rows.values():
+                    row['lod']['source'] = 'c'*64
+
+            def harness(folder, _):
+                seal = folder/'identity.json'
+                current = json.loads(seal.read_bytes())
+                current['inputs']['Assembly-CSharp.dll'] = 'c'*64
+                seal.write_bytes(stops.canonical(current))
+
+            def unrestored(folder, _):
+                (folder/'lod-approach-0-restored.png').unlink()
+
+            for edit,seal,pattern in ((substitute,True,'failed: .*substituted'),
+                                      (unbind,True,'failed: .*one live group'),
+                                      (stale,True,'inconclusive: .*stale RidgeLod'),
+                                      (harness,False,'failed: Seed and walk used different'),
+                                      (unrestored,False,'failed: Missing, reordered or unexpected frame')):
+                with self.subTest(control=edit.__name__):
+                    code, out, err = run_cli(capture.out,'west',subject,'--verify',altered(edit,seal))
+                    self.assertEqual((code,out),(2,''))
+                    self.assertRegex(err,'^LOD inspection '+pattern)
         if instrument:
             self.assertEqual(result['evidence'],'indexed instrument commands')
             self.assertTrue(all(r['contribution']>0 and r['triangles']>0 for r in result['samples']))
@@ -470,8 +592,10 @@ class Views(unittest.TestCase):
 
     def test_pinned_watch_overlay(self):
         here = Path(__file__).resolve().parent
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as scratch:
-            instrument = Path(scratch)/'prepared'
+        with tempfile.TemporaryDirectory() as scratch:
+            # The product requires a direct private parent. Resolve the OS
+            # temporary root, which may be reached through a symlink.
+            instrument = Path(scratch).resolve(strict=True)/'prepared'
             prepare_watch(here.parents[2], instrument, lod=True)
             project = instrument/'Crossing'
             code = (project/'Assets/Client/RidgeCompany.cs').read_text()

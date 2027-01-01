@@ -2563,6 +2563,7 @@
     "test_heavy_motion.HeavyMotionTests.test_indirect_deck_and_motion_history": {"owner": "Crossing/Tools/KitTransfer/Blender/test_heavy_motion.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_heavy_motion.HeavyMotionTests.test_rig_preflight_survives_optimization": {"owner": "Crossing/Tools/KitTransfer/Blender/test_heavy_motion.py", "classGuards": 0, "subcases": 2, "skipSites": 0},
     "test_inspection.Inspection.test_light_channels": {"owner": "Crossing/Tools/Atlas/inspection/test_inspection.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
+    "test_inspection.Inspection.test_local_change_and_restore": {"owner": "Crossing/Tools/Atlas/inspection/test_inspection.py", "classGuards": 0, "subcases": 2, "skipSites": 0},
     "test_isolation_lifecycle.PlayerMemory.test_actual_game_stop_on_either_ledger": {"owner": "Crossing/Tools/test_isolation_lifecycle.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_isolation_lifecycle.PlayerMemory.test_darwin_accounting_requires_reaped_success_and_prior_samples": {"owner": "Crossing/Tools/test_isolation_lifecycle.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_isolation_lifecycle.PlayerMemory.test_guard_credits_only_populated_ledgers_during_startup_and_exit": {"owner": "Crossing/Tools/test_isolation_lifecycle.py", "classGuards": 0, "subcases": 1, "skipSites": 0},

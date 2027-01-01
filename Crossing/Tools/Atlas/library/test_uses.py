@@ -43,6 +43,8 @@ class Uses(unittest.TestCase):
             u.compare(prediction,rows)
 
     def test_material_cli_compares_the_rows_checked_by_watch(self):
+        """Real --stop route: unmocked plan on a tiny repo subset and the verified synthetic STOP batch.
+        Synthetic frames prove reader mapping only, never a rendered result."""
         from test_watch_stops import StopTests
         capture = StopTests()
         capture.setUp()
@@ -62,10 +64,63 @@ class Uses(unittest.TestCase):
         recording = folder.parents[1]/'game.rcm'
         metadata = folder/'frames.jsonl'
         original = metadata.read_bytes()
-        changed = [json.loads(line) for line in original.splitlines()]
-        for row in changed:
-            for part in row['parts']:
-                part['materials'] = []
+        frames = [json.loads(line) for line in original.splitlines()]
+        # Independent oracle read straight from the stored STOP metadata.
+        draws = [(row['name'], part['path'], part['mesh'], part['tier']) for row in frames
+                 for part in row['parts'] if 'RidgeGlass' in part['materials']]
+        self.assertEqual({(mesh, tier) for _, _, mesh, tier in draws}, {('hq_LOD1', 1)})
+        self.assertEqual(len(draws), 2)
+
+        repo = Discovery()
+        repo.setUp()
+        self.addCleanup(repo.doCleanups)
+        glass, smoke = u.VALLEY+'RidgeGlass.mat', u.VALLEY+'RidgeGlassSmoke.mat'
+        guids = {}
+        for path in (glass, smoke):
+            guids[path] = repo.put(path, path)[:32]
+            repo.put(path+'.meta', 'guid: '+guids[path])
+        prefab = u.KITS+'hq.prefab'
+
+        def bind(levels, material):
+            for stale in (repo.root/u.KITS).glob('hq_LOD*'):
+                stale.unlink()
+            repo.declare(hq=len(levels))
+            links = []
+            for level in levels:
+                key = f'hq_LOD{level}'
+                guid = repo.put(u.KITS+key+'.asset', key)[:32]
+                repo.put(u.KITS+key+'.asset.meta', 'guid: '+guid)
+                links.append('  m_Mesh: {fileID: 4300000, guid: '+guid+', type: 2}\n')
+            if material:
+                links.append('  m_Materials: [{fileID: 2100000, guid: '+guids[material]+', type: 2}]\n')
+            repo.put(prefab+'.meta', 'guid: '+repo.put(prefab, ''.join(links))[:32])
+            repo.convert('hq', [f'hq_LOD{level}' for level in levels], prefab)
+
+        def run(source, stop_recording=recording):
+            argv = ['uses.py', source, '--stop', str(folder), '--recording', str(stop_recording), '--full']
+            output = StringIO()
+            with patch.object(sys, 'argv', argv), patch.object(u, 'ROOT', repo.root), redirect_stdout(output):
+                code = u.main()
+            return code, json.loads(output.getvalue())
+
+        bind([0, 1], glass)
+        code, report = run(glass)
+        self.assertEqual(code, 0)
+        self.assertEqual(report['stop']['metadata'], hashlib.sha256(original).hexdigest())
+        self.assertEqual(report['stop']['source'], hashlib.sha256(recording.read_bytes()).hexdigest())
+        self.assertEqual(list(report['consumers']), ['hq'])
+        native = report['consumers']['hq']['native']
+        self.assertEqual(native['hq_LOD1.asset'], hashlib.sha256(b'hq_LOD1').hexdigest())
+        comparison = report['comparison']
+        self.assertEqual((comparison['matching_draws'], comparison['mapped_draws']), (len(draws), len(draws)))
+        self.assertEqual((comparison['observed'], comparison['misses'], comparison['unobserved']), (['hq'], [], []))
+        self.assertEqual(comparison['coverage'], 'observed draws covered')
+        # The subset omits the live selectors, so the reader must not narrow the review.
+        self.assertIn('unresolved runtime selection hq', report['unknown'])
+        self.assertEqual(comparison['verification'], 'full assembly')
+
+        # The comparison uses the rows the recheck verified, even if the file changes afterwards.
+        changed = [dict(row, parts=[dict(part, materials=[]) for part in row['parts']]) for row in frames]
         recheck_capture = u.watch_stops.recheck_capture
 
         def recheck_then_change(*args):
@@ -73,19 +128,46 @@ class Uses(unittest.TestCase):
             metadata.write_text(''.join(json.dumps(row)+'\n' for row in changed))
             return result
 
-        prediction = dict(source='RidgeGlass.mat', consumers={'hq':
-                          dict(native={'hq_LOD1.asset': 'synthetic'})}, unknown=[])
-        argv = ['uses.py', 'RidgeGlass.mat', '--stop', str(folder), '--recording', str(recording), '--full']
-        output = StringIO()
-        with patch.object(sys, 'argv', argv), patch.object(u, 'plan', side_effect=lambda *_: dict(prediction)), \
-                redirect_stdout(output):
-            with patch.object(u.watch_stops, 'recheck_capture', side_effect=recheck_then_change):
-                self.assertEqual(u.main(), 0)
-            with self.assertRaisesRegex(ValueError, 'Previous result or metadata changed'):
-                u.main()
-        report = json.loads(output.getvalue())
+        with patch.object(u.watch_stops, 'recheck_capture', side_effect=recheck_then_change):
+            code, report = run(glass)
+        self.assertEqual((code, report['comparison']['mapped_draws']), (0, len(draws)))
         self.assertEqual(report['stop']['metadata'], hashlib.sha256(original).hexdigest())
-        self.assertEqual(report['comparison']['mapped_draws'], 2)
+        # Altered STOP metadata, a missing recording and another recording are refused.
+        with self.assertRaisesRegex(ValueError, 'Previous result or metadata changed'):
+            run(glass)
+        metadata.write_bytes(original)
+        moved = recording.with_name('moved.rcm')
+        recording.rename(moved)
+        with self.assertRaises(FileNotFoundError):
+            run(glass)
+        moved.rename(recording)
+        other = recording.with_name('other.rcm')
+        other.write_bytes(b'other recording')
+        with self.assertRaises(ValueError):
+            run(glass, other)
+        self.assertEqual(run(glass)[0], 0)
+
+        # Real nonmatching inputs: another material, an unbound kit and a missing tier.
+        code, report = run(smoke)
+        self.assertEqual(code, 1)
+        self.assertEqual(report['consumers'], {})
+        self.assertIn('unknown reach '+smoke, report['unknown'])
+        self.assertEqual(report['comparison']['matching_draws'], 0)
+        self.assertEqual(report['comparison']['coverage'], 'incomplete')
+        bind([0, 1], smoke)
+        code, report = run(smoke)
+        self.assertEqual((code, report['comparison']['unobserved']), (1, ['hq']))
+        code, report = run(glass)
+        self.assertEqual((code, report['consumers']), (1, {}))
+        self.assertEqual([(m['frame'], m['path'], m['mesh']) for m in report['comparison']['misses']],
+                         [draw[:3] for draw in draws])
+        bind([0], glass)
+        code, report = run(glass)
+        self.assertEqual(code, 1)
+        self.assertNotIn('hq_LOD1.asset', report['consumers']['hq']['native'])
+        self.assertEqual(report['comparison']['mapped_draws'], 0)
+        self.assertEqual({m['mesh'] for m in report['comparison']['misses']}, {'hq_LOD1'})
+        self.assertEqual(report['comparison']['verification'], 'full assembly')
 
     def test_material_and_indirect_prefab(self):
         with tempfile.TemporaryDirectory() as tmp:
