@@ -763,6 +763,33 @@ class BatchEditor(unittest.TestCase):
         self.assertEqual([call.args for call in wait.call_args_list], [([456],), ([457],)])
         self.child.terminate.assert_called_once()
 
+    def test_pipeline_refuses_foreign_quit_and_reaps_owned_child(self):
+        editor = Editor(self.project)
+        editor.process = self.child
+        editor.descriptor.parent.mkdir(parents=True)
+        self.child.poll.return_value = None
+        descriptor = dict(pid=self.child.pid, projectPath=str(self.project), mode="batchmode",
+                          unityVersion=editor.version)
+        for key, value in (("pid", 321), ("projectPath", str(self.account)),
+                           ("mode", "editor"), ("unityVersion", "stale")):
+            with self.subTest(key=key):
+                self.child.reset_mock()
+                editor.helpers = []
+                foreign = json.dumps({**descriptor, key: value})
+                editor.descriptor.write_text(foreign)
+                with patch.object(subprocess, "run") as cli, \
+                        patch.object(editor_pipeline, "package_manager", side_effect=[[456], [457]]) as helpers, \
+                        patch.object(editor_pipeline, "wait_for_exit") as wait, \
+                        self.assertRaisesRegex(ValueError, "Foreign, interactive or stale Pipeline descriptor"):
+                    editor.stop()
+                cli.assert_not_called()
+                self.child.terminate.assert_called_once_with()
+                self.child.wait.assert_called_once_with(timeout=15)
+                self.child.kill.assert_not_called()
+                self.assertEqual([call.args for call in helpers.call_args_list], [(self.child.pid,), ()])
+                self.assertEqual([call.args for call in wait.call_args_list], [([456],), ([457],)])
+                self.assertEqual(editor.descriptor.read_text(), foreign)
+
     def test_bad_selectors_and_output_overrides_before_admission(self):
         with patch.object(subprocess, "run") as slot:
             for values in ([], [""], ["Crossing.Editor"], ["ExampleTests"], ["Crossing.Editor.ExampleTests"],
