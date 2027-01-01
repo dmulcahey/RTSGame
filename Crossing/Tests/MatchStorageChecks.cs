@@ -76,7 +76,19 @@ namespace Crossing
             game.Step();
         }
 
-        internal static void ArchiveAsyncChecks()=>Scenario.Isolated(()=>
+        private const string ArchiveAsyncSuite = "ARCHIVE_ASYNC";
+
+        // Isolated detaches the suite scope while the group runs. Collect its
+        // raw facts and publish them to the whole ARCHIVE_ASYNC suite only
+        // after every original assertion has passed. Other callers publish nothing.
+        internal static void ArchiveAsyncChecks()
+        {
+            var facts=new List<(string Name,object Facts)>();
+            Scenario.Isolated(()=>ArchiveAsyncGroup(facts));
+            foreach(var (name,row) in facts) Scenario.ObserveDirectOutcome(ArchiveAsyncSuite,name,row);
+        }
+
+        private static void ArchiveAsyncGroup(List<(string Name,object Facts)> facts)
         {
             // Cancellation can win the race before either session's
             // background writer is scheduled. Both owners handle pipe EOF.
@@ -89,7 +101,10 @@ namespace Crossing
 
             // Status-only owners must not consume a path or admit a save.
             // Reject stale and malformed frames before either private mode.
-            static void Header(int version,byte library)
+            // Each frame records the bytes the owner consumed and the type of
+            // its refusal, which RejectRecording still receives.
+            var frames=new List<object>();
+            static void Header(int version,byte library,List<object> seen)
             {
                 using var stream=new MemoryStream();
                 using var output=new BinaryWriter(stream);
@@ -98,12 +113,25 @@ namespace Crossing
                 output.Write("unread");
                 stream.Position=0;
                 using var input=new BinaryReader(stream);
-                using var owner=HostLibrary.Connect(true,input,TextWriter.Null,TextWriter.Null);
-                Require(owner==null && input.ReadString()=="unread","Status pipe consumed a library path");
+                try
+                {
+                    using var owner=HostLibrary.Connect(true,input,TextWriter.Null,TextWriter.Null);
+                    long consumed=stream.Position;
+                    Require(owner==null && input.ReadString()=="unread","Status pipe consumed a library path");
+                    seen.Add(new { Version=version, Mode=(int)library, Consumed=consumed, Length=stream.Length,
+                        Error=(string?)null });
+                }
+                catch(InvalidDataException error)
+                {
+                    seen.Add(new { Version=version, Mode=(int)library, Consumed=stream.CanSeek ? stream.Position : -1,
+                        Length=stream.CanSeek ? stream.Length : -1, Error=error.GetType().FullName });
+                    throw;
+                }
             }
-            Header(DuelSession.LibraryPipeVersion,0);
-            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion-1,0),"stale private pipe version");
-            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion,2),"invalid private pipe mode");
+            Header(DuelSession.LibraryPipeVersion,0,frames);
+            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion-1,0,frames),"stale private pipe version");
+            RejectRecording(()=>Header(DuelSession.LibraryPipeVersion,2,frames),"invalid private pipe mode");
+            facts.Add(("status-pipe",new { Frames=frames.ToArray() }));
             DecisionStorageChecks();
             ReviewPressure();
             ChainedPlayerReplay();
@@ -150,21 +178,32 @@ namespace Crossing
                 }
                 var owner=HostLibrary.Connect(true,request,reply,new StringWriter(),Hold)!;
                 byte[] second;
+                int fenceWaiting, queuedWaiting, pinnedTick, heldCalls, heldReplies, heldWaiting, heldTick;
+                string pinnedArchive;
                 try
                 {
                     owner.Observe(journal);
                     bool Until(long received,Func<bool> done)=>
                         SpinWait.SpinUntil(()=>{ owner.Poll(game,received); return done(); },timeout);
                     Require(Until(0,()=>entered.IsSet),"First archive never entered");
-                    Require(owner.WaitingWrites==0,"A save crossed the next order fence");
+                    fenceWaiting=owner.WaitingWrites;
+                    Require(fenceWaiting==0,"A save crossed the next order fence");
                     game.Step();
                     Require(Until(1,()=>owner.WaitingWrites==1),"No queued archive behind a stalled disk");
+                    queuedWaiting=owner.WaitingWrites;
+                    pinnedTick=game.Tick;
                     var pinned=journal.Capture();
                     second=pinned.BufferedArchive(out _);
-                    Require(pinned.Encode().SequenceEqual(second),"Queued save disagrees with the archive byte oracle");
+                    byte[] encoded=pinned.Encode();
+                    pinnedArchive=RecordedMatch.Hex(MatchRecording.Fingerprint(encoded));
+                    Require(encoded.SequenceEqual(second),"Queued save disagrees with the archive byte oracle");
                     game.Step();
                     for(int i=0;i<64;i++) owner.Poll(game,2);
-                    Require(calls==1 && reply.Count==0 && owner.WaitingWrites==1 && game.Tick==3,
+                    heldCalls=calls;
+                    heldReplies=reply.Count;
+                    heldWaiting=owner.WaitingWrites;
+                    heldTick=game.Tick;
+                    Require(heldCalls==1 && heldReplies==0 && heldWaiting==1 && heldTick==3,
                         "Archive pressure overcommitted, blocked or produced an out-of-order reply");
                     resume.Set();
                     Require(Until(2,()=>reply.Count==3),"Lost a pending save on recovery");
@@ -183,14 +222,33 @@ namespace Crossing
                     $"Wrong save cuts. Queued tick {queued.EndTick}, later tick {later.EndTick}, live tick {game.Tick}");
                 Require(queued.Encode().SequenceEqual(second),
                     $"Queued archive changed at tick {queued.EndTick}, operation {queued.InputCount}");
+                int recoveredWrites=Volatile.Read(ref calls);
+                facts.Add(("held-writes",new
+                {
+                    FenceWaiting=fenceWaiting, QueuedWaiting=queuedWaiting, PinnedTick=pinnedTick,
+                    PinnedArchive=pinnedArchive, QueuedArchive=RecordedMatch.Hex(MatchRecording.Fingerprint(second)),
+                    HeldCalls=heldCalls, HeldReplies=heldReplies, HeldWaiting=heldWaiting, HeldTick=heldTick,
+                    Replies=replies, Writes=recoveredWrites, LiveTick=game.Tick,
+                    Titles=entries.Select(e=>e.Title).OrderBy(t=>t,StringComparer.Ordinal).ToArray(),
+                    Queued=new { queued.EndTick, queued.InputCount,
+                        Archive=RecordedMatch.Hex(MatchRecording.Fingerprint(queued.Encode())) },
+                    Later=new { later.EndTick, later.InputCount }
+                }));
 
                 var completed=StorageGame();
                 entered.Reset();
                 resume.Reset();
                 string root=Path.Combine(folder,"developer");
                 var statuses = new List<string>();
+                // Machine codes for the production capture statuses. An
+                // unknown status reads as -1.
+                string[] captureCodes = { DuelSession.CapturePending, DuelSession.CaptureSaved, DuelSession.CaptureUnavailable };
+                int[] Codes() => statuses.Select(status => Array.IndexOf(captureCodes, status)).ToArray();
                 byte[] completedState;
                 int completedTick;
+                int sealCalls, sealWinner;
+                bool sealDetached;
+                int[] sealStatuses;
                 using(var capture=new HostRecordings(root,completed,null,Hold,statuses.Add))
                 {
                     try
@@ -205,17 +263,28 @@ namespace Crossing
                             completed.View(0).Winner==1 && calls==4 &&
                             statuses.SequenceEqual(new[] { DuelSession.CapturePending }),
                             "Terminal result waited on disk or committed two jobs");
+                        // The writer is still held, so these are the asserted values.
+                        sealCalls = Volatile.Read(ref calls);
+                        sealDetached = completed.Recording == null;
+                        sealWinner = completed.View(0).Winner;
+                        sealStatuses = Codes();
                     }
                     finally { resume.Set(); }
                 }
-                var final=RecordedMatch.Decode(File.ReadAllBytes(
-                    Directory.GetFiles(Path.Combine(root,"completed"),"*.rcm").Single()));
+                var completedFiles = Directory.GetFiles(Path.Combine(root,"completed"),"*.rcm");
+                var final=RecordedMatch.Decode(File.ReadAllBytes(completedFiles.Single()));
                 var cursor = new MatchCursor(final);
                 cursor.Advance(final.EndTick, final.InputCount);
-                CheckTerminal(final, cursor.VerifiedGame, completedTick, completedState);
+                var terminalReplay = CheckTerminal(final, cursor.VerifiedGame, completedTick, completedState);
                 Require(statuses.SequenceEqual(new[] { DuelSession.CapturePending, DuelSession.CaptureSaved }) &&
                     Directory.GetFiles(Path.Combine(root,"chains")).Length == 0,
                     "Successful publication changed its status or retained its spool");
+                facts.Add(("terminal-seal", new
+                {
+                    Writes = sealCalls, Detached = sealDetached, Winner = sealWinner, SealStatuses = sealStatuses,
+                    Statuses = Codes(), Published = completedFiles.Length,
+                    Spool = Directory.GetFiles(Path.Combine(root,"chains")).Length, Replay = terminalReplay
+                }));
 
                 var refused = StorageGame();
                 string refusedRoot = Path.Combine(folder, "refused");
@@ -241,16 +310,25 @@ namespace Crossing
                 Require(refusedWrites == 1 && Directory.GetFiles(destination).Length == 0 &&
                     statuses.SequenceEqual(new[] { DuelSession.CapturePending, DuelSession.CaptureUnavailable }),
                     "Refused publication exposed a file or reported a successful capture");
-                string spool = Directory.GetFiles(Path.Combine(refusedRoot, "chains"), ".live-*.rcmc").Single();
+                var spools = Directory.GetFiles(Path.Combine(refusedRoot, "chains"), ".live-*.rcmc");
+                string spool = spools.Single();
                 using var preserved = MatchChain.OpenPrefix(spool);
                 var proof = MatchChain.Open(preserved, refused.Scale);
                 Require(proof.Complete && proof.Segments == 1 && proof.EndTick == refusedTick &&
                     proof.EndApplied == 3 && proof.Applied == 3,
                     $"Refused publication preserved the wrong spool cut: complete={proof.Complete}, " +
                     $"segments={proof.Segments}, tick={proof.EndTick}/{refusedTick}, inputs={proof.EndApplied}/{proof.Applied}");
-                CheckTerminal(proof.LastSegment, proof.Cursor.VerifiedGame, refusedTick, refusedState);
+                var refusedReplay = CheckTerminal(proof.LastSegment, proof.Cursor.VerifiedGame, refusedTick, refusedState);
+                facts.Add(("publication-loss", new
+                {
+                    Writes = Volatile.Read(ref refusedWrites), Published = Directory.GetFiles(destination).Length,
+                    Statuses = Codes(), Spools = spools.Length,
+                    Recovered = new { proof.Complete, proof.Segments, proof.EndTick, proof.EndApplied, proof.Applied },
+                    Replay = refusedReplay
+                }));
 
-                static void CheckTerminal(RecordedMatch match, Duel replay, int expectedTick, byte[] expectedState)
+                // Raw replay facts behind the assertions below, taken after they pass.
+                static object CheckTerminal(RecordedMatch match, Duel replay, int expectedTick, byte[] expectedState)
                 {
                     Require(match.EndTick == expectedTick && match.InputCount == 3,
                         $"Wrong terminal recording position: tick={match.EndTick}/{expectedTick}, inputs={match.InputCount}/3");
@@ -262,13 +340,30 @@ namespace Crossing
                             input.Order.Equals(order) && input.Accepted, $"Wrong terminal recording input {index}");
                     }
                     Require(replay.Winner == 1, $"Terminal replay changed the winner to {replay.Winner}");
-                    Require(replay.SaveState().AsSpan().SequenceEqual(expectedState),
+                    byte[] replayed = replay.SaveState();
+                    Require(replayed.AsSpan().SequenceEqual(expectedState),
                         "Terminal replay differs from its retiring host state");
+                    // Every encoded Directive field, as Directive.Same compares them.
+                    static object Fields(Directive order) => new { Action = order.Action.ToString(), order.Unit,
+                        order.X, order.Y, order.Heading, Flags = (int)order.Flags, order.X2, order.Y2 };
+                    return new
+                    {
+                        match.EndTick, match.InputCount, ExpectedTick = expectedTick, Ready = Fields(Ready),
+                        Inputs = Enumerable.Range(0, match.InputCount).Select(index =>
+                        {
+                            var input = match.Input(index);
+                            return new { Origin = input.Origin.ToString(), input.Seat,
+                                Order = Fields(input.Order), input.Accepted };
+                        }).ToArray(),
+                        replay.Winner,
+                        State = RecordedMatch.Hex(MatchRecording.Fingerprint(replayed)),
+                        Expected = RecordedMatch.Hex(MatchRecording.Fingerprint(expectedState))
+                    };
                 }
             }
             finally { temp.Delete(true); }
             Console.WriteLine("PASS held writes, bounded save pressure, pooled bytes, independent review, lease and publication recovery");
-        });
+        }
 
         // Exercise the owner pipe and the exact same private files that the
         // desk exports. Assert on the reopened bytes, never just the draft.

@@ -634,3 +634,208 @@ class WatchPressureEvidence(unittest.TestCase):
         for label, changed in invalid.items():
             with self.subTest(label=label), self.assertRaises(ValueError):
                 self.direct(changed)
+
+
+ARCHIVE_OWNERS = (evidence.ARCHIVE_ASYNC_OWNER,)
+ARCHIVE_END = ("case-complete", dict(Owner=evidence.ARCHIVE_ASYNC_OWNER, Passed=True))
+
+
+def archive_replay(tick, state="AB" * 32):
+    """Synthetic CheckTerminal facts: two opening commits and the concession."""
+    payload = dict(Unit=0, X=0, Y=0, Heading=0, Flags=0, X2=0, Y2=0)
+    ready, concede = dict(payload, Action="Commit", Unit=1), dict(payload, Action="Concede")
+    inputs = [dict(Origin="Player", Seat=seat, Order=dict(order), Accepted=True)
+              for seat, order in ((0, ready), (1, ready), (0, concede))]
+    return dict(EndTick=tick, InputCount=3, ExpectedTick=tick, Ready=dict(ready), Inputs=inputs, Winner=1,
+                State=state, Expected=state)
+
+
+def archive_observations(version=5):
+    """Synthetic ARCHIVE_ASYNC stream, shaped like MatchStorageChecks' emission."""
+    refusal = "System.IO.InvalidDataException"
+    frame = evidence.ARCHIVE_STATUS_FRAME
+    status = dict(Frames=[
+        dict(Version=version, Mode=0, Consumed=evidence.ARCHIVE_STATUS_HEADER, Length=frame, Error=None),
+        dict(Version=version - 1, Mode=0, Consumed=4, Length=frame, Error=refusal),
+        dict(Version=version, Mode=2, Consumed=evidence.ARCHIVE_STATUS_HEADER, Length=frame, Error=refusal)])
+    archive = "C1" * 32
+    held = dict(FenceWaiting=0, QueuedWaiting=1, PinnedTick=2, PinnedArchive=archive, QueuedArchive=archive,
+                HeldCalls=1, HeldReplies=0, HeldWaiting=1, HeldTick=3, Replies=["SPACE", "SAVED", "SAVED"],
+                Writes=3, LiveTick=3, Titles=["Second", "Third"],
+                Queued=dict(EndTick=2, InputCount=2, Archive=archive), Later=dict(EndTick=3, InputCount=2))
+    terminal = dict(Writes=4, Detached=True, Winner=1, SealStatuses=[0], Statuses=[0, 1], Published=1, Spool=0,
+                    Replay=archive_replay(2))
+    loss = dict(Writes=1, Published=0, Statuses=[0, 2], Spools=1,
+                Recovered=dict(Complete=True, Segments=1, EndTick=2, EndApplied=3, Applied=3),
+                Replay=archive_replay(2))
+    return [("status-pipe", status), ("held-writes", held), ("terminal-seal", terminal), ("publication-loss", loss)]
+
+
+class ArchiveAsyncEvidence(unittest.TestCase):
+    def direct(self, rows, owners=ARCHIVE_OWNERS, end=ARCHIVE_END, provider=evidence.ARCHIVE_ASYNC):
+        return evidence.verify_direct_outcomes(provider, owners, rows + [end])
+
+    def test_original_group_requires_its_observations(self):
+        rows = archive_observations()
+        self.assertEqual(self.direct(rows), ARCHIVE_OWNERS)
+        self.assertEqual(evidence.verify_archive_async(evidence.ARCHIVE_ASYNC, rows), {"frames": 3, "writes": 4})
+        # The previous dispatch accepted the end marker alone.
+        with self.assertRaises(ValueError):
+            self.direct([])
+
+    def test_omitted_swapped_and_foreign_rows_are_rejected(self):
+        rows = archive_observations()
+        status, held, terminal, loss = rows
+        swapped_statuses = [status, held, (terminal[0], dict(terminal[1], Statuses=loss[1]["Statuses"])),
+                            (loss[0], dict(loss[1], Statuses=terminal[1]["Statuses"]))]
+        frames = status[1]["Frames"]
+        invalid = {
+            **{f"missing {name}": rows[:i] + rows[i + 1:] for i, (name, _) in enumerate(rows)},
+            "repeated row": rows + rows[-1:],
+            "seal after loss": [status, held, loss, terminal],
+            "status last": [held, terminal, loss, status],
+            "swapped capture statuses": swapped_statuses,
+            "stale frame first": [("status-pipe", dict(Frames=[frames[1], frames[0], frames[2]])), held, terminal, loss],
+            "swapped refusals": [("status-pipe", dict(Frames=[frames[0], frames[2], frames[1]])), held, terminal, loss],
+            "renamed row": [("archive-status", status[1]), held, terminal, loss],
+        }
+        for label, changed in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(changed)
+        foreign_owner = ("DuelChecks.WatchPressure",)
+        for label, owners, end in (
+                ("foreign owner", foreign_owner, ("case-complete", dict(Owner=foreign_owner[0], Passed=True))),
+                ("extra owner", (*ARCHIVE_OWNERS, "DuelChecks.MatchStorageChecks"),
+                 ("case-complete", dict(Owners=[*ARCHIVE_OWNERS, "DuelChecks.MatchStorageChecks"], Passed=True))),
+                ("unpassed", ARCHIVE_OWNERS, ("case-complete", dict(Owner=ARCHIVE_OWNERS[0], Passed=1)))):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(rows, owners, end)
+        # The rows cannot certify another direct path, and another path's rows cannot certify this one.
+        for provider in ("SCENARIOS", "DRILL_MANAGED", evidence.WATCH_PRESSURE):
+            with self.subTest(provider=provider), self.assertRaises(ValueError):
+                self.direct(rows, provider=provider)
+        with self.assertRaises(ValueError):
+            self.direct(drill_managed_observations())
+
+    def test_each_original_fact_is_checked(self):
+        rows = archive_observations()
+        positions = {name: i for i, (name, _) in enumerate(rows)}
+
+        def changed_all(name, *edits):
+            import copy
+            edited = copy.deepcopy(rows)
+            for *path, value in edits:
+                node = edited[positions[name]][1]
+                for key in path[:-1]:
+                    node = node[key]
+                node[path[-1]] = value
+            return edited
+
+        def changed(name, *path_then_value):
+            return changed_all(name, path_then_value)
+
+        def opening(name, key, value, *also):
+            return changed_all(name, *(("Replay", "Inputs", i, "Order", key, value) for i in (0, 1)), *also)
+
+        def removed(name, *path):
+            import copy
+            edited = copy.deepcopy(rows)
+            node = edited[positions[name]][1]
+            for key in path[:-1]:
+                node = node[key]
+            del node[path[-1]]
+            return edited
+
+        status, held, terminal, loss = "status-pipe", "held-writes", "terminal-seal", "publication-loss"
+        header = evidence.ARCHIVE_STATUS_HEADER
+        invalid = {
+            # Stale, invalid and private status-only frames.
+            "status frame consumed the path": changed(status, "Frames", 0, "Consumed", header + 1),
+            "status frame refused": changed(status, "Frames", 0, "Error", "System.IO.InvalidDataException"),
+            "stale frame consumed the path": changed(status, "Frames", 1, "Consumed", evidence.ARCHIVE_STATUS_FRAME),
+            "stale frame accepted": changed(status, "Frames", 1, "Error", None),
+            "invalid mode accepted": changed(status, "Frames", 2, "Error", None),
+            "refusal as prose": changed(status, "Frames", 2, "Error", "rejected stale mode"),
+            "stale version not older": changed(status, "Frames", 1, "Version", 5),
+            "invalid mode changed": changed(status, "Frames", 2, "Mode", 1),
+            "other frame length": changed(status, "Frames", 0, "Length", evidence.ARCHIVE_STATUS_FRAME + 1),
+            "unread stream position": changed(status, "Frames", 1, "Consumed", -1),
+            "two frames": changed(status, "Frames", archive_observations()[0][1]["Frames"][:2]),
+            "stale frame read the mode": changed(status, "Frames", 1, "Consumed", header),
+            "invalid mode unread": changed(status, "Frames", 2, "Consumed", evidence.ARCHIVE_STATUS_VERSION),
+            "refused before the version": changed(status, "Frames", 1, "Consumed", 0),
+            "stale frame foreign refusal": changed(status, "Frames", 1, "Error", "System.InvalidOperationException"),
+            "invalid mode foreign refusal": changed(status, "Frames", 2, "Error", "System.ArgumentOutOfRangeException"),
+            "unqualified refusal": changed(status, "Frames", 2, "Error", "InvalidDataException"),
+            # Held queue, pressure and exact cuts.
+            "save crossed the fence": changed(held, "FenceWaiting", 1),
+            "no queued archive": changed(held, "QueuedWaiting", 0),
+            "pressure overcommitted": changed(held, "HeldCalls", 2),
+            "reply while held": changed(held, "HeldReplies", 1),
+            "two queued": changed(held, "HeldWaiting", 2),
+            "pressure blocked the clock": changed(held, "HeldTick", 2),
+            "live tick moved": changed(held, "LiveTick", 4),
+            "lost a reply": changed(held, "Replies", ["SPACE", "SAVED"]),
+            "reordered replies": changed(held, "Replies", ["SAVED", "SPACE", "SAVED"]),
+            "extra write": changed(held, "Writes", 4),
+            "low save stored": changed(held, "Titles", ["Low", "Second", "Third"]),
+            "queued cut moved": changed(held, "Queued", "EndTick", 3),
+            "later cut stale": changed(held, "Later", "EndTick", 2),
+            "queued archive changed": changed(held, "Queued", "Archive", "D2" * 32),
+            "oracle disagreed": changed(held, "QueuedArchive", "D2" * 32),
+            "short digest": changed(held, "PinnedArchive", "C1" * 31),
+            "later lost inputs": changed(held, "Later", "InputCount", 1),
+            "boolean waiting": changed(held, "QueuedWaiting", True),
+            "all cuts shifted": changed_all(held, ("PinnedTick", 3), ("HeldTick", 4), ("LiveTick", 4),
+                                            ("Queued", "EndTick", 3), ("Later", "EndTick", 4)),
+            "pinned at the held tick": changed_all(held, ("PinnedTick", 3), ("Queued", "EndTick", 3)),
+            # Terminal seal and publication.
+            "double seal committed": changed(terminal, "Writes", 5),
+            "terminal waited on disk": changed(terminal, "Detached", False),
+            "terminal winner": changed(terminal, "Winner", 0),
+            "status before seal": changed(terminal, "SealStatuses", [0, 1]),
+            "boolean status code": changed(terminal, "SealStatuses", [False]),
+            "unknown status": changed(terminal, "Statuses", [0, -1]),
+            "saved as unavailable": changed(terminal, "Statuses", [0, 2]),
+            "spool retained": changed(terminal, "Spool", 1),
+            "nothing published": changed(terminal, "Published", 0),
+            # Publication loss and recovery.
+            "refused file exposed": changed(loss, "Published", 1),
+            "retried publication": changed(loss, "Writes", 2),
+            "loss reported saved": changed(loss, "Statuses", [0, 1]),
+            "lost spool": changed(loss, "Spools", 0),
+            "incomplete recovery": changed(loss, "Recovered", "Complete", False),
+            "split recovery": changed(loss, "Recovered", "Segments", 2),
+            "recovered earlier cut": changed(loss, "Recovered", "EndTick", 1),
+            "recovered fewer inputs": changed(loss, "Recovered", "EndApplied", 2),
+            "recovered applied drift": changed(loss, "Recovered", "Applied", 4),
+            # Real replay results.
+            "replay diverged": changed(loss, "Replay", "State", "EE" * 32),
+            "replay from another host": changed(terminal, "Replay", "Expected", "EE" * 32),
+            "replay winner": changed(terminal, "Replay", "Winner", 0),
+            "replay short": changed(loss, "Replay", "EndTick", 1),
+            "replay position": changed(terminal, "Replay", "InputCount", 2),
+            "replay refused input": changed(loss, "Replay", "Inputs", 2, "Accepted", False),
+            "replay wrong seat": changed(terminal, "Replay", "Inputs", 1, "Seat", 0),
+            "replay controller input": changed(loss, "Replay", "Inputs", 0, "Origin", "Controller"),
+            "replay concession first": changed(terminal, "Replay", "Inputs", 0, "Order", "Action", "Concede"),
+            "replay differing commits": changed(terminal, "Replay", "Inputs", 1, "Order", "Action", "Pause"),
+            "replay no concession": changed(loss, "Replay", "Inputs", 2, "Order", "Action", "Commit"),
+            "terminal two March orders": opening(terminal, "Action", "March"),
+            "loss two March orders": opening(loss, "Action", "March"),
+            "owner ready substituted": opening(terminal, "Action", "March", ("Replay", "Ready", "Action", "March")),
+            "owner ready unit": changed(loss, "Replay", "Ready", "Unit", 0),
+            "ready without unit": opening(terminal, "Unit", 0),
+            "ready with flags": opening(loss, "Flags", 1),
+            "ready boolean flags": opening(terminal, "Flags", False),
+            "ready with a target": changed(loss, "Replay", "Inputs", 1, "Order", "X", 9),
+            "concession payload": changed(terminal, "Replay", "Inputs", 2, "Order", "Unit", 1),
+            "order as name only": changed(loss, "Replay", "Inputs", 0, "Order", "Commit"),
+            "ready missing": removed(terminal, "Replay", "Ready"),
+            "replay missing": removed(terminal, "Replay"),
+            "pass prose": changed(loss, "Passed", True),
+            "verified flag": changed(held, "Verified", True),
+        }
+        for label, edited in invalid.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.direct(edited)

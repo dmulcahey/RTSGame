@@ -1967,6 +1967,9 @@ def verify_direct_outcomes(provider, owners, observations):
     elif provider == WATCH_PRESSURE:
         require(tuple(owners) == (WATCH_PRESSURE_OWNER,), reason)
         verify_watch_pressure(provider, outcomes)
+    elif provider == ARCHIVE_ASYNC:
+        require(tuple(owners) == (ARCHIVE_ASYNC_OWNER,), reason)
+        verify_archive_async(provider, outcomes)
     elif provider == "SITING_HOST":
         verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":
@@ -2096,6 +2099,106 @@ def verify_watch_pressure(selector, observations, *, inputs=None):
                 and WATCH_DAMAGING_WINDOWS <= min(row["HitWindows"]) and max(row["HitWindows"]) <= row["Frames"],
                 f"Insufficient or changed {reading} Watch pressure for {selector}")
     return {"readings": len(WATCH_READINGS), "installedLimit": contacts, "stockWindow": stock_window}
+
+
+ARCHIVE_ASYNC = "ARCHIVE_ASYNC"
+ARCHIVE_ASYNC_OWNER = "DuelChecks.ArchiveAsyncChecks"
+ARCHIVE_ASYNC_NAMES = ("status-pipe", "held-writes", "terminal-seal", "publication-loss")
+# Independent wire oracle for the status-only frame: Int32 version, mode
+# byte, then "unread" as a 7-bit length prefix and six ASCII bytes.
+ARCHIVE_STATUS_VERSION = 4
+ARCHIVE_STATUS_HEADER = ARCHIVE_STATUS_VERSION + 1
+ARCHIVE_STATUS_FRAME = ARCHIVE_STATUS_HEADER + 1 + len("unread")
+# HostLibrary.Connect refuses a stale version after reading it and an invalid
+# mode after reading it. RejectRecording accepts only this refusal type.
+ARCHIVE_REFUSAL = "System.IO.InvalidDataException"
+# The original cuts: OpenStorageGame reaches tick 1, the queued save pins
+# tick 2 and the held pressure runs at tick 3.
+ARCHIVE_PINNED_TICK, ARCHIVE_HELD_TICK = 2, 3
+# RidgeChecks.Ready is new Directive(Maneuver.Commit, 1); the concession has no payload.
+ARCHIVE_ORDER = dict(Unit=0, X=0, Y=0, Heading=0, Flags=0, X2=0, Y2=0)
+ARCHIVE_READY = dict(ARCHIVE_ORDER, Action="Commit", Unit=1)
+ARCHIVE_CONCEDE = dict(ARCHIVE_ORDER, Action="Concede")
+# Indices into the test's table of CapturePending, CaptureSaved, CaptureUnavailable.
+CAPTURE_PENDING, CAPTURE_SAVED, CAPTURE_UNAVAILABLE = range(3)
+# The original owner replies: the first admitted write finds no space, the
+# queued and later saves complete. One write per admitted request.
+ARCHIVE_REPLIES = ["SPACE", "SAVED", "SAVED"]
+ARCHIVE_TITLES = ["Second", "Third"]
+
+
+def archive_digest(value):
+    return type(value) is str and re.fullmatch(r"[0-9A-Fa-f]{64}", value) is not None
+
+
+def capture_codes(*expected):
+    return lambda value: (type(value) is list and all(type(code) is int for code in value)
+                          and value == list(expected))
+
+
+def verify_archive_replay(replay, selector):
+    """A real replay of the terminal recording reaches the retiring host state."""
+    require(type(replay) is dict, f"Missing terminal replay for {selector}")
+    verify_probe_facts(replay, selector, EndTick=positive_int, InputCount=3, ExpectedTick=replay.get("EndTick"),
+                       Ready=dict, Inputs=list, Winner=1, State=archive_digest, Expected=replay.get("State"))
+    # The owner's Ready and each recorded order are complete Directives.
+    verify_probe_facts(replay["Ready"], selector, **ARCHIVE_READY)
+    inputs = replay["Inputs"]
+    require(len(inputs) == 3 and all(type(row) is dict for row in inputs),
+            f"Wrong terminal recording inputs for {selector}")
+    for row, seat, order in zip(inputs, (0, 1, 0), (ARCHIVE_READY, ARCHIVE_READY, ARCHIVE_CONCEDE), strict=True):
+        verify_probe_facts(row, selector, Origin="Player", Seat=seat, Order=dict, Accepted=True)
+        verify_probe_facts(row["Order"], selector, **order)
+    return replay
+
+
+def verify_archive_async(selector, observations):
+    status, held, terminal, loss = probe_observations(observations, selector, *ARCHIVE_ASYNC_NAMES)
+    reason = f"Missing or changed archive handoff outcome for {selector}"
+
+    # Stale and invalid private frames are refused before the path; the
+    # current status-only frame consumes exactly its header and admits nothing.
+    verify_probe_facts(status, selector, Frames=list)
+    frames = status["Frames"]
+    require(len(frames) == 3 and all(type(row) is dict for row in frames), reason)
+    version = frames[0].get("Version")
+    require(positive_int(version), reason)
+    for row, wanted, mode, consumed, error in zip(
+            frames, (version, version - 1, version), (0, 0, 2),
+            (ARCHIVE_STATUS_HEADER, ARCHIVE_STATUS_VERSION, ARCHIVE_STATUS_HEADER),
+            (None, ARCHIVE_REFUSAL, ARCHIVE_REFUSAL), strict=True):
+        verify_probe_facts(row, selector, Version=wanted, Mode=mode, Length=ARCHIVE_STATUS_FRAME,
+                           Consumed=consumed, Error=error)
+
+    # A held first write fences later saves; pressure queues one capture,
+    # and recovery writes the exact pinned cut and the later live cut.
+    verify_probe_facts(held, selector, FenceWaiting=0, QueuedWaiting=1, PinnedTick=ARCHIVE_PINNED_TICK,
+                       PinnedArchive=archive_digest, QueuedArchive=held.get("PinnedArchive"),
+                       HeldCalls=1, HeldReplies=0, HeldWaiting=1, HeldTick=ARCHIVE_HELD_TICK,
+                       Replies=ARCHIVE_REPLIES, Writes=len(ARCHIVE_REPLIES), LiveTick=ARCHIVE_HELD_TICK,
+                       Titles=ARCHIVE_TITLES, Queued=dict, Later=dict)
+    verify_probe_facts(held["Queued"], selector, EndTick=ARCHIVE_PINNED_TICK, InputCount=nonnegative_int,
+                       Archive=held["PinnedArchive"])
+    verify_probe_facts(held["Later"], selector, EndTick=ARCHIVE_HELD_TICK, InputCount=nonnegative_int)
+    require(held["Queued"]["InputCount"] <= held["Later"]["InputCount"], reason)
+
+    # Two seals commit one more write. The terminal result is ready before
+    # the held disk, then publication reports saved and retires its spool.
+    verify_probe_facts(terminal, selector, Writes=held["Writes"] + 1, Detached=True, Winner=1,
+                       SealStatuses=capture_codes(CAPTURE_PENDING),
+                       Statuses=capture_codes(CAPTURE_PENDING, CAPTURE_SAVED),
+                       Published=1, Spool=0, Replay=dict)
+    verify_archive_replay(terminal["Replay"], selector)
+
+    # A refused publication exposes nothing and reports unavailable. The
+    # preserved spool is the complete exact cut and replays to the same state.
+    verify_probe_facts(loss, selector, Writes=1, Published=0,
+                       Statuses=capture_codes(CAPTURE_PENDING, CAPTURE_UNAVAILABLE),
+                       Spools=1, Recovered=dict, Replay=dict)
+    replay = verify_archive_replay(loss["Replay"], selector)
+    verify_probe_facts(loss["Recovered"], selector, Complete=True, Segments=1, EndTick=replay["ExpectedTick"],
+                       EndApplied=replay["InputCount"], Applied=replay["InputCount"])
+    return {"frames": len(frames), "writes": terminal["Writes"]}
 
 
 def verify_contention(selector, observations):

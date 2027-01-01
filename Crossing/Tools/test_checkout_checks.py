@@ -141,8 +141,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 598, False))
-        self.assertEqual(reviewed["coupledAssertionBindings"], 32)
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 597, False))
+        self.assertEqual(reviewed["coupledAssertionBindings"], 33)
         self.check_coast_expedition_bindings(catalogue, items, reviewed)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -197,6 +197,7 @@ class Dispatch(unittest.TestCase):
                             and row["execution"] == "not-selected" for row in drill))
         for provider, ticket, children in (
                 ("DRILL", "DRILL.Managed", list(checkout.DRILL_MANAGED_CHILDREN)),
+                ("ARCHIVE_ASYNC", "ARCHIVE_ASYNC.DuelChecks.ArchiveAsyncChecks", ["held-writer-terminal"]),
                 ("WATCH_PRESSURE", "WATCH_PRESSURE.DuelChecks.WatchPressure",
                  ["first-contact/FarShore", "first-contact/Custodians", "SharedWatchRows",
                   "HeldVolleys/stock", "HeldVolleys/installed-reserve"])):
@@ -212,11 +213,9 @@ class Dispatch(unittest.TestCase):
                 run["verifiedChildren"] = invalid
                 with self.assertRaisesRegex(ValueError, "verified child observations"):
                     checkout.account_gameplay_timing(deepcopy(reviewed), execution)
-        for root, predicate in (("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
-                                ("ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", "held-writer-terminal")):
-            case = leaves["case:public/" + root, predicate]
-            self.assertIsNone(case["selector"])
-            self.assertEqual(case["execution"], "unbound")
+        case = leaves["case:public/RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"]
+        self.assertIsNone(case["selector"])
+        self.assertEqual(case["execution"], "unbound")
         # Even if discovery and the worker both omit the same case the checkout must refuse.
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),

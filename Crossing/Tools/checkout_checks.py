@@ -16,6 +16,7 @@ import affected
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
+                              ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
                               WATCH_PRESSURE, WATCH_PRESSURE_OWNER, WATCH_PRESSURE_CHILDREN,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
@@ -356,6 +357,8 @@ WATCH_PRESSURE_ROOT = f"case:public/{WATCH_PRESSURE}/{WATCH_PRESSURE_OWNER}"
 # One invocation and clock, with independent checks for every original predicate.
 COUPLED_CHILDREN = {
     DRILL_MANAGED_ROOT: ("DRILL.Managed", tuple(DRILL_MANAGED_CHILDREN)),
+    f"case:public/{ARCHIVE_ASYNC}/{ARCHIVE_ASYNC_OWNER}": (
+        f"{ARCHIVE_ASYNC}.{ARCHIVE_ASYNC_OWNER}", ("held-writer-terminal",)),
     WATCH_PRESSURE_ROOT: (f"{WATCH_PRESSURE}.{WATCH_PRESSURE_OWNER}", WATCH_PRESSURE_CHILDREN),
 }
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
@@ -1668,9 +1671,11 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             managed_execution[provider] = dict(workerWidthLimit=1, cases={
                 f"{provider}.{name}": dict(status="passed", resourceClass=catalogue["inventory"][provider]["provider"],
                                            timing=None) for name in owners})
-            if provider == WATCH_PRESSURE:
-                ticket, children = COUPLED_CHILDREN[WATCH_PRESSURE_ROOT]
-                managed_execution[provider]["cases"][ticket]["verifiedChildren"] = list(children)
+            for name in owners:
+                family = COUPLED_CHILDREN.get(f"case:public/{provider}/{name}")
+                if family is not None:
+                    ticket, children = family
+                    managed_execution[provider]["cases"][ticket]["verifiedChildren"] = list(children)
     family_contracts = scenario.family_result_contracts()
     family_providers = results.keys() & family_contracts.keys()
     direct_families = {provider for provider in family_providers if not family_contracts[provider][2]}
