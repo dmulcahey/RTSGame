@@ -1229,6 +1229,18 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing value for --rules"):
             scenario.paths(["record", "--rules"])
 
+        opening = self.root / "opening.rcm"
+        opening.write_bytes(b"initial")
+        renewal = dict(args=["record", "--renewal-roster", "256", "--opening", str(opening)])
+        frozen = scenario.freeze_inputs(renewal, self.root / "inputs", copies)
+        self.assertEqual(renewal["inputs"], scenario.case_inputs(renewal["args"]))
+        self.assertEqual(len(renewal["inputs"]), 1)
+        opening.write_bytes(b"changed")
+        self.assertNotEqual(renewal["inputs"], scenario.case_inputs(renewal["args"]))
+        self.assertEqual(Path(frozen[-1]).read_bytes(), b"initial")
+        with self.assertRaisesRegex(ValueError, "Missing value for --opening"):
+            scenario.paths(["record", "--opening"])
+
     def test_staged_verification_pins_adjacent_references_without_changing_plain_replay(self):
         copies = {}
         frozen = self.root / "inputs"

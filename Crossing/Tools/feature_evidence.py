@@ -400,10 +400,12 @@ def verify_reach_corpus(samples):
 
 
 RIDGE_NETWORK = "RIDGE_FOCUS.NetworkChecks.Run.Ridge"
+LAYOUT_CASES = ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks")
 
 
 def observed_case(selector):
-    return (selector == RIDGE_NETWORK or selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
+    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or
+            selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
@@ -415,6 +417,30 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == LAYOUT_CASES[0]:
+        row, = probe_observations(observations, selector, "render-pixel-mapping")
+        expected = ((361, 579), (1762, 1048), (3892 / 2.15, 1080 - 92 / 2.15),
+                    (99 / 2.15, 1080 - 1698 / 2.15), (960, 540), (960, -132 / 2.15),
+                    (0, 540), (2240, 540))
+        verify_probe_facts(row, selector, Points=list)
+        points = row["Points"]
+        require(len(points) == len(expected) and all(
+            type(point) is list and len(point) == 2 and all(
+                type(value) in (int, float) and target - .001 <= value <= target + .001
+                for value, target in zip(point, wanted))
+            for point, wanted in zip(points, expected)), "Invalid render pixel mapping observation")
+        return row
+    if selector == LAYOUT_CASES[1]:
+        row, = probe_observations(observations, selector, "synthetic-caption-layout")
+        verify_probe_facts(row, selector, Bypassed=list, InteractiveBypass=False, SampleCount=3,
+                           Dialogue="First line\nNext line", AboveBallot=list, CaptionCount=40,
+                           Speakers=["Speaker 20", "Speaker 21", "Speaker 32", "Speaker 33",
+                                     "Speaker 40", None, None, "Speaker 01"])
+        require(len(row["Bypassed"]) == 10 and all(value is True for value in row["Bypassed"])
+                and len(row["AboveBallot"]) == 3 and row["AboveBallot"][0] is True
+                and row["AboveBallot"][1] is True and row["AboveBallot"][2] is False,
+                "Invalid synthetic caption layout observation")
+        return row
     if selector == RIDGE_NETWORK:
         approach, exchange = probe_observations(observations, selector, "ridge-guard/approach", "ridge-guard/exchange")
         survey = 0x7A90A48EEDA54605

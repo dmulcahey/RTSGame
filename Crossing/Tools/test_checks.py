@@ -93,6 +93,25 @@ def suite_completion(folder, key, timing, *, failed=False):
     return checks.scenario.CaseCompletion(row["status"], row["native"], row)
 
 
+def layout_observation(case):
+    from feature_evidence import LAYOUT_CASES
+
+    facts = {
+        LAYOUT_CASES[0]: ("render-pixel-mapping", dict(Points=[[361, 579], [1762, 1048],
+            [1810.2325, 1037.2093], [46.046513, 290.23254], [960, 540], [960, -61.395348],
+            [0, 540], [2240, 540]])),
+        LAYOUT_CASES[1]: ("synthetic-caption-layout", dict(Bypassed=[True] * 10, InteractiveBypass=False,
+            SampleCount=3, Dialogue="First line\nNext line", AboveBallot=[True, True, False],
+            CaptionCount=40, Speakers=["Speaker 20", "Speaker 21", "Speaker 32", "Speaker 33",
+                                       "Speaker 40", None, None, "Speaker 01"])),
+    }
+    name, observed = facts[case]
+    metric = dict(Schema=2, CaseId=case, Passed=True, Complete=False,
+                  Reason="no-gameplay-boundary", SpanCount=0, WallUs=1, SetupUs=1, LiveUs=0,
+                  VerifyUs=0, **dict.fromkeys(checks.scenario.TIMING_COUNTS, 0))
+    return dict(Schema=1, CaseId=case, Name=name, Facts=observed), metric
+
+
 class ProviderInventory(unittest.TestCase):
     def setUp(self):
         scratch = self.enterContext(tempfile.TemporaryDirectory())
@@ -691,6 +710,29 @@ class Cases(unittest.TestCase):
             prepare.assert_not_called()
             self.assertFalse(out.exists())
 
+    def test_scenario_example_refusal_requires_typed_reason_and_failure_status(self):
+        log = self.root / "missing-position.log"
+        status = self.root / "missing-position-status.json"
+        event = 'SCENARIO_REFUSAL {"schema":1,"code":"position-selection-mismatch"}\n'
+        status.write_text('{"status":1}\n')
+        for prose in ("Alternate diagnostic\n", "Localized output\n"):
+            log.write_text(prose + event)
+            checks.verify_example_refusal(self.root, "missing-position")
+        for changed in ("Unknown, repeated or unmatched position\n", event + event,
+                        event.replace("position-selection-mismatch", "issue-opening-mismatch"),
+                        event.replace('"schema":1', '"schema":true'),
+                        event.replace('"schema":1', '"schema":1,"schema":1')):
+            with self.subTest(log=changed):
+                log.write_text(changed)
+                with self.assertRaisesRegex(ValueError, "scenario example refusal"):
+                    checks.verify_example_refusal(self.root, "missing-position")
+        log.write_text(event)
+        for changed in (0, 2, True):
+            with self.subTest(status=changed):
+                status.write_text(json.dumps({"status": changed}))
+                with self.assertRaisesRegex(ValueError, "scenario example refusal"):
+                    checks.verify_example_refusal(self.root, "missing-position")
+
     # A command spy exercises the real ordered shell in a disposable project
     # without recursively dispatching another simulator from a Python check.
     # Actual outcomes belong to the scenario-examples selector.
@@ -709,6 +751,9 @@ class Cases(unittest.TestCase):
 set -eu
 [[ "$1" == -B ]]
 if [[ "$2" == - ]]; then
+  if [[ $# == 4 && -f "$3/$4-status.json" ]]; then
+    PYTHONPATH="$CHECKS_TOOLS" exec "$TEST_PYTHON" "$@"
+  fi
   cat >/dev/null
   if [[ "$3" == "$TMPDIR/examples" ]]; then
     printf '%064d' 1 > "$TMPDIR/examples/game.sha256"
@@ -723,7 +768,7 @@ fi
 if [[ "$4" != --import-issue ]]; then
   [[ "$3" == "$TMPDIR/examples/position.json" ]]
   if [[ "$4" == --find && "$5" == 'not in this index' ]]; then
-    echo 'Unknown, repeated or unmatched position'
+    echo 'SCENARIO_REFUSAL {"schema":1,"code":"position-selection-mismatch"}'
     exit 1
   fi
   echo "$4" >> "$TMPDIR/routes"
@@ -732,8 +777,8 @@ fi
 printf '%s\n' "${3##*/}" >> "$TMPDIR/position-trace"
 case "${3##*/}" in
   PositionIssue) exit 0;;
-  wrong-issue-steps) echo 'Scenario opening disagrees with the issue'; exit 1;;
-  wrong-issue-command) echo 'Changed issue command history'; exit 1;;
+  wrong-issue-steps) echo 'SCENARIO_REFUSAL {"schema":1,"code":"issue-opening-mismatch"}'; exit 1;;
+  wrong-issue-command) echo 'SCENARIO_REFUSAL {"schema":1,"code":"issue-command-history-mismatch"}'; exit 1;;
   *) exit 2;;
 esac
 ''')
@@ -748,9 +793,10 @@ printf '%s\n' "$*" >> "$TMPDIR/trace"
 case "$1" in
   suite)
     if [[ "$2" == UNKNOWN_WALKTHROUGH_CASE ]]; then
+      if [[ "$fault" == invalid-unrelated ]]; then echo 'Unknown scenario suite'; exit 1; fi
+      echo 'SCENARIO_REFUSAL {"schema":1,"code":"unknown-suite"}'
       if [[ "$fault" == accepted-invalid ]]; then exit 0; fi
-      if [[ "$fault" == invalid-unrelated ]]; then echo 'Cannot launch'; exit 1; fi
-      echo 'Unknown scenario suite'; exit 1
+      exit 1
     fi
     [[ "$2" == WATCH_READBACK ]]
     if [[ "$fault" != missing-readback ]]; then
@@ -768,7 +814,7 @@ case "$1" in
   verify)
     if [[ "$2" == "$cases/game.rcm" ]]; then
       if [[ "$CROSSING_MENU_REPLAY_SHA256" == "$(printf '%064d' 0)" ]]; then
-        echo 'Changed menu recording before replay'
+        echo 'SCENARIO_REFUSAL {"schema":1,"code":"menu-recording-mismatch"}'
         exit 1
       fi
       [[ "$CROSSING_MENU_REPLAY_SHA256" == "$(printf '%064d' 1)" ]]
@@ -778,7 +824,7 @@ case "$1" in
       if [[ "$2" == "$cases/produced-solo.rcm" ]]; then expected=3; fi
       printf '%s %s\n' "${2##*/}" "$CROSSING_MENU_REPLAY_SHA256" >> "$TMPDIR/archive-trace"
       if [[ "$CROSSING_MENU_REPLAY_SHA256" != "$(printf '%064d' "$expected")" ]]; then
-        echo 'Changed menu recording before replay'
+        echo 'SCENARIO_REFUSAL {"schema":1,"code":"menu-recording-mismatch"}'
         exit 1
       fi
     fi;;
@@ -813,6 +859,16 @@ case "$1" in
       fi
       mkdir "${!#}"
       echo seal > "${!#}/receipt.sha256"
+    elif [[ "${!#}" == roster-replays ]]; then
+      [[ "$PWD" == "$cases" && -s roster-replays.json ]]
+      if [[ "$fault" == roster-batch-failed ]]; then exit 1; fi
+      for kind in active combined movement renewal; do
+        [[ -s "$kind.rcm" ]]
+        mkdir -p "roster-replays/$kind"
+        if [[ "$fault" != roster-output-missing || "$kind" != combined ]]; then
+          printf '{"kind":"%s"}\n' "$kind" > "roster-replays/$kind/output.log"
+        fi
+      done
     elif [[ "$*" == *"plan.json"* || "$2" == "--retry" ]]; then
       attempt=failed
       if [[ "$2" == "--retry" ]]; then
@@ -841,7 +897,9 @@ esac
             return checks.runner.command(command, timeout=10, cwd=project,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          env=dict(os.environ, TMPDIR=str(work), fault=fault,
-                                                  BUNDLES=str(checks.PROJECT / "Tests/Fixtures/Scenarios")))
+                                                  BUNDLES=str(checks.PROJECT / "Tests/Fixtures/Scenarios"),
+                                                  CHECKS_TOOLS=str(Path(checks.__file__).parent),
+                                                  TEST_PYTHON=sys.executable))
 
         for fault in ("good", "different-guide"):
             result = run(fault)
@@ -857,7 +915,7 @@ esac
                 "fixture list list suite suite rules rules local-settings local-settings record batch batch replay "
                 "batch batch run record run replay run replay replay replay replay run regress batch batch batch "
                 "--help record record record record "
-                "verify verify verify verify record verify run replay verify verify verify verify verify verify").split())
+                "batch record verify run replay verify verify verify verify verify verify").split())
             self.assertEqual((work / "archive-trace").read_text().splitlines(), [
                 f"produced-{mode}.rcm {digest:064d}"
                 for mode, digest in (("watch", 2), ("watch", 3), ("solo", 3), ("solo", 2))])
@@ -865,7 +923,17 @@ esac
                           f"--output {cases}/produced-watch.rcm", calls)
             self.assertIn(f"record --participants 2 --active-roster 256 --ticks 3 --crossfire 1 --output {cases}/active.rcm", calls)
             self.assertIn(f"record --participants 2 --combined-roster 258 --shares 129,129 --ticks 3 --crossfire 1 --output {cases}/combined.rcm", calls)
-            self.assertIn(f"verify {cases}/combined.rcm --combined-roster 258 --shares 129,129", calls)
+            self.assertIn("batch --no-build --plan roster-replays.json --out roster-replays", calls)
+            self.assertEqual(json.loads((cases / "roster-replays.json").read_text()), [
+                {"key": "active", "args": ["verify", "active.rcm", "--fresh-ai", "1"]},
+                {"key": "combined", "args": ["verify", "combined.rcm", "--combined-roster", "258", "--shares", "129,129"]},
+                {"key": "movement", "args": ["verify", "movement.rcm", "--movement-roster", "100"]},
+                {"key": "renewal", "args": ["verify", "renewal.rcm", "--renewal-roster", "256", "--fresh-ai", "1"]},
+            ])
+            for kind in ("active", "combined", "movement", "renewal"):
+                self.assertEqual(checks.runner.read(cases / f"roster-replays/{kind}/output.log"), {"kind": kind})
+                self.assertFalse((cases / f"verify-{kind}.json").exists())
+            self.assertNotIn(f"verify {cases}/renewal.rcm --renewal-roster 256 --fresh-ai 1", calls)
             self.assertEqual((work/"routes").read_text().splitlines(), ["--watch-plan", "--find", "checkout-stop"])
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
             self.assertIn("--jobs 1", calls[14])
@@ -906,6 +974,12 @@ esac
             result = run(fault)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertFalse((self.root / fault / "examples/produced-watch.rcm").exists())
+        for fault in ("roster-batch-failed", "roster-output-missing"):
+            result = run(fault)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            cases = self.root / fault / "examples"
+            self.assertFalse((cases / "verify-renewal.json").exists())
+            self.assertFalse((cases / "staged.rcm").exists())
         interrupted = run("compare-interrupt")
         self.assertEqual(interrupted.returncode, 130, interrupted.stdout)
         stop = self.root / "compare-interrupt"
@@ -949,8 +1023,10 @@ esac
         self.assertEqual((self.root / "good/trace").read_text().splitlines(), completed_trace)
 
     def example_comparison(self, history, point, name, prior=None, *, variant=None,
-                           layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",
+                           layout_log="PASS optional Layout diagnostics\n",
                            recorded=()):
+        from feature_evidence import LAYOUT_CASES
+
         path = self.root / name
         target = "Tests/bin/Checks.dll"
         source = dict(profile=dict(TargetPath=str(self.root / target)))
@@ -969,13 +1045,46 @@ esac
             if key == "layout":
                 if variant == "suite":
                     command[1] = "BOARD_LIBRARY"
-                log.write_text(layout_log)
             else:
                 checks.runner.save(log, dict(point, Tick=90) if variant == "point" else point)
-            row = dict(key=key, args=command, status=0, pass_lines=int(key == "layout"),
-                       log=checks.scenario.digest(log), recorded=[], native=variant == "native",
+            row = dict(key=key, args=command, status=0, pass_lines=0, recorded=[], native=variant == "native",
                        inputs=checks.scenario.case_inputs(command))
             if key == "layout":
+                families = list(enumerate(LAYOUT_CASES))
+                if variant == "family-order":
+                    families.reverse()
+                jobs, tickets, metrics, assertions, logs = [], [], [], {}, []
+                for i, case in families:
+                    ticket = str(i + 1) * 64
+                    jobs.append(dict(key=case, ticket=ticket, suite=command[1], timing=True))
+                    observed, metric = layout_observation(case)
+                    observation, fields = observed["Name"], observed["Facts"]
+                    assertions[case] = checks.scenario.fingerprint([checks.scenario.fingerprint(
+                        (case, [(observation, fields)]))])
+                    if i == 0 and variant == "wrong-observation":
+                        observed["CaseId"] = "LAYOUT.Substituted"
+                    if i == 0 and variant == "invalid-fact":
+                        observed["Facts"] = dict(Points=[[0, 0], *fields["Points"][1:]])
+                    if i == 1 and variant == "invalid-caption":
+                        observed["Facts"] = dict(fields, CaptionCount=39)
+                    if i == 0 and variant == "typed-failure":
+                        metric.update(Passed=False, Reason="case-failed")
+                    result = "passed" if metric["Passed"] else "failed"
+                    observation_line = "SCENARIO_OBSERVATION " + json.dumps(observed) + "\n"
+                    if i == 0 and variant == "missing-observation":
+                        observation_line = ""
+                    text = (layout_log if i == 0 else "") + observation_line
+                    text += ("SCENARIO_TIMING " + json.dumps(metric) + "\n"
+                             f"FAMILY {case} {result} elapsed_us=1\nSTAGE verified {case} {ticket}\n")
+                    part = log.parent / "parts" / case / "output.log"
+                    part.parent.mkdir(parents=True, exist_ok=True)
+                    part.write_text(text)
+                    logs.append(text)
+                    metrics.append(metric)
+                    tickets.append(dict(ticket=ticket, status=0, log=checks.scenario.digest(part)))
+                data["families"] = {"layout": jobs}
+                log.write_text("".join(logs))
+                row.update(pass_lines=2, tickets=tickets, caseMetrics=metrics, assertions=assertions)
                 if variant == "count":
                     row["pass_lines"] += 1
                 row["recorded"] = list(recorded)
@@ -987,7 +1096,8 @@ esac
                     row["pass_lines"] = 1
                 if variant == "replay-recorded":
                     row["recorded"] = ["RECORDED replay 0 verified, 0 staged"]
-                row["outcome"] = row["log"]
+                row["outcome"] = checks.scenario.digest(log)
+            row["log"] = checks.scenario.digest(log)
             rows.append(row)
         build = path / "build.json"
         checks.runner.save(build, dict(source=source, outputs={target:assembly}))
@@ -1006,6 +1116,7 @@ esac
         self.example_comparison(history, point, "again", prior)
         checks.verify_example_comparison(self.root, history, point)
         for variant in ("omit", "suite", "point", "assembly", "prior", "jobs", "purpose", "built", "native", "count",
+                        "family-order",
                         "replay-pass", "replay-recorded"):
             self.example_comparison(history, point, "again", prior, variant=variant)
             reason = ("Changed case log or assertion evidence" if variant in ("count", "replay-pass", "replay-recorded")
@@ -1019,39 +1130,162 @@ esac
         history.write_bytes(b"owned archive")
         checks.verify_example_comparison(self.root, history, point)
 
+    def test_scenario_examples_require_sealed_roster_replays(self):
+        root = self.root
+        path = root / "roster-replays"
+        opening = root / "Tests/Fixtures/Scenarios/watch-renewal/original.rcm"
+        opening.parent.mkdir(parents=True)
+        opening.write_bytes(b"recorded renewal")
+        self.enterContext(patch.object(checks, "PROJECT", root))
+        target = "Tests/bin/Checks.dll"
+        source = dict(profile=dict(TargetPath=str(root / target)))
+        producer = dict(target=target, source=checks.scenario.fingerprint(source), assembly="dll", harness="runner")
+        commands = {
+            "active": ["--fresh-ai", "1"],
+            "combined": ["--combined-roster", "258", "--shares", "129,129"],
+            "movement": ["--movement-roster", "100"],
+            "renewal": ["--renewal-roster", "256", "--fresh-ai", "1"],
+        }
+
+        def seal(fault=None):
+            rows = []
+            for name, mode, population in (("active", "fresh-ai", 256), ("combined", "combined-roster", 256),
+                                            ("movement", None, 100), ("renewal", "renewal-fresh-ai", 256)):
+                archive = root / f"{name}.rcm"
+                archive.write_text(f"recorded {name}")
+                reference_path = archive.with_suffix(".rcm.json")
+                archive_digest = checks.scenario.digest(archive)
+                reference = dict(sourceSha256=archive_digest, kind=name, active=population, seats=2,
+                                 startTick=1, endTick=161 if name == "renewal" else 4)
+                recorded = dict(Staged=True)
+                if name == "renewal":
+                    reference["openingFingerprint"] = "A" * 64
+                    recorded["openingFingerprint"] = reference["openingFingerprint"]
+                    recorded["openingSourceSha256"] = archive_digest
+                checks.runner.save(reference_path, reference)
+                checks.runner.save(root / f"{name}.json", recorded)
+                result = dict(verification=mode, sourceSha256=archive_digest,
+                              referenceSha256=checks.scenario.digest(reference_path)) if mode else reference
+                if name == "renewal" and fault == "renewal":
+                    checks.runner.save(root / "verify-renewal.json", result)
+                    result = dict(result, verification="renewal")
+                if name in {"active", "combined"}:
+                    result.update(opening=258, active=population, seats=2, startTick=1, endTick=4)
+                log = path / name / "output.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                args = ["verify", str(archive), *commands[name]]
+                if name == "active" and fault == "detached":
+                    checks.runner.save(root / "verify-active.json", result)
+                    result = dict(result, verification="combined-roster")
+                if name == "combined" and fault == "args":
+                    args[-1] = "130,128"
+                checks.runner.save(log, result)
+                if name == "renewal" and fault == "renewal-banner":
+                    log.write_bytes(b"Unstructured diagnostic before JSON\n" + log.read_bytes())
+                digest = checks.scenario.digest(log)
+                rows.append(dict(key=name, args=args, inputs=checks.scenario.case_inputs(args), native=False,
+                                 status=int(name == "active" and fault == "status"),
+                                 pass_lines=0, recorded=[], log=digest, outcome=digest))
+            if fault == "missing":
+                rows.pop()
+            if fault == "duplicate":
+                rows[-1] = rows[0]
+            if fault == "reordered":
+                rows.reverse()
+            if fault == "swapped-inputs":
+                rows[0]["inputs"], rows[1]["inputs"] = rows[1]["inputs"], rows[0]["inputs"]
+            if fault == "swapped-logs":
+                left, right = (path / row["key"] / "output.log" for row in rows[:2])
+                active, combined = left.read_bytes(), right.read_bytes()
+                left.write_bytes(combined)
+                right.write_bytes(active)
+                for row, log in zip(rows[:2], (left, right)):
+                    row["log"] = row["outcome"] = checks.scenario.digest(log)
+            build = path / "build.json"
+            receipt = path / "receipt.json"
+            batch = dict(producer)
+            build_source = source if fault != "source" else dict(source, changed=True)
+            batch["source"] = checks.scenario.fingerprint(build_source)
+            if fault == "target":
+                batch["target"] = "Tests/bin/different/Checks.dll"
+                build_source = dict(profile=dict(TargetPath=str(root / batch["target"])))
+                batch["source"] = checks.scenario.fingerprint(build_source)
+            if fault in ("assembly", "harness"):
+                batch[fault] = "different"
+            checks.runner.save(build, dict(source=build_source, outputs={batch["target"]: batch["assembly"]}))
+            checks.runner.save(receipt, dict(batch, schema=checks.scenario.BATCH_SCHEMA, complete=True,
+                purpose="official" if fault == "purpose" else "local", builds=int(fault == "built"),
+                failures=int(fault == "status"), firstFailure="active" if fault == "status" else None,
+                requested=len(rows), results=rows, workload=checks.scenario.workload(rows),
+                build=checks.scenario.digest(build)))
+            (path / "receipt.sha256").write_text(checks.scenario.digest(receipt))
+            if fault == "unsealed":
+                receipt.write_text(receipt.read_text() + "\n")
+            if fault == "tampered-log":
+                (path / "active/output.log").write_text("{}\n")
+            if fault == "missing-log":
+                (path / "movement/output.log").unlink()
+            if fault == "changed-companion":
+                (root / "active.rcm.json").write_text("{}\n")
+
+        seal()
+        checks.verify_example_roster_replays(root, producer)
+        opening.write_bytes(b"another staged opening")
+        with self.assertRaisesRegex(ValueError, "renewal opening"):
+            checks.verify_example_roster_replays(root, producer)
+        opening.write_bytes(b"recorded renewal")
+        summary = root / "renewal.json"
+        original = json.loads(summary.read_bytes())
+        checks.runner.save(summary, dict(original, openingFingerprint="B" * 64))
+        with self.assertRaisesRegex(ValueError, "renewal opening"):
+            checks.verify_example_roster_replays(root, producer)
+        del original["openingSourceSha256"]
+        checks.runner.save(summary, original)
+        with self.assertRaisesRegex(ValueError, "renewal opening"):
+            checks.verify_example_roster_replays(root, producer)
+        # The batch combines streams. Even a freshly sealed diagnostic prefix
+        # must not turn a malformed response into a verified result.
+        seal("renewal-banner")
+        with self.assertRaises(json.JSONDecodeError):
+            checks.verify_example_roster_replays(root, producer)
+        for fault, reason in (
+            ("missing", "example batch"), ("duplicate", "duplicate reference case"), ("reordered", "example batch"),
+            ("args", "example batch"), ("status", "example batch"), ("purpose", "example batch"), ("built", "example batch"),
+            ("source", "example batch"), ("assembly", "example batch"), ("harness", "example batch"),
+            ("target", "incompatible batch receipt"), ("unsealed", "incompatible batch receipt"),
+            ("swapped-inputs", "example inputs"), ("changed-companion", "example inputs"),
+            ("missing-log", "Missing case evidence file"), ("tampered-log", "Changed case log"),
+            ("swapped-logs", "roster replay"), ("detached", "roster replay"), ("renewal", "roster replay"),
+        ):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, reason):
+                seal(fault)
+                checks.verify_example_roster_replays(root, producer)
+
     def test_scenario_examples_check_actual_layout_log(self):
         history = self.root / "game.rcm"
         history.write_bytes(b"owned archive")
         point = dict(Tick=89, Applied=11, fingerprint="expected")
-        passed = "PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n"
-        recorded = "RECORDED LAYOUT 0 verified, 0 staged"
-        changed = "Changed case log or assertion evidence"
-        for log, declarations, reason in (
-            ("FAIL actual layout checks\n", (), "Failure marker"),
-            ("No assertions ran\n", (), changed),
-            ("PASSIVE output\n", (), changed),
-            (passed + "FAIL contradictory outcome\n", (), "Failure marker"),
-            (passed + recorded + "\n", (), changed),
-            (passed, (recorded,), changed),
-        ):
-            with self.subTest(log=log, declarations=declarations):
-                # Both receipts agree and their seals match the altered logs.
-                prior = self.example_comparison(history, point, "batch", layout_log=log, recorded=declarations)
-                self.example_comparison(history, point, "again", prior, layout_log=log, recorded=declarations)
-                with self.assertRaisesRegex(ValueError, reason):
-                    checks.verify_example_comparison(self.root, history, point)
-
         prior = self.example_comparison(history, point, "batch")
-        self.example_comparison(history, point, "again", prior, layout_log="PASS different layout verdict\n")
-        with self.assertRaisesRegex(ValueError, "example comparison"):
+        for diagnostics in ("", "Completed Layout checks\n", "PASS rewritten diagnostics\n",
+                            "Expected coordinates in render pixels\n"):
+            self.example_comparison(history, point, "again", prior, layout_log=diagnostics)
             checks.verify_example_comparison(self.root, history, point)
 
-        prior = self.example_comparison(history, point, "batch", layout_log=passed + recorded + "\n",
-                                        recorded=(recorded,))
-        self.example_comparison(history, point, "again", prior,
-                                layout_log="Completed layout checks\n" + passed + recorded + "\n",
-                                recorded=(recorded,))
-        checks.verify_example_comparison(self.root, history, point)
+        recorded = "RECORDED LAYOUT 0 verified, 0 staged"
+        for parameters, reason in (
+            (dict(variant="missing-observation"), "Missing, repeated or substituted observations"),
+            (dict(variant="wrong-observation"), "Missing, repeated or substituted observations"),
+            (dict(variant="invalid-fact"), "Invalid render pixel mapping observation"),
+            (dict(variant="invalid-caption"), "Invalid CaptionCount observation"),
+            (dict(variant="typed-failure"), "Changed case log or assertion evidence"),
+            (dict(layout_log="FAIL actual layout checks\n"), "Failure marker"),
+            (dict(layout_log=recorded + "\n"), "Changed case log or assertion evidence"),
+            (dict(recorded=(recorded,)), "Changed case log or assertion evidence"),
+        ):
+            with self.subTest(parameters=parameters), self.assertRaisesRegex(ValueError, reason):
+                # Freshly sealed output and unchanged PASS prose cannot replace a typed outcome.
+                self.example_comparison(history, point, "again", prior, **parameters)
+                checks.verify_example_comparison(self.root, history, point)
 
     def test_scenario_examples_require_the_sampled_view_and_sealed_failed_case(self):
         # Use both indexes returned by real schema admission. A matching
@@ -1077,7 +1311,9 @@ esac
         checks.runner.save(root / "wrong.json", {"version":3, "tick":89, "steps":[{"expect":{"view.Tick":90}}]})
         outputs = {"seat": 0, "from": 87, "tick": 89, "inputs": 2, "views": "west", "final": "state"}
         window = dict(start=9, applied=11, outputs=outputs)
-        point = dict(Tick=89, Applied=11, fingerprint="state",
+        point = dict(Tick=89, Applied=11, fingerprint="state", Ready=True,
+                     observations=dict(Tick=89, Paused=False, Winner=-1,
+                                       seats=[dict(seat=0, Stock=10, Rare=40), dict(seat=1, Stock=70, Rare=80)]),
                      cursor=dict(tick=89, applied=11, sourceSha256=checks.scenario.digest(history)))
         for name, result in (("west-window", window), ("at-89", point)):
             path = root / "branches" / name
@@ -1090,19 +1326,26 @@ esac
         source = dict(profile=dict(TargetPath=str(root / target)))
         error = ("Scenario failed. Scenario step 1, tick 89, seat 0: view.Tick expected eq 90, actual 89. "
                  "Stock=10 Rare=40 Paused=False Ready=True Winner=-1")
+        mismatch = dict(Path="view.Tick", Operator="eq", Delta=None, Expected=90, Actual=89)
+        facts = dict(Step=1, Tick=89, Seat=0, Stock=10, Rare=40, Paused=False, Ready=True, Winner=-1,
+                     Mismatches=[mismatch])
+        event = dict(Schema=1, Failure=facts)
+        marker = "SCENARIO_ASSERTION_FAILURE "
 
-        def seal(name, prior=None, status=2, *, reason=error, text=None, source=source, assembly="dll", target=target):
+        def seal(name, prior=None, status=2, *, reason=error, text=None, source=source, assembly="dll",
+                 target=target, harness="harness", result=event):
             path = root / name
             log = path / "wrong-tick/output.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            log.write_text((reason if text is None else text) + " \nFirst failure bundle \"owned scratch\"\n")
+            typed = "" if result is None else marker + json.dumps(result) + "\n"
+            log.write_text((reason if text is None else text) + " \n" + typed + 'First failure bundle "owned scratch"\n')
             checks.runner.save(path / "build.json", dict(source=source, outputs={target:assembly}))
             rows = [dict(key="wrong-tick", args=args, status=status, error=reason, log=checks.scenario.digest(log),
                          inputs=checks.scenario.case_inputs(args), pass_lines=0, recorded=[])]
             receipt = path / "receipt.json"
-            checks.runner.save(receipt, dict(schema=checks.scenario.BATCH_SCHEMA, target=target, assembly=assembly,
+            checks.runner.save(receipt, dict(schema=checks.scenario.BATCH_SCHEMA, target=target, assembly=assembly, harness=harness,
                 prior=prior, build=checks.scenario.digest(path / "build.json"), source=checks.scenario.fingerprint(source),
-                results=rows, complete=True, requested=1, failures=1, firstFailure="wrong-tick",
+                results=rows, complete=True, requested=1, failures=1, firstFailure="wrong-tick", purpose="local", builds=0,
                 workload=checks.scenario.workload(rows)))
             digest = checks.scenario.digest(receipt)
             (path / "receipt.sha256").write_text(digest)
@@ -1110,9 +1353,12 @@ esac
 
         comparison = self.example_comparison(history, point, "batch")
         self.example_comparison(history, point, "again", comparison)
+        producer = checks.verify_example_comparison(root, history, point)
         prior = seal("failed")
-        seal("retry", prior)
+        seal("retry", prior, reason="Scenario failed. The assertion evaluated false.")
+        seal("retry-all", dict(prior, mode="retry-all"), text="Assertion rejected as intended.")
         checks.verify_examples(root)
+        checks.verify_example_wrong_tick(root, history, point, producer, retry_all=True)
         for altered in (dict(sample, outputs=dict(outputs, views="east")), dict(sample, applied=12), dict(sample, start=8)):
             checks.runner.save(root / "sampled.json", altered)
             with self.assertRaisesRegex(ValueError, "sampled view"):
@@ -1124,26 +1370,38 @@ esac
             with self.assertRaisesRegex(ValueError, "recording cursor"):
                 checks.verify_examples(root)
         checks.runner.save(replay, point)
-        for fault in (dict(reason=error.replace("actual 89", "actual 899")),
-                      dict(reason=error.replace("actual 89", "actual 88")),
-                      dict(reason=error.replace("seat 0", "seat 1")),
-                      dict(reason=error.replace("step 1", "step 2")),
-                      dict(text="Scenario failed. Broken setup\n" + error),
+        bad_facts = [dict(facts, **delta) for delta in
+                     (dict(Tick=88), dict(Seat=1), dict(Seat=False), dict(Step=2), dict(Stock=11),
+                      dict(Rare=41), dict(Paused=True), dict(Ready=False), dict(Winner=1))]
+        bad_facts += [dict(facts, Mismatches=[dict(mismatch, **delta)]) for delta in
+                      (dict(Path="view.Stock"), dict(Operator="lt"), dict(Delta="start"),
+                       dict(Expected=91), dict(Actual=899), dict(Actual=88))]
+        for fault in (dict(result=None), dict(reason="Scenario failed. Broken setup", result=None),
+                      dict(result=dict(event, Schema=2)), dict(text=marker + json.dumps(event)),
                       dict(text="PASS unexpected success\n" + error),
                       dict(text="RECORDED wrong-tick 0 verified, 0 staged\n" + error),
-                      dict(reason="Scenario failed. Broken setup", text=error),
-                      dict(text=error.replace("seat 0", "seat 1"))):
-            for name in ("failed", "retry"):
+                      *[dict(result=dict(event, Failure=bad)) for bad in bad_facts]):
+            for name in ("failed", "retry", "retry-all"):
                 with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, "wrong-tick"):
                     prior = seal("failed", **(fault if name == "failed" else {}))
                     seal("retry", prior, **(fault if name == "retry" else {}))
-                    checks.verify_examples(root)
+                    seal("retry-all", dict(prior, mode="retry-all"), **(fault if name == "retry-all" else {}))
+                    checks.verify_example_wrong_tick(root, history, point, producer, retry_all=True)
+        other_target = "Tests/bin/other/Checks.dll"
+        for fault, error_message in (
+            (dict(source=dict(source, modified=True)), "wrong-tick"),
+            (dict(assembly="changed"), "wrong-tick"),
+            (dict(harness="changed"), "wrong-tick"),
+            (dict(target=other_target, source=dict(profile=dict(TargetPath=str(root / other_target)))),
+             "incompatible batch receipt"),
+        ):
+            for replace_all in (False, True):
+                prior = seal("failed", **(fault if replace_all else {}))
+                seal("retry", prior, **fault)
+                seal("retry-all", dict(prior, mode="retry-all"), **(fault if replace_all else {}))
+                with self.subTest(fault=fault, replace_all=replace_all), self.assertRaisesRegex(ValueError, error_message):
+                    checks.verify_example_wrong_tick(root, history, point, producer, retry_all=True)
         prior = seal("failed")
-        for fault in (dict(source=dict(source, modified=True)), dict(assembly="changed"), dict(target="bin/Checks.dll"),
-                      dict(reason=error.replace("Stock=10", "Stock=11"))):
-            seal("retry", prior, **fault)
-            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "wrong-tick"):
-                checks.verify_examples(root)
         for parent, code in ((None, 2), (dict(prior, sha256="unknown"), 2), (prior, 124)):
             seal("retry", parent, code)
             with self.assertRaisesRegex(ValueError, "wrong-tick"):
@@ -2789,6 +3047,8 @@ class StageDefaults(unittest.TestCase):
         import os
         import signal
         from types import SimpleNamespace
+        from feature_evidence import LAYOUT_CASES
+
         scenario = checks.scenario
         self.addCleanup(os.umask, os.umask(0o077))
         project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -2928,6 +3188,10 @@ class StageDefaults(unittest.TestCase):
                 if member is reuse:
                     log.write(("OPENINGS shared " + "A"*64 + "\n").encode())
                 else:
+                    if key in LAYOUT_CASES:
+                        observation, metric = layout_observation(key)
+                        log.write(("SCENARIO_OBSERVATION " + json.dumps(observation) + "\n"
+                                   "SCENARIO_TIMING " + json.dumps(metric) + "\n").encode())
                     name = key.removeprefix("SCALE_OPENING.") if packet else key
                     log.write(f"PASS {name}\nFAMILY {key} passed elapsed_us=12\n".encode())
                 if key == "NETWORK.Transport":

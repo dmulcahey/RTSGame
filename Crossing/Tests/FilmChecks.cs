@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -9,12 +10,17 @@ internal static class FilmChecks
 {
     internal static void Run()
     {
+        var bypassed = new List<bool>();
         foreach (string flag in new[] { "-batchmode", "-dedicated", "-crossing-click-check",
             "-crossing-audio", "-crossing-review", "-crossing-water", "-crossing-river-profile",
             "-crossing-scale", "-order-proof", "-skip-film" })
-            Require(FilmTrack.Bypass(new[] { "The Crossing", flag }), $"Film intercepted {flag}");
-        Require(!FilmTrack.Bypass(new[] { "The Crossing", "-screen-fullscreen", "0", "-logFile", "player.log" }),
-            "Ordinary interactive launch suppressed the film");
+        {
+            bool bypass = FilmTrack.Bypass(new[] { "The Crossing", flag });
+            Require(bypass, $"Film intercepted {flag}");
+            bypassed.Add(bypass);
+        }
+        bool interactive = FilmTrack.Bypass(new[] { "The Crossing", "-screen-fullscreen", "0", "-logFile", "player.log" });
+        Require(!interactive, "Ordinary interactive launch suppressed the film");
 
         const string fixture = "WEBVTT\n\nF27\n00:00:01.000 --> 00:00:02.000\nA\nFirst line\nNext line" +
             "\n\nF28\n00:00:02.000 --> 00:00:03.000\nB\nSecond" +
@@ -30,7 +36,8 @@ internal static class FilmChecks
         Reject<InvalidDataException>(() => FilmTrack.Read("WEBVTT"), "No WEBVTT cues");
 
         string schedule = SyntheticSchedule();
-        CheckSyntheticSchedule(ReadCaptions(schedule));
+        var cues = ReadCaptions(schedule);
+        CheckSyntheticSchedule(cues);
         Reject<InvalidOperationException>(() => CheckSyntheticSchedule(sample), "Expected 40 captions");
         Reject<InvalidOperationException>(() => CheckSyntheticSchedule(
             ReadCaptions(schedule.Replace("\nF27\n", "\nOther27\n", StringComparison.Ordinal))),
@@ -39,6 +46,17 @@ internal static class FilmChecks
             "00:02:08.000 --> 00:02:12.000", "00:02:08.000 --> 00:02:10.000", StringComparison.Ordinal))),
             "Synthetic caption cut was truncated");
 
+        Scenario.ObserveOutcome("synthetic-caption-layout", new
+        {
+            Bypassed = bypassed, InteractiveBypass = interactive, SampleCount = sample.Length,
+            Dialogue = sample[0].Dialogue,
+            AboveBallot = new[] { sample[0].AboveBallot, sample[1].AboveBallot, sample[2].AboveBallot },
+            CaptionCount = cues.Length,
+            Speakers = new[] { FilmTrack.At(cues, 83.75)?.Speaker, FilmTrack.At(cues, 84)?.Speaker,
+                FilmTrack.At(cues, 131.75)?.Speaker, FilmTrack.At(cues, 132)?.Speaker,
+                FilmTrack.At(cues, 162.5)?.Speaker, FilmTrack.At(cues, 163)?.Speaker, FilmTrack.At(cues, 0)?.Speaker,
+                FilmTrack.At(cues, 4)?.Speaker }
+        });
         Console.WriteLine("PASS opening bypass and synthetic caption timing, placement and replay");
     }
 

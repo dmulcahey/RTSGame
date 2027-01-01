@@ -640,19 +640,15 @@ def scenario_workflow(out):
     return fixture
 
 
-def example_assertions(receipt, row):
-    """Read assertion and recording markers from the exact referenced log."""
-    log = receipt.parent / row["key"] / "output.log"
-    content = log.read_bytes()
-    lines = content.decode("utf-8", errors="replace").split("\n")
-    passed = tuple(line.rstrip() for line in lines if line.startswith("PASS "))
-    recorded = [line.strip() for line in lines if line.startswith("RECORDED ")]
-    failures = [line.strip() for line in lines if line.startswith(
-        ("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed."))]
-    if (hashlib.sha256(content).hexdigest() != row["log"]
-            or len(passed) != row["pass_lines"] or recorded != row["recorded"]):
-        raise ValueError(f"Changed scenario example comparison log in {receipt.parent.name}/{row['key']}")
-    return passed, failures
+def example_assertions(row):
+    """Select the required Layout families from a verified scenario reference."""
+    from feature_evidence import LAYOUT_CASES
+
+    assertions = row.get("assertions", {})
+    cases = tuple((metric["CaseId"], metric["Passed"]) for metric in row.get("caseMetrics", ()))
+    if set(assertions) != set(LAYOUT_CASES) or cases != tuple((key, True) for key in LAYOUT_CASES):
+        raise ValueError("Missing, failed or substituted Layout example comparison case")
+    return tuple(assertions[key] for key in LAYOUT_CASES)
 
 
 def verify_example_comparison(cases, history, point):
@@ -668,11 +664,12 @@ def verify_example_comparison(cases, history, point):
         if [(row["key"], row["args"]) for row in rows] != expected:
             raise ValueError(f"Changed scenario example comparison in {name}")
         layout, position = rows
-        passed, failures = example_assertions(receipt, layout)
-        identity = (data["source"], data["assembly"], data["target"], data["harness"], data["workload"],
-                    passed, layout["recorded"], layout["simulation"], position.get("outcome"))
+        assertions = example_assertions(layout)
+        producer = example_producer(data)
+        identity = (producer, data["workload"],
+                    assertions, layout["recorded"], layout["simulation"], position.get("outcome"))
         if (data["purpose"] != "local" or data["builds"] != 0 or layout["status"] or position["status"]
-                or layout["native"] or not passed or failures or layout["inputs"] or position["native"]
+                or layout["native"] or layout["inputs"] or position["native"]
                 or position["pass_lines"] or position["recorded"]
                 or data.get("prior") != prior or name == "again" and data["jobs"] != 1
                 or original is not None and original != identity or position["inputs"] != inputs
@@ -681,6 +678,7 @@ def verify_example_comparison(cases, history, point):
             raise ValueError(f"Changed scenario example comparison in {name}")
         original = identity
         prior = dict(path=str(receipt), sha256=stamp, mode="compare")
+    return producer
 
 
 def verify_example_catalogue(cases):
@@ -725,40 +723,71 @@ def verify_examples(cases, *, complete=False):
             or point["fingerprint"] != outputs["final"]
             or len(sampled["allocations"]["seeks"]) != 1):
         raise ValueError("Scenario replay changed the sampled view or recording cursor")
-    verify_example_comparison(cases, history, point)
+    producer = verify_example_comparison(cases, history, point)
+    verify_example_wrong_tick(cases, history, point, producer, retry_all=complete)
 
-    prior = original = None
+    if complete:
+        verify_example_commands(cases, producer)
+
+
+def verify_example_wrong_tick(cases, history, point, producer, *, retry_all):
+    """Bind the fired assertion to the independently replayed state and both retry modes."""
     script = cases / "wrong.json"
     if runner.read(script) != {"version": 3, "tick": 89, "steps": [{"expect": {"view.Tick": 90}}]}:
         raise ValueError("Changed wrong-tick scenario")
     command = ["run", str(script), str(history)]
-    expected = re.compile(r"Scenario failed\. Scenario step 1, tick 89, seat 0: view\.Tick expected eq 90, actual 89\. "
-                          r"Stock=-?[0-9]+ Rare=-?[0-9]+ Paused=(True|False) Ready=(True|False) Winner=-?[0-9]+")
-    for name in ("failed", "retry"):
-        receipt = cases / name / "receipt.json"
-        data = runner.read(receipt)
-        digest, rows = scenario.reference(receipt, data["target"])
+    inputs = scenario.case_inputs(command)
+    try:
+        observations = point["observations"]
+        west, = (seat for seat in observations["seats"] if type(seat["seat"]) is int and seat["seat"] == 0)
+        stock, rare, winner = west["Stock"], west["Rare"], observations["Winner"]
+        paused, ready = observations["Paused"], point["Ready"]
+        if (type(observations["Tick"]) is not int or observations["Tick"] != 89
+                or any(type(value) is not int for value in (stock, rare, winner))
+                or type(paused) is not bool or type(ready) is not bool):
+            raise ValueError("Wrong replay context")
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Missing or changed replay context for wrong-tick assertion") from error
+    expected = dict(Schema=1, Failure=dict(Step=1, Tick=89, Seat=0, Stock=stock, Rare=rare,
+                    Paused=paused, Ready=ready, Winner=winner,
+                    Mismatches=[dict(Path="view.Tick", Operator="eq", Delta=None, Expected=90, Actual=89)]))
+    expected_fingerprint = scenario.fingerprint(expected)
+    origin = None
+    attempts = [("failed", None), ("retry", "retry-first")]
+    if retry_all:
+        attempts.append(("retry-all", "retry-all"))
+    for name, mode in attempts:
+        receipt_name = f"{name}/receipt.json"
+        receipt = workspace.input_path(cases, receipt_name)
+        digest, rows = scenario.reference(receipt, producer["target"])
+        data = example_json(cases, receipt_name, expected_sha256=digest)
+        prior = None if mode is None else dict(origin, mode=mode)
         if (data.get("prior") != prior or len(rows) != 1 or rows[0]["key"] != "wrong-tick"
+                or example_producer(data) != producer
                 or rows[0]["args"] != command or rows[0]["status"] != 2
-                or rows[0]["inputs"] != scenario.case_inputs(command)):
+                or rows[0]["inputs"] != inputs
+                or retry_all and (data["purpose"] != "local" or data["builds"] != 0)):
             raise ValueError(f"Expected the original wrong-tick case and its sealed retry in {name}")
-        # The sealed row must describe the actual failure, not an expected
-        # substring somewhere after a setup error or in a different attempt.
-        error = rows[0].get("error", "")
-        passed, failures = example_assertions(receipt, rows[0])
-        identity = (data["source"], data["assembly"], data["target"], error)
-        if (not expected.fullmatch(error) or failures != [error] or passed
-                or original is not None and identity != original):
-            raise ValueError(f"Changed wrong-tick build or failure in {name}")
-        original = identity
-        prior = dict(path=str(receipt), sha256=digest, mode="retry-first")
+        row = rows[0]
+        log = (receipt.parent / "wrong-tick/output.log").read_bytes()
+        marker = b"SCENARIO_ASSERTION_FAILURE "
+        try:
+            event, = (line[len(marker):] for line in log.splitlines() if line.startswith(marker))
+            failure = json.loads(event, object_pairs_hook=workspace.unique)
+        except (ValueError, RecursionError) as error:
+            raise ValueError(f"Missing or invalid wrong-tick assertion result in {name}") from error
+        if (hashlib.sha256(log).hexdigest() != row["log"] or row["pass_lines"] or row["recorded"]
+                or scenario.fingerprint(failure) != expected_fingerprint):
+            raise ValueError(f"Changed wrong-tick failure in {name}")
+        if mode is None:
+            origin = dict(path=str(receipt), sha256=digest)
 
-    if complete:
-        verify_example_commands(cases)
 
-
-def example_json(cases, name):
-    return json.loads(workspace.input_path(cases, name).read_bytes(), object_pairs_hook=workspace.unique)
+def example_json(cases, name, *, expected_sha256=None):
+    content = workspace.input_path(cases, name).read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise ValueError(f"Changed scenario example evidence: {name}")
+    return json.loads(content, object_pairs_hook=workspace.unique)
 
 
 def example_digest(cases, name):
@@ -767,30 +796,66 @@ def example_digest(cases, name):
     return workspace.sha(path)
 
 
-def example_log(cases, name, expected):
-    log = workspace.input_path(cases, name).read_text()
-    workspace.require(sum(expected in line for line in log.splitlines()) == 1,
-                      f"Missing or substituted scenario example output: {name}")
+EXAMPLE_REFUSALS = {
+    "invalid-suite": "unknown-suite",
+    "refuse-produced-watch": "menu-recording-mismatch",
+    "refuse-produced-solo": "menu-recording-mismatch",
+    "refuse-menu": "menu-recording-mismatch",
+    "missing-position": "position-selection-mismatch",
+    "refuse-issue-steps": "issue-opening-mismatch",
+    "refuse-issue-command": "issue-command-history-mismatch",
+}
 
 
-def verify_example_commands(cases):
+def verify_example_refusal(cases, name):
+    expected = EXAMPLE_REFUSALS[name]
+    status = example_json(cases, name + "-status.json")
+    prefix = scenario.REFUSAL_MARKER.encode()
+    log = workspace.input_path(cases, name + ".log").read_bytes()
+    try:
+        row, = (line for line in log.splitlines() if line.startswith(prefix))
+        if not row.startswith(prefix + b" ") or len(row) > 256:
+            raise ValueError("Invalid refusal marker")
+        refusal = json.loads(row[len(prefix) + 1:], object_pairs_hook=workspace.unique)
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"Missing or invalid scenario example refusal: {name}") from error
+    workspace.require(status == {"status": 1} and type(status["status"]) is int
+                      and refusal == {"schema": 1, "code": expected} and type(refusal["schema"]) is int,
+                      f"Substituted scenario example refusal: {name}")
+
+
+def example_producer(report):
+    return {key: report[key] for key in ("source", "assembly", "target", "harness")}
+
+
+def verify_example_batch(cases, name, expected, producer):
+    receipt = f"{name}/receipt.json"
+    path = workspace.input_path(cases, receipt)
+    stamp, rows = scenario.reference(path, producer["target"])
+    report = example_json(cases, receipt, expected_sha256=stamp)
+    workspace.require(report["purpose"] == "local" and type(report["builds"]) is int and report["builds"] == 0
+                      and report.get("prior") is None and example_producer(report) == producer
+                      and [(row["key"], row["args"], row["status"]) for row in rows]
+                      == [(key, args, 0) for key, args in expected.items()],
+                      f"Changed scenario example batch: {name}")
+    for row in rows:
+        workspace.require(row["native"] is False and row["inputs"] == scenario.case_inputs(row["args"]),
+                          f"Changed scenario example inputs or worker: {name}/{row['key']}")
+    return {row["key"]: row for row in rows}
+
+
+def verify_example_commands(cases, producer):
     """Independently read the ordinary command evidence from this examples invocation."""
     claims = {}
     _, errors, _ = scenario.case_log(workspace.input_path(cases, "suite.log"), claims=claims)
     workspace.require(set(claims) == {"WATCH_READBACK"}
                       and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
                       "Missing or substituted Watch readback in this workflow")
-    for name, expected in (
-        ("help.txt", "batch --out NEW_FOLDER"),
-        ("invalid-suite.log", "Unknown scenario suite"),
-        ("refuse-produced-watch.log", "Changed menu recording before replay"),
-        ("refuse-produced-solo.log", "Changed menu recording before replay"),
-        ("refuse-menu.log", "Changed menu recording before replay"),
-        ("missing-position.log", "Unknown, repeated or unmatched position"),
-        ("refuse-issue-steps.log", "Scenario opening disagrees with the issue"),
-        ("refuse-issue-command.log", "Changed issue command history"),
-    ):
-        example_log(cases, name, expected)
+    help_text = workspace.input_path(cases, "help.txt").read_text()
+    workspace.require(sum("batch --out NEW_FOLDER" in line for line in help_text.splitlines()) == 1,
+                      "Missing or substituted scenario example help")
+    for name in EXAMPLE_REFUSALS:
+        verify_example_refusal(cases, name)
 
     history = cases / "game.rcm"
     branch_args = {
@@ -803,43 +868,58 @@ def verify_example_commands(cases):
         branch_args[name] = ["fork", str(history), "--at", "89", "--ticks", "90", "--ai", policy]
         children[name] = ["verify", str(cases / "branches" / name / "history.rcm")]
 
-    def batch(name, expected, *, status=0):
-        path = workspace.input_path(cases, f"{name}/receipt.json")
-        report = example_json(cases, f"{name}/receipt.json")
-        stamp, rows = scenario.reference(path, report["target"])
-        workspace.require(report["purpose"] == "local" and report["builds"] == 0
-                          and [(row["key"], row["args"], row["status"]) for row in rows]
-                          == [(key, args, status) for key, args in expected.items()],
-                          f"Changed scenario example batch: {name}")
-        return report, stamp, {row["key"]: row for row in rows}
-
-    branches, _, branch_rows = batch("branches", branch_args)
-    child_report, _, child_rows = batch("children", children)
+    branch_rows = verify_example_batch(cases, "branches", branch_args, producer)
+    child_rows = verify_example_batch(cases, "children", children, producer)
     for name in children:
-        result = example_json(cases, f"children/{name}/output.log")
+        result = example_json(cases, f"children/{name}/output.log", expected_sha256=child_rows[name]["log"])
         workspace.require(child_rows[name]["log"] == branch_rows[name]["log"]
-                          and example_digest(cases, f"branches/{name}/history.rcm") in child_rows[name]["inputs"].values()
                           and (result["StartTick"], result["EndTick"]) == (89, 179),
                           f"Scenario example fork changed its recorded continuation: {name}")
-    workspace.require(branches["assembly"] == child_report["assembly"]
-                      and child_rows["control"]["log"] != child_rows["fresh"]["log"]
-                      and example_json(cases, "menu-replay.json") == example_json(cases, "branches/history/output.log"),
+    workspace.require(child_rows["control"]["log"] != child_rows["fresh"]["log"]
+                      and example_json(cases, "menu-replay.json", expected_sha256=branch_rows["history"]["log"]),
                       "Scenario example replay changed its prepared inputs or policy")
 
-    wrong = {"wrong-tick": ["run", str(cases / "wrong.json"), str(history)]}
-    origin, stamp, failed = batch("failed", wrong, status=2)
-    retry, _, repeated = batch("retry-all", wrong, status=2)
-    failed_row, repeated_row = failed["wrong-tick"], repeated["wrong-tick"]
-    workspace.require(retry["prior"] == dict(path=str(cases / "failed/receipt.json"), sha256=stamp, mode="retry-all")
-                      and retry["assembly"] == origin["assembly"]
-                      and repeated_row["inputs"] == failed_row["inputs"]
-                      and repeated_row["error"] == failed_row["error"]
-                      and example_assertions(cases / "retry-all/receipt.json", repeated_row)
-                      == ((), [failed_row["error"]]),
-                      "Scenario example retry-all changed the intended wrong-tick assertion")
+    verify_example_roster_replays(cases, producer)
     verify_example_recordings(cases)
     verify_example_why(cases)
     verify_example_positions(cases)
+
+
+def verify_example_roster_replays(cases, producer):
+    expected = {
+        "active": ["verify", str(cases / "active.rcm"), "--fresh-ai", "1"],
+        "combined": ["verify", str(cases / "combined.rcm"), "--combined-roster", "258", "--shares", "129,129"],
+        "movement": ["verify", str(cases / "movement.rcm"), "--movement-roster", "100"],
+        "renewal": ["verify", str(cases / "renewal.rcm"), "--renewal-roster", "256", "--fresh-ai", "1"],
+    }
+    rows = verify_example_batch(cases, "roster-replays", expected, producer)
+    for name, mode, population in (("active", "fresh-ai", 256), ("combined", "combined-roster", 256),
+                                    ("movement", None, 100), ("renewal", "renewal-fresh-ai", 256)):
+        reference = example_json(cases, f"{name}.rcm.json")
+        result = example_json(cases, f"roster-replays/{name}/output.log", expected_sha256=rows[name]["log"])
+        archive = example_digest(cases, f"{name}.rcm")
+        recorded = example_json(cases, f"{name}.json")
+        workspace.require(recorded["Staged"] is True
+                          and reference["sourceSha256"] == result["sourceSha256"] == archive
+                          and (reference["seats"], reference["active"]) == (2, population)
+                          and (result["verification"] == mode
+                               and result["referenceSha256"] == example_digest(cases, f"{name}.rcm.json") if mode else
+                               result == reference and result["kind"] == "movement"),
+                          f"Scenario example roster replay changed workload or companion: {name}")
+        if name in {"active", "combined"}:
+            workspace.require((result["opening"], result["seats"], result["active"]) == (258, 2, population)
+                              and type(result["startTick"]) is int and type(result["endTick"]) is int
+                              and result["endTick"] - result["startTick"] == 3,
+                              f"Scenario example crossfire workload changed: {name}")
+        if name == "renewal":
+            opening = example_digest(PROJECT, "Tests/Fixtures/Scenarios/watch-renewal/original.rcm")
+            workspace.require(reference["kind"] == "renewal"
+                              and (reference["startTick"], reference["endTick"]) == (1, 161)
+                              and recorded.get("openingSourceSha256") == opening == archive
+                              and recorded.get("openingFingerprint") == reference["openingFingerprint"]
+                              and isinstance(reference["openingFingerprint"], str)
+                              and re.fullmatch("[0-9A-F]{64}", reference["openingFingerprint"]),
+                              "Scenario example renewal opening or workload changed")
 
 
 def verify_example_recordings(cases):
@@ -867,25 +947,6 @@ def verify_example_recordings(cases):
             workspace.require(workspace.input_path(cases, f"{name}.sha256").read_text()
                               == example_digest(cases, f"{name}.rcm"),
                               f"Scenario example verified recording bytes changed: {name}")
-    for name, mode, population in (("active", "fresh-ai", 256), ("combined", "combined-roster", 256),
-                                    ("movement", None, 100), ("renewal", "renewal-fresh-ai", 256)):
-        reference = example_json(cases, f"{name}.rcm.json")
-        result = example_json(cases, f"verify-{name}.json")
-        archive = example_digest(cases, f"{name}.rcm")
-        workspace.require(example_json(cases, f"{name}.json")["Staged"] is True
-                          and reference["sourceSha256"] == result["sourceSha256"] == archive
-                          and (reference["seats"], reference["active"]) == (2, population)
-                          and (result["verification"] == mode
-                               and result["referenceSha256"] == example_digest(cases, f"{name}.rcm.json") if mode else
-                               result == reference and result["kind"] == "movement"),
-                          f"Scenario example roster replay changed workload or companion: {name}")
-        if name in {"active", "combined"}:
-            workspace.require(result["opening"] == 258 and result["endTick"] - result["startTick"] == 3,
-                              f"Scenario example crossfire workload changed: {name}")
-        if name == "renewal":
-            workspace.require(reference["kind"] == "renewal" and reference["endTick"] - reference["startTick"] == 160,
-                              "Scenario example renewal workload changed")
-
     prior = None
     for name, script, source, count, first, last in (
         ("first", "clock.json", "game.rcm", 3, 89, 91),

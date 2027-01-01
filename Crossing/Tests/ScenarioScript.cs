@@ -16,6 +16,15 @@ namespace Crossing
         internal const int Version = MatchIssue.StepsVersion;
         internal static int Assertions(string json) => Parse(json).Assertions;
 
+        internal sealed record Mismatch(string Path, string Operator, string? Delta, object Expected, object? Actual)
+        {
+            internal string Describe() => Actual == null ? $"{Path} expected {Operator} {Expected}, actual unavailable" :
+                $"{Path}{(Delta == null ? "" : $" - ${Delta}")} expected {Operator} {Expected}, actual {Actual}";
+        }
+
+        internal sealed record AssertionFailure(int Step, int Tick, int Seat, int Stock, int Rare, bool Paused,
+            bool Ready, int Winner, Mismatch[] Mismatches);
+
         // Inspection binds only the opening selectors. Do not apply any
         // orders or claim the assertions passed until the case actually runs.
         internal static (int Tick, int Applied, Func<Duel, (int Seat, Dictionary<string, int> Actors)> Select)
@@ -154,14 +163,19 @@ namespace Crossing
             internal RecordedMatch Capture() => window != null ? window.Capture() : recording!.Capture();
             public void Dispose() => recording?.Dispose();
 
-            internal InvalidOperationException Failure(string detail)
+            internal InvalidOperationException Failure(string detail, DuelView? observed = null, Mismatch[]? mismatches = null)
             {
-                var v = View;
+                var v = observed ?? View;
+                bool ready = Game.AllActiveSeatsReady;
                 var actors = v.Units.Where(u => Actors.ContainsValue(u.Id)).Take(8)
                     .Select(u => $"{u.Kind}#{u.Id} {u.State} hp={u.Health} queue={u.Queued} ticks={u.QueueTicks} paid={u.PaidAlloy}");
-                return new InvalidOperationException($"Scenario step {Step}, tick {v.Tick}, seat {v.Seat}: {detail}. " +
-                    $"Stock={v.Stock} Rare={v.Rare} Paused={v.Paused} Ready={Game.AllActiveSeatsReady} Winner={v.Winner} " +
+                var failure = new InvalidOperationException($"Scenario step {Step}, tick {v.Tick}, seat {v.Seat}: {detail}. " +
+                    $"Stock={v.Stock} Rare={v.Rare} Paused={v.Paused} Ready={ready} Winner={v.Winner} " +
                     string.Join(", ", actors));
+                if (mismatches != null)
+                    failure.Data[typeof(AssertionFailure)] = new AssertionFailure(Step, v.Tick, v.Seat, v.Stock,
+                        v.Rare, v.Paused, ready, v.Winner, mismatches);
+                return failure;
             }
 
             internal void Next(string? waiting = null)
@@ -187,7 +201,7 @@ namespace Crossing
         }
 
         private delegate object? Read(Branch branch, Duel.ScenarioPoll poll);
-        private delegate string? Test(Branch branch, Duel.ScenarioPoll poll);
+        private delegate Mismatch? Test(Branch branch, Duel.ScenarioPoll poll);
 
         private sealed class Script
         {
@@ -507,12 +521,12 @@ namespace Crossing
                 {
                     object expected = operand(b);
                     object? actual = read(b, v);
-                    if (actual == null) return $"{path} expected {op} {expected}, actual unavailable";
+                    if (actual == null) return new Mismatch(path, op, delta, expected, null);
                     if (delta != null) actual = (long)(int)actual - (int)b.Saved[delta];
                     int cmp = type == typeof(int) ? Convert.ToInt64(actual).CompareTo((long)(int)expected) : actual.Equals(expected) ? 0 : 1;
                     bool ok = op switch { "eq" => cmp == 0, "ne" => cmp != 0, "gt" => cmp > 0,
                         "lt" => cmp < 0, "ge" => cmp >= 0, "le" => cmp <= 0, _ => throw Invalid("bad comparison.") };
-                    return ok ? null : $"{path}{(delta == null ? "" : $" - ${delta}")} expected {op} {expected}, actual {actual}";
+                    return ok ? null : new Mismatch(path, op, delta, expected, actual);
                 };
             }
 
@@ -526,10 +540,12 @@ namespace Crossing
                     for (int elapsed = 0; ; ++elapsed)
                     {
                         var v = new Duel.ScenarioPoll(b.Game,b.Perspective);
-                        string diff = string.Join(", ", tests.Select(test => test(b, v)).Where(s => s != null));
-                        if (diff.Length == 0) return;
+                        var mismatches = tests.Select(test => test(b, v)).OfType<Mismatch>().ToArray();
+                        if (mismatches.Length == 0) return;
+                        string diff = string.Join(", ", mismatches.Select(mismatch => mismatch.Describe()));
                         if (elapsed == timeout)
-                            throw b.Failure(timeout == 0 ? diff : $"timeout after {timeout} ticks: {diff}");
+                            throw b.Failure(timeout == 0 ? diff : $"timeout after {timeout} ticks: {diff}",
+                                v.View, mismatches);
                         b.Next(", waiting for " + diff);
                     }
                 };

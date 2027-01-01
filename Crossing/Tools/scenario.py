@@ -47,6 +47,20 @@ import toolchain
 from batch import atomic, digest
 
 
+REFUSAL_MARKER = "SCENARIO_REFUSAL"
+
+
+class ScenarioRefusal(ValueError):
+    """An expected command refusal with a stable reason for diagnostic readers."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+    def report(self):
+        print(REFUSAL_MARKER + " " + json.dumps(dict(schema=1, code=self.code)), file=sys.stderr)
+
+
 def suite_policy(name):
     """Read the two literal members of Checks before reserving a compiler."""
     # Only accept a plain class header and the two declarations, in order.
@@ -434,7 +448,7 @@ def host_for(args, names):
         return False
     if args[0] == "suite":
         if len(args) != 2 or args[1] not in names:
-            raise ValueError(f"Unknown scenario suite {args[1:]}")
+            raise ScenarioRefusal("unknown-suite", f"Unknown scenario suite {args[1:]}")
         return names[args[1]]["host"]
     if args[0].startswith("--") and args[0] != "--help":
         raise ValueError("Put the scenario command before its options")
@@ -537,7 +551,7 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                 _check_menu_pressure()
                 recording = Path(args[1])
                 if not recording.is_file() or recording.resolve() != recording or digest(recording) != menu_digest:
-                    raise ValueError("Changed menu recording before replay")
+                    raise ScenarioRefusal("menu-recording-mismatch", "Changed menu recording before replay")
                 lease.update(builds=build["builds"], setup_s=time.monotonic() - lease["started_s"])
             else:
                 resource = fragment["resource"] if fragment else "native"
@@ -596,7 +610,7 @@ def paths(args, prepare_file=None):
     pos = 1
     while pos < len(args):
         if args[pos].startswith("--"):
-            if args[pos] not in ("--case", "--baseline", "--rules"):
+            if args[pos] not in ("--case", "--baseline", "--rules", "--opening"):
                 pos += 2
                 continue
             pos += 1
@@ -4417,4 +4431,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, ScenarioRefusal):
+            exc.report()
         sys.exit(f"Scenario failed. {exc}")

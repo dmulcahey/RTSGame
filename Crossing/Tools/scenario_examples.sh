@@ -22,6 +22,21 @@ printf 'Private cases in %s\n' "$cases"
 # Compare the compiled catalogues before running recorded branches.
 "$scenario" list --json > "$cases/selectors.json"
 python="$PWD/Tools/python.sh"
+refuse() {
+  local name="$1" status=0
+  shift
+  "$@" > "$cases/$name.log" 2>&1 || status=$?
+  printf '{"status":%d}\n' "$status" > "$cases/$name-status.json"
+  "$python" -B - "$cases" "$name" <<'PY'
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path.cwd() / "Tools"))
+import checks
+
+checks.verify_example_refusal(Path(sys.argv[1]), sys.argv[2])
+PY
+}
 "$python" -B - "$cases" <<'PY'
 from pathlib import Path
 import sys
@@ -36,8 +51,7 @@ PY
 "$scenario" suite WATCH_READBACK | tee "$cases/suite.log"
 # The checkout reader verifies the current typed completion and delegate.
 test -s "$cases/suite.log"
-if "$scenario" suite UNKNOWN_WALKTHROUGH_CASE > "$cases/invalid-suite.log" 2>&1; then exit 1; fi
-grep -Fq 'Unknown scenario suite' "$cases/invalid-suite.log"
+refuse invalid-suite "$scenario" suite UNKNOWN_WALKTHROUGH_CASE
 "$scenario" rules --key capacity --output "$cases/control.txt" > "$cases/capacity.json"
 "$scenario" rules --rules "$cases/control.txt" > "$cases/rules.json"
 "$scenario" local-settings > "$cases/device.json"
@@ -138,8 +152,8 @@ first="$1"
 "$scenario" run "$cases/clock.json" "$cases/game.rcm" --baseline "$first/baseline.json" --output "$cases/check"
 "$scenario" regress "$first" --output "$cases/repeat"
 
-# 7. Require both failed batches to finish. The dispatcher checks their
-# sealed logs, exact assertion, recording and matching builds together.
+# 7. Require the failed batch and both retries to finish. The dispatcher
+# verifies their typed assertions, sealed inputs and matching builds.
 (
   cd "$cases"
   cat > plan.json <<'JSON'
@@ -201,16 +215,12 @@ owner_command, = (row for row in tampered["commands"] if row["action"] == "Commi
 owner_command["accepted"] = False
 report.write_text(json.dumps(tampered))
 PY
-if "${positions[@]}" "$cases/wrong-issue-steps" --import-issue "$cases/refuse-issue-steps" > "$cases/refuse-issue-steps.log" 2>&1; then
-  exit 1
-fi
+refuse refuse-issue-steps \
+  "${positions[@]}" "$cases/wrong-issue-steps" --import-issue "$cases/refuse-issue-steps"
 test ! -e "$cases/refuse-issue-steps"
-grep -Fq 'Scenario opening disagrees with the issue' "$cases/refuse-issue-steps.log"
-if "${positions[@]}" "$cases/wrong-issue-command" --import-issue "$cases/refuse-issue-command" > "$cases/refuse-issue-command.log" 2>&1; then
-  exit 1
-fi
+refuse refuse-issue-command \
+  "${positions[@]}" "$cases/wrong-issue-command" --import-issue "$cases/refuse-issue-command"
 test ! -e "$cases/refuse-issue-command/index.json"
-grep -Fq 'Changed issue command history' "$cases/refuse-issue-command.log"
 
 "$scenario" --help > "$cases/help.txt"
 grep -Fq 'batch --out NEW_FOLDER' "$cases/help.txt"
@@ -223,14 +233,26 @@ for kind in active combined movement renewal; do
     active) args=(--active-roster 256 --ticks 3 --crossfire 1) ;;
     combined) args=(--combined-roster 258 --shares 129,129 --ticks 3 --crossfire 1) ;;
     movement) args=(--movement-roster 100) ;;
-    renewal) args=(--renewal-roster 256 --ticks 160) ;;
+    renewal) args=(--renewal-roster 256 --ticks 160
+                   --opening "$PWD/Tests/Fixtures/Scenarios/watch-renewal/original.rcm") ;;
   esac
   "$scenario" record --participants 2 "${args[@]}" --output "$cases/$kind.rcm" > "$cases/$kind.json"
 done
-"$scenario" verify "$cases/active.rcm" --fresh-ai 1 > "$cases/verify-active.json"
-"$scenario" verify "$cases/combined.rcm" --combined-roster 258 --shares 129,129 > "$cases/verify-combined.json"
-"$scenario" verify "$cases/movement.rcm" --movement-roster 100 > "$cases/verify-movement.json"
-"$scenario" verify "$cases/renewal.rcm" --renewal-roster 256 --fresh-ai 1 > "$cases/verify-renewal.json"
+(
+  cd "$cases"
+  cat > roster-replays.json <<'JSON'
+[
+  {"key":"active","args":["verify","active.rcm","--fresh-ai","1"]},
+  {"key":"combined","args":["verify","combined.rcm","--combined-roster","258","--shares","129,129"]},
+  {"key":"movement","args":["verify","movement.rcm","--movement-roster","100"]},
+  {"key":"renewal","args":["verify","renewal.rcm","--renewal-roster","256","--fresh-ai","1"]}
+]
+JSON
+  "$scenario" batch --no-build --plan roster-replays.json --out roster-replays
+  for kind in active combined movement renewal; do
+    test -s "roster-replays/$kind/output.log"
+  done
+)
 "$scenario" record --seed 68231 --starts 0 --ticks 15 --stage-unit CU-Cradle,CU-Ward --output "$cases/staged.rcm" > "$cases/staged.json"
 "$scenario" verify "$cases/staged.rcm" > "$cases/verify-staged.json"
 cat > "$cases/staged-subjects.json" <<'JSON'
@@ -250,9 +272,6 @@ import subprocess
 import sys
 
 root = Path(sys.argv[1])
-sys.path.insert(0, str(Path.cwd() / "Tools"))
-import checks
-import scenario
 
 
 def read(name):
@@ -278,25 +297,13 @@ values = {row["key"]: row["value"] for row in effective["fields"]}
 check(device["batch"] is False and effective["batch"] is True and
       (values["qualityFloor"], values["previewMs"]) == (90, 1200),
       "Local settings invocation lost the requested overrides")
-original_path = root / "failed/receipt.json"
-original = read("failed/receipt")
-all_retry_path = root / "retry-all/receipt.json"
-all_retry = read("retry-all/receipt")
-_, rows = scenario.reference(all_retry_path, all_retry["target"])
-row, = rows
-original_row, = original["results"]
-check(all_retry["prior"] == dict(path=str(original_path), sha256=sha(original_path), mode="retry-all") and
-      all_retry["assembly"] == original["assembly"] and row["key"] == original_row["key"] == "wrong-tick" and
-      row["args"] == original_row["args"] and row["status"] == original_row["status"] == 2 and
-      row["error"] == original_row["error"] and "view.Tick expected eq 90, actual 89" in row["error"],
-      "Retry-all changed the intended failed assertion or input")
 check(read("produced-solo")["Solo"] is True and read("produced-solo")["EndTick"] == 3 and
       read("produced-watch")["Solo"] is False and read("produced-watch")["EndTick"] == 300,
       "Record and Solo reached the wrong route or cursor")
 for name, mode, population in (("active", "fresh-ai", 258), ("combined", "combined-roster", 258),
                                ("movement", None, None), ("renewal", "renewal-fresh-ai", None)):
     reference = read(name + ".rcm")
-    result = read("verify-" + name)
+    result = json.loads((root / "roster-replays" / name / "output.log").read_bytes())
     check(read(name)["Staged"] is True and result["sourceSha256"] == reference["sourceSha256"] ==
           sha(root / (name + ".rcm")), "Wrong staged recording for " + name)
     if mode:
@@ -330,23 +337,19 @@ for name in produced-watch produced-solo; do
   if [[ "$name" == "$other" ]]; then other=produced-solo; fi
   CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/$name.sha256")" \
     "$scenario" verify "$cases/$name.rcm" > "$cases/verify-$name.json"
-  if CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/$other.sha256")" \
-       "$scenario" verify "$cases/$name.rcm" > "$cases/refuse-$name.log" 2>&1; then exit 1; fi
-  grep -Fq 'Changed menu recording before replay' "$cases/refuse-$name.log"
+  refuse "refuse-$name" \
+    env CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/$other.sha256")" "$scenario" verify "$cases/$name.rcm"
 done
 CROSSING_MENU_REPLAY_SHA256="$(cat "$cases/game.sha256")" \
   "$scenario" verify "$cases/game.rcm" > "$cases/menu-replay.json"
 cmp -s "$cases/branches/history/output.log" "$cases/menu-replay.json"
-if CROSSING_MENU_REPLAY_SHA256="$(printf '%064d' 0)" \
-  "$scenario" verify "$cases/game.rcm" > "$cases/refuse-menu.log" 2>&1; then exit 1; fi
-grep -Fq 'Changed menu recording before replay' "$cases/refuse-menu.log"
+refuse refuse-menu \
+  env CROSSING_MENU_REPLAY_SHA256="$(printf '%064d' 0)" "$scenario" verify "$cases/game.rcm"
 "${positions[@]}" "$cases/position.json" --watch-plan > "$cases/watch-plan.json"
 "${positions[@]}" "$cases/position.json" --find 'seat replay' --verify "$cases/position-proof" > "$cases/verified-position.json"
 "${positions[@]}" "$cases/position.json" checkout-stop --extract "$cases/extraction" --lead 2 > "$cases/extracted-position.json"
-if "${positions[@]}" "$cases/position.json" --find 'not in this index' > "$cases/missing-position.log" 2>&1; then
-  exit 1
-fi
-grep -Fq 'Unknown, repeated or unmatched position' "$cases/missing-position.log"
+refuse missing-position \
+  "${positions[@]}" "$cases/position.json" --find 'not in this index'
 "$python" -B - "$cases" <<'PY'
 import json
 from pathlib import Path

@@ -1100,6 +1100,9 @@ class ServerProcess {{
         for path, original, mutation in (
                 (opening, "active>(long)participants*limit", "active>=(long)participants*limit"),
                 (opening, "active>(long)participants*limit", "active>(long)participants*(limit+1)"),
+                (opening, "RosterRules(active,participants,computers,shares)",
+                 "RosterRules(active-1,participants,computers,shares)"),
+                (opening, "new RidgeDeployment(roster,map,rules)", "new RidgeDeployment(roster,map,RidgeConfig.Standard)"),
                 (opening, "game.StageMovementRoster(active)", "game.StageMovementRoster(active-1)"),
                 (opening, "new (int,Directive,Directive)[active]", "new (int,Directive,Directive)[active-1]"),
                 (worker, "new int[SeatCount]", "new int[SeatCount-1]"),

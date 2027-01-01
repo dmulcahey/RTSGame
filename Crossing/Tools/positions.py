@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 
+from scenario import ScenarioRefusal
 import watch_stops as stops
 from watch_stops import require
 from workspace import sha, unique
@@ -57,8 +58,8 @@ def select(index, keys, find):
         description = ' '.join([key, item['purpose'], item['workload'], *item['requires'], *item['assertions']])
         if (not keys or key in keys) and find.casefold() in description.casefold():
             rows.append(item)
-    require(len(keys) == len(set(keys)) and (not keys or len(rows) == len(keys)) and rows,
-            'Unknown, repeated or unmatched position')
+    if len(keys) != len(set(keys)) or (keys and len(rows) != len(keys)) or not rows:
+        raise ScenarioRefusal('position-selection-mismatch', 'Unknown, repeated or unmatched position')
     return rows
 
 
@@ -371,12 +372,12 @@ def issue_opening(note, steps):
         subject = {} if test == 'Position' else {'subject': dict(id=actor, seat=contacts[actor]['seat'])}
         if test == 'Actor':
             expected.update({'subject.' + k:contacts[actor][k.lower()] for k in ('Health','X','Y')})
-        require(stops.integers(steps, ('version','tick','applied','perspective')) and steps['version'] == STEPS_VERSION
+        if not (stops.integers(steps, ('version','tick','applied','perspective')) and steps['version'] == STEPS_VERSION
                 and (steps['tick'], steps['applied'], steps['perspective']) == (tick, applied, seat)
                 and stops.canonical(steps.get('actors', {})) == stops.canonical(subject)
                 and isinstance(steps['steps'], list) and steps['steps']
-                and stops.canonical(steps['steps'][0]) == stops.canonical(dict(expect=expected)),
-                'Scenario opening disagrees with the issue')
+                and stops.canonical(steps['steps'][0]) == stops.canonical(dict(expect=expected))):
+            raise ScenarioRefusal('issue-opening-mismatch', 'Scenario opening disagrees with the issue')
     # Build only a static check from permitted fields. Never execute supplied steps,
     # player descriptions, administrative actions or recorded receipt text.
     expected.update({'view.EventSerial':note['eventSerial'], 'view.Paused':note['paused'], 'count.*.*':len(contacts)})
@@ -445,7 +446,8 @@ def import_issue(folder, out):
               if entry['origin'] == 'Player' and entry['Seat'] == cursor['pov']]
     claimed = [{k:entry[k] for k in ('applied', *(name.lower() for name in fields))}
                for entry in note['commands'] if entry['applied'] > start]
-    require(stops.canonical(recent) == stops.canonical(claimed), 'Changed issue command history')
+    if stops.canonical(recent) != stops.canonical(claimed):
+        raise ScenarioRefusal('issue-command-history-mismatch', 'Changed issue command history')
     require(note['settings'] == seen['rules'], 'Changed issue settings')
     item = dict(key='issue', purpose=note['description'] if text(note.get('description')) else 'Captured issue',
                 workload=f"Player {cursor['pov']} at tick {cursor['tick']}",
@@ -502,4 +504,6 @@ if __name__ == '__main__':
     try:
         main(sys.argv[1:])
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
+        if isinstance(exc, ScenarioRefusal):
+            exc.report()
         sys.exit(f'Position lookup failed. {exc}')

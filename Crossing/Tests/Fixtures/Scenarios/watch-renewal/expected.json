@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "active": 256,
+  "seats": 2,
+  "startTick": 1,
+  "endTick": 161,
+  "snapshotEvery": 60,
+  "fingerprintEvery": 15
+}

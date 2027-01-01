@@ -101,8 +101,43 @@ namespace Crossing
         {
             string root = Path.Combine(Directory.GetCurrentDirectory(), "Tests", "Fixtures", "Scenarios");
             SyntheticScenarioFixtureChecks(Path.Combine(root, ScenarioCase.ClockFixture), Path.Combine(root, ScenarioCase.AdminFixture));
+            RenewalSourceControls(Path.Combine(root,ScenarioCase.RenewalFixture));
             OccupiedSourceControls(root);
             SituationSelectionControls();
+        }
+
+        private static void RenewalSourceControls(string original)
+        {
+            ScenarioCase.VerifySynthetic(original);
+            var area=Directory.CreateTempSubdirectory("crossing-renewal-admission-");
+            try
+            {
+                var bundle=Directory.CreateDirectory(Path.Combine(PhysicalFolder(area),ScenarioCase.RenewalFixture)).FullName;
+                foreach(string name in new[]{"original.rcm","deposits.json","expected.json","source.json"})
+                    File.WriteAllBytes(Path.Combine(bundle,name),Read(Path.Combine(original,name)));
+                string provenance=Path.Combine(bundle,"source.json");
+                string source=File.ReadAllText(provenance);
+                void Reject(string detail)
+                {
+                    try { ScenarioCase.VerifySynthetic(bundle); }
+                    catch(InvalidDataException error) when(error.Message.Contains(detail,StringComparison.Ordinal)) { return; }
+                    throw new InvalidOperationException("Missed staged renewal refusal: "+detail);
+                }
+
+                File.WriteAllText(provenance,source.Replace("simulator-generated","protected-history"));
+                Reject("provenance");
+                File.WriteAllText(provenance,source);
+
+                string deposits=Path.Combine(bundle,"deposits.json");
+                var reviewed=Read(deposits);
+                File.Delete(deposits);
+                Reject("Missing or linked staged renewal companion");
+                byte[] substituted=Encoding.UTF8.GetBytes(Text(reviewed)+"\n");
+                File.WriteAllBytes(deposits,substituted);
+                File.WriteAllText(provenance,source.Replace(Hash(reviewed).ToLowerInvariant(),Hash(substituted).ToLowerInvariant()));
+                Reject("Substituted staged renewal companions");
+            }
+            finally { area.Delete(true); }
         }
 
         // Use the managed readers directly. A direct comparison or promotion

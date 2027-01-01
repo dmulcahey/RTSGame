@@ -46,10 +46,11 @@ namespace Crossing
                   record --output FILE --combined-roster TOTAL --participants N --ticks N [--shares C1,C2,...] [--crossfire 1 | --shuttle 1 | --maneuvers 1]
                   verify MATCH --combined-roster TOTAL [--shares C1,C2,...] [--fresh-ai 1]
                   record --output FILE --movement-roster TOTAL --participants N
-                  record --output FILE --renewal-roster TOTAL --participants N --ticks N
+                  record --output FILE --renewal-roster TOTAL --participants N --ticks N [--opening MATCH]
                   verify MATCH --renewal-roster TOTAL [--fresh-ai 1]
 --renewal-roster is a private staged scenario with fresh planners for all human seats, followed by owner
 orders for the final 80 steps on completed worker lanes. Verification replays the archive. --fresh-ai 1 also regenerates decisions.
+--opening uses the first tick of a verified staged renewal of the same roster and duration and records fresh work from that cut.
 --movement-roster stages two or eight human seats for two worker round trips. Keep FILE.json beside FILE.
 Repeat --movement-roster TOTAL on verify to check every stride, queued turn, player command and reference.
 --active-roster counts opening mobiles and keeps the founding HQs on top. --combined-roster includes those HQs.
@@ -347,12 +348,16 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 throw new IOException("Supply a new workload reference path.");
                             RecordedMatch match;
                             byte[] bytes;
+                            byte[]? renewalOpening=null;
                             object evidence;
                             if(renewal>=0)
                             {
                                 int duration=a.Number("ticks",-1,1_000_000);
+                                string? opening=a.Flag("opening");
                                 a.End();
-                                match=DuelChecks.RenewalRoster(renewal,participants,duration,out bytes,out evidence);
+                                if(opening!=null) renewalOpening=Read(opening);
+                                match=DuelChecks.RenewalRoster(renewal,participants,duration,out bytes,out evidence,
+                                    openingBytes:renewalOpening);
                             }
                             else if(movement>=0)
                             {
@@ -377,7 +382,15 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             }
                             Save(destination,bytes);
                             Save(reference,Encoding.UTF8.GetBytes(Json(evidence)));
-                            Console.Write(Json(Summary(match)));
+                            object summary=Summary(match);
+                            if(renewalOpening!=null)
+                            {
+                                var bound=JsonSerializer.SerializeToNode(summary)!.AsObject();
+                                bound["openingSourceSha256"]=Hash(renewalOpening).ToLowerInvariant();
+                                bound["openingFingerprint"]=RecordedMatch.Hex(match.Marks[0].Hash);
+                                summary=bound;
+                            }
+                            Console.Write(Json(summary));
                             break;
                         }
                         int seed = a.Number("seed", ScenarioRules.DefaultSeed);
@@ -538,7 +551,8 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                                 cursor = new { tick, first, applied, last, inputs = applied - first,
                                     rules = cursor.Game.Config.Digest,
                                     sourceSha256 = Hash(bytes).ToLowerInvariant(), pov, actors },
-                                fingerprint = Hash(cursor.Game.SaveState()), original = Summary(source, terrain),
+                                fingerprint = Hash(cursor.Game.SaveState()), Ready = cursor.Game.AllActiveSeatsReady,
+                                original = Summary(source, terrain),
                                 observations = Recent(source, cursor.Game, cursor.Applied) }));
                             break;
                         }
@@ -565,6 +579,9 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                     return 2;
                 }
                 Console.Error.WriteLine("Scenario failed. " + e.Message);
+                if ((args[0] is "run" or "regress") &&
+                    e.Data[typeof(ScenarioScript.AssertionFailure)] is ScenarioScript.AssertionFailure failure)
+                    Console.Error.WriteLine("SCENARIO_ASSERTION_FAILURE " + JsonSerializer.Serialize(new { Schema = 1, Failure = failure }));
                 if (e.Data["ScenarioFolder"] is string folder)
                     Console.Error.WriteLine("First failure bundle " + Quote(folder));
                 return 2;

@@ -16,7 +16,7 @@ namespace Crossing
         private const string Original = "original.json", Archive = "original.rcm", Baseline = "baseline.json";
         private const string Source = "source.json", Wrong = "wrong.json";
         private const int StarterFixtureByteLimit = 1 << 20;
-        internal const string ClockFixture = "watch-clock", AdminFixture = "solo-admin";
+        internal const string ClockFixture = "watch-clock", AdminFixture = "solo-admin", RenewalFixture = "watch-renewal";
 
         private const int Format = 2;
 
@@ -180,8 +180,91 @@ namespace Crossing
             return cut;
         }
 
+        private const string RenewalDeposits = "deposits.json", RenewalExpectedFile = "expected.json";
+        private sealed record RenewalSource(int format,string origin,string recipe,string archiveSha256,
+            string depositsSha256,string expectedSha256);
+        private sealed record RenewalExpected(int format,int active,int seats,int startTick,int endTick,
+            int snapshotEvery,int fingerprintEvery);
+        private static readonly RenewalExpected Renewal = new(1,256,2,1,161,60,15);
+        private static readonly JsonSerializerOptions RenewalJson = new()
+            { UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
+
+        private static DirectoryInfo RenewalBundle() => new(Path.Combine("Tests","Fixtures","Scenarios",RenewalFixture));
+
+        private static byte[] RenewalLeaf(DirectoryInfo bundle,string name)
+        {
+            var file=new FileInfo(Path.Combine(bundle.FullName,name));
+            if(!file.Exists || (file.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+                throw new InvalidDataException("Missing or linked staged renewal companion.");
+            return Read(file.FullName,StarterFixtureByteLimit);
+        }
+
+        private static (RenewalSource Source,byte[] Deposits,byte[] Expected) ReadRenewalInputs(DirectoryInfo bundle)
+        {
+            RequireUnlinked(bundle);
+            byte[] deposits=RenewalLeaf(bundle,RenewalDeposits),expected=RenewalLeaf(bundle,RenewalExpectedFile);
+            using var sourceDocument=ScenarioScript.Document(Text(RenewalLeaf(bundle,Source)));
+            using var expectedDocument=ScenarioScript.Document(Text(expected));
+            RenewalSource? source;
+            RenewalExpected? shape;
+            try
+            {
+                source=sourceDocument.RootElement.Deserialize<RenewalSource>(RenewalJson);
+                shape=expectedDocument.RootElement.Deserialize<RenewalExpected>(RenewalJson);
+            }
+            catch(JsonException error)
+            { throw new InvalidDataException("Malformed staged renewal provenance or expectations.",error); }
+            if(source is not { format:1,origin:"simulator-generated",recipe:RenewalFixture,archiveSha256:{Length:64} } ||
+                source.archiveSha256.Any(c=>c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+                source.depositsSha256!=Hash(deposits).ToLowerInvariant() || source.expectedSha256!=Hash(expected).ToLowerInvariant())
+                throw new InvalidDataException("Changed staged renewal provenance or companion identity.");
+            if(shape!=Renewal) throw new InvalidDataException("Changed staged renewal expectations.");
+            return (source,deposits,expected);
+        }
+
+        private static byte[] ReadRenewalArchive(DirectoryInfo bundle,RenewalSource source)
+        {
+            var names=new[]{RenewalDeposits,RenewalExpectedFile,Archive,Source};
+            if(!bundle.EnumerateFileSystemInfos().Select(item=>item.Name).OrderBy(name=>name,StringComparer.Ordinal)
+                .SequenceEqual(names)) throw new InvalidDataException("Unexpected entries in the staged renewal bundle.");
+            byte[] archive=RenewalLeaf(bundle,Archive);
+            if(Hash(archive).ToLowerInvariant()!=source.archiveSha256)
+                throw new InvalidDataException("Staged renewal recording does not match its tracked checksum.");
+            return archive;
+        }
+
+        private static byte[] RecreateRenewal() => DuelChecks.PrepareRenewalRoster(Renewal.active,Renewal.seats,
+            Renewal.endTick-Renewal.startTick,Renewal.snapshotEvery,Renewal.fingerprintEvery,RenewalFixture);
+
+        private static string PrepareRenewal(string? output)
+        {
+            var (source,deposits,expected)=ReadRenewalInputs(RenewalBundle());
+            byte[] bytes=RecreateRenewal();
+            var folder=DirectoryFor(Path.Combine(NewFolder("fixture-candidates",output),RenewalFixture));
+            Save(Path.Combine(folder,Archive),bytes);
+            Save(Path.Combine(folder,RenewalDeposits),deposits);
+            Save(Path.Combine(folder,RenewalExpectedFile),expected);
+            Write(folder,Source,source with {archiveSha256=Hash(bytes).ToLowerInvariant()});
+            return folder;
+        }
+
+        private static void VerifyRenewal(DirectoryInfo bundle)
+        {
+            var (source,deposits,expected)=ReadRenewalInputs(bundle);
+            var reviewed=RenewalBundle();
+            if(bundle.FullName!=reviewed.FullName)
+            {
+                var (_,reviewedDeposits,reviewedExpected)=ReadRenewalInputs(reviewed);
+                if(!deposits.AsSpan().SequenceEqual(reviewedDeposits) || !expected.AsSpan().SequenceEqual(reviewedExpected))
+                    throw new InvalidDataException("Substituted staged renewal companions.");
+            }
+            if(!ReadRenewalArchive(bundle,source).AsSpan().SequenceEqual(RecreateRenewal()))
+                throw new InvalidDataException("Recording bytes do not come from the staged renewal recipe.");
+        }
+
         internal static string PrepareSynthetic(string id, string? output = null)
         {
+            if(id==RenewalFixture) return PrepareRenewal(output);
             if(Occupied(id)) return PrepareOccupied(id,output);
             if (id is "combat-archive-issues" or "combat-archive-live-flight-approach")
                 return DuelChecks.PrepareCombatArchive(id, output ?? throw new ArgumentException("Specify a new combat output root."));
@@ -254,6 +337,7 @@ namespace Crossing
         internal static void VerifySynthetic(string folder)
         {
             var input=new DirectoryInfo(Path.GetFullPath(folder));
+            if(input.Name==RenewalFixture) { VerifyRenewal(input); return; }
             if(Occupied(input.Name))
             {
                 // A submitted recording and its submitted recipe agreeing with
@@ -277,8 +361,17 @@ namespace Crossing
             if (recipe.Refusal != null)
             {
                 try { ScenarioScript.Run(recipe.Refusal, recording); }
-                catch (InvalidOperationException error) when (error.Message.Contains("view.Tick expected eq 90, actual 89", StringComparison.Ordinal))
-                { return; }
+                catch (InvalidOperationException error) when (error.Data[typeof(ScenarioScript.AssertionFailure)] is
+                    ScenarioScript.AssertionFailure { Step: 1, Tick: 89, Seat: 0, Mismatches: { Length: 1 } } failure &&
+                    failure.Mismatches[0] == new ScenarioScript.Mismatch("view.Tick", "eq", null, 90, 89))
+                {
+                    var cut = recording.Fork(89);
+                    var west = cut.View(0);
+                    if (failure.Stock == west.Stock && failure.Rare == west.Rare && failure.Paused == west.Paused &&
+                        failure.Ready == cut.AllActiveSeatsReady && failure.Winner == west.Winner)
+                        return;
+                    throw;
+                }
                 throw new InvalidDataException("Synthetic wrong-tick control failed to reproduce.");
             }
         }
@@ -299,6 +392,8 @@ namespace Crossing
 
             var watch = ReadSynthetic(Path.Combine(root, ClockFixture));
             var solo = ReadSynthetic(Path.Combine(root, AdminFixture));
+            var renewal=RenewalBundle();
+            ReadRenewalArchive(renewal,ReadRenewalInputs(renewal).Source);
             watch.Recipe.Decode(watch.Archive);
             solo.Recipe.Decode(solo.Archive);
             string target = DirectoryFor(folder.FullName);

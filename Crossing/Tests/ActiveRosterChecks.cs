@@ -664,10 +664,9 @@ namespace Crossing
                 throw new InvalidDataException("The deployed mobile or headquarters counts differ by seat.");
         }
 
-        private static Duel RosterOpening(int active,int participants,bool computers,
+        private static RidgeConfig RosterRules(int active,int participants,bool computers,
             int[]? shares=null)
         {
-            const int seed=ScenarioRules.DefaultSeed;
             CheckRosterSeats(participants);
             var standard=RidgeConfig.Standard;
             int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default,RidgeConfig.Standard.SiteLimit);
@@ -680,10 +679,19 @@ namespace Crossing
                 throw new ArgumentException("Invalid staged mobile seat counts.",nameof(shares));
             if(!standard.TrySet(RidgeConfig.IndexOf("capacity"),capacity,out var rules))
                 throw new ArgumentException("Invalid mobile capacity.");
+            return rules;
+        }
+
+        private static Duel RosterOpening(int active,int participants,bool computers,int[]? shares=null,
+            string? depositFixture=null)
+        {
+            const int seed=ScenarioRules.DefaultSeed;
+            var rules=RosterRules(active,participants,computers,shares);
             if(!RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var map))
                 throw new InvalidOperationException("No integrated survey.");
             Require(map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,false,rules.CoverCount)),
                 $"Roster opening lost its generated survey {map.Code}.");
+            if(depositFixture!=null) map=Scenario.Situation.DepositSurvey(map,depositFixture,depositFixture);
             var roster=new RidgeRoster(MatchFixtures.People(participants,computers));
             var game=new Duel(new RidgeDeployment(roster,map,rules));
             // Include the committed deployment and first step in every
@@ -939,11 +947,12 @@ namespace Crossing
             }
         }
 
-        private static RecordedMatch RunRenewal(Duel game,int active,int steps)
+        private static RecordedMatch RunRenewal(Duel game,int active,int steps,int? snapshotEvery=null,
+            int? fingerprintEvery=null)
         {
             var jobs=new Renewals(game,active,steps);
             int[] planners=Enumerable.Range(0,game.SeatCount).ToArray();
-            using var journal=Scenario.Record(game,watch:true);
+            using var journal=Scenario.Record(game,snapshotEvery,fingerprintEvery,watch:true);
             long optional=2L*jobs.WorkerLanes*((steps-jobs.Opening)/jobs.Trip);
             if(optional>journal.RemainingEntries)
                 Console.Error.WriteLine($"All-survivor plan could request {optional} player commands. " +
@@ -970,14 +979,52 @@ namespace Crossing
             return journal.Capture();
         }
 
-        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference)
+        private static Duel StageRenewalRoster(int active,int seats,int steps,string? depositFixture=null)
         {
-            var game=RosterOpening(active,seats,computers:false);
+            var game=RosterOpening(active,seats,computers:false,depositFixture:depositFixture);
             CommitRoster(game);
             game.StageWatchRoster(active,false,RenewalOpeningTicks(game,steps),maneuvers:true);
-            var history=RunRenewal(game,active,steps);
+            return game;
+        }
+
+        internal static byte[] PrepareRenewalRoster(int active,int seats,int steps,int snapshotEvery,int fingerprintEvery,
+            string depositFixture)
+        {
+            var game=StageRenewalRoster(active,seats,steps,depositFixture);
+            var bytes=RunRenewal(game,active,steps,snapshotEvery,fingerprintEvery).Encode();
+            RenewalReference(bytes,active,game);
+            return bytes;
+        }
+
+        internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference,
+            byte[]? openingBytes=null)
+        {
+            var opening=openingBytes==null ? null : RecordedMatch.Read(openingBytes);
+            Duel game;
+            if(opening==null)
+            {
+                game=StageRenewalRoster(active,seats,steps);
+            }
+            else
+            {
+                var rules=RosterRules(active,seats,computers:false);
+                const int seed=ScenarioRules.DefaultSeed;
+                if(!opening.StagedAtStart || opening.StartTick!=1 || opening.Marks[0].Applied!=0 ||
+                    opening.EndTick-opening.StartTick!=steps || opening.Seed!=seed ||
+                    opening.GuardSpeedMmPerSecond!=Duel.GuardProjectileSpeed.Initial)
+                    throw new InvalidDataException("Expected the staged renewal recording and its original work interval.");
+                game=opening.Open(opening.StartTick,0).VerifiedGame;
+                var roster=new RidgeRoster(MatchFixtures.People(seats,computers:false));
+                if(!game.Participants.SameAs(roster) || !game.Config.Equals(rules) || !game.CanWatch ||
+                    !game.AllActiveSeatsReady || !game.CheckpointTerrain.HasPrivateDeposits ||
+                    !game.CheckpointSurvey.MatchesDraw(seed,compact:false,rules.CoverCount))
+                    throw new InvalidDataException("Renewal opening differs from the requested roster, rules or survey.");
+            }
+            var history=RunRenewal(game,active,steps,opening?.SnapshotEvery,opening?.FingerprintEvery);
             bytes=history.Encode();
             reference=RenewalReference(bytes,active,game);
+            if(openingBytes!=null && !bytes.AsSpan().SequenceEqual(openingBytes))
+                throw new InvalidDataException("Regenerated renewal commands, AI decisions or outcomes differ.");
             return history;
         }
 
@@ -985,7 +1032,8 @@ namespace Crossing
         {
             var original=RecordedMatch.Read(bytes);
             var live=original.Fork(original.StartTick,0);
-            var fresh=RunRenewal(live,active,original.EndTick-original.StartTick);
+            var fresh=RunRenewal(live,active,original.EndTick-original.StartTick,
+                original.SnapshotEvery,original.FingerprintEvery);
             if(!fresh.Encode().AsSpan().SequenceEqual(bytes))
                 throw new InvalidDataException("Regenerated renewal commands, AI decisions or outcomes differ.");
         }
@@ -1699,9 +1747,8 @@ namespace Crossing
                 if(c.Kind is Hull.Patrol or Hull.Scout or Hull.Heavy && directed.Contains(c.Id)) advancing++;
             }
             if(harvesting.Count!=opening.SeatCount || advancing==0)
-                throw new InvalidDataException("Expected founding harvest travel on each seat and AI-directed non-worker travel.");
-            Console.Error.WriteLine($"Verified founding harvest travel on {harvesting.Count} seats and " +
-                $"{advancing} AI-directed non-workers displaced by tick {sample.Tick}.");
+                throw new InvalidDataException($"Expected founding harvest travel and AI-directed non-worker travel by tick {sample.Tick}. " +
+                    $"Founding seats moved {harvesting.Count}/{opening.SeatCount}. Directed actors {directed.Count}, non-workers moved {advancing}.");
         }
 
         // Only score the guard's own legal sight and accepted attack on

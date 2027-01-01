@@ -284,7 +284,7 @@ On failure, inspect `review.json` and any available history. For a failed pinned
 
 Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. The first failure is the earliest failed case in plan order. Omit `--first` to retry every failed command. Preserve the original directory, logs, histories and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Choose the [reproduction command by bundle type](#investigate-a-failed-run). After interruption, inspect the partial receipt and logs, then run the approved plan again in a fresh directory. Only a sealed batch can authorize a retry or comparison.
 
-Stage 7 uses the disposable recording from the first case. It expects `view.Tick expected eq 90, actual 89` from the original case and the first-failure retry. The dispatcher verifies both sealed results, the original inputs and the retry’s link to the first receipt.
+Stage 7 uses the first case’s recording. The original attempt, first-failure retry and full retry must each report the same typed mismatch. Seat 0 expects tick 90 at step 1 and observes tick 89. The dispatcher compares the failure context with the replay, checks each sealed result and build, and verifies that both retries reference the original inputs and run.
 
 ## Investigate a failed run
 

@@ -1518,10 +1518,17 @@ def check_work(sources, values):
     producer = ''.join(source_code(sources[CS['ActiveRosterChecks']]).split())
     worker = ''.join(source_code(sources[CS['RidgeWatchWorkload']]).split())
     owner = 'ActiveRosterChecks'
-    n, seats = one(producer, r'RosterOpening\(int(\w+),int(\w+),', owner)
+    # Check the common admission rule and the arguments the opening actually
+    # passes it. A correct, unused capacity check cannot protect the roster.
+    count_arg, seat_arg = one(producer, r'DuelRosterOpening\(int(\w+),int(\w+),', owner)
     opening = block(producer, r'DuelRosterOpening\([^;{}]*\)', owner)
-    cap = one(opening, r'int(\w+)=RidgeCapacity\.MobilePerSeat\(' + seats + ',', owner)
-    test = one(opening, n + r'([<>]=?)\(long\)([^;]+?)\)thrownewArgumentOutOfRangeException', owner)
+    rules = one(opening, r'\b(?:var|RidgeConfig)(\w+)=RosterRules\(' + count_arg + ',' + seat_arg + ',', owner)
+    demand(re.search(r'newRidgeDeployment\(\w+,\w+,' + rules + r'\)', opening),
+           'ActiveRosterChecks deployment did not use the admitted rules')
+    n, seats = one(producer, r'RidgeConfigRosterRules\(int(\w+),int(\w+),', owner)
+    admission = block(producer, r'RidgeConfigRosterRules\([^;{}]*\)', owner)
+    cap = one(admission, r'int(\w+)=RidgeCapacity\.MobilePerSeat\(' + seats + ',', owner)
+    test = one(admission, n + r'([<>]=?)\(long\)([^;]+?)\)thrownewArgumentOutOfRangeException', owner)
     for count in (values['PairedSeats'], values['Participants']):
         initial = int(one(source_code(sources[CS['RidgeConfig']]), r'\bInitialSites\s*=\s*(\d+)', 'RidgeConfig'))
         maximum = min(values['Walkers'] // count, values['Contacts'] // count - initial)

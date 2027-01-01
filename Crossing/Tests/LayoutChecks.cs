@@ -1,15 +1,18 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Crossing;
 
 internal static class LayoutChecks
 {
     internal static void Run()
     {
+        var points = new List<float[]>();
         void Exact((float x, float y) result, double x, double y)
         {
             if (Math.Abs(result.x - x) > .001 || Math.Abs(result.y - y) > .001)
                 throw new InvalidOperationException($"Pointer mapped to {result} instead of ({x}, {y})");
+            points.Add(new[] { result.x, result.y });
         }
 
         // Real macOS screenshot coordinates, with title bar removed where present.
@@ -25,6 +28,7 @@ internal static class LayoutChecks
         // Ultra-wide, 16:9 image horizontally centered inside 2560x1080 points.
         Exact(WindowLayout.RenderPixels(320d/2560, .5, 2560, 1080, 1920, 1080), 0, 540);
         Exact(WindowLayout.RenderPixels(1, .5, 2560, 1080, 1920, 1080), 2240, 540);
+        Scenario.ObserveOutcome("render-pixel-mapping", new { Points = points });
         Console.WriteLine("PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection");
     }
 }

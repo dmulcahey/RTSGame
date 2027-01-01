@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "watch-renewal",
+  "archiveSha256": "b8afafcb97ca7906fbd5622e02c405f89390a4b140c17a278290120abe066f09",
+  "depositsSha256": "76f7e43accc8273a6cf7ffc20111ba1f7f5b6858f07fef50ed37dbe07a335fed",
+  "expectedSha256": "2f0d11e20c33c93ff569ad8cd12d31dc811ed630254453c05ba5d51c9f55607f"
+}
