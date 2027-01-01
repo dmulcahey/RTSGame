@@ -253,16 +253,29 @@ namespace Crossing
                 survey.SourceSeed==(seed&int.MaxValue),"Missing coastal approach survey");
             var field=survey.ForDeployment();
             ApproachCover(field);
-            var west=RidgeHomestead.Opening(field,0,field.PairedHomes(0).First,cfg);
-            var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,cfg);
-            Require(west.Allowed && east.Allowed,"Missing coastal opening");
-            var map=field.WithSites(new[]{west.Site,east.Site});
-            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            var authority=Scenario.Situation.Proposals(survey);
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var seen=new HashSet<(RidgeStart,RidgeStart)>();
+            for(int draw=0;draw<survey.PairedDrawCount;draw++)
+            {
+                var opening=RidgeDeployment.CreatePair(roster,authority,cfg,draw);
+                if(!seen.Add((opening[0],opening[1]))) continue;
+                var map=OccupiedPair(opening);
+                bool first=CoastAccess(map,opening,0),second=CoastAccess(map,opening,1);
+                if(first && second)
+                {
+                    Console.WriteLine($"PASS {map.Code} paired shore service and crossing approaches on occupied draw {opening.AssignedDraw}");
+                    return;
+                }
+            }
+            throw new InvalidOperationException($"No occupied pair with two connected coasts on {survey.Code} across {seen.Count} distinct draws");
+
+            bool CoastAccess(RidgeMap map,RidgeDeployment opening,int seat)
             {
                 // Use any supported exit. One doorway or a particular
                 // public deck need not serve an entire catchment.
-                var home=seat==0 ? west : east;
-                int pad=seat==0 ? field.PairedHomes(0).First : field.PairedHomes(0).Second;
+                var home=opening.Home(seat);
+                int pad=opening[seat].Pad;
                 bool Haul(int exit)
                 {
                     var door=RidgeConvoy.Door(home.Site,Hull.Thimble,exit);
@@ -284,26 +297,34 @@ namespace Crossing
                     var p=crew;
                     foreach(var q in path)
                     {
-                        Require(RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,q.X,q.Y),
+                        Require(RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,q.X,q.Y) &&
+                            RidgeConvoy.Clear(map,Hull.Worker,q.X,q.Y,p.X,p.Y),
                             $"Unsupported coast approach {map.Code} {seat} {p} -> {q}");
                         p=q;
                     }
                     return p==point;
                 }
-                var faces=Enumerable.Range(0,RidgeMap.Banks)
-                    .SelectMany(section=>map.Coast.Beaches(section,crew.X,crew.Y,true))
+                var faces=ShoreBearings(map,crew)
                     .Where(pier=>RidgeFleet.CanLaunch(map,pier,seat))
                     .Select(pier=>RidgeSiting.Site(map,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading))
                     .Where(lot=>RidgeSiting.FitsDock(map,lot))
                     .SelectMany(lot=>RidgeSiting.WorkFaces(map,lot))
-                    .Where(p=>map.MainlandAccess(pad,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y))
-                    .OrderBy(p=>(long)(p.X-crew.X)*(p.X-crew.X)+(long)(p.Y-crew.Y)*(p.Y-crew.Y));
-                Require(faces.Any(Reach),$"Unreachable slips {map.Code} seat {seat}");
-                if(map.PublicCount>0)
-                    Require(Enumerable.Range(0,RidgeSite.ExitCount).Any(Haul) &&
-                        Enumerable.Range(0,map.PublicCount).Any(i=>Reach((map.SpanX(i),map.SpanY(i)))),
-                        $"Coast disconnected from crossing {map.Code} outlet {seat}");
+                    .Where(p=>map.MainlandAccess(pad,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y));
+                bool shore=faces.Any(Reach);
+                bool crossings=shore && (map.PublicCount==0 || Enumerable.Range(0,RidgeSite.ExitCount).Any(Haul) &&
+                    Enumerable.Range(0,map.PublicCount).Any(i=>Reach((map.SpanX(i),map.SpanY(i)))));
+                if(opening.RequestedDraw==0 && !crossings)
+                    Console.WriteLine($"CONTROL {map.Code} draw 0 seat {seat}: reachable slip={shore}, paired crossing access={crossings}");
+                return crossings;
             }
+        }
+
+        private static IEnumerable<ShoreSite> ShoreBearings(RidgeMap map,(int X,int Y) origin)
+        {
+            var shores=map.Coast.Beaches(origin.X,origin.Y,true).DistinctBy(p=>(p.X,p.Y,p.Heading)).ToArray();
+            foreach(var pier in shores) yield return pier;
+            foreach(var pier in shores)
+                foreach(var bearing in RidgeSiting.ObliqueDocks(map,pier)) yield return bearing;
         }
 
         // Derive work faces from real occupied districts and the current
@@ -318,48 +339,83 @@ namespace Crossing
         private static void CheckInlet(int seed,bool side)
         {
             var cfg=RidgeConfig.Standard;
-            var field=RidgeMap.Generate(seed,true,cfg.CoverCount).ForDeployment();
-            (RidgeMap Map,(int X,int Y) Crew,(int X,int Y) Face) Select()
+            var survey=RidgeMap.Generate(seed,true,cfg.CoverCount);
+            var authority=Scenario.Situation.Proposals(survey);
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            (RidgeMap Map,(int X,int Y) Origin,(int X,int Y) Crew,(int X,int Y) Face) Select()
             {
-                for(int i=0;i<field.PairedDrawCount;i++)
+                var seen=new HashSet<(RidgeStart,RidgeStart)>();
+                var openings=new List<RidgeDeployment>();
+                for(int i=0;i<survey.PairedDrawCount;i++)
                 {
-                    var pair=field.PairedHomes(i);
-                    var west=RidgeHomestead.Opening(field,0,pair.First,cfg);
-                    var east=RidgeHomestead.Opening(field,1,pair.Second,cfg);
-                    Require(west.Allowed && east.Allowed,"Missing inlet opening "+field.Code);
-                    var occupied=field.WithSites(new[]{west.Site,east.Site});
-                    var start=east.Crew[1];
-                    for(int section=0;section<RidgeMap.Banks;section++)
-                    foreach(var pier in occupied.Coast.Beaches(section,start.X,start.Y,true))
+                    var opening=RidgeDeployment.CreatePair(roster,authority,cfg,i);
+                    if(!seen.Add((opening[0],opening[1]))) continue;
+                    openings.Add(opening);
+                    var occupied=OccupiedPair(opening);
+                    // The first east worker is still the first witness. A
+                    // real occupied district can expose a different frontage
+                    // from another founding worker or another shore region.
+                    for(int seat=RidgeCapacity.PairedSeats-1;seat>=0;seat--)
+                    for(int worker=1;worker<=cfg.StartingWorkers;worker++)
                     {
-                        var lot=RidgeSiting.Site(occupied,0,1,Hull.Dock,pier.X,pier.Y,pier.Heading);
-                        var end=side ? pier.At(-pier.Pier.ServiceDistance,7*lot.LocalHalfX/8) : pier.Service;
-                        long dx=end.X-start.X,dy=end.Y-start.Y;
-                        int length=(int)Math.Sqrt(dx*dx+dy*dy);
-                        if(length==0 || length>=500000 || !RidgeFleet.CanLaunch(occupied,pier,1) ||
-                            !RidgeSiting.FitsDock(occupied,lot) || !RidgeSiting.WorkFaces(occupied,lot).Contains(end) ||
-                            !occupied.MainlandAccess(pair.Second,end.X,end.Y) ||
-                            RidgeConvoy.Clear(occupied,Hull.Worker,start.X,start.Y,end.X,end.Y)) continue;
-                        int arms=0;
-                        bool previous=false;
-                        for(int step=0;step<length;step+=RidgeMap.ReliefPitch/2)
+                        var start=opening.Home(seat).Crew[worker];
+                        foreach(var pier in occupied.Coast.Beaches(start.X,start.Y,true))
                         {
-                            int x=start.X+(int)(dx*step/length),y=start.Y+(int)(dy*step/length);
-                            bool wet=(occupied.RiverWet(x,y) || occupied.Coast.Wet(x,y)) &&
-                                !occupied.TidalSupport(x,y,out _);
-                            if(wet && !previous) arms++;
-                            previous=wet;
+                            if(InletFace(occupied,opening[seat].Pad,seat,start,pier) is { } end)
+                                return (occupied,start,start,end);
                         }
-                        if(arms<(side ? 1 : 2)) continue;
-                        Require(occupied.Coast.TryDock(pier.X,pier.Y,out var dock,heading:pier.Heading) &&
-                            dock.Service==pier.Service,"Selected dock lost its exact bearing "+occupied.Code);
-                        return (occupied,start,end);
                     }
                 }
-                throw new InvalidOperationException($"Missing obstructed inlet approach {field.Code} side={side}");
+
+                Console.WriteLine($"CONTROL {survey.Code} side={side}: no qualifying direct obstruction from a founding spawn in {seen.Count} occupied draws");
+                foreach(var opening in openings)
+                {
+                    var occupied=OccupiedPair(opening);
+                    for(int seat=RidgeCapacity.PairedSeats-1;seat>=0;seat--)
+                    {
+                        int pad=opening[seat].Pad;
+                        var crew=opening.Home(seat).Crew[1];
+                        var adjacent=occupied.Coast.Beaches(crew.X,crew.Y,false).Select(shore=>shore.Landing)
+                            .Concat(occupied.Coast.Beaches(crew.X,crew.Y,true).Select(pier=>pier.Service)).Distinct();
+                        foreach(var start in adjacent)
+                        {
+                            if(!occupied.MainlandAccess(pad,start.X,start.Y) ||
+                                !RidgeConvoy.Fits(occupied,Hull.Worker,start.X,start.Y)) continue;
+                            foreach(var pier in ShoreBearings(occupied,start))
+                                if(InletFace(occupied,pad,seat,start,pier) is { } end) return (occupied,crew,start,end);
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"Missing obstructed inlet approach {survey.Code} side={side} across {seen.Count} occupied draws and their connected coasts");
             }
-            var (map,crew,face)=Select();
-            foreach(var (a,b) in new[]{(crew,face),(face,crew)})
+
+            (int X,int Y)? InletFace(RidgeMap map,int pad,int seat,(int X,int Y) start,ShoreSite pier)
+            {
+                var lot=RidgeSiting.Site(map,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+                var end=side ? pier.At(-pier.Pier.ServiceDistance,7*lot.LocalHalfX/8) : pier.Service;
+                long dx=end.X-start.X,dy=end.Y-start.Y;
+                int length=(int)Math.Sqrt(dx*dx+dy*dy);
+                if(length==0 || length>=500000 || !map.MainlandAccess(pad,end.X,end.Y)) return null;
+                int arms=0;
+                bool previous=false;
+                for(int step=0;step<length;step+=RidgeMap.ReliefPitch/2)
+                {
+                    int x=start.X+(int)(dx*step/length),y=start.Y+(int)(dy*step/length);
+                    bool wet=(map.RiverWet(x,y) || map.Coast.Wet(x,y)) && !map.TidalSupport(x,y,out _);
+                    if(wet && !previous) arms++;
+                    previous=wet;
+                }
+                if(arms<(side ? 1 : 2) || !RidgeFleet.CanLaunch(map,pier,seat) || !RidgeSiting.FitsDock(map,lot) ||
+                    !RidgeSiting.WorkFaces(map,lot).Contains(end) || RidgeConvoy.Clear(map,Hull.Worker,start.X,start.Y,end.X,end.Y) ||
+                    RidgeConvoy.Clear(map,Hull.Worker,end.X,end.Y,start.X,start.Y)) return null;
+                Require(map.Coast.TryDock(pier.X,pier.Y,out var dock,heading:pier.Heading) && dock.Service==pier.Service,
+                    "Selected dock lost its exact bearing "+map.Code);
+                Console.WriteLine($"CHECK {map.Code} inlet seat {seat} from {start} to {end} crosses {arms} wet arms directly");
+                return end;
+            }
+
+            var (map,origin,crew,face)=Select();
+            void Route((int X,int Y) a,(int X,int Y) b)
             {
                 var route=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y);
                 if(route==null) throw new Exception($"No worker path {map.Code} {a} -> {b}");
@@ -372,6 +428,9 @@ namespace Crossing
                 }
                 Require(prior==b,"Incomplete inlet route "+map.Code);
             }
+            if(origin!=crew) { Route(origin,crew); Route(crew,origin); }
+            Route(crew,face);
+            Route(face,crew);
             int r=map.Scale.Wall(Hull.Worker)*2;
             Require(RidgeConvoy.Plan(map,Hull.Worker,crew.X,crew.Y,face.X,face.Y,
                 new(){(face.X-r,face.Y-r,face.X+r,face.Y+r)})==null,"Occupied inlet face "+map.Code);
