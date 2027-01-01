@@ -315,20 +315,43 @@ class Dispatch(unittest.TestCase):
 
         records = [f"HOST_EVIDENCE hosts-{'a' * 32}/host-{digit * 32}/completed/host-{digit * 32}.rcm {'A' * 64} 1"
                    for digit in ("1", "2")]
-        fog = "PASS DL46 native pair, 99 seams, private reports, both blind claims refused and home berths assigned"
-        clear = ("PASS DL46 native pair, 99 seams, private reports, "
-                 "both wet claims refused and surveyed expansion berths assigned")
         log = self.folder / "frontier-outcome.log"
-        log.write_text("\n".join([fog, clear, *records]) + "\n")
-        checkout.verify_frontier_histories(log, retained)
+
+        def phase(fog):
+            state = dict(Wire="DL46", Board="1324CDA8", Survey=817, Fog=fog, SiteTotal=99, FoundingSites=6,
+                         DrySites=88, Seats=[
+                             dict(Seat=i, Worker=4+i, ControlNode=8 if fog else 98, ControlObserved=not fog,
+                                  ControlRemaining=-1 if fog else 80, ControlSurveyTick=-1 if fog else 31,
+                                  Refused="Refused", UnassignedNode=-1, HomeNode=i, AssignedNode=i if fog else 7,
+                                  Accepted="Accepted", Work="Gather", PickupBerth=True) for i in range(2)])
+            return "frontier/pair-unfunded-" + ("fog" if fog else "clear"), state
+
+        def check(rows, histories=records, prose=""):
+            self.write_probe(log, checkout.FRONTIER_PAIR, rows, prose + "\n".join(histories) + "\n")
+            checkout.verify_frontier_histories(log, retained, workspace.sha(log))
+
+        outcomes = [phase(True), phase(False)]
+        check(outcomes)
+        check(outcomes, prose="PASS unrelated diagnostic changed\n")
+        with self.assertRaises(ValueError):
+            checkout.verify_frontier_histories(log, retained, "0" * 64)
         for histories in (records[:1], [records[0], records[0]], [records[0], records[1].replace("completed", "failed")]):
-            log.write_text("\n".join([fog, clear, *histories]) + "\n")
             with self.assertRaisesRegex(ValueError, "Frontier native histories"):
-                checkout.verify_frontier_histories(log, retained)
-        for outcomes in ((fog,), (clear, fog), (fog, clear.replace("99 seams", "98 seams"))):
-            log.write_text("\n".join([*outcomes, *records]) + "\n")
-            with self.assertRaisesRegex(ValueError, "Frontier fog and clear outcomes"):
-                checkout.verify_frontier_histories(log, retained)
+                check(outcomes, histories)
+        for changed in (outcomes[:1], outcomes[::-1], outcomes * 2):
+            with self.assertRaises(ValueError):
+                check(changed)
+        for phase_index, seat_index, field, value in (
+                (1, None, "Survey", 919), (1, None, "Board", "0EFFAB12"), (0, None, "Wire", "XX77"),
+                (0, 1, "Seat", 0), (0, 1, "ControlRemaining", 123), (0, 0, "ControlSurveyTick", 0),
+                (0, 1, "Refused", "Accepted"), (1, 1, "ControlNode", 10), (1, 0, "AssignedNode", 0),
+                (0, 0, "UnassignedNode", 1), (1, 1, "PickupBerth", False), (1, 0, "Accepted", "Refused")):
+            changed = deepcopy(outcomes)
+            state = changed[phase_index][1]
+            target = state if seat_index is None else state["Seats"][seat_index]
+            target[field] = value
+            with self.assertRaises(ValueError):
+                check(changed)
 
     def test_coast_opening_uses_exact_typed_observations(self):
         log = self.folder / "coast-opening.log"

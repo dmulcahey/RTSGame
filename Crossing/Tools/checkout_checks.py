@@ -13,7 +13,7 @@ import sys
 import time
 
 import checks
-from feature_evidence import (LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
+from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, observed_target_case,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
@@ -1550,7 +1550,7 @@ def verify_frontier_tickets(catalogue, jobs):
     return lifecycle, scope["retained"]
 
 
-def verify_frontier_histories(log, required):
+def verify_frontier_histories(log, required, expected):
     lines = log.read_text().splitlines()
     # The normal family verifier already matched these declarations to actual
     # replay-verified native files. Count each completed host separately.
@@ -1561,13 +1561,7 @@ def verify_frontier_histories(log, required):
     phases = Counter(file.parent.name for file in files if file.suffix in (".rcm", ".rcmc"))
     workspace.require(len(files) == len(set(files)) == sum(required.values()) and phases == required,
                       "Missing, duplicate or unexpected Frontier native histories")
-    outcomes = [line for line in lines if " native pair, " in line and line.startswith("PASS ")]
-    fog, clear = ("both blind claims refused and home berths assigned",
-                  "both wet claims refused and surveyed expansion berths assigned")
-    pattern = r"PASS ([A-Z0-9]+) native pair, ([1-9][0-9]*) seams, private reports, "
-    matches = [re.fullmatch(pattern + message, line) for message, line in zip((fog, clear), outcomes)]
-    workspace.require(len(outcomes) == len(matches) == 2 and all(matches) and matches[0].groups() == matches[1].groups(),
-                      "Missing or changed Frontier fog and clear outcomes")
+    require_case_result(log, FRONTIER_PAIR, expected)
 
 
 def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_execution=None, reviewed=None):
@@ -1649,7 +1643,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                                   "Incomplete private match, rematch, disconnect or interrupted history")
             if provider == "FRONTIER":
                 life, required = verify_frontier_tickets(catalogue, jobs)
-                verify_frontier_histories(path.parent / provider / "parts" / life / "output.log", required)
+                ticket = next(t for job, t in zip(jobs, outcome["tickets"], strict=True) if job["key"] == life)
+                verify_frontier_histories(path.parent / provider / "parts" / life / "output.log", required, ticket["log"])
             if provider == ROSTER_AI_PROVIDER:
                 members = {selector for root, predicate, selector in review["childSelectors"]
                            if (root, predicate) in ROSTER_AI_BUNDLES}

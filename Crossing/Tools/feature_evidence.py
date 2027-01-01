@@ -318,8 +318,43 @@ def verify_denial(selector, observations):
     return {"archives": len(rows)}
 
 
+FRONTIER_PAIR = "FRONTIER.NetworkChecks.Frontier"
+
+
+def verify_frontier_pair(selector, observations):
+    fogged, clear = probe_observations(observations, selector, "frontier/pair-unfunded-fog",
+                                      "frontier/pair-unfunded-clear")
+    identity = ("Wire", "Board", "Survey", "SiteTotal", "FoundingSites", "DrySites")
+    for fog, state in ((True, fogged), (False, clear)):
+        verify_probe_facts(state, selector, Wire=str, Board=str, Survey=positive_int, Fog=fog,
+                           SiteTotal=positive_int, FoundingSites=positive_int, DrySites=positive_int, Seats=list)
+        total, homes, dry = (state[k] for k in identity[3:])
+        require(re.fullmatch(r"[A-Z0-9]{4}", state["Wire"]) and re.fullmatch(r"[0-9A-F]{8}", state["Board"])
+                and state["Survey"] < 1 << 64 and homes < dry < total and len(state["Seats"]) == 2,
+                "Invalid Frontier survey or seat count")
+        for seat, row in enumerate(state["Seats"]):
+            require(isinstance(row, dict), f"Malformed Frontier seat {seat}")
+            verify_probe_facts(row, selector, Seat=seat, Worker=positive_int, ControlNode=nonnegative_int,
+                               ControlObserved=not fog, ControlRemaining=int, ControlSurveyTick=int,
+                               Refused="Refused", UnassignedNode=int, HomeNode=nonnegative_int,
+                               AssignedNode=nonnegative_int, Accepted="Accepted", Work="Gather", PickupBerth=True)
+            require(row["UnassignedNode"] < 0 and row["HomeNode"] < homes,
+                    f"Rejected Frontier order assigned a worker or invalid home on seat {seat}")
+            if fog:
+                require(homes <= row["ControlNode"] < dry and row["ControlRemaining"] < 0
+                        and row["ControlSurveyTick"] < 0 and row["AssignedNode"] == row["HomeNode"],
+                        f"Frontier hidden prospect or home assignment changed on seat {seat}")
+            else:
+                require(row["ControlNode"] == total - 1 and row["ControlRemaining"] > 0
+                        and row["ControlSurveyTick"] >= 0 and homes <= row["AssignedNode"] < dry,
+                        f"Frontier wet refusal or surveyed assignment changed on seat {seat}")
+        require(state["Seats"][0]["Worker"] != state["Seats"][1]["Worker"], "Repeated Frontier worker")
+    require(all(fogged[k] == clear[k] for k in identity), "Changed Frontier survey across fog and clear")
+    return {"hostPairs": 2, "gatherClaims": 4}
+
+
 def observed_case(selector):
-    return (selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS or
+    return (selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
             observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
@@ -328,6 +363,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == FRONTIER_PAIR:
+        return verify_frontier_pair(selector, observations)
     if selector in DENIAL_OBSERVATIONS:
         return verify_denial(selector, observations)
     if selector == LAND_ADMISSION:

@@ -633,13 +633,14 @@ internal static partial class NetworkChecks
             $"seat {view.Seat}, pad {view.HomePad}, {ranked.Length} fitting reported dry proposals.");
     }
 
-    private static void FrontierDecision(DuelLink owner,DuelLink peer,Directive claim,RidgeOrderStage stage)
+    private static RidgeOrderStage FrontierDecision(DuelLink owner,DuelLink peer,Directive claim,RidgeOrderStage stage)
     {
         var before=owner.Latest!;
         Require(owner.Send(claim,out long sequence),"Frontier dispatch");
         string Context()=>$"node {claim.X}, seat {before.Seat}, pad {before.HomePad}, command {sequence}, " +
             $"submission tick {before.Tick}, owner tick {owner.Latest?.Tick} {owner.Status}, " +
             $"peer tick {peer.Latest?.Tick} {peer.Status}";
+        RidgeOrderResult decision=default;
         try
         {
             Wait(()=>
@@ -650,6 +651,7 @@ internal static partial class NetworkChecks
                     Require(reply.Sequence==sequence && reply.Order.Same(claim) &&
                         reply.Result.Unit==claim.Unit && reply.Result.Stage==stage,
                         $"Frontier claim {Context()}: expected {stage}, got {reply.Result.Stage}/{reply.Result.Reason}");
+                    decision=reply.Result;
                     return true;
                 }
                 if(owner.Closed || peer.Closed) throw new IOException("Frontier connection closed: "+Context());
@@ -657,6 +659,7 @@ internal static partial class NetworkChecks
             },"Frontier command decision");
         }
         catch(TimeoutException error) { throw new TimeoutException("Missing Frontier decision: "+Context(),error); }
+        return decision.Stage;
     }
 
     private static void FrontierPair(string exe,RidgeMap survey,RidgeConfig config,bool free)
@@ -676,19 +679,24 @@ internal static partial class NetworkChecks
         Require(a.Send(new Directive(Maneuver.Commit,1)) && b.Send(new Directive(Maneuver.Commit,1)),"Frontier commit");
         Wait(()=>a.Latest!.Tick>0 && b.Latest!.Tick>0,"Frontier start");
         var shoalControls=new List<DuelView>();
+        var seatOutcomes=new List<object>(2);
         foreach(var (link,peer) in new[]{(a,b),(b,a)})
         {
             var v=link.Latest!;
+            var controlView=v;
             var carrier=v.Units.Find(c=>c.Kind==Hull.Worker && c.Seat==v.Seat)!;
             Require(!v.Paused && v.Winner==RidgeOutcome.Playing,"Frontier claim requires ordinary live play");
-            int node;
+            int node,controlNode,unassignedNode;
+            RidgeOrderStage refused;
             if(config.Fog)
             {
                 int unseen=FrontierProspects(v,inlandOnly:true).First(i=>!v.KnownSeam(i));
                 Require(!v.Observed(unseen) && !v.Layout.TrySite(unseen,out _) &&
                     v.Remaining[unseen]<0 && v.SurveyTick(unseen)<0,"Expected a blind prospect "+unseen);
-                FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,unseen),RidgeOrderStage.Refused);
-                Require(Actor(link.Latest!,carrier.Id).NodeId<0,"Blind claim retained an assignment");
+                controlNode=unseen;
+                refused=FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,unseen),RidgeOrderStage.Refused);
+                unassignedNode=Actor(link.Latest!,carrier.Id).NodeId;
+                Require(unassignedNode<0,"Blind claim retained an assignment");
                 node=RidgeLayout.HomeNode(v.HomePad);
             }
             else
@@ -699,23 +707,33 @@ internal static partial class NetworkChecks
                 Require(v.Layout.WetNode(shoal) && v.Observed(shoal) && v.Remaining[shoal]>0 &&
                     v.Layout.TrySite(shoal,out _),"Expected the surveyed upper shoal");
                 shoalControls.Add(v);
-                FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,shoal),RidgeOrderStage.Refused);
+                controlNode=shoal;
+                refused=FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,shoal),RidgeOrderStage.Refused);
                 v=link.Latest!;
                 carrier=Actor(v,carrier.Id);
-                Require(carrier.NodeId<0,"Wet claim retained a land-worker assignment");
+                unassignedNode=carrier.NodeId;
+                Require(unassignedNode<0,"Wet claim retained a land-worker assignment");
                 node=SurveyedExpansion(v,carrier,FrontierProspects(v,inlandOnly:false));
             }
             Require(v.KnownSeam(node) && v.Layout.TrySite(node,out _) && v.Remaining[node]>0 &&
                 (config.Fog || v.Observed(node) && v.SurveyTick(node)==v.Tick),
                 "Missing authorized stock "+node);
-            FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,node),RidgeOrderStage.Accepted);
+            var accepted=FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,node),RidgeOrderStage.Accepted);
             Wait(()=>Actor(link.Latest!,carrier.Id).NodeId==node,"Frontier claim "+node);
             var assignedView=link.Latest!;
             var assigned=Actor(assignedView,carrier.Id);
-            Require(assigned.State==Work.Gather && Enumerable.Range(0,RidgeLayout.SlotCount)
-                .Any(slot=>assignedView.Layout.PickupAt(node,slot)==(assigned.TargetX,assigned.TargetY)),
-                "Worker did not claim a real berth at "+node);
+            bool pickupBerth=Enumerable.Range(0,RidgeLayout.SlotCount)
+                .Any(slot=>assignedView.Layout.PickupAt(node,slot)==(assigned.TargetX,assigned.TargetY));
+            Require(assigned.State==Work.Gather && pickupBerth,"Worker did not claim a real berth at "+node);
             PrivateView(assignedView);
+            seatOutcomes.Add(new
+            {
+                controlView.Seat,Worker=carrier.Id,ControlNode=controlNode,
+                ControlObserved=controlView.Observed(controlNode),ControlRemaining=controlView.Remaining[controlNode],
+                ControlSurveyTick=controlView.SurveyTick(controlNode),Refused=refused.ToString(),UnassignedNode=unassignedNode,
+                HomeNode=RidgeLayout.HomeNode(controlView.HomePad),AssignedNode=assigned.NodeId,
+                Accepted=accepted.ToString(),Work=assigned.State.ToString(),PickupBerth=pickupBerth
+            });
         }
         if(free)
         {
@@ -812,6 +830,11 @@ internal static partial class NetworkChecks
             host.Dispose();
             foreach(var view in shoalControls) SurveyedShoal(view);
         }
+        Scenario.ObserveOutcome(config.Fog ? "frontier/pair-unfunded-fog" : "frontier/pair-unfunded-clear",new
+        {
+            Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
+            survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes
+        },casePrefix:"FRONTIER."+nameof(NetworkChecks)+"."+nameof(Frontier));
         Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
             (config.Fog ? "both blind claims refused and home berths assigned" :
                 "both wet claims refused and surveyed expansion berths assigned"));
