@@ -1454,7 +1454,9 @@ namespace Crossing
                         input.Write(bytes.Length);
                         input.Write(bytes);
                     }
-                    if(!child.WaitForExit(30000)) throw new TimeoutException("Native history verifier did not exit.");
+                    // The scenario runner owns the deadline and the entire process group.
+                    // A valid replay can exceed a fixed child timeout on a dense roster.
+                    child.WaitForExit();
                     output.GetAwaiter().GetResult();
                     string detail=error.GetAwaiter().GetResult();
                     Require(child.ExitCode==(valid ? 0 : 3) && (valid ?
