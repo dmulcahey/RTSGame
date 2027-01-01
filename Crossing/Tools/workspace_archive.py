@@ -483,13 +483,24 @@ def _recover(store, data, source=None, dest=None):
                 'Choose a fresh private destination outside the checkout, source and store')
     # Darwin inherits the containing directory's group. A /private/tmp source
     # can be wheel-owned even though the user cannot chgrp a file to wheel.
-    # Create the inert copy there and atomically move it to its private parent.
-    parent = dest.parent if dest else Path(tempfile.gettempdir()).resolve()
-    scratch = Path('/private/tmp')
-    group = scratch.stat().st_gid
-    if parent.is_relative_to(data['source']) or (parent.stat().st_gid != group
+    # Prefer an assigned private directory with that group on the target volume.
+    scoped = Path(tempfile.gettempdir()).resolve(strict=True)
+    parent = dest.parent if dest else scoped
+    volume = parent.stat()
+    shared = Path('/private/tmp')
+    shared_info = shared.stat()
+    group = shared_info.st_gid
+    if parent.is_relative_to(data['source']) or (volume.st_gid != group
             and any(r['gid'] == group for table in ('dirs', 'files') for r in data[table].values())):
-        parent = scratch
+        info = scoped.lstat()
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+                and info.st_gid == group and (dest is None or info.st_dev == volume.st_dev)
+                and not scoped.is_relative_to(data['source']) and not scoped.is_relative_to(store)):
+            parent = scoped
+        else:
+            require(dest is None or shared_info.st_dev == volume.st_dev,
+                    'No same-volume recovery directory for the archived group')
+            parent = shared
     with tempfile.TemporaryDirectory(dir=parent, prefix='crossing-recover-') as tmp:
         root = Path(tmp).resolve()/'tree'
         try:

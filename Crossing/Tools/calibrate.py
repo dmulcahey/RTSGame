@@ -33,6 +33,7 @@ import signal
 from statistics import median
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -99,14 +100,20 @@ def controls(host, resource, levels, jobs, workers=1, repeats=3, wait=0, timeout
 
 
 def output_root(path, create=False):
-    require(path.is_absolute() and path.resolve().is_relative_to(Path('/private/tmp').resolve())
-            and not path.is_symlink(), 'Use a private trial directory under /private/tmp')
+    require(path.is_absolute() and not path.is_symlink(), 'Use an absolute, unlinked trial directory')
+    root = path.resolve()
+    scoped = Path(tempfile.gettempdir()).resolve(strict=True)
+    info = scoped.stat()
+    scoped_private = scoped.is_dir() and info.st_uid == os.getuid() and not info.st_mode & 0o077
+    require(Path('/tmp').resolve() in root.parents or scoped_private and scoped in root.parents,
+            'Use a private trial directory under the system or owned temporary directory')
     if create:
-        path.mkdir(mode=0o700)
-    info = path.stat()
-    require(path.is_dir() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+        root.mkdir(mode=0o700)
+    info = root.lstat()
+    require(root.resolve(strict=True) == root and root.is_dir() and not root.is_symlink()
+            and info.st_uid == os.getuid() and not info.st_mode & 0o077,
             'Expected an owned private trial directory')
-    return path.resolve()
+    return root
 
 
 def prepare(module, plan, root, level, repeat, retain):

@@ -68,7 +68,7 @@ def sample(previous):
 
 class Calibration(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(dir='/private/tmp')
+        directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name).resolve()
         self.out = self.base / 'trial'
@@ -450,6 +450,17 @@ class Calibration(unittest.TestCase):
                 cal.controls(queue.hardware(), **(opts | change))
         with self.assertRaises(FileExistsError):
             cal.output_root(self.base, create=True)
+        output = cal.output_root(self.out, create=True)
+        self.assertEqual(output, self.out)
+        self.assertEqual(cal.output_root(output), output)
+        alias = self.base / 'alias'
+        alias.symlink_to(output, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'unlinked trial directory'):
+            cal.output_root(alias)
+        output.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'owned private trial directory'):
+            cal.output_root(output)
+        self.out = self.base / 'overlap'
         self.path.write_text(WORKLOAD.replace('parent / str(index)', "parent / '0'"))
         with self.assertRaisesRegex(ValueError, 'Overlapping'):
             self.trial()

@@ -203,16 +203,57 @@ class Archive(unittest.TestCase):
 
     def test_private_tmp_source_group_survives_user_temp_recovery(self):
         # Workspaces inherit wheel on the shared scratch volume. The normal
-        # user temporary directory can have a different group.
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp:
-            src = Path(tmp)
-            file = src/'receipt'
-            file.write_text('immutable')
+        # user temp can have a different group, even on the same volume.
+        shared = Path('/private/tmp')
+        source_group = shared.stat().st_gid
+        parent = self.root if self.root.stat().st_gid == source_group else shared
+        try:
+            scratch = self.enterContext(tempfile.TemporaryDirectory(dir=parent))
+        except PermissionError:
+            self.fail(f'This test needs assigned private scratch inheriting group {source_group}')
+        scratch = Path(scratch).resolve()
+        src = scratch/'source'
+        src.mkdir(mode=0o700)
+        file = src/'receipt'
+        file.write_text('immutable')
+        self.assertEqual(src.stat().st_gid, source_group)
+        self.assertEqual(file.stat().st_gid, source_group)
+
+        target = self.root/'destination'
+        target.mkdir(mode=0o700)
+        if target.stat().st_gid == source_group:
+            groups = (set(os.getgroups()) | {os.getegid()}) - {source_group}
+            self.assertTrue(groups, 'This test needs an available destination group distinct from the source')
+            os.chown(target, -1, min(groups, key=lambda gid: (gid != os.getegid(), gid)))
+        self.assertNotEqual(target.stat().st_gid, source_group)
+        self.assertEqual(target.stat().st_dev, scratch.stat().st_dev)
+        self.dest = target/'restored'
+
+        temporary = tempfile.TemporaryDirectory
+        with mock.patch.object(tempfile, 'gettempdir', return_value=str(scratch)), \
+                mock.patch.object(tempfile, 'TemporaryDirectory', wraps=temporary) as create:
             result = archive.pack(self.store, 'first', src)
             self.assertEqual(archive.verify(self.store, 'first', source=src), result)
             self.assertEqual(self.restore(), result)
-            self.assertEqual(self.dest.stat().st_gid, src.stat().st_gid)
-            self.assertEqual((self.dest/'receipt').stat().st_gid, file.stat().st_gid)
+            self.assertEqual(create.call_args_list, [mock.call(dir=scratch, prefix='crossing-recover-')]*3)
+        self.assertEqual(self.dest.stat().st_gid, source_group)
+        self.assertEqual((self.dest/'receipt').stat().st_gid, source_group)
+        self.assertEqual((self.dest/'receipt').read_bytes(), file.read_bytes())
+
+        path_stat = Path.stat
+
+        def other_volume(path, *args, **kwargs):
+            info = path_stat(path, *args, **kwargs)
+            return mock.Mock(st_gid=info.st_gid, st_dev=info.st_dev+1) if path == shared else info
+
+        self.dest = target/'unavailable'
+        with mock.patch.object(tempfile, 'gettempdir', return_value=str(target)), \
+                mock.patch.object(Path, 'stat', other_volume), \
+                mock.patch.object(tempfile, 'TemporaryDirectory', wraps=temporary) as create:
+            with self.assertRaisesRegex(ValueError, 'No same-volume recovery directory'):
+                self.restore()
+            create.assert_not_called()
+        self.assertFalse(self.dest.exists())
 
     def test_changed_source_mode_and_membership_checked_on_resume(self):
         result = self.pack()
