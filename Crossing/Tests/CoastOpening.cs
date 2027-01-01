@@ -876,8 +876,10 @@ namespace Crossing
             CheckApron(cfg);
             void Check(int seed,int seat,bool detached)
             {
-                var map=RidgeMap.Generate(seed,true,cfg.CoverCount);
-                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                var map=RidgeMap.Generate(seed,!detached,cfg.CoverCount);
+                if(detached) map=Scenario.Situation.Proposals(map);
+                int draw=detached ? map.PairedDrawCount-1 : 0;
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,deployments:draw);
                 Scenario.Order(game,0,Ready);
                 Scenario.Order(game,1,Ready);
                 game.Step();
@@ -887,31 +889,22 @@ namespace Crossing
                 {
                     var shore=view.Layout;
                     var hand=Own(game,seat,Hull.Worker);
-                    int pad=view.HomePad;
-                    bool found=false;
-                    order=default;
-                    foreach(var p in shore.Coast.Beaches(hand.X,hand.Y,true)
-                        .OrderBy(p=>Battlefield.Length(p.X-hand.X,p.Y-hand.Y)))
-                    {
-                        var lot=RidgeSiting.Site(shore,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
-                        if(!RidgeFleet.CanLaunch(RidgeSiting.ForPlacement(view,lot),p,seat) ||
-                            RidgeSiting.Probe(view,hand.Id,Hull.Dock,p.X,p.Y,p.Heading).Length!=0) continue;
-                        var faces=RidgeSiting.WorkFaces(shore,lot).ToArray();
-                        if(faces.Length==0 || faces.Any(q=>!Battlefield.IsolatedApron(shore,hand.X,hand.Y,q))) continue;
-                        // An oblique starting point back from the apron.
-                        // Stage the worker on dry ground, away from direct runs.
-                        int inset=2*p.Pier.ServiceDistance;
-                        var at=(X:faces[0].X-inset,Y:faces[0].Y-inset);
-                        if(!game.OpenForStage(hand.Id,at.X,at.Y) || shore.MainlandAccess(pad,at.X,at.Y) ||
-                            faces.Any(q=>RidgeConvoy.Clear(shore,Hull.Worker,at.X,at.Y,q.X,q.Y))) continue;
-                        Require(Duel.OffChartDock(view,p,0,out _),$"{map.Code}: detached bid reached from inland");
-                        game.StageReach(hand.Id,at);
-                        view=game.View(seat);
-                        Require(Duel.OffChartDock(view,p,hand.Id,out order),$"{map.Code}: winding local approach refused");
-                        found=true;
-                        break;
-                    }
-                    Require(found,$"{map.Code}: missing detached port and local detour");
+                    // Frozen off-chart/detached-615C-seat-1. The compact
+                    // chart now supplies the open deck in CheckApron.
+                    // Recheck the wide detached shore before every order.
+                    var lip=(X:539000,Y:-1148999,Heading:3010);
+                    var at=(X:566429,Y:-1123334);
+                    Require(shore.Coast.TryDock(lip.X,lip.Y,out var pier,heading:lip.Heading) &&
+                        (pier.X,pier.Y,pier.Heading)==lip,$"{map.Code}: missing detached surveyed port");
+                    Require(Duel.OffChartDock(view,pier,0,out _),$"{map.Code}: detached bid reached from inland");
+                    var lot=RidgeSiting.Site(shore,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+                    var faces=RidgeSiting.WorkFaces(shore,lot).ToArray();
+                    Require(game.OpenForStage(hand.Id,at.X,at.Y) && !shore.MainlandAccess(view.HomePad,at.X,at.Y) &&
+                        faces.Length>0 && faces.All(q=>!RidgeConvoy.Clear(shore,Hull.Worker,at.X,at.Y,q.X,q.Y)),
+                        $"{map.Code}: missing detached winding worker pose");
+                    game.StageReach(hand.Id,at);
+                    view=game.View(seat);
+                    Require(Duel.OffChartDock(view,pier,hand.Id,out order),$"{map.Code}: winding local approach refused");
                 }
                 else order=Duel.CoastalDecision(view) ??
                     throw new InvalidOperationException($"{map.Code}: no occupied coastal offer for seat {seat}");
