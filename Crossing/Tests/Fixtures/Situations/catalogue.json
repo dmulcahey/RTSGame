@@ -116,6 +116,9 @@
     "DUEL_MANAGED.RetakeChecks.RECOVERY_SECOND": [
       "retake-recovery-1"
     ],
+    "DUEL_MANAGED.RidgeProduction": [
+      "ridge-production"
+    ],
     "DUE_WORK.FieldSelection": [
       "due-idle-roster"
     ],
@@ -393,7 +396,18 @@
       "standing-threat-assigned",
       "standing-threat-reversed",
       "standing-unknown-carrier",
-      "standing-service-reserve"
+      "standing-service-reserve",
+      "ridge-production",
+      "standing-service-sight-0",
+      "standing-service-sight-1",
+      "standing-service-competition-repair-0",
+      "standing-service-competition-ammunition-0",
+      "standing-service-competition-repair-1",
+      "standing-service-competition-ammunition-1",
+      "standing-service-demand-repair-0",
+      "standing-service-demand-ammunition-0",
+      "standing-service-demand-repair-1",
+      "standing-service-demand-ammunition-1"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -444,6 +458,9 @@
       "works-recovery-reversed-seat-0",
       "works-recovery-reversed-seat-1"
     ],
+    "RIDGE_MANAGED.DuelChecks.RidgeProduction": [
+      "ridge-production"
+    ],
     "RIDGE_MANAGED.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
     ],
@@ -459,8 +476,38 @@
     "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.0": [
+      "standing-service-competition-ammunition-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.1": [
+      "standing-service-competition-ammunition-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Repair.0": [
+      "standing-service-competition-repair-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceCompetition.Repair.1": [
+      "standing-service-competition-repair-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Ammunition.0": [
+      "standing-service-demand-ammunition-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Ammunition.1": [
+      "standing-service-demand-ammunition-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Repair.0": [
+      "standing-service-demand-repair-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceDemand.Repair.1": [
+      "standing-service-demand-repair-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceReserveOverride": [
       "standing-service-reserve"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceSight.0": [
+      "standing-service-sight-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingChecks.ServiceSight.1": [
+      "standing-service-sight-1"
     ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.StandingDefence": [
       "standing-defence"
@@ -806,11 +853,44 @@
       "field-project-0",
       "field-project-1"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
+      "ridge-production"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.0": [
+      "standing-service-competition-ammunition-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Ammunition.1": [
+      "standing-service-competition-ammunition-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Repair.0": [
+      "standing-service-competition-repair-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceCompetition.Repair.1": [
+      "standing-service-competition-repair-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Ammunition.0": [
+      "standing-service-demand-ammunition-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Ammunition.1": [
+      "standing-service-demand-ammunition-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Repair.0": [
+      "standing-service-demand-repair-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceDemand.Repair.1": [
+      "standing-service-demand-repair-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceReserveOverride": [
       "standing-service-reserve"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceSight.0": [
+      "standing-service-sight-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingChecks.ServiceSight.1": [
+      "standing-service-sight-1"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.StandingDefence": [
       "standing-defence"

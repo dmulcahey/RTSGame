@@ -132,6 +132,31 @@ namespace Crossing
                 return extra;
             }
 
+            // The exact recipe left by DefineTimeline<T> once its original author
+            // is retired: regenerated from data, with its own assertion trace.
+            private static bool RetiredDirectTimeline(Recipe recipe) =>
+                recipe.Shape.IsGenericType && recipe.Shape.GetGenericTypeDefinition()==typeof(TimelineInputs<>) &&
+                recipe.AssertionTrace && !recipe.InheritedCapture && !recipe.CaptureTimeline &&
+                recipe.CaptureOriginal==null && !recipe.MarkerCapture && recipe.MarkerLocals==null;
+
+            // Admit one relocated, retired member by recipe, then by history
+            // count. Returns true for a direct timeline, false for an inherited
+            // capture. An inherited capture drops its auxiliary reference games
+            // on retirement. A direct timeline never had one.
+            internal static bool AdmitRetiredMember(string[] ids, int originalHistories, int restoredHistories)
+            {
+                if (ids.Length != 1)
+                    throw new InvalidDataException($"Expected one retired member, found {ids.Length}.");
+                var recipe = ResolveRecipe(ids[0]);
+                bool direct = RetiredDirectTimeline(recipe);
+                if (!direct && (!recipe.InheritedCapture || recipe.CaptureTimeline))
+                    throw new InvalidDataException($"Unsupported retired recipe {ids[0]}: expected a direct traced timeline or an inherited capture.");
+                if (restoredHistories != 1 || (direct ? originalHistories != 1 : originalHistories <= 1))
+                    throw new InvalidDataException($"Wrong retired history count for {(direct ? "direct" : "inherited")} {ids[0]}: " +
+                        $"expected {(direct ? "one original" : "several originals")} and one restored, found {originalHistories} and {restoredHistories}.");
+                return direct;
+            }
+
             // The launcher has already executed the exact owner once in each
             // mode and retained its actual result. This verifies selected
             // members' recordings, not the unrelated sibling's random data.
@@ -151,9 +176,7 @@ namespace Crossing
                 }
                 var original = ReadMembers(originalDirectory);
                 var restored = ReadMembers(restoredDirectory);
-                if (relocation!=null && (ids.Length!=1 || !UsesInheritedCapture(ids[0]) ||
-                    ResolveRecipe(ids[0]).CaptureTimeline || original.Length<=1 || restored.Length!=1))
-                    throw new InvalidDataException("Expected one direct retired member with no auxiliary reference game.");
+                bool direct = relocation!=null && AdmitRetiredMember(ids,original.Length,restored.Length);
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))
@@ -177,9 +200,11 @@ namespace Crossing
                     string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
                     VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory),relocation:relocation);
                     // A normal initial qualification proves prefix regeneration.
-                    // A retired direct route retains that exact already-proven
+                    // A retired inherited route retains that exact already-proven
                     // recipe, and only the actual changed suffix is rechecked.
-                    if (relocation==null) VerifySaved(path);
+                    // A retired direct timeline can still regenerate its own
+                    // prefix from data, so it is proved again.
+                    if (relocation==null || direct) VerifySaved(path);
                     Console.WriteLine($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRows[0].EndTick} operation={oldRows[0].InputCount} extraCutFingerprints={extra}");
                 }
             }

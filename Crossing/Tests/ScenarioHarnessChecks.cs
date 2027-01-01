@@ -589,6 +589,20 @@ namespace Crossing
         internal static void PreparationFramework()
         {
             const string recipe="framework-preparation-control";
+            // One original game, one restored suffix and the same traced recipe.
+            // Reject marker captures and unrelated auxiliary games before replay.
+            Require(Scenario.Situation.AdmitRetiredMember(new[] { recipe }, 1, 1),
+                "A direct one-to-one timeline was not recognized.");
+            static void Refuse(string[] ids, int original, int restored)
+            {
+                try { Scenario.Situation.AdmitRetiredMember(ids, original, restored); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("Relocation admitted a mismatched recipe or recording count.");
+            }
+            Refuse(new[] { recipe }, 2, 1);
+            Refuse(new[] { recipe }, 1, 2);
+            Refuse(new[] { recipe, recipe }, 1, 1);
+            Refuse(new[] { "framework-before-admission" }, 1, 1);
             var (d,values)=Scenario.Situation.LoadTimeline<PreparationFrameworkOutputs>(recipe);
             using var assertions=Scenario.Situation.PreparationAssertions(recipe);
             var recording=d.Recording ?? throw new InvalidDataException("Missing framework control recorder.");

@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "recipe": "standing-service-competition-ammunition-0",
+  "origin": "simulator-generated",
+  "simulation": 11,
+  "state": 10,
+  "Seed": 0,
+  "Staged": false,
+  "EndTick": 0,
+  "FinalFingerprint": "4A4AE4BC11C3BC684C14B6F142EE7B2D2C81BB425C6AB0639DDA61A192A05A2C",
+  "archiveSha256": "3C0B929D4C1888DB41AE56849CB097E4CD2EF3D90B9A1C416009D6D75A6696AF",
+  "inputsSha256": "ED82FE20D788AC4F4ED9B2EB3A190CF2449F3E827DC1F2D51095C7C55B07CC56",
+  "expectedSha256": "DB2BA0DB23C101D8204A85FE789AAD4A95E51E1CA4B76131F28F60C6E5979E53"
+}

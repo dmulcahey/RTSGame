@@ -855,12 +855,17 @@ namespace Crossing
 
         private const string StandingOutcomePrefix="RIDGE_SCENARIOS."+StandingCaseFamily;
 
-        private static Duel StandingServiceMatch() =>
-            CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Reference),RidgeConfig.Standard);
+        internal sealed record CheckStandingServiceSightOutputs();
 
         private static void CheckStandingServiceSight(int seat)
         {
-            var sight=StandingServiceMatch();
+            string __preparedRecipe=seat switch
+            {
+                0 => "standing-service-sight-0",
+                1 => "standing-service-sight-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (sight,values)=Scenario.Situation.LoadTimeline<CheckStandingServiceSightOutputs>(__preparedRecipe);
             var field=sight.TestPhysicalDeposits;
             int step=(seat==0 ? -1 : 1)*field.Scale.Gap(Hull.Scout,Hull.Patrol);
             var contact=OpenStrip(field,2*Math.Abs(step),Math.Abs(step),across:true,accept:(a,b)=>
@@ -871,18 +876,38 @@ namespace Crossing
             Console.WriteLine($"PASS Standing ServiceSight seat-{seat}: armed contact recalled scout, two distinct service warnings");
         }
 
+        internal sealed record CheckStandingServiceCompetitionOutputs();
+
         private static void CheckStandingServiceCompetition(int seat,bool ammunition)
         {
-            var match=StandingServiceMatch();
+            string __preparedRecipe=(seat,ammunition) switch
+            {
+                (0,false) => "standing-service-competition-repair-0",
+                (0,true) => "standing-service-competition-ammunition-0",
+                (1,false) => "standing-service-competition-repair-1",
+                (1,true) => "standing-service-competition-ammunition-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (match,values)=Scenario.Situation.LoadTimeline<CheckStandingServiceCompetitionOutputs>(__preparedRecipe);
             string kind=ammunition ? "ammunition" : "repair";
             Scenario.ObserveOutcome($"StandingChecks/ServiceCompetition-{kind}/seat-{seat}",
                 match.ServiceCompetition(seat,ammunition),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceCompetition-{(ammunition ? "ammunition" : "repair")} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release");
         }
 
+        internal sealed record CheckStandingServiceDemandOutputs();
+
         private static void CheckStandingServiceDemand(int seat,bool ammunition)
         {
-            var match=StandingServiceMatch();
+            string __preparedRecipe=(seat,ammunition) switch
+            {
+                (0,false) => "standing-service-demand-repair-0",
+                (0,true) => "standing-service-demand-ammunition-0",
+                (1,false) => "standing-service-demand-repair-1",
+                (1,true) => "standing-service-demand-ammunition-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (match,values)=Scenario.Situation.LoadTimeline<CheckStandingServiceDemandOutputs>(__preparedRecipe);
             string kind=ammunition ? "ammunition" : "repair";
             Scenario.ObserveOutcome($"StandingChecks/ServiceDemand-{kind}/seat-{seat}",
                 match.ServiceDemand(seat,ammunition),casePrefix:StandingOutcomePrefix);

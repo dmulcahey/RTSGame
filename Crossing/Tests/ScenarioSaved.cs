@@ -708,6 +708,28 @@ namespace Crossing
                         () => AuthorWorkshop(draw), "Paired fog opening before any scouting or construction",
                         (game, expected) => NetworkChecks.AtWorkshopOpening(game, expected, draw),
                         historyInputs: 0, verifyHistory: (game, cut) => VerifyWorkshop(draw, cut)));
+                recipes.Add("ridge-production", DefineTimeline<global::Crossing.DuelChecks.RidgeProductionOutputs>("ridge-production",
+                    "After DeployedMatch paired Ready, before the first producer query and order", assertionTrace:true));
+                recipes.Add("standing-service-sight-0", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceSightOutputs>("standing-service-sight-0",
+                    "After StandingServiceMatch paired Ready, before the contact strip search"));
+                recipes.Add("standing-service-sight-1", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceSightOutputs>("standing-service-sight-1",
+                    "After StandingServiceMatch paired Ready, before the contact strip search"));
+                recipes.Add("standing-service-competition-repair-0", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceCompetitionOutputs>("standing-service-competition-repair-0",
+                    "After StandingServiceMatch paired Ready, before the service competition"));
+                recipes.Add("standing-service-competition-ammunition-0", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceCompetitionOutputs>("standing-service-competition-ammunition-0",
+                    "After StandingServiceMatch paired Ready, before the service competition"));
+                recipes.Add("standing-service-competition-repair-1", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceCompetitionOutputs>("standing-service-competition-repair-1",
+                    "After StandingServiceMatch paired Ready, before the service competition"));
+                recipes.Add("standing-service-competition-ammunition-1", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceCompetitionOutputs>("standing-service-competition-ammunition-1",
+                    "After StandingServiceMatch paired Ready, before the service competition"));
+                recipes.Add("standing-service-demand-repair-0", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceDemandOutputs>("standing-service-demand-repair-0",
+                    "After StandingServiceMatch paired Ready, before the service demand"));
+                recipes.Add("standing-service-demand-ammunition-0", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceDemandOutputs>("standing-service-demand-ammunition-0",
+                    "After StandingServiceMatch paired Ready, before the service demand"));
+                recipes.Add("standing-service-demand-repair-1", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceDemandOutputs>("standing-service-demand-repair-1",
+                    "After StandingServiceMatch paired Ready, before the service demand"));
+                recipes.Add("standing-service-demand-ammunition-1", DefineTimeline<global::Crossing.DuelChecks.CheckStandingServiceDemandOutputs>("standing-service-demand-ammunition-1",
+                    "After StandingServiceMatch paired Ready, before the service demand"));
                 return recipes;
             }
 
