@@ -2821,6 +2821,149 @@ class WatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
             watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
 
+    def waited(self, late=None):
+        """Replay CheckedWatch holds in producer order: plan, mirror then main camera, then proofs.
+        Each cycle ends with unlogged walker frames and its lobby pairs."""
+        header = self.frames.read_text().splitlines()[0].split(",")
+        rows = watch.values(self.frames)
+        schedule = []
+        for c in range(4):
+            schedule += [r for r in rows if r["cycle"] == str(c)] + [None] * watch.LOBBY_SUBMISSIONS
+        events, blocks, frame, waits = [], [], 340, dict.fromkeys(range(4), 0)
+        for k, row in enumerate(schedule):
+            begin, delay, mirror = frame, (16, 11, 1, 0)[k % 4], k % 3 != 0
+            blocks.append(len(events))
+            events.append(f"LANDSCAPE STATIC cube=False views={1 + mirror} meshes=1")
+            for slot in ((3, 0) if mirror else (0,)):
+                events += [f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={begin}",
+                           f"PILOT CAMERA slot={slot} marker=sent frame={begin}"]
+            if mirror:
+                events.append(f"PILOT CAMERA slot=3 proven=True frame={begin + delay // 2}")
+            events.append(f"PILOT CAMERA slot=0 proven=True frame={begin + delay}")
+            frame = max(begin + 1, begin + delay)
+            if row is not None:
+                row.update(pollFrame=begin, rendered=k + 1)
+                if schedule[k + 1] is not None:
+                    waits[int(row["cycle"])] += max(0, delay - 1)
+                else:
+                    frame += 3
+            frame += k == late
+        self.frames.write_text("\n".join([",".join(header)] + [",".join(str(r[h]) for h in header) for r in rows]) + "\n")
+        (self.folder / "unity.log").write_text("\n".join(events) + "\n")
+        return events, blocks, waits
+
+    def test_ordinary_viewer_waits_are_proven_and_never_timed_as_frames(self):
+        events, blocks, waits = self.waited()
+        rows = watch.values(self.frames)
+        self.assertEqual([(int(r["pollFrame"]), int(r["rendered"])) for r in rows[:3]], [(340, 1), (356, 2), (367, 3)])
+        self.assertEqual(int(rows[59]["rendered"]), 59 + watch.LOBBY_SUBMISSIONS + 1)
+        result = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+        self.assertTrue(result["notes"][0].startswith("Cycles with viewerWaits"))
+        for cycle in result["cycles"]:
+            self.assertGreater(waits[cycle["cycle"]], 0)
+            self.assertEqual(cycle["viewerWaits"], dict(waitFrames=waits[cycle["cycle"]], polls=59,
+                                                        nativeContinuity="unavailable"))
+            self.assertIsNone(cycle["cpuHitches"])
+            self.assertIsNone(cycle["transitionCpuHitches"])
+            self.assertAlmostEqual(cycle["simulationTicksPerSecond"], 30)
+            self.assertEqual(cycle["pollSpan"]["intervals"], 58)
+        raw = self.frames.read_text().splitlines()
+        log = self.folder / "unity.log"
+
+        def rejected(lines=raw, text=events):
+            self.frames.write_text("\n".join(lines) + "\n")
+            log.write_text("\n".join(text) + "\n")
+            with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
+                watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+
+        def field(line, index, change):
+            parts = line.split(",")
+            parts[index] = str(change(int(parts[index])))
+            return ",".join(parts)
+
+        poll = 1 + 59 + 5  # Cycle one, sixth poll. Its pair has a mirror and a one-frame proof.
+        k = int(raw[poll].split(",")[4]) - 1
+        m = blocks[k]
+        self.assertEqual(events[m], "LANDSCAPE STATIC cube=False views=2 meshes=1")
+        lobby = blocks[59 + 10]
+        cases = dict(
+            missing=(raw[:poll] + raw[poll+1:], events),
+            duplicated=(raw[:poll+1] + raw[poll:], events),
+            reordered=(raw[:poll] + [raw[poll+1], raw[poll]] + raw[poll+2:], events),
+            mismatched=(raw[:poll] + [field(raw[poll], 1, lambda v: v + 1)] + raw[poll+1:], events),
+            lobbyOrdinal=(raw[:60] + [field(line, 4, lambda v: v - 1) for line in raw[60:]], events),
+            unproven=(raw, events[:m+6] + events[m+7:]),
+            duplicatedMarker=(raw, events[:m+4] + [events[m+4]] + events[m+4:]),
+            invalidSlot=(raw, events[:m+3] + [events[m+3].replace("slot=0", "slot=1")] + events[m+4:]),
+            unplanned=(raw, events[:m] + events[m+1:]),
+            wrongPlan=(raw, events[:m] + [events[m].replace("views=2", "views=1")] + events[m+1:]),
+            lateProof=(raw, events[:m+6] + [events[m+6].rsplit("=", 1)[0] + "=9999"] + events[m+7:]),
+            missingLobby=(raw, events[:lobby] + events[blocks[59 + 11]:]),
+            gapAlone=(raw, [e for e in events if not e.startswith("PILOT CAMERA")]))
+        for name, (lines, text) in cases.items():
+            with self.subTest(case=name):
+                rejected(lines, text)
+        with self.subTest(case="noLog"):
+            self.frames.write_text("\n".join(raw) + "\n")
+            log.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or reordered poll"):
+                watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+        with self.subTest(case="lateUnexplained"):
+            self.frames.write_text("\n".join(raw) + "\n")
+            self.waited(late=k)
+            with self.assertRaisesRegex(ValueError, "Unexplained viewer gap"):
+                watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+
+    def fresh_desk(self, proofs):
+        """Fresh menu order: audience to tick 17, seat zero at 18, seat one panning to 87, then 30 lobby pairs.
+        Ground proofs precede the listed submissions. Plant lines reuse the routed fixture."""
+        selection, route, packed = (next(line for line in ROUTED_PLANTS.splitlines() if line.startswith(prefix))
+                                    for prefix in ("PILOT PLANTS sites=", "PILOT PLANT ROUTING ", "PILOT PLANTS PACKED "))
+        board, stamp, lobby = "1234ABCD", "000000001234ABCD", ("ABCD1234", "00000000ABCD1234")
+        active, total = 87, 117
+        rows = [dict(cycle="0", pollFrame=str(101+j), rendered=str(j+1), tick=str(j+1 if j < 16 else 60))
+                for j in range(active)]
+        begins = [101+j for j in range(total)]
+        probes = [*range(7), *range(active, active+7)]
+        log = ["LANDSCAPE SOURCE dry=3 bank=6 inland=3 pages=1 dryVertices=4 bankVertices=4 stride=44 "
+               "dryWidth=2 bankWidth=2 uploadBytes=370 limit=1000"]
+        for j, frame in enumerate(begins):
+            if j in proofs:
+                log.append("Public ground proved=2 scratch=released")
+            log += [selection, route, packed.replace("plan=direct", "plan=lobby" if j >= active else "plan=direct"),
+                    "BLADE VIEW cells=1", "LANDSCAPE STATIC cube=False views=2 meshes=1 source=3 bank=2 inland=1 color=3"]
+            for slot in (3, 0):
+                log += [f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={frame}",
+                        f"PILOT CAMERA slot={slot} marker=sent frame={frame}"]
+            pov = {16: -1, 17: 0, active-1: 1}.get(j)
+            if pov is not None:
+                log += [f"LIVE DESK cycle=0 frame={frame} tick=60 pov={pov} stamp={j}",
+                        f"PUBLIC BIND status=bound cubes=7/7 cycle=0 pov={pov} survey={board} stamp={stamp} lobby=False"]
+            log += [f"PILOT CAMERA slot={slot} proven=True frame={frame+1}" for slot in (3, 0)]
+            if j == active-1:
+                log.append(f"LIVE WALKERS cycle=0 frame={frame+1} pending=0")
+            if j-1 in probes:
+                log.append(f"PUBLIC RETIRED frame={frame} slot={probes.index(j-1) % 7} mip=complete")
+            if j in probes:
+                slot, scene = probes.index(j) % 7, (board, stamp) if j < active else lobby
+                log += [f"PUBLIC ACQUIRE frame={frame} slot={slot} edge={128 if slot else 256} survey={scene[0]} stamp={scene[1]}",
+                        f"PUBLIC BOUNDS frame={frame} rows=1 batches=1 indices=3 casters=0 faces=3,0,0,0,0,0",
+                        f"PUBLIC CUBE faces=6 mask=63 frame={frame} pending=False"]
+        log += [f"PUBLIC BIND status=bound cubes=7/7 cycle=-1 pov=-1 survey={lobby[0]} stamp={lobby[1]} lobby=True",
+                f"Ridge plant submissions indexed=0 direct={2*total} probes={len(probes)}"]
+        return "\n".join(log) + "\n", board, stamp, rows
+
+    def test_fresh_desk_ground_proof_follows_each_audience_switch(self):
+        switches = {0, 17, 18, 87}  # Before submissions 1, 18, 19 and the first lobby pair 88.
+        receipt = watch.live_desk_receipt(*self.fresh_desk(switches), fresh=True)
+        self.assertEqual((receipt["pairs"], receipt["livePairs"], receipt["lobbyPairs"]), (117, 87, 30))
+        self.assertEqual(receipt["publicSets"], ["1234ABCD", "ABCD1234"])
+        for name, proofs in (("omitted", switches - {17}), ("omittedLobby", switches - {87}),
+                             ("misplaced", switches - {18} | {19}), ("extra", switches | {20}),
+                             ("extraInAudience", switches | {5})):
+            with self.subTest(case=name), self.assertRaisesRegex(ValueError, "Missing or misplaced live event"):
+                watch.live_desk_receipt(*self.fresh_desk(proofs), fresh=True)
+
     def test_dropped_poll_cannot_bridge_hitches(self):
         rows = self.frames.read_text().splitlines()
         self.frames.write_text("\n".join(row for row in rows if not row.startswith("1,11,")))

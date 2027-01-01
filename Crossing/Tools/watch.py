@@ -35,6 +35,7 @@ LANDSCAPE_LENS_BYTES = 1024
 # previous view and the headroom recheck can outlast a short capture.
 WATCH_QUEUE_SECONDS = 5400
 TRANSITION_POLLS = 8
+LOBBY_SUBMISSIONS = 30  # WatchDiagnostics renders this many lobby camera pairs after each Leave().
 ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
                     "actors", "minimum", "maximum", "steps", "actorTicks")
 # Canonical private endpoint from RidgeWatchSeat.Counts. Unit and site
@@ -255,12 +256,21 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
     results = []
     # Assign each native frame to its first poll, including the warm-up.
     latest = max((int(row["stamp"]) for row in frames if int(row["cycle"]) == 0), default=0)
+    groups = {c: [r for r in frames if int(r["cycle"]) == c] for c in range(1, cycles + 1)}
+    gapped = [c for c, group in groups.items()
+              if any(int(row["pollFrame"]) != int(group[0]["pollFrame"]) + i for i, row in enumerate(group))]
+    waits = None
+    if gapped:
+        # CheckedWatch holds the next poll until its camera markers prove completion.
+        # A gap counts only when the log proves every waiting frame.
+        try:
+            waits = viewer_waits((folder / "unity.log").read_text(errors="replace"), frames, cycles)
+        except (OSError, ValueError) as problem:
+            raise ValueError(f"Missing or reordered poll in cycle {gapped[0]}. Timing requires consecutive Unity "
+                             f"frames or proven viewer waits ({problem}). "
+                             "Use --allocation-only for a separate pinned lobby control.") from problem
     for c in range(1, cycles + 1):
-        group = [r for r in frames if int(r["cycle"]) == c]
-        first = int(group[0]["pollFrame"]) if group else 0
-        if any(int(row["pollFrame"]) != first + i for i, row in enumerate(group)):
-            raise ValueError(f"Missing or reordered poll in cycle {c}. Timing requires consecutive Unity frames. "
-                             "Use --allocation-only for a separate pinned lobby control.")
+        group = groups[c]
         if len(group) < 12 or int(group[0]["tick"]) != 1 or int(group[-1]["tick"]) != ticks:
             raise ValueError(f"Cycle {c} lacks a full observation window")
         rendered = int(group[-1]["rendered"]) - int(group[0]["rendered"])
@@ -309,14 +319,21 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
             data = [int(row[name]) for row in group[TRANSITION_POLLS:] if int(row.get(name, -1)) > 0]
             measurements[name] = dict(valid=len(data), eligiblePolls=len(steady),
                                       count=summary(data) if len(data) >= .9*len(steady) else None)
-        results.append(dict(cycle=c, native=measurements, rendered=rendered, windows=live_windows(group, rate, speed),
-                            transitionCpuCoverage=dict(valid=valid, eligiblePolls=len(transition)),
-                            transitionCpuHitches=hitches(transition) if valid >= .9*len(transition) else None,
-                            cpuHitches=hitches(steady) if measurements["cpuMs"]["timing"] else None,
-                            pollSpan=span, simulationRateScope="post-transition",
-                            simulationTicksPerSecond=(int(group[-1]["tick"]) - int(start["tick"])) / elapsed,
-                            collections=int(group[-1]["collections"]) - int(group[0]["collections"])))
-    return dict(cycles=results, memory=counters, notes=[
+        result = dict(cycle=c, native=measurements, rendered=rendered, windows=live_windows(group, rate, speed),
+                      transitionCpuCoverage=dict(valid=valid, eligiblePolls=len(transition)),
+                      transitionCpuHitches=hitches(transition) if valid >= .9*len(transition) else None,
+                      cpuHitches=hitches(steady) if measurements["cpuMs"]["timing"] else None,
+                      pollSpan=span, simulationRateScope="post-transition",
+                      simulationTicksPerSecond=(int(group[-1]["tick"]) - int(start["tick"])) / elapsed,
+                      collections=int(group[-1]["collections"]) - int(group[0]["collections"]))
+        if c in gapped:
+            # Unsampled wait frames break native continuity. Never bridge hitches across them.
+            result.update(transitionCpuHitches=None, cpuHitches=None,
+                          viewerWaits=dict(waitFrames=waits[c], polls=len(group), nativeContinuity="unavailable"))
+        results.append(result)
+    notes = ["Cycles with viewerWaits: poll intervals are submission intervals including proven camera "
+             "readback waits. No per-frame, display or CPU hitch continuity."] if gapped else []
+    return dict(cycles=results, memory=counters, notes=notes + [
         "Offscreen camera. No displayed FPS or speaker output measurement.",
         f"Cycle simulationTicksPerSecond excludes the first {TRANSITION_POLLS} polls. "
         "pollSpan covers first to last submission, with ages on intervals after the first poll. "
@@ -1223,7 +1240,7 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
         require(group and all(int(row["rendered"])==len(schedule)+i+1 for i,row in enumerate(group)),
                 "Unbound live poll or missing lobby interval")
         schedule.extend(group)
-        schedule.extend([None]*30)
+        schedule.extend([None]*LOBBY_SUBMISSIONS)
     markers = ("Public ground proved=", "PILOT PLANTS ", "PILOT PLANT ROUTING ", "LANDSCAPE STATIC cube=False ",
                "PILOT CAMERA slot=3 mirror=", "PILOT CAMERA slot=0 mirror=", "PUBLIC BIND ", "LIVE DESK ", "LIVE WALKERS")
     sources = {}
@@ -1243,14 +1260,16 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
     witnesses = []
     retirements = []
     expected = [-1, -1] if allocation_only else [-1,0,1] if fresh else [0,0]
+    switched = False
     for i,row in enumerate(schedule):
         idle = row is None
-        if not i or idle!=(schedule[i-1] is None):
+        if not i or idle!=(schedule[i-1] is None) or switched:
             if allocation_only:
                 source = take("LANDSCAPE SOURCE ")
                 require(sources.setdefault(idle, source) == source, "Terrain upload changed between pinned cycles")
             require(take("Public ground proved=")=="Public ground proved=2 scratch=released",
                     "Missing live or lobby ground proof")
+        switched = False
         selection = take("PILOT PLANTS sites=")
         route = take("PILOT PLANT ROUTING ")
         packed = take("PILOT PLANTS PACKED ")
@@ -1285,6 +1304,9 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
                         f"PUBLIC BIND status=bound cubes=7/7 cycle={cycle} pov={pov} survey={board} stamp={stamp} lobby=False",
                         "Missing active scene publication")
                 witnesses.append(pov)
+                # The fresh menu switches audience after each earlier witness.
+                # Its own disclosed survey rebuilds the public ground first.
+                switched = fresh and not final
                 if final and not allocation_only:
                     waits = []
                     while True:
@@ -1466,6 +1488,49 @@ def live_viewer_waits(log, pairs, allocation_only):
         frame += 1
     require(frame==pairs[-1][1], "Missing final live viewer interval")
     return drains
+
+
+def viewer_waits(log, frames, cycles):
+    """Ordinary CheckedWatch resumes its iterator only after both camera markers prove completion.
+    Bind each poll to its renderer ordinal and its own pair. Credit a gap only as proven waiting frames."""
+    require([int(row["cycle"]) for row in frames] == sorted(int(row["cycle"]) for row in frames),
+            "Reordered viewer cycle")
+    schedule = []
+    for cycle in range(cycles + 1):
+        group = [row for row in frames if int(row["cycle"]) == cycle]
+        require(group and all(int(row["rendered"]) == len(schedule)+i+1 for i, row in enumerate(group)),
+                f"Unbound renderer ordinal or missing lobby submissions in cycle {cycle}")
+        schedule.extend(group)
+        schedule.extend([None] * LOBBY_SUBMISSIONS)
+    require(len(schedule) == len(frames) + (cycles+1) * LOBBY_SUBMISSIONS, "Unexpected viewer cycle")
+    # Submit plans each pair from the live mirror before sending its cameras.
+    mirrors, planned = [], False
+    for line in log.splitlines():
+        if line.startswith("LANDSCAPE STATIC cube=False "):
+            item = re.match(r"LANDSCAPE STATIC cube=False views=([12]) ", line)
+            require(item and not planned, "Malformed or repeated viewer plan")
+            mirrors.append(item[1] == "2")
+            planned = True
+        elif line.startswith("PILOT CAMERA slot=0 mirror="):
+            require(planned, "Camera submission without its viewer plan")
+            planned = False
+    require(not planned and len(mirrors) == len(schedule), "Missing or extra viewer submissions")
+    pairs = viewer_markers(log, mirrors)
+    waits = dict.fromkeys(range(cycles + 1), 0)
+    for i, row in enumerate(schedule):
+        begin, done = pairs[i]
+        require(row is None or int(row["pollFrame"]) == begin, "Poll did not submit its own camera pair")
+        if i + 1 == len(schedule):
+            break
+        following, ready = pairs[i+1][0], max(begin + 1, done)
+        if row is not None and schedule[i+1] is None:
+            # FinishWalkers can hold the lobby handoff without a viewer event. Never credit it.
+            require(following >= ready, "Lobby submission before viewer completion")
+        else:
+            require(following == ready, "Unexplained viewer gap")
+            if row is not None:
+                waits[int(row["cycle"])] += following - begin - 1
+    return waits
 
 
 def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
