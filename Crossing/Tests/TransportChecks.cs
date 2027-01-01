@@ -1030,9 +1030,11 @@ internal static partial class NetworkChecks
 
         using var payload=new MemoryStream();
         using var expected=new BinaryWriter(payload);
-        expected.Write((ushort)1); expected.Write(cut.X); expected.Write(cut.Y); expected.Write(cut.Width);
+        // Finished and pending cuts have signed 32-bit row counts. The
+        // feature rows before them still carry 16-bit health and work.
+        expected.Write(1); expected.Write(cut.X); expected.Write(cut.Y); expected.Write(cut.Width);
         int pending=checked((int)payload.Length);
-        expected.Write((ushort)1); expected.Write(work.X); expected.Write(work.Y); expected.Write(work.Width);
+        expected.Write(1); expected.Write(work.X); expected.Write(work.Y); expected.Write(work.Width);
         expected.Write(work.Left);
         var rows=payload.ToArray();
         int offset=bytes.AsSpan().IndexOf(rows);
@@ -1082,7 +1084,7 @@ internal static partial class NetworkChecks
         int progress=offset-(RidgeFeature.Limit-id-1)*feature-sizeof(ushort);
         Require(bytes[progress-1]==1 && bytes[progress]==1 && bytes[progress+1]==0,"grove work width");
         Invalid(view,"hidden grove work",w=>{w.BaseStream.Position=progress-1; w.Write(false);},copy);
-        Invalid(view,"combined woodland row overflow",w=>{w.BaseStream.Position=offset+pending; w.Write(ushort.MaxValue);},copy);
+        Invalid(view,"woodland report byte overflow",w=>{w.BaseStream.Position=offset+pending; w.Write(int.MaxValue);},copy);
         Invalid(view,"work on an already open lane",w=>{w.BaseStream.Position=offset+rows.Length-2*sizeof(int); w.Write(cut.Width);},copy);
         Invalid(view,"finished work still pending",w=>{w.BaseStream.Position=offset+rows.Length-sizeof(int); w.Write(0);},copy);
         features[id].WorkTicks=ushort.MaxValue+1;

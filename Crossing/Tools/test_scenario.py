@@ -82,6 +82,23 @@ class Batches(unittest.TestCase):
             self.assertEqual({p.relative_to(checkout) for p in (checkout / root).glob("*/*")}, expected)
             self.assertEqual({scenario.digest(checkout / p) for p in expected}, set(runtime.values()))
 
+        # Both network delegates execute SightShot before the final report
+        # checks. Its exact four inputs must also reach the nested invocation.
+        recipe = "sight-shot-approach"
+        expected = {Path(root) / recipe / leaf for leaf in SITUATION_FILES}
+        for suite, prefix in (("NETWORK", ""), ("RIDGE_FOCUS", "NetworkChecks.Run.")):
+            with self.subTest(suite=suite):
+                names, _ = coverage_registry.selectors([entry(suite, host=True)])
+                args = ["suite", suite]
+                def inputs(case):
+                    key = suite + "." + prefix + case
+                    fragment = dict(key=key, suite=suite, privateHost=suite == "RIDGE_FOCUS",
+                                    hostEvidence=False, resource="native")
+                    return {p.relative_to(scenario.PROJECT) for p in scenario.runtime_files(
+                        args, names, True, fragment, catalogue=catalogue) if p != scenario.HOST}
+                self.assertEqual(inputs("Transport"), expected)
+                self.assertFalse(inputs("Volley") & expected)
+
     def test_nested_fixture_preflight_rejects_missing_and_substituted_companions(self):
         cases = {"N.A": ["alpha"], "N.B": ["beta"], "P.C": ["unrelated"]}
         catalogue = self.situation_catalogue(self.root, cases)

@@ -20,6 +20,14 @@
     }
   },
   "scenarioNestedRuns": {
+    "NETWORK.Transport": {
+      "suites": [],
+      "cases": ["SIGHT_SHOT.SightShot"]
+    },
+    "RIDGE_FOCUS.NetworkChecks.Run.Transport": {
+      "suites": [],
+      "cases": ["SIGHT_SHOT.SightShot"]
+    },
     "SCENARIOS.ScenarioHarnessChecks.Run": {
       "suites": ["RULE_PREREQUISITES", "RULE_SITING"],
       "cases": ["ACTION_QUERY.ServiceFieldAction"]
