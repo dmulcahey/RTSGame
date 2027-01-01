@@ -886,6 +886,53 @@ class Dispatch(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "catalogued selector|Unbound managed"):
                 checkout.inventory(damaged, items)
 
+    def test_saved_situation_aggregate_owners_keep_exact_route_and_input_bindings(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        items = deepcopy(catalogue["inventory"])
+        for provider in ("SITING", "RIDGE_FOCUS", "RIDGE_MANAGED", "BOARD_LIBRARY"):
+            items[provider]["localFamilies"] = provider in ("RIDGE_MANAGED", "BOARD_LIBRARY")
+        coverage = checkout.managed_dispatch_coverage(catalogue, items, [])
+        routes = coverage["routes"]
+        direct = "RIDGE_MANAGED.DuelChecks.SiteTrial"
+        aggregates = ("SITING.DuelChecks.SiteTrial", "RIDGE_FOCUS.DuelChecks.SiteTrial",
+                      "RIDGE_FOCUS.DuelChecks.ReachChecks")
+
+        def owner(key):
+            return routes["case:public/" + key.replace(".", "/", 1)]
+
+        saved = {key: ("named-situation",) for key in (direct, *aggregates)}
+        wrong = ("SITING.DuelChecks.ReachChecks", "BOARD_LIBRARY.DuelChecks.CarryingChecks",
+                 "ridge_focus.DuelChecks.SiteTrial")
+        saved.update({key: ("unclaimed",) for key in wrong})
+        sources = {"named-situation": {"owned-source": ["deposits.json"]},
+                   "unclaimed": {"wrong-source": ["original.rcm"]}}
+        path = "Crossing/Tests/Fixtures/Scenarios/owned-source/deposits.json"
+        before = deepcopy(coverage)
+        checkout.attach_saved_situations(coverage, saved, sources, {path: "c" * 64})
+
+        self.assertEqual(owner(direct)["cataloguedSelectors"], [direct])
+        self.assertNotIn("cataloguedAggregateOwner", owner(direct))
+        for key in aggregates:
+            self.assertEqual(owner(key)["cataloguedAggregateOwner"], key)
+            self.assertEqual(owner(key)["cataloguedSelectors"], [])
+        for key in (direct, *aggregates):
+            self.assertEqual(owner(key)["savedSituations"], {key: ("named-situation",)})
+            self.assertEqual(owner(key)["scenarioInputs"], {key: {
+                "direct": {}, "savedSituationAuthors": {"named-situation": sources["named-situation"]}}})
+        self.assertNotIn("savedSituations", owner(wrong[1]))
+        self.assertEqual(coverage["savedSituationSelectorsWithoutCataloguedBinding"], sorted(wrong))
+        self.assertEqual(coverage["scenarioInputBindingsWithoutCataloguedConsumer"], ["unclaimed"])
+        for key in ("originalRoutes", "supplementalRoutes", "cataloguedSelectors", "execution"):
+            self.assertEqual(coverage[key], before[key])
+
+        with self.assertRaisesRegex(ValueError, "Missing sealed scenario input"):
+            checkout.attach_saved_situations(deepcopy(before), saved, sources, {})
+        duplicate = deepcopy(before)
+        row = duplicate["routes"]["case:public/" + direct.replace(".", "/", 1)]
+        row["cataloguedSelectors"].append(aggregates[0])
+        with self.assertRaisesRegex(ValueError, "Ambiguous saved situation binding"):
+            checkout.attach_saved_situations(duplicate, saved, sources, {path: "c" * 64})
+
     def test_opening_partition_reconciles_realized_draws_with_frozen_templates(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         static = checkout.opening_inventory(catalogue, checkout.scenario.OPENING_SUITES | {"STANDARD"})

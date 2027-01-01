@@ -951,6 +951,11 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
                           runner=providers[provider]["provider"], original=root in frozen,
                           dynamicInput=dynamic.get(root), reviewedPredicates=root in reviewed,
                           cataloguedSelectors=sorted(selectors))
+        if (not selectors and root == f"case:public/{provider}/{owner}"
+                and not providers[provider].get("localFamilies", provider in scenario.RECORDED_CASE_SUITES)):
+            # An aggregate runs this exact tracked owner without offering a
+            # separately dispatchable child selector.
+            rows[root]["cataloguedAggregateOwner"] = f"{provider}.{owner}"
         if counterpart and counterpart != root:
             rows[root]["counterpart"] = counterpart
         if root in frozen and root not in reviewed:
@@ -968,11 +973,19 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
 
 
 def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
-    by_selector = {selector: route for route in coverage["routes"].values()
-                   for selector in route["cataloguedSelectors"]}
+    bindings, names = {}, set()
+    for route in coverage["routes"].values():
+        keys = route["cataloguedSelectors"]
+        if aggregate := route.get("cataloguedAggregateOwner"):
+            keys = [*keys, aggregate]
+        for key in keys:
+            folded = key.casefold()
+            workspace.require(folded not in names, f"Ambiguous saved situation binding for {key}")
+            bindings[key] = route
+            names.add(folded)
     unbound = []
     for selector, inputs in catalogue.items():
-        route = by_selector.get(selector)
+        route = bindings.get(selector)
         if route is None:
             unbound.append(selector)
         else:
@@ -980,7 +993,7 @@ def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
     coverage["savedSituationSelectorsWithoutCataloguedBinding"] = sorted(unbound)
 
     bound_sources = set()
-    for selector, route in by_selector.items():
+    for selector, route in bindings.items():
         direct = scenario_inputs.get(selector)
         authors = {name: scenario_inputs[name] for name in catalogue.get(selector, ()) if name in scenario_inputs}
         if direct is None and not authors:
