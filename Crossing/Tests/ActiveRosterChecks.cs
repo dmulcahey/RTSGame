@@ -752,15 +752,40 @@ namespace Crossing
             if(ticks<(crossfire ? CrossfireTicks : 1)) throw new ArgumentOutOfRangeException(nameof(ticks));
             if(shuttle && crossfire || maneuvers && (shuttle || crossfire))
                 throw new ArgumentException("Choose one of worker shuttles, crossfire or maneuvers.");
-            var game=RosterOpening(active,participants,computers:true,shares:shares);
+            return RecordActiveRoster(RosterOpening(active,participants,computers:true,shares:shares),
+                active,ticks,crossfire,shuttle,maneuvers,pursuit,shares,harvestRenewal);
+        }
+
+        private static RecordedMatch RecordActiveRoster(Duel game,int active,int ticks,bool crossfire=false,
+            bool shuttle=false,bool maneuvers=false,bool pursuit=false,int[]? shares=null,bool harvestRenewal=false)
+        {
             game.WatchTick();
             long openingDamage=game.WatchDamage;
-            if(pursuit) StageForwardPatrols(game,inRange:false);
-            var founders=maneuvers ? game.WatchReport(RidgeWatch.All).Units
-                .Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToHashSet() : null;
-            game.StageWatchRoster(active,crossfire,shuttle || maneuvers ? ticks : 0,maneuvers,shares);
-            game.CheckWatchOpening(active,shares:shares);
-            if(shares!=null) CheckCombinedOpening(game.WatchReport(RidgeWatch.All),shares);
+            HashSet<int>? founders;
+            // A failed staged assignment must retain its private occupied
+            // opening. The Watch witness still starts after setup with no inputs.
+            var setup=maneuvers ? game.CaptureCheckpoint() : default;
+            try
+            {
+                if(pursuit) StageForwardPatrols(game,inRange:false);
+                founders=maneuvers ? game.WatchReport(RidgeWatch.All).Units
+                    .Where(c=>c.Kind==Hull.Worker).Select(c=>c.Id).ToHashSet() : null;
+                game.StageWatchRoster(active,crossfire,shuttle || maneuvers ? ticks : 0,maneuvers,shares);
+                game.CheckWatchOpening(active,shares:shares);
+                if(shares!=null) CheckCombinedOpening(game.WatchReport(RidgeWatch.All),shares);
+            }
+            catch(Exception error) when(maneuvers)
+            {
+                try
+                {
+                    using var failedOpening=Scenario.Record(setup.Restore(),watch:true,origin:"Active roster setup");
+                }
+                catch(Exception captureError) when(captureError is IOException or InvalidDataException or InvalidOperationException)
+                {
+                    error.Data["SetupRecordingError"]=captureError.Message;
+                }
+                throw;
+            }
             using var recording=Scenario.Record(game,watch:true);
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
             var match=recording.Capture();
@@ -2392,11 +2417,16 @@ namespace Crossing
 
         private static void CheckActiveRosterManeuvers(int participants)
         {
-            // Compare both full replays on the same roster size and interval.
-            // Revisit the comparison if the survey or control policy changes.
-            var shuttle=ActiveRoster(ActiveRosterColumnSize,participants,Duel.Rate,shuttle:true);
+            // The public seed does not fix private deposits. Freeze one
+            // occupied opening and run the two workloads in independent worlds.
+            var opening=RosterOpening(ActiveRosterColumnSize,participants,computers:true);
+            var alternate=opening.CaptureCheckpoint().Restore();
+            alternate.OpenAudience();
+            Require(opening.CheckpointTerrain.SameDeposits(alternate.CheckpointTerrain) &&
+                opening.SaveState().SequenceEqual(alternate.SaveState()),"Mixed activity comparison changed its opening.");
+            var shuttle=RecordActiveRoster(opening,ActiveRosterColumnSize,Duel.Rate,shuttle:true);
             var baseline=RidgeWatchWorkload.Read(shuttle.Encode(),ActiveRosterColumnSize,participants,Duel.Rate).Activity;
-            var maneuvers=ActiveRoster(ActiveRosterColumnSize,participants,Duel.Rate,maneuvers:true);
+            var maneuvers=RecordActiveRoster(alternate,ActiveRosterColumnSize,Duel.Rate,maneuvers:true);
             var mixedStart=maneuvers.Fork(maneuvers.StartTick,0);
             var mixedCut=mixedStart.WatchReport(RidgeWatch.All);
             if(participants==RidgeCapacity.PairedSeats) CheckManeuverOrders(mixedStart,maneuvers);
