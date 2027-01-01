@@ -534,12 +534,122 @@ namespace Crossing
             throw new InvalidOperationException($"No standing stem within a clear flight fan on {map.Code}.");
         }
 
+        private static void GuardObliqueDeckFan()
+        {
+            // Public Ridge loopback survey. The original flight crossed this
+            // diagonal deck along its centreline; use only the survey geometry.
+            var map=RidgeMap.Generate(615,true,RidgeConfig.Standard.CoverCount).WithCapacity(4);
+            var west=(X:260000,Y:-824000);
+            var near=(X:261791,Y:-825791);
+            var far=(X:264597,Y:-828597);
+            var east=(X:265218,Y:-829218);
+            var deck=map.TidalSpans.ToArray().Single(d=>d.Y!=d.TY &&
+                d.Contains(west.X,west.Y) && d.Contains(east.X,east.Y));
+            int crossing=map.DeckSection(deck);
+            Require(map.PublicSpan(crossing),"Guard trace no longer crosses a public oblique deck");
+
+            // Spread the targets across the deck. A deliberately staged plate
+            // clips the quarter ray while leaving both ends and the midpoint clear.
+            var left=(X:near.X-800,Y:near.Y-800);
+            var right=(X:near.X+800,Y:near.Y+800);
+            var quarter=(X:near.X-400,Y:near.Y-400);
+            var plate=new RidgeSite(1,0,Hull.Depot,(east.X+quarter.X)/2,(east.Y+quarter.Y)/2,100,100);
+            var screened=map.WithSites(new[]{plate});
+            bool Sees(RidgeMap view,(int X,int Y) p)=>view.FireLine(east.X,east.Y,p.X,p.Y);
+            Require(new[]{left,quarter,near,right}.All(p=>deck.Contains(p.X,p.Y) && Sees(map,p)) &&
+                Sees(screened,left) && Sees(screened,near) && Sees(screened,right) && !Sees(screened,quarter),
+                "Guard deck control needs one hidden interior ray and three clear samples");
+            Require(!screened.SightFan(east.X,east.Y,left.X,left.Y,right.X,right.Y) &&
+                !screened.SightFan(east.X,east.Y,right.X,right.Y,left.X,left.Y),
+                "Guard fan granted sight through a deck obstruction");
+
+            // Clearance over the whole centreline proves it for each subray.
+            Require(ClearEdge(west,east),
+                "Guard deck control needs an unobstructed centreline");
+            foreach(var eye in new[]{west,east})
+                CheckFan(map,eye,near,far,true,"clear oblique deck segment");
+
+            // A real triangle over the deck must also be clear. The maximum
+            // terrain-to-deck height occurs at a fan edge or a grid vertex
+            // inside the fan, since both surfaces are planar per terrain face.
+            CheckOpenFan(east,left,right);
+
+            var breached=map.WithPassages(map.OpenMask.Without(crossing));
+            int gapX=map.SpanX(crossing);
+            var gap=(X:gapX,Y:(int)Math.Round(map.SpanYAt(crossing,gapX)));
+            Require(deck.Contains(gap.X,gap.Y) && !breached.TidalSupport(gap.X,gap.Y,out _),
+                "Guard breach control lost its unsupported observer");
+            foreach(var section in breached.TidalSpans)
+            {
+                if(breached.DeckSection(section)!=crossing) continue;
+                for(int i=1;i<4;i++)
+                {
+                    int x=section.X+(section.TX-section.X)*i/4,y=section.Y+(section.TY-section.Y)*i/4;
+                    if(!breached.TidalSupport(x,y,out int target) ||
+                        breached.FireLine(gap.X,gap.Y,x,y)) continue;
+                    var ray=new RidgeFlightSweep.Segment(gap.X,gap.Y,SightHeight(breached.Grade(gap.X,gap.Y)),
+                        x,y,SightHeight(target));
+                    var hit=default(RidgeFlightSweep.Hit);
+                    if(!RidgeFlightSweep.TidalDeck(ray,breached,ref hit)) continue;
+                    var a=(X:x-100,Y:y-100);
+                    var b=(X:x+100,Y:y+100);
+                    if(!section.Contains(a.X,a.Y) || !section.Contains(b.X,b.Y)) continue;
+                    CheckOpenFan(gap,a,b);
+                    CheckFan(breached,gap,a,b,false,"steel lip occlusion from the unsupported breach");
+                    return;
+                }
+            }
+            throw new InvalidOperationException("Guard breach control needs a real occluding steel lip");
+
+            static int SightHeight(int grade)=>Math.Max(grade,RidgeCoast.Water)+RidgeTactics.SensorHeight;
+
+            bool ClearEdge((int X,int Y) a,(int X,int Y) b)
+            {
+                int Height((int X,int Y) p)=>(int)Math.Floor(deck.Elevation(p.X,p.Y))+RidgeTactics.SensorHeight-2;
+                var ray=new RidgeFlightSweep.Segment(a.X,a.Y,Height(a),b.X,b.Y,Height(b));
+                return FlightGeometryChecks.TriangleOracle(map.ReliefSurface,ray)==null &&
+                    map.FireLine(a.X,a.Y,b.X,b.Y);
+            }
+
+            void CheckOpenFan((int X,int Y) eye,(int X,int Y) a,(int X,int Y) b)
+            {
+                static long Side((int X,int Y) u,(int X,int Y) v,(int X,int Y) p)=>
+                    (long)(v.X-u.X)*(p.Y-u.Y)-(long)(v.Y-u.Y)*(p.X-u.X);
+                long orientation=Side(eye,a,b);
+                Require(orientation!=0 && new[]{eye,a,b}.All(p=>deck.Contains(p.X,p.Y)) &&
+                    ClearEdge(eye,a) && ClearEdge(eye,b) && ClearEdge(a,b),"Expected a clear three-sided deck fan");
+                var grid=map.ReliefSurface;
+                const int pitch=RidgeMap.ReliefPitch;
+                for(int row=(Math.Min(eye.Y,Math.Min(a.Y,b.Y))-grid.Top+pitch-1)/pitch;
+                    row<=(Math.Max(eye.Y,Math.Max(a.Y,b.Y))-grid.Top)/pitch;row++)
+                for(int col=(Math.Min(eye.X,Math.Min(a.X,b.X))-grid.Left+pitch-1)/pitch;
+                    col<=(Math.Max(eye.X,Math.Max(a.X,b.X))-grid.Left)/pitch;col++)
+                {
+                    var p=(X:grid.Left+col*pitch,Y:grid.Top+row*pitch);
+                    int sign=Math.Sign(orientation);
+                    if(sign*Side(eye,a,p)<0 || sign*Side(a,b,p)<0 || sign*Side(b,eye,p)<0) continue;
+                    Require(grid.Height(col,row)<deck.Elevation(p.X,p.Y)+RidgeTactics.SensorHeight-2,
+                        $"Guard deck fan has a protruding surveyed vertex at {p}");
+                }
+                CheckFan(map,eye,a,b,true,"clear three-sided deck fan");
+            }
+
+            static void CheckFan(RidgeMap view,(int X,int Y) eye,(int X,int Y) a,(int X,int Y) b,
+                bool visible,string label)
+            {
+                Require(view.SightFan(eye.X,eye.Y,a.X,a.Y,b.X,b.Y)==visible &&
+                    view.SightFan(eye.X,eye.Y,b.X,b.Y,a.X,a.Y)==visible,
+                    $"Guard {label} from {eye}, expected visible={visible}");
+            }
+        }
+
         // Deliberately staged sight geometry. The historical three samples
         // pass even with a gap. Keep a true handoff, a one-mm miss, an
         // intervening footprint and an unmodified surveyed crest separate.
         internal static void GuardSegmentSight()
         {
             const int length=8000;
+            GuardObliqueDeckFan();
             var game=GuardSetup(CapacityRules(("fog",1),("sightPercent",50),("Scout.sightMm",10000),("highSight",0)));
             GuardStemFan(game.View(1).Layout);
             var lot=GuardObservationLot(game,length,fan:true);
@@ -627,6 +737,8 @@ namespace Crossing
             bool Seen(int i) => hill.SurveyedNorth(1,sx+i,ty);
             Require(Seen(-4000) && Seen(0) && Seen(4000) && !Seen(2000) &&
                 hill.View(1).Layout.Visible(sx,sy,sx+2000,ty) &&
+                !terrain.SightFan(sx,sy,sx-4000,ty,sx+4000,ty) &&
+                !terrain.SightFan(sx,sy,sx+4000,ty,sx-4000,ty) &&
                 !hill.TravelVisibleForCheck(1,sx-4000,ty,sx+4000,ty),"Guard sight through a surveyed crest");
         }
 

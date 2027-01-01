@@ -571,12 +571,27 @@ namespace Crossing
                 }
                 else if(!Discs(wrecks,false)) return false;
             }
-            // A deck edge is a support discontinuity. Use the same
-            // conservative strip bounds as the coastal cuts in that case.
-            bool deck=false;
-            foreach(ref readonly var crossing in TidalSpans)
-                if(MeetsFan(crossing,l,t,r,b)) { deck=true; break; }
-            if(!deck && InlandBounds(l,t,r,b))
+            bool inland=InlandBounds(l,t,r,b);
+            var decks=TidalSpans;
+            int deck=-1;
+            bool nearby=false,multiple=false;
+            for(int i=0;i<decks.Length;i++)
+            {
+                ref readonly var crossing=ref decks[i];
+                if(!MeetsFan(crossing,l,t,r,b)) continue;
+                nearby=true;
+                if(!inland) break;
+                if(!FanHits(
+                    (crossing.Along(x,y),crossing.Across(x,y)),
+                    (crossing.Along(ax,ay),crossing.Across(ax,ay)),
+                    (crossing.Along(bx,by),crossing.Across(bx,by)),
+                    0,-crossing.HalfWidth,(int)Math.Ceiling(crossing.Length),crossing.HalfWidth)) continue;
+                if(deck>=0) { multiple=true; break; }
+                deck=i;
+            }
+            if(inland && deck>=0 && !multiple &&
+                DeckSightFan(decks[deck],x,y,ax,ay,bx,by,l,t,r,b)) return true;
+            if(inland && !nearby)
             {
                 // At fraction u, every ray differs from the centre ray
                 // by at most u*span in L1. Lower its target by BOTH the
@@ -668,6 +683,79 @@ namespace Crossing
             static bool Face(double eye,double a,double z,double u,double v,int m,int n,double margin) =>
                 Math.Max(Math.Abs(u),Math.Abs(v))<=n+margin &&
                 (eye>m+.5 && Math.Min(a,z)>=m-margin || eye< -m-.5 && Math.Max(a,z)<=-m+margin);
+        }
+
+        // When all three corners are on one convex slab, the entire fan
+        // rides its affine grade. Bound the two rounded wire heights and
+        // compare clearance against the terrain under the fan itself.
+        private bool DeckSightFan(TidalSpan deck,int x,int y,double ax,double ay,double bx,double by,
+            int left,int top,int right,int bottom)
+        {
+            if(!deck.Contains(x,y) || !deck.Contains(ax,ay) || !deck.Contains(bx,by)) return false;
+            const int clearance=RidgeTactics.SensorHeight-2;
+            if(Math.Min(deck.Elevation(x,y),Math.Min(deck.Elevation(ax,ay),deck.Elevation(bx,by)))+
+                clearance<=RidgeCoast.Water) return false;
+            var grid=ReliefSurface;
+            const int pitch=ReliefPitch;
+            for(int row=(top-grid.Top)/pitch;row<=(bottom-grid.Top)/pitch;row++)
+            for(int col=(left-grid.Left)/pitch;col<=(right-grid.Left)/pitch;col++)
+            {
+                int u=grid.Left+col*pitch,v=grid.Top+row*pitch;
+                double nw=grid.Height(col,row)-deck.Elevation(u,v);
+                double ne=grid.Height(col+1,row)-deck.Elevation(u+pitch,v);
+                double sw=grid.Height(col,row+1)-deck.Elevation(u,v+pitch);
+                double se=grid.Height(col+1,row+1)-deck.Elevation(u+pitch,v+pitch);
+                if(Math.Max(nw,Math.Max(ne,se))>=clearance && !ClearPatch(u,v,nw,ne-nw,se-ne,true) ||
+                   Math.Max(nw,Math.Max(sw,se))>=clearance && !ClearPatch(u,v,nw,se-sw,sw-nw,false))
+                    return false;
+            }
+            return true;
+
+            bool ClearPatch(int u,int v,double height,double riseX,double riseY,bool north)
+            {
+                // Clip the fan to the survey's NW–SE terrain triangle.
+                // The difference between planes peaks on a clipped vertex,
+                // including when the fan collapses to a single oblique ray.
+                Span<(double X,double Y)> first=stackalloc (double,double)[8];
+                Span<(double X,double Y)> second=stackalloc (double,double)[8];
+                first[0]=(x-u,y-v);
+                first[1]=(ax-u,ay-v);
+                first[2]=(bx-u,by-v);
+                int count=Clip(first[..3],second,-1,0,0);
+                count=Clip(second[..count],first,1,0,pitch);
+                count=Clip(first[..count],second,0,-1,0);
+                count=Clip(second[..count],first,0,1,pitch);
+                count=Clip(first[..count],second,north ? -1 : 1,north ? 1 : -1,0);
+                foreach(var p in second[..count])
+                    if(height+(riseX*p.X+riseY*p.Y)/pitch>=clearance) return false;
+                return true;
+            }
+
+            static int Clip(ReadOnlySpan<(double X,double Y)> input,Span<(double X,double Y)> output,
+                int normalX,int normalY,int bound)
+            {
+                if(input.IsEmpty) return 0;
+                // Round outward at contacts. The height margin above also
+                // covers support rounding and arithmetic at millimetre ties.
+                const double padding=0.000001;
+                double Distance((double X,double Y) p) => bound+padding-normalX*p.X-normalY*p.Y;
+                int count=0;
+                var prior=input[^1];
+                double a=Distance(prior);
+                foreach(var point in input)
+                {
+                    double b=Distance(point);
+                    if((a>=0)!=(b>=0))
+                    {
+                        double f=a/(a-b);
+                        output[count++]=(prior.X+(point.X-prior.X)*f,prior.Y+(point.Y-prior.Y)*f);
+                    }
+                    if(b>=0) output[count++]=point;
+                    prior=point;
+                    a=b;
+                }
+                return count;
+            }
         }
 
         // A box touches the fan if an edge enters it or the fan encloses
