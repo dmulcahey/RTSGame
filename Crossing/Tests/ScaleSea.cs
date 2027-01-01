@@ -138,11 +138,12 @@ namespace Crossing
             Console.WriteLine("PASS S7 second resize, both piers and all 16 deck sockets");
         }
 
-        private static Duel PortTrial(RidgeMap chart,int seat,int capacity)
+        private static Duel PortTrial(RidgeMap chart,int seat,int capacity,int? draw=null)
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
                 (GridField("ferryCapacity"),capacity));
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,draw??0);
+            Require(!draw.HasValue || d.StartDraw==draw.Value,$"Reassigned port draw on {chart.Code}: {draw} to {d.StartDraw}");
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Scaled harbor readiness");
             d.Step();
             Require(d.View(seat).Layout.Scale.PhysicalRevision==chart.Scale.PhysicalRevision,"Harbor trial lost the requested scale");

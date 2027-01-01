@@ -146,9 +146,12 @@ namespace Crossing
         // Two legal coastal economies on the same public chart. Both seats
         // commission, build, launch, survey and collect without fixture edits.
         // A probe of static dock geometry cannot establish access or payment.
-        private static void ReliefFishing(RidgeMap chart)
+        private static void ReliefFishing(RidgeMap chart,bool compact)
         {
-            var d=PortTrial(chart,0,RidgeConfig.Standard.FerryCapacity);
+            // On compact 68231 the first draw seats a founder inland. Keep
+            // the opposed berth survey and its two confirmed coastal homes.
+            if(compact) chart=Scenario.Situation.Proposals(chart);
+            var d=PortTrial(chart,0,RidgeConfig.Standard.FerryCapacity,compact ? OpposedPortDraw(chart) : null);
             var cfg=d.View(0).Config;
             int[] seats={0,1};
             var moorings=new ShoreSite[seats.Length];
@@ -402,7 +405,7 @@ namespace Crossing
                 if(seed==68231 && expanded)
                 {
                     ReliefLastShot(map);
-                    ReliefFishing(map);
+                    ReliefFishing(map,compact);
                 }
                 foreach(var p in sea.Seams)
                     Require(sea.Dry(p.X,p.Y,Clearance,Clearance),map.Code+" submerged resource");
