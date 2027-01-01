@@ -25,9 +25,9 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private static Peak DeliveryPeak(int at)
+        private static Peak DeliveryPeak(int at,RidgeMap survey)
         {
-            var d=Duel.RidgeVolleyFixture(repair:true);
+            var d=Duel.RidgeVolleyFixture(repair:true,survey:survey);
             Scenario.Audience(d);
             var p=new Peak(d);
             // Keep the entire authority history as the oracle. The transport
@@ -62,6 +62,7 @@ namespace Crossing
                 Require(sender.Outcome(results.Count,answer),"Lost reserve result");
             }
             Reserve(0,20);
+            int casualty=d.View(0).Units.Single(c=>c.Kind==Hull.Patrol && c.Health==1).Id;
             Stage(d.View(0));
             int period=Own(d,0,Hull.Patrol).Period;
             int held=period*((BattleEvent.NetworkTicks+period-1)/period);
@@ -72,16 +73,21 @@ namespace Crossing
             }
             Reserve(0,40);
             DuelView? frozen=null;
+            DuelView? other=null;
             p.After=(t,w,e)=>
             {
                 if(t==Together)
                 {
                     // The release time varies, never the submitted recovery payload.
                     frozen=w;
+                    other=e;
                     Stage(w);
-                    p.PeakCount=w.Events.Count(hit=>hit.Tick==d.Tick && hit.Damage>0);
+                    // Guard reloads schedule launches. Their damage is settled
+                    // in a later flight step, even for the closest target.
+                    p.PeakCount=w.Events.Count(hit=>hit.Tick==w.Tick && hit.Phase==RidgeEventPhase.Launch &&
+                        hit.Source>0 && hit.Damage==0 && hit.LaunchSerial==hit.Serial);
                     Require(p.PeakCount>20 && expected.Count>w.Events.Length && w.Events.All(hit=>hit.Serial>1),
-                        $"Held volley weak or still local, peak={p.PeakCount} serial={expected.Count}");
+                        $"Held volley at {w.Tick} weak or still local, launches={p.PeakCount} serial={expected.Count}");
                 }
                 if(t!=at) return;
                 using var stream=new MemoryStream();
@@ -112,19 +118,27 @@ namespace Crossing
                     // live acknowledgement and outside the assertions.
                     using(receive) sender.Complete();
                 }
-                Require(stream.Position==stream.Length && actual.Tick==snapshot.Tick && actual.EventSerial==w.EventSerial &&
+                Require(stream.Position==stream.Length && actual.Tick==snapshot.Tick && actual.EventSerial==snapshot.EventSerial &&
                     actual.EventSerial==expected.Count && actual.KeepAlloy==40 && answers.SequenceEqual(results) &&
                     results.Count==2 && acknowledged==1,
                     "Missing decisions, acknowledgement or recovery fence");
                 Require(sender.Failure=="" && sender.SentFrames==1 && sender.Acknowledged==0 &&
                     !sender.Acknowledge(acknowledged) && sender.Acknowledged==0,
                     "Completed recovery retained or accepted an acknowledgement");
-                Require(retired>0 && retired<expected.Count && expected[0].Lethal &&
-                    expected.Take(retired).All(hit=>hit.Tick==1 && hit.Damage>0) &&
-                    expected.Take(retired).Select(hit=>hit.Source).Distinct().Count()==70 &&
-                    actual.Units.All(c=>c.Id!=expected[0].Target) && expected.Sum(hit=>hit.Repaired)==7 &&
-                    actual.Events.Sum(hit=>hit.Repaired)==7 && e.Events.All(hit=>hit.Repaired==0),
-                    "First volley, casualty or private service changed");
+                var first=expected.Where(hit=>hit.Tick==1 && hit.Phase==RidgeEventPhase.Launch).ToArray();
+                var launchSerials=first.Select(hit=>hit.Serial).ToHashSet();
+                Require(retired>0 && retired<expected.Count && first.Length==70 &&
+                    first.Select(hit=>hit.Source).Distinct().Count()==70 && first.Any(hit=>hit.Source==casualty) &&
+                    first.All(hit=>hit.Serial<=retired && hit.Source>0 && hit.Target==-1 && hit.Damage==0 &&
+                        hit.LaunchSerial==hit.Serial) &&
+                    expected.Count(hit=>hit.Tick>1 && hit.Phase==RidgeEventPhase.Impact &&
+                        hit.Target==casualty && hit.Source==-1 && hit.Lethal &&
+                        launchSerials.Contains(hit.LaunchSerial))==1 &&
+                    actual.Units.All(c=>c.Id!=casualty) &&
+                    expected.Where(hit=>hit.Repaired>0).Select(hit=>hit.Repaired).SequenceEqual(new[]{7}) &&
+                    actual.Events.Where(hit=>hit.Repaired>0).Select(hit=>hit.Repaired).SequenceEqual(new[]{7}) &&
+                    other!.Events.All(hit=>hit.Repaired==0),
+                    "First launches, delayed casualty, expiry or private repair changed");
                 bool Complete(DuelView packet) => packet.EffectsThrough==retired &&
                     packet.Events.SequenceEqual(expected.Skip(retired));
                 Require(Complete(actual),$"Wrong recovery suffix: expected {retired} retired of {expected.Count}, " +
@@ -150,7 +164,7 @@ namespace Crossing
             return p;
         }
 
-        private static Peak EconomyPeak(Duel d,int at)
+        private static Peak EconomyPeak(Duel d,int at,RidgeMap survey)
         {
             // Use ordinary Watch ticks until a mature, paid economy reaches
             // another joint planning boundary. Only the contact is staged.
@@ -165,7 +179,9 @@ namespace Crossing
             // WatchPressure owns the scaled physical volley grid.
             Scenario.Isolated(()=>
             {
-                var load=Duel.RidgeVolleyFixture();
+                var load=Duel.RidgeVolleyFixture(survey:survey);
+                Require(survey.HasPrivateDeposits && load.CheckpointTerrain.SameDeposits(d.CheckpointTerrain),
+                    "The volley grid must use the occupied economy's realized deposits.");
                 var actors=load.View(0).Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol)
                     .Concat(load.View(1).Units.Where(c=>c.Seat==1 && c.Kind==Hull.Patrol));
                 foreach(var c in actors.OrderBy(c=>c.Id)) grid.Add((c.Seat,c.X,c.Y));
@@ -173,14 +189,17 @@ namespace Crossing
             var added=new HashSet<int>();
             using(new Scenario.Edit(d))
             {
-                var map=d.View(0).Layout;
                 foreach(var c in grid)
-                    if(RidgeConvoy.Fits(map,Hull.Patrol,c.X,c.Y))
-                    {
-                        added.Add(d.StageScaleActor(c.Seat,Hull.Patrol,(c.X,c.Y)));
-                    }
+                {
+                    Require(d.OpenProjectStand(Hull.Patrol,c.X,c.Y),
+                        $"The occupied economy blocked the staged guard stand ({c.X},{c.Y}) for seat {c.Seat}.");
+                    added.Add(d.StageScaleActor(c.Seat,Hull.Patrol,(c.X,c.Y)));
+                }
             }
             int cursor=capture.InputCount;
+            var launched=new HashSet<long>();
+            var hits=new HashSet<long>();
+            int fireTick=-1;
             p.Before=t=>
             {
                 if(t==Together) using (p.Time(Part.Fixture)) d.ContentionReload(added,at);
@@ -193,15 +212,32 @@ namespace Crossing
                         .Count(i=>capture.Input(i).Origin==InputOrigin.Decision);
                     Require(p.PeakCount==2,"Expected both seats' AI decisions");
                 }
-                if(t<at) Require(!d.WatchReport(-1).Events.Any(hit=>hit.Tick==d.Tick && added.Contains(hit.Source)),
-                    "Combat began before reload");
+                var current=d.WatchReport(-1).Events.Where(hit=>hit.Tick==d.Tick).ToArray();
+                if(t<at) Require(!current.Any(hit=>hit.Phase==RidgeEventPhase.Launch && added.Contains(hit.Source)),
+                    "A staged guard launched before reload");
                 if(t==at)
                 {
-                    p.OtherCount=d.WatchReport(-1).Events.Count(hit=>hit.Tick==d.Tick &&
-                        added.Contains(hit.Source) && added.Contains(hit.Target) && hit.Damage>0);
-                    Require(p.OtherCount==added.Count && added.Count==70,
-                        $"Staged {added.Count}, concentrated hits {p.OtherCount}");
-                    p.Detail=$"aiSteps={planning} delivered={delivered} staged={added.Count}";
+                    fireTick=d.Tick;
+                    var first=current.Where(hit=>hit.Phase==RidgeEventPhase.Launch && added.Contains(hit.Source)).ToArray();
+                    foreach(var hit in first)
+                        Require(hit.Damage==0 && hit.LaunchSerial==hit.Serial && launched.Add(hit.Serial),
+                            "Guard launch had immediate damage or a duplicate flight identity");
+                    Require(first.Select(hit=>hit.Source).ToHashSet().SetEquals(added) &&
+                        launched.Count==70 && added.Count==70,
+                        $"Staged {added.Count}, concentrated launches {launched.Count}");
+                }
+                foreach(var hit in current)
+                    if(hit.Phase==RidgeEventPhase.Impact && launched.Contains(hit.LaunchSerial))
+                    {
+                        Require(d.Tick>fireTick && hit.Damage>0 && added.Contains(hit.Target) && hits.Add(hit.LaunchSerial),
+                            "A staged round resolved early, twice or outside the opposed guard grid");
+                    }
+                if(t==End)
+                {
+                    p.OtherCount=hits.Count;
+                    Require(hits.SetEquals(launched) && hits.Count==70,
+                        $"Concentrated volley lost delayed impacts: {hits.Count}/{launched.Count}");
+                    p.Detail=$"aiSteps={planning} delivered={delivered} staged={added.Count} launched={launched.Count} impacts={hits.Count}";
                 }
             };
             return p;

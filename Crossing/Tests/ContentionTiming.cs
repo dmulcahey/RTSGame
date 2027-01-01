@@ -136,7 +136,7 @@ namespace Crossing
             Require(watch.PollLive(0) == 0 && Empty(),"Repeated allocation sample");
         }
 
-        private static void SamplePair(int pair,Arm same,Arm offset,bool timed)
+        private static void SamplePair(int pair,Arm same,Arm offset,bool timed,RidgeMap survey)
         {
             // One instrumented warm-up per schedule. Reverse the first arm on
             // every pass. Use the original two verified archives as the oracles.
@@ -147,7 +147,7 @@ namespace Crossing
                 int at = (pass + order) % 2 == 1 ? Together : Apart;
                 var control = at == Together ? same : offset;
                 var costs = Enumerable.Range(0,End).Select(_ => new Cost(timed)).ToArray();
-                var trial = Exercise(pair,at,costs);
+                var trial = Exercise(pair,at,survey,costs);
                 Require(trial.Archive == control.Archive && trial.Work == control.Work &&
                     trial.Drain == control.Drain && trial.Opening.SequenceEqual(control.Opening),
                     $"Pair {pair} repeat {pass}/{at} differed from the verified schedule");

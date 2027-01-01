@@ -36,32 +36,77 @@ namespace Crossing
         private static void BridgePeak(Peak p,int at)
         {
             var d=p.Game;
-            var before=d.View(0);
-            int y=before.Layout.SpanY(0), gap=RidgeScale.Gap(Hull.Patrol,Hull.Patrol)+50;
-            var march=new Dictionary<int,int>();
+            var map=d.View(0).Layout;
+            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol)+50;
+            const int columnDepth=15500;
+            int size=(columnDepth+gap-1)/gap;
+            var (span,exit,starts,gunStand)=BridgePeakSite(d,map,gap,size);
+            var deck=map.Deck(span);
+            int heading=RidgeConvoy.Bearing(deck.TX-deck.X,deck.TY-deck.Y);
+            var march=new Dictionary<int,double>();
             int gun;
             using (new Scenario.Edit(d))
             {
-                for(int x=OriginX+3000;x>OriginX-Bank;x-=gap)
-                    march.Add(d.StageScaleActor(0,Hull.Patrol,(x,y),hold:true),x);
-                gun=d.StageScaleActor(1,Hull.Heavy,(OriginX+10000,y),hold:true);
+                foreach(var start in starts)
+                    march.Add(d.StageScaleActor(0,Hull.Patrol,start,heading:heading,hold:true),deck.Along(start.X,start.Y));
+                gun=d.StageScaleActor(1,Hull.Heavy,gunStand,hold:true);
             }
-            var exit=before.Layout.Approach(0,1);
-            Require(before.Layout.Open(0) && RidgeConvoy.Fits(before.Layout,Hull.Patrol,exit.X,exit.Y),
-                $"Unusable deck {exit}");
+            var east=d.View(1);
+            var shooter=east.Units.Single(c=>c.Id==gun);
+            var shot=new RidgeShotLine(shooter.X,shooter.Y,map.SpanX(span),map.SpanY(span));
+            Require(RidgeBridgePermit.Target(east,span) &&
+                RidgeTargeting.GunRange(east,shooter).Within(east.Config,east.Layout,shooter.X,shooter.Y,shot),
+                $"{map.Code} deck {span} is outside the gun's visible firing solution");
             foreach(var id in march.Keys) March(d,0,id,exit);
-            Order(d,1,Maneuver.Breach,gun,0);
-            int hp=d.View(1).Passages[0].Health;
+            Order(d,1,Maneuver.Breach,gun,span);
+            int hp=east.Passages[span].Health;
             p.After=(t,w,e)=>
             {
                 if (t==Together)
                 {
-                    p.PeakCount=w.Units.Count(c=>march.TryGetValue(c.Id,out int x) && c.X>x);
-                    Require(p.PeakCount>=3 && e.Passages[0].Health<hp && e.Passages[0].Open,
-                        $"Breach while crossing moved {p.PeakCount}/{march.Count}, deck {hp}->{e.Passages[0].Health}");
+                    var moving=w.Units.Where(c=>march.TryGetValue(c.Id,out double start) && deck.Along(c.X,c.Y)>start).ToArray();
+                    p.PeakCount=moving.Length;
+                    Require(p.PeakCount>=3 && moving.Any(c=>deck.Contains(c.X,c.Y)) &&
+                        e.Passages[span].Health<hp && e.Passages[span].Open,
+                        $"Breach while crossing moved {p.PeakCount}/{march.Count}, deck {span} {hp}->{e.Passages[span].Health}");
                 }
                 if(t==at) Cut(p,false);
             };
+        }
+
+        private static (int Span,(int X,int Y) Exit,(int X,int Y)[] Starts,(int X,int Y) Gun) BridgePeakSite(
+            Duel d,RidgeMap map,int gap,int size)
+        {
+            const int step=RidgeMap.ReliefPitch/2;
+            int spacing=map.Scale.Gap(Hull.Patrol,Hull.Heavy)+50;
+            int reach=Math.Min(d.Config.Sight(Hull.Heavy),d.Config.Range(Hull.Heavy));
+            for(int span=0;span<map.PublicCount;span++)
+            {
+                if(!map.Open(span)) continue;
+                var deck=map.Deck(span);
+                var exit=map.Approach(span,1);
+                if(!d.OpenProjectStand(Hull.Patrol,exit.X,exit.Y)) continue;
+                int front=Math.Min(3000,(int)deck.Length/4);
+                for(int lead=front;lead>=-front;lead-=step)
+                {
+                    var starts=Enumerable.Range(0,size).Select(i=>DenialStation(map,span,lead-i*gap)).ToArray();
+                    if(starts.Any(s=>!d.OpenProjectStand(Hull.Patrol,s.X,s.Y) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,s.X,s.Y,exit.X,exit.Y))) continue;
+
+                    int cx=map.SpanX(span),cy=map.SpanY(span);
+                    for(int along=step;along<reach;along+=step)
+                    foreach(int across in new[]{spacing,-spacing,0})
+                    {
+                        var point=DenialStation(map,span,along,across);
+                        if(across==0 && deck.Along(point.X,point.Y)<deck.Along(exit.X,exit.Y)+spacing) continue;
+                        long dx=point.X-(long)cx,dy=point.Y-(long)cy;
+                        if(dx*dx+dy*dy>=(long)reach*reach || !d.OpenProjectStand(Hull.Heavy,point.X,point.Y) ||
+                            !map.FireLine(point.X,point.Y,cx,cy)) continue;
+                        return (span,exit,starts,point);
+                    }
+                }
+            }
+            throw new InvalidOperationException($"{map.Code} has no open crossing for the contention column and gun");
         }
 
         private static void SeaPeak(Peak p,int at)

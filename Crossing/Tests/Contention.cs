@@ -37,8 +37,11 @@ namespace Crossing
         internal static void Contention(int pair)
         {
             var mode = ContentionMode();
-            var same = Exercise(pair, Together);
-            var offset = Exercise(pair, Apart);
+            // Realize the private geology once. Each schedule gets a new
+            // world and recording on that same authority-owned survey.
+            var survey = (pair is 2 or 7 ? RidgeMap.Generate(68231) : RidgeMap.Reference).WithPrivateDeposits();
+            var same = Exercise(pair, Together, survey);
+            var offset = Exercise(pair, Apart, survey);
             Require(same.Opening.SequenceEqual(offset.Opening), $"Pair {pair} mismatched initial state");
             // Player gestures must retain their values, ownership, order and decision.
             // Shifting a march, attack or AI encounter can change actual settlement.
@@ -52,14 +55,14 @@ namespace Crossing
                 return !a.state.SequenceEqual(b.state) || !a.west.SequenceEqual(b.west) || !a.east.SequenceEqual(b.east);
             });
             Require(shifted ? drift == 0 : drift < 0, $"Pair {pair} unexpected cross-arm drift at index {drift}");
-            if (mode.HasValue) SamplePair(pair,same,offset,mode.Value);
+            if (mode.HasValue) SamplePair(pair,same,offset,mode.Value,survey);
             Console.WriteLine($"PASS pair={pair} firstDifferentTick={(drift<0 ? -1 : same.Frames[drift].tick)} " +
                 $"intentional={shifted} controls={same.Frames.Count} commonOpening={RecordedMatch.Hex(MatchRecording.Fingerprint(same.Opening))}");
         }
 
-        private static Arm Exercise(int pair, int scheduled, Cost[]? samples = null)
+        private static Arm Exercise(int pair, int scheduled, RidgeMap survey, Cost[]? samples = null)
         {
-            var peak = ContentionStart(pair,scheduled);
+            var peak = ContentionStart(pair,scheduled,survey);
             var d = peak.Game;
             var capture = d.Recording!;
             var arm = new Arm { Opening = d.SaveState() };
@@ -159,13 +162,12 @@ namespace Crossing
             return arm;
         }
 
-        private static Peak ContentionStart(int pair, int scheduled)
+        private static Peak ContentionStart(int pair, int scheduled, RidgeMap survey)
         {
-            if (pair == 5) return DeliveryPeak(scheduled);
-            var map = pair is 2 or 7 ? RidgeMap.Generate(68231) : RidgeMap.Reference;
-            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,map);
+            if (pair == 5) return DeliveryPeak(scheduled,survey);
+            var d = new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RidgeConfig.Standard,false,survey);
             Scenario.Record(d,watch:true);
-            if (pair == 7) return EconomyPeak(d,scheduled);
+            if (pair == 7) return EconomyPeak(d,scheduled,survey);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready), "Contention admission");
             if (pair != 3) d.StageScaleDuel();
             var p = new Peak(d);
