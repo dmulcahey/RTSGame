@@ -395,6 +395,24 @@ def variant_domain(row, variants, inventory):
     return [call["anchor"]], bound[0] is not None
 
 
+def compiler_candidate(facts, method):
+    """The one declaration's cut: its only frontier, or its opening factory.
+
+    Discovery reports every admissible frontier of a contiguous prefix, so a
+    later fixture call adds rows after the factory return. Only the compiler's
+    factoryCut mark selects between them, never source text or row order.
+    """
+    found = [row for row in facts["candidates"] if f"{row['declaringType']}.{row['method']}" == "Crossing." + method]
+    if len(found) > 1:
+        # Overloads and repeated declarations are not frontiers of one method.
+        if any(row.get(key) != found[0].get(key) for row in found for key in ("path", "line", "header", "sourceSha256")):
+            raise ValueError(f"Expected one compiler declaration for {method}")
+        found = [row for row in found if row.get("factoryCut") is True]
+    if len(found) != 1:
+        raise ValueError(f"Expected one compiler candidate for {method}, found {len(found)}")
+    return found[0]
+
+
 def compiler_plans(facts, inventory, requests, grouped, captured=None):
     """Derive plans from full compiler facts and reviewed case bindings.
 
@@ -413,10 +431,7 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         if not valid_request(request):
             raise ValueError("Invalid conversion request field")
         method = request["method"]
-        found = [row for row in facts["candidates"] if f"{row['declaringType']}.{row['method']}" == "Crossing." + method]
-        if len(found) != 1:
-            raise ValueError(f"Expected one compiler candidate for {method}, found {len(found)}")
-        row = found[0]
+        row = compiler_candidate(facts, method)
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
             raise ValueError(f"Unsupported compiler candidate for {method}")
         anchors, complete = variant_domain(row, request["variants"], inventory)

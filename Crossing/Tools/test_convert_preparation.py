@@ -487,6 +487,37 @@ class CompilerPartitionCases(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.derive(seated, seated_keys, ([],), "DuelChecks.Build", build)
 
+    def test_opening_factory_selects_one_declaration_frontier(self):
+        inventory, keys = self.layout(self.NESTED)
+        base = {**self.candidate(), "line":10, "cutLine":12}
+        prefix = base["header"] + "            var d=OpenBoard();\n"
+        factory = {**base, "factoryCut":True, "prefix":prefix, "outputs":[], "bindings":[],
+                   "prefixSha256":hashlib.sha256(prefix.encode()).hexdigest()}
+        fixture = {**base, "factoryCut":False, "cutLine":13}
+        unsupported = {**fixture, "cutLine":15, "invalid":["v:DuelView"], "qualification":"unsupported-liveouts"}
+
+        def derive(*candidates):
+            facts = {"schema":1,"compilerErrors":0,"candidates":list(candidates)}
+            request = {"method":"DuelChecks.Check","boundary":"After the opening factory",
+                       "variants":[{"selector":k,"recipe":f"part-{n}","args":[str(n)]} for n, k in enumerate(keys)]}
+            plan, = convert_preparation.compiler_plans(facts, inventory, [request], self.grouped)
+            return plan
+
+        for rows in ((factory, fixture, unsupported), (unsupported, fixture, factory)):
+            self.assertEqual(derive(*rows)["exactOriginal"], prefix)
+        # A sole later frontier keeps its existing meaning.
+        self.assertEqual(derive(fixture)["exactOriginal"], base["prefix"])
+        overload = {**fixture, "line":90, "header":base["header"].replace("int seat", "bool mode")}
+        for label, rows in (
+                ("no factory frontier", (fixture, unsupported)),
+                ("repeated factory frontier", (factory, factory)),
+                ("unsupported factory frontier", ({**factory, "invalid":["v:DuelView"]}, fixture)),
+                ("unproved factory mark", ({**factory, "factoryCut":"true"}, fixture)),
+                ("overload", (factory, overload)),
+                ("other declaration", (factory, {**fixture, "path":"Crossing/Tests/Other.cs"}))):
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(*rows)
+
     def test_partition_negatives(self):
         for root in (self.NESTED, self.WHOLE):
             inventory, keys = self.layout(root)
