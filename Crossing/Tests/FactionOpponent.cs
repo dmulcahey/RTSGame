@@ -8,6 +8,9 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal (CampusReport Works,int Delivered,int Drawn) FactionOpeningWorks(int seat) =>
+            (RuleWorks(seat),study[seat].Delivered,reserveSpent[seat]);
+
         // One simulated report, with a caller-controlled live receipt.
         internal static Func<Contact,int,int,bool> SurveyOffers(DuelView view,Func<int,Directive,bool> apply)
         {
@@ -699,7 +702,11 @@ namespace Crossing
                     foreach(var report in reports) Console.WriteLine($"PASS {mode} {map.Code} {report}");
                     return;
                 }
-                Advance(d,cfg.ThinkTicks);
+                for(int tick=0;tick<cfg.ThinkTicks;tick++)
+                {
+                    d.Step();
+                    foreach(var report in reports) report.ObserveCommission(d);
+                }
             }
             throw new InvalidOperationException($"Incomplete {mode} opening at {d.Tick} on {map.Code}: " +
                 string.Join(" / ",reports.Select((report,seat)=>report.Status(d.View(seat)))));

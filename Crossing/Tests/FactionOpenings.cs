@@ -13,7 +13,7 @@ namespace Crossing
             private bool Far => side==Side.FarShore;
             private bool Guided => planner!=null;
             private int ExpectedCharter => Far ? (Guided ? 2 : 1) : (Guided ? 1 : 2);
-            private int rack, delivered, carrier, credits, lab;
+            private int rack, delivered, coldDelivery, carrier, credits, lab;
             private string site="", receipt="", study="", choice="", effect="";
             private bool BranchesComplete => receipt!="" && choice!="" && effect!="";
             private string Branches => $"{site} {receipt} {study} {choice} {effect}";
@@ -95,24 +95,43 @@ namespace Crossing
                     ? new Directive(Maneuver.Research,a.Unit,ExpectedCharter) : a));
             }
 
+            // Commission runs before worker returns in the same tick.
+            // Reconcile any immediate draws with the committed allotment.
+            internal void ObserveCommission(Duel game)
+            {
+                if (rack!=0) return;
+                var (w,credited,drawn)=game.FactionOpeningWorks(seat);
+                if (!w.Online)
+                {
+                    coldDelivery=credited;
+                    return;
+                }
+                var v=game.View(seat);
+                var cfg=v.Config;
+                bool prime=Far && CampusReport.PrimeAt(v.Layout,w.X,w.Y);
+                bool civic=w.LinkedCivic(side);
+                int allotted=Guided ? cfg.WorksPrime : cfg.WorksStock;
+                Require(w.Committed && (Far ? prime==Guided : civic!=Guided && w.Independent==Guided) &&
+                    w.Rack>=0 && drawn>=0 && (long)w.Rack+drawn==allotted &&
+                    v.PowerSupply>=cfg.BasePower+cfg.WorksPower &&
+                    (!civic || v.PowerUsed>=RidgeActions.HouseholdDemand(cfg,v.Tick)),
+                    $"Wrong industrial opening for seat {seat} at {v.Tick}: {w.Phase} rack {w.Rack} drawn {drawn}");
+                rack=allotted;
+                delivered=credited;
+                string path=Far ? (prime ? "prime kiln" : "local kiln") : (civic ? "civic" : "independent");
+                site+=$"{path}@{v.Tick} rack={rack}";
+                if (!Far && drawn>0)
+                {
+                    Require(credited>coldDelivery,"Commissioning rack draw did not credit a worker return");
+                    receipt=$"rack draw {drawn}@{v.Tick}";
+                }
+            }
+
             private void ObserveBranches(DuelView before,DuelView v)
             {
                 var cfg=v.Config;
                 var w=v.HomeWorks;
-                if (w.Online && rack==0)
-                {
-                    bool prime=Far && CampusReport.PrimeAt(v.Layout,w.X,w.Y);
-                    bool civic=w.LinkedCivic(side);
-                    Require(w.Committed && (Far ? prime==Guided : civic!=Guided && w.Independent==Guided) &&
-                        w.Rack==(Guided ? cfg.WorksPrime : cfg.WorksStock) &&
-                        v.PowerSupply>=cfg.BasePower+cfg.WorksPower &&
-                        (!civic || v.PowerUsed>=RidgeActions.HouseholdDemand(cfg,v.Tick)),
-                        $"Wrong industrial opening for seat {seat} at {v.Tick}: {w.Phase} rack {w.Rack}");
-                    rack=w.Rack;
-                    delivered=v.Delivered;
-                    string path=Far ? (prime ? "prime kiln" : "local kiln") : (civic ? "civic" : "independent");
-                    site+=$"{path}@{v.Tick} rack={rack}";
-                }
+                Require(!w.Online || rack!=0,"Missed the industrial commissioning tick");
                 if (w.Online && receipt=="" && w.Rack<rack)
                 {
                     // A civic rack pays on a worker return. Northern ore
