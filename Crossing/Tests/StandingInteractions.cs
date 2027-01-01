@@ -40,11 +40,18 @@ namespace Crossing
             Console.WriteLine("PASS both seats: one blocked replacement and new rally, guard sight loss, interrupted service and fresh damage");
         }
 
+        internal sealed record BlockReplacementOutputs();
+
         private static void BlockReplacement(int seat)
         {
-            // Egress depends on the occupied opening, including the patrols
-            // and workers around the base. Use the fresh game's deployment.
-            var d=DeployedMatch();
+            string __preparedRecipe=seat switch
+            {
+                0 => "block-replacement-0",
+                1 => "block-replacement-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<BlockReplacementOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int hq=Own(d,seat,Hull.Base).Id, yard=d.FrontierDepot(seat).Id;
             var home=new RidgeSite(Actor(d,seat,hq));
             var opening=d.View(seat);
@@ -93,9 +100,18 @@ namespace Crossing
             Require(Actor(d,seat,yard).Queued==0 && d.View(seat).Stock==paid,"second debit on release");
         }
 
+        internal sealed record GuardSightOutputs();
+
         private static void GuardSight(int seat)
         {
-            var d=DeployedMatch();
+            string __preparedRecipe=seat switch
+            {
+                0 => "standing-interactions-guard-sight-0",
+                1 => "standing-interactions-guard-sight-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<GuardSightOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var g=Own(d,seat,Hull.Patrol);
             var rival=Own(d,1-seat,Hull.Patrol);
             Order(d,seat,Maneuver.Stance,g.Id,(int)FirePolicy.ArmedOnly);
@@ -119,9 +135,18 @@ namespace Crossing
                     !d.Apply(seat,new Directive(Maneuver.Attack,g.Id,rival.Id)),"automatic pursuit or retained hidden target");
         }
 
+        internal sealed record ServiceAgainOutputs();
+
         private static void ServiceAgain(int seat)
         {
-            var d=DeployedMatch();
+            string __preparedRecipe=seat switch
+            {
+                0 => "service-again-0",
+                1 => "service-again-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<ServiceAgainOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int w=Own(d,seat,Hull.Worker).Id, h=Own(d,seat,Hull.Base).Id;
             var foe=Own(d,1-seat,Hull.Patrol);
             var v=d.View(seat);

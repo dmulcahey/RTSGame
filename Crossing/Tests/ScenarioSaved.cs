@@ -764,6 +764,22 @@ namespace Crossing
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 recipes.Add("landmark-relocated-survey-check-1", DefineTimeline<global::Crossing.DuelChecks.RelocatedSurveyCheckOutputs>("landmark-relocated-survey-check-1",
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("block-replacement-0", DefineTimeline<global::Crossing.DuelChecks.BlockReplacementOutputs>("block-replacement-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("block-replacement-1", DefineTimeline<global::Crossing.DuelChecks.BlockReplacementOutputs>("block-replacement-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("standing-interactions-guard-sight-0", DefineTimeline<global::Crossing.DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("standing-interactions-guard-sight-1", DefineTimeline<global::Crossing.DuelChecks.GuardSightOutputs>("standing-interactions-guard-sight-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("service-again-0", DefineTimeline<global::Crossing.DuelChecks.ServiceAgainOutputs>("service-again-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("service-again-1", DefineTimeline<global::Crossing.DuelChecks.ServiceAgainOutputs>("service-again-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("landmark-freight-bridge-check-0", DefineTimeline<global::Crossing.DuelChecks.FreightBridgeCheckOutputs>("landmark-freight-bridge-check-0",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("landmark-freight-bridge-check-1", DefineTimeline<global::Crossing.DuelChecks.FreightBridgeCheckOutputs>("landmark-freight-bridge-check-1",
+                    "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 return recipes;
             }
 

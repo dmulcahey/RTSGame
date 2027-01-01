@@ -407,7 +407,13 @@
       "standing-service-demand-repair-0",
       "standing-service-demand-ammunition-0",
       "standing-service-demand-repair-1",
-      "standing-service-demand-ammunition-1"
+      "standing-service-demand-ammunition-1",
+      "block-replacement-0",
+      "block-replacement-1",
+      "standing-interactions-guard-sight-0",
+      "standing-interactions-guard-sight-1",
+      "service-again-0",
+      "service-again-1"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -523,6 +529,24 @@
     ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.028be215ae2c5d2cc1e8": [
+      "block-replacement-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.33008085ac2cb6b35bb4": [
+      "block-replacement-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.557d260c59d6b5b2d6a1": [
+      "standing-interactions-guard-sight-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.976eefde14987b5c1ab5": [
+      "standing-interactions-guard-sight-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.9bbdf0758ddeed379c09": [
+      "service-again-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.StandingInteractions.Original.f258310d89ababa6c757": [
+      "service-again-1"
     ],
     "RIDGE_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
@@ -723,6 +747,9 @@
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.7db360aaf67720560b04": [
       "landmark-blocked-landing-check-1"
     ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.8281854c3afb93be138a": [
+      "landmark-freight-bridge-check-0"
+    ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.a1c599f52eb6792dee88": [
       "landmark-relocated-survey-check-0"
     ],
@@ -731,6 +758,9 @@
     ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.f3e4109665f68f0f128e": [
       "landmark-house-trip-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.fa02b5030515ef94fd12": [
+      "landmark-freight-bridge-check-1"
     ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.ff784385cc0fdd5786c0": [
       "landmark-freight-loss-check-0"
@@ -957,6 +987,24 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.UnsafeTrip": [
       "standing-yard-paid"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.028be215ae2c5d2cc1e8": [
+      "block-replacement-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.33008085ac2cb6b35bb4": [
+      "block-replacement-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.557d260c59d6b5b2d6a1": [
+      "standing-interactions-guard-sight-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.976eefde14987b5c1ab5": [
+      "standing-interactions-guard-sight-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.9bbdf0758ddeed379c09": [
+      "service-again-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.StandingInteractions.Original.f258310d89ababa6c757": [
+      "service-again-1"
     ],
     "RIDGE_SCENARIOS.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"

@@ -829,9 +829,20 @@ namespace Crossing
                 "Clearing the landing failed to recover waiting cargo");
         }
 
+        internal sealed record FreightBridgeCheckOutputs(int Id, int Lot);
+
         private static void FreightBridgeCheck(int seat)
         {
-            var (d, id, _, _, lot) = ProjectRoad(seat, Hull.Mover, fog: true, river: true);
+            string __preparedRecipe=seat switch
+            {
+                0 => "landmark-freight-bridge-check-0",
+                1 => "landmark-freight-bridge-check-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<FreightBridgeCheckOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var id=values.Id;
+            var lot=values.Lot;
             var origin=new RidgeSite(Actor(d,seat,lot));
             var occupied=d.View(seat).Layout;
             var proposal=occupied.WithSites(occupied.Structures.Where(s=>s.Id!=lot).ToArray(),occupied.Supports);
