@@ -22,7 +22,6 @@ namespace Crossing
         // The strip is deliberate staging for focused reports. Use real
         // clearances when filling the entire roster for both seats.
         private const int StripStart = 36000, StripPitch = 1950, StripRows = 11;
-        private static int StripColumns(int count) => Math.Max(12,(count+StripRows-1)/StripRows);
 
         // Only positions and the size of this test population are staged.
         // Use regular commands for admission, priority, refunds and studies.
@@ -38,16 +37,28 @@ namespace Crossing
 
         private int[] CapacityFixtureSemanticCore(int seat, Hull role, int count)
         {
-            using var edit = new Scenario.Edit(this);
-            int sign = seat == 0 ? -1 : 1;
-            var ids = new int[count];
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             bool mobile = RidgeStats.Mobile(role);
             int step = mobile ? StripPitch : 13500;
-            int columns = mobile ? StripColumns(count) : 12;
+            int startY = mobile ? layout.Bottom - 21000 : layout.Top + 7500;
+            int southRows = 1 + (layout.Bottom - startY) / step;
+            int rows = southRows + (mobile ? (startY - layout.Top) / step : 0);
+            int maxColumns = 1 + (layout.Margin - StripStart) / step;
+            if (count > (long)rows * maxColumns)
+                throw new ArgumentOutOfRangeException(nameof(count), count, "Staged roster outside the survey");
+
+            // Keep the established strip while it fits. Wider rosters can
+            // use more columns, and mobiles can extend north of the original rows.
+            int preferred = mobile ? Math.Max(12, 1 + (count - 1) / StripRows) : 12;
+            int columns = Math.Clamp(preferred, 1 + (count - 1) / rows, maxColumns);
+            int sign = seat == 0 ? -1 : 1;
+            var ids = new int[count];
+            using var edit = new Scenario.Edit(this);
             for (int i = 0; i < count; ++i)
             {
+                int row = i / columns;
                 int x = RidgeLayout.OriginX + sign * (StripStart + step * (i % columns));
-                int y = (mobile ? layout.Bottom - 21000 : layout.Top + 7500) + step * (i / columns);
+                int y = startY + step * (row < southRows ? row : southRows - 1 - row);
                 if (!layout.Contains(x, y)) throw new InvalidOperationException("Staged roster outside the survey");
                 ids[i] = RidgeAdd(seat, role, (x, y)).Id;
             }

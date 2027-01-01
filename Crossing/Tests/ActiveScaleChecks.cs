@@ -36,6 +36,29 @@ namespace Crossing
             // bound. Prove both banks fit before replacing a single actor. Keep
             // the longest clear layout and at least one tick beyond both windows.
             var lanes = new (int X,int Y)[RidgeCapacity.PairedSeats,Config.Capacity];
+            // An opening can put a retained HQ on either side of the chart.
+            // Keep this no-contact control outside the full daylight reach
+            // of every opposing post for the entire out-and-back lane.
+            var posts = units.Where(u => !RidgeStats.Mobile(u.Kind))
+                .Select(u => (u.Seat, u.MapX, u.MapY, Range: FieldSensor(u, fullDay:true).Range.Limit)).ToList();
+            for (int seat = 0; seat < RidgeCapacity.PairedSeats; ++seat)
+            {
+                if (ServiceSensor(seat,fullDay:true) is { } relay)
+                    posts.Add((seat,relay.X,relay.Y,relay.Radius));
+                if (ShopSensor(seat,fullDay:true) is { } shop)
+                    posts.Add((seat,shop.X,shop.Y,shop.Radius));
+            }
+            bool Disclosed(int seat,int x,int y,int target)
+            {
+                foreach (var post in posts)
+                {
+                    if (post.Seat == seat) continue;
+                    long dx = post.MapX - Math.Clamp(post.MapX, Math.Min(x,target), Math.Max(x,target));
+                    long dy = post.MapY - y;
+                    if (dx*dx + dy*dy <= (long)post.Range * post.Range) return true;
+                }
+                return false;
+            }
             var grids = new[] {ActiveGrid(),ActiveGrid(Rate),ActiveGrid(2*ActiveWindow+1)};
             foreach (var (pitch,start,travel,limit) in grids.Distinct())
             {
@@ -52,7 +75,7 @@ namespace Crossing
                         int target = x + sign * travel;
                         // A bare survey omits structures. Check the authoritative
                         // field and the exact map used to accept the seat's order.
-                        if (!ClearWatchLane(seat,Hull.Worker,x,y,target,y)) continue;
+                        if (Disclosed(seat,x,y,target) || !ClearWatchLane(seat,Hull.Worker,x,y,target,y)) continue;
                         lanes[seat,placed++] = (x,y);
                     }
                     if (placed == Config.Capacity) continue;
@@ -137,6 +160,11 @@ namespace Crossing
             }
 
             var halfway = new System.Collections.Generic.Dictionary<int,int>();
+            static string WorkerState(Contact? worker) => worker == null ? "absent" :
+                $"id {worker.Id}, seat {worker.Seat}, at ({worker.X},{worker.Y}), " +
+                $"health {worker.Health}, state {worker.State}, target ({worker.TargetX},{worker.TargetY}), " +
+                $"pending {worker.Orders.Length}";
+
             byte[][] Reports(Duel d, int elapsed)
             {
                 Require(d.Tick == tick + elapsed && d.Winner < 0, $"Simulation stopped at {d.Tick}");
@@ -148,18 +176,39 @@ namespace Crossing
                 var packets = new byte[RidgeCapacity.PairedSeats][];
                 for (int seat = 0; seat < packets.Length; seat++)
                 {
-                    packets[seat] = SeatPacket(d.View(seat), out var report);
+                    var view = d.View(seat);
+                    packets[seat] = SeatPacket(view, out var report);
                     Require(packets[seat].SequenceEqual(SeatPacket(d.WatchReport(seat))),
                         $"Observer did not preserve seat {seat} visibility");
-                    var workers = report.Units.Where(c => c.Kind == Hull.Worker).ToArray();
-                    Require(workers.Length == count && workers.Select(c => c.Id).Distinct().Count() == count &&
-                        workers.All(c => c.Seat == seat && c.Health > 0 && c.State == Work.Move && c.Orders.Length == 1) &&
-                        report.Units.Single(c => c.Seat == seat && c.Kind == Hull.Base).Maintain == count,
-                        $"Lost worker, pending order, maintenance target or filtered contact at {d.Tick}, seat {seat}");
-                    int moved = workers.Count(c => c.Orders[0].Unit == c.Id && c.Y == c.Orders[0].Y &&
+                    var workers = report.Units.Where(c => c.Seat == seat && c.Kind == Hull.Worker).ToArray();
+                    var rival = report.Units.FirstOrDefault(c => c.Seat != seat && c.Kind == Hull.Worker);
+                    string context = $"tick {d.Tick}, seat {seat}, {travel} mm lanes";
+                    Require(rival == null, $"Unexpected rival worker at {context}: decoded {WorkerState(rival)}. " +
+                            $"seat view {WorkerState(rival == null ? null : view.ReportedContact(rival.Id))}");
+
+                    int distinct = workers.Select(c => c.Id).Distinct().Count();
+                    Require(workers.Length == count && distinct == count,
+                        $"Wrong own worker roster at {context}: {workers.Length}/{count} rows, {distinct} distinct IDs");
+                    var inactive = workers.FirstOrDefault(c => c.Health <= 0 || c.State != Work.Move || c.Orders.Length != 1);
+                    Require(inactive == null, $"Inactive worker at {context}: decoded {WorkerState(inactive)}. " +
+                            $"seat view {WorkerState(inactive == null ? null : view.ReportedContact(inactive.Id))}");
+                    int maintain = report.Units.Single(c => c.Seat == seat && c.Kind == Hull.Base).Maintain;
+                    Require(maintain == count, $"Wrong HQ maintenance target at {context}: {maintain}/{count}");
+
+                    bool Progressed(Contact c) => c.Orders[0].Unit == c.Id && c.Y == c.Orders[0].Y &&
                         Math.Abs(c.TargetX - c.Orders[0].X) == travel &&
-                        Math.Abs(c.TargetX - c.X) < (elapsed == Duel.ActiveWindow ? travel : halfway[c.Id]));
-                    Require(moved == count, $"Only {moved}/{count} moving on seat {seat}, tick {d.Tick}");
+                        Math.Abs(c.TargetX - c.X) < (elapsed == Duel.ActiveWindow ? travel : halfway[c.Id]);
+                    int moved = workers.Count(Progressed);
+                    string StalledWorker()
+                    {
+                        var stalled = workers.First(c => !Progressed(c));
+                        var pending = stalled.Orders[0];
+                        int prior = elapsed == Duel.ActiveWindow ? travel : halfway[stalled.Id];
+                        return $"Only {moved}/{count} progressing at {context}. " +
+                            $"{WorkerState(stalled)}, pending actor {pending.Unit} to ({pending.X},{pending.Y}), " +
+                            $"prior remaining distance {prior} mm";
+                    }
+                    Require(moved == count, moved == count ? $"Every worker progressed at {context}" : StalledWorker());
                     if (elapsed == Duel.ActiveWindow)
                         foreach (var c in workers) halfway.Add(c.Id, Math.Abs(c.TargetX - c.X));
                 }
@@ -222,7 +271,7 @@ namespace Crossing
             int size=BattleEvent.HistoryLimit;
             view.EventSerial = size;
             view.Events = Enumerable.Range(1,size).Select(s => new BattleEvent {
-                Serial=s, Tick=view.Tick, Source=-1, Target=worker.Id, Damage=1,
+                Serial=s, Tick=view.Tick, Source=-1, Target=worker.Id, Damage=1, Outcome=RidgeImpactOutcome.Hull,
                 X=worker.X, TX=worker.X, Y=worker.Y, TY=worker.Y
             }).ToArray();
             SeatPacket(view,out var packet);
