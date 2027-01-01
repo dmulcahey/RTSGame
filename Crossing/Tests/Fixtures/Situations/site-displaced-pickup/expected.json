@@ -1,0 +1,5 @@
+{
+  "boundary": "Before an occupied pickup is displaced and a loaded return must find another face",
+  "applied": 0,
+  "inputType": "DisplacedPickupInputs"
+}

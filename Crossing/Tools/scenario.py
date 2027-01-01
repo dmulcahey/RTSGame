@@ -171,6 +171,8 @@ RECORDED_CASE_SUITES = FOCUS_PROBE_SUITES | OWNER_BOUND_CASE_SUITES | GROUPED_PR
 
 def grouped_probes(provider):
     """A probe is partitioned by its suite, never by another caller of the same method."""
+    if provider == "RIDGE_MANAGED":
+        return ("DuelChecks.RidgeFocus", "DuelChecks.SiteTrial")
     return ("DuelChecks.RidgeFocus",) if provider in FOCUS_PROBE_SUITES else GROUPED_PROBES.get(provider, ())
 
 
@@ -200,7 +202,8 @@ def verify_recorded_cases(jobs, catalogue, provider):
     for parent, owner in parents:
         children = expansions.get(owner) if isinstance(expansions, dict) else None
         scoped = owner in (*PROJECT_PROBES, "DuelChecks.ScoutOrders", "DuelChecks.FactionDenial",
-                           "DuelChecks.FactionOpponent", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks",
+                           "DuelChecks.FactionOpponent", "DuelChecks.SiteTrial", "DuelChecks.ActorStateChecks",
+                           "DuelChecks.MatchStateChecks",
                            "DuelChecks.Endings")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if owner == "DuelChecks.RidgeFocus":

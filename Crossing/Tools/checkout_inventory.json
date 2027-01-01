@@ -20,6 +20,18 @@
     }
   },
   "scenarioInputs": {
+    "site-held-reservation": {
+      "site-held-reservation": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held": {
+      "site-held-reservation": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "recorded-crossing-0": {
       "recorded-crossing-0": [
         "original.rcm",
@@ -64,6 +76,78 @@
     },
     "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch": {
       "faction-scout-refused-lookout": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "site-displaced-pickup": {
+      "site-displaced-pickup": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "site-haul-frontage": {
+      "site-haul-frontage": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "site-trial-compact-crossing": {
+      "site-trial-compact-crossing": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.CompactCrossing": {
+      "site-trial-compact-crossing": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.HaulFrontage": {
+      "site-haul-frontage": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.DisplacedPickup": {
+      "site-displaced-pickup": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "SITING.DuelChecks.SiteTrial": {
+      "site-held-reservation": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-displaced-pickup": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-haul-frontage": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-trial-compact-crossing": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_FOCUS.DuelChecks.SiteTrial": {
+      "site-held-reservation": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-displaced-pickup": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-haul-frontage": [
+        "original.rcm",
+        "source.json"
+      ],
+      "site-trial-compact-crossing": [
         "original.rcm",
         "source.json"
       ]
@@ -918,6 +1002,36 @@
     ]
   },
   "managedProbeChildren": {
+    "DuelChecks.SiteTrial": [
+      "DuelChecks.SiteTrial.CompactCrossing",
+      "DuelChecks.SiteTrial.HaulFrontage",
+      "DuelChecks.SiteTrial.DisplacedPickup",
+      "DuelChecks.SiteTrial.FreeDeployment.Wide.Standard.Normal",
+      "DuelChecks.SiteTrial.FreeDeployment.Wide.Standard.Rich",
+      "DuelChecks.SiteTrial.FreeDeployment.Wide.Expanded.Normal",
+      "DuelChecks.SiteTrial.FreeDeployment.Wide.Expanded.Rich",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Standard.Normal",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Standard.Rich",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Normal.0",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Normal.1",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Normal.2",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Normal.3",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Rich.0",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Rich.1",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Rich.2",
+      "DuelChecks.SiteTrial.FreeDeployment.Compact.Expanded.Rich.3",
+      "DuelChecks.SiteTrial.PaidDeploymentLots",
+      "DuelChecks.SiteTrial.AutonomousSites",
+      "DuelChecks.SiteTrial.FreeReservations.0",
+      "DuelChecks.SiteTrial.FreeMemory.0",
+      "DuelChecks.SiteTrial.FreeReservations.1",
+      "DuelChecks.SiteTrial.FreeMemory.1",
+      "DuelChecks.SiteTrial.FreeReservations.Held",
+      "DuelChecks.SiteTrial.FreeSupply",
+      "DuelChecks.SiteTrial.FreeBankChecks",
+      "DuelChecks.SiteTrial.FreeCampus",
+      "DuelChecks.SiteTrial.TerrainOccupancy"
+    ],
     "NetworkChecks.RoleSurvey": [
       "OccupiedWorkshopApproach", "RotatedRamp", "Open.0", "Open.1", "Open.2", "Open.3", "Open.4", "Open.5",
       "Open.6", "Open.7", "Open.8", "Open.9", "Open.10", "Open.11", "Open.12", "Open.13",

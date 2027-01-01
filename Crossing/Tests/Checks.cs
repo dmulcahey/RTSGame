@@ -40,6 +40,10 @@ internal static partial class Checks
             {
                 foreach (var item in StandingCases) yield return item;
             }
+            else if (probe==DuelChecks.SiteTrial)
+            {
+                foreach (var item in SiteCases) yield return item;
+            }
             else if (probe==DuelChecks.LiveOpening)
             {
                 foreach (var item in LiveOpeningCases) yield return item;
@@ -86,6 +90,9 @@ internal static partial class Checks
     private static readonly Family[] ActorCases = DuelChecks.ActorStateFamilies().ToArray();
     private static readonly Family[] DenialCases = DuelChecks.FactionDenialFamilies().ToArray();
     private static readonly Family[] EndingCases = DuelChecks.EndingFamilies().ToArray();
+    private static readonly Family[] SiteCases = FromProbe(DuelChecks.SiteTrial,
+        DuelChecks.SiteTrialBlocks().Select(block =>
+            Family.Probe(block.Run, $"{nameof(DuelChecks)}.{nameof(DuelChecks.SiteTrial)}.{block.Name}"))).ToArray();
     private static readonly Family[] OpponentCases = DuelChecks.FactionOpponentFamilies().ToArray();
 
     private static IEnumerable<Family> ParameterizedCases(string suite) => suite switch

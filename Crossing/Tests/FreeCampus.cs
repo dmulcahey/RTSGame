@@ -24,8 +24,6 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Same surveyed courses as ReachOrders. The free-placement case
-        // needs a separate ordinary berth and a real sweep to the ore seam.
         private static RidgeMap ShopSurvey(int seat) => InvestmentGround(seat,Side.FarShore).WithPrivateDeposits();
 
         private static int DriveTicks(RidgeConfig cfg,(int X,int Y) from,(int X,int Y) to) =>
@@ -68,12 +66,14 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=ShopSurvey(seat);
-                Duel Start(Side faction)
+                // Keep the ReachOrders survey and its validated deposit proposals.
+                // A private random draw need not offer a premium berth.
+                var board=InvestmentAuthority(seat,Side.FarShore);
+                Duel Start(Side faction,RidgeConfig? settings=null)
                 {
                     var west=seat==0?faction:faction==Side.FarShore?Side.Custodians:Side.FarShore;
                     var map=faction==Side.FarShore ? board : RidgeMap.Generate(ProjectSeed,seat!=0);
-                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,map,0,freePlacement:true);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,settings??cfg,false,map,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free works readiness");
                     return d;
                 }
@@ -142,23 +142,28 @@ namespace Crossing
 
                 // An unseen blocker along the journey must stop the folded
                 // hull at contact without refusing the remote destination.
-                var blocked=Start(Side.FarShore);
+                // The fixed western berth is within the folded shop's usual
+                // sight radius. Use short optics for this fog control alone.
+                Require(cfg.TrySet(GridField("sightPercent"),50,out var shortSight),"Short optics preset");
+                var blocked=Start(Side.FarShore,shortSight);
                 var measured=SurveyInvestment(blocked,seat);
                 Require(CampusReport.TryDestination(measured,0,true,out int tx,out int ty) &&
-                    CampusReport.PrimeAt(measured.Layout,tx,ty) && !RidgeVision.Current(measured,tx,ty),
-                    "Missing a surveyed destination beyond current sight");
+                    CampusReport.PrimeAt(measured.Layout,tx,ty),"Missing a surveyed prime destination");
                 var far=(X:tx,Y:ty);
+                var departure=measured.HomeWorks.Point(measured.Layout,seat);
+                Require(!RidgeVision.Current(measured,tx,ty),
+                    $"Seat {seat} can see the surveyed destination {far} from {departure} on {board.Code}");
                 int obstacle=blocked.CivicFixture(rival,Hull.Worker,tx,ty);
                 Require(blocked.View(seat).Units.All(c=>c.Id!=obstacle),"Parked worker already visible");
                 Order(blocked,seat,Maneuver.SiteWorks,0,far.X,far.Y);
                 int trip=blocked.ShopDriveTicks(seat);
-                Require(trip>=DriveTicks(cfg,source,far),"Shop path shorter than the direct sweep");
+                Require(trip>=DriveTicks(shortSight,departure,far),"Shop path shorter than the direct sweep");
                 Advance(blocked,trip);
                 var held=blocked.View(seat).HomeWorks;
                 double gap=held.Footprint(seat,first.Own).Distance(tx,ty);
                 int wall=board.Scale.Wall(Hull.Worker);
-                Require(held.Phase==SitePhase.Moving && held.Point(board,seat)!=source &&
-                    (held.TargetX,held.TargetY)==far && gap>wall && gap<=wall+cfg.WorksSpeed/Duel.Rate+2,
+                Require(held.Phase==SitePhase.Moving && held.Point(board,seat)!=departure &&
+                    (held.TargetX,held.TargetY)==far && gap>wall && gap<=wall+shortSight.WorksSpeed/Duel.Rate+2,
                     $"Folded shop lost the order or missed physical contact, gap {gap}");
                 blocked.StageFarDeparture(obstacle);
                 Until(blocked,trip,()=>blocked.View(seat).HomeWorks.Phase==SitePhase.Cold,"Drive did not resume");
@@ -168,13 +173,16 @@ namespace Crossing
                 var original=cu.View(seat);
                 int worker=Own(cu,seat,Hull.Worker).Id;
                 var ground=original.Layout;
+                // Fixture selection needs a physically clear foundation.
+                // The seat sketch can conceal ore until the crew reaches the door.
+                var occupied=cu.OccupiedFixtureGround;
                 var plant=ground.Scale.Get("CU-Plant");
-                var target=OpenStrip(ground,plant.HalfY+CampusReport.StandOff,plant.HalfX,
+                var target=OpenStrip(occupied,plant.HalfY+CampusReport.StandOff,plant.HalfX,
                     anchor:ground.Pad(original.HomePad),accept:(x,y)=>
                 {
                     var lot=CampusReport.Proposed(seat,original.Own,x,y,false,scale:ground.Scale);
                     var face=CampusReport.DoorAt(ground,original.Own,x,y);
-                    return ground.Fits(lot) && cu.IndustrialFootprintClear(lot) &&
+                    return occupied.Fits(lot) && cu.IndustrialFootprintClear(lot) &&
                         cu.OpenProjectStand(Hull.Worker,x,y) && cu.OpenForStage(worker,face.X,face.Y);
                 });
                 var buy=new Directive(Maneuver.SiteWorks,worker,target.X,target.Y);
@@ -192,6 +200,8 @@ namespace Crossing
                     "Cancelled plant paid twice");
                 var work=pending.HomeWorks.Door(pending.Layout,seat);
                 cu.StageReach(worker,work);
+                string retry=CampusReport.Preview(cu.View(seat),worker,target.X,target.Y);
+                Require(retry=="",$"Plant retry preview changed at {target} on {ground.Code} seat {seat}: {retry}");
                 Require(cu.Apply(seat,buy),"Plant second attempt");
                 int blocker=cu.CivicFixture(rival,Hull.Worker,target.X,target.Y);
                 cu.Step();

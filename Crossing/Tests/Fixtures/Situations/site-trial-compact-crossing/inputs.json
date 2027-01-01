@@ -1,0 +1,57 @@
+{
+  "Survey": 6527992412578173106,
+  "Patrol": 16,
+  "StandX": 547000,
+  "StandY": -1231850,
+  "TowerX": 547000,
+  "TowerY": -1239000,
+  "Lanes": [
+    {
+      "Seat": 0,
+      "Actor": 15,
+      "Name": "deck-6",
+      "X": 29181,
+      "Y": -300819
+    },
+    {
+      "Seat": 0,
+      "Actor": 17,
+      "Name": "deck-10",
+      "X": 83181,
+      "Y": -204819
+    },
+    {
+      "Seat": 0,
+      "Actor": 19,
+      "Name": "prospect",
+      "X": 612999,
+      "Y": -941001
+    },
+    {
+      "Seat": 1,
+      "Actor": 16,
+      "Name": "deck-13",
+      "X": 292819,
+      "Y": -856819
+    },
+    {
+      "Seat": 1,
+      "Actor": 18,
+      "Name": "deck-14",
+      "X": 271181,
+      "Y": -606819
+    },
+    {
+      "Seat": 1,
+      "Actor": 20,
+      "Name": "prospect",
+      "X": 612999,
+      "Y": -941001
+    }
+  ],
+  "Prospects": [
+    52,
+    52
+  ],
+  "AfterOrder": "B0525B3F991559E64C4001659232A5AF5937547E876108441BC5B72EB2A0AB1A"
+}

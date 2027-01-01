@@ -223,9 +223,10 @@ internal static partial class Checks
         };
         if (probes!=null)
         {
-            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks).ToArray();
+            var regular=probes.Where(p=>p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks && p!=DuelChecks.SiteTrial).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
             var branches = ParameterizedCases(suite)
+                .Concat(probes.Contains((Action)DuelChecks.SiteTrial) ? SiteCases : Array.Empty<Family>())
                 .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>()).ToArray();
             if (branches.Any(expected => !families.Contains(expected)))
                 throw new InvalidDataException("A case lost or exchanged its seat, source or transition.");
@@ -289,6 +290,13 @@ internal static partial class Checks
             }
             if (suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED")
             {
+                if (suite == "RIDGE_MANAGED")
+                {
+                    var trialCase = SiteCases[0];
+                    Reject(suite, cases.Where(c => c != trialCase).ToArray());
+                    Reject(suite, cases.Select(c => c == trialCase ? c with { Test = SiteCases[1].Test } : c).ToArray());
+                    Reject(suite, cases.Select(c => c == trialCase ? c with { Owner = null } : c).ToArray());
+                }
                 var assigned = cases.Single(c => c.Name == "DuelChecks.StandingChecks.SurveyedThreatAssigned");
                 var reversed = cases.Single(c => c.Name == "DuelChecks.StandingChecks.SurveyedThreatReversed");
                 Reject(suite, cases.Where(c => c != assigned).ToArray());

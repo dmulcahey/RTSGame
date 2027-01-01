@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "site-held-reservation",
+  "selector": "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held",
+  "seed": 68231,
+  "through": 1,
+  "applied": 2,
+  "archiveSha256": "053F4CA9FC35D93DD673B82E27702AF4ABE934DAFDF47C72C5BF68B1BA878BF4"
+}

@@ -377,6 +377,12 @@
       "standing-unknown-carrier",
       "standing-service-reserve"
     ],
+    "RIDGE_FOCUS.DuelChecks.SiteTrial": [
+      "site-trial-compact-crossing",
+      "site-haul-frontage",
+      "site-displaced-pickup",
+      "site-held-reservation"
+    ],
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
       "doctrine-funded-0-1"
     ],
@@ -413,6 +419,18 @@
       "works-recovery-normal-seat-1",
       "works-recovery-reversed-seat-0",
       "works-recovery-reversed-seat-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.CompactCrossing": [
+      "site-trial-compact-crossing"
+    ],
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.DisplacedPickup": [
+      "site-displaced-pickup"
+    ],
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held": [
+      "site-held-reservation"
+    ],
+    "RIDGE_MANAGED.DuelChecks.SiteTrial.HaulFrontage": [
+      "site-haul-frontage"
     ],
     "RIDGE_MANAGED.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"
@@ -1159,6 +1177,12 @@
     ],
     "SIGHT_SHOT.SightShot": [
       "sight-shot-approach"
+    ],
+    "SITING.DuelChecks.SiteTrial": [
+      "site-trial-compact-crossing",
+      "site-haul-frontage",
+      "site-displaced-pickup",
+      "site-held-reservation"
     ],
     "STANDARD.DuelChecks.CheckAllDoctrines": [
       "doctrine-funded-0-1",

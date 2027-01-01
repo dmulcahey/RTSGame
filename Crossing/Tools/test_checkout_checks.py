@@ -222,7 +222,7 @@ class Dispatch(unittest.TestCase):
                                                      ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 103}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 116, "RIDGE_ROLES": 103}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
@@ -1037,13 +1037,14 @@ class Dispatch(unittest.TestCase):
         coverage = checkout.managed_dispatch_coverage(catalogue, items, [])
         routes = coverage["routes"]
         direct = "RIDGE_MANAGED.DuelChecks.SiteTrial"
+        leaf = direct + ".CompactCrossing"
         aggregates = ("SITING.DuelChecks.SiteTrial", "RIDGE_FOCUS.DuelChecks.SiteTrial",
                       "RIDGE_FOCUS.DuelChecks.ReachChecks")
 
         def owner(key):
             return routes["case:public/" + key.replace(".", "/", 1)]
 
-        saved = {key: ("named-situation",) for key in (direct, *aggregates)}
+        saved = {key: ("named-situation",) for key in (leaf, *aggregates)}
         wrong = ("SITING.DuelChecks.ReachChecks", "BOARD_LIBRARY.DuelChecks.CarryingChecks",
                  "ridge_focus.DuelChecks.SiteTrial")
         saved.update({key: ("unclaimed",) for key in wrong})
@@ -1053,14 +1054,27 @@ class Dispatch(unittest.TestCase):
         before = deepcopy(coverage)
         checkout.attach_saved_situations(coverage, saved, sources, {path: "c" * 64})
 
-        self.assertEqual(owner(direct)["cataloguedSelectors"], [direct])
+        self.assertIn(leaf, owner(direct)["cataloguedSelectors"])
+        self.assertNotIn(direct, owner(direct)["cataloguedSelectors"])
+        deployments = [f"FreeDeployment.{board}.{economy}.{stock}{partition}"
+                       for board in ("Wide", "Compact")
+                       for economy in ("Standard", "Expanded")
+                       for stock in ("Normal", "Rich")
+                       for partition in ((".0", ".1", ".2", ".3")
+                                         if (board, economy) == ("Compact", "Expanded") else ("",))]
+        expected = ["CompactCrossing", "HaulFrontage", "DisplacedPickup", *deployments,
+                    "PaidDeploymentLots", "AutonomousSites", "FreeReservations.0", "FreeMemory.0",
+                    "FreeReservations.1", "FreeMemory.1", "FreeReservations.Held",
+                    "FreeSupply", "FreeBankChecks", "FreeCampus", "TerrainOccupancy"]
+        self.assertCountEqual(owner(direct)["cataloguedSelectors"], [direct + "." + name for name in expected])
         self.assertNotIn("cataloguedAggregateOwner", owner(direct))
         for key in aggregates:
             self.assertEqual(owner(key)["cataloguedAggregateOwner"], key)
             self.assertEqual(owner(key)["cataloguedSelectors"], [])
-        for key in (direct, *aggregates):
-            self.assertEqual(owner(key)["savedSituations"], {key: ("named-situation",)})
-            self.assertEqual(owner(key)["scenarioInputs"], {key: {
+        for key in (leaf, *aggregates):
+            route = owner(direct if key == leaf else key)
+            self.assertEqual(route["savedSituations"], {key: ("named-situation",)})
+            self.assertEqual(route["scenarioInputs"], {key: {
                 "direct": {}, "savedSituationAuthors": {"named-situation": sources["named-situation"]}}})
         self.assertNotIn("savedSituations", owner(wrong[1]))
         self.assertEqual(coverage["savedSituationSelectorsWithoutCataloguedBinding"], sorted(wrong))

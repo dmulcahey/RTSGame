@@ -600,6 +600,28 @@ namespace Crossing
                     "Actual repeated admission step boundary", markerCapture:true));
                 recipes.Add("framework-after-admission", DefineTimeline<ScenarioHarnessChecks.PreparationFrameworkOutputs>("framework-after-admission",
                     "After actual admission assertion", markerCapture:true));
+                recipes.Add(DuelChecks.SiteHeldReservationRecipe, Define(
+                    () => AuthorRecordedCut<DuelChecks.SiteHeldReservationInputs>(DuelChecks.SiteHeldReservationRecipe,
+                        "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held", DuelChecks.PrepareSiteHeldReservation),
+                    "Both commitments recorded before paid depot work loses its first reserved approach.",
+                    DuelChecks.AtSiteHeldReservationCut, historyInputs:2,
+                    verifyHistory: (_, cut) => RecordedCut(DuelChecks.SiteHeldReservationRecipe,
+                        "RIDGE_MANAGED.DuelChecks.SiteTrial.FreeReservations.Held", cut)));
+                recipes.Add(DuelChecks.SiteTrialCrossingRecipe, Define(AuthorSiteTrialCrossing,
+                    "Before the original Patrol approaches the compact crossing tower",
+                    DuelChecks.AtSiteTrialCrossingCut, historyInputs: 0,
+                    verifyTypedHistory: (game, cut, values) =>
+                        VerifySiteSource(DuelChecks.SiteTrialCrossingRecipe, game, cut, values)));
+                recipes.Add(DuelChecks.HaulFrontageRecipe, Define(AuthorHaulFrontage,
+                    "Before the original first delivery, refused overlap and paid tower",
+                    DuelChecks.AtHaulFrontageCut, historyInputs: 0,
+                    verifyTypedHistory: (game, cut, values) =>
+                        VerifySiteSource(DuelChecks.HaulFrontageRecipe, game, cut, values)));
+                recipes.Add(DuelChecks.DisplacedPickupRecipe, Define(AuthorDisplacedPickup,
+                    "Before an occupied pickup is displaced and a loaded return must find another face",
+                    DuelChecks.AtDisplacedPickupCut, historyInputs: 0,
+                    verifyTypedHistory: (game, cut, values) =>
+                        VerifySiteSource(DuelChecks.DisplacedPickupRecipe, game, cut, values)));
                 recipes.Add(DuelChecks.HarvestEightRetargetRecipe, Define(AuthorHarvestRetarget,
                     "Eight-seat Watch before the first pursuit and paid harvest orders",
                     DuelChecks.AtHarvestRetargetCut, historyInputs: 0, verifyTypedHistory: VerifyHarvestRetarget));
@@ -640,6 +662,27 @@ namespace Crossing
                 return recipes;
             }
 
+            private static (Duel Game, DuelChecks.SiteTrialCrossingInputs Inputs) AuthorSiteTrialCrossing()
+            {
+                var history = RecordedMatch.Read(RecordedSource(DuelChecks.SiteTrialCrossingRecipe).Bytes);
+                history.Verify();
+                return DuelChecks.PrepareSiteTrialCrossing(history);
+            }
+
+            private static (Duel Game, DuelChecks.HaulFrontageInputs Inputs) AuthorHaulFrontage()
+            {
+                var history = RecordedMatch.Read(RecordedSource(DuelChecks.HaulFrontageRecipe).Bytes);
+                history.Verify();
+                return DuelChecks.PrepareHaulFrontage(history);
+            }
+
+            private static (Duel Game, DuelChecks.DisplacedPickupInputs Inputs) AuthorDisplacedPickup()
+            {
+                var history = RecordedMatch.Read(RecordedSource(DuelChecks.DisplacedPickupRecipe).Bytes);
+                history.Verify();
+                return DuelChecks.PrepareDisplacedPickup(history);
+            }
+
             private static (byte[] Bytes, string Entry) RecordedSource(string id)
             {
                 var folder = new DirectoryInfo(Path.GetFullPath(Path.Combine("Tests", "Fixtures", "Scenarios", id)));
@@ -651,6 +694,21 @@ namespace Crossing
                     throw new InvalidDataException("Incomplete or unlisted simulator source.");
                 return (Read(Path.Combine(folder.FullName, "original.rcm"), RecordedMatch.FileLimit),
                     Text(Read(Path.Combine(folder.FullName, "source.json"), 1 << 20)));
+            }
+
+            // A seed and public survey do not determine hidden geology. Bind both
+            // the exact recorded opening (including observations) and the typed
+            // itinerary to the original draw before the first gameplay mutation.
+            private static void VerifySiteSource(string id, Duel game, RecordedMatch cut, object values)
+            {
+                var (bytes, entry) = RecordedSource(id);
+                if (entry != Json(new {
+                    format = 1, origin = "simulator-generated", recipe = id,
+                    selector = "RIDGE_MANAGED.DuelChecks.SiteTrial", seed = cut.Seed, draw = game.StartDraw,
+                    archiveSha256 = Hash(bytes), openingSha256 = Hash(cut.Encode()),
+                    itinerarySha256 = Hash(Details(ResolveRecipe(id), values))
+                }))
+                    throw new InvalidDataException("Site-trial recording, opening or itinerary differs from the original.");
             }
 
             private static (Duel Game, DuelChecks.FactionScoutLookoutInputs Inputs) AuthorScoutLookout(RecordedMatch history)

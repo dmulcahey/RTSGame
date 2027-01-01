@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "site-trial-compact-crossing",
+  "selector": "RIDGE_MANAGED.DuelChecks.SiteTrial",
+  "seed": 615,
+  "draw": 32,
+  "archiveSha256": "903FB1FB45D0069C228F8C243E1ED12F0525DAE1D4BB307455E79FAF76D1C2C1",
+  "openingSha256": "D81BDC918F7D45CB13BA89F5347F7CB6BB628752992D3F10751FFC56865CB160",
+  "itinerarySha256": "D3049D4E31FF0E2D8B0AD5CCE13BAF31CB478C552C3AAA6539033CE916A50FEC"
+}

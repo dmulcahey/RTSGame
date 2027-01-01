@@ -7,6 +7,19 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        // Test public support at a hypothetical position without consulting
+        // the match's mineral table or changing any placement.
+        internal (int X,int Y)? OpportunityPickup(int node,int x,int y)
+        {
+            var chart=Survey;
+            if(!chart.DepositFits(node,x,y,default)) return null;
+            var kind=chart.DepositClass(node);
+            return chart.SurveyPickup((kind.Seat,kind.Type,x,y),SlotCount/2,node);
+        }
+    }
+
     public static partial class DuelChecks
     {
         private static void CheckOpeningCrew(DuelView v,string label)
@@ -691,38 +704,307 @@ namespace Crossing
             return null;
         }
 
-        private static void OpportunityJourney(RidgeMap survey,int draw,bool travel,string label,bool crossing=false) =>
-            OpportunityJourney(Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
-                survey:survey,deployments:draw),travel,label,crossing);
+        private sealed record CrossingOpportunity((int X,int Y) Tower,
+            List<(int seat,int id,string name,(int X,int Y) target)> Lanes,int[] Prospects,int[] ExpectedAlloy);
 
-        private static void OpportunityJourney(Duel game,bool travel,string label,bool crossing=false)
+        private static bool TryOpportunityLanes(DuelView v,
+            List<(int seat,int id,string name,(int X,int Y) target)> lanes,out int prospect,out string refusal)
         {
+            int seat=v.Seat;
+            var m=v.Layout;
+            prospect=-1;
+            var patrols=v.Units.Where(u=>u.Kind==Hull.Patrol && u.Seat==seat).OrderBy(u=>u.Id).ToArray();
+            if(patrols.Length<3)
+            {
+                refusal="fewer than three opening Patrols";
+                return false;
+            }
+            bool CanVisit(Contact unit,(int X,int Y) p)=>RidgeConvoy.Fits(m,unit.Kind,p.X,p.Y) &&
+                (At(unit,p) || Duel.FieldRoute(unit.X,unit.Y,p.X,p.Y,m,unit.Kind)!=null);
+
+            // Price each real approach from the occupied start, with
+            // either landing eligible. A public deck is not guaranteed.
+            var openings=Enumerable.Range(0,m.SpanCount).Where(i=>m.PublicSpan(i) && m.Open(i))
+                .SelectMany(i=>new[]{(Id:i,Point:m.Approach(i,0)),(Id:i,Point:m.Approach(i,1))})
+                .ToArray();
+            var selected=new HashSet<int>();
+            var targets=new HashSet<(int X,int Y)>();
+            foreach(var patrol in patrols.Take(2))
+            {
+                bool Usable((int X,int Y) p)=>!targets.Contains(p) && !At(patrol,p) &&
+                    CanVisit(patrol,p);
+                var linked=openings.Where(a=>!selected.Contains(a.Id))
+                    .OrderBy(a=>Battlefield.Length(patrol.X-a.Point.X,patrol.Y-a.Point.Y))
+                    .Where(a=>Usable(a.Point)).Take(1).ToArray();
+                if(linked.Length>0)
+                {
+                    var end=linked[0];
+                    targets.Add(end.Point);
+                    selected.Add(end.Id);
+                    lanes.Add((seat,patrol.Id,$"deck-{end.Id}",end.Point));
+                    continue;
+                }
+                // Explore another inland approach when no additional
+                // opening is usable. Keep this distinct in the receipt.
+                var inland=m.MainlandSites(v.HomePad)
+                    .Where(p=>!RidgeVision.Current(v,p.X,p.Y) && Usable(p))
+                    .Select(p=>((int X,int Y)?)p).FirstOrDefault();
+                if(inland is not { } point)
+                {
+                    refusal=$"Patrol {patrol.Id} has no further crossing or unseen inland approach";
+                    return false;
+                }
+                targets.Add(point);
+                lanes.Add((seat,patrol.Id,"inland",point));
+            }
+            // Start with an unseen alloy indication. No exact resource
+            // location is available until the patrol actually surveys it.
+            var prospectsHere=Enumerable.Range(0,m.DrySites)
+                .Where(i=>v.TryProspect(i,out _) && !v.KnownSeam(i) && m.DepositClass(i).Type==3)
+                .Select(i=>(Id:i,Goal:Duel.ChartTarget(v,i))).Where(p=>p.Goal.HasValue)
+                .Select(p=>(p.Id,Goal:p.Goal!.Value))
+                .Where(p=>!targets.Contains(p.Goal) && !RidgeVision.Current(v,p.Goal.X,p.Goal.Y))
+                .OrderByDescending(p=>m.Grade(p.Goal.X,p.Goal.Y))
+                .ThenBy(p=>Battlefield.Length(patrols[2].X-p.Goal.X,patrols[2].Y-p.Goal.Y));
+            var reachable=prospectsHere.Where(p=>CanVisit(patrols[2],p.Goal)).Take(1).ToArray();
+            if(reachable.Length==0)
+            {
+                refusal=$"Patrol {patrols[2].Id} has no verified route to an unseen alloy indication";
+                return false;
+            }
+            var high=reachable[0];
+            prospect=high.Id;
+            lanes.Add((seat,patrols[2].Id,"prospect",high.Goal));
+            refusal="";
+            return true;
+        }
+
+        private static Contact[] OpportunityTraffic(DuelView view,Contact patrol) =>
+            view.Units.Where(u=>u.Id!=patrol.Id && u.Health>0 && RidgeStats.Mobile(u.Kind) &&
+                !RidgeStats.Marine(u.Kind)).ToArray();
+
+        private static bool OpportunityOccupied(DuelView view,Contact patrol,Contact[] traffic,(int X,int Y) point) =>
+            traffic.Any(u=>Duel.TargetOverlap(patrol.Kind,point.X,point.Y,u.Kind,u.X,u.Y,view.Layout.Scale) ||
+                u.HasOwnerFacts && u.State==Work.Move &&
+                Duel.TargetOverlap(patrol.Kind,point.X,point.Y,u.Kind,u.TargetX,u.TargetY,view.Layout.Scale));
+
+        private static (int Node,(int X,int Y) Point)? OtherHighOpportunity(DuelView view,Contact patrol,
+            HashSet<int> tried)
+        {
+            var map=view.Layout;
+            var traffic=OpportunityTraffic(view,patrol);
+            var sensor=RidgeAdvance.Observe(view,patrol);
+            const int half=DuelView.ProspectHalfWidth,pitch=2*RidgeExploration.Cell;
+            var cells=Enumerable.Range(0,2*half/pitch);
+            var local=map.Homelands.ToArray().Where(pad=>map.MainlandAccess(pad,patrol.X,patrol.Y)).ToArray();
+            bool Local((int X,int Y) p)=>local.Any(pad=>map.MainlandAccess(pad,p.X,p.Y));
+            var plans=new List<(int Id,(int X,int Y) Point,bool Local,double Service,double Coverage,int Grade,double Distance)>();
+            for(int node=0;node<map.DrySites;node++)
+            {
+                if(tried.Contains(node) || view.KnownSeam(node) || map.DepositClass(node).Type!=3 ||
+                    !view.TryProspect(node,out var area)) continue;
+                var points=(from row in cells from col in cells
+                    let p=(X:area.X-half+1+pitch/2+col*pitch,Y:area.Y-half+1+pitch/2+row*pitch)
+                    where map.Contains(p.X,p.Y) && view.ProspectArea(p.X,p.Y)==area
+                    select p).ToArray();
+                var placements=points.Select(p=>(Point:p,Face:map.OpportunityPickup(node,p.X,p.Y)))
+                    .Where(q=>q.Face.HasValue).Select(q=>
+                    {
+                        var face=q.Face!.Value;
+                        return (q.Point,Face:face,Served:map.Grade(face.X,face.Y)>=RidgeMap.ShelfRise &&
+                            RidgeConvoy.Fits(map,patrol.Kind,face.X,face.Y));
+                    }).ToArray();
+                if(placements.Length==0 || !placements.Any(q=>q.Served)) continue;
+                double service=(double)placements.Count(q=>q.Served && Local(q.Face))/placements.Length;
+                var outlook=(from p in points.Concat(placements.Where(q=>q.Served).Select(q=>q.Face)).Distinct()
+                    let grade=map.SupportGrade(p.X,p.Y)
+                    where grade>=RidgeMap.ShelfRise &&
+                        !OpportunityOccupied(view,patrol,traffic,p) && RidgeConvoy.Fits(map,patrol.Kind,p.X,p.Y)
+                    let eye=new RidgeVision.Source(patrol.Id,p.X,p.Y,sensor)
+                    let coverage=(double)placements.Count(q=>q.Served && eye.Covers(view,q.Point.X,q.Point.Y))/placements.Length
+                    where coverage>0
+                    let present=Local(p)
+                    let distance=Battlefield.Length(p.X-patrol.X,p.Y-patrol.Y)
+                    orderby present descending, coverage descending, grade descending, distance
+                    select (Id:node,Point:p,Local:present,Service:service,Coverage:coverage,Grade:grade,Distance:distance)).Take(1);
+                plans.AddRange(outlook);
+            }
+            (int Node,(int X,int Y) Point)? best=null;
+            double shortest=double.PositiveInfinity;
+            foreach(var plan in plans.OrderByDescending(p=>p.Local).ThenByDescending(p=>p.Service)
+                .ThenByDescending(p=>p.Coverage).ThenBy(p=>p.Distance).ThenByDescending(p=>p.Grade).Take(3))
+            {
+                if(plan.Distance>=shortest) continue;
+                var p=plan.Point;
+                double length=plan.Distance;
+                if(!At(patrol,p) && !RidgeConvoy.Clear(map,patrol.Kind,patrol.X,patrol.Y,p.X,p.Y))
+                {
+                    var route=Duel.FieldRoute(patrol.X,patrol.Y,p.X,p.Y,map,patrol.Kind);
+                    if(route==null) continue;
+                    length=RidgeStanding.RouteLength(patrol.X,patrol.Y,route);
+                }
+                if(length>=shortest) continue;
+                shortest=length;
+                best=(plan.Id,p);
+            }
+            return best;
+        }
+
+        private static (int X,int Y)? NextOpportunitySurvey(DuelView view,Contact patrol,int node,
+            HashSet<(int X,int Y)> visited,HashSet<(int X,int Y)> observed,Queue<(int X,int Y)> route,
+            HashSet<(int X,int Y)> refused,Dictionary<(int X,int Y),Battlefield.RouteResolution> upland,
+            bool allowDistantRoad)
+        {
+            if(!view.TryProspect(node,out var area)) return null;
+            var map=view.Layout;
+            const int cell=RidgeExploration.Cell,half=DuelView.ProspectHalfWidth;
+            var traffic=OpportunityTraffic(view,patrol);
+            (bool East,bool North) Quarter((int X,int Y) p) => (p.X>=area.X,p.Y>=area.Y);
+            var surveyedQuarters=visited.Select(Quarter).ToHashSet();
+            // Interior tiles are [center-half+1, center+half]. At a clipped
+            // boundary, keep only points owned by the map's actual public tile.
+            IEnumerable<(int X,int Y)> Grid(int pitch,int fringe)
+            {
+                var samples=Enumerable.Range(-fringe,2*half/pitch+2*fringe);
+                return from row in samples
+                       from column in samples
+                       let point=(X:area.X-half+1+pitch/2+column*pitch,Y:area.Y-half+1+pitch/2+row*pitch)
+                       where map.Contains(point.X,point.Y)
+                       select point;
+            }
+            double Distance((int X,int Y) p) => Battlefield.Length(p.X-patrol.X,p.Y-patrol.Y);
+            bool InTile((int X,int Y) p) => view.ProspectArea(p.X,p.Y)==area;
+            bool Available((int X,int Y) p) => !visited.Contains(p) && !refused.Contains(p) &&
+                !OpportunityOccupied(view,patrol,traffic,p);
+            bool Clear((int X,int Y) from,(int X,int Y) to) =>
+                !traffic.Any(u=>RidgeFleet.Obstructs(u.X,u.Y,from.X,from.Y,to.X,to.Y,map.Scale.Gap(patrol.Kind,u.Kind))) &&
+                RidgeConvoy.Clear(map,patrol.Kind,from.X,from.Y,to.X,to.Y);
+            var origin=(patrol.X,patrol.Y);
+            bool Direct((int X,int Y) p) => Clear(origin,p);
+
+            // A reached cell and a patch searched by the Patrol's optics are
+            // distinct. Find an actual lookout over a different part of the
+            // same indication, even if it requires stepping around its edge.
+            var sensor=RidgeAdvance.Observe(view,patrol);
+            var eye=new RidgeVision.Source(patrol.Id,patrol.X,patrol.Y,sensor);
+            var missing=Grid(cell,0).Where(InTile).Where(p=>!observed.Contains(p)).ToArray();
+            foreach(var p in missing)
+                if(eye.Covers(view,p.X,p.Y)) observed.Add(p);
+            missing=missing.Where(p=>!observed.Contains(p)).ToArray();
+            RidgeVision.Source Lookout((int X,int Y) p) => new(patrol.Id,p.X,p.Y,sensor);
+            if(route.Count>0)
+            {
+                if(Direct(route.Peek())) return route.Dequeue();
+                route.Clear();
+            }
+            if(missing.Length>0)
+            {
+                var lookouts=Grid(4*cell,2).Where(p=>Available(p) && RidgeConvoy.Fits(map,patrol.Kind,p.X,p.Y))
+                    .Select(p=>(Point:p,Eye:Lookout(p)))
+                    .Select(p=>(p.Point,Gain:missing.Count(q=>p.Eye.Covers(view,q.X,q.Y)))).Where(p=>p.Gain>0)
+                    .OrderByDescending(p=>p.Gain).ThenBy(p=>Distance(p.Point)).ToArray();
+                foreach(var lookout in lookouts)
+                    if(Direct(lookout.Point)) return lookout.Point;
+                // Search connected stands with bounded, hull-clear steps.
+                // A lookout can require a detour around the escarpment and
+                // a narrow approach can fall between the coarse samples.
+                var steps=new[]{(cell,0),(-cell,0),(0,cell),(0,-cell),
+                    (cell,cell),(cell,-cell),(-cell,cell),(-cell,-cell)};
+                var pending=new Queue<(int X,int Y)>();
+                var previous=new Dictionary<(int X,int Y),(int X,int Y)> { [origin]=origin };
+                pending.Enqueue(origin);
+                const int reach=4*half;
+                while(pending.TryDequeue(out var from))
+                {
+                    var lookout=Lookout(from);
+                    if(from!=origin && Available(from) && missing.Any(p=>lookout.Covers(view,p.X,p.Y)))
+                    {
+                        var turns=new Stack<(int X,int Y)>();
+                        for(var p=from;p!=origin;p=previous[p]) turns.Push(p);
+                        var start=origin;
+                        var end=turns.Pop();
+                        while(turns.TryPop(out var p))
+                        {
+                            if(!Clear(start,p)) { route.Enqueue(end); start=end; }
+                            end=p;
+                        }
+                        route.Enqueue(end);
+                        return route.Dequeue();
+                    }
+                    foreach(var (dx,dy) in steps)
+                    {
+                        var next=(X:from.X+dx,Y:from.Y+dy);
+                        if(Math.Abs(next.X-area.X)>reach || Math.Abs(next.Y-area.Y)>reach ||
+                            !map.Contains(next.X,next.Y) || refused.Contains(next) ||
+                            previous.ContainsKey(next) || !Clear(from,next)) continue;
+                        previous.Add(next,from);
+                        pending.Enqueue(next);
+                    }
+                }
+
+                if(!allowDistantRoad) return null;
+                // A nearby lower bench can be physically separated from the
+                // mineral shelf. Use public relief to choose a high lookout,
+                // then let the ordinary directed resolver find an approach
+                // beyond the local search window. Keep attempts per Patrol
+                // bounded and distinguish incomplete work from no route.
+                const int roadLimit=3;
+                var upper=missing.OrderByDescending(p=>map.SupportGrade(p.X,p.Y)).Take(16).ToArray();
+                int shelf=map.SupportGrade(upper[0].X,upper[0].Y);
+                var roads=Grid(cell,6).Where(p=>Available(p) && !upland.ContainsKey(p) &&
+                        map.SupportGrade(p.X,p.Y)>=shelf-RidgeMap.ShelfRise &&
+                        RidgeConvoy.Fits(map,patrol.Kind,p.X,p.Y))
+                    .Select(p=>(Point:p,Eye:Lookout(p)))
+                    .Select(p=>(p.Point,Gain:upper.Count(q=>p.Eye.Covers(view,q.X,q.Y))))
+                    .Where(p=>p.Gain>0)
+                    .OrderByDescending(p=>map.MainlandAccess(view.HomePad,p.Point.X,p.Point.Y))
+                    .ThenByDescending(p=>p.Gain).ThenBy(p=>Distance(p.Point))
+                    .DistinctBy(p=>(p.Point.X/(4*cell),p.Point.Y/(4*cell)));
+                foreach(var road in roads.Take(roadLimit-upland.Count))
+                {
+                    var p=road.Point;
+                    var leg=RidgeConvoy.PlanLeg(null,map,patrol.Kind,origin.X,origin.Y,p.X,p.Y);
+                    upland.Add(p,leg.Resolution);
+                    if(leg.Resolution==Battlefield.RouteResolution.Found) return p;
+                }
+                return null;
+            }
+            foreach(var p in Grid(cell,0).Where(InTile).Where(Available)
+                .OrderBy(p=>surveyedQuarters.Contains(Quarter(p)))
+                .ThenBy(p=>view.Exploration?.Explored(p.X,p.Y)==true).ThenBy(Distance))
+                if(Direct(p)) return p;
+            return null;
+        }
+
+        private static void OpportunityJourney(Duel game,bool travel,string label,CrossingOpportunity? prepared=null)
+        {
+            bool crossing=prepared!=null;
             var initial=new[]{game.View(0),game.View(1)};
             var loaded=new int[initial.Length];
             var paid=new int[initial.Length];
             var credit=new int[initial.Length];
             var built=new int[initial.Length];
+            var seated=new int[initial.Length];
+            var foundations=new int[initial.Length];
             var sites=new (int X,int Y)[initial.Length];
             var grades=new int[initial.Length];
             var bonus=new int[initial.Length];
             var seen=new int[initial.Length];
-            var lanes=new System.Collections.Generic.List<(int seat,int id,string name,(int X,int Y) target)>();
-            var prospects=new int[initial.Length];
+            var lanes=prepared?.Lanes.ToList()??new List<(int seat,int id,string name,(int X,int Y) target)>();
+            var prospects=prepared?.Prospects.ToArray()??new int[initial.Length];
+            var attemptedProspects=new HashSet<int>?[initial.Length];
+            var searched=new HashSet<(int X,int Y)>?[initial.Length];
+            var observedSearch=new HashSet<(int X,int Y)>?[initial.Length];
+            var blockedSearch=new HashSet<(int X,int Y)>?[initial.Length];
+            var firstProspectReached=new bool[initial.Length];
+            var selectedAlloy=new int?[initial.Length];
+            var surveyRoutes=new Queue<(int X,int Y)>?[initial.Length];
+            var uplandRoutes=new Dictionary<(int X,int Y),Battlefield.RouteResolution>?[initial.Length];
             var buildLimit=new int[initial.Length];
+            var approachTicks=new int[initial.Length];
+            int towerTicks=game.Config.Duration(Hull.Tower),towerPrice=game.Config.Price(Hull.Tower);
             int budget=0;
-            if(crossing)
-            {
-                // Deliberate legal setup. Do not depend on an accidental
-                // intersection between a new road and an old fixture.
-                var v=initial[1];
-                var patrol=v.Units.Where(u=>u.Kind==Hull.Patrol).OrderBy(u=>u.Id).First();
-                var hq=RidgeHomestead.FoundingHQ(v,1)!;
-                sites[1]=OpportunityTower(v,hq,RidgeHomestead.OpeningId(1,SlotCount),patrol,out var stand)
-                    ?? throw new Exception($"No legal patrol and tower pairing on {v.Layout.Code}");
-                Scenario.Order(game,1,new Directive(Maneuver.FoundHome,patrol.Id,stand.X,stand.Y,flags:OrderFlags.Exact));
-                initial[1]=game.View(1);
-                Require(At(Actor(game,1,patrol.Id),stand),"Inexact guard deployment");
-            }
+            if(prepared!=null) sites[1]=prepared.Tower;
             for(int seat=0;seat<initial.Length;seat++)
             {
                 var v=initial[seat];
@@ -743,55 +1025,13 @@ namespace Crossing
                 var m=v.Layout;
                 int worker=RidgeHomestead.OpeningId(seat,1);
                 Order(game,seat,Maneuver.Gather,worker,HomeNode(v.HomePad));
-                buildLimit[seat]=OpeningLimit+game.Config.Duration(Hull.Tower);
+                buildLimit[seat]=OpeningLimit+towerTicks;
                 budget=Math.Max(budget,buildLimit[seat]);
                 if(!travel) continue;
-                var patrols=v.Units.Where(u=>u.Kind==Hull.Patrol && u.Seat==seat).OrderBy(u=>u.Id).ToArray();
-                bool CanVisit(Contact unit,(int X,int Y) p)=>RidgeConvoy.Fits(m,unit.Kind,p.X,p.Y) &&
-                    (At(unit,p) || Duel.FieldRoute(unit.X,unit.Y,p.X,p.Y,m,unit.Kind)!=null);
-
-                // Price each real approach from the occupied start, with
-                // either landing eligible. A public deck is not guaranteed.
-                var openings=Enumerable.Range(0,m.SpanCount).Where(i=>m.PublicSpan(i) && m.Open(i))
-                    .SelectMany(i=>new[]{(Id:i,Point:m.Approach(i,0)),(Id:i,Point:m.Approach(i,1))})
-                    .ToArray();
-                var selected=new HashSet<int>();
-                var targets=new HashSet<(int X,int Y)>();
-                foreach(var patrol in patrols.Take(2))
-                {
-                    bool Usable((int X,int Y) p)=>!targets.Contains(p) && !At(patrol,p) &&
-                        CanVisit(patrol,p);
-                    var linked=openings.Where(a=>!selected.Contains(a.Id))
-                        .OrderBy(a=>Battlefield.Length(patrol.X-a.Point.X,patrol.Y-a.Point.Y))
-                        .Where(a=>Usable(a.Point)).Take(1).ToArray();
-                    if(linked.Length>0)
-                    {
-                        var end=linked[0];
-                        targets.Add(end.Point);
-                        selected.Add(end.Id);
-                        lanes.Add((seat,patrol.Id,$"deck-{end.Id}",end.Point));
-                        continue;
-                    }
-                    // Explore another inland approach when no additional
-                    // opening is usable. Keep this distinct in the receipt.
-                    var point=m.MainlandSites(v.HomePad)
-                        .First(p=>!RidgeVision.Current(v,p.X,p.Y) && Usable(p));
-                    targets.Add(point);
-                    lanes.Add((seat,patrol.Id,"inland",point));
-                }
-                // Start with an unseen alloy indication. No exact resource
-                // location is available until the patrol actually surveys it.
-                var prospectsHere=Enumerable.Range(0,m.DrySites)
-                    .Where(i=>v.TryProspect(i,out _) && !v.KnownSeam(i) && m.DepositClass(i).Type==3)
-                    .Select(i=>(Id:i,Goal:Duel.ChartTarget(v,i))).Where(p=>p.Goal.HasValue)
-                    .Select(p=>(p.Id,Goal:p.Goal!.Value))
-                    .Where(p=>!targets.Contains(p.Goal) && !RidgeVision.Current(v,p.Goal.X,p.Goal.Y))
-                    .OrderByDescending(p=>m.Grade(p.Goal.X,p.Goal.Y))
-                    .ThenBy(p=>Battlefield.Length(patrols[2].X-p.Goal.X,patrols[2].Y-p.Goal.Y));
-                var high=prospectsHere.First(p=>CanVisit(patrols[2],p.Goal));
-                prospects[seat]=high.Id;
-                lanes.Add((seat,patrols[2].Id,"prospect",high.Goal));
-                Require(!game.SurveyedNorth(seat,high.Goal.X,high.Goal.Y),
+                if(!crossing && !TryOpportunityLanes(v,lanes,out prospects[seat],out string refusal))
+                    throw new InvalidOperationException($"{label} seat {seat} cannot exercise the travel case: {refusal}");
+                var high=lanes.Single(l=>l.seat==seat && l.name=="prospect").target;
+                Require(!game.SurveyedNorth(seat,high.X,high.Y),
                     $"Unexpected opening sight of high bench {seat}");
                 // Allow one full board width plus height for turns and traffic.
                 budget=Math.Max(budget,(m.Width+m.Height)*1000*Rate/v.Config.Speed(Hull.Patrol,v.Own));
@@ -800,15 +1040,30 @@ namespace Crossing
             int passing=crossing ? lanes.First(l=>l.seat==1).id : 0;
             int held=0,resumed=0;
             var metPatrol=new bool[lanes.Count];
+            var latestSurveyArrival=new int[initial.Length];
             // This measures unopposed marching, including indirect routes
             // that pass the far side of a crossing first. Hold fire by
             // ordinary order on each patrol. Keep hostile sight, collision,
             // the no-damage check and the exact private arrival reports.
             foreach(var lane in lanes)
                 Order(game,lane.seat,Maneuver.Stance,lane.id,(int)FirePolicy.Hold);
-            void March((int seat,int id,string name,(int X,int Y) target) lane) =>
+            void March((int seat,int id,string name,(int X,int Y) target) lane,bool followup=false)
+            {
                 Scenario.Order(game,lane.seat,new Directive(Maneuver.March,lane.id,lane.target.X,lane.target.Y,
                     flags:OrderFlags.Direct|OrderFlags.Exact));
+                if(!crossing || !followup) return;
+                var patrol=Actor(game,lane.seat,lane.id);
+                if(At(patrol,lane.target)) return;
+                var path=game.OrderedNorth(lane.id);
+                Require(path.Length>0 && path[^1]==lane.target && patrol.Speed>0,
+                    $"The accepted prospect order for {lane.id} has no exact travel path");
+                double length=RidgeStanding.RouteLength(patrol.X,patrol.Y,new Stack<(int X,int Y)>(path.Reverse()));
+                // One stride rounding and one ordinary avoidance interval
+                // per segment. Set the bound once, from the installed route.
+                int travel=checked((int)Math.Ceiling(length*Rate/patrol.Speed)+path.Length*(Rate+1));
+                latestSurveyArrival[lane.seat]=checked(game.Tick+travel);
+                budget=Math.Max(budget,latestSurveyArrival[lane.seat]);
+            }
             foreach(var lane in lanes)
                 if(!crossing || lane.id!=passing) March(lane);
             while(game.Tick<budget)
@@ -821,7 +1076,8 @@ namespace Crossing
                     int builder=RidgeHomestead.OpeningId(seat,SlotCount);
                     var v=game.View(seat);
                     var crew=v.ReportedContact(worker)!;
-                    if((paid[seat]==0 && game.Tick>OpeningLimit) || game.Tick>buildLimit[seat])
+                    if((paid[seat]==0 && game.Tick>OpeningLimit) ||
+                        (seated[seat]==0 && game.Tick>buildLimit[seat]))
                     {
                         var hand=Actor(game,seat,builder);
                         throw Scenario.Timeout(game,$"{label} seat {seat} load {loaded[seat]}, paid {paid[seat]}, " +
@@ -876,26 +1132,26 @@ namespace Crossing
                             RidgeSiting.WorkFaces(v.Layout,RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,
                                 lot.X,lot.Y)).Contains((assigned.TargetX,assigned.TargetY)),
                             $"Builder {builder} lacks a work face for {lot} on {label}");
-                        buildLimit[seat]+=checked(2*WorkLegTicks(game,seat,assigned));
+                        approachTicks[seat]=WorkLegTicks(game,seat,assigned);
+                        buildLimit[seat]+=checked(2*approachTicks[seat]);
                         budget=Math.Max(budget,buildLimit[seat]);
-                        Require(game.View(seat).Stock==v.Stock-v.Config.Price(Hull.Tower),"Incorrect tower charge");
+                        Require(game.View(seat).Stock==v.Stock-towerPrice,"Incorrect tower charge");
+                        continue;
                     }
-                    else if(v.Units.Any(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]) && u.BuildTicks==0 &&
-                        new RidgeSite(u).Foundation(v.Layout).Supported)) built[seat]=game.Tick;
-                    else if(crossing && seat==1 && resumed==0)
+
+                    var wall=v.Units.SingleOrDefault(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]));
+                    var foreman=v.ReportedContact(builder)!;
+                    if(crossing && seat==1 && resumed==0)
                     {
                         var patrol=v.ReportedContact(passing)!;
-                        var foreman=v.ReportedContact(builder)!;
                         var site=RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,sites[seat].X,sites[seat].Y);
-                        var wall=v.Units.SingleOrDefault(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]));
-                        int price=v.Config.Price(Hull.Tower);
                         // Observe the actual clearance independently of the siting predicate.
                         if(site.Distance(patrol.X,patrol.Y)<=v.Layout.Scale.Wall(patrol.Kind))
                         {
                             Require(wall==null,$"Foundation stranded passing patrol at tick {game.Tick}");
                             if(held==0 && foreman.RouteHeld && !Duel.IndustryOverlap(site,v,patrol))
                             {
-                                Require(foreman.Placement && foreman.FoundationId==0 && foreman.PaidAlloy==price &&
+                                Require(foreman.Placement && foreman.FoundationId==0 && foreman.PaidAlloy==towerPrice &&
                                     foreman.PlannedX==site.X && foreman.PlannedY==site.Y && RidgeSiting.InUse(v,site,builder),
                                     $"Waiting builder lost paid site or disclosed obstruction at tick {game.Tick}");
                                 held=game.Tick;
@@ -904,11 +1160,37 @@ namespace Crossing
                         }
                         else if(wall!=null)
                         {
-                            Require(held>0 && foreman.FoundationId==wall.Id && wall.PaidAlloy==price,
+                            Require(held>0 && foreman.FoundationId==wall.Id && wall.PaidAlloy==towerPrice,
                                 $"Tower did not resume from escrow after the patrol cleared at tick {game.Tick}");
                             resumed=game.Tick;
                         }
                     }
+                    if(wall==null)
+                    {
+                        Require(seated[seat]==0,$"Paid tower {foundations[seat]} disappeared before completing on seat {seat}");
+                        continue;
+                    }
+                    if(seated[seat]==0)
+                    {
+                        seated[seat]=game.Tick;
+                        foundations[seat]=wall.Id;
+                        budget=Math.Max(budget,checked(game.Tick+towerTicks-1));
+                    }
+                    // A physical foundation has earned its quoted work window.
+                    // Require progress on every tick rather than extend a deadline on retries.
+                    int remaining=towerTicks-(game.Tick-seated[seat]+1);
+                    Require(remaining>=0 && wall.Id==foundations[seat] && wall.BuildTicks==remaining,
+                        $"Paid tower {wall.Id} on seat {seat} did not advance at tick {game.Tick}: " +
+                        $"seated {seated[seat]}, remaining {wall.BuildTicks}, expected {remaining}");
+                    if(remaining==0)
+                    {
+                        Require(wall.Health==wall.Maximum && new RidgeSite(wall).Foundation(v.Layout).Supported,
+                            $"Paid tower {wall.Id} finished without full health or foundation support on seat {seat}");
+                        built[seat]=game.Tick;
+                    }
+                    else Require(wall.BuildTotal==towerTicks && wall.PaidAlloy==towerPrice &&
+                        foreman.FoundationId==wall.Id && foreman.WorkTicks==remaining,
+                        $"Paid tower {wall.Id} changed its quote, builder or work on seat {seat}");
                 }
                 for(int j=0;j<lanes.Count;j++)
                 {
@@ -918,29 +1200,113 @@ namespace Crossing
                     if(unit.Fire!=FirePolicy.Hold || unit.Health!=unit.Maximum || unit.AttackId>=0 || unit.FiringAt>=0)
                         throw new InvalidOperationException($"Contested probe {seat}/{name} at {unit.X}/{unit.Y} to {p} " +
                             $"tick {game.Tick} stance {unit.Fire} health {unit.Health}/{unit.Maximum} firing {unit.FiringAt}");
-                    if(At(unit,p))
+                    bool at=At(unit,p);
+                    bool blocked=!at && crossing && name=="prospect" && firstProspectReached[seat] &&
+                        game.Tick%Rate==0 && unit.State==Work.Blocked;
+                    if(!at && !blocked && crossing && (name=="prospect" || name=="alloy") &&
+                        latestSurveyArrival[seat]>0 && game.Tick>=latestSurveyArrival[seat])
+                        throw Scenario.Timeout(game,$"{label} seat {seat} exceeded its accepted {name} route window " +
+                            $"at ({unit.X}, {unit.Y}) toward {p} in {unit.State}");
+                    if(at || blocked)
                     {
                         var view=game.View(seat);
-                        Require(view.ReportedContact(id) is Contact contact && contact.Seat==seat && At(contact,p) &&
-                            RidgeVision.Current(view,p.X,p.Y) && game.SurveyedNorth(seat,p.X,p.Y),
-                            $"Arrival or private sight mismatch {seat} {name} at {p.X}/{p.Y}");
+                        if(at)
+                            Require(view.ReportedContact(id) is Contact contact && contact.Seat==seat && At(contact,p) &&
+                                RidgeVision.Current(view,p.X,p.Y) && game.SurveyedNorth(seat,p.X,p.Y),
+                                $"Arrival or private sight mismatch {seat} {name} at {p.X}/{p.Y}");
                         if(name=="prospect")
                         {
                             int node=prospects[seat];
-                            var known=view.Layout;
-                            Require(view.KnownSeam(node) && known.TrySite(node,out var ore) && ore.Type==3,
-                                $"{label} seat={seat} failed to discover high alloy {node} from {p}");
-                            var face=Enumerable.Range(0,SlotCount).Select(i=>known.PickupAt(node,i))
-                                .OrderByDescending(q=>known.Grade(q.X,q.Y))
-                                .First(q=>RidgeConvoy.Fits(known,unit.Kind,q.X,q.Y) && (At(unit,q) ||
-                                    Duel.FieldRoute(unit.X,unit.Y,q.X,q.Y,known,unit.Kind)!=null));
-                            grades[seat]=known.Grade(face.X,face.Y);
-                            lanes[j]=(seat,id,"alloy",face);
-                            if(!At(unit,face))
+                            var visited=searched[seat]??=new HashSet<(int X,int Y)>();
+                            var attempted=attemptedProspects[seat]??=new HashSet<int>();
+                            attempted.Add(node);
+                            var surveyRoute=surveyRoutes[seat]??=new Queue<(int X,int Y)>();
+                            var refused=blockedSearch[seat]??=new HashSet<(int X,int Y)>();
+                            if(blocked)
                             {
-                                March(lanes[j]);
+                                var report=view.ReportedContact(id);
+                                Require(report is { State:Work.Blocked } && report.Seat==seat && refused.Add(p),
+                                    $"{label} seat {seat} repeated an observed blocked alloy search order at {p}");
+                                if(report!.RouteHeld)
+                                    Require(report.Standby==Standby.NoLane && (report.TargetX,report.TargetY)==p &&
+                                        game.OrderedNorth(id).Length==0,
+                                        $"{label} seat {seat} held prospect order lost its destination or retained a path");
+                                surveyRoute.Clear();
+                            }
+                            else Require(visited.Add(p) || surveyRoute.Count>0,
+                                $"{label} seat {seat} repeated alloy search point {p}");
+                            if(crossing && seat==1 && !firstProspectReached[seat])
+                                Require(!view.KnownSeam(node) && !view.Layout.TrySite(node,out _),
+                                    "The retained lower-bench visit must leave the high seam undisclosed");
+                            firstProspectReached[seat]=true;
+                            if(!view.KnownSeam(node))
+                            {
+                                // Reaching a public indication does not reveal the exact deposit.
+                                // Spread visits across the tile using only reported terrain and traffic.
+                                var observed=observedSearch[seat]??=new HashSet<(int X,int Y)>();
+                                var upland=uplandRoutes[seat]??=new Dictionary<(int X,int Y),Battlefield.RouteResolution>();
+                                var next=refused.Count<3 ?
+                                    NextOpportunitySurvey(view,unit,node,visited,observed,surveyRoute,refused,upland,
+                                        allowDistantRoad:!crossing || attempted.Count>=3) : null;
+                                if(!next.HasValue && crossing && attempted.Count<3 &&
+                                    OtherHighOpportunity(view,unit,attempted) is { } alternative)
+                                {
+                                    // An indication behind an inaccessible shelf need not be
+                                    // visible. The public search chooses the next order. Its
+                                    // positive control is fixed before the test and cannot change.
+                                    Require(!view.KnownSeam(alternative.Node) && !view.Layout.TrySite(alternative.Node,out _),
+                                        "The alternate alloy must be undisclosed before the Patrol order");
+                                    Require(!attempted.Contains(alternative.Node),
+                                        "A reached but undisclosed indication cannot count as a discovery");
+                                    Require(selectedAlloy[seat]==null,
+                                        "The selected high-alloy survey cannot be replaced by another discovery");
+                                    if(alternative.Node==prepared!.ExpectedAlloy[seat])
+                                        selectedAlloy[seat]=alternative.Node;
+                                    Console.WriteLine($"SURVEY {label} seat={seat} undisclosed={node} selected={alternative.Node} stand={alternative.Point}");
+                                    prospects[seat]=alternative.Node;
+                                    visited.Clear(); observed.Clear(); surveyRoute.Clear(); refused.Clear(); upland.Clear();
+                                    next=alternative.Point;
+                                }
+                                if(!next.HasValue)
+                                    throw new InvalidOperationException($"{label} seat={seat} has no further verified approach " +
+                                        $"to high alloy {node} from ({unit.X}, {unit.Y}), visits={visited.Count} " +
+                                        $"public optical samples={observed.Count}, blocked search stands=[{string.Join(", ",refused)}], " +
+                                        $"inspected indications=[{string.Join(", ",attempted)}], " +
+                                        $"directed approaches=[{string.Join(", ",upland.Select(a=>$"{a.Key}:{a.Value}"))}]");
+                                lanes[j]=(seat,id,name,next!.Value);
+                                March(lanes[j],followup:true);
                                 continue;
                             }
+                            var known=view.Layout;
+                            Require(view.KnownSeam(node) && (!crossing ||
+                                    selectedAlloy[seat]==node && node==prepared!.ExpectedAlloy[seat]) &&
+                                known.TrySite(node,out var ore) && ore.Type==3,
+                                $"{label} seat={seat} did not receive the discovered high alloy {node}");
+                            Console.WriteLine($"DISCOVERY {label} seat={seat} alloy={node} visits={visited.Count} tick={game.Tick}");
+                            var traffic=OpportunityTraffic(view,unit);
+                            var face=Enumerable.Range(0,SlotCount).Select(i=>known.PickupAt(node,i))
+                                .OrderByDescending(q=>known.Grade(q.X,q.Y))
+                                .Where(q=>known.Grade(q.X,q.Y)>=RidgeMap.ShelfRise &&
+                                    !OpportunityOccupied(view,unit,traffic,q) &&
+                                    RidgeConvoy.Fits(known,unit.Kind,q.X,q.Y) && (At(unit,q) ||
+                                    RidgeConvoy.Clear(known,unit.Kind,unit.X,unit.Y,q.X,q.Y) ||
+                                    Duel.FieldRoute(unit.X,unit.Y,q.X,q.Y,known,unit.Kind)!=null))
+                                .Select(q=>((int X,int Y)?)q).FirstOrDefault();
+                            Require(face.HasValue,$"{label} seat={seat} has no verified high approach to discovered alloy {node} at {p}");
+                            grades[seat]=known.Grade(face!.Value.X,face.Value.Y);
+                            lanes[j]=(seat,id,"alloy",face.Value);
+                            if(!At(unit,face.Value))
+                            {
+                                March(lanes[j],followup:true);
+                                continue;
+                            }
+                        }
+                        if(name=="alloy")
+                        {
+                            int selected=prepared?.ExpectedAlloy[seat]??prospects[seat];
+                            Require(at && view.KnownSeam(selected) && view.Layout.TrySite(selected,out var site) &&
+                                site.Type==3 && Enumerable.Range(0,SlotCount).Any(slot=>view.Layout.PickupAt(selected,slot)==p),
+                                $"{label} seat={seat} did not occupy a working face of its selected alloy {selected}");
                         }
                         arrived[j]=game.Tick;
                     }
@@ -984,7 +1350,7 @@ namespace Crossing
                     Require(delivered>credit[seat],$"{label} seat {seat} no repeat delivery while patrols travelled, received {delivered}");
                 string times=string.Join(",",lanes.Select((lane,i)=>(lane,i)).Where(x=>x.lane.seat==seat)
                     .Select(x=>$"{x.lane.name}:{arrived[x.i]}@{x.lane.target.X}/{x.lane.target.Y}"));
-                Console.WriteLine($"OPPORTUNITY {label} seat={seat} hq={start.X}/{start.Y} pickup={loaded[seat]} paid={paid[seat]} credit={credit[seat]} delivered={delivered} tower={built[seat]} site={sites[seat].X}/{sites[seat].Y} grade={grades[seat]} downhill={seen[seat]} bonus={bonus[seat]} routes={times}");
+                Console.WriteLine($"OPPORTUNITY {label} seat={seat} hq={start.X}/{start.Y} pickup={loaded[seat]} paid={paid[seat]} credit={credit[seat]} delivered={delivered} tower={built[seat]} seated={seated[seat]} approach={approachTicks[seat]} site={sites[seat].X}/{sites[seat].Y} grade={grades[seat]} downhill={seen[seat]} bonus={bonus[seat]} routes={times}");
             }
             for(int seat=0;seat<initial.Length;seat++)
                 if(built[seat]<0)
