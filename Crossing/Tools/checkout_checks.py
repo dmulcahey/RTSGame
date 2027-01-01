@@ -14,7 +14,7 @@ import time
 
 import checks
 from feature_evidence import (FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
-                              ROLE_SURVEY_DRAWS, LANDING_OBSTACLES)
+                              ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES)
 import editor_pipeline
 import scenario
 import workspace
@@ -741,7 +741,7 @@ def reviewed_gameplay(catalogue, admissions):
     roster = {"FieldRelations/Dislodge": "FieldRelations.Dislodge", "FieldRelations/Sweep": "FieldRelations.Sweep",
               "RosterRelations/matched-scan-indexed": "RosterRelations", "RosterTruce/withdrawal": "RosterTruce.Withdrawal",
               "RosterTruce/hq-loss": "RosterTruce.HqLoss", "RosterTruce/pending-shot": "RosterTruce.PendingShot"}
-    roster_providers = {selector.split(".", 1)[0] for selector in REVIEWED_ROSTER_OUTCOMES}
+    roster_providers = {selector.split(".", 1)[0] for selector in ROSTER_CASES}
     roster_fixed = [case for case in fixed if case[0].split("/")[1] in roster_providers]
     roster_ai = {(root, name): kind for root, name, kind in additional if root == ROSTER_AI_ROOT}
     workspace.require(all(roster_ai.get(key) == eligible for key in ROSTER_AI_BUNDLES)
@@ -934,7 +934,7 @@ def reviewed_gameplay(catalogue, admissions):
             workspace.require(len(predicates) == 1, f"Duplicate reviewed gameplay selector {selector}")
     bindings.update({key: selectors[0] for key, selectors in selectors_by_predicate.items() if len(selectors) == 1})
     multiple = {key: selectors for key, selectors in selectors_by_predicate.items() if len(selectors) > 1}
-    workspace.require({bindings[(root, name)] for root, name, _ in roster_fixed} == REVIEWED_ROSTER_OUTCOMES.keys(),
+    workspace.require({bindings[(root, name)] for root, name, _ in roster_fixed} == ROSTER_CASES,
                       "A reviewed roster predicate lacks an exact outcome reader")
     contention = review["contentionReadback"]
     pairs = [re.fullmatch(r"case:public/CONTENTION_([1-9][0-9]*)/DuelChecks\.Contention_\1", root)
@@ -1237,42 +1237,8 @@ def verify_contention_readback(path, provider, review):
                       reason)
 
 
-REVIEWED_ROSTER_OUTCOMES = {
-    "ROSTER_COMBAT.FieldRelations.Dislodge": (r"PASS Dislodge relations, controller authority, changed target and replay",),
-    "ROSTER_COMBAT.FieldRelations.Sweep": (r"PASS Sweep relations, controller authority, changed target and replay",),
-    "ROSTER_COMBAT.EscortRelations": (r"PASS escort cues distinguish hostile, neutral and allied weapons",),
-    "ROSTER_COMBAT.RosterFocus": (r"PASS explicit hostile target, actual impact and private source redaction",),
-    "ROSTER_COMBAT.RosterRelations": (r"PASS allies and neutral protected from target selection, indexed=False",
-                                     r"PASS allies and neutral protected from target selection, indexed=True"),
-    "ROSTER_COMBAT.RosterCrossfire": (r"PASS allied attack refused and live crossfire intercepted by the ally",),
-    "ROSTER_COMBAT.RosterTruce.Withdrawal": (r"PASS private truce, last hostile withdrawal, neutral draw and replay seek",),
-    "ROSTER_COMBAT.RosterTruce.HqLoss": (r"PASS last hostile HQ, (?:0|[1-9][0-9]*) defending shots and neutral draw",),
-    "ROSTER_COMBAT.RosterTruce.PendingShot": (r"PASS final live shot, neutral draw and private packets across restore",),
-    "ROSTER_COMBAT.RosterElimination": (r"PASS elimination revokes commands while surviving opponents exchange fire",),
-    "ROSTER_COMBAT.RosterMutualDestruction": (r"PASS simultaneous lethal impacts settle as a draw",),
-    "ROSTER_LIFETIME.service-event-age": (r"PASS 8 seats, read-independent service expiry and retained cuts",),
-    "ROSTER_FINAL.loser-0": (r"PASS retained private terminal reports and replay for conceding seat 0",),
-    "ROSTER_FINAL.loser-1": (r"PASS retained private terminal reports and replay for conceding seat 1",),
-    "ROSTER_COAST.eight-seat-coastal": (r"PASS coastal roster, every private report, cold restore, replay and inactive slot rejection",),
-    "ROSTER_FFA.seat-2-victory": (r"PASS Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire",),
-    "ROSTER_AI.eight-ai": (r"PASS eight-ai commitments, private decisions, applied cursor, replay and rewind",),
-    "ROSTER_AI.mixed-eight": (r"PASS mixed-eight commitments, private decisions, applied cursor, replay and rewind",),
-    "ACTIVE_SEAT_READY.mixed-third-unready": (r"PASS mixed-third-unready held tick zero, controller readiness and seat-only replay",),
-    "ACTIVE_SEAT_READY.retired-middle-slot": (r"PASS retired-middle-slot held tick zero, restored active mask and repeated readiness refusal",),
-}
-for size in (4, 8):
-    for sight in ("false", "true"):
-        for control in ("false", "true"):
-            team = f"{size}-seats.sight-{sight}.control-{control}"
-            REVIEWED_ROSTER_OUTCOMES[f"ROSTER_TEAMS.{team}"] = (
-                rf"PASS {re.escape(team)} private reports, team survival and recovery",)
-
-
-def verify_reviewed_roster_outcomes(path, selector):
-    patterns = REVIEWED_ROSTER_OUTCOMES[selector]
-    lines = path.read_text().splitlines()
-    observed = [i for line in lines for i, pattern in enumerate(patterns) if re.fullmatch(pattern, line)]
-    workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
+def verify_reviewed_roster_outcomes(path, selector, expected=None):
+    return require_case_result(path, selector, expected)
 
 
 def require_case_result(path, selector, expected=None):
@@ -1311,52 +1277,14 @@ def verify_idle_visits(lines):
 
 
 def verify_reviewed_probe_outcomes(path, selector, expected=None):
-    if selector in FLIGHT_CASES or selector in TRAIL_CASES:
+    if selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES:
         require_case_result(path, selector, expected)
         return
     suffix = selector.partition(".")[2]
-    scout = re.fullmatch(r"DuelChecks\.ScoutOrders\.(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)\.([01])",
-                         suffix)
-    power = re.fullmatch(r"DuelChecks\.PowerCut\.(Clinic|Kiln)\.([01])", suffix)
-    bay = re.fullmatch(r"DuelChecks\.BayTraffic\.(Procession|Mover)\.([01])", suffix)
     denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
     opening = LIVE_OPENING.fullmatch(selector)
     doctrine = DOCTRINE.fullmatch(selector)
-    if suffix == "DuelChecks.ScoutOrders.PrivateLanding":
-        prefix = ("PASS both seats on fresh private ",)
-        expected = ("PASS both seats on fresh private empty, hidden and defended scout crossings",)
-    elif scout:
-        variant, seat = scout.groups()
-        memories = "used a surveyed crossing, reacquired distinct depots and released its spotter"
-        outcomes = {
-            "Approaches": "split public scouting and preserved the out-of-sight observation dates",
-            "Landing": "matched empty and unseen-patrol dispatch before the live crossing",
-            "BlockedLanding": "blocked scout landing retained its unspent stock",
-            "Defended": "paid a legal alternate at the defended crossing",
-            "Priority": "prioritized unobserved public ground over remembered depots",
-            "Remembered": memories,
-            "LegacyRemembered": memories,
-        }
-        prefix = ("PASS seat ",)
-        expected = (re.escape(f"PASS seat {seat} {outcomes[variant]}"),) * (2 if variant == "Approaches" else 1)
-    elif power:
-        facility, seat = power.groups()
-        prefix = ("PASS clinic bank ", "PASS kiln bank ")
-        if facility == "Clinic":
-            expected = tuple(
-                rf"PASS clinic bank {seat} branch {branch} hit [1-9][0-9]*: charge [0-9]+, "
-                rf"treatments after cut {branch - 1}, restored 1 then 2, cost [1-9][0-9]*"
-                for branch in (1, 2))
-        else:
-            expected = tuple(
-                rf"PASS kiln bank {seat} branch {branch} hit [1-9][0-9]*: slots 2/1/2, "
-                rf"job {3 - branch} ran at hot tick [1-9][0-9]*"
-                for branch in (1, 2))
-    elif bay:
-        prefix = ("PASS DuelChecks.BayTraffic.",)
-        expected = (re.escape(f"PASS {suffix} recorded assembly, bay clearance, hold, release, refund "
-                              "and visible equal-range support choice"),)
-    elif denial:
+    if denial:
         prefix = ("PASS denial ", "PASS DuelChecks.FactionDenial.")
         expected = []
         for friend in (False, True):
@@ -2060,8 +1988,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             for job, ticket in zip(jobs, outcome["tickets"], strict=True):
                 selector = job["key"]
                 log = path.parent / provider / "parts" / selector / "output.log"
-                if selector in REVIEWED_ROSTER_OUTCOMES:
-                    verify_reviewed_roster_outcomes(log, selector)
+                if selector in ROSTER_CASES:
+                    verify_reviewed_roster_outcomes(log, selector, ticket["log"])
                 if provider in role_coast:
                     if survey := require_case_result(log, selector, ticket["log"]):
                         role_surveys.add(survey)

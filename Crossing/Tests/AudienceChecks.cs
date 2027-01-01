@@ -28,6 +28,7 @@ namespace Crossing
                 !mixed.AllActiveSeatsReady && journal.InputCount==2 && journal.Input(1).Seat==1 &&
                 journal.Input(1).Origin==InputOrigin.Controller,"Two commitments admitted a third unready seat");
             mixed.Step();
+            int heldTick=mixed.Tick;
             Require(mixed.Tick==0 && mixed.Apply(2,Ready) && mixed.AllActiveSeatsReady,"Third commitment ignored");
             mixed.Step();
             Require(mixed.Tick==1,"Three active seats did not enter play");
@@ -35,6 +36,12 @@ namespace Crossing
             restricted.Seek(1);
             CheckWatchAudiences(restricted,3,false);
             DenyObservation(()=>restricted.Display(-1),"Full on a seat-only recording");
+            Scenario.ObserveOutcome("mixed-third-ready",new
+            {
+                HeldTick=heldTick,mixed.Tick,mixed.ActiveMask,mixed.AllActiveSeatsReady,
+                ControllerSeat=journal.Input(1).Seat,Origin=journal.Input(1).Origin.ToString(),
+                ObserverTick=restricted.Tick,Full=restricted.CanObserve(RidgeWatch.All),restricted.SeatCount
+            });
             Console.WriteLine("PASS mixed-third-unready held tick zero, controller readiness and seat-only replay");
         }
 
@@ -46,6 +53,7 @@ namespace Crossing
                 !game.Apply(1,Ready) && game.Apply(3,Ready) && game.Apply(0,Ready) &&
                 !game.AllActiveSeatsReady && game.View(1).Plan==0,"An inactive middle seat counted toward readiness");
             game.Step();
+            int heldTick=game.Tick;
             Require(game.Tick==0 && game.Apply(2,Ready) && game.AllActiveSeatsReady,
                 "A retired slot blocked the remaining three");
             game.Step();
@@ -53,6 +61,11 @@ namespace Crossing
             Require(game.Tick==1 && restored.AllActiveSeatsReady && restored.ActiveMask==0b1101 &&
                 restored.IsParticipantSeat(1) && !restored.InPlay(1) && !restored.Apply(1,Ready),
                 "Restore changed active readiness");
+            Scenario.ObserveOutcome("retired-middle-ready",new
+            {
+                HeldTick=heldTick,game.Tick,restored.ActiveMask,restored.AllActiveSeatsReady,restored.SeatCount,
+                Participant=restored.IsParticipantSeat(1),RetiredActive=restored.InPlay(1),RestoredTick=restored.Tick
+            });
             Console.WriteLine("PASS retired-middle-slot held tick zero, restored active mask and repeated readiness refusal");
         }
 

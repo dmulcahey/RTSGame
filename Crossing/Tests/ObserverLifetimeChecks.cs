@@ -101,6 +101,14 @@ namespace Crossing
                     packet.SequenceEqual(SeatPacket(cut[owner+1])) && Repairs(cut[0])==1 &&
                     skipped.View(owner).EventSerial==live.View(owner).EventSerial && live.View(owner).EventSerial>=cut[owner+1].EventSerial,"History high-water mark or held cut changed");
             }
+            Scenario.ObserveOutcome("service-event-expiry",new
+            {
+                Seats=count,Owner=owner,Deadline=BattleEvent.RetentionTicks,
+                Elapsed=live.Tick-inputs.Tick,UnreadElapsed=skipped.Tick-inputs.Tick,
+                CurrentRepairs=Repairs(live.View(owner)),HeldFullRepairs=Repairs(cut[0]),HeldPrivateRepairs=Repairs(cut[owner+1]),
+                LiveSerial=live.View(owner).EventSerial,UnreadSerial=skipped.View(owner).EventSerial,
+                HeldSerial=cut[owner+1].EventSerial
+            });
             Console.WriteLine($"PASS {count} seats, read-independent service expiry and retained cuts");
         }
 

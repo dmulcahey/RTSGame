@@ -175,10 +175,14 @@ namespace Crossing
                 var (empty,_)=ScoutLanding(ScoutComparison(fresh)(),freshInputs,0,timing:$"fresh-{seat}-empty");
                 var (hidden,crossing)=ScoutLanding(fresh,freshInputs,-1,timing:$"fresh-{seat}-hidden");
                 Require(empty.SequenceEqual(hidden),$"Seat {seat} changed fresh orders for an unseen patrol");
+                Scenario.ObserveOutcome($"fresh-{seat}-matching-dispatch",new
+                {
+                    Seat=seat, ComparedBytes=empty.Length, Matches=empty.SequenceEqual(hidden)
+                });
                 using(Scenario.TimedGameplay(fresh,$"fresh-{seat}-remembered"))
                 {
                     var field=OpenScoutShortcut(crossing ?? throw new InvalidOperationException("Missing fresh hidden landing."));
-                    UseScoutShortcut(fresh,AuthorDepotMemory(field,legacy:true));
+                    UseScoutShortcut(fresh,AuthorDepotMemory(field,legacy:true),$"fresh-{seat}-remembered",legacy:true);
                 }
                 var (defended,inputs)=PrepareScoutDefended(opposed,seat,$"fresh-{seat}-defended-refit");
                 ScoutLanding(defended,inputs.Landing,1,(inputs.GuardX,inputs.GuardY),timing:$"fresh-{seat}-defended");
@@ -203,6 +207,10 @@ namespace Crossing
             var (empty,_)=ScoutLanding(clear,inputs,0,timing:"empty-landing");
             var (hidden,_)=ScoutLanding(landing,inputs,-1,timing:"hidden-landing");
             Require(empty.SequenceEqual(hidden),$"Seat {seat} changed orders for an unseen patrol");
+            Scenario.ObserveOutcome("matching-dispatch",new
+            {
+                Seat=seat, ComparedBytes=empty.Length, Matches=empty.SequenceEqual(hidden)
+            });
             Console.WriteLine($"PASS seat {seat} matched empty and unseen-patrol dispatch before the live crossing");
         }
 
@@ -234,7 +242,7 @@ namespace Crossing
         {
             var (d,inputs)=Scenario.Situation.Load<ScoutInputs>(legacy ? $"scout-legacy-{seat}" : $"scout-{seat}");
             Require(inputs.Seat==seat,"Saved scout situation belongs to another seat");
-            UseScoutShortcut(d,inputs);
+            UseScoutShortcut(d,inputs,legacy ? "legacy-remembered" : "remembered",legacy);
             Console.WriteLine($"PASS seat {seat} used a surveyed crossing, reacquired distinct depots and released its spotter");
         }
 
@@ -587,6 +595,14 @@ namespace Crossing
             Require(Assigned(a) && Assigned(b) && (a.TargetX,a.TargetY)!=(b.TargetX,b.TargetY),
                 $"Seat {seat} tick {d.Tick} failed to split its scouts after the observation sweep: " +
                 $"{a.State} {a.TargetX},{a.TargetY} and {b.State} {b.TargetX},{b.TargetY}");
+            Scenario.ObserveOutcome(publicOnly ? "public-approaches" : "remembered-approaches",new
+            {
+                Seat=seat, PublicOnly=publicOnly, Board=map.Code, Survey=map.SurveyStamp, current.Tick,
+                Scouts=new[]{a.Id,b.Id}, Targets=new[]{new[]{a.TargetX,a.TargetY},new[]{b.TargetX,b.TargetY}},
+                BuildingGoals=expected.Count(g=>g.Building!=0),
+                DatedBefore=stale.Select(p=>recalled.Single(g=>g.Point==p).Tick).ToArray(),
+                DatedAfter=stale.Select(p=>resolved.Single(g=>g.Point==p).Tick).ToArray()
+            });
             Console.WriteLine($"PASS seat {seat} split public scouting and preserved the out-of-sight observation dates");
         }
 
@@ -835,6 +851,12 @@ namespace Crossing
             Require(paid.Passages[order.X].Builder==rig && crew.State==Work.Engineer && !crew.RouteHeld &&
                 crew.PaidAlloy==price && paid.Stock==observed.Stock-price,
                 "The manual opposed control did not reserve the paid alternate and a live approach");
+            Scenario.ObserveOutcome("manual-paid-landing",new
+            {
+                Seat=seat, Board=observed.Layout.Code, Survey=observed.Layout.SurveyStamp,
+                Span=order.X, Rig=rig, Builder=paid.Passages[order.X].Builder,
+                Paid=crew.PaidAlloy, Debited=observed.Stock-paid.Stock, RouteHeld=crew.RouteHeld
+            });
         }
 
         private static void CheckDeniedScoutAlternates(DuelView report,Contact rig,Contact guard,int chosen)
@@ -908,6 +930,14 @@ namespace Crossing
                     ordered.Stock==report.Stock && ordered.Rare==report.Rare,
                     $"Blocked landing changed treasury {report.Stock}/{report.Rare} to {ordered.Stock}/{ordered.Rare} " +
                     $"or admitted bridge work; accepted orders {string.Join(", ",issued.Select(i=>i.Order.Action))}");
+                if(timing!=null)
+                    Scenario.ObserveOutcome(timing,new
+                    {
+                        Seat=seat, Board=map.Code, Survey=map.SurveyStamp, GuardVisible=report.ReportedContact(enemy)!=null,
+                        Bookings=bookings.Length, Paid=rigOrder.PaidAlloy, AlloyChange=ordered.Stock-report.Stock,
+                        RareChange=ordered.Rare-report.Rare,
+                        EngineeringOrders=issued.Count(i=>i.Order.Action is Maneuver.SiteBridge or Maneuver.Engineer)
+                    });
                 return (SeatPacket(ordered),null);
             }
             Require(bookings.Length==1,$"Seat {seat} tick {d.Tick} expected one bridge reservation for rig {rig}, " +
@@ -927,7 +957,21 @@ namespace Crossing
                 (!defended || Math.Min(Threat(0,y),Threat(1,farY))>reach*reach) &&
                 RidgeBridgePermit.Allows(report,RidgeBridgePermit.Place(map,rig,span,y,farY)),
                 $"Seat {seat} tick {d.Tick} span {span} anchors {y}/{farY}, defended {defended}, {rigOrder.State}, paid {rigOrder.PaidAlloy}");
-            if(opposition==0) return (SeatPacket(ordered),null);
+            void ObserveLanding(int pausedAt,int openedAt)
+            {
+                if(timing!=null)
+                    Scenario.ObserveOutcome(timing,new
+                    {
+                        Seat=seat, Board=map.Code, Survey=map.SurveyStamp, GuardVisible=report.ReportedContact(enemy)!=null,
+                        Span=span, OriginalSpan=chosen, Alternate=changed, Paid=rigOrder.PaidAlloy,
+                        DispatchTick=report.Tick, PauseTick=pausedAt, OpenTick=openedAt
+                    });
+            }
+            if(opposition==0)
+            {
+                ObserveLanding(0,0);
+                return (SeatPacket(ordered),null);
+            }
 
             // The far patrol is invisible at dispatch but physically contests
             // the handoff. Move it away only after observing the live pause.
@@ -953,6 +997,7 @@ namespace Crossing
             var open=ShelterPacket(d,seat);
             Require((pausedAt==0)==defended && open.Layout.Open(span) && open.Layout.SpanNearY(span)==y && open.Layout.SpanFarY(span)==farY,
                 $"Seat {seat} tick {d.Tick} deck {y}, {open.Passages[span].Left} work left, rig {Actor(d,seat,rig).State}");
+            ObserveLanding(pausedAt,open.Tick);
             Console.WriteLine($"Scout seat {seat}, defended {defended}, site {y}, order {report.Tick}, " +
                 $"pause {pausedAt}, open {open.Tick}");
             return (SeatPacket(ordered),defended ? null : new ScoutLandingCut(d,seat,rig,enemy,span,end));
@@ -1224,20 +1269,30 @@ namespace Crossing
             var (earlyNear,earlyFar,early)=RevealAndWithdraw(field,priority,observerReady:true);
             var publicDistricts=early.Layout.Homelands.ToArray().Select(early.Layout.Survey.Pad)
                 .Select(p=>early.ProspectArea(p.X,p.Y)).ToHashSet();
+            int unmappedGoals;
             using(Scenario.TimedGameplay(priority,"priority-with-depots"))
             {
                 var earlyMarches=priority.ThinkScoutOrders(seat);
-                Require(earlyMarches.Any(g=>g.Building==0 && g.District && g.Last==0 &&
-                    publicDistricts.Contains(g.Goal) && !RidgeVision.Current(early,g.Goal.X,g.Goal.Y)),
+                unmappedGoals=earlyMarches.Count(g=>g.Building==0 && g.District && g.Last==0 &&
+                    publicDistricts.Contains(g.Goal) && !RidgeVision.Current(early,g.Goal.X,g.Goal.Y));
+                Require(unmappedGoals>0,
                     $"Seat {seat} did not pursue unmapped public ground while two old depot reports were available");
             }
             absent.StageReach(eye,field.Waiting);
             using var control=Scenario.TimedGameplay(absent,"priority-without-depots");
             Advance(absent,priority.Tick-absent.Tick);
             var noReports=ShelterPacket(absent,seat);
+            var noDepotOrders=absent.ThinkScoutOrders(seat);
             Require(noReports.Layout.Structures.All(s=>s.Id!=earlyNear && s.Id!=earlyFar) &&
-                absent.ThinkScoutOrders(seat).All(g=>g.Building!=earlyNear && g.Building!=earlyFar),
+                noDepotOrders.All(g=>g.Building!=earlyNear && g.Building!=earlyFar),
                 "Absent depots produced a remembered survey objective");
+            Scenario.ObserveOutcome("public-priority",new
+            {
+                Seat=seat, Board=early.Layout.Code, Survey=early.Layout.SurveyStamp, UnmappedGoals=unmappedGoals,
+                Near=earlyNear, Far=earlyFar,
+                AbsentReports=noReports.Layout.Structures.Count(s=>s.Id==earlyNear || s.Id==earlyFar),
+                AbsentOrders=noDepotOrders.Count(g=>g.Building==earlyNear || g.Building==earlyFar)
+            });
         }
 
         private static ScoutInputs AuthorDepotMemory(ScoutField field,bool legacy=false)
@@ -1282,7 +1337,7 @@ namespace Crossing
             return new ScoutInputs(seat,span,end,field.Landing.Enemy,recruited,eye,near,far,stale.Tick);
         }
 
-        private static void UseScoutShortcut(Duel d,ScoutInputs inputs)
+        private static void UseScoutShortcut(Duel d,ScoutInputs inputs,string observation,bool legacy)
         {
             var (seat,span,end,enemy,recruited,eye,near,far,tick)=inputs;
             int sign=end==0 ? -1 : 1,rival=1-seat;
@@ -1516,6 +1571,12 @@ namespace Crossing
                     string.Join("; ",scouts.Select(s=>Evidence(Actor(d,seat,s.Id)))));
             Require(arrived!=0,$"Scout {eye} tick {d.Tick} failed to cross surveyed span {span}, {b.State} at {b.X},{b.Y}");
             var (deployed,released)=CheckScoutDeckWatch(d,inputs);
+            Scenario.ObserveOutcome(observation,new
+            {
+                Seat=seat, Legacy=legacy, Board=map.Code, Survey=map.SurveyStamp, Span=span, BeforeTick=stale.Tick,
+                ArriveTick=arrived, DeployTick=deployed, ReleaseTick=released, Holding=Actor(d,seat,eye).Detail.Deployed,
+                Depots=reacquired.Select(p=>p.Depot).OrderBy(id=>id).ToArray()
+            });
             Console.WriteLine($"Scout seat {seat}, stale depots split {stale.Tick}, crossed {arrived}, " +
                 $"deployed {deployed}, released {released}");
         }

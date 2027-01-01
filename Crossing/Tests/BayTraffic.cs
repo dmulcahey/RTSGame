@@ -79,6 +79,7 @@ namespace Crossing
             using var recording=d.Recording!;
             var ground=d.CheckpointTerrain.DepositGround();
             int host=inputs.Host;
+            Require(inputs.Seat==seat && inputs.Kind==kind,"Saved bay traffic belongs to a different case");
 
             // One opening supplies the alternate blocker and the two-host
             // targeting test. Both cuts are on the same tick as the payment.
@@ -220,6 +221,15 @@ namespace Crossing
                 Require(part.Fabricated>0 && part.Fabricated<RidgeFabrication.Complete &&
                     part.Jobs.Single().Equals(paid) && RidgeFabrication.Location(part)==door,
                     $"{context} lost paid assembly at {assembly}");
+                Scenario.ObserveOutcome($"{blocker}-assembly",new
+                {
+                    Seat=seat, Kind=kind.ToString(), Blocker=blocker.ToString(),
+                    Board=ground.Code, Survey=ground.SurveyStamp, Host=host,
+                    AssemblyTick=assembly, BlockedTick=blocked, ClearedTick=final.Tick,
+                    Fabricated=part.Fabricated, Complete=RidgeFabrication.Complete,
+                    Ticket=part.Jobs.Single().Id, ClearedBay=final.Units.Single(c=>c.Id==host).Bay,
+                    Product=final.Units.Single(c=>c.Seat==seat && c.Kind==kind).Id
+                });
 
                 // Resolve the exact blocked cursor once. Every continuation
                 // restores its own world and retains the verified seat knowledge.
@@ -277,6 +287,11 @@ namespace Crossing
                     RidgeFabrication.Location(waiting)==door && !held.Units.Any(c=>c.Seat==seat && c.Kind==kind) &&
                     held.Stock==balance.Stock && held.Rare==balance.Rare,
                     $"{context} hold changed the ticket or balance");
+                Scenario.ObserveOutcome($"{blocker}-hold",new
+                {
+                    Ticket=waiting.Jobs.Single().Id, held.Tick, StockChange=held.Stock-balance.Stock,
+                    RareChange=held.Rare-balance.Rare, Products=held.Units.Count(c=>c.Seat==seat && c.Kind==kind)
+                });
                 return Evidence(new { held.Tick, held.Stock, held.Rare, Ticket=waiting.Jobs.Single().Id });
             },validEndReport:true);
 
@@ -309,6 +324,12 @@ namespace Crossing
                 Require(child.Id==emerged.Id && Actor(release,seat,host).Queued==0 && Actor(release,seat,host).Bay==0 &&
                     !release.Apply(seat,refund) && launched.Stock==balance.Stock && launched.Rare==balance.Rare,
                     $"{context} release failed or charged twice");
+                Scenario.ObserveOutcome($"{blocker}-release",new
+                {
+                    Product=child.Id, Birth=emerged.Id, ArrivalTick=arrival.Tick,
+                    Queue=Actor(release,seat,host).Queued, Bay=Actor(release,seat,host).Bay,
+                    StockChange=launched.Stock-balance.Stock, RareChange=launched.Rare-balance.Rare
+                });
                 return Evidence(new { Child=child.Id, Arrival=arrival.Tick, launched.Stock, launched.Rare },
                     (move.Order,true),(refund,false));
             },validEndReport:true);
@@ -323,6 +344,13 @@ namespace Crossing
                     Actor(cancel,seat,host).Queued==0 && !stopped.Units.Any(c=>c.Seat==seat && c.Kind==kind) &&
                     stopped.Stock==balance.Stock+paid.Alloy && stopped.Rare==balance.Rare+paid.Rare,
                     $"{context} cancellation lost its ticket or refund");
+                Scenario.ObserveOutcome($"{blocker}-refund",new
+                {
+                    Ticket=stopped.Cancelled.Id, Queue=Actor(cancel,seat,host).Queued, Bay=Actor(cancel,seat,host).Bay,
+                    Products=stopped.Units.Count(c=>c.Seat==seat && c.Kind==kind),
+                    PaidAlloy=paid.Alloy, PaidRare=paid.Rare,
+                    Alloy=stopped.Stock-balance.Stock, Rare=stopped.Rare-balance.Rare
+                });
                 return Evidence(new { Ticket=stopped.Cancelled.Id, stopped.Stock, stopped.Rare },(refund,true),(refund,false));
             },validEndReport:true);
             return match;
@@ -389,7 +417,7 @@ namespace Crossing
             int gun=d.StageLandmarkActor(shooter,Hull.Heavy,site.X+offset,site.Y);
             var bot=Duel.TrialOpponent();
             var receiver=new SeatReceiver();
-            void Check(bool visible,int expected)
+            void Check(string observation,bool visible,int expected)
             {
                 receiver.ReadSnapshot(d.View(shooter),out var v);
                 var target=v.Units.Single(c=>c.Id==active);
@@ -408,24 +436,32 @@ namespace Crossing
                 bot(v,(owner,order)=>owner==shooter && order.Unit==gun && d.Apply(owner,order));
                 int actual=Actor(d,shooter,gun).AttackId;
                 Require(actual==expected,$"{kind} seat {seat} visible {visible} expected {expected}, attacked {actual}");
+                Scenario.ObserveOutcome(observation,new
+                {
+                    Seat=seat, Kind=kind.ToString(), Shooter=shooter, Board=ground.Code, Survey=ground.SurveyStamp,
+                    Active=active, Idle=idle, Attacked=actual, Visible=target.Bay!=0,
+                    ActiveRange=shot.Square, IdleRange=other.Square,
+                    ActiveInReach=RidgeTargeting.Shot(v,heavy,target).InReach,
+                    IdleInReach=RidgeTargeting.Shot(v,heavy,peer).InReach, JobsDisclosed=target.Jobs.Length
+                });
             }
-            Check(false,idle);
+            Check("hidden-support",false,idle);
             int eye=d.StageLandmarkActor(shooter,Hull.Worker,door.X,door.Y);
-            Check(true,active);
-            void Aim(int x,int y,int target)
+            Check("visible-support",true,active);
+            void Aim(string observation,int x,int y,int target)
             {
                 d.SetObserverFixture(gun,(x,y));
-                Check(true,target);
+                Check(observation,true,target);
             }
-            Aim(site.X+offset+Math.Sign(offset)*BayNudge,site.Y,idle);
-            Aim(site.X+offset,site.Y,active);
+            Aim("nearer-idle",site.X+offset+Math.Sign(offset)*BayNudge,site.Y,idle);
+            Aim("restored-tie",site.X+offset,site.Y,active);
             // Both faces remain visible here, but neither is within reach.
-            Aim(site.X+offset,site.Y+site.HalfY+BayRetreat,idle);
-            Aim(site.X+offset,site.Y,active);
+            Aim("out-of-reach",site.X+offset,site.Y+site.HalfY+BayRetreat,idle);
+            Aim("restored-reach",site.X+offset,site.Y,active);
             var observed=BeforeFixture(d,recording);
             d.DamagePost(eye,0);
             d.Step();
-            Check(false,idle);
+            Check("lost-contact",false,idle);
             using(Scenario.TimingVerification())
                 ReplayProject(d,recording,tick,cut,observed,$"{kind} seat {seat} paired supports",ground);
         }

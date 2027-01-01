@@ -102,6 +102,7 @@ namespace Crossing
                     bool aid = branch == 1;
                     string name = $"{key}/doctrine-{branch}";
                     int donor, worker, first, next, startingCharge, hit;
+                    int afterCut, restoredOne, restoredTwo, intactTreatments = -1;
                     DuelView before;
                     (int Input, BattleEvent Hit) raid;
                     (int Tick, int Applied, byte[] State) outage;
@@ -151,15 +152,18 @@ namespace Crossing
                         Require(d.CivicCircuit(clinic) == (false, 0) && Actor(d, seat, clinic).Detail.Left == ticks,
                             "Unpowered shift progressed after exhaustion");
                         Service(aid ? 0 : 1);
+                        afterCut = Actor(d, seat, worker).Crew.Credits;
                         outage = BeforeFixture(d, recording);
                         // One replacement restores the lending circuit. An empty reserve needs the extra depot.
                         lot.Place(d, seat, Hull.Depot, -10000, 21000);
                         Advance(d, ticks);
                         Require(d.CivicCircuit(clinic) == (aid, aid ? donor : 0), "Only aid can restart on two circuits");
                         Service(1);
+                        restoredOne = Actor(d, seat, worker).Crew.Credits;
                         lot.Place(d, seat, Hull.Depot, 10000, 21000);
                         Advance(d, ticks);
                         Service(2);
+                        restoredTwo = Actor(d, seat, worker).Crew.Credits;
                     }
                     RecordedMatch match;
                     using (Scenario.TimingVerification())
@@ -169,10 +173,20 @@ namespace Crossing
                         // With both basic loads intact only mutual aid can
                         // fund the second treatment. The reserve still empties.
                         Service(aid ? 2 : 1, control);
+                        intactTreatments = control.Units.Single(c => c.Id == worker).Crew.Credits;
                         var intact = control.Units.Single(c => c.Id == clinic).Detail;
                         Require(control.PowerSupply == before.PowerSupply && intact.Offline == !aid &&
                             intact.Partner == (aid ? donor : 0) && intact.Charge == 0,
                             $"Clinic bank {seat} branch {branch} tick {control.Tick} wrong intact circuit");
+                    });
+                    var final = d.View(seat);
+                    Scenario.ObserveOutcome(name, new
+                    {
+                        Seat = seat, Branch = final.Doctrine, Board = d.CheckpointTerrain.Code,
+                        Survey = d.CheckpointTerrain.SurveyStamp, HitTick = raid.Hit.Tick, raid.Hit.Lethal,
+                        Charge = startingCharge, AfterCut = afterCut, RestoredOne = restoredOne,
+                        RestoredTwo = restoredTwo, IntactTreatments = intactTreatments,
+                        Cost = before.Stock - final.Stock, Rate = cfg.RepairCost
                     });
                     Console.WriteLine($"PASS clinic bank {seat} branch {branch} hit {hit}: charge {startingCharge}, " +
                         $"treatments after cut {(aid ? 0 : 1)}, restored 1 then 2, cost {2 * cfg.RepairCost}");
@@ -195,6 +209,7 @@ namespace Crossing
                     bool deep = branch == 2;
                     string name = $"{key}/doctrine-{branch}";
                     int a, b, stock, rare, left, hit;
+                    int initialSlots, cutSlots, restoredSlots, runningJob, intactSlots = -1;
                     Job first, second;
                     (int Input, BattleEvent Hit) raid;
                     (int Tick, int Applied, byte[] State) outage;
@@ -211,6 +226,7 @@ namespace Crossing
                         Order(d, seat, Maneuver.Train, b, (int)Hull.Sifter);
                         d.Step();
                         left = Shop(a).QueueTicks;
+                        initialSlots = RidgeActions.FarCooling(d.View(seat));
                         Require(d.View(seat).Stock == stock && RidgeActions.FarCooling(d.View(seat)) == 2 &&
                             Shop(b).QueueTicks == left && Shop(a).Detail.Charge == 1 && Shop(b).Detail.Charge == 1,
                             "Unpaid or unequal initial hot jobs");
@@ -222,6 +238,7 @@ namespace Crossing
                         raid = Raid(d, recording, yard, branch);
                         hit = d.Tick;
                         Advance(d, cfg.KilnDuty - 2);
+                        cutSlots = RidgeActions.FarCooling(d.View(seat));
                         Require(RidgeActions.FarCooling(d.View(seat)) == 1 && Shop(b).QueueTicks == left &&
                             Shop(a).QueueTicks == left - cfg.KilnDuty + 1 && Shop(a).Detail.Returning == (branch == 1),
                             "Radiator loss bypassed slot or heat limit");
@@ -229,11 +246,13 @@ namespace Crossing
                         // Deep Footings holds the first job on heat. With Light Frames it must yield to the second.
                         Require(Shop(a).QueueTicks == left - cfg.KilnDuty + (deep ? 0 : 1) &&
                             Shop(b).QueueTicks == left - (deep ? 0 : 1), "Wrong job got the last slot");
+                        runningJob = Shop(b).QueueTicks < left ? 2 : 1;
                         outage = BeforeFixture(d, recording);
                         lot.Place(d, seat, Hull.Radiator, 10000, 21000);
                         Advance(d, cfg.RepairTicks);
                         int one = Shop(a).QueueTicks, two = Shop(b).QueueTicks;
                         d.Step();
+                        restoredSlots = RidgeActions.FarCooling(d.View(seat));
                         Require(RidgeActions.FarCooling(d.View(seat)) == 2 && Shop(a).QueueTicks == one - 1 &&
                             Shop(b).QueueTicks == two - 1 && d.View(seat).Stock == stock && d.View(seat).Doctrine == branch,
                             "Replacement radiator failed to restore both jobs");
@@ -245,6 +264,7 @@ namespace Crossing
                         match = ReplayProject(d, recording, hit - 1, raid.Input, outage, $"Kiln {seat}/{branch}");
                     WithoutRaid(match, d.CheckpointTerrain, raid, cfg.KilnDuty - 1, name + "/no-raid", control =>
                     {
+                        intactSlots = RidgeActions.FarCooling(control);
                         bool Progress(int id, Job paid)
                         {
                             var job = control.Units.Single(c => c.Id == id);
@@ -253,6 +273,14 @@ namespace Crossing
                         Require(RidgeActions.FarCooling(control) == 2 && control.Doctrine == branch &&
                             control.Stock == stock && control.Rare == rare && Progress(a, first) && Progress(b, second),
                             $"Kiln bank {seat} branch {branch} tick {control.Tick} control lost cooling or a paid job");
+                    });
+                    Scenario.ObserveOutcome(name, new
+                    {
+                        Seat = seat, Branch = d.View(seat).Doctrine, Board = d.CheckpointTerrain.Code,
+                        Survey = d.CheckpointTerrain.SurveyStamp, HitTick = raid.Hit.Tick, raid.Hit.Lethal,
+                        InitialSlots = initialSlots, CutSlots = cutSlots, RestoredSlots = restoredSlots,
+                        IntactSlots = intactSlots, RunningJob = runningJob, HotTick = outage.Tick - hit + 2,
+                        FirstTicket = first.Id, SecondTicket = second.Id
                     });
                     Console.WriteLine($"PASS kiln bank {seat} branch {branch} hit {hit}: slots 2/1/2, " +
                         $"job {(deep ? 1 : 2)} ran at hot tick {cfg.KilnDuty + 1}");

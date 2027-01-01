@@ -679,20 +679,6 @@ class Dispatch(unittest.TestCase):
             log.write_text("\n".join(lines) + "\n")
             checkout.verify_reviewed_probe_outcomes(log, selector)
 
-        memory = "PASS seat 1 used a surveyed crossing, reacquired distinct depots and released its spotter"
-        for variant in variants:
-            selector = selectors[scout, f"{variant}/seat-1"]
-            verify(selector, [memory])
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify(selector, [memory.replace("seat 1", "seat 0")])
-
-        treatment = [f"PASS clinic bank 0 branch {branch} hit 40: charge 0, treatments after cut {branch - 1}, "
-                     "restored 1 then 2, cost 4" for branch in (1, 2)]
-        selector = selectors[clinic, "clinic/seat-0/doctrine-1"]
-        verify(selector, treatment)
-        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-            verify(selector, treatment[:1])
-
         for mode, plan, due in (("Fast", 15, 4), ("Normal", 60, 1)):
             denial = f"DuelChecks.FactionDenial.{mode}.1"
             witnesses = []
@@ -835,64 +821,151 @@ class Dispatch(unittest.TestCase):
                     checkout.inventory(damaged, items)
 
     def check_reviewed_roster_outcomes(self, catalogue, items):
-        combat, lifetime = "ROSTER_COMBAT", "ROSTER_LIFETIME"
-        witnesses = {
-            (combat, "FieldRelations.Dislodge"): ("Dislodge relations, controller authority, changed target and replay",),
-            (combat, "FieldRelations.Sweep"): ("Sweep relations, controller authority, changed target and replay",),
-            (combat, "EscortRelations"): ("escort cues distinguish hostile, neutral and allied weapons",),
-            (combat, "RosterFocus"): ("explicit hostile target, actual impact and private source redaction",),
-            (combat, "RosterRelations"): ("allies and neutral protected from target selection, indexed=False",
-                                         "allies and neutral protected from target selection, indexed=True"),
-            (combat, "RosterCrossfire"): ("allied attack refused and live crossfire intercepted by the ally",),
-            (combat, "RosterTruce.Withdrawal"): ("private truce, last hostile withdrawal, neutral draw and replay seek",),
-            (combat, "RosterTruce.HqLoss"): ("last hostile HQ, 0 defending shots and neutral draw",),
-            (combat, "RosterTruce.PendingShot"): ("final live shot, neutral draw and private packets across restore",),
-            (combat, "RosterElimination"): ("elimination revokes commands while surviving opponents exchange fire",),
-            (combat, "RosterMutualDestruction"): ("simultaneous lethal impacts settle as a draw",),
-            (lifetime, "service-event-age"): ("8 seats, read-independent service expiry and retained cuts",),
-            ("ROSTER_FINAL", "loser-0"): ("retained private terminal reports and replay for conceding seat 0",),
-            ("ROSTER_FINAL", "loser-1"): ("retained private terminal reports and replay for conceding seat 1",),
-            ("ROSTER_COAST", "eight-seat-coastal"): ("coastal roster, every private report, cold restore, replay and inactive slot rejection",),
-            ("ROSTER_FFA", "seat-2-victory"): ("Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire",),
-            ("ROSTER_AI", "eight-ai"): ("eight-ai commitments, private decisions, applied cursor, replay and rewind",),
-            ("ROSTER_AI", "mixed-eight"): ("mixed-eight commitments, private decisions, applied cursor, replay and rewind",),
-            ("ACTIVE_SEAT_READY", "mixed-third-unready"):
-                ("mixed-third-unready held tick zero, controller readiness and seat-only replay",),
-            ("ACTIVE_SEAT_READY", "retired-middle-slot"):
-                ("retired-middle-slot held tick zero, restored active mask and repeated readiness refusal",),
-        }
-        for size in (4, 8):
-            for grants in ("sight-false.control-false", "sight-false.control-true",
-                           "sight-true.control-false", "sight-true.control-true"):
-                team = f"{size}-seats.{grants}"
-                witnesses[("ROSTER_TEAMS", team)] = (team + " private reports, team survival and recovery",)
-        selectors = {f"{provider}.{suffix}" for provider, suffix in witnesses}
-        providers = {provider for provider, _ in witnesses}
+        from feature_evidence import ROSTER_CASES
+
+        providers = {"ROSTER_COMBAT", "ROSTER_LIFETIME", "ROSTER_FINAL", "ROSTER_COAST",
+                     "ROSTER_FFA", "ROSTER_AI", "ACTIVE_SEAT_READY", "ROSTER_TEAMS"}
         _, _, _, reviewed = checkout.inventory(catalogue, items)
         self.assertEqual({row["selector"] for row in reviewed["caseBindings"]
-                          if row["root"].split("/")[1] in providers}, selectors)
+                          if row["root"].split("/")[1] in providers}, ROSTER_CASES)
+        self.assertEqual(len(ROSTER_CASES), 28)
         log = self.folder / "roster-outcomes.log"
-        for (provider, suffix), outcomes in witnesses.items():
-            selector = f"{provider}.{suffix}"
-            lines = tuple(f"PASS {outcome}\n" for outcome in outcomes)
-            def verify(rows):
-                log.write_text("PASS generic family completion\n" + "".join(rows))
-                checkout.verify_reviewed_roster_outcomes(log, selector)
 
-            verify(lines)
-            for damaged in (lines[:-1], lines + lines[-1:], lines[:-1] + ("PASS another roster case\n",)):
-                with self.assertRaisesRegex(ValueError, "original roster outcomes"):
-                    verify(damaged)
+        def verify(selector, rows, prose="", **options):
+            self.write_probe(log, selector, rows, prose, **options)
+            return checkout.verify_reviewed_roster_outcomes(log, selector, workspace.sha(log))
 
-        for provider, left, right in (
-                ("ACTIVE_SEAT_READY", "mixed-third-unready", "retired-middle-slot"),
-                ("ROSTER_FINAL", "loser-0", "loser-1"),
-                ("ROSTER_AI", "eight-ai", "mixed-eight"),
-                ("ROSTER_TEAMS", "4-seats.sight-true.control-true", "8-seats.sight-true.control-true"),
-                ("ROSTER_TEAMS", "4-seats.sight-true.control-true", "4-seats.sight-true.control-false")):
-            log.write_text("PASS " + witnesses[(provider, right)][0] + "\n")
-            with self.assertRaisesRegex(ValueError, "original roster outcomes"):
-                checkout.verify_reviewed_roster_outcomes(log, f"{provider}.{left}")
+        combat = "ROSTER_COMBAT."
+        scan = dict(Indexed=False, GridRoster=False, Shooter=0, Ally=1, Neutral=2, Victim=3, Damage=4,
+                    VictimLoss=4, AllyLoss=0, NeutralLoss=0, LaunchSerial=12, ImpactSerial=0, ImpactSource=-1, Gun=60)
+        indexed = dict(scan, Indexed=True, GridRoster=True, ImpactSerial=12, ImpactSource=60)
+        relations = [("roster-combat-relations-scan", scan), ("roster-combat-relations-indexed", indexed)]
+        selector = combat + "RosterRelations"
+        self.assertEqual(verify(selector, relations), verify(selector, relations, "PASS restyled diagnostic\n"))
+        for damaged in (relations[:-1], relations[::-1], relations + relations[-1:],
+                        [relations[0], (relations[1][0], scan)],
+                        [relations[0], (relations[1][0], dict(indexed, VictimLoss=7))],
+                        [relations[0], (relations[1][0], dict(indexed, ImpactSerial=0))]):
+            with self.assertRaises(ValueError):
+                verify(selector, damaged)
+        with self.assertRaisesRegex(ValueError, "substituted observations for ROSTER_COMBAT.RosterRelations"):
+            verify(selector, relations, source=combat + "RosterFocus")
+        verify(selector, relations)
+        with self.assertRaisesRegex(ValueError, "executable result"):
+            checkout.verify_reviewed_roster_outcomes(log, selector, "0" * 64)
+
+        selector = combat + "RosterTruce.HqLoss"
+        end = dict(ActiveMask=3, Finish="Draw", DeadPosition=True, PendingShots=0)
+        for shots in (0, 2):
+            verify(selector, [("last-hostile-hq", dict(end, DefendingShots=shots))])
+        for bad in (dict(DefendingShots=-1), dict(DefendingShots=True), dict(DefendingShots=2, PendingShots=1)):
+            with self.assertRaises(ValueError):
+                verify(selector, [("last-hostile-hq", dict(end, **bad))])
+
+        def terminal(loser):
+            return [(f"terminal-seat-{seat}", dict(Seat=seat, Loser=loser, Winner=1-loser, Finish="Victory",
+                    RestoredWinner=1-loser, OpeningSight=1 << seat, TerminalSight=1 << seat,
+                    OpeningActors=10, TerminalActors=10)) for seat in (0, 1)]
+
+        for loser in (0, 1):
+            selector = f"ROSTER_FINAL.loser-{loser}"
+            verify(selector, terminal(loser))
+            with self.assertRaises(ValueError):
+                verify(selector, terminal(1-loser))
+
+        for size in (4, 8):
+            for sight in (False, True):
+                for control in (False, True):
+                    selector = f"ROSTER_TEAMS.{size}-seats.sight-{str(sight).lower()}.control-{str(control).lower()}"
+                    team = dict(SeatCount=size, Viewer=0, Ally=1, Enemy=size//2, Sight=sight, Control=control,
+                                Retired=False, RestoredSight=False, WinningSeat=0, WinningTeam=0, Finish="Victory")
+                    verify(selector, [("team-grants-and-survival", team)])
+                    with self.assertRaises(ValueError):
+                        verify(selector, [("team-grants-and-survival", dict(team, Control=not control))])
+
+    def test_scout_power_cut_and_bay_traffic_require_current_typed_observations(self):
+        log = self.folder / "scout-power-bay.log"
+        terrain = dict(Board="00000001", Survey=1)
+        scout = "RIDGE_ROLES.DuelChecks.ScoutOrders."
+
+        def verify(selector, rows, index, field, value):
+            for prose in ("", "PASS changed wording\nDifferent explanatory text.\n"):
+                self.write_probe(log, selector, rows, prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+            wrong = deepcopy(rows)
+            wrong[index][1][field] = value
+            for bad in (rows[:-1], [*rows, rows[0]], wrong, [("substitution", rows[0][1]), *rows[1:]]):
+                self.write_probe(log, selector, bad)
+                with self.assertRaises(ValueError):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+            self.write_probe(log, selector, rows, source=selector + ".wrong")
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        memory = dict(**terrain, Seat=1, Legacy=False, Span=4, BeforeTick=4, ArriveTick=90,
+                      DeployTick=100, ReleaseTick=110, Holding=False, Depots=[21, 22])
+        verify(scout + "Remembered.1", [("remembered", memory)], 0, "Seat", 0)
+        verify(scout + "LegacyRemembered.1", [("legacy-remembered", dict(memory, Legacy=True))], 0, "Legacy", False)
+        approaches = dict(**terrain, Seat=1, PublicOnly=False, Tick=10, Scouts=[3, 4],
+                          Targets=[[10, 0], [11, -1]], BuildingGoals=1, DatedBefore=[3, 4], DatedAfter=[3, 4])
+        verify(scout + "Approaches.1", [("remembered-approaches", approaches),
+               ("public-approaches", dict(approaches, PublicOnly=True, BuildingGoals=0))], 1, "DatedAfter", [3, 5])
+        blocked = dict(**terrain, Seat=0, GuardVisible=True, Bookings=0, Paid=0, AlloyChange=0, RareChange=0,
+                       EngineeringOrders=0)
+        verify(scout + "BlockedLanding.0", [("blocked-landing", blocked)], 0, "Paid", 1)
+        empty = dict(**terrain, Seat=0, GuardVisible=False, Span=4, OriginalSpan=4, Alternate=False,
+                     Paid=12, DispatchTick=8, PauseTick=0, OpenTick=0)
+        hidden = dict(empty, PauseTick=42, OpenTick=74)
+        defended = dict(empty, GuardVisible=True, Span=5, Alternate=True, OpenTick=68)
+        matching = dict(Seat=0, ComparedBytes=120, Matches=True)
+        manual = dict(**terrain, Seat=0, Span=5, Rig=6, Builder=6, Paid=12, Debited=12, RouteHeld=False)
+        verify(scout + "Landing.0", [("empty-landing", empty), ("hidden-landing", hidden),
+               ("matching-dispatch", matching)], 1, "PauseTick", 0)
+        verify(scout + "Defended.0", [("empty-landing", empty), ("manual-paid-landing", manual),
+               ("defended-landing", defended)], 1, "Debited", 11)
+        priority = dict(**terrain, Seat=0, UnmappedGoals=1, Near=12, Far=13, AbsentReports=0, AbsentOrders=0)
+        verify(scout + "Priority.0", [("public-priority", priority)], 0, "AbsentOrders", 1)
+        fresh = [(f"fresh-{seat}-{name}", dict(values, Seat=seat)) for seat in (0, 1) for name, values in (
+            ("empty", empty), ("hidden", hidden), ("matching-dispatch", matching),
+            ("remembered", dict(memory, Legacy=True)), ("defended", defended))]
+        verify(scout + "PrivateLanding", fresh, 8, "Holding", True)
+
+        for facility in ("Clinic", "Kiln"):
+            rows = []
+            for branch in (1, 2):
+                common = dict(**terrain, Seat=0, Branch=branch, HitTick=40, Lethal=True)
+                if facility == "Clinic":
+                    facts = dict(common, Charge=0 if branch == 1 else 12, AfterCut=branch-1,
+                                 RestoredOne=1, RestoredTwo=2, IntactTreatments=3-branch, Cost=4, Rate=2)
+                else:
+                    facts = dict(common, InitialSlots=2, CutSlots=1, RestoredSlots=2, IntactSlots=2,
+                                 RunningJob=3-branch, HotTick=14, FirstTicket=11, SecondTicket=12)
+                rows.append((f"power-cut-{facility.lower()}-0/doctrine-{branch}", facts))
+            verify(f"SCENARIOS.DuelChecks.PowerCut.{facility}.0", rows, 0,
+                   "AfterCut" if facility == "Clinic" else "RunningJob", 1)
+
+        rows = []
+        for blocker in ("Shuttle", "Worker"):
+            rows.extend([
+                (blocker + "-assembly", dict(**terrain, Seat=1, Kind="Mover", Blocker=blocker, Host=2,
+                 AssemblyTick=4, BlockedTick=10, ClearedTick=22, Fabricated=1, Complete=100, Ticket=3,
+                 ClearedBay=0, Product=9)),
+                (blocker + "-hold", dict(Ticket=3, Tick=30, StockChange=0, RareChange=0, Products=0)),
+                (blocker + "-release", dict(Product=9, Birth=9, ArrivalTick=22, Queue=0, Bay=0,
+                                           StockChange=0, RareChange=0)),
+                (blocker + "-refund", dict(Ticket=3, Queue=0, Bay=0, Products=0, PaidAlloy=15,
+                                          PaidRare=1, Alloy=15, Rare=1)),
+            ])
+        for name, visible, hit, reach, distance in (
+                ("hidden-support", False, 3, True, 500), ("visible-support", True, 4, True, 500),
+                ("nearer-idle", True, 3, True, 600), ("restored-tie", True, 4, True, 500),
+                ("out-of-reach", True, 3, False, 500), ("restored-reach", True, 4, True, 500),
+                ("lost-contact", False, 3, True, 500)):
+            rows.append((name, dict(**terrain, Seat=1, Kind="Mover", Shooter=0, Active=4, Idle=3, Attacked=hit,
+                         Visible=visible, ActiveRange=distance, IdleRange=500, ActiveInReach=reach, IdleInReach=reach,
+                         JobsDisclosed=0)))
+        verify("SCENARIOS.DuelChecks.BayTraffic.Mover.1", rows, 3, "Alloy", 14)
+        verify("SCENARIOS.DuelChecks.BayTraffic.Mover.1", rows, 9, "Attacked", 3)
 
     def test_reviewed_shared_cases_use_each_original_span_once(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -1478,7 +1551,7 @@ class Dispatch(unittest.TestCase):
         names = {provider: {"host": False}}
 
         def verify(folder, selectors, *, duplicate=False, worker_width=1, reused=None, owner=None,
-                   outcome_lines=None, measured=None):
+                   outcome_lines=None, measured=None, typed=None):
             run = folder / "suites"
             row = dict(key=provider, args=args, inputs={})
             jobs, completed, metrics = [], {}, {}
@@ -1500,9 +1573,18 @@ class Dispatch(unittest.TestCase):
                                         SetupTicks=3, LiveTicks=240, HeldSteps=0, ActorRows=1200,
                                         AcceptedOrders=1, RejectedOrders=0)
                     timing = checkout.scenario.TIMING_MARKER + " " + json.dumps(metrics[key]) + "\n"
-                log.write_text(f"PASS {outcome}\n{timing}FAMILY {key} passed elapsed_us=12\n"
-                               f"STAGE verified {key} {ticket}\n")
+                stage = f"STAGE verified {key} {ticket}\n"
+                if typed is None:
+                    log.write_text(f"PASS {outcome}\n{timing}FAMILY {key} passed elapsed_us=12\n{stage}")
+                else:
+                    self.write_probe(log, key, typed[selector], f"PASS {outcome}\n")
+                    with log.open("a") as stream:
+                        stream.write(stage)
                 evidence, _, _ = checkout.scenario.case_log(log)
+                if typed is not None:
+                    metric, = evidence["caseMetrics"]
+                    self.assertEqual((metric["CaseId"], metric["Passed"], metric["Complete"]), (key, True, False))
+                    metrics[key] = metric
                 completed[ticket] = dict(row, **evidence, native=False, status=0, output=str(log), ticket=ticket,
                                          started=0, ended=1, timing={},
                                          simulation=checkout.scenario.simulation(log.parent, False, []))
@@ -1578,14 +1660,24 @@ class Dispatch(unittest.TestCase):
         args = ["suite", provider]
         names = {provider: {"host": False}}
         ready_owner = "DuelChecks.ActiveSeatReadiness"
-        ready = {"mixed-third-unready": "mixed-third-unready held tick zero, controller readiness and seat-only replay",
-                 "retired-middle-slot": "retired-middle-slot held tick zero, restored active mask and repeated readiness refusal"}
-        self.assertEqual(verify(self.folder / "ready-complete", tuple(ready), owner=ready_owner, outcome_lines=ready), {})
+        ready = {
+            "mixed-third-unready": [("mixed-third-ready", dict(
+                HeldTick=0, Tick=1, ActiveMask=0b0111, AllActiveSeatsReady=True, ControllerSeat=1,
+                Origin="Controller", ObserverTick=1, Full=False, SeatCount=3))],
+            "retired-middle-slot": [("retired-middle-ready", dict(
+                HeldTick=0, Tick=1, ActiveMask=0b1101, AllActiveSeatsReady=True, SeatCount=4,
+                Participant=True, RetiredActive=False, RestoredTick=1))],
+        }
+        self.assertEqual(verify(self.folder / "ready-complete", tuple(ready), owner=ready_owner, typed=ready), {})
         with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
-            verify(self.folder / "ready-omitted", ("mixed-third-unready",), owner=ready_owner, outcome_lines=ready)
-        with self.assertRaisesRegex(ValueError, "original roster outcomes"):
+            verify(self.folder / "ready-omitted", ("mixed-third-unready",), owner=ready_owner, typed=ready)
+        with self.assertRaisesRegex(ValueError, "substituted observations"):
             verify(self.folder / "ready-swapped", tuple(ready), owner=ready_owner,
-                   outcome_lines=dict(zip(ready, reversed(tuple(ready.values())), strict=True)))
+                   typed=dict(zip(ready, reversed(tuple(ready.values())), strict=True)))
+        wrong_mask = deepcopy(ready)
+        wrong_mask["retired-middle-slot"][0][1]["ActiveMask"] = 0b1111
+        with self.assertRaisesRegex(ValueError, "Invalid ActiveMask observation"):
+            verify(self.folder / "ready-wrong-mask", tuple(ready), owner=ready_owner, typed=wrong_mask)
 
     def test_checkout_recordings_match_current_seal_and_require_each_companion(self):
         catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)

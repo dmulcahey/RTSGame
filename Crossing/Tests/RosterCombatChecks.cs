@@ -312,6 +312,7 @@ namespace Crossing
             bool civic=operation==FieldOp.Dislodge;
             var (pair,control)=Scenario.Situation.Load<RosterCombatInputs>(civic ? DislodgePaired : SweepPaired,startGameplay:false);
             int blocker=pair.CivicFixture(1,Hull.Worker,control.DoorX,control.DoorY);
+            int pairedTargetSeat=Actor(pair,1,blocker).Seat;
             using(Scenario.TimedGameplay(pair,"paired-hostile"))
             {
                 CivicAction(pair,owner,control.Operator,operation,blocker);
@@ -319,6 +320,12 @@ namespace Crossing
                 Require(civic ? Actor(pair,1,blocker).State==Work.Move :
                     pair.View(owner).Events.Any(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0),
                     $"Ordinary hostile {operation} failed");
+                Scenario.ObserveOutcome("paired-hostile",new
+                {
+                    Operation=operation.ToString(),TargetSeat=pairedTargetSeat,
+                    Dislodged=civic && Actor(pair,1,blocker).State==Work.Move,
+                    SweepHits=civic ? 0 : pair.View(owner).Events.Count(e=>e.Source==control.Operator && e.Target==blocker && e.Damage>0)
+                });
             }
 
             // The paired and roster controls have the same deposit survey.
@@ -366,6 +373,12 @@ namespace Crossing
                         (result.Stage==RidgeOrderStage.Accepted)==legal &&
                         (legal || result.Stage==RidgeOrderStage.Refused && before.SequenceEqual(d.SaveState())),
                         $"{operation} vs seat {seat}, preview '{why}', live '{authority}', listed {offered}, host {result.Stage}");
+                    Scenario.ObserveOutcome(branch,new
+                    {
+                        Operation=operation.ToString(),Owner=view.Seat,TargetSeat=view.ReportedContact(id)!.Seat,
+                        Controller=shared.Seat,Offered=offered,Accepted=accepted,
+                        Stage=result.Stage.ToString(),ControllerStage=denied.Stage.ToString()
+                    });
                     return (System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         why,authority,offered,accepted,Denied=FieldReceipt(denied),Result=FieldReceipt(result)
@@ -455,6 +468,12 @@ namespace Crossing
                     truce.Stock==view.Stock && truce.Events.All(e=>e.Source!=operatorId) &&
                     (!civic || truce.ReportedContact(operatorId)!.Detail.Mode==FieldOp.None),
                     $"{operation} completed against a newly neutral target");
+                Scenario.ObserveOutcome("newly-neutral",new
+                {
+                    Operation=operation.ToString(),Owner=truce.Seat,Rival=truce.ReportedContact(id)!.Seat,
+                    Hostile=truce.Hostile(rival),HullLoss=target.Health-truce.ReportedContact(id)!.Health,
+                    Effects=truce.Events.Count(e=>e.Source==operatorId)
+                });
                 return (BitConverter.GetBytes(changed.Tick-tick),0);
             },validEndReport:true);
             using(Scenario.TimedGameplay(d,"field-completion"))
@@ -473,6 +492,10 @@ namespace Crossing
             var atEnd=replay.Timeline.Open(replay.Timeline.At(d.Tick),verified);
             Require(d.SaveState().SequenceEqual(atEnd.VerifiedGame.SaveState()),
                 $"{operation} vs seat {rival} changed on replay");
+            Scenario.ObserveOutcome("field-replay",new
+            {
+                Operation=operation.ToString(),Owner=owner,Rival=rival,LiveTick=d.Tick,ReplayTick=atEnd.VerifiedGame.Tick
+            });
         }
 
         private static ((int X,int Y) Guard,(int X,int Y) Worker,(int X,int Y) Ally,
@@ -541,6 +564,13 @@ namespace Crossing
             Order(game,3,Maneuver.Attack,enemy,worker);
             game.Step();
             CheckSupport(game,0,guard,$"Escort #{worker} · enemy aiming");
+            Scenario.ObserveOutcome("escort-threats",new
+            {
+                Viewer=view.Seat,Ally=view.ReportedContact(close)!.Seat,Neutral=view.ReportedContact(neutral)!.Seat,
+                AllyHostile=view.Hostile(1),NeutralHostile=view.Hostile(2),Enemy=Actor(game,3,enemy).Seat,
+                EnemyHostile=game.View(0).Hostile(3),Guard=guard,Worker=worker,
+                AimingAt=ShelterPacket(game,0).ReportedContact(enemy)!.FiringAt
+            });
             Console.WriteLine("PASS escort cues distinguish hostile, neutral and allied weapons");
         }
 
@@ -609,6 +639,11 @@ namespace Crossing
             Require(prior.SequenceEqual(replay.Fork(game.Tick,before).SaveState()) &&
                 game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),
                 "Seeking across the last hostile withdrawal changed the result");
+            Scenario.ObserveOutcome("last-hostile-withdrawal",new
+            {
+                game.ActiveMask,Finish=game.Outcome.Finish.ToString(),game.View(0).DeadPosition,
+                SeekBefore=before,ReplayInputs=replay.InputCount
+            });
             Console.WriteLine("PASS private truce, last hostile withdrawal, neutral draw and replay seek");
         }
 
@@ -646,6 +681,11 @@ namespace Crossing
             Require(fallen.ActiveMask==3 && fallen.Winner==RidgeOutcome.Draw && fallen.View(0).DeadPosition,
                 "Destroying the last hostile HQ left the neutral survivors playing");
             CheckResult(fallen);
+            Scenario.ObserveOutcome("last-hostile-hq",new
+            {
+                fallen.ActiveMask,Finish=fallen.Outcome.Finish.ToString(),fallen.View(0).DeadPosition,
+                DefendingShots=returning,PendingShots=fallen.GuardRoundsForCheck()
+            });
             Console.WriteLine($"PASS last hostile HQ, {returning} defending shots and neutral draw");
         }
 
@@ -663,6 +703,10 @@ namespace Crossing
                 pending.Step();
                 Require(pending.Apply(2,concede) && pending.Winner==RidgeOutcome.Playing &&
                     pending.GuardRoundsForCheck()==1,"A withdrawal cancelled an outstanding shot");
+                Scenario.ObserveOutcome("withdrawal-with-live-shot",new
+                {
+                    pending.ActiveMask,Finish=pending.Outcome.Finish.ToString(),PendingShots=pending.GuardRoundsForCheck()
+                });
             }
             using(Scenario.TimingVerification())
             {
@@ -686,6 +730,12 @@ namespace Crossing
             Require(pending.SaveState().SequenceEqual(restored.SaveState()),
                 "The final shot or the subsequent draw changed across restore");
             using(Scenario.TimingVerification()) CheckResult(pending);
+            Scenario.ObserveOutcome("restored-final-shot",new
+            {
+                pending.ActiveMask,Finish=pending.Outcome.Finish.ToString(),pending.View(1).DeadPosition,
+                HullLoss=hp-Actor(pending,1,victim).Health,PendingShots=pending.GuardRoundsForCheck(),
+                LiveTick=pending.Tick,RestoredTick=restored.Tick
+            });
             Console.WriteLine("PASS final live shot, neutral draw and private packets across restore");
         }
 
@@ -723,6 +773,12 @@ namespace Crossing
             Require(hit.Damage>0 && Actor(game,1,ally).Health==before-hit.Damage &&
                 Actor(game,2,target).Health==behind && Actor(game,0,gun).Crew.Credits==0,
                 "A friendly interception changed the wrong hull or earned a kill");
+            Scenario.ObserveOutcome("friendly-interception",new
+            {
+                Ally=Actor(game,1,ally).Seat,Target=Actor(game,2,target).Seat,hit.Damage,
+                AllyLoss=before-Actor(game,1,ally).Health,TargetLoss=behind-Actor(game,2,target).Health,
+                Actor(game,0,gun).Crew.Credits
+            });
             Console.WriteLine("PASS allied attack refused and live crossfire intercepted by the ally");
         }
 
@@ -765,14 +821,23 @@ namespace Crossing
             Require(GuardTrace(victimView,gun,target).Damage==hit.Damage &&
                 GuardTrace(watch.Observe(RidgeWatch.All),gun,target).Damage==hit.Damage,
                 "Visible impact lost its source");
-            foreach(var report in new[]{game.View(witness),watch.Observe(witness)})
+            foreach(var (channel,report) in new[]{("private-impact",game.View(witness)),("watch-impact",watch.Observe(witness))})
             {
                 var hidden=report.Events.Single(e=>e.Tick==game.Tick && e.Target==target);
                 Require(hidden.Source==-1 && hidden.LaunchSerial==0 && report.Events.All(e=>e.Source!=gun) &&
                     hidden.X==point.X && hidden.Y==point.Y &&
                     hidden.TX==point.X && hidden.TY==point.Y && hidden.Damage==hit.Damage &&
                     report.Units.All(c=>c.Id!=gun),"A redacted impact exposed its firer");
+                Scenario.ObserveOutcome(channel,new
+                {
+                    report.Seat,hidden.Source,hidden.LaunchSerial,hidden.Target,hidden.Damage
+                });
             }
+            Scenario.ObserveOutcome("hostile-focused-impact",new
+            {
+                Shooter=view.Seat,Victim=victimView.Seat,Nearer=Actor(game,nearer,close).Seat,Target=point.Id,
+                hit.Damage,HullLoss=hp-point.Health,NearerLoss=untouched-Actor(game,nearer,close).Health
+            });
             Console.WriteLine("PASS explicit hostile target, actual impact and private source redaction");
         }
 
@@ -851,6 +916,15 @@ namespace Crossing
                 Actor(game,ally,friend).Health==view.Units.Single(c=>c.Id==friend).Health &&
                 Actor(game,neutral,bystander).Health==view.Units.Single(c=>c.Id==bystander).Health,
                 $"Automatic fire bypassed a protected actor incorrectly (indexed={indexed})");
+            Scenario.ObserveOutcome(recipe,new
+            {
+                Indexed=indexed,GridRoster=input.Actors>=Duel.IndexedRoster,Shooter=view.Seat,Ally=Actor(game,ally,friend).Seat,
+                Neutral=Actor(game,neutral,bystander).Seat,Victim=victim.Seat,hit.Damage,
+                VictimLoss=view.Units.Single(c=>c.Id==target).Health-victim.Health,
+                AllyLoss=view.Units.Single(c=>c.Id==friend).Health-Actor(game,ally,friend).Health,
+                NeutralLoss=view.Units.Single(c=>c.Id==bystander).Health-Actor(game,neutral,bystander).Health,
+                LaunchSerial=ownLaunch.Serial,ImpactSerial=seen.LaunchSerial,ImpactSource=seen.Source,Gun=gun
+            });
             Console.WriteLine($"PASS allies and neutral protected from target selection, indexed={indexed}");
         }
 
@@ -886,6 +960,11 @@ namespace Crossing
             var hit=CompleteGuardStrike(game,0,gun,target);
             Require(game.Winner==RidgeOutcome.Playing && hit.Damage>0 && Actor(game,1,target).Health==hp-hit.Damage,
                 "The two other survivors could not exchange fire after elimination");
+            Scenario.ObserveOutcome("surviving-exchange",new
+            {
+                game.ActiveMask,Finish=game.Outcome.Finish.ToString(),EliminatedHostile=report.Hostile(victim),
+                hit.Damage,HullLoss=hp-Actor(game,1,target).Health
+            });
             Console.WriteLine("PASS elimination revokes commands while surviving opponents exchange fire");
         }
 
@@ -917,6 +996,11 @@ namespace Crossing
             CheckResult(game);
             RejectRecording(()=>Duel.RestoreState(game.CorruptResult(dead:true)),
                 "simultaneous defeat marked as a dead position");
+            Scenario.ObserveOutcome("mutual-destruction",new
+            {
+                game.ActiveMask,Finish=full.Outcome.Finish.ToString(),full.DeadPosition,
+                Actors=full.Units.Length,Lethal=lethal.Length,game.SeatCount
+            });
             Console.WriteLine("PASS simultaneous lethal impacts settle as a draw");
         }
     }

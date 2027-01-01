@@ -136,8 +136,14 @@ namespace Crossing
                     view.Units.Select(c=>c.Id).SequenceEqual(before[i].Units.Select(c=>c.Id)) &&
                     before[i].SightMask==view.SightMask &&
                     SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Lost paired terminal observations");
+                Scenario.ObserveOutcome($"terminal-seat-{i}",new
+                {
+                    view.Seat,Loser=loser,Winner=game.Outcome.Seat,Finish=game.Outcome.Finish.ToString(),
+                    RestoredWinner=restored.Outcome.Seat,OpeningSight=before[i].SightMask,TerminalSight=view.SightMask,
+                    OpeningActors=before[i].Units.Length,TerminalActors=view.Units.Length
+                });
             }
-            Console.WriteLine($"PASS retained private terminal reports and replay for conceding seat {loser}");
+            Console.WriteLine($"PASS retained private terminal reports across restore for conceding seat {loser}");
         }
 
         internal static void ExtendedRoster()
@@ -216,6 +222,12 @@ namespace Crossing
                     decoded.Layout.BridgeAnchor(crossing,1)==(span.TX,span.TY) &&
                     view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
                     bytes.SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
+                Scenario.ObserveOutcome($"coastal-seat-{i}",new
+                {
+                    view.Seat,DecodedSeat=decoded.Seat,view.HomePad,ExpectedHome=deployment[i].Pad,
+                    Spans=decoded.Passages.Length,LastField=crossing,decoded.Tick,
+                    RestoredTick=restored.Tick,ColdTick=cold.Tick
+                });
                 if(i!=0) continue;
                 // Validate both physical membership and disclosure. A real
                 // rival pad is still private on this fogged nonpaired report.
@@ -269,6 +281,11 @@ namespace Crossing
             Require(replay.Fork(game.Tick).SaveState().SequenceEqual(terminal),"Third-seat replay diverged");
             SeatPacket(game.View(last),out var decoded);
             Require(decoded.Outcome.Seat==last && decoded.Outcome.Finish==RidgeFinish.Victory,"Seat 2 wire draw");
+            Scenario.ObserveOutcome("third-seat-victory",new
+            {
+                third.Seat,third.SightMask,third.ControlMask,game.Tick,game.ActiveMask,Winner=game.Outcome.Seat,
+                WireWinner=decoded.Outcome.Seat,Finish=decoded.Outcome.Finish.ToString(),ReplayTick=replay.EndTick
+            });
             Console.WriteLine("PASS Three-player FFA, private orders, terminal seat 2, checkpoint, replay and wire");
         }
 
@@ -764,6 +781,12 @@ namespace Crossing
                 Require(restored.Winner<0 && restored.Apply(enemy,concede),"Team eliminated early");
             Require(restored.Winner==0 && restored.Outcome.Team==0 && restored.Outcome.Finish==RidgeFinish.Victory,
                 "Winning team or surviving representative lost");
+            Scenario.ObserveOutcome("team-grants-and-survival",new
+            {
+                game.SeatCount,Viewer=v.Seat,Ally=ally.Seat,Enemy=teamSize,Sight=v.ReportedContact(ally.Id)!=null,
+                Control=v.Controls(1),Retired=restored.InPlay(1),RestoredSight=restored.CanSeeThrough(0,1),
+                WinningSeat=restored.Outcome.Seat,WinningTeam=restored.Outcome.Team,Finish=restored.Outcome.Finish.ToString()
+            });
             Console.WriteLine($"PASS {TeamCase(count,sight,control)} private reports, team survival and recovery");
         }
 
@@ -871,13 +894,21 @@ namespace Crossing
                 Require(mine.Any(i=>i.Accepted && i.Order.Action==Maneuver.Commit &&
                     i.Origin==(bot ? InputOrigin.Controller : InputOrigin.Player)) &&
                     mine.Any(i=>i.Origin==InputOrigin.Decision)==bot,"Missing decision for seat "+seat);
-                game.CheckViewerRows(watch.Observe(seat));
+                var report=watch.Observe(seat);
+                game.CheckViewerRows(report);
+                Scenario.ObserveOutcome($"controller-seat-{seat}",new
+                {
+                    report.Seat,Controller=roster[seat].Controller.ToString(),
+                    Commit=mine.First(i=>i.Accepted && i.Order.Action==Maneuver.Commit).Origin.ToString(),
+                    HasDecision=mine.Any(i=>i.Origin==InputOrigin.Decision)
+                });
             }
             Duel fork;
             using(Scenario.TimingVerification())
             {
                 var cursor=match.Timeline.Open(match.Timeline.At(1,before),ground);
                 Require(cursor.Tick==1 && cursor.Applied==before,"Restored controller cursor crossed its decision boundary");
+                Scenario.ObserveOutcome("controller-cursor",new { cursor.Tick,cursor.Applied,Before=before });
                 fork=cursor.VerifiedGame;
             }
             using(Scenario.TimedGameplay(fork,"restored-roster-controllers")) fork.WatchTick();
@@ -912,6 +943,11 @@ namespace Crossing
             playback.Seek(0,0);
             CheckWatchAudiences(playback,count,true);
             Require(playback.Observe(count-1).Units.All(c=>c.Seat==count-1),"Seek leaked a future observation");
+            Scenario.ObserveOutcome("controller-rewind",new
+            {
+                game.SeatCount,game.Tick,RestoredTick=fork.Tick,RewindTick=playback.Tick,
+                RewindApplied=playback.Position.Applied,LastSeat=playback.Observe(count-1).Seat
+            });
             string name=mixed ? "mixed-eight" : "eight-ai";
             Console.WriteLine($"PASS {name} commitments, private decisions, applied cursor, replay and rewind");
         }
