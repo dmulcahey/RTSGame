@@ -363,6 +363,53 @@ class FreshMenuAdmission(unittest.TestCase):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_pinned_worker_opening_is_bound_before_launch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            worker, destination = root/"worker", root/"watch"
+            worker.mkdir(mode=0o700)
+            destination.mkdir(mode=0o700)
+            origins = root/"probe"/"openings"
+            origins.mkdir(parents=True, mode=0o700)
+            raw = b"synthetic probe origin"
+            key = watch.stops.sha(raw).upper()
+            state = "B"*64
+            case = dict(seed=68231, compact=False, lobby=False, starts=10, west="FarShore",
+                        scenario="live", fault="none", initialState=state, ticks=150)
+            for name, data in (("case", case), ("opening", {"key":key}),
+                               ("manifest", {"opening":key}), ("result", {"status":"passed"})):
+                path = worker/(name+".json")
+                path.write_text(json.dumps(data))
+                path.chmod(0o600)
+            origin = origins/key
+            origin.write_bytes(raw)
+            origin.chmod(0o600)
+            command = ["--output",str(destination),"--same-opening",str(worker),
+                       "--seed","68231","--starts","10","--ticks","150"]
+            with patch.dict(os.environ, CROSSING_RECORD_DIR=str(root)):
+                args = watch.parse_case(command)
+                self.assertEqual((args.same_opening_sha256,args.initial_state), (key,state))
+                args.starts = 11
+                with self.assertRaisesRegex(ValueError, "inputs differ"):
+                    watch.bind_opening(args, destination)
+                args.starts = 10
+                (worker/"case.json").write_text(json.dumps(dict(case,initialState="C"*64)))
+                with self.assertRaisesRegex(ValueError, "changed during admission"):
+                    watch.bind_opening(args, destination)
+                self.assertFalse((destination/"origin.bin").exists())
+                (worker/"case.json").write_text(json.dumps(case))
+                origin.write_bytes(raw+b"changed")
+                with self.assertRaisesRegex(ValueError, "opening bytes"):
+                    watch.bind_opening(args)
+                origin.write_bytes(raw)
+                watch.bind_opening(args, destination)
+                self.assertEqual((destination/"origin.bin").read_bytes(),raw)
+                origin.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    watch.bind_opening(args)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    watch.parse_case(command+["--fresh-menu"])
+
     def test_live_history_control(self):
         line = "Live history verified held=31 rewind=30 live=33 viewer=0\n"
         self.assertEqual(watch.live_history(line), dict(held=31, rewind=30, live=33, viewer=0))

@@ -79,7 +79,7 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(runner.main(["--worker", str(self.exe), "--out", str(out), *args]), code)
         return runner.read(out / "report.json")
 
-    def observe_samples(self, counters, heartbeats, verification=None):
+    def observe_samples(self, counters, heartbeats, verification=None, *, controls=False):
         # 25 ms polls, no real sleeps. The worker can complete multiple ticks
         # before the next heartbeat, or be caught creating the shared file.
         samples = iter(zip(counters, heartbeats, verification or [None] * len(counters), strict=True))
@@ -89,7 +89,7 @@ class WatchdogTests(unittest.TestCase):
             if value is not None:
                 counter.write_bytes(value if isinstance(value, bytes) else value.to_bytes(4, sys.byteorder))
             if beat is not None:
-                runner.save(self.root / "heartbeat.json", dict(tick=beat, phase="step"))
+                runner.save(self.root / "heartbeat.json", beat if isinstance(beat, dict) else dict(tick=beat, phase="step"))
             if replay is not None:
                 runner.save(self.root / "verification.json", replay)
             return 23 if value == 30 else None
@@ -97,8 +97,22 @@ class WatchdogTests(unittest.TestCase):
         report = {}
         with patch.object(runner.time, "sleep"), patch.object(
                 runner.time, "monotonic", side_effect=[0] + [i / 40 for i in range(len(counters))]):
-            runner.observe(Mock(poll=poll), self.root, .1, 1, report)
+            runner.observe(Mock(poll=poll), self.root, .1, 1, report, controls=controls)
         return report
+
+    def test_batch_controls_advance_only_on_completion(self):
+        def beats(values):
+            return [dict(tick=0, phase=str(i), completed=v) for i, v in enumerate(values)]
+
+        trace = beats([0, 0, 0, 1, 1, 1, 1, 1, 1])
+        report = self.observe_samples([None]*len(trace), trace, controls=True)
+        self.assertEqual((report["kind"], report["tick"], report["completedControls"]), ("no-progress", 0, 1))
+        self.assertGreater(report["seconds"], .1)
+        ordinary = self.observe_samples([None]*len(trace), trace)
+        self.assertEqual((ordinary["kind"], ordinary["seconds"]), ("no-progress", .1))
+        for invalid in (False, None, 0):
+            with self.assertRaisesRegex(ValueError, "control progress"):
+                self.observe_samples([None]*2, beats([1, invalid]), controls=True)
 
     def test_progress_between_heartbeats(self):
         result = self.observe_samples([None, b"", 1, 2, 4, 5, 6, 30], [0, 0, 0, 0, 0, 1, 1, 1])

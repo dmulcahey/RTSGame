@@ -59,13 +59,17 @@ class ParityTests(unittest.TestCase):
         self.write([30, 60, 85], roster=roster, winner=winner)
         core, player = self.paths
         settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
-        case = dict(runner.read(core / "case.json"), **settings, scenario="live", fault="none")
+        case = dict(runner.read(core / "case.json"), **settings, scenario="live", fault="none",
+                    initialState="C"*64)
         runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
-        settings.update(graphics="native", metal_walkers="production", replay=None)
+        # The worker's opening.json key, as the renderer and Watch case carry it.
+        settings.update(graphics="native", metal_walkers="production", replay=None, same_opening_sha256="A"*64,
+                        initial_state="C"*64)
         runner.save(player / "case.json", dict(settings, view=view, cycles=1, warmup_ticks=85))
         # Follow WatchDiagnostics.cs. Roster and ordinary lobby inputs are distinct lines.
         metadata = (f"board=88888888 stamp=0123456789ABCDEF pov={stops.viewpoint(view, True)} rules=ABCD1234 "
-                    f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']}\n"
+                    f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']} "
+                    f"privateOpening={'A'*64} initialState={'C'*64}\n"
                     "lobby=True speedTenths=10 rate=30 warmupTicks=85 survey=13 west=FarShore starts=0 "
                     "seed=68231 compact=0\ngraphics=NativeGraphicsJobs workers=3")
         seats = "cycle,tick,winner,seat,hash\n" + "".join(
@@ -96,6 +100,72 @@ class ParityTests(unittest.TestCase):
             runner.save(player / "case.json", dict(other, board=board))
             with self.assertRaisesRegex(ValueError, "survey"):
                 compare(core, player)
+
+    def test_rendered_private_opening_matches_the_worker(self):
+        _, settings, metadata, _ = self.live(pairs.fixture_roster())
+        core, player = self.paths
+        case = dict(settings, view="all", cycles=1, warmup_ticks=85)
+        def arm(text, opening, launch="C"*64):
+            # Re-form the summary hashes so only the opening or state identity can differ.
+            (player / "player.txt").write_text(text)
+            launched = dict(case, same_opening_sha256=opening, initial_state=launch)
+            if launch is None:
+                del launched["initial_state"]
+            runner.save(player / "case.json", launched)
+            summary = runner.read(player / "summary.json")
+            for name in ("case.json", "player.txt"):
+                summary["files"][name] = stops.sha(stops.read(player / name))
+            runner.save(player / "summary.json", summary)
+        self.assertEqual(rendered(core, player), 1)
+        field = "privateOpening=" + "A"*64
+        for text, opening in ((metadata.replace(" " + field, ""), "A"*64),
+                              (metadata.replace(field, field.lower()), "A"*64),
+                              (metadata.replace(field, field[:-1]), "A"*64),
+                              (metadata.replace(field, "privateOpening="), "A"*64),
+                              (metadata, None), (metadata, "a"*64), (metadata, "A"*63), (metadata, 0)):
+            arm(text, opening)
+            with self.subTest(text=text[:200], opening=opening), self.assertRaisesRegex(ValueError, "private opening"):
+                rendered(core, player)
+        arm(metadata.replace("draw=", field + " draw="), "A"*64)
+        with self.assertRaisesRegex(ValueError, "Duplicate privateOpening"):
+            rendered(core, player)
+        # Same seed, stamp, settings and views; only the private opening differs.
+        other = metadata.replace(field, "privateOpening=" + "B"*64)
+        for text, opening in ((other, "B"*64), (other, "A"*64), (metadata, "B"*64)):
+            arm(text, opening)
+            with self.subTest(opening=opening), self.assertRaisesRegex(ValueError, "different rendered private opening"):
+                rendered(core, player)
+        runner.save(core / "opening.json", dict(key="B"*64))
+        arm(metadata, "A"*64)
+        with self.assertRaisesRegex(ValueError, "different rendered private opening"):
+            rendered(core, player)
+        (core / "opening.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing private opening identity"):
+            rendered(core, player)
+        runner.save(core / "opening.json", dict(key="B"*64))
+        arm(other, "B"*64)
+        self.assertEqual(rendered(core, player), 1)
+        # Same private opening, different saved state before the first step.
+        worker = runner.read(core / "case.json")
+        initial = "initialState=" + "C"*64
+        for line, value in (("initialState=" + "D"*64, "C"*64), ("", "C"*64), ("initialState=" + "C"*64, None),
+                            ("initialState=" + "c"*64, "c"*64), ("initialState=" + "C"*63, "C"*63),
+                            ("initialState=0", 0), ("initialState=", "")):
+            # The launch identity agrees with the worker, so it cannot cause these failures.
+            arm(other.replace(" " + initial, " " + line if line else ""), "B"*64, value)
+            runner.save(core / "case.json", dict(worker, initialState=value) if value is not None else
+                        {k: v for k, v in worker.items() if k != "initialState"})
+            with self.subTest(line=line, value=value), self.assertRaisesRegex(ValueError, "rendered initial state"):
+                rendered(core, player)
+        state = other.replace(initial, "initialState=" + "D"*64)
+        runner.save(core / "case.json", dict(worker, initialState="D"*64))
+        # Worker and player metadata agree; only the Watch launch identity is altered or absent.
+        for launch in ("C"*64, "d"*64, "D"*63, None, 0):
+            arm(state, "B"*64, launch)
+            with self.subTest(launch=launch), self.assertRaisesRegex(ValueError, "rendered initial state"):
+                rendered(core, player)
+        arm(state, "B"*64, "D"*64)
+        self.assertEqual(rendered(core, player), 1)
 
     def test_rendered_match_rechecks_feature_claims_with_raw_evidence(self):
         self.live(pairs.fixture_roster())

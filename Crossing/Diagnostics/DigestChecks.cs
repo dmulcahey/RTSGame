@@ -38,7 +38,21 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void DigestChecks()
+        internal static void DigestChecks(Action<Action> check)
+        {
+            check(SurveyDigest);
+            check(DeploymentDigest);
+            check(SealedCheckpoint);
+            check(OrderedSites);
+            check(OrderedRoute);
+            check(OrderedQueue);
+            check(UnsupportedCollections);
+            check(NestedActor);
+            check(ActorDigest);
+            check(ScaleDigest);
+        }
+
+        private static void SurveyDigest()
         {
             // The survey is a diagnostic input. When a stand was first
             // requested is not. Exercise an actually cold pickup table and
@@ -67,14 +81,10 @@ namespace Crossing
                     empty.SequenceEqual(EncodeDigestValue(high.Without(id))),
                     $"Passage digest lost slot {id}");
             }
-            ProjectionChecks();
-            DeploymentDigest();
-            SealedCheckpoint();
-            OrderedSites();
-            OrderedRoute();
-            OrderedQueue();
-            UnsupportedCollections();
-            NestedActor();
+        }
+
+        private static void ActorDigest()
+        {
             var game=CapacityGame();
             CapacityStart(game);
             DepositDigest(game.CheckpointTerrain);
@@ -115,6 +125,10 @@ namespace Crossing
             var changed=Digest.Capture(game).Where(kv=>original[kv.Key]!=kv.Value).ToArray();
             Require(changed.Length==1 && changed[0].Key.EndsWith(".Health",System.StringComparison.Ordinal),
                 "Actor damage missing from diagnostic state");
+        }
+
+        private static void ScaleDigest()
+        {
             var scale=RidgeScale.Default;
             var wider=scale.With(new RidgeScaleEdit("CU-Base",width:scale.For(Side.Custodians,Hull.Base).Width+10));
             var baseline=AuthorityMatch(scale);
@@ -353,15 +367,47 @@ namespace Crossing
                 "Diagnostic checkpoint used a later hash-only mark or live inputs");
         }
 
-        private static void ProjectionChecks()
+        internal static void ProjectionChecks()
         {
             var map=RidgeWatch.LiveBoard(68231,false,false);
-            var watch=RidgeWatch.LiveControl(Side.FarShore,map,0);
+            var realized=RidgeWatch.LiveOpening(map,Side.FarShore);
+            var watch=RidgeWatch.LiveControl(Side.FarShore,realized,0);
             var game=watch.Match;
             // A public survey does not determine the host's placement. Start
             // both controllers on separate copies of this exact private draw.
             var fixedMap=FixtureDeposits(game.CheckpointTerrain,map);
-            var control=RidgeWatch.LiveControl(Side.FarShore,fixedMap,0).Match;
+            Require(watch.InitialState==ScenarioFiles.Hash(game.SaveState()),"Initial observation was not the actual deployment");
+            var bytes=RidgeWatch.OpeningBytes(realized,Side.FarShore);
+            string path=Path.Combine(ScenarioFiles.Home,Guid.NewGuid().ToString("N"));
+            try
+            {
+                ScenarioFiles.Save(path,bytes);
+                var restored=RidgeWatch.ReadOpening(map,Side.FarShore,path,ScenarioFiles.Hash(bytes));
+                Require(restored.SameDeposits(fixedMap) && restored.SameSurvey(map) && !map.HasPrivateDeposits &&
+                    restored.SourceSeed==68231, "Restored origin changed the authority, source seed or public survey");
+                MustReject(() => RidgeWatch.ReadOpening(RidgeMap.Reference,Side.FarShore,path,
+                    ScenarioFiles.Hash(bytes)),"Private opening does not match");
+                var yields=Enumerable.Range(0,realized.SiteTotal).Select(realized.DepositYield).ToArray();
+                yields[yields.Length-1]^=1;
+                var changed=FixtureDeposits(realized,map,yields);
+                Require(changed.SameSurvey(map) && !changed.SameDeposits(realized),"Invalid changed-yield control");
+                MustReject(() => RidgeWatch.ReadOpening(map,Side.FarShore,path,
+                    ScenarioFiles.Hash(RidgeWatch.OpeningBytes(changed,Side.FarShore))),"Private opening changed.");
+                MustReject(() => RidgeWatch.LiveControl(Side.FarShore,map,0),"Realize the private opening");
+                MustReject(() => RidgeWatch.LiveControl(Side.FarShore,changed,0,watch.InitialState),"Watch initial state changed");
+                MustReject(() => RidgeWatch.LiveControl(Side.FarShore,restored,0,new string('0',64)),"Watch initial state changed");
+                var copy=RidgeWatch.LiveControl(Side.FarShore,restored,0,watch.InitialState).Match;
+                Require(copy.SaveState().SequenceEqual(game.SaveState()) && copy.SourceSeed==68231,
+                    "Restored opening did not reproduce deployment bytes and recording seed");
+            }
+            finally { File.Delete(path); }
+            static void MustReject(Action start,string message)
+            {
+                try { start(); }
+                catch (InvalidDataException e) when (e.Message.StartsWith(message,StringComparison.Ordinal)) { return; }
+                throw new InvalidOperationException("Missing pre-step refusal: "+message);
+            }
+            var control=RidgeWatch.LiveControl(Side.FarShore,fixedMap,0,watch.InitialState).Match;
             Require(game.SaveState().SequenceEqual(control.SaveState()),"Projection controls started on different matches");
             var work=new Probe.Projection();
             const int steps=3;

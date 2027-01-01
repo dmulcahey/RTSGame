@@ -49,7 +49,7 @@ CHANNELS = {
     'Wire.SiteBytes': 'DuelTransport DuelLink',
     'Map.MaxPassages': 'RidgeCapacity RidgeCrossings MatchStream RidgeStanding DuelLink DeckShelter RidgeInfrastructureCues',
     'Outer': 'RidgeConfig RidgeAdmin',
-    'Layout.MaxSites': 'MatchTerrain MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
+    'Layout.MaxSites': 'MatchTerrain RidgeWatch MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
     'DirectiveCodec.QueueLimit': 'Duel DuelLink DuelTransport MatchState MatchStream RidgeIntentAuthority '
                                  'RidgeIntentDesk TransitWireChecks ActiveRosterChecks',
     'MatchStream.CollectionBudget': 'MatchPlayback MatchState RidgeGrid RidgeFelling',
@@ -542,6 +542,16 @@ def deposit_readers(readers, values):
     quantity(layout['MaxSites'], env, maximum, 'RidgeLayout.MaxSites')
     demand(0 < maximum <= struct.calcsize('<QQ') * 8, 'RidgeLayout exceeds the observation mask')
     values['Layout.MaxSites'] = maximum
+
+    # A Watch comparison reads the same serialized origin before any controllers
+    # run. A survey header, stamp, version and count precede four Int32s per site.
+    reader = CS['RidgeWatch']
+    origin = block(code('RidgeWatch'), r'RidgeMapReadOpening\([^;{}]*\)', reader)
+    bound = one(origin, r'constint(\w+)=([^;]+);', reader)
+    for fields in (1, maximum):
+        capacity = SIZE['int'] * (fields + 2) + SIZE['ulong'] + maximum * struct.calcsize('<4i')
+        quantity(bound[1], {'RidgeMap.Fields': fields, 'RidgeLayout.MaxSites': maximum}, capacity, reader)
+        endpoints(origin, bound[0], capacity, reader)
 
     # Recovery reads the complete private table. Its fourth Int32 is the yield
     # code. A seat instead receives only observed (id, x, y) rows and no yield.

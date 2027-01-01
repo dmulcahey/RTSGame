@@ -327,19 +327,21 @@ The remaining options apply to ordinary live matches. Staged workloads supply th
 
 Recording is enabled by default. It adds work to the simulation and verification runs between cycles. Use `--no-record` to reproduce the older timing workload without recordings. Compare like settings.
 
-The defaults select seed 68231, wide map, start pair 0, west FarShore, standard rules, free placement and both bots under fog. To repeat a case use its `--seed`, combined `--starts`, `--west` and optional `--compact`. The views are `all` for the overview and `west` or `east` for an individual command camera. Confirm the board code, starts, effective rules and player build in player.txt before comparing. A matched scenario is not proof of identical state across .NET and Unity runtimes.
+The defaults select seed 68231, wide map, start pair 0, west FarShore, standard rules, free placement and both bots under fog. To repeat public geography use its `--seed`, combined `--starts`, `--west` and optional `--compact`. The views are `all` for the overview and `west` or `east` for an individual command camera. Fresh games draw private deposits independently. Each live comparison reuses one private opening across its cycles.
 
-Use `--lobby` to roll the coastal survey as **Watch AI vs AI** does. This pins the seed and start pair for comparison. Without it the runner generates the original diagnostic board. Select `--speed` from 1.0 to 8.0 in tenths. The default is 1×. Set `--warmup-ticks` to shorten only cycle zero. Otherwise it uses `--ticks`. Each window requires at least 60 ticks. From the verified workspace root, use fresh output paths under the private evidence directory.
+For a [worker comparison](../Diagnostics/README.md#investigate-a-case), keep the worker’s absolute `CROSSING_RECORD_DIR` and specify `--same-opening "$cases/fast"` with explicit `--seed` and `--starts`. Match the faction, map options and ticks. The player checks the private origin and initial state before play. Run `compare.py --rendered` on the two outputs for the independent packet comparison. Keep fresh menu and desk checks independent of this option.
+
+Use `--lobby` to roll the coastal survey as **Watch AI vs AI** does. Without it the runner generates the original diagnostic board. Select `--speed` from 1.0 to 8.0 in tenths. The default is 1×. Set `--warmup-ticks` to shorten only cycle zero. Otherwise it uses `--ticks`. Each window requires at least 60 ticks. From the verified workspace root, use fresh output paths under the private evidence directory.
 
 ```sh
 Crossing/Tools/host.sh
 benchmark/run-comparison.sh --watch --lobby --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --verify-live-issues --output "$evidence/live-controls"
 ```
 
-The preceding check exercises the controls during development. Count warmup plus all live cycles, including each staged workload’s actual duration. Above 12,600 ticks, run only for an explicitly commissioned official release. Use the launcher from the unmodified sealed release copy. Preserve reviewed Editor import writes. An offline replay check can still inspect existing evidence. Complete Step 6 before tuning or raising population.
+The preceding check exercises the controls during development. Count warmup plus all live cycles, including each staged workload’s actual duration. Above 12,600 ticks, run only for an explicitly commissioned official release. Use the launcher from the unmodified sealed release copy. Preserve reviewed Editor import writes. An offline replay check can still inspect existing evidence. Complete Step 6 before tuning or raising population. For the paired command below, first create the commissioned lobby worker case in [Diagnostics](../Diagnostics/README.md#investigate-a-case) and keep its recording root.
 
 ```sh
-benchmark/run-comparison.sh --watch --purpose official --lobby --speed 8 --warmup-ticks 300 --cycles 1 --ticks 27000 --timeout 1200 --output "$evidence/live-8x"
+benchmark/run-comparison.sh --watch --purpose official --lobby --seed 68231 --starts 0 --same-opening "$cases/lobby" --speed 8 --warmup-ticks 300 --cycles 1 --ticks 27000 --timeout 1200 --output "$evidence/live-8x"
 ```
 
 For individual and crew March orders, substitute `--verify-field-orders` for `--verify-live-issues` in the short control with a fresh output directory. It includes the live controls. In `summary.json`, check `fieldOrders.single` and `fieldOrders.group`. Match the press, HUD preview and server receipt by sequence and unit. Use `firstSequence` to tie the first moving pose to its accepted order. Confirm that the pose belongs to the submitted camera and the current report. Orders from one gesture share a pointer delay. Send times, acceptance ticks and receipt times must each stay in sequence. Ties are valid. A socket receipt can precede the HUD preview. If the final crew receipt arrives after the poll that observes motion, its acknowledgment must wait for a later layout after readback.

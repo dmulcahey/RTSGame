@@ -694,6 +694,11 @@ namespace Crossing
             var board = RidgeMap.Reference;
             var freshRequest=Environment.GetEnvironmentVariable("CROSSING_WATCH_FRESH_MENU");
             freshMenu=freshRequest=="1";
+            var originKey = Environment.GetEnvironmentVariable("CROSSING_WATCH_SAME_OPENING_SHA256");
+            var initialState = Environment.GetEnvironmentVariable("CROSSING_WATCH_INITIAL_STATE");
+            if ((originKey == null) != (initialState == null) ||
+                originKey != null && (freshMenu || replay != null || source != null || Setting("VERIFY_LIVE_ISSUES") != "0"))
+                throw new InvalidDataException("A worker opening requires a dedicated live comparison.");
             if(freshRequest!=null && (!freshMenu || !lobby || source!=null ||
                 Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK")!="1" ||
                 Environment.GetEnvironmentVariable("CROSSING_WATCH_SEED")!=null ||
@@ -737,6 +742,9 @@ namespace Crossing
                     if(replay==null && (uint)starts>=board.PairedDrawCount)
                         throw new InvalidDataException($"Opening {starts} is outside this survey's {board.PairedDrawCount} paired choices.");
                     side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
+                    if (replay == null)
+                        board = originKey == null ? RidgeWatch.LiveOpening(board, side) :
+                            RidgeWatch.ReadOpening(board, side, Path.Combine(folder, "origin.bin"), originKey);
                 }
             }
             var lens = ridge!.Lens;
@@ -905,7 +913,10 @@ namespace Crossing
                         if(freshMenu)
                             board=OpenFreshMenu(texture,out starts);
                         else if (workload == null)
-                            watch = RidgeWatch.LiveControl(side, board, starts);
+                        {
+                            watch = RidgeWatch.LiveControl(side, board, starts, initialState);
+                            initialState ??= watch.InitialState;
+                        }
                         else
                         {
                             // Open the same pre-decision checkpoint for every cycle. The
@@ -927,12 +938,14 @@ namespace Crossing
                             string origin = workload == null
                                 ? $"west={side} starts={starts} pairedDraws={board.PairedDrawCount} seed={OrdinarySeed} compact={Setting("COMPACT")}"
                                 : $"seed={workload.Seed} active={workload.Active} startTick={watch.Tick} firstApplied={watch.Applied} openingFingerprint={workload.OpeningFingerprint} sourceSha256={workload.SourceSha256}";
+                            string comparison = originKey == null ? "" :
+                                $" privateOpening={originKey} initialState={watch.InitialState}";
                             File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
                                 Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,
                                 SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
                                 QualitySettings.names[QualitySettings.GetQualityLevel()],
                                 $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                                $"board={board.Code} stamp={board.SurveyStamp:X16} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
+                                $"board={board.Code} stamp={board.SurveyStamp:X16} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}{comparison}",
                                 $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={RidgeMap.Version} {origin}",
                                 $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
                                 $"cpuTimerFrequency={frequency}"

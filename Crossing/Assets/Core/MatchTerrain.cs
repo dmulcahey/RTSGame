@@ -131,7 +131,20 @@ namespace Crossing
                             "Private deposits changed during replay.");
                 }
 
-                internal RidgeMap Restore(RidgeScaleSnapshot scale,RidgeMap? prior=null)
+                // A private origin carries no source seed. For a repeat, bind
+                // the decoded rows to the exact generated survey supplied by
+                // the caller so subsequent live recordings retain their seed.
+                internal RidgeMap RestoreOpening(RidgeMap survey)
+                {
+                    MatchStream.Check(survey.DepositProposal && values.AsSpan().SequenceEqual(survey.plan),
+                        "Private opening does not match the requested survey.");
+                    return Restore(survey.Scale, survey, null);
+                }
+
+                internal RidgeMap Restore(RidgeScaleSnapshot scale,RidgeMap? prior=null) =>
+                    Restore(scale,prior?.Survey,prior);
+
+                private RidgeMap Restore(RidgeScaleSnapshot scale,RidgeMap? survey,RidgeMap? prior)
                 {
                     // A warm cursor may share the verified public geography.
                     // Occupants, cuts, reports and private rows come from disk.
@@ -139,7 +152,7 @@ namespace Crossing
                         "Invalid checkpoint survey source.");
                     try
                     {
-                        var ground=prior?.Survey ?? new RidgeMap(values,scale);
+                        var ground=survey ?? new RidgeMap(values,scale);
                         MatchStream.Check(ground.SurveyStamp==stamp,"Generated survey changed during replay.");
                         var map=ground.WithDeposits(rows,true,yields);
                         MatchStream.Check(map.HasPrivateDeposits && (prior==null || map.SameDeposits(prior)),

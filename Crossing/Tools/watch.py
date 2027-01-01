@@ -742,6 +742,49 @@ def workload_controls(ref):
     return controls
 
 
+def bind_opening(args, folder=None):
+    """Share the realized geology of a trusted local worker, never its decisions."""
+    paths = sys.path.copy()
+    try:
+        sys.path.insert(0, str(ROOT / "Crossing/Diagnostics"))
+        import runner
+    finally:
+        sys.path[:] = paths
+    origin = Path(args.same_opening)
+    home = Path(os.environ.get("CROSSING_RECORD_DIR", ""))
+    require(origin.is_absolute() and origin.resolve(strict=True) == origin and home.is_absolute(),
+            "Use a direct worker folder and its absolute CROSSING_RECORD_DIR")
+    for name in ("opening.json", "manifest.json", "case.json", "result.json"):
+        private_file(origin / name)
+    key = runner.opening_key(origin, required=True)
+    case = runner.read(origin / "case.json")
+    state = case.get("initialState")
+    require(runner.read(origin / "manifest.json").get("opening") == key and
+            isinstance(state, str) and re.fullmatch("[0-9A-F]{64}", state) and
+            runner.read(origin / "result.json").get("status") == "passed",
+            "Missing or changed worker opening")
+    wanted = dict(seed=args.seed, compact=args.compact, lobby=args.lobby, starts=args.starts,
+                  west=args.west, ticks=args.ticks, scenario="live", fault="none")
+    require(all(type(case.get(k)) is type(v) and case[k] == v for k, v in wanted.items()),
+            "Worker and Watch comparison inputs differ")
+    source = home / "probe" / "openings" / key
+    require(source.resolve(strict=True) == source and source.stat().st_nlink == 1,
+            "Expected a direct private opening file")
+    private_file(source)
+    if folder is None:
+        require(digest(source).upper() == key, "Changed private opening bytes")
+        args.same_opening_sha256, args.initial_state = key, state
+        return
+    require((key, state) == (args.same_opening_sha256, args.initial_state), "Worker opening changed during admission")
+    with source.open("rb") as src, (folder / "origin.bin").open("xb") as out:
+        os.fchmod(out.fileno(), 0o600)
+        fingerprint = hashlib.sha256()
+        for block in iter(lambda: src.read(65536), b""):
+            fingerprint.update(block)
+            out.write(block)
+    require(fingerprint.hexdigest().upper() == key, "Worker opening changed during copy")
+
+
 def bind_workload(args, folder, *, prepare=False):
     source = Path(args.workload)
     require(source.is_file() and not source.is_symlink(), "Missing staged workload")
@@ -2160,6 +2203,12 @@ def live_result(folder, args, player):
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup, fresh_menu=fresh)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
+    if hasattr(args, "same_opening"):
+        require(fields.get("privateOpening") == args.same_opening_sha256 and
+                fields.get("initialState") == args.initial_state and
+                digest(folder / "origin.bin").upper() == args.same_opening_sha256,
+                "Watch did not use the worker opening")
+        raw.append("origin.bin")
     raw.extend(f"walkers-{cycle}.json" for cycle in range(args.cycles + 1))
     trace = result["device"]["overrides"].get("CROSSING_GPU_TAGS")
     if allocation is not None:
@@ -2410,6 +2459,8 @@ def parse_case(argv=None):
     parser.add_argument("--landscape", default=argparse.SUPPRESS, metavar="PRIVATE.json",
                         help="One preflighted Phase A still or camera sweep on the ordinary fresh lobby survey")
     parser.add_argument("--starts", type=int, help="Zero-based opening pair offered on this generated map")
+    parser.add_argument("--same-opening", metavar="WORKER", default=argparse.SUPPRESS,
+                        help="Compare with a successful live probe using its private CROSSING_RECORD_DIR")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--west", choices=["FarShore", "Custodians"])
     parser.add_argument("--view", metavar="VIEW", help="all, a numeric seat ID, or west/east for a paired match")
@@ -2440,6 +2491,10 @@ def parse_case(argv=None):
     if hasattr(args,"desk_interval") and (not hasattr(args,"live_desk") or hasattr(args,"fresh_menu") or
                                            watch_defaults.EXTRA.intersection(os.environ)):
         parser.error("--desk-interval requires an exclusive pinned --live-desk without overrides")
+    if hasattr(args, "same_opening") and (args.seed is None or args.starts is None or args.workload or
+            args.replay or args.verify_live_issues or not args.record or hasattr(args, "landscape") or
+            hasattr(args, "fresh_menu") or hasattr(args, "live_desk")):
+        parser.error("--same-opening requires a recorded live comparison with explicit --seed and --starts")
     if hasattr(args, "allocation_only") and (args.seed is None or args.starts is None):
         parser.error("Pin --seed and --starts for --allocation-only")
     if getattr(args,"fresh_menu",False):
@@ -2599,6 +2654,8 @@ def parse_case(argv=None):
     if args.replay is None:
         if any(v is not None for v in (args.stop, args.inputs, args.camera, args.pose)):
             parser.error("Stop and camera options require --replay")
+        if hasattr(args, "same_opening"):
+            bind_opening(args)
         return args
     source = Path(args.replay).resolve()
     if source.suffix != ".rcm" or not source.is_file():
@@ -2690,6 +2747,8 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
             os.fchmod(out.fileno(), 0o600)
             out.write(data)
         args.field_pressure = str(copy.resolve(strict=True))
+    if hasattr(args, "same_opening"):
+        bind_opening(args, folder)
     if args.workload:
         bind_workload(args, folder, prepare=True)
     if hasattr(args, "landscape"):

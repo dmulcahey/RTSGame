@@ -321,14 +321,28 @@ namespace Crossing
                 Write("result.json",new {status="passed",kind="host",tick=cycles*Duel.Rate,winner=-1,stateHash=Hash(File.ReadAllBytes(host)),detail="loopback"});
                 return 0;
             }
-            if(flags.Remove("--controls",out var controls) && controls=="1")
+            if(flags.Remove("--controls",out var controls))
             {
+                if (controls != "1" || flags.Count != 0) throw new ArgumentException("Invalid diagnostic controls");
                 string reproduce = ProbeHistory.Reproduce(args, folder);
-                DuelChecks.DigestChecks();
-                DuelChecks.CarrierWindows();
-                foreach (Action control in new Action[] { DuelChecks.WatchParity, DuelChecks.WatchPressure,
-                    DuelChecks.EventWindows, DuelChecks.TerminalVolley })
-                    Scenario.Run(control.Method.Name, control, reproduce, silent:true);
+                // This is a sequence of independent checks, not one match.
+                // Publish progress only when the preceding check has returned.
+                int completed = 0;
+                void Check(Action control, bool record = false)
+                {
+                    string phase = control.Method.Name;
+                    Write("heartbeat.json", new { tick = 0, phase, completed });
+                    if (record) Scenario.Run(phase, control, reproduce, silent:true);
+                    else control();
+                    ++completed;
+                }
+                Check(DuelChecks.ProjectionChecks);
+                DuelChecks.DigestChecks(control => Check(control));
+                Check(DuelChecks.CarrierWindows);
+                Check(DuelChecks.WatchParity, record:true);
+                Check(DuelChecks.WatchPressure, record:true);
+                Check(DuelChecks.EventWindows, record:true);
+                Check(DuelChecks.TerminalVolley, record:true);
                 Write("result.json",new {status="passed",kind="controls",tick=0,winner=-1,stateHash="controls",detail="controls"});
                 return 0;
             }
@@ -381,11 +395,12 @@ namespace Crossing
             if((uint)starts>=pairedDraws || !watch.AppliedOpening(requested))
                 throw new InvalidDataException("The occupied opening disagrees with the requested draw.");
             var game=watch.Match;
-            if (!game.CheckpointTerrain.SameDeposits(map))
+            if (scenario != "live" && !game.CheckpointTerrain.SameDeposits(map))
                 throw new InvalidDataException("Deployment replaced the requested private opening.");
             serials=new int[game.SeatCount+1];
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
             Write("case.json",new {seed,compact,lobby,ordinal,requested,pairedDraws,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
+                initialState=watch.InitialState,
                 seats=game.SeatCount, paired=game.Participants.Paired, draw=RidgeOutcome.Draw,
                 rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,observe,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});

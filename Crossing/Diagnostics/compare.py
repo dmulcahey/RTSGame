@@ -39,6 +39,15 @@ def rendered(core, player):
             fields["lobby"] != str(expected["lobby"]) or fields.get("seed") != str(expected["seed"]) or
             fields.get("compact") != str(int(expected["compact"]))):
         raise ValueError("Rendered board, starts, faction, lobby settings or viewpoint differ")
+    # Equal public seeds and stamps can still hold different private deposits.
+    opening = runner.opening_key(core, required=True)
+    if fields.get("privateOpening") != opening or actual.get("same_opening_sha256") != opening:
+        raise ValueError("Missing, malformed or different rendered private opening")
+    # The same opening can still start from different saved state before the first step.
+    state = expected.get("initialState")
+    if (type(state) is not str or len(state) != 64 or any(c not in "0123456789ABCDEF" for c in state)
+            or fields.get("initialState") != state or actual.get("initial_state") != state):
+        raise ValueError("Missing, malformed or different rendered initial state")
     verify.compare(core, core)
     with (core / "checkpoints.jsonl").open() as trace:
         checkpoints = {r["tick"]: r for r in map(json.loads, trace)}

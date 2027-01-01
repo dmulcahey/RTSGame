@@ -814,6 +814,8 @@ class ServerProcess {{
                 ("Core/MatchTerrain.cs", "count,RidgeLayout.MaxSites,4*sizeof(int)",
                  "count,RidgeLayout.MaxSites,3*sizeof(int)"),
                 ("Core/MatchTerrain.cs", "yields=new ushort[count];", "yields=new ushort[count-1];"),
+                ("Core/RidgeWatch.cs", "4*RidgeLayout.MaxSites", "3*RidgeLayout.MaxSites"),
+                ("Core/RidgeWatch.cs", "size > limit", "size >= limit"),
                 ("Core/RidgeFrontier.cs", "yields=new ushort[SiteTotal];", "yields=new ushort[SiteTotal-1];"),
                 ("Core/RidgeLayout.cs", "Scratch<(int Id,int X,int Y)>(SiteTotal);",
                  "Scratch<(int Id,int X,int Y)>(SiteTotal-1);"),

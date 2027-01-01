@@ -43,8 +43,58 @@ namespace Crossing
             throw new InvalidDataException("The lobby could not roll a playable board.");
         }
 
-        public static RidgeWatch LiveControl(Side west, RidgeMap map, int starts) =>
-            new RidgeWatch(west, RidgeConfig.Standard, map, starts);
+        // Generate a private origin once per comparison. Only the immutable survey
+        // is shared. Each arm deploys its own game and runs the actual controllers.
+        private static RidgeRoster LiveRoster(Side west) =>
+            RidgeRoster.Pair(west, RidgeSeats.OtherFaction(west), false);
+
+        public static RidgeMap LiveOpening(RidgeMap survey, Side west) =>
+            survey.ForRoster(LiveRoster(west)).WithPrivateDeposits();
+
+#if CROSSING_PROBE
+        internal static byte[] OpeningBytes(RidgeMap map, Side west)
+        {
+            using var buffer = new MemoryStream();
+            using var output = new BinaryWriter(buffer);
+            _ = new RidgeMap.Layers(new MatchStream(output), map, map.Scale, LiveRoster(west));
+            output.Flush();
+            return buffer.ToArray();
+        }
+#endif
+        public static RidgeMap ReadOpening(RidgeMap survey, Side west, string path, string identity)
+        {
+            // The production origin codec validates the survey and every deposit.
+            // Bound the read before allocating, including when a file is replaced.
+            const int limit = sizeof(int)*(RidgeMap.Fields+2+4*RidgeLayout.MaxSites)+sizeof(ulong);
+            using var reader = new BinaryReader(File.OpenRead(path));
+            long size = reader.BaseStream.Length;
+            if (size <= 0 || size > limit) throw new InvalidDataException("Invalid private opening length.");
+            byte[] bytes = reader.ReadBytes((int)size);
+            if (bytes.Length != size || reader.BaseStream.Length != size ||
+                RecordedMatch.Hex(MatchRecording.Fingerprint(bytes)) != identity)
+                throw new InvalidDataException("Private opening changed.");
+            using var buffer = new MemoryStream(bytes, false);
+            using var input = new BinaryReader(buffer);
+            var origin = new RidgeMap.Layers.Origin(new MatchStream(input));
+            if (buffer.Position != buffer.Length)
+                throw new InvalidDataException("Trailing private opening data.");
+            return origin.RestoreOpening(survey.ForRoster(LiveRoster(west)));
+        }
+
+        public string InitialState { get; private set; } = "";
+
+        public static RidgeWatch LiveControl(Side west, RidgeMap map, int starts, string? expectedState = null)
+        {
+            if (!map.HasPrivateDeposits)
+                throw new InvalidDataException("Realize the private opening before starting a Watch control.");
+            var control = new RidgeWatch(west, RidgeConfig.Standard, map, starts);
+            if (!control.game.CheckpointTerrain.SameDeposits(map))
+                throw new InvalidDataException("Deployment replaced the requested private opening.");
+            control.InitialState = RecordedMatch.Hex(MatchRecording.Fingerprint(control.game));
+            if (expectedState != null && control.InitialState != expectedState)
+                throw new InvalidDataException("Watch initial state changed before the first step.");
+            return control;
+        }
 #endif
 #if CROSSING_DIAGNOSTICS
         public bool Paired => game.Participants.Paired;

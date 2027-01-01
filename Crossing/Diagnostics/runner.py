@@ -208,12 +208,13 @@ def progress_tick(path, *, initializing=False):
     return value
 
 
-def observe(process, out, timeout, limit, report):
+def observe(process, out, timeout, limit, report, *, controls=False):
     started = advanced = time.monotonic()
     previous = last_beat = last_counter = -1
     heartbeat = out / "heartbeat.json"
     counter = out / "progress.bin"
     verification = out / "verification.json"
+    completed = 0
     verified, sealed = 0, None
     while True:
         code = process.poll()
@@ -227,6 +228,15 @@ def observe(process, out, timeout, limit, report):
                 raise ValueError("Invalid heartbeat or tick regression")
             last_beat = current
             report["phase"] = beat["phase"]
+            # A control batch has no shared game clock. A new name or another
+            # heartbeat alone must never postpone the no-progress deadline.
+            if controls:
+                done = beat.get("completed")
+                if current != 0 or type(done) is not int or done < completed:
+                    raise ValueError("Invalid diagnostic control progress")
+                if done > completed:
+                    completed, advanced = done, now
+                report["completedControls"] = completed
         # Core updates this counter each step. Its 250 ms heartbeat can lag
         # behind it. Routes seal their final tick before history verification.
         current = progress_tick(counter, initializing=last_counter < 0 and code is None)
@@ -383,7 +393,8 @@ def supervise(worker, out, manifest, origin=None):
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
             reader.start()
-            observe(proc, out, manifest["timeout"], manifest["limit"], report)
+            observe(proc, out, manifest["timeout"], manifest["limit"], report,
+                    controls=manifest["args"] == ["--controls", "1"])
         report["exitCode"] = proc.returncode
         reader.join(timeout=1)
         if report["status"] == "incident":

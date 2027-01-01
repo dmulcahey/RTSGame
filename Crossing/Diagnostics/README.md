@@ -51,7 +51,7 @@ The scorecard includes `discovery/proof.json`. It separately runs bounded `--fau
 
 ## Investigate a case
 
-The public board identifies terrain. Each new match also draws private deposit locations and yields. For a clock comparison, use `--same-opening` with the same worker and case inputs. `--replay` repeats the recorded arguments and checks the outcome. Keep the private scenario store available through both runs. `opening.json` references the validated production origin in `probe/openings` under the recording root. A missing or changed origin invalidates the comparison. Treat these files and references as private. Release them after the last dependent case.
+The public board identifies terrain. Each new match also draws private deposit locations and yields. For a clock comparison, use `--same-opening` with the same worker and case inputs. Set `CROSSING_RECORD_DIR` to the same absolute private directory for the worker and player. `--replay` repeats the recorded arguments and checks the outcome. Keep the private scenario store available through both runs. `opening.json` references the validated production origin in `probe/openings` under the recording root. A missing or changed origin invalidates the comparison. Treat these files and references as private. Release them after the last dependent case.
 
 ```sh
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/fast" -- --ticks 150 --speed 10
@@ -88,18 +88,19 @@ A missing or changed opening or mismatched seat invalidates the comparison. Chec
 
 ## Normal-speed verification
 
-Follow [the offscreen build instructions](../Tools/Watch.md). Use a fresh Standard live case from [the worker comparison](#investigate-a-case). Compare both private seat packets at the final tick of every measured Unity cycle. Keep each declared participant, viewpoint and terminal outcome bound to the recording. Compare [private roster workloads](../Tools/Watch.md#live-cycles) to their own Full and per-seat references. The ordinary worker comparison uses the paired lobby.
+Follow [the offscreen build instructions](../Tools/Watch.md). Use the Standard live worker case from [the worker comparison](#investigate-a-case). Pin the private draw and initial state before either controller acts. Compare both private seat packets at the final tick of every measured Unity cycle. Keep each declared participant, viewpoint and terminal outcome bound to the recording. Compare [private roster workloads](../Tools/Watch.md#live-cycles) to their own Full and per-seat references. Independent fresh games still draw their own deposits.
 
 ```sh
 Crossing/Tools/editor.sh diagnostics
-benchmark/run-comparison.sh --watch --cycles 3 --ticks 150 --output "$cases/render"
+benchmark/run-comparison.sh --watch --seed 68231 --starts 0 --west FarShore --same-opening "$cases/fast" --cycles 1 --ticks 150 --output "$cases/render"
 Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/fast" "$cases/render"
 ```
 
-For the [15-minute 8× lobby cycle](../Tools/Watch.md#live-cycles), point `evidence` at the same absolute directory used for the player. Run from the disposable root with the matching worker. The worker advances with synthetic elapsed time and no sleeps. Compare final state separately from throughput.
+For the [15-minute 8× lobby cycle](../Tools/Watch.md#live-cycles), run the commissioned worker first. Use that case for the [matching player run](../Tools/Watch.md#live-cycles) before comparing the two outputs. The worker advances with synthetic elapsed time and no sleeps. Compare final state separately from throughput.
 
 ```sh
 benchmark/run-comparison.sh --diagnostics --purpose official --worker "$worker" --out "$cases/lobby" -- --lobby 1 --speed 8 --pace 0 --ticks 27000
+# Run the corresponding live-8x player command in Watch.md here.
 Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/lobby" "$evidence/live-8x"
 ```
 
