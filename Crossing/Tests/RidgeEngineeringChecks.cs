@@ -297,16 +297,36 @@ namespace Crossing
             // A hidden cut must be byte-identical to an intact world until
             // legitimate observation. A shot never discloses a hidden actor.
             d = CrossingMatch(survey,cfg);
-            var intact = CrossingMatch(survey,cfg);
             int hidden = d.SpanFixture(0, Hull.Heavy, deckId, -6000);
-            intact.SpanFixture(0, Hull.Heavy, deckId, -6000);
+            var ground = d.CheckpointTerrain.DepositGround();
+            var cut = d.Recording!.Capture().Window(d.Tick, d.Tick, ground);
+            var intact = Scenario.Fork(cut, cut.EndTick, openingTerrain: ground);
+            var preBreach = d.View(0);
+            var preHidden = d.View(1);
+            Require(d.Tick == intact.Tick &&
+                preBreach.Layout.Open(deckId) && preBreach.Passages[deckId].Open &&
+                preBreach.Passages[deckId].Health == 100 && preBreach.Passages[deckId].Warning == 0 &&
+                preBreach.Layout.TidalSupport(cx, cy, out _) &&
+                preHidden.Layout.Open(deckId) && !preHidden.Passages[deckId].Seen &&
+                preHidden.Units.All(u => u.Id != hidden) &&
+                PermitPacket(d, 0, out _).SequenceEqual(PermitPacket(intact, 0, out _)) &&
+                PermitPacket(d, 1, out _).SequenceEqual(PermitPacket(intact, 1, out _)),
+                "Forked intact control was not physically free or wire-identical before the hidden collapse");
             Order(d, 0, Maneuver.Breach, hidden, deckId);
             Advance(d, 55);
             Advance(intact, 55);
             var witness=d.View(0);
-            Require(witness.Passages[deckId].Seen && !witness.Layout.Open(deckId) && witness.Passages[deckId].Warning==0,
-                "A gun watching the surviving surveyed edge missed the collapse");
-            Require(d.View(1).Layout.Open(deckId) && PermitPacket(d,1,out _).SequenceEqual(PermitPacket(intact,1,out _)),
+            var untouched=intact.View(0);
+            var blind=d.View(1);
+            Require(witness.Passages[deckId].Seen && !witness.Layout.Open(deckId) &&
+                !witness.Layout.TidalSupport(cx, cy, out _) && witness.Passages[deckId].Warning==0 &&
+                untouched.Layout.Open(deckId) && untouched.Passages[deckId].Open &&
+                untouched.Passages[deckId].Health == 100 && untouched.Layout.TidalSupport(cx, cy, out _) &&
+                untouched.Passages[deckId].Warning == 0,
+                "A gun watching the surviving surveyed edge missed the collapse or mutated the intact fork");
+            Require(blind.Layout.Open(deckId) && !blind.Passages[deckId].Seen &&
+                blind.Units.All(u => u.Id != hidden) &&
+                PermitPacket(d,1,out _).SequenceEqual(PermitPacket(intact,1,out _)),
                 "Unknown collapse or lane masks leaked through the server packet");
             d.SpanFixture(1, Hull.Scout, deckId, gap+2*survey.Scale.Wall(Hull.Scout));
             var scouted = PermitView(d, 1);
