@@ -155,7 +155,7 @@ namespace Crossing
             internal void Replay(Duel game, bool sameOutputVersion, Action<Duel,int>? observe = null)
             {
                 if (Format != 1 || Steps == null || game.Recording is not MatchRecording recording ||
-                    game.Tick != 0 || recording.InputCount != 0 || game.Solo)
+                    game.Tick != 0 || recording.InputCount != 0 || !game.Participants.Paired)
                     throw new InvalidDataException("Expected a fresh paired preparation recorder.");
                 observe?.Invoke(game,recording.InputCount);
                 foreach (var step in Steps)

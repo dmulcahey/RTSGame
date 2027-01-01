@@ -680,6 +680,7 @@ namespace Crossing
             {
                 CheckpointOrigin();
                 ExerciseEnvironment(Histories);
+                ExerciseEnvironment(Scenario.Situation.CheckSoloPreparation);
             });
             Console.WriteLine("PASS sealed, staged, forked and legal histories, timeout, verified prefix and private retention");
         }

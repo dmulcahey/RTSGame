@@ -99,7 +99,11 @@ namespace Crossing
             private static OpeningInputs CaptureOpeningInputs(RecordedMatch cut, string archiveHash,
                 RidgeMap ground, Duel game, int requestedDraw)
             {
-                if (!game.Participants.Paired || game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
+                // Solo differs from two humans only in seat 1's declared
+                // controller. Bind that exact roster, never a mixed or Watch one.
+                if (!game.Participants.Paired || !game.Participants.SameAs(RidgeRoster.Pair(
+                        game.Participants[0].Faction, game.Participants[1].Faction, game.Solo)) ||
+                    game.GuardSpeedMmPerSecond != Duel.GuardProjectileSpeed.Initial ||
                     !game.AllActiveSeatsReady || !ground.HasPrivateDeposits ||
                     !ground.SameSurvey(game.CheckpointTerrain) || !ground.SameDeposits(game.CheckpointTerrain))
                     throw new InvalidDataException("Unsupported recorded opening.");
@@ -138,7 +142,7 @@ namespace Crossing
                 SemanticSetup.CaptureScope semantic) where T : class
             {
                 if (game.Recording is not MatchRecording recording ||
-                    game.Deployment is not RidgeDeployment deployment || game.Solo)
+                    game.Deployment is not RidgeDeployment deployment || !game.Participants.Paired)
                     throw new InvalidDataException("Unsupported original timeline opening.");
                 var cut = recording.Capture();
                 var operations = semantic.Finish(game,cut);
@@ -175,7 +179,7 @@ namespace Crossing
                 Define<TimelineInputs<T>>(() =>
                 {
                     var inputs = ReadPreparation<TimelineInputs<T>>(id);
-                    if (inputs.Opening == null || inputs.Timeline == null || inputs.Outputs == null || inputs.Opening.Solo)
+                    if (inputs.Opening == null || inputs.Timeline == null || inputs.Outputs == null)
                         throw new InvalidDataException("Unsupported preparation timeline.");
                     var authored = CreateOpening(inputs.Opening);
                     inputs.Timeline.Replay(authored, SameOutputVersion(inputs.Opening));
@@ -661,7 +665,8 @@ namespace Crossing
                 var ground=cursor.VerifiedGame.CheckpointTerrain.DepositGround();
                 cursor.Advance(0,RidgeCapacity.PairedSeats);
                 var opening=CaptureOpeningInputs(history,world.ArchiveSha256,ground,cursor.VerifiedGame,draw);
-                if (opening.Solo) throw new InvalidDataException("No supported regenerative solo preparation.");
+                // Capture below refuses any cut whose prefix holds a Controller,
+                // Decision or Host input, for solo and two humans alike.
                 var candidates=new List<PromotionCandidate>();
                 var targets=requests.Select(request => (Tick:request.Tick,Applied:request.Applied))
                     .Concat(requests.Select(request => (request.Marker.Tick,request.Marker.Applied)))
@@ -735,6 +740,102 @@ namespace Crossing
                 finally { current.Value=outer; }
                 while (next<candidates.Count) Refuse(candidates[next++].Request,"unreached regenerative boundary");
                 return accepted;
+            }
+
+            // Infrastructure control for the ordinary promotion path. Each
+            // history holds one clean cut and one later Controller input. The
+            // expected controllers are stated here, not read from the recipe.
+            internal static void CheckSoloPreparation(string root)
+            {
+                const string id="framework-before-admission";
+                var recipe=ResolveRecipe(id);
+                var expected=new ScenarioHarnessChecks.PreparationFrameworkOutputs(1,2);
+                var outputs=JsonSerializer.SerializeToElement(expected,Shapes);
+                var outer=current.Value;
+                var scope=new Scenario("solo-preparation","Paired and solo promotion control",null,true,null);
+                current.Value=scope;
+                try
+                {
+                    foreach (bool solo in new[]{false,true})
+                    {
+                        var rival=solo ? RidgeController.Computer : RidgeController.Human;
+                        var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,solo:solo,
+                            survey:RidgeMap.Generate(5139));
+                        foreach (int seat in new[]{0,1}) Scenario.Order(game,seat,new Directive(Maneuver.Commit,1));
+                        Scenario.Advance(game,3);
+                        var requests=new PromotionRequest[2];
+                        byte[] original=Array.Empty<byte>();
+                        for (int i=0;i<requests.Length;++i)
+                        {
+                            if (i==0) original=game.Recording!.Capture().Encode();
+                            else
+                            {
+                                // The same submission path that replays recorded AI orders.
+                                game.Submit(1,new Directive(Maneuver.Reserve,0,10),InputOrigin.Controller);
+                                game.Step();
+                            }
+                            var state=Comparison.State(game,Array.Empty<byte>());
+                            var marker=new RawMarker(id,game.Tick,game.Recording!.InputCount,state.World,
+                                state.Knowledge,state.Reports,outputs,0);
+                            requests[i]=new PromotionRequest(marker,id,recipe,marker.Tick,marker.Applied,outputs,
+                                Path.Combine(root,solo ? "solo" : "paired",i==0 ? "clean" : "controller",id));
+                        }
+                        var history=game.Recording!.Capture();
+                        // The Controller input is the history's only unsupported part.
+                        if (history.StartTick!=0 || history.Staged || history.InputCount!=3 ||
+                            history.Input(0).Origin!=InputOrigin.Player || history.Input(1).Origin!=InputOrigin.Player ||
+                            history.Input(2).Origin!=InputOrigin.Controller || history.Input(2).Seat!=1 ||
+                            history.Input(2).Tick!=3 ||
+                            !history.Input(2).Order.Same(new Directive(Maneuver.Reserve,0,10)))
+                            throw new InvalidOperationException("The control history lost its exact Controller input.");
+                        bool refused=false;
+                        try { PreparationTimeline.Capture(history,Array.Empty<PreparationOperation>()); }
+                        catch (InvalidDataException) { refused=true; }
+                        if (!refused) throw new InvalidOperationException("Timeline capture accepted a Controller input.");
+
+                        var world=new ObservedWorld("control",Hash(history.Encode()),Duel.SimulationVersion,
+                            history.StateVersion,history.Scale.PhysicalRevision,
+                            (game.Deployment as RidgeDeployment)?.RequestedDraw,
+                            Array.Empty<PreparationOperation>(),requests.Select(request => request.Marker).ToArray());
+                        if (PromoteWorld(world,history,requests)!=1 || !Directory.Exists(requests[0].Destination) ||
+                            Directory.Exists(requests[1].Destination))
+                            throw new InvalidOperationException($"Wrong promotion result, solo={solo}.");
+
+                        var saved=ReadSaved(id,requests[0].Destination);
+                        var inputs=(TimelineInputs<ScenarioHarnessChecks.PreparationFrameworkOutputs>)saved.Values;
+                        if (!saved.Bytes.SequenceEqual(original) || inputs.Outputs!=expected ||
+                            inputs.Timeline.EndTick!=3 || inputs.Timeline.Applied!=2)
+                            throw new InvalidOperationException("Promotion changed the recorded cut or its outputs.");
+                        if (inputs.Opening.Solo!=solo || saved.Game.Solo!=solo || !saved.Game.Participants.Paired ||
+                            saved.Game.Participants[0].Controller!=RidgeController.Human ||
+                            saved.Game.Participants[1].Controller!=rival)
+                            throw new InvalidOperationException("Promotion changed a seat's controller.");
+
+                        // Change only the declared roster. The boundary must
+                        // refuse it, and so must the archive check on its own.
+                        var changed=inputs.Opening with { Solo=!solo };
+                        if (!recipe.AtBoundary(saved.Game,inputs) ||
+                            recipe.AtBoundary(saved.Game,inputs with { Opening=changed }))
+                            throw new InvalidOperationException("The boundary did not bind the exact roster.");
+                        var other=CreateOpening(changed);
+                        inputs.Timeline.Replay(other,sameOutputVersion:true);
+                        var archive=other.Recording!.Capture();
+                        // Every command still matches. Only the archive differs.
+                        inputs.Timeline.Verify(archive,sameOutputVersion:true);
+                        if (Hash(original)!=inputs.Opening.CapturedArchiveSha256 || archive.Encode().SequenceEqual(original))
+                            throw new InvalidOperationException("The changed roster did not change the recorded archive.");
+                        refused=false;
+                        try { recipe.VerifyHistory!(other,archive,inputs); }
+                        catch (InvalidDataException) { refused=true; }
+                        if (!refused) throw new InvalidOperationException("The archive check accepted a changed roster.");
+                    }
+                }
+                finally
+                {
+                    current.Value=outer;
+                    foreach (var trace in scope.matches) trace.Capture.Dispose();
+                }
+                Console.WriteLine("PASS paired and solo promotion, exact controllers, changed roster and Controller refusal");
             }
 
             internal static void PromoteRawMarker(string id,string directory,string records,string destination,
