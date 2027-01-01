@@ -17,6 +17,8 @@ from Atlas.evidence import revisions
 GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkdn", ".mdtxt", ".rmd", ".qmd"}
 EXAMPLES = "Tools/scenario_examples.sh"
 ROUTING = "Tools/affected.py"
+FEATURE_EVIDENCE_TEST = "Tools/test_feature_evidence.py"
+FEATURE_EVIDENCE_INPUTS = {"Tools/feature_evidence.py", FEATURE_EVIDENCE_TEST}
 OPERATIONS = "Tools/preparation_operations.json"
 DISCOVERY = {"Tools/PreparationDiscovery/Discovery.csproj", "Tools/PreparationDiscovery/Program.cs"}
 PREPARATION_TOOLS = {
@@ -133,8 +135,8 @@ def owner(path):
         return "compiler"
     if path in ("Tools/editor.sh", "Tools/editor_pipeline.py", "Tools/checkout_inventory.json"):
         return "editor cases"
-    if path in (".gitignore", "Crossing/.gitignore", "Tools/checkout_checks.py",
-                "Tools/test_checkout_checks.py") or path.startswith(".github/workflows/"):
+    if (path in (".gitignore", "Crossing/.gitignore", "Tools/checkout_checks.py", "Tools/test_checkout_checks.py")
+            or path in FEATURE_EVIDENCE_INPUTS or path.startswith(".github/workflows/")):
         return "checkout"
 
 
@@ -241,8 +243,7 @@ def owner_checks(area, paths):
     elif area in ("routing", "registry"):
         required.update(("Tools/test_checks.py", "Tools/test_affected.py", "Tools/test_scenario.py"))
         if area == "registry":
-            required.update(("Diagnostics/test_registry.py", "Diagnostics/test_discovery.py",
-                             "Tools/test_feature_evidence.py"))
+            required.update(("Diagnostics/test_registry.py", "Diagnostics/test_discovery.py", FEATURE_EVIDENCE_TEST))
     elif area == "products":
         required.update(("Tools/KitTransfer/test_source_rights.py", "Tools/test_affected.py",
                          "Tools/test_workspace.py", "Tools/test_stage_build.py", ATLAS+"library/test_uses.py"))
@@ -263,6 +264,8 @@ def owner_checks(area, paths):
     elif area == "checkout":
         required.update(("Tools/test_checks.py", "Tools/test_checkout_checks.py",
                          "Tools/test_workspace.py", "Tools/test_workflow.py"))
+        if FEATURE_EVIDENCE_INPUTS.intersection(paths):
+            required.add(FEATURE_EVIDENCE_TEST)
     if area in views:
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
         needs.append("Run matched offscreen Watch checks separately. Dispatcher tests cover the harness only.")

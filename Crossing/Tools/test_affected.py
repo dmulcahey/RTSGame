@@ -70,6 +70,17 @@ class Routing(unittest.TestCase):
         self.assertFalse(watch["unclassified"])
         self.assertFalse(watch["official"])
         self.assertCountEqual(watch["checks"], watch_readers | {"spelling", "skill-shell", "Tools/test_workflow.py"})
+        checkout_readers = {"Tools/test_checks.py", "Tools/test_checkout_checks.py",
+                            "Tools/test_feature_evidence.py", "Tools/test_workspace.py", "Tools/test_workflow.py"}
+        for path in ("Crossing/Tools/feature_evidence.py", "Crossing/Tools/test_feature_evidence.py"):
+            with self.subTest(path=path):
+                plan = affected.selection([path], {}, inventory)
+                self.assertEqual(plan["area"], "checkout")
+                self.assertEqual(plan["unclassified"], [])
+                self.assertCountEqual(plan["checks"], checkout_readers)
+                without_consumer = {key: row for key, row in inventory.items() if key != "Tools/test_checkout_checks.py"}
+                with self.assertRaisesRegex(ValueError, "Missing affected providers.*test_checkout_checks"):
+                    affected.selection([path], {}, without_consumer)
         # Check both compiler inputs and the live consumer. A changed
         # helper must still be routed to its original checks as well.
         runtime = checks.inventory({"SCENARIOS": dict(execution="managed")})
