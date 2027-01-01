@@ -2805,9 +2805,27 @@ def current_direct_owners():
     return direct_catalogue(path.read_bytes())
 
 
+def family_result_contracts():
+    """Return typed selectors, delegate naming and local ticket admission."""
+    from feature_evidence import DRILL_CASES, LAYOUT_CASES
+
+    return {
+        "LAYOUT": (LAYOUT_CASES, "{family}.Run", True),
+        "DRILL": (DRILL_CASES, "DrillScenarios.{method}", False),
+    }
+
+
 def require_direct_result(args, claims):
     if len(args) > 1 and args[0] == "suite" and args[1] in current_direct_owners() and args[1] not in claims:
         raise ValueError(f"Missing returned suite assertion for {args[1]}")
+
+
+def require_family_results(suite, expected, claims, outcomes, timing):
+    passed = {case: [True] for case in expected}
+    metrics = timing.get("caseMetrics", ())
+    if (set(claims) != passed.keys() or outcomes != passed or len(metrics) != len(passed)
+            or {row["CaseId"] for row in metrics if row["Passed"] is True} != passed.keys()):
+        raise ValueError(f"Missing, failed, duplicate or substituted {suite} family result")
 
 
 def partitioned_opening_result(case):
@@ -2871,9 +2889,12 @@ def assertion_line(line, observations, diagnostics, boundaries, outcome):
         boundaries.append((outcome[1], outcome[2] == "passed", len(diagnostics)))
 
 
-def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
+def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
+    family_contract = family_result_contracts().get(suite) if suite else None
+    if family_contract and claims is None:
+        claims = {}
     checksum = hashlib.sha256()
     prose, observations, boundaries, recorded, errors, tail = [], {}, [], [], [], []
     metrics, outcomes = {}, {}
@@ -2896,17 +2917,22 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
     results = assertion_results(metrics, observations, prose, boundaries, claims)
+    timing = verified_timing(metrics, outcomes)
+    if family_contract:
+        require_family_results(suite, family_contract[0], claims, outcomes, timing)
     if assertions is not None:
         assertions.extend(results)
-    return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded,
-                **verified_timing(metrics, outcomes)), errors, tail
+    return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded, **timing), errors, tail
 
 
 def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
+    args = result.get("args", ())
     claims = {}
-    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims)
-    if not result.get("status") and "ticket" not in result and "tickets" not in result:
-        require_direct_result(result.get("args", ()), claims)
+    direct = not result.get("status") and "ticket" not in result and "tickets" not in result
+    suite = args[1] if direct and len(args) > 1 and args[0] == "suite" else None
+    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims, suite=suite)
+    if direct:
+        require_direct_result(args, claims)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
     if not same_timing(result, evidence) or any(result.get(key) != value for key, value in evidence.items()):
@@ -3139,7 +3165,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     log = folder / "output.log"
     hosts = []
     claims = {}
-    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims)
+    suite = args[1] if not code and not fragment and args[0] == "suite" else None
+    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite)
     if wait_expired is not None and (evidence["pass_lines"] or evidence["recorded"] or "caseMetrics" in evidence):
         raise ValueError("Unexpected execution evidence for slot wait expiry")
     if not code and not fragment:

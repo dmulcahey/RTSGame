@@ -211,6 +211,31 @@ class Batches(unittest.TestCase):
               dict(Spans=spans[:2]), dict(Spans=[spans[0]] * 3),
               dict(Spans=[*spans[:2], dict(spans[2], FoundingPatrol="Incomplete")]))
 
+    def test_layout_aggregate_requires_both_exact_family_results(self):
+        contracts = {
+            "LAYOUT": ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks"),
+            "DRILL": ("DRILL.Managed", "DRILL.CheckPipeBoundary", "DRILL.CheckLink.Unknown",
+                      "DRILL.CheckLink.Safe", "DRILL.CheckLink.Closed"),
+        }
+        for suite, expected in contracts.items():
+            self.assertEqual(set(scenario.family_result_contracts()[suite][0]), set(expected))
+            first = expected[0]
+            claims = dict.fromkeys(expected)
+            outcomes = {case: [True] for case in expected}
+            metrics = [dict(CaseId=case, Passed=True) for case in expected]
+            scenario.require_family_results(suite, expected, claims, outcomes, dict(caseMetrics=metrics))
+            for invalid in ({}, {first: None}, {**claims, "OTHER.Case": None}):
+                with self.assertRaisesRegex(ValueError, "family result"):
+                    scenario.require_family_results(suite, expected, invalid, outcomes, dict(caseMetrics=metrics))
+            for invalid in ({}, {first: [True]}, {**outcomes, first: [True, True]},
+                            {**outcomes, first: [False]}, {**outcomes, "OTHER.Case": [True]}):
+                with self.assertRaisesRegex(ValueError, "family result"):
+                    scenario.require_family_results(suite, expected, claims, invalid, dict(caseMetrics=metrics))
+            for invalid in (metrics[1:], [*metrics, metrics[0]], [dict(metrics[0], Passed=False), *metrics[1:]]):
+                with self.assertRaisesRegex(ValueError, "family result"):
+                    scenario.require_family_results(suite, expected, claims, outcomes, dict(caseMetrics=invalid))
+        self.assertNotIn("DRILL_MANAGED", scenario.family_result_contracts())
+
     def test_timed_case_results_ignore_prose_and_bind_the_exact_observed_case(self):
         key = "ROLE_SURVEY.OccupiedWorkshopApproach"
         job = dict(key=key, ticket="A" * 64, timing=True)

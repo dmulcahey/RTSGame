@@ -806,6 +806,22 @@ def reviewed_gameplay(catalogue, admissions):
                                                for key, _, _, _, _, ref in catalogue["managedRoutes"]))
 
 
+def family_bindings(catalogue, provider, contract):
+    selectors, owner_pattern, _ = contract
+    prefix = f"case:public/{provider}/"
+    rows = [(root, owner) for root, suite, owner, *_ in catalogue["managedRoutes"] if provider == suite]
+    bindings = {}
+    for root, owner in rows:
+        family = root.removeprefix(prefix)
+        selector = f"{provider}.{family}"
+        workspace.require(root.startswith(prefix) and selector in selectors and root not in bindings
+                          and owner == owner_pattern.format(family=family, method=family.partition(".")[0]),
+                          f"Invalid or substituted {provider} route owner")
+        bindings[root] = selector
+    workspace.require(set(bindings.values()) == set(selectors), f"Missing {provider} route owner")
+    return bindings
+
+
 def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     """Join tracked selector declarations to their original routes, without counting jobs as gameplay instances."""
     frozen = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
@@ -813,6 +829,13 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     expansions = catalogue["managedProbeChildren"]
     reviewed = set(reviewed_roots)
     bindings = {}
+    for provider, contract in scenario.family_result_contracts().items():
+        if provider in providers:
+            _, _, local_tickets = contract
+            workspace.require(providers[provider].get("localFamilies", local_tickets) is local_tickets,
+                              f"Changed local family admission for {provider}")
+            families = family_bindings(catalogue, provider, contract)
+            bindings.update((root, [selector]) for root, selector in families.items())
     for provider in {row[1] for row in catalogue["managedRoutes"]}:
         migrated = [root for root, *_ in catalogue["migratedManagedCases"]
                     if root.startswith(f"case:public/{provider}/")]
@@ -1625,8 +1648,12 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             managed_execution[provider] = dict(workerWidthLimit=1, cases={
                 f"{provider}.{name}": dict(status="passed", resourceClass=catalogue["inventory"][provider]["provider"],
                                            timing=None) for name in owners})
+    family_contracts = scenario.family_result_contracts()
+    family_providers = results.keys() & family_contracts.keys()
+    direct_families = {provider for provider in family_providers if not family_contracts[provider][2]}
     ticket_providers = {row["provider"] for row in routes.values()
                         if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
+    ticket_providers.update(family_providers - direct_families)
     ticket_providers.update(scenario.RECORDED_CASE_SUITES.intersection(results))
     if "ACTION_QUERY" in results:
         ticket_providers.add("ACTION_QUERY")
@@ -1639,15 +1666,39 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     review = catalogue["reviewedGameplayDue"]
     owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
     reviewed_owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
-    if ticket_providers:
+    if ticket_providers or direct_families:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
         summary = record(folder / "summary.json")
         workspace.require(summary["suiteReceipt"] == workspace.sha(path) and batch["complete"] is True and
-                          batch["purpose"] == "local" and ticket_providers <= batch["families"].keys(),
-                          "Missing local compiled ticket dispatch")
+                          batch["purpose"] == "local" and ticket_providers <= batch["families"].keys()
+                          and direct_families.isdisjoint(batch["families"]), "Missing or substituted local suite dispatch")
+        for provider in direct_families:
+            family_bindings(catalogue, provider, family_contracts[provider])
+            run = path.parent / provider
+            row = results[provider]
+            runner = catalogue["inventory"][provider]["provider"]
+            matches = [result for result in batch["results"] if result["key"] == provider]
+            workspace.require(len(matches) == 1, f"Missing or duplicate {provider} result")
+            outcome = matches[0]
+            workspace.require(outcome["args"] == ["suite", provider] and outcome["status"] == row["status"] == 0
+                              and outcome["native"] is (runner == "native") and outcome["log"] == row["log"]
+                              and Path(row["evidence"]) == run / "output.log",
+                              f"Missing or substituted {provider} invocation")
+            scenario.verify_settled_case(run, None, outcome)
+            if managed_execution is not None:
+                managed_execution[provider] = dict(workerWidthLimit=1, cases={
+                    metric["CaseId"]: dict(status="passed", resourceClass=runner, timing=metric)
+                    for metric in outcome["caseMetrics"]})
         for provider in ticket_providers:
             jobs = batch["families"][provider]
+            if provider in family_contracts:
+                bindings = family_bindings(catalogue, provider, family_contracts[provider])
+                expected = {selector: owner_by_root[root] for root, selector in bindings.items()}
+                workspace.require(len(jobs) == len(expected) and {job["key"] for job in jobs} == expected.keys()
+                                  and all(job["suite"] == provider
+                                          and job.get("owner") in (None, expected[job["key"]]) for job in jobs),
+                                  f"Missing, duplicate or substituted {provider} ticket")
             if provider in scenario.RECORDED_CASE_SUITES:
                 scenario.verify_recorded_cases(jobs, catalogue, provider)
             elif provider == "ACTION_QUERY":
@@ -1669,6 +1720,12 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                               and outcome["log"] == results[provider]["log"]
                               and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
                               f"Invalid local list or ticket execution for {provider}")
+            if provider in family_contracts:
+                workspace.require(outcome["native"] is (catalogue["inventory"][provider]["provider"] == "native")
+                                  and Path(results[provider]["evidence"]) == path.parent / provider / "output.log"
+                                  and all(job.get("timing") is True and job.get("hostEvidence") is False
+                                          and not job.get("privateHost") for job in jobs),
+                                  f"Missing or substituted {provider} invocation")
             scenario.verify_families(path.parent / provider, jobs, outcome)
             if provider == "RECORDED_PAIR":
                 # verify_families has already checked every host declaration,

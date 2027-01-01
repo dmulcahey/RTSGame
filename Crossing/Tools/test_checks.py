@@ -106,10 +106,43 @@ def layout_observation(case):
                                        "Speaker 40", None, None, "Speaker 01"])),
     }
     name, observed = facts[case]
-    metric = dict(Schema=2, CaseId=case, Passed=True, Complete=False,
-                  Reason="no-gameplay-boundary", SpanCount=0, WallUs=1, SetupUs=1, LiveUs=0,
-                  VerifyUs=0, **dict.fromkeys(checks.scenario.TIMING_COUNTS, 0))
-    return dict(Schema=1, CaseId=case, Name=name, Facts=observed), metric
+    return dict(Schema=1, CaseId=case, Name=name, Facts=observed), family_fixture_timing(case)
+
+
+def family_fixture_timing(case):
+    return dict(Schema=2, CaseId=case, Passed=True, Complete=False,
+                Reason="no-gameplay-boundary", SpanCount=0, WallUs=1, SetupUs=1, LiveUs=0,
+                VerifyUs=0, **dict.fromkeys(checks.scenario.TIMING_COUNTS, 0))
+
+
+def drill_observations(case):
+    from feature_evidence import DRILL_LINK_CASES
+
+    if case == "DRILL.Managed":
+        return [("drill-recovery", dict(Tick=1500, KnownDown=True, Caught=10, Rerouted=25, Complete=True,
+                                       Holding=0, BeaconInside=12, Rescued=36, Digest=45,
+                                       ReplayTick=1500, ReplayDigest=45))]
+    if case == "DRILL.CheckPipeBoundary":
+        refused = dict(ExitCode=3, HasReply=False)
+        opened = dict(ExitCode=3, Protocol=0x31475243, Reply="Checkpoint", Tick=0, InitialDigest=45,
+                      Digest=45, FollowupReplies=["Advance", "Checkpoint"])
+        return [("previous-hello", refused), ("missing-rules", refused),
+                ("truncated-frame-length", opened), ("truncated-frame-body", opened),
+                ("truncated-encoded-order", opened), ("fresh-clean-eof", dict(opened, ExitCode=0))]
+
+    passage = DRILL_LINK_CASES[case]
+    return [
+        ("drill-link-pause", dict(Ready=True, Paused=True, Tick=2, LastVerifiedTick=2, Accepted=1,
+                                 Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
+        ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
+        ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
+        ("drill-link-contact", dict(Passage=passage, KnownDown=True, Holding=0 if passage == "Safe" else 12)),
+        ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
+        ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
+                                  Acknowledgments=490, ReplayTick=0, OfflineTick=0,
+                                  ReplayDigest=46, OfflineDigest=46)),
+        ("drill-link-exit", dict(Exited=True, Ready=False)),
+    ]
 
 
 class ProviderInventory(unittest.TestCase):
@@ -1845,7 +1878,7 @@ while not (Path(root) / other).is_file():
         for missing_worker in (False, True):
             out = self.root / str(missing_worker)
             folder = out / "suites"
-            suites = ["LAYOUT", "ROSTER_SCHEMA"]
+            suites = ["MANAGED_CONTROL", "ROSTER_SCHEMA"]
             provider = "scorecard" if missing_worker else "late.sh"
             plan = dict(selected=[*suites, provider], assembly="fixture", build="source",
                         profile="targeted", workspace="verified", dependencies={"guard": {}},
@@ -1887,7 +1920,7 @@ while not (Path(root) / other).is_file():
                 checks.affected.prior_run(out)
 
     def test_partial_batch_withholds_a_case_whose_opening_evidence_changed(self):
-        keys = ["SCALE", "SCALE_OPENING", "LAYOUT"]
+        keys = ["SCALE", "SCALE_OPENING", "MANAGED_CONTROL"]
         plan = dict(selected=keys, assembly="fixture", build="fixture",
                     inventory={key: dict(provider="managed") for key in keys})
         for changed in (False, True):
@@ -1919,7 +1952,7 @@ while not (Path(root) / other).is_file():
             with self.subTest(changed=changed), patch.object(checks.scenario, "batch", side_effect=batch), \
                     patch("builtins.print"), self.assertRaises(InterruptedError) as failure:
                 checks.dispatch(opts, plan)
-            expected = ["LAYOUT"] if changed else keys
+            expected = ["MANAGED_CONTROL"] if changed else keys
             self.assertEqual(list(checks.runner.read(out / "results.json")), expected)
             if changed:
                 self.assertIn("Changed opening prerequisite for SCALE: SCALE_OPENING", failure.exception.__notes__)
@@ -2115,13 +2148,13 @@ while not (Path(root) / other).is_file():
         outputs = {str(path.relative_to(project)): scenario.digest(path) for path in dll.parent.iterdir()}
         source = dict(profile=dict(TargetPath=str(dll)))
         build = dict(source=source, outputs=outputs, builds=0)
-        layout, family, provider = "LAYOUT", "ACTION_QUERY", "sibling.sh"
+        direct, family, provider = "MANAGED_CONTROL", "ACTION_QUERY", "sibling.sh"
         suites = [dict(key=key, host=False, execution="managed", recording="Managed", capabilities=["interface"],
-                       localFamilies=key == family) for key in (layout, family)]
+                       localFamilies=key == family) for key in (direct, family)]
         jobs = [dict(key=f"{family}.{letter}", suite=family, resource="native", ticket=letter * 64,
                      openings=False) for letter in "ABC"]
         names = {row["key"]: row for row in suites}
-        selected = [layout, family, provider]
+        selected = [direct, family, provider]
         plan = dict(profile="targeted", selected=selected, assembly=outputs["bin/Checks.dll"],
                     build=checks.build_id(build), workspace="sealed", dependencies={"fixture": True},
                     inventory={key: dict(provider="shell" if key == provider else "managed") for key in selected})
@@ -2160,7 +2193,7 @@ while not (Path(root) / other).is_file():
             self.assertIs(run, checks.submit_job)
             ordinary, first, independent = queued
             self.assertEqual((ordinary[1]["key"], first[-1]["key"], independent.name),
-                             (layout, jobs[0]["key"], provider))
+                             (direct, jobs[0]["key"], provider))
             yield 2, run(independent)
             if fault != "lost-ordinary":
                 yield 0, run(ordinary)
@@ -2207,7 +2240,7 @@ while not (Path(root) / other).is_file():
                     if initial != "failed":
                         self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
                         self.assertEqual(list(checks.runner.read(out / "results.json")),
-                                         [provider] if initial == "lost-ordinary" else [layout, provider])
+                                         [provider] if initial == "lost-ordinary" else [direct, provider])
                         with self.assertRaisesRegex(ValueError, "Incomplete"):
                             checks.affected.prior_run(out)
                         self.assertFalse((receipt.parent / "receipt.sha256").exists())
@@ -2346,10 +2379,10 @@ while not (Path(root) / other).is_file():
                         resource)
 
     def test_mixed_dispatch_uses_owned_worker_completions(self):
-        # Replay the single LAYOUT line from its real managed witness. The
-        # fixture substitutes the launcher and transports, not the dispatch,
-        # scenario worker, ordered receipt or check publication code.
-        passed = b"PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n"
+        # Exercise generic worker publication with a synthetic managed suite.
+        # The dispatch, scenario worker and ordered receipt are real.
+        suite_key = "MANAGED_CONTROL"
+        passed = b"PASS managed fixture completed\n"
         caught = b"ERROR deliberate refusal caught and verified by the suite\n"
         fatal = b"FAILED actual probe\n"
         project = self.root / "fixture"
@@ -2361,32 +2394,32 @@ while not (Path(root) / other).is_file():
         build = dict(source=source, builds=0,
                      outputs={str(p.relative_to(project)): checks.scenario.digest(p) for p in binaries})
         assembly = build["outputs"]["bin/Checks.dll"]
-        layout = dict(key="LAYOUT", host=False, execution="managed", recording="Managed", capabilities=["interface"])
-        selected = ["first.sh", "LAYOUT", "sibling.sh", "queued.sh"]
+        suite_entry = dict(key=suite_key, host=False, execution="managed", recording="Managed", capabilities=["interface"])
+        selected = ["first.sh", suite_key, "sibling.sh", "queued.sh"]
         plan = dict(selected=selected, assembly=assembly, build=checks.build_id(build),
-                    inventory={key: dict(provider="managed" if key == "LAYOUT" else "shell") for key in selected})
+                    inventory={key: dict(provider="managed" if key == suite_key else "shell") for key in selected})
         for fault, kept, error in (
                 (None, selected, None),
                 ("caught-refusal", selected, None),
                 ("fatal-output", ["sibling.sh"], ValueError),
                 ("exit-after-pass", selected, None),
-                ("forged-exit", ["LAYOUT", "sibling.sh"], ValueError),
+                ("forged-exit", [suite_key, "sibling.sh"], ValueError),
                 ("forged-suite-exit", ["sibling.sh"], ValueError),
                 ("forged-suite-native", ["sibling.sh"], ValueError),
                 ("wrong-case", ["sibling.sh"], ValueError),
                 ("no-assertion", ["sibling.sh"], ValueError),
-                ("duplicate", ["LAYOUT", "sibling.sh"], ValueError),
+                ("duplicate", [suite_key, "sibling.sh"], ValueError),
                 ("missing", ["sibling.sh"], ValueError),
                 ("lost", ["sibling.sh"], RuntimeError),
-                ("foreign-log", ["LAYOUT", "sibling.sh"], ValueError),
+                ("foreign-log", [suite_key, "sibling.sh"], ValueError),
                 ("changed-log", ["sibling.sh"], InterruptedError),
                 ("changed-history", ["sibling.sh"], InterruptedError),
                 ("changed-history-before-seal", ["first.sh", "sibling.sh", "queued.sh"], ValueError),
-                ("drain", ["first.sh", "LAYOUT", "sibling.sh"], ValueError)):
+                ("drain", ["first.sh", suite_key, "sibling.sh"], ValueError)):
             out = self.root / str(fault)
             folder = out / "suites"
-            case = folder / "LAYOUT"
-            history = case / "records/simulator/completed/layout.rcm"
+            case = folder / suite_key
+            history = case / "records/simulator/completed/control.rcm"
             opts = checks.options(["targeted", "--jobs", "3", "--out", str(out),
                                    "--purpose", "official" if fault == "drain" else "local"])
 
@@ -2394,14 +2427,14 @@ while not (Path(root) / other).is_file():
                 if argv[-1] == "--admit-schema":
                     self.assertNotEqual(argv[1], dll)
                     self.assertEqual(argv[1].read_bytes(), dll.read_bytes())
-                    return subprocess.CompletedProcess(argv, 0, json.dumps(dict(entries=1, suites=[layout])).encode())
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(dict(entries=1, suites=[suite_entry])).encode())
                 name = argv[-1].name
                 rejected = fault in ("drain", "exit-after-pass", "forged-exit") and name == "first.sh"
                 kwargs["stdout"].write(f"{'FAIL:' if rejected and fault == 'drain' else 'PASS'} {name}\n".encode())
                 return subprocess.CompletedProcess(argv, int(rejected))
 
             def launch(assembly_path, args, native, *_args, stdout, **_kwargs):
-                self.assertEqual(args, ["suite", "LAYOUT"])
+                self.assertEqual(args, ["suite", suite_key])
                 self.assertFalse(native)
                 self.assertEqual(checks.scenario.digest(assembly_path), assembly)
                 stdout.write(passed)
@@ -2412,14 +2445,14 @@ while not (Path(root) / other).is_file():
                 if fault in ("changed-history", "changed-history-before-seal"):
                     history.parent.mkdir(parents=True)
                     history.write_bytes(b"original history")
-                    stdout.write(b"RECORDED LAYOUT 1 verified, 0 staged\n")
+                    stdout.write(f"RECORDED {suite_key} 1 verified, 0 staged\n".encode())
                 return 3 if fault == "forged-suite-exit" else 0
 
             def completions(run, take, width):
                 self.assertIs(run, checks.submit_job)
                 self.assertEqual(width, 3)
                 suite, first, sibling = (take() for _ in range(3))
-                self.assertEqual((suite[1]["key"], first.name, sibling.name), ("LAYOUT", "first.sh", "sibling.sh"))
+                self.assertEqual((suite[1]["key"], first.name, sibling.name), (suite_key, "first.sh", "sibling.sh"))
                 if fault == "drain":
                     yield 1, run(first)
                     self.assertIsNone(take())
@@ -2442,11 +2475,11 @@ while not (Path(root) / other).is_file():
                 if fault == "duplicate":
                     yield 0, result
                 if fault == "changed-log":
-                    (folder / "LAYOUT/output.log").write_text("PASS substituted later\n")
-                    raise InterruptedError("worker lost after LAYOUT")
+                    (folder / suite_key / "output.log").write_text("PASS substituted later\n")
+                    raise InterruptedError(f"worker lost after {suite_key}")
                 if fault == "changed-history":
                     history.write_bytes(b"changed history")
-                    raise InterruptedError("worker lost after LAYOUT")
+                    raise InterruptedError(f"worker lost after {suite_key}")
                 if fault != "drain":
                     result = run(first)
                     row = result.rows[0]
@@ -2489,17 +2522,17 @@ while not (Path(root) / other).is_file():
                     if fault == "forged-suite-native":
                         self.assertIn("native", str(failure.exception))
                     if fault == "fatal-output":
-                        self.assertIn("Failure marker in passing case output for LAYOUT", str(failure.exception))
+                        self.assertIn(f"Failure marker in passing case output for {suite_key}", str(failure.exception))
                     if fault == "changed-history-before-seal":
-                        self.assertIn("Changed simulated histories for LAYOUT", str(failure.exception))
+                        self.assertIn(f"Changed simulated histories for {suite_key}", str(failure.exception))
                         self.assertFalse(checks.runner.read(folder / "receipt.json")["complete"])
                     if fault in ("changed-log", "changed-history", "changed-history-before-seal"):
-                        self.assertIn("Changed suite evidence for LAYOUT", failure.exception.__notes__[0])
+                        self.assertIn(f"Changed suite evidence for {suite_key}", failure.exception.__notes__[0])
                 else:
                     self.assertEqual(checks.dispatch(opts, plan), int(fault == "exit-after-pass"))
                     _, rows = checks.scenario.reference(folder / "receipt.json", "bin/Checks.dll")
-                    self.assertEqual((rows[0]["key"], rows[0]["pass_lines"]), ("LAYOUT", 1))
-                    self.assertEqual((folder / "LAYOUT/output.log").read_bytes(),
+                    self.assertEqual((rows[0]["key"], rows[0]["pass_lines"]), (suite_key, 1))
+                    self.assertEqual((folder / suite_key / "output.log").read_bytes(),
                                      passed + caught if fault == "caught-refusal" else passed)
             summary = checks.runner.read(out / "summary.json")
             self.assertEqual(summary["complete"], error is None)
@@ -2514,10 +2547,10 @@ while not (Path(root) / other).is_file():
             if fault == "caught-refusal":
                 checks.affected.validate_suites(out, plan, summary, results)
                 for edit in (dict(status=1), dict(evidence=results["sibling.sh"]["evidence"])):
-                    changed = dict(results, LAYOUT=dict(results["LAYOUT"], **edit))
+                    changed = {**results, suite_key: dict(results[suite_key], **edit)}
                     with self.assertRaisesRegex(ValueError, "raw suite evidence"):
                         checks.affected.validate_suites(out, plan, summary, changed)
-                inventory = dict(plan["inventory"], LAYOUT=dict(provider="native"))
+                inventory = {**plan["inventory"], suite_key: dict(provider="native")}
                 with self.assertRaisesRegex(ValueError, "raw suite evidence"):
                     checks.affected.validate_suites(out, dict(plan, inventory=inventory), summary, results)
 
@@ -2525,14 +2558,14 @@ while not (Path(root) / other).is_file():
                 # the fatal marker. Receipt consistency alone can't qualify it.
                 receipt = folder / "receipt.json"
                 sealed = checks.runner.read(receipt)
-                log = folder / "LAYOUT/output.log"
+                log = folder / suite_key / "output.log"
                 log.write_bytes(passed + caught + fatal)
                 digest = checks.scenario.digest(log)
-                sealed["results"][0]["log"] = results["LAYOUT"]["log"] = digest
+                sealed["results"][0]["log"] = results[suite_key]["log"] = digest
                 checks.atomic(receipt, sealed)
                 stamp = checks.scenario.digest(receipt)
                 (folder / "receipt.sha256").write_text(stamp + "\n")
-                with self.assertRaisesRegex(ValueError, "Failure marker in passing case output for LAYOUT"):
+                with self.assertRaisesRegex(ValueError, f"Failure marker in passing case output for {suite_key}"):
                     checks.affected.validate_suites(out, plan, dict(summary, suiteReceipt=stamp), results)
 
     def test_unit_loads_the_named_file_beside_a_package_with_the_same_name(self):
@@ -3166,7 +3199,7 @@ class StageDefaults(unittest.TestCase):
         import os
         import signal
         from types import SimpleNamespace
-        from feature_evidence import LAYOUT_CASES
+        from feature_evidence import DRILL_CASES, LAYOUT_CASES
 
         scenario = checks.scenario
         self.addCleanup(os.umask, os.umask(0o077))
@@ -3204,13 +3237,14 @@ class StageDefaults(unittest.TestCase):
             return dict(key=key, suite=key.split(".")[0], openings=openings, resource=resource,
                         ticket=str(ticket)*64, survey=survey)
         defaults = [job("SCALE.ScaleOpenings", "managed", 1), job("NETWORK.Transport", "native", 2),
-                    job("LAYOUT.LayoutChecks", "managed", 3), job("LAYOUT.FilmChecks", "managed", 4),
-                    job("DRILL.Managed", "managed", 5), job("DRILL.Link", "native", 6)]
+                    job("LAYOUT.LayoutChecks", "managed", 3), job("LAYOUT.FilmChecks", "managed", 4)]
+        defaults.extend(job(case, "managed" if case == "DRILL.Managed" else "native", f"{index:X}")
+                        for index, case in enumerate(DRILL_CASES, 5))
         opening_members = [job(f"SCALE_OPENING.OpeningDeliveries.delivery.68231W.request-{i}.slot-1", "managed",
-                               7+i, openings=True, survey="68231W") for i in range(2)]
+                               ticket, openings=True, survey="68231W") for i, ticket in enumerate("AB")]
         opening_members.append(job("SCALE_OPENING.OpeningDeliveries.opportunity.68231W.header", "managed",
-                                   "A", openings=True, survey="68231W"))
-        reuse = job("SCALE.OpeningDeliveries", "managed", 9, openings=True)
+                                   "C", openings=True, survey="68231W"))
+        reuse = job("SCALE.OpeningDeliveries", "managed", "D", openings=True)
         by_ticket = {j["ticket"]: j for j in [*defaults, *opening_members, reuse]}
         names = {key: dict(host=mode in ("NativeDrill", "Host"), recording=mode,
                            execution="native" if mode in ("NativeDrill", "Host") else "managed")
@@ -3311,6 +3345,17 @@ class StageDefaults(unittest.TestCase):
                         observation, metric = layout_observation(key)
                         log.write(("SCENARIO_OBSERVATION " + json.dumps(observation) + "\n"
                                    "SCENARIO_TIMING " + json.dumps(metric) + "\n").encode())
+                    elif key in DRILL_CASES:
+                        for name, facts in drill_observations(key):
+                            if fault == "missing-drill-recovery" and key == "DRILL.Managed":
+                                continue
+                            if fault == "invalid-drill-pipe" and name == "previous-hello":
+                                facts = dict(facts, HasReply=True)
+                            if fault == "wrong-drill-passage" and key == "DRILL.CheckLink.Closed" and name == "drill-link-contact":
+                                facts = dict(facts, Passage="Unknown")
+                            observed = dict(Schema=1, CaseId=key, Name=name, Facts=facts)
+                            log.write(("SCENARIO_OBSERVATION " + json.dumps(observed) + "\n").encode())
+                        log.write(("SCENARIO_TIMING " + json.dumps(family_fixture_timing(key)) + "\n").encode())
                     name = key.removeprefix("SCALE_OPENING.") if packet else key
                     log.write(f"PASS {name}\nFAMILY {key} passed elapsed_us=12\n".encode())
                 if key == "NETWORK.Transport":
@@ -3331,10 +3376,10 @@ class StageDefaults(unittest.TestCase):
             self.assertIs(fn, scenario.submit)
             self.assertEqual(width, 3)
             pending = [take() for _ in range(width)]
-            for index in (1, 0, 2, 3, 4, 5, 6):
+            for index in (1, 0, *range(2, len(defaults) + 1)):
                 if index >= len(pending):
                     return
-                if fault == "missing" and index == 6:
+                if fault == "missing" and index == len(defaults):
                     continue
                 item = pending[index]
                 if fault == "bytes" and item[-1]["key"] == "NETWORK.Transport":
@@ -3369,6 +3414,9 @@ class StageDefaults(unittest.TestCase):
                   "missing-marker": "Missing or invalid opening evidence",
                   "missing-replay": "Missing or changed opening replay",
                   "corrupt": "Changed Stage case assertions or histories",
+                  "missing-drill-recovery": r"Missing, repeated or substituted observations for DRILL\.Managed",
+                  "invalid-drill-pipe": r"Invalid HasReply observation for DRILL\.CheckPipeBoundary",
+                  "wrong-drill-passage": r"Invalid Passage observation for DRILL\.CheckLink\.Closed",
                   "owner": "differ from the compiled owner"}
         for reuse_openings, fault in [(False, f) for f in (None, *faults, "stack")] + [(True, None)]:
             seen, packet_count = [], []

@@ -2052,6 +2052,98 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checkout execution"):
                 self.verify()
 
+    def test_layout_checkout_requires_both_typed_family_results(self):
+        scenario = checkout.scenario
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        scope = set(catalogue["scope"]["portable"])
+        coverage = checkout.managed_dispatch_coverage(catalogue, catalogue["inventory"], [])
+        expected = {
+            ("case:public/LAYOUT/LayoutChecks", "LAYOUT.LayoutChecks"),
+            ("case:public/LAYOUT/FilmChecks", "LAYOUT.FilmChecks"),
+        }
+        coverage["routes"] = {root: coverage["routes"][root] for root, _ in expected}
+        gameplay = dict(caseBindings=[], supplemental=dict(caseBindings=[]), dispatchCoverage=coverage,
+                        openingCoverage=dict(templates={}))
+        self.assertEqual(checkout.portable_gameplay_outcomes(gameplay, scope), dict.fromkeys(expected, "incomplete"))
+
+        self.assertEqual(coverage["execution"], {})
+        cases = ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks")
+        observations = (
+            ("render-pixel-mapping", dict(Points=[
+                [361, 579], [1762, 1048], [1810.233, 1037.209], [46.047, 290.233],
+                [960, 540], [960, -61.395], [0, 540], [2240, 540]])),
+            ("synthetic-caption-layout", dict(Bypassed=[True] * 10, InteractiveBypass=False, SampleCount=3,
+                Dialogue="First line\nNext line", AboveBallot=[True, True, False], CaptionCount=40,
+                Speakers=["Speaker 20", "Speaker 21", "Speaker 32", "Speaker 33",
+                          "Speaker 40", None, None, "Speaker 01"])),
+        )
+        jobs = [
+            dict(key=case, suite="LAYOUT", ticket=hexchar * 64, command=["--suite-jobs", "LAYOUT"],
+                 timing=True, hostEvidence=False, resource="native", owner=None)
+            for case, hexchar in zip(cases, "AB", strict=True)
+        ]
+        metrics, logs, assertions = [], [], {}
+        for case, job, (name, facts) in zip(cases, jobs, observations, strict=True):
+            timing = dict(Schema=2, SpanCount=0, CaseId=case, Passed=True, Complete=False,
+                          Reason="no-gameplay-boundary", WallUs=7, SetupUs=0, LiveUs=0, VerifyUs=7, SetupTicks=0,
+                          LiveTicks=0, HeldSteps=0, ActorRows=0, AcceptedOrders=0, RejectedOrders=0)
+            row = dict(Schema=1, CaseId=case, Name=name, Facts=facts)
+            logs.append(f"SCENARIO_OBSERVATION {json.dumps(row)}\nSCENARIO_TIMING {json.dumps(timing)}\n"
+                        f"FAMILY {case} passed elapsed_us=7\nSTAGE verified {case} {job['ticket']}\n")
+            metrics.append(timing)
+            assertions[case] = scenario.fingerprint([scenario.fingerprint((case, [(name, facts)]))])
+
+        def deliver(logs, *, current=catalogue, tickets=jobs, native=False):
+            with TemporaryDirectory(dir=self.folder) as scratch:
+                root = Path(scratch)
+                suite = root / "suites/LAYOUT"
+                selected = dict(zip(cases, logs, strict=True))
+                results = []
+                for job in tickets:
+                    part = suite / "parts" / job["key"] / "output.log"
+                    part.parent.mkdir(parents=True, exist_ok=True)
+                    part.write_text(selected[job["key"]])
+                    results.append(dict(ticket=job["ticket"], log=workspace.sha(part), status=0))
+                combined = suite / "output.log"
+                combined.write_text("".join(selected[job["key"]] for job in tickets))
+                outcome = dict(key="LAYOUT", args=["suite", "LAYOUT"], status=0, native=native,
+                               tickets=results, assertions={job["key"]: assertions[job["key"]] for job in tickets},
+                               caseMetrics=metrics, log=workspace.sha(combined))
+                receipt = suite.parent / "receipt.json"
+                receipt.write_text(json.dumps(dict(complete=True, purpose="local", families={"LAYOUT": tickets},
+                                                   jobs=2, results=[outcome])))
+                (root / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(receipt))))
+                offered = dict(status=0, evidence=str(combined), log=outcome["log"])
+                checkout.verify_non_suite(root, {"LAYOUT": offered}, {}, {}, current,
+                                          managed_execution=coverage["execution"])
+                self.assertEqual(checks.example_assertions(outcome), tuple(assertions[case] for case in cases))
+                return checkout.portable_gameplay_outcomes(gameplay, scope, required=expected)
+
+        layout, caption = logs
+        self.assertEqual(deliver(logs), dict.fromkeys(expected, "passed"))
+        self.assertEqual(deliver(("PASS changed pixels log\n" + layout, "Different caption prose\n" + caption)),
+                         dict.fromkeys(expected, "passed"))
+
+        caption_without_observation = caption.split("\n", 1)[1]
+        for invalid in (caption_without_observation, caption * 2, caption.replace("Speaker 33", "Speaker 32", 1),
+                        caption.replace("LAYOUT.FilmChecks", "LAYOUT.FilmChecks.Run"),
+                        caption.replace("passed elapsed_us", "failed elapsed_us"),
+                        caption + "FAMILY LAYOUT.Unrelated passed elapsed_us=6\n"):
+            with self.assertRaises(ValueError):
+                deliver((layout, "PASS captions\n" + invalid))
+        with self.assertRaisesRegex(ValueError, "render pixel mapping"):
+            deliver((layout.replace("1762", "1760"), caption))
+        for tickets in (jobs[:1], [jobs[0], jobs[0]], [jobs[0], dict(jobs[1], owner="LayoutChecks.Run")]):
+            with self.assertRaisesRegex(ValueError, "substituted LAYOUT ticket"):
+                deliver(logs, tickets=tickets)
+        with self.assertRaisesRegex(ValueError, "substituted LAYOUT invocation"):
+            deliver(logs, native=True)
+
+        wrong_owner = deepcopy(catalogue)
+        next(row for row in wrong_owner["managedRoutes"] if row[0] == "case:public/LAYOUT/FilmChecks")[2] = "Other.Run"
+        with self.assertRaisesRegex(ValueError, "substituted LAYOUT route owner"):
+            deliver(logs, current=wrong_owner)
+
     def test_route_verdict_needs_this_invocations_witnesses(self):
         catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
         providers = {"scenario-examples", "SAVE_HOST"}

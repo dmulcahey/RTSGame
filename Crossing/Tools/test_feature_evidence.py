@@ -118,3 +118,82 @@ class FeatureEvidence(unittest.TestCase):
             evidence.record(runtime, witness=("GfxDevice", "NativeGraphicsJobs"))
         with self.assertRaisesRegex(ValueError, "Invalid feature"):
             evidence.record(dict(runtime, result="verified"))
+
+
+class DrillEvidence(unittest.TestCase):
+    def verify(self, selector, rows, **changes):
+        self.assertIn(selector, evidence.DRILL_CASES)
+        result = {"CaseId": selector, "Passed": True, **changes}
+        return evidence.verify_observations(selector, rows, result)
+
+    def test_managed_recovery_in_family_and_standalone(self):
+        selector = "DRILL.Managed"
+        recovery = dict(Tick=1500, KnownDown=True, Caught=10, Rerouted=25, Complete=True,
+                        Holding=0, BeaconInside=12, Rescued=36, Digest=2**63 + 1,
+                        ReplayTick=1500, ReplayDigest=2**63 + 1)
+        rows = [("drill-recovery", recovery)]
+        self.assertEqual(self.verify(selector, rows), recovery)
+        owners = ("DrillScenarios.Managed",)
+        end = ("case-complete", dict(Owner=owners[0], Passed=True))
+        self.assertEqual(evidence.verify_direct_outcomes("DRILL_MANAGED", owners, rows + [end]), owners)
+        for missing_or_mixed in ([end], rows + [("drill-link-exit", dict(Exited=True, Ready=False)), end],
+                                 rows + [("case-complete", dict(Owner=owners[0], Passed=1))]):
+            with self.assertRaises(ValueError):
+                evidence.verify_direct_outcomes("DRILL_MANAGED", owners, missing_or_mixed)
+        for changes in (dict(Caught=0), dict(Complete=1), dict(ReplayTick=1499), dict(ReplayDigest=0)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.verify(selector, [("drill-recovery", dict(recovery, **changes))])
+        for changes in (dict(Passed=False), dict(CaseId="DRILL_MANAGED")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.verify(selector, rows, **changes)
+
+    def test_pipe_distinguishes_each_refusal_and_clean_exit(self):
+        selector = "DRILL.CheckPipeBoundary"
+        refusal = dict(ExitCode=3, HasReply=False)
+        opening = dict(ExitCode=3, Protocol=0x31475243, Reply="Checkpoint", Tick=0,
+                       InitialDigest=45, Digest=45, FollowupReplies=["Advance", "Checkpoint"])
+        rows = [("previous-hello", refusal), ("missing-rules", refusal),
+                ("truncated-frame-length", opening), ("truncated-frame-body", opening),
+                ("truncated-encoded-order", opening), ("fresh-clean-eof", dict(opening, ExitCode=0))]
+        self.assertEqual(self.verify(selector, rows), {"pipeVariants": 6})
+        for invalid in (rows[:-1], rows[:1] + rows, list(reversed(rows))):
+            with self.assertRaises(ValueError):
+                self.verify(selector, invalid)
+        for index, changes in ((0, dict(HasReply=True)), (2, dict(ExitCode=0)), (3, dict(Digest=46)),
+                               (4, dict(FollowupReplies=["Accepted"])), (5, dict(ExitCode=False))):
+            invalid = rows.copy()
+            name, facts = rows[index]
+            invalid[index] = name, dict(facts, **changes)
+            with self.subTest(index=index, changes=changes), self.assertRaises(ValueError):
+                self.verify(selector, invalid)
+
+    def test_each_passage_requires_its_own_observations(self):
+        for passage in ("Unknown", "Safe", "Closed"):
+            selector = f"DRILL.CheckLink.{passage}"
+            rows = [
+                ("drill-link-pause", dict(Ready=True, Paused=True, Tick=2, LastVerifiedTick=2, Accepted=1,
+                                         Acknowledgments=1, OfflineDigest=45, ReplicaDigest=45)),
+                ("drill-link-refusals", dict(Rejected=4, Accepted=1, Acknowledgments=1)),
+                ("drill-link-hidden", dict(KnownDown=False, WarningCount=0)),
+                ("drill-link-contact", dict(Passage=passage, KnownDown=True, Holding=0 if passage == "Safe" else 12)),
+                ("drill-link-supersession", dict(BeaconInside=12, UnitX=-39000)),
+                ("drill-link-replay", dict(Generation=2, Accepted=490, Verified=491, Rejected=4, Outstanding=0,
+                                          Acknowledgments=490, ReplayTick=0, OfflineTick=0,
+                                          ReplayDigest=46, OfflineDigest=46)),
+                ("drill-link-exit", dict(Exited=True, Ready=False)),
+            ]
+            with self.subTest(passage=passage):
+                self.assertEqual(self.verify(selector, rows), {"passage": passage})
+                with self.assertRaises(ValueError):
+                    self.verify(selector, rows[:-1])
+                substitutions = ((0, dict(LastVerifiedTick=1)), (1, dict(Acknowledgments=2)),
+                                 (2, dict(WarningCount=1)), (3, dict(Passage="Other")),
+                                 (3, dict(Holding=1 if passage == "Safe" else 0)),
+                                 (4, dict(UnitX=-10000)), (5, dict(Verified=490)),
+                                 (5, dict(OfflineDigest=47)), (6, dict(Exited=1)))
+                for index, changes in substitutions:
+                    invalid = rows.copy()
+                    name, facts = rows[index]
+                    invalid[index] = name, dict(facts, **changes)
+                    with self.subTest(index=index, changes=changes), self.assertRaises(ValueError):
+                        self.verify(selector, invalid)

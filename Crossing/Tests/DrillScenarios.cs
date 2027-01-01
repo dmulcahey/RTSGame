@@ -47,6 +47,7 @@ internal static class DrillScenarios
         DrillRuleChecks.Run(rules);
         CorridorChecks.Run(rules);
         FormationChecks.Run(rules);
+        object? recovery = null;
         DrillCase.Check("Rescue", run =>
         {
             var drill = run.Open(rules);
@@ -58,7 +59,15 @@ internal static class DrillScenarios
             var copy = run.Copy(drill);
             Require(copy.Digest() == drill.Digest(), "Replay changed the final state");
             Console.WriteLine("PASS replay determinism");
+            recovery = new
+            {
+                drill.Tick, drill.KnownDown, drill.Caught, drill.Rerouted, drill.Complete,
+                drill.Holding, drill.BeaconInside, drill.Rescued, Digest = drill.Digest(),
+                ReplayTick = copy.Tick, ReplayDigest = copy.Digest()
+            };
         });
+        // Publish from the owning family or direct managed suite after the recorded check returns.
+        Scenario.ObserveOutcome("drill-recovery", recovery!);
     }
 
     private static void CheckPipeBoundary(Rules rules)
@@ -92,21 +101,33 @@ internal static class DrillScenarios
                 if (settings == null)
                 {
                     Require(result.Length == 0, $"{name}: helper replied before a valid opening.");
+                    Scenario.ObserveOutcome(name, new { child.ExitCode, HasReply = result.Length != 0 });
                     return;
                 }
 
                 result.Position = 0;
                 using var reply = new BinaryReader(result);
-                Require(reply.ReadUInt32() == version && reply.ReadByte() == (byte)Reply.Checkpoint &&
-                    reply.ReadInt32() == 0 && reply.ReadUInt64() == initialDigest, $"{name}: opening checkpoint changed.");
+                uint protocol = reply.ReadUInt32();
+                byte kind = reply.ReadByte();
+                int tick = reply.ReadInt32();
+                ulong digest = reply.ReadUInt64();
+                Require(protocol == version && kind == (byte)Reply.Checkpoint &&
+                    tick == 0 && digest == initialDigest, $"{name}: opening checkpoint changed.");
+                var followups = new SortedSet<string>(StringComparer.Ordinal);
                 while (result.Position < result.Length)
                 {
-                    byte kind = reply.ReadByte();
-                    if (kind == (byte)Reply.Advance) continue;
-                    Require(kind == (byte)Reply.Checkpoint, $"{name}: an incomplete order produced a decision.");
+                    var next = (Reply)reply.ReadByte();
+                    followups.Add(next.ToString());
+                    if (next == Reply.Advance) continue;
+                    Require(next == Reply.Checkpoint, $"{name}: an incomplete order produced a decision.");
                     _ = reply.ReadInt32();
                     _ = reply.ReadUInt64();
                 }
+                Scenario.ObserveOutcome(name, new
+                {
+                    child.ExitCode, Protocol = protocol, Reply = ((Reply)kind).ToString(),
+                    Tick = tick, Digest = digest, InitialDigest = initialDigest, FollowupReplies = followups
+                });
             }
             finally
             {
@@ -118,12 +139,12 @@ internal static class DrillScenarios
             }
         }
 
-        Check("previous hello", 0x30475243, null, Array.Empty<byte>(), 3);
-        Check("missing rules", version, null, Array.Empty<byte>(), 3);
-        Check("truncated frame length", version, rules, new byte[] { 13 }, 3);
-        Check("truncated frame body", version, rules, new byte[] { 13, 0, 0, 0, 7 }, 3);
-        Check("truncated encoded order", version, rules, new byte[] { 1, 0, 0, 0, 7 }, 3);
-        Check("fresh clean EOF", version, rules, Array.Empty<byte>(), 0);
+        Check("previous-hello", 0x30475243, null, Array.Empty<byte>(), 3);
+        Check("missing-rules", version, null, Array.Empty<byte>(), 3);
+        Check("truncated-frame-length", version, rules, new byte[] { 13 }, 3);
+        Check("truncated-frame-body", version, rules, new byte[] { 13, 0, 0, 0, 7 }, 3);
+        Check("truncated-encoded-order", version, rules, new byte[] { 1, 0, 0, 0, 7 }, 3);
+        Check("fresh-clean-eof", version, rules, Array.Empty<byte>(), 0);
         Console.WriteLine("PASS native drill refused incomplete input and recreated the original opening.");
     }
 
@@ -138,6 +159,8 @@ internal static class DrillScenarios
         run.Transport = () => new { link.Accepted, link.Rejected, link.Verified, link.LastVerifiedTick,
             link.Error, replica = DrillCase.State(replica) };
         int acknowledgments = 0;
+        int replayTick = -1;
+        ulong replayDigest = 0;
         var outstanding = new Queue<(Order Command, ulong Digest)>();
         link.OrderAccepted += order =>
         {
@@ -157,6 +180,11 @@ internal static class DrillScenarios
             }
             if (order.Kind == Command.Move)
                 Require(replica.Squads[order.Squads[0]].X == order.X, "Move acknowledged before replica applied it");
+            if (order.Kind == Command.Replay)
+            {
+                replayTick = replica.Tick;
+                replayDigest = replica.Digest();
+            }
         };
 
         void WaitUntil(Func<bool> done, string expected)
@@ -179,6 +207,11 @@ internal static class DrillScenarios
         run.Until(offline, () => offline.Tick == replica.Tick, "replica clock");
         run.Issue(offline, Command.Pause);
         Require(replica.Digest() == offline.Digest(), "Initial server clock mismatch");
+        Scenario.ObserveOutcome("drill-link-pause", new
+        {
+            link.Ready, replica.Paused, replica.Tick, link.LastVerifiedTick, link.Accepted,
+            Acknowledgments = acknowledgments, ReplicaDigest = replica.Digest(), OfflineDigest = offline.Digest()
+        });
         int responses = link.Accepted;
         int proofs = link.Verified;
         void Send(Order command)
@@ -206,12 +239,17 @@ internal static class DrillScenarios
         Reject(new Order(Command.Spacing, DrillSetting.Spacing.Min-1));
         WaitUntil(() => link.Rejected == 4, "four rejections");
         Require(acknowledgments == 1, "Rejected server order produced a successful acknowledgment");
+        Scenario.ObserveOutcome("drill-link-refusals", new
+        {
+            link.Rejected, link.Accepted, Acknowledgments = acknowledgments
+        });
         Send(DrillSetting.Speed.Adjust(rules.speed, true));
         Send(new Order(Command.Speed, rules.speed));
         Verify();
         Send(new Order(Command.Collapse));
         Verify();
         Require(!replica.KnownDown && replica.WarningCount == 0, "Hidden state leaked to observer");
+        Scenario.ObserveOutcome("drill-link-hidden", new { replica.KnownDown, replica.WarningCount });
         Send(new Order(Command.Garrison, 0, 0, 0));
         Send(new Order(Command.Dispatch));
         for (int block = 0; block < 12; block++)
@@ -223,23 +261,40 @@ internal static class DrillScenarios
                 Require(replica.KnownDown, "Contact failed to reveal bridge");
                 Require(north == Passage.Safe ? replica.Holding == 0 : replica.Holding > 0,
                     "Incorrect rerouting decision");
+                Scenario.ObserveOutcome("drill-link-contact", new
+                {
+                    Passage = replica.North.ToString(), replica.KnownDown, replica.Holding
+                });
                 Send(new Order(Command.Move, -39000, 4000, 1));
                 Send(new Order(Command.North, (int)Passage.Safe));
                 Send(new Order(Command.Speed, 9800));
             }
         }
         Require(replica.BeaconInside == 12 && replica.Units[12].X < -Drill.Bank, "Superseding order lost");
+        Scenario.ObserveOutcome("drill-link-supersession", new
+        {
+            replica.BeaconInside, UnitX = replica.Units[12].X
+        });
         Send(new Order(Command.Replay));
         WaitUntil(() => replica.Generation == 2 && link.Verified >= proofs, "replay checkpoint");
         Require(outstanding.Count == 0 && acknowledgments == responses, "Replay acknowledgment missing");
+        Scenario.ObserveOutcome("drill-link-replay", new
+        {
+            replica.Generation, link.Accepted, link.Verified, link.Rejected, Outstanding = outstanding.Count,
+            Acknowledgments = acknowledgments, ReplayTick = replayTick, OfflineTick = offline.Tick,
+            ReplayDigest = replayDigest, OfflineDigest = offline.Digest()
+        });
         Console.WriteLine($"PASS server {north}: {link.Verified} verified checkpoints, {link.Rejected} invalid orders rejected");
         link.Dispose();
         link.Dispose();
+        bool exited;
         try
         {
             using Process server = Process.GetProcessById(link.ServerPid);
-            Require(server.HasExited, "Server still running after disposal");
+            exited = server.HasExited;
+            Require(exited, "Server still running after disposal");
         }
-        catch (ArgumentException) { }
+        catch (ArgumentException) { exited = true; }
+        Scenario.ObserveOutcome("drill-link-exit", new { Exited = exited, link.Ready });
     }
 }

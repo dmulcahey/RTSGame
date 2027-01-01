@@ -407,10 +407,13 @@ BRIDGE_NAVIGATION = {
 }
 RIDGE_NETWORK = "RIDGE_FOCUS.NetworkChecks.Run.Ridge"
 LAYOUT_CASES = ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks")
+DRILL_LINK_CASES = {f"DRILL.CheckLink.{passage}": passage for passage in ("Unknown", "Safe", "Closed")}
+DRILL_CASES = ("DRILL.Managed", "DRILL.CheckPipeBoundary", *DRILL_LINK_CASES)
 
 
 def observed_case(selector):
-    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in BRIDGE_NAVIGATION or
+    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or
+            selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or
             selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
@@ -423,6 +426,14 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in DRILL_CASES:
+        require(result.get("CaseId") == selector and result.get("Passed") is True,
+                f"Missing or changed executable result for {selector}")
+        if selector == "DRILL.Managed":
+            return verify_drill_recovery(selector, observations)
+        if selector == "DRILL.CheckPipeBoundary":
+            return verify_drill_pipe(selector, observations)
+        return verify_drill_link(selector, observations)
     if selector in BRIDGE_NAVIGATION:
         name, seat = BRIDGE_NAVIGATION[selector]
         row, = probe_observations(observations, selector, name)
@@ -956,6 +967,59 @@ def positive_int(value):
 
 def nonnegative_int(value):
     return type(value) is int and value >= 0
+
+
+def drill_digest(value):
+    return nonnegative_int(value) and value < 1 << 64
+
+
+def verify_drill_recovery(selector, observations):
+    row, = probe_observations(observations, selector, "drill-recovery")
+    verify_probe_facts(row, selector, Tick=1500, KnownDown=True, Caught=positive_int,
+                       Rerouted=positive_int, Complete=True, Holding=0, BeaconInside=12,
+                       Rescued=positive_int, Digest=drill_digest, ReplayTick=1500,
+                       ReplayDigest=row.get("Digest"))
+    return row
+
+
+def verify_drill_pipe(selector, observations):
+    early, rules, *opened = probe_observations(observations, selector, "previous-hello", "missing-rules",
+        "truncated-frame-length", "truncated-frame-body", "truncated-encoded-order", "fresh-clean-eof")
+    for row in (early, rules):
+        verify_probe_facts(row, selector, ExitCode=3, HasReply=False)
+    opening = opened[-1].get("InitialDigest")
+    require(drill_digest(opening), f"Missing opening digest for {selector}")
+    for row, status in zip(opened, (3, 3, 3, 0), strict=True):
+        verify_probe_facts(row, selector, ExitCode=status, Protocol=0x31475243, Reply="Checkpoint",
+                           Tick=0, InitialDigest=opening, Digest=opening, FollowupReplies=list)
+        kinds = row["FollowupReplies"]
+        require(kinds in ([], ["Advance"], ["Checkpoint"], ["Advance", "Checkpoint"]),
+                f"Unexpected decision after opening for {selector}")
+    return {"pipeVariants": len(observations)}
+
+
+def verify_drill_link(selector, observations):
+    pause, refusals, hidden, contact, supersession, replay, closed = probe_observations(
+        observations, selector, "drill-link-pause", "drill-link-refusals", "drill-link-hidden",
+        "drill-link-contact", "drill-link-supersession", "drill-link-replay", "drill-link-exit")
+    verify_probe_facts(pause, selector, Ready=True, Paused=True, Tick=positive_int,
+                       LastVerifiedTick=pause.get("Tick"), Accepted=1, Acknowledgments=1,
+                       ReplicaDigest=drill_digest, OfflineDigest=pause.get("ReplicaDigest"))
+    verify_probe_facts(refusals, selector, Rejected=4, Accepted=1, Acknowledgments=1)
+    verify_probe_facts(hidden, selector, KnownDown=False, WarningCount=0)
+    passage = DRILL_LINK_CASES[selector]
+    verify_probe_facts(contact, selector, Passage=passage, KnownDown=True,
+                       Holding=0 if passage == "Safe" else positive_int)
+    verify_probe_facts(supersession, selector, BeaconInside=12, UnitX=int)
+    # The original sequence sends nine accepted commands plus 480 advances
+    # before replay, which adds one more accepted command.
+    verify_probe_facts(replay, selector, Generation=2, Accepted=490, Verified=positive_int,
+                       Rejected=4, Outstanding=0, Acknowledgments=490, ReplayTick=0, OfflineTick=0,
+                       ReplayDigest=drill_digest, OfflineDigest=replay.get("ReplayDigest"))
+    require(supersession["UnitX"] < -10000 and replay["Verified"] > replay["Accepted"],
+            f"Missing superseding movement or replay checkpoint for {selector}")
+    verify_probe_facts(closed, selector, Exited=True, Ready=False)
+    return {"passage": passage}
 
 
 def verify_target_outcomes(selector, observations, result):
@@ -1814,7 +1878,9 @@ def verify_direct_outcomes(provider, owners, observations):
     outcomes = observations[:-1]
     if provider.startswith("CONTENTION_"):
         return verify_contention(provider, outcomes)
-    if provider == "SITING_HOST":
+    if provider == "DRILL_MANAGED":
+        verify_drill_recovery(provider, outcomes)
+    elif provider == "SITING_HOST":
         verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":
         # Each actual host exit follows its own request and recording policy.
