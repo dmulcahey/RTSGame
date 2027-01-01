@@ -55,6 +55,25 @@ class Dispatch(unittest.TestCase):
     def verify(self):
         return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
 
+    def write_probe(self, log, selector, rows, prose="", *, source=None, live_ticks=0, passed=True, metrics=True):
+        markers = [
+            "SCENARIO_OBSERVATION " + json.dumps(dict(
+                Schema=1, CaseId=source or selector, Name=name, Facts=facts))
+            for name, facts in rows
+        ]
+        if metrics:
+            span = dict(LiveTicks=live_ticks, LiveUs=live_ticks * 100, HeldSteps=0,
+                        ActorRows=0, AcceptedOrders=0, RejectedOrders=0)
+            timing = dict(Schema=2, CaseId=selector, Passed=passed, Complete=bool(live_ticks),
+                          Reason=None if live_ticks else ("no-gameplay-boundary" if passed else "case-failed"),
+                          SpanCount=int(bool(live_ticks)), SetupTicks=0, SetupUs=0,
+                          VerifyUs=0, WallUs=span["LiveUs"], **span)
+            markers.append("SCENARIO_TIMING " + json.dumps(timing))
+            if live_ticks:
+                markers.append("SCENARIO_SPAN " + json.dumps(dict(Schema=1, CaseId=selector, Name=rows[0][0], **span)))
+            markers.append(f"FAMILY {selector} {'passed' if passed else 'failed'} elapsed_us={timing['WallUs']}")
+        log.write_text(prose + "\n".join(markers) + "\n")
+
     def test_live_gameplay_timing_counts_complete_current_cases_once(self):
         cases = [dict(root="case:public/ROUTE/Traffic", predicate=name, selector=f"ROUTE.{name}",
                       classification="short-direct" if name == "Turn" else "eligible-candidate")
@@ -311,6 +330,122 @@ class Dispatch(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Frontier fog and clear outcomes"):
                 checkout.verify_frontier_histories(log, retained)
 
+    def test_coast_opening_uses_exact_typed_observations(self):
+        log = self.folder / "coast-opening.log"
+
+        def row(name, survey=0xAC473D896657C6B3, **facts):
+            return name, dict(Board=f"{(survey ^ (survey >> 32)) & 0xffffffff:08X}",
+                              Survey=survey, **facts)
+
+        def verify(case, rows, prose="", *, source=None):
+            selector = "COAST_OPENING." + case
+            self.write_probe(log, selector, rows, prose, source="COAST_OPENING." + (source or case))
+            return checkout.require_case_result(log, selector)
+
+        def altered(observation, **changes):
+            name, facts = observation
+            return name, dict(facts, **changes)
+
+        placement = row("ordinary-side-face", Seat=0, District=38, Worker=3, Shoal=67,
+                        RearPlacable=False, RearX=30, RearY=-125, X=45, Y=-125, FaceX=45, FaceY=-125)
+        staged_placement = row("staged-side-face", Seat=0, Worker=3, Shoal=67, Found=False,
+                               BeforeX=21, BeforeY=-125, AfterFoundX=21, AfterFoundY=-125,
+                               X=45, Y=-125, FaceX=45, FaceY=-125)
+        delivery = row("short-haul-delivery", Seat=0, Worker=3, Shoal=67, Ticket=3, Held=2821,
+                       Collector=25, Delivered=6301, CreditBefore=40, CreditAfter=80, SurveyTick=5700,
+                       Diversions=1, Staged=False)
+        voyage = row("investment-delivery", Seat=0, Faction="FarShore", Dock=21, Skimmer=25, Node=67,
+                     Paid=81, Launch=100, Pickup=112, Tick=130, Loaded=40, CargoAfter=0,
+                     Delivered=40, AlloyDelta=40)
+        boarding = row("investment-boarding", Seat=0, Faction="FarShore", Dock=21, Passenger=17,
+                       Ferry=87, Ticket=7, Paid=103, Tick=121)
+        hidden_loss = row("hidden-loss-matching-orders", Seat=0, Ferry=87, Passenger=17,
+                          IntactPassenger=17, SameWalk=True, SameReport=True, CutClosed=True, IntactClosed=False)
+        held = row("hidden-loss-held", Seat=0, Ferry=87, Passenger=17, Tick=121, RouteHeld=True)
+        local = row("restored-local-boarding", Seat=0, Ferry=87, Passenger=17,
+                    Tick=116, RestoreTick=105, CutClosed=True)
+        uninterrupted = row("uninterrupted-boarding", Seat=0, Ferry=87, Passenger=17, Tick=114)
+        shelf = row("wooded-work-faces", Seed=68231, Rich=False, Node=42,
+                    Resolutions=["Unreachable"] * 5, BudgetProvedClosure=False, LocalClear=True)
+        wet_route = row("covered-water-route", Seat=0, Seed=-1241888511 & 0x7fffffff, X=30, Y=-10,
+                        OpenTrip=True, WetLaunch=True, CoveredNavigable=False, CoveredRoute=False, CoveredTrip=False)
+        retained_ore = row("covered-resource-retained", Seat=0, Node=66, BeforeX=31, BeforeY=-10,
+                           AfterX=31, AfterY=-10, SeatRefused=True, HostRefused=True)
+        closed = row("paid-launch-covered-claim", Seat=0, Dock=21, Collector=25, Node=67, Remaining=500,
+                     RemainingAfter=500, Claimed=-1, GatherAccepted=False, Delivered=40)
+        hidden_stop = row("hidden-paid-departure", Seat=0, Node=67, Dock=21, Ferry=87, StockDebit=90,
+                          KnownBefore=False, KnownAfter=False, BlocksSource=True, UsesNormalStop=True,
+                          StopX=50, StopY=40)
+        disclosed_stop = row("disclosed-paid-departure", Seat=0, Node=67, Dock=21, Ferry=87, StockDebit=90,
+                             KnownBefore=True, KnownAfter=True, BlocksSource=False, UsesNormalStop=False,
+                             StopX=50, StopY=60)
+        cases = {
+            "WoodedShelf": (shelf, row("woodland-removal-contrast", Node=42, ClearedClosed=False, OccupiedClosed=True),
+                            row("rich-wooded-work-faces", 0x01023456789ABCDE, Seed=68231, Rich=True, Node=33,
+                                Resolutions=["Unreachable"] * 5, BudgetProvedClosure=False, LocalClear=True)),
+            "Apron": (row("apron-open-decks", Seed=615, Compact=True, OpenDecks=1),
+                      row("apron-detached-approach", 0x01023456789ABCDE, Seat=1, Seed=615, Compact=False,
+                          Worker=3, LocalClosed=False, BudgetProvedClosure=False, InlandRoute=False)),
+            "CoveredShoal": (wet_route, retained_ore),
+            "ClosedShortLane": (closed,),
+            "CoveredRegion": (row("covered-region-seat-0", Seat=0, Seed=116658273, Covered=[4, 1], Usable=[False, True]),
+                              row("covered-region-seat-1", 0x01023456789ABCDE, Seat=1, Seed=249806689,
+                                  Covered=[0, 3], Usable=[True, False])),
+            "ShortHaulHiddenDeparture": (hidden_stop, disclosed_stop),
+            "ShortHaul": (placement, delivery),
+            "ShortHaulStaged": (staged_placement, altered(delivery, Staged=True)),
+            "AlternateFerryPickup": (hidden_loss, held, local),
+            "CoastInvestment.0": (boarding, voyage),
+            "CoastInvestment.1": (altered(voyage, Seat=1, Faction="Custodians"),),
+        }
+        for case, seed, compact, seat, detached, pads in (
+            ("OffChart.Detached615", 615, True, 1, True, (3, 14)),
+            ("OffChart.Detached615Wide", 615, False, 1, True, (14, 34)),
+            ("OffChart.Mainland68231.0", 68231, True, 0, False, (34, 0)),
+            ("OffChart.Mainland68231.1", 68231, True, 1, False, (14, 34)),
+            ("OffChart.Mainland0.1", 0, True, 1, False, (3, 36)),
+        ):
+            cases[case] = (row("off-chart-paid-dock", Seed=seed, Compact=compact, Seat=seat, Detached=detached,
+                              Dock=21, RemainingBuild=0, Tick=743, WestPad=pads[0], EastPad=pads[1]),)
+
+        for case, rows in cases.items():
+            with self.subTest(case=case):
+                verify(case, rows)
+                verify(case, rows, "PASS entirely rewritten prose\n")
+                for bad in (rows[1:], (*rows, rows[-1]), (("wrong-name", rows[0][1]), *rows[1:])):
+                    with self.assertRaises(ValueError):
+                        verify(case, bad, "PASS family execution\n")
+                with self.assertRaises(ValueError):
+                    verify(case, rows, source="OtherCase")
+        verify("AlternateFerryPickup", (hidden_loss, uninterrupted))
+
+        for case, bad in (
+            ("OffChart.Detached615", cases["OffChart.Detached615Wide"]),
+            ("OffChart.Detached615", (altered(cases["OffChart.Detached615"][0], Seat=True),)),
+            ("OffChart.Mainland68231.0", (altered(cases["OffChart.Mainland68231.0"][0], WestPad=14),)),
+            ("WoodedShelf", (altered(shelf, Resolutions=["Incomplete"] * 5), *cases["WoodedShelf"][1:])),
+            ("CoveredShoal", (wet_route, altered(retained_ore, AfterX=3))),
+            ("ClosedShortLane", (altered(closed, Claimed=67),)),
+            ("CoveredRegion", (altered(cases["CoveredRegion"][0], Usable=[True, True]), cases["CoveredRegion"][1])),
+            ("ShortHaulHiddenDeparture", (hidden_stop, altered(disclosed_stop, BlocksSource=True))),
+            ("ShortHaul", (placement, altered(delivery, Staged=True))),
+            ("ShortHaulStaged", (placement, altered(delivery, Staged=True))),
+            ("ShortHaulStaged", (altered(staged_placement, AfterFoundX=23), altered(delivery, Staged=True))),
+            ("ShortHaul", (placement, altered(delivery, Delivered=2820))),
+            ("ShortHaul", (row(placement[0], 0x01023456789ABCDE,
+                               **{k: v for k, v in placement[1].items() if k not in {"Survey", "Board"}}), delivery)),
+            ("ShortHaul", (delivery, placement)),
+            ("AlternateFerryPickup", (hidden_loss, local)),
+            ("AlternateFerryPickup", (hidden_loss, held, altered(local, Ferry=88))),
+            ("AlternateFerryPickup", (hidden_loss, held, altered(local, RestoreTick=116))),
+            ("CoastInvestment.0", (altered(boarding, Tick=130), voyage)),
+            ("CoastInvestment.0", (altered(boarding, Tick=131), voyage)),
+            ("CoastInvestment.0", (boarding, altered(voyage, Loaded="40"))),
+            ("CoastInvestment.1", (altered(voyage, Seat=1),)),
+        ):
+            with self.subTest(case=case, bad=bad), self.assertRaises(ValueError):
+                verify(case, bad)
+
     def check_role_coast_tickets(self, catalogue):
         for provider, owner, count in (("ROLE_SURVEY", "NetworkChecks.RoleSurvey", 482),
                                        ("COAST_OPENING", "DuelChecks.CoastOpening", 16),
@@ -324,78 +459,88 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Recorded scenario cases"):
                     checkout.scenario.verify_recorded_cases(bad, catalogue, provider)
 
+    def test_role_survey_and_opposed_coast_require_typed_outcomes(self):
         log = self.folder / "role-coast.log"
+        board, survey = "A1234567", 0x12345678B317131F
 
-        def verify(selector, *lines):
-            log.write_text("PASS family execution\n" + "\n".join(lines) + "\n")
-            return checkout.verify_role_coast_outcome(log, selector)
+        def verify(selector, rows, **kwargs):
+            self.write_probe(log, selector, rows, **kwargs)
+            return checkout.require_case_result(log, selector)
 
-        compact = "PASS coastal order seed=615 compact=True seat=1 detached=True board=A1234567 dock=21 tick=743"
-        wide = compact.replace("compact=True", "compact=False")
-        verify("COAST_OPENING.OffChart.Detached615", compact)
-        verify("COAST_OPENING.OffChart.Detached615Wide", wide)
-        for rows in ((), (wide,), (compact, compact), (compact.replace("seat=1", "seat=0"),),
-                     (compact.replace("detached=True", "detached=False"),)):
-            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("COAST_OPENING.OffChart.Detached615", *rows)
-        short = "PASS short haul CA10FB3A shoal 67 ticket 3 held=2821 collector=25 delivered=6301"
-        found = "PASS CA10FB3A: district 38 ordinary founding refused the cliff centre and accepted the side face (45, -125)"
-        staged = short.replace("PASS short", "PASS staged short")
-        verify("COAST_OPENING.ShortHaul", found, short)
-        verify("COAST_OPENING.ShortHaulStaged", staged)
-        for rows in ((short,), (found, staged), (found, short.replace("6301", "2820")),
-                     (found.replace("CA10FB3A", "CA10FB3B"), short), (short, found)):
-            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("COAST_OPENING.ShortHaul", *rows)
-        voyage = "PASS Coast CA10FB3A seat 0 FarShore "
-        pickup = voyage + "patrol #17 aboard ferry #87 at 121"
-        receipt = voyage + "autonomous dock #21 skimmer #25 shoal 67 pickup=112 unloaded=40 at 130"
-        verify("COAST_OPENING.CoastInvestment.0", pickup, receipt)
-        for late in ("130", "131"):
-            with self.subTest(late=late), self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("COAST_OPENING.CoastInvestment.0", pickup.replace("121", late), receipt)
+        def changed(row, **updates):
+            name, facts = row
+            return name, dict(facts, **updates)
 
-        draw = "PASS DL46 paired survey A1234567, FarShore west, fog True, draw 239/240 through tick 300"
-        self.assertEqual(verify("ROLE_SURVEY.Fog.239", draw), "A1234567")
-        open_draw = draw.replace("FarShore west, fog True", "Custodians west, fog False")
-        self.assertEqual(verify("ROLE_SURVEY.Open.239", open_draw), "A1234567")
-        for lines in ((), (draw, draw), (open_draw,), (draw.replace("239/240", "238/240"),),
-                      (draw.replace("239/240", "239/241"),), (draw.replace("FarShore", "Custodians"),)):
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("ROLE_SURVEY.Fog.239", *lines)
+        draw = "paired-role-survey", dict(Board=board, Survey=survey, Draw=239, DrawCount=240,
+                                         West="FarShore", Fog=True, Tick=300)
+        open_draw = changed(draw, West="Custodians", Fog=False)
+        workshop = "occupied-workshop-approach", dict(Patrol=7, Paid=200, Tick=591)
+        ramp = "rotated-ramp", dict(Reach=4200, NearDistance=4000.5, FarDistance=4201,
+                                   Fitted=True, FarFitted=False)
+        channel = tuple(
+            (f"channel-choice-{'visible' if sight else 'hidden'}-{'spare' if spare else 'single'}",
+             dict(Seat=1, Sight=sight, Spare=spare, First=40, Second=41 if spare else 0,
+                  ReplacementPlans=replacements, TrainingDock=training))
+            for sight, spare, replacements, training in (
+                (False, False, 0, 40), (False, True, 0, 40), (True, False, 1, 0), (True, True, 0, 41)))
+        berth = "shared-berth", dict(Board=board, Region=2, Spacing=1, Denials=2, Reopenings=2)
+        landing = "contested-landing", dict(Seat=0, Obstacle="Heavy", Redirected=12, Crew=14, Tick=175)
+        recovery = "port-recovery", dict(Seat=1, Loss=12, Paid=20, Online=30, Boat=5, Delivered=99)
+        exchange = "naval-exchange", dict(Seat=1, First=40, Second=42, Volley=120, ShoreHit=400)
+        waited = "cover-cargo", dict(Seat=0, Boat=23, Defended=122, Delivered=1968, Launch=31, Held=863, Resumed=1223)
+        direct = changed(waited, Seat=1, Boat=24, Delivered=2042, Launch=0, Held=0, Resumed=0)
+        cases = {
+            "ROLE_SURVEY.Fog.239": (draw,),
+            "ROLE_SURVEY.Open.239": (open_draw,),
+            "ROLE_SURVEY.OccupiedWorkshopApproach": (workshop,),
+            "ROLE_SURVEY.RotatedRamp": (ramp,),
+            "OPPOSED_COAST.ChannelChoice.1": channel,
+            "OPPOSED_COAST.SharedBerth": (berth,),
+            "OPPOSED_COAST.Landing.0.Heavy": (landing,),
+            "OPPOSED_COAST.PortRecovery.1": (recovery,),
+            "OPPOSED_COAST.Exchange.1": (exchange,),
+            "OPPOSED_COAST.CoverCargo.0": (waited,),
+            "OPPOSED_COAST.CoverCargo.1": (direct,),
+        }
+        for selector, rows in cases.items():
+            with self.subTest(selector=selector):
+                expected = (board, survey) if rows[0][0] == "paired-role-survey" else None
+                self.assertEqual(verify(selector, rows), expected)
+                self.assertEqual(verify(selector, rows, prose="PASS unrelated wording\n"), expected)
+                for malformed in (rows[1:], (*rows, rows[-1])):
+                    with self.assertRaises(ValueError):
+                        verify(selector, malformed)
+                with self.assertRaises(ValueError):
+                    verify(selector, rows, source="SubstitutedCase")
+                with self.assertRaises(ValueError):
+                    verify(selector, rows, metrics=False)
+                with self.assertRaises(ValueError):
+                    verify(selector, rows, passed=False)
 
-        channel = ["CHANNEL_CHOICE seat=1 sight=False spare=False",
-                   "CHANNEL_CHOICE seat=1 sight=False spare=True",
-                   "CHANNEL_CHOICE seat=1 sight=True spare=False",
-                   "CHANNEL_CHOICE seat=1 sight=True spare=True",
-                   "PASS shipping seat=1 choose free slip on sight, keep hidden control"]
-        verify("OPPOSED_COAST.ChannelChoice.1", *channel)
-        for lines in (channel[1:], [channel[1], *channel[1:]], channel[::-1],
-                      [channel[0].replace("seat=1", "seat=0"), *channel[1:]]):
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("OPPOSED_COAST.ChannelChoice.1", *lines)
-
-        berth = "PASS A1234567 shared shore=2 spacing=1 mm both denials and reopenings"
-        landing = "PASS denied berth seat=0 obstacle=Heavy redirected=12, landed crew=14 at 175"
-        recovery = "PASS port recovery seat=1 lost=12 paid=20 online=30 boat=5 delivered=99"
-        verify("OPPOSED_COAST.SharedBerth", berth)
-        verify("OPPOSED_COAST.Landing.0.Heavy", landing)
-        verify("OPPOSED_COAST.PortRecovery.1", recovery)
-        waited = "PASS convoy seat=0 loaded skimmer=23 defended=122 delivered=1968, launch=31 held=863 resumed=1223"
-        direct = "PASS convoy seat=1 loaded skimmer=24 defended=122 delivered=2042, launch=0 held=0 resumed=0"
-        verify("OPPOSED_COAST.CoverCargo.0", waited)
-        verify("OPPOSED_COAST.CoverCargo.1", direct)
-        for bad in (waited.partition(", launch=")[0], waited.replace("launch=31", "launch=0"),
-                    waited.replace("launch=31", "launch=23"), waited.replace("held=863", "held=121"),
-                    waited.replace("resumed=1223", "resumed=863"), waited.replace("resumed=1223", "resumed=1968"),
-                    direct.replace("resumed=0", "resumed=100"), direct.replace("defended=122", "defended=2042")):
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify("OPPOSED_COAST.CoverCargo." + bad.split("seat=")[1][0], bad)
-        for selector, line in (("OPPOSED_COAST.SharedBerth", berth.replace("reopenings", "one reopening")),
-                               ("OPPOSED_COAST.Landing.0.Worker", landing),
-                               ("OPPOSED_COAST.PortRecovery.1", recovery.replace("online=30", "online=20"))):
-            with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                verify(selector, line)
+        for selector, bad in (
+            ("ROLE_SURVEY.Fog.239", (open_draw,)),
+            ("ROLE_SURVEY.Fog.239", (changed(draw, Draw=238),)),
+            ("ROLE_SURVEY.Fog.239", (changed(draw, DrawCount=241),)),
+            ("ROLE_SURVEY.Fog.239", (changed(draw, West="Custodians"),)),
+            ("ROLE_SURVEY.Fog.239", (changed(draw, Survey=survey+1),)),
+            ("ROLE_SURVEY.OccupiedWorkshopApproach", (changed(workshop, Paid=0),)),
+            ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarDistance=4200),)),
+            ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarFitted=True),)),
+            ("OPPOSED_COAST.ChannelChoice.1", channel[::-1]),
+            ("OPPOSED_COAST.ChannelChoice.1", (changed(channel[0], Seat=0), *channel[1:])),
+            ("OPPOSED_COAST.ChannelChoice.1", (*channel[:3], changed(channel[-1], TrainingDock=40))),
+            ("OPPOSED_COAST.SharedBerth", (changed(berth, Reopenings=1),)),
+            ("OPPOSED_COAST.Landing.0.Worker", (landing,)),
+            ("OPPOSED_COAST.PortRecovery.1", (changed(recovery, Online=20),)),
+            ("OPPOSED_COAST.Exchange.1", (changed(exchange, Second=40),)),
+            ("OPPOSED_COAST.CoverCargo.0", ((waited[0], {k: v for k, v in waited[1].items() if k != "Launch"}),)),
+            *(("OPPOSED_COAST.CoverCargo.0", (changed(waited, **updates),)) for updates in
+              (dict(Launch=0), dict(Launch=23), dict(Held=121), dict(Resumed=863), dict(Resumed=1968))),
+            ("OPPOSED_COAST.CoverCargo.1", (changed(direct, Resumed=100),)),
+            ("OPPOSED_COAST.CoverCargo.1", (changed(direct, Defended=2042),)),
+        ):
+            with self.subTest(selector=selector, bad=bad), self.assertRaises(ValueError):
+                verify(selector, bad)
 
     def check_reviewed_active_roster(self, catalogue, items, reviewed):
         provider = "ACTIVE_ROSTER"
@@ -977,6 +1122,10 @@ class Dispatch(unittest.TestCase):
         _, _, _, review = checkout.inventory(catalogue, items)
         coverage = review["dispatchCoverage"]
         routes = coverage["routes"]
+        portable = set(catalogue["scope"]["portable"])
+        admission = checkout.portable_gameplay_outcomes(review, portable)
+        self.assertTrue(any(state == "unsupported" for state in admission.values()))
+        self.check_portable_gameplay_outcomes(portable)
         original = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
         self.assertEqual({root for root, row in routes.items() if row["original"]}, original)
         self.assertEqual(coverage["originalRoutes"], len(original))
@@ -1054,6 +1203,64 @@ class Dispatch(unittest.TestCase):
                 expansions["DuelChecks.MissingOwner"] = [children[0]]
             with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "catalogued selector|Unbound managed"):
                 checkout.inventory(damaged, items)
+
+    def check_portable_gameplay_outcomes(self, portable):
+        reviewed_root = "case:public/DEMO/Reviewed"
+        exact_root = "case:public/DEMO/Exact"
+        held_root = "case:public/OFFICIAL/Full"
+        held_opening = "case:r55/official-opening"
+        ordinary_opening = "case:r55/ordinary-opening"
+        opening_assertion = "assert:r55/opening/delivery"
+        original = dict(original=True, admission="ordinary", provider="DEMO")
+        case = dict(root=reviewed_root, predicate="delivery", selector="DEMO.Deliver", execution="passed")
+        draws = ("DEMO.Open.0", "DEMO.Fog.0")
+        exact = "DIRECT.Exact"
+        gameplay = dict(
+            caseBindings=[case, dict(case, predicate="recovery", selector="DEMO.Recover")],
+            supplemental=dict(caseBindings=[]),
+            dispatchCoverage=dict(routes={
+                reviewed_root: dict(original, cataloguedSelectors=["DEMO.Deliver", "DEMO.Recover", *draws]),
+                exact_root: dict(original, provider="DIRECT", cataloguedSelectors=[], cataloguedAggregateOwner=exact),
+                held_root: dict(original, admission="official-aggregate-held", cataloguedSelectors=[]),
+            }, execution={"DEMO": dict(cases={selector: dict(status="passed") for selector in draws}),
+                          "DIRECT": dict(cases={exact: dict(status="passed")})}),
+            openingCoverage=dict(templates={
+                held_opening: dict(state="official-held"),
+                ordinary_opening: dict(state="partition-executed", assertions=[opening_assertion]),
+            }),
+        )
+        required = frozenset({(reviewed_root, "delivery"), (reviewed_root, "recovery"), (exact_root, ""),
+                              (ordinary_opening, opening_assertion), *((reviewed_root, draw) for draw in draws)})
+        self.assertEqual(checkout.portable_gameplay_outcomes(gameplay, portable, required=required),
+                         dict.fromkeys(required, "passed"))
+
+        missing_draw = deepcopy(gameplay)
+        del missing_draw["dispatchCoverage"]["execution"]["DEMO"]["cases"][draws[1]]
+        with self.assertRaisesRegex(ValueError, r"Incomplete portable gameplay.*DEMO\.Fog\.0"):
+            checkout.portable_gameplay_outcomes(missing_draw, portable, required=required)
+
+        for problem in ("missing assertion", "duplicate assertion", "unbound assertion", "missing result",
+                        "unsupported opening", "missing exact case", "aggregate only"):
+            damaged = deepcopy(gameplay)
+            first = damaged["caseBindings"][0]
+            dispatch = damaged["dispatchCoverage"]
+            if problem == "missing assertion":
+                damaged["caseBindings"].pop()
+            elif problem == "duplicate assertion":
+                damaged["caseBindings"].append(first)
+            elif problem == "unbound assertion":
+                first["selector"] = None
+            elif problem == "missing result":
+                first["execution"] = "not-selected"
+            elif problem == "unsupported opening":
+                damaged["openingCoverage"]["templates"][ordinary_opening]["state"] = "instance-coverage-unknown"
+            elif problem == "missing exact case":
+                dispatch["execution"]["DIRECT"]["cases"].clear()
+            else:
+                dispatch["execution"]["DIRECT"]["cases"] = {"DIRECT": dict(status="passed")}
+            with self.subTest(problem=problem), self.assertRaisesRegex(
+                    ValueError, "Incomplete portable gameplay case or assertion|Duplicate portable gameplay assertion"):
+                checkout.portable_gameplay_outcomes(damaged, portable, required=required)
 
     def test_saved_situation_aggregate_owners_keep_exact_route_and_input_bindings(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -1619,39 +1826,67 @@ class Dispatch(unittest.TestCase):
                     checkout.scenario.verify_recorded_cases(others, catalogue, provider)
 
         log = self.folder / "routes.log"
-        witnesses = {
-            convoy: ["PASS field convoy compact=True seat=0 slot=64 carrier=205 guard=213 cargo=7 "
-                     "maxGap=5050 openMask=00000000000000010000000000000000 paid=240 partialExit=251 parkedExit=297"],
-            crew: [
-                "CREW A1B4D4E7 seat=1 side=-1 to receiver carrier=200 guard=210 arrived=221 "
-                "maxGapMm=5010 finalGapMm=4560 paid=7",
-                "CREW A1B4D4E7 seat=1 side=-1 to ore carrier=400 guard=450 arrived=460 "
-                "maxGapMm=5020 finalGapMm=4480 paid=7",
-                "PASS Frontier CrewThrough seat=1 side=-1: actual hold, seven paid once, physical outbound "
-                "dispatch and manual escort stop",
-            ],
-            dock: ["PASS staged Guard 0 to Dock 1/3527 at 6000,-2500 via -20,4000, fired at -21,4020",
-                   "PASS FlightContacts/dock-approach/seat-1/canted"],
-            paid: ["PASS paid Guard Steps 20..31, impacts 24/25, hull losses 5/6",
-                   "PASS FlightContacts/real-paid-guard-transit"],
-            direct: ["PASS FlightContacts/GuardLane/friendly"],
-        }
-        for selector, lines in witnesses.items():
+        board = dict(Board="A1234567", Survey=0x12345678B317131F)
+        crew_case = "CrewThrough/seat-1/side--1"
+        receiver = crew_case + "/to-receiver", dict(
+            **board, Seat=1, Side=-1, DepartTick=130, CarrierTick=200, GuardTick=210, ArrivedTick=221,
+            MaxGapMm=5010, FinalGapMm=4560, Paid=7)
+        ore = crew_case + "/to-ore", dict(
+            **board, Seat=1, Side=-1, DepartTick=221, CarrierTick=400, GuardTick=450, ArrivedTick=460,
+            MaxGapMm=5020, FinalGapMm=4480, Paid=7)
+        finished = crew_case + "/complete", dict(
+            **board, Seat=1, Side=-1, Held=True, HeldCargo=7, FinalCargo=0, FinalStock=7, StoppedEscort=0)
+        convoy_row = "NorthConvoy/compact/seat-0", dict(
+            **board, Compact=True, Seat=0, Slot=64, SpanCount=70, OpenMask=[0, 1], DepartTick=160,
+            CarrierTick=205, GuardTick=213, PhysicalCarrierTick=206, PhysicalGuardTick=214, Cargo=7,
+            MaxGapMm=5050, Paid=240, CentreExitTick=250, PartialExitTick=251, ParkedExitTick=297)
+        dock_row = "dock-approach/seat-1/canted", dict(
+            Owner=1, Attacker=0, Heading=257, NaturalHeading=330, DockX=6000, DockY=-2500, StartX=120, StartY=4500,
+            ApproachX=-20, ApproachY=4000, FiringX=-21, FiringY=4020, LaunchTick=20, ImpactTick=25, HullLoss=6)
+        paid_row = "real-paid-guard-transit", dict(LaunchTick=20, LastTick=31, ImpactTicks=[24, 25], HullLosses=[5, 6])
+        witnesses = {convoy: (convoy_row,), crew: (receiver, ore, finished), dock: (dock_row,), paid: (paid_row,)}
+
+        def verify(selector, rows, **kwargs):
+            self.write_probe(log, selector, rows, **kwargs)
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        def changed(row, **updates):
+            name, facts = row
+            return name, dict(facts, **updates)
+
+        for selector, rows in witnesses.items():
             with self.subTest(selector=selector):
-                log.write_text("\n".join(lines))
-                checkout.verify_reviewed_probe_outcomes(log, selector)
-                for altered in (lines[1:], lines + lines[:1]):
-                    log.write_text("\n".join(altered))
+                verify(selector, rows)
+                verify(selector, rows, prose="PASS unrelated wording\n", live_ticks=12 if selector == paid else 0)
+                for malformed in (rows[1:], (*rows, rows[0])):
                     with self.assertRaises(ValueError):
-                        checkout.verify_reviewed_probe_outcomes(log, selector)
-        for selector, wrong, substitution in (
-                (convoy, "parkedExit=297", "parkedExit=251"), (convoy, "partialExit=251", "partialExit=211"),
-                (convoy, " partialExit=251 parkedExit=297", ""), (convoy, "slot=64", "slot=65"), (crew, "arrived=460", "arrived=445"),
-                (dock, "1/3527", "1/0"), (paid, "impacts 24/25", "impacts 20/25"),
-                (direct, "/friendly", "/zero")):
-            log.write_text("\n".join(witnesses[selector]).replace(wrong, substitution))
-            with self.assertRaises(ValueError):
-                checkout.verify_reviewed_probe_outcomes(log, selector)
+                        verify(selector, malformed)
+                with self.assertRaises(ValueError):
+                    verify(selector, rows, source="SubstitutedCase")
+        verify(direct, ())
+        verify(direct, (), prose="PASS another summary\n")
+        with self.assertRaises(ValueError):
+            verify(direct, (), passed=False)
+        with self.assertRaises(ValueError):
+            verify(direct, (), metrics=False)
+
+        for selector, malformed in (
+            (convoy, (changed(convoy_row, ParkedExitTick=251),)),
+            (convoy, (changed(convoy_row, PartialExitTick=211),)),
+            (convoy, (changed(convoy_row, Slot=65),)),
+            (convoy, (changed(convoy_row, OpenMask=[0, 0]),)),
+            (crew, (receiver, changed(ore, ArrivedTick=445), finished)),
+            (crew, (receiver, changed(ore, DepartTick=220), finished)),
+            (crew, (receiver, changed(ore, Board="A1234566", Survey=board["Survey"]^1), finished)),
+            (crew, (receiver, ore, changed(finished, Held=False))),
+            (dock, (changed(dock_row, Heading=330),)),
+            (paid, (changed(paid_row, ImpactTicks=[20, 25]),)),
+            (paid, (changed(paid_row, HullLosses=[0, 6]),)),
+        ):
+            with self.subTest(selector=selector, malformed=malformed), self.assertRaises(ValueError):
+                verify(selector, malformed)
+        with self.assertRaises(ValueError):
+            verify(paid, (paid_row,), live_ticks=11)
 
         def measure(selector, name=None, *, accepted=0, rejected=0, status="passed"):
             if name is None:

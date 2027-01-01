@@ -24,6 +24,10 @@ namespace Crossing
             timingCase.Value?.Step(game, before, actorRows);
         internal static void TimingOrder(Duel game, bool accepted) => timingCase.Value?.Order(game, accepted);
 
+        // Only the running case supplies identity. Durable observations are separate
+        // from both timing statistics and changeable human-readable diagnostics.
+        internal static void ObserveOutcome(string name, object facts) => timingCase.Value?.Observe(name, facts);
+
         internal readonly struct TimingSegment : IDisposable
         {
             private readonly CaseTiming? timing;
@@ -89,6 +93,10 @@ namespace Crossing
                 this.caseId = caseId;
                 timingCase.Value = this;
             }
+
+            internal void Observe(string name, object facts) =>
+                Console.WriteLine("SCENARIO_OBSERVATION " + JsonSerializer.Serialize(
+                    new { Schema = 1, CaseId = caseId, Name = name, Facts = facts }));
 
             private void Incomplete(string reason) => Interlocked.CompareExchange(ref gap, reason, null);
 

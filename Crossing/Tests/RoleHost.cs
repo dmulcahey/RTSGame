@@ -472,6 +472,8 @@ internal static partial class NetworkChecks
         var resume=recorded.Fork(paidTick);
         Scenario.Advance(resume,game.Tick-paidTick);
         Require(game.SaveState().AsSpan().SequenceEqual(resume.SaveState()),"Workshop restore drift");
+        Scenario.ObserveOutcome("occupied-workshop-approach",new { Patrol=parked.Id, Paid=before.Stock-paid.Stock,
+            Tick=game.Tick });
         Console.WriteLine($"PASS {WireLabel} occupied workshop approach, parked patrol #{guard.Id} and payment, tick {game.Tick}");
     }
 
@@ -520,8 +522,9 @@ internal static partial class NetworkChecks
             var near=Actor(own,at);
             var far=Actor(own,outOfRange);
             var registered=new RidgeSite(hall);
+            double nearDistance=registered.Distance(near.X,near.Y),farDistance=registered.Distance(far.X,far.Y);
             Require(registered.Heading==site.Heading && RidgeConvoy.Door(registered,Hull.Cradle,slot)==(near.X,near.Y) &&
-                registered.Distance(near.X,near.Y)<=limit && registered.Distance(far.X,far.Y)==limit+1 &&
+                nearDistance<=limit && farDistance==limit+1 &&
                 own.Layout.Visible(near.X,near.Y,hall.X,hall.Y) && own.Layout.Visible(far.X,far.Y,hall.X,hall.Y) &&
                 !rival.Units.Exists(c=>c.Id==target || c.Id==at || c.Id==outOfRange),"rotated ramp geometry or disclosure");
             string Need(Contact c,int id)=>RidgeActions.Need(own,c,FieldOp.BridgeKit,id);
@@ -533,8 +536,11 @@ internal static partial class NetworkChecks
             Require(Need(near,target)=="" && Order(at,target),"refused a Cradle at the long-axis door");
             Scenario.Advance(game,rules.RepairTicks+1);
             var after=RoundTrip(game.View(0),previous:own);
-            Require(Actor(after,at).Detail.Fitted && !Actor(after,outOfRange).Detail.Fitted,
+            bool fitted=Actor(after,at).Detail.Fitted,farFitted=Actor(after,outOfRange).Detail.Fitted;
+            Require(fitted && !farFitted,
                 "rotated ramp order and completion disagree");
+            Scenario.ObserveOutcome("rotated-ramp",new { Reach=limit, NearDistance=nearDistance, FarDistance=farDistance,
+                Fitted=fitted, FarFitted=farFitted });
             Console.WriteLine($"PASS {WireLabel} rotated Hall, registered door, hidden target and one mm beyond reach");
             return;
         }
@@ -606,6 +612,9 @@ internal static partial class NetworkChecks
             }
         }
         RoleOrders(map,rules,west,View,Send,WaitFor);
+        var result=previous[0]!;
+        Scenario.ObserveOutcome("paired-role-survey",new { Board=result.Layout.Code, Survey=result.Layout.SurveyStamp,
+            Fog=result.Config.Fog, West=result.Own.ToString(), Draw=start, DrawCount=map.PairedDrawCount, Tick=d.Tick });
         Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, {west} west, fog {fog}, draw {start}/{map.PairedDrawCount} through tick {d.Tick}");
     }
 

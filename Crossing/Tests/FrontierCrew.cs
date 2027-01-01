@@ -112,10 +112,13 @@ namespace Crossing
             Order(d,seat,Maneuver.Gather,carrier,HomeNode(d.View(seat).HomePad));
             Advance(d,Duel.Rate/2);
             var held=Actor(d,seat,carrier);
-            Require(held.RouteHeld && held.Cargo==7 && At(held,ore) && Actor(d,seat,guard).EscortId==carrier,"Escort during hold");
+            bool routeHeld=held.RouteHeld;
+            int heldCargo=held.Cargo;
+            Require(routeHeld && heldCargo==7 && At(held,ore) && Actor(d,seat,guard).EscortId==carrier,"Escort during hold");
             // Remove exactly one threat. No repositioning of either traveller.
             d.StageReach(input.Gun,input.PreviousGun.Position);
             string label=$"{m.Code} seat={seat} side={side}";
+            string predicate=$"CrewThrough/seat-{seat}/side-{side}";
             int workerSpeed=cfg.Speed(Hull.Worker,Side.FarShore), guardSpeed=cfg.Speed(Hull.Patrol,Side.FarShore);
             int budget=Duel.Rate*2*(m.NorthEnd+m.Margin)/workerSpeed;
             int allowance=cfg.EscortGap + workerSpeed/5 + 2;
@@ -197,9 +200,17 @@ namespace Crossing
                     {
                         var w=Actor(d,seat,carrier);
                         var g=Actor(d,seat,guard);
-                        Require(w.Cargo==0 && d.View(seat).Stock==7 && g.EscortId==carrier &&
+                        var arrived=d.View(seat);
+                        Require(w.Cargo==0 && arrived.Stock==7 && g.EscortId==carrier &&
                             g.Standby==Standby.Ready && crossed>0 && escorted>0,label+" missing reunion or payment");
-                        Console.WriteLine($"CREW {label} {leg} carrier={crossed} guard={escorted} arrived={d.Tick} maxGapMm={maxGap} finalGapMm={Math.Ceiling(Math.Sqrt(gap))} paid={s.Stock}");
+                        int finalGap=(int)Math.Ceiling(Math.Sqrt(gap));
+                        Scenario.ObserveOutcome(predicate+(outbound ? "/to-ore" : "/to-receiver"),new
+                        {
+                            Board=arrived.Layout.Code, Survey=arrived.Layout.SurveyStamp, Seat=arrived.Seat, Side=side, DepartTick=t0,
+                            CarrierTick=crossed, GuardTick=escorted, ArrivedTick=d.Tick,
+                            MaxGapMm=maxGap, FinalGapMm=finalGap, Paid=s.Stock
+                        });
+                        Console.WriteLine($"CREW {label} {leg} carrier={crossed} guard={escorted} arrived={d.Tick} maxGapMm={maxGap} finalGapMm={finalGap} paid={s.Stock}");
                         return;
                     }
                     if(outbound ? s.Stock!=7 || s.Cargo!=0 : s.Stock!=0 || s.Cargo!=7)
@@ -214,7 +225,15 @@ namespace Crossing
             Order(d,seat,Maneuver.Found,carrier,(int)WorksAction.Harvest);
             Trip(true);
             Order(d,seat,Maneuver.Stop,guard);
-            Require(Actor(d,seat,guard).EscortId==0,"Failed manual override");
+            int stoppedEscort=Actor(d,seat,guard).EscortId;
+            Require(stoppedEscort==0,"Failed manual override");
+            var finished=d.View(seat);
+            Scenario.ObserveOutcome(predicate+"/complete",new
+            {
+                Board=finished.Layout.Code, Survey=finished.Layout.SurveyStamp, Seat=finished.Seat, Side=side,
+                Held=routeHeld, HeldCargo=heldCargo, FinalCargo=Actor(d,seat,carrier).Cargo,
+                FinalStock=finished.Stock, StoppedEscort=stoppedEscort
+            });
             Console.WriteLine($"PASS Frontier CrewThrough seat={seat} side={side}: actual hold, seven paid once, physical outbound dispatch and manual escort stop");
         }
     }

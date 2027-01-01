@@ -433,15 +433,21 @@ namespace Crossing
             var dock=RidgeSiting.Site(map,0,seat,Hull.Dock,x,y,heading);
             Require(map.Fits(dock),$"{map.Code}: recorded dock no longer fits");
             var shoal=p.At((p.Pier.BerthDistance+p.Pier.WetLength)/2);
+            bool openTrip=ShortTrip(map,p,seat,shoal);
             Require(shoal!=p.Berth && map.Coast.Depth(shoal.X,shoal.Y)>=RidgeCoast.Draft &&
                 dock.Distance(shoal.X,shoal.Y)<=map.Marine.HullRadius &&
-                ShortTrip(map,p,seat,shoal),$"{map.Code}: missing open shoal approach at {shoal}");
+                openTrip,$"{map.Code}: missing open shoal approach at {shoal}");
             var field=map.WithSites(new[]{dock});
             var mouth=p.Exit;
-            Require(RidgeFleet.CanLaunch(field,p,seat) &&
-                !RidgeFleet.Navigable(field,shoal.X,shoal.Y,seat) &&
-                RidgeFleet.Route(field,mouth.X,mouth.Y,shoal.X,shoal.Y,seat)==null &&
-                !ShortTrip(field,p,seat,shoal),$"{map.Code}: covered shoal {shoal} admitted");
+            bool wetLaunch=RidgeFleet.CanLaunch(field,p,seat);
+            bool coveredNavigable=RidgeFleet.Navigable(field,shoal.X,shoal.Y,seat);
+            bool coveredRoute=RidgeFleet.Route(field,mouth.X,mouth.Y,shoal.X,shoal.Y,seat)!=null;
+            bool coveredTrip=ShortTrip(field,p,seat,shoal);
+            Require(wetLaunch && !coveredNavigable && !coveredRoute && !coveredTrip,$"{map.Code}: covered shoal {shoal} admitted");
+
+            Scenario.ObserveOutcome("covered-water-route",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed, Seat=seat,
+                X=shoal.X, Y=shoal.Y, OpenTrip=openTrip, WetLaunch=wetLaunch,
+                CoveredNavigable=coveredNavigable, CoveredRoute=coveredRoute, CoveredTrip=coveredTrip });
             Console.WriteLine($"PASS {map.Code} water point {shoal} open before and covered after dock");
 
             // The physical witness is valid water even though this real
@@ -464,22 +470,28 @@ namespace Crossing
             var authority=board.WithDeposits(records,true,yields);
             var report=board.WithDeposits(new[]{active},false).ForDeployment();
             var occupied=report.WithSites(new[]{dock});
+            bool reported=report.TrySite(activeNode,out var before);
+            bool retained=occupied.TrySite(activeNode,out var after);
             Require(authority.HasPrivateDeposits && !report.HasPrivateDeposits && !report.DepositProposal &&
-                report.TrySite(activeNode,out var before) && (before.X,before.Y)==(active.X,active.Y) &&
-                occupied.TrySite(activeNode,out var after) && before==after &&
+                reported && (before.X,before.Y)==(active.X,active.Y) && retained && before==after &&
                 RidgeFleet.Navigable(report,active.X,active.Y,seat) &&
                 RidgeFleet.Navigable(occupied,active.X,active.Y,seat),
                 $"{map.Code}: legal active shoal was lost when the recorded pier was added");
-            void Refuse(Action attempt)
+            bool Refused(Action attempt)
             {
                 try { attempt(); }
-                catch(ArgumentException error) when(error.ParamName=="rows") { return; }
-                throw new InvalidOperationException($"{map.Code}: accepted wet node {activeNode} outside its prospect");
+                catch(ArgumentException error) when(error.ParamName=="rows") { return true; }
+                return false;
             }
             var moved=(Id:activeNode,shoal.X,shoal.Y);
-            Refuse(()=>board.WithDeposits(new[]{moved},false));
+            bool seatRefused=Refused(()=>board.WithDeposits(new[]{moved},false));
+            Require(seatRefused,$"{map.Code}: seat accepted wet node {activeNode} outside its prospect");
             records[activeNode]=moved;
-            Refuse(()=>board.WithDeposits(records,true,yields));
+            bool hostRefused=Refused(()=>board.WithDeposits(records,true,yields));
+            Require(hostRefused,$"{map.Code}: host accepted wet node {activeNode} outside its prospect");
+            Scenario.ObserveOutcome("covered-resource-retained",new { Board=occupied.Code, Survey=occupied.SurveyStamp, Seat=seat,
+                Node=activeNode, BeforeX=before.X, BeforeY=before.Y, AfterX=after.X, AfterY=after.Y,
+                SeatRefused=seatRefused, HostRefused=hostRefused });
             Console.WriteLine($"PASS {map.Code} active wet node {activeNode} preserved, out-of-prospect row refused by host and seat");
         }
 
@@ -605,9 +617,15 @@ namespace Crossing
             Until(game,5*Duel.Rate,()=>game.View(seat).Observed(node),
                 "Launched Skimmer did not survey the covered shoal");
             int remaining=game.View(seat).Remaining[node];
-            Require(remaining>0 && !game.Apply(seat,new Directive(Maneuver.Gather,ship.Id,node)) &&
-                game.View(seat).Remaining[node]==remaining && Actor(game,seat,ship.Id).NodeId!=node,
+            Require(remaining>0,"Missing remaining ore at the confirmed covered shoal");
+            bool gatherAccepted=game.Apply(seat,new Directive(Maneuver.Gather,ship.Id,node));
+            int remainingAfter=game.View(seat).Remaining[node];
+            int claimed=Actor(game,seat,ship.Id).NodeId;
+            Require(!gatherAccepted && remainingAfter==remaining && claimed!=node,
                 "A confirmed covered shoal accepted a claim or consumed ore");
+            Scenario.ObserveOutcome("paid-launch-covered-claim",new { Board=opening.Layout.Code, Survey=opening.Layout.SurveyStamp, Seat=seat,
+                Dock=paid.Id, Collector=ship.Id, Node=node, Remaining=remaining, RemainingAfter=remainingAfter,
+                Claimed=claimed, GatherAccepted=gatherAccepted, Delivered=occupied.Delivered });
             Console.WriteLine($"PASS {opening.Layout.Code} paid dock {paid.Id} launched Skimmer {ship.Id} and refused the covered active shoal {node}");
         }
 
@@ -720,6 +738,8 @@ namespace Crossing
             Require(Enumerable.Range(0,covered.Length).Any(i=>covered[i]>0 && !usable[i]),
                 $"{map.Code}: lost the fully blocked in-lane shoal control " +
                 $"covered={string.Join(",",covered)} usable={string.Join(",",usable)}");
+            Scenario.ObserveOutcome($"covered-region-seat-{seat}",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed,
+                Seat=seat, Covered=covered, Usable=usable });
             Console.WriteLine($"PASS {map.Code} {covered.Sum()} formerly reachable stations covered by launchable docks seat {seat}");
         }
 
@@ -772,8 +792,8 @@ namespace Crossing
                     "The paired departure lost its matching parking or seat-specific survey");
                 int price=branch.Config.Price(Hull.Ferry);
                 Order(branch,seat,Maneuver.Train,dock,(int)Hull.Ferry);
-                Require(branch.View(seat).Stock==before.Stock-price &&
-                    Actor(branch,seat,dock).Jobs.Single().Kind==Hull.Ferry,"Missing the ordinary paid Ferry ticket");
+                int debit=before.Stock-branch.View(seat).Stock;
+                Require(debit==price && Actor(branch,seat,dock).Jobs.Single().Kind==Hull.Ferry,"Missing the ordinary paid Ferry ticket");
                 Until(branch,branch.Config.Duration(Hull.Ferry)+Duel.Rate,
                     ()=>Actor(branch,seat,dock).Queued==0,"The paired paid departure did not launch");
                 var ferry=Own(branch,seat,Hull.Ferry);
@@ -783,6 +803,10 @@ namespace Crossing
                     (surveyed ? !BlocksSource(stop) : stop==left && BlocksSource(stop)) &&
                     branch.View(seat).KnownSeam(node)==surveyed,
                     $"Automatic departure crossed the survey boundary: surveyed={surveyed}, stop={stop}");
+                Scenario.ObserveOutcome(surveyed ? "disclosed-paid-departure" : "hidden-paid-departure",new { Board=before.Layout.Code, Survey=before.Layout.SurveyStamp, Seat=before.Seat,
+                    Node=node, Dock=dock, Ferry=ferry.Id, StockDebit=debit,
+                    KnownBefore=before.KnownSeam(node), KnownAfter=branch.View(seat).KnownSeam(node),
+                    BlocksSource=BlocksSource(stop), UsesNormalStop=stop==left, StopX=stop.X, StopY=stop.Y });
             }
 
             Check(surveyed:false);
@@ -847,9 +871,10 @@ namespace Crossing
             var ground=opening.Layout;
             var lot=RidgeSiting.Site(ground,0,seat,Hull.Dock,port.X,port.Y,port.Heading);
             var rear=port.Service;
+            bool rearPlacable=RidgeHomestead.CanPlaceCrew(opening,worker,rear.X,rear.Y);
             Require(ground.Visible(rear.X,rear.Y,port.X,port.Y) &&
                 !ground.SupportsTravel(Hull.Worker,rear.X,rear.Y,rear.X,rear.Y) &&
-                !RidgeHomestead.CanPlaceCrew(opening,worker,rear.X,rear.Y) &&
+                !rearPlacable &&
                 !RidgeSiting.WorkFaces(ground,lot).Contains(rear),
                 $"{map.Code}: lost the obstructed work face");
             Require(!ground.Coast.Wet(service.X,service.Y) &&
@@ -859,6 +884,10 @@ namespace Crossing
                 $"{map.Code}: unsupported or remote work face {service}");
             PlaceBridgeCrew(d,seat,worker,service.X,service.Y);
             Require(At(Actor(d,seat,worker),service),"The assigned crew did not occupy its legal side face");
+            var assigned=Actor(d,seat,worker);
+            Scenario.ObserveOutcome("ordinary-side-face",new { Board=map.Code, Survey=map.SurveyStamp, Seat=opening.Seat,
+                District=opening.HomePad, Worker=assigned.Id, Shoal=shoal, RearPlacable=rearPlacable,
+                RearX=rear.X, RearY=rear.Y, X=assigned.X, Y=assigned.Y, FaceX=service.X, FaceY=service.Y });
             Console.WriteLine($"PASS {map.Code}: district {opening.HomePad} ordinary founding refused the cliff centre and accepted the side face {service}");
             d.WatchTick();
             PaidShortHaul(d,seat,worker,port,shoal,staged:false);
@@ -875,12 +904,19 @@ namespace Crossing
             var start=d.View(seat);
             var before=Actor(d,seat,worker);
             Require(!start.Layout.InHomeland(start.HomePad,service.X,service.Y) &&
-                !RidgeHomestead.CanPlaceCrew(start,worker,service.X,service.Y) &&
-                !d.Apply(seat,new Directive(Maneuver.FoundHome,worker,service.X,service.Y,flags:OrderFlags.Exact)) &&
-                At(Actor(d,seat,worker),(before.X,before.Y)),
+                !RidgeHomestead.CanPlaceCrew(start,worker,service.X,service.Y),
+                "Missing detached side shelf for the staged placement control");
+            bool found=d.Apply(seat,new Directive(Maneuver.FoundHome,worker,service.X,service.Y,flags:OrderFlags.Exact));
+            var afterFound=Actor(d,seat,worker);
+            Require(!found && At(afterFound,(before.X,before.Y)),
                 "FoundHome must not silently deploy a worker on the detached side shelf");
             d.WatchTick();
             d.StageReach(worker,service);
+            var staged=Actor(d,seat,worker);
+            Scenario.ObserveOutcome("staged-side-face",new { Board=start.Layout.Code,
+                Survey=start.Layout.SurveyStamp, Seat=start.Seat, Worker=staged.Id, Shoal=shoal,
+                Found=found, BeforeX=before.X, BeforeY=before.Y, AfterFoundX=afterFound.X,
+                AfterFoundY=afterFound.Y, X=staged.X, Y=staged.Y, FaceX=service.X, FaceY=service.Y });
             PaidShortHaul(d,seat,worker,port,shoal,staged:true);
         }
 
@@ -1050,6 +1086,10 @@ namespace Crossing
                         Actor(d,seat,cutter).Kind==ticket.Kind &&
                         pier.Jobs.All(j=>j.Id!=ticket.Id),"Paid ship did not launch once");
                     d.OrderChanged-=ObserveShip;
+                    Scenario.ObserveOutcome("short-haul-delivery",new { Board=map.Code, Survey=map.SurveyStamp, Seat=v.Seat,
+                        Worker=worker, Shoal=source, Ticket=ticket.Id, Held=held, Collector=skimmer.Id,
+                        Delivered=d.Tick, CreditBefore=credit, CreditAfter=skimmer.Crew.Credits,
+                        SurveyTick=v.SurveyTick(source), Diversions=diversions.Count, Staged=staged });
                     Console.WriteLine($"PASS {(staged ? "staged " : "")}short haul {map.Code} shoal {shoal} ticket {ticket.Id} held={held} collector={boat} delivered={d.Tick}");
                     return;
                 }
@@ -1229,10 +1269,14 @@ namespace Crossing
                     "Missing real bridge contrast for the ferry");
                 int passenger=Board(game);
                 Require(passenger==preferred.Id,"The ferry chose a different rider than the verified walk");
-                Require(Board(intact)==passenger && game.View(seat).Layout.OpenMask==map.PublicMask &&
-                    game.OrderedNorth(passenger).SequenceEqual(intact.OrderedNorth(passenger)) &&
-                    SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(intact.View(seat))),
-                    "Hidden deck loss disclosed by embarkation");
+                int intactPassenger=Board(intact);
+                bool sameWalk=game.OrderedNorth(passenger).SequenceEqual(intact.OrderedNorth(passenger));
+                bool sameReport=SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(intact.View(seat)));
+                Require(intactPassenger==passenger && game.View(seat).Layout.OpenMask==map.PublicMask &&
+                    sameWalk && sameReport,"Hidden deck loss disclosed by embarkation");
+                Scenario.ObserveOutcome("hidden-loss-matching-orders",new { Board=map.Code, Survey=map.SurveyStamp, Seat=seat, Ferry=ship,
+                    Passenger=passenger, IntactPassenger=intactPassenger, SameWalk=sameWalk, SameReport=sameReport,
+                    CutClosed=game.PhysicalSpanMask.IsEmpty, IntactClosed=intact.PhysicalSpanMask.IsEmpty });
                 bool Finish(Duel match,bool allowsHold)
                 {
                     var start=Actor(match,seat,passenger);
@@ -1264,6 +1308,9 @@ namespace Crossing
                     // Keep the full opening: the real hidden loss stopped the
                     // march. Verify the same claim in a separate restored
                     // cut from a dry approach to this exact ramp.
+                    var held=Actor(game,seat,passenger);
+                    Scenario.ObserveOutcome("hidden-loss-held",new { Board=map.Code, Survey=map.SurveyStamp, Seat=seat, Ferry=ship,
+                        Passenger=held.Id, Tick=game.Tick, RouteHeld=held.RouteHeld });
                     Console.WriteLine($"PASS {map.Code} boarding patrol {passenger} held after reaching the hidden loss at {game.Tick}");
                     var local=Scenario.Fork(accepted!,accepted!.EndTick);
                     Require(local.PhysicalSpanMask.IsEmpty && Actor(local,seat,passenger).BoardingId==ship &&
@@ -1283,9 +1330,19 @@ namespace Crossing
                         ready.Standby==Standby.Ready && local.OrderedNorth(passenger).Length>0 &&
                         SurvivesDeckLoss(ready,local.OrderedNorth(passenger)),"No valid local boarding walk or reservation");
                     Require(Finish(local,false),"Restored local patrol did not board");
+                    var resident=local.View(seat).Residents.Single(g=>g.Id==passenger && g.Host==ship && g.Ramp==0);
+                    Scenario.ObserveOutcome("restored-local-boarding",new { Board=local.View(seat).Layout.Code, Survey=local.View(seat).Layout.SurveyStamp,
+                        Seat=seat, Passenger=resident.Id, Ferry=resident.Host, Tick=local.Tick,
+                        RestoreTick=accepted!.EndTick, CutClosed=local.PhysicalSpanMask.IsEmpty });
                     Console.WriteLine($"PASS alternate patrol {passenger} boarded ferry {ship} from a restored local approach at {local.Tick}");
                 }
-                else Console.WriteLine($"PASS alternate patrol {passenger} boarded at {game.Tick}, intact and hidden loss agree");
+                else
+                {
+                    var resident=game.View(seat).Residents.Single(g=>g.Id==passenger && g.Host==ship && g.Ramp==0);
+                    Scenario.ObserveOutcome("uninterrupted-boarding",new { Board=game.View(seat).Layout.Code, Survey=game.View(seat).Layout.SurveyStamp,
+                        Seat=seat, Passenger=resident.Id, Ferry=resident.Host, Tick=game.Tick });
+                    Console.WriteLine($"PASS alternate patrol {passenger} boarded at {game.Tick}, intact and hidden loss agree");
+                }
                 return;
             }
             throw new InvalidOperationException(
@@ -1311,19 +1368,25 @@ namespace Crossing
             var map=OccupiedPair(deployment);
             var worker=deployment.Home(1).Crew[1];
             Require(map.CoastNode(node) && !map.WetNode(node) && map.Active(cfg,node),"Missing dry coastal witness");
+            var resolutions=new string[RidgeLayout.SlotCount];
             for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
             {
                 var face=map.PickupAt(node,slot);
                 Require(RidgeConvoy.Fits(map,Hull.Worker,face.X,face.Y) &&
-                    Battlefield.IsolatedApron(map,worker.X,worker.Y,face) &&
-                    RidgeConvoy.PlanLeg(null,map,Hull.Worker,worker.X,worker.Y,face.X,face.Y).Resolution==
-                        Battlefield.RouteResolution.Unreachable,$"Unresolved occupied woodland edge {node}/{slot}");
+                    Battlefield.IsolatedApron(map,worker.X,worker.Y,face),$"Unresolved occupied woodland edge {node}/{slot}");
+                var resolution=RidgeConvoy.PlanLeg(null,map,Hull.Worker,worker.X,worker.Y,face.X,face.Y).Resolution;
+                Require(resolution==Battlefield.RouteResolution.Unreachable,$"Unresolved occupied woodland edge {node}/{slot}");
+                resolutions[slot]=resolution.ToString();
             }
             var mid=map.PickupAt(node,RidgeLayout.SlotCount/2);
             var side=map.PickupAt(node,0);
-            Require(!Battlefield.IsolatedApron(map,worker.X,worker.Y,mid,budget:1) &&
-                !Battlefield.IsolatedApron(map,side.X,side.Y,mid) &&
-                RidgeConvoy.Clear(map,Hull.Worker,side.X,side.Y,mid.X,mid.Y),"Refused a local loading row or an unfinished search");
+            bool budgetProvedClosure=Battlefield.IsolatedApron(map,worker.X,worker.Y,mid,budget:1);
+            bool localClear=RidgeConvoy.Clear(map,Hull.Worker,side.X,side.Y,mid.X,mid.Y);
+            Require(!budgetProvedClosure && !Battlefield.IsolatedApron(map,side.X,side.Y,mid) &&
+                localClear,"Refused a local loading row or an unfinished search");
+            Scenario.ObserveOutcome(rich ? "rich-wooded-work-faces" : "wooded-work-faces",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed,
+                Rich=rich, Node=node, Resolutions=resolutions, BudgetProvedClosure=budgetProvedClosure,
+                LocalClear=localClear });
             // Only the first witness specifically depends on removable woodland.
             if(rich) return;
             ulong cuts=map.ClearedMask;
@@ -1333,8 +1396,11 @@ namespace Crossing
                 for(int k=0;k<map.GroveCount;k++) cuts|=1UL<<RidgeFeature.Grove(district,k);
             }
             var cleared=map.WithClearings(cuts);
-            Require(!Battlefield.IsolatedApron(cleared,worker.X,worker.Y,mid) &&
-                Battlefield.IsolatedApron(map,worker.X,worker.Y,mid),"Closure leaked between occupied and cleared charts");
+            bool clearedClosed=Battlefield.IsolatedApron(cleared,worker.X,worker.Y,mid);
+            bool occupiedClosed=Battlefield.IsolatedApron(map,worker.X,worker.Y,mid);
+            Require(!clearedClosed && occupiedClosed,"Closure leaked between occupied and cleared charts");
+            Scenario.ObserveOutcome("woodland-removal-contrast",new { Board=map.Code, Survey=map.SurveyStamp, Node=node,
+                ClearedClosed=clearedClosed, OccupiedClosed=occupiedClosed });
         }
 
         // Find a real detached work face with a legal diagonal approach on
@@ -1345,7 +1411,7 @@ namespace Crossing
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,survey:survey,
                 deployments:survey.PairedDrawCount-1);
             var map=game.View(1).Layout;
-            bool deck=false;
+            int openDecks=0;
             for(int i=0;i<map.SpanCount;i++)
             {
                 if(!map.Open(i)) continue;
@@ -1353,9 +1419,11 @@ namespace Crossing
                 int west=(int)Math.Round(p.West),east=(int)Math.Round(p.East);
                 if(!RidgeConvoy.Clear(map,Hull.Worker,p.WestX,west,p.EastX,east)) continue;
                 Require(!Battlefield.IsolatedApron(map,p.WestX,west,(p.EastX,east)),"Open deck ruled out");
-                deck=true;
+                openDecks++;
             }
-            Require(deck,"No crossing control");
+            Require(openDecks>0,"No crossing control");
+            Scenario.ObserveOutcome("apron-open-decks",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed,
+                Compact=map.Span==RidgeMap.CompactInset, OpenDecks=openDecks });
 
             // The compact draw has a traversable deck. Use the wide
             // survey to exercise a detached work face on an actual shore.
@@ -1375,9 +1443,13 @@ namespace Crossing
                     int x=q.X+RidgeMap.ReliefPitch,y=q.Y+RidgeMap.ReliefPitch;
                     if(!RidgeConvoy.Clear(map,Hull.Worker,x,y,q.X,q.Y) ||
                         !Battlefield.IsolatedApron(map,hand.X,hand.Y,q)) continue;
-                    Require(!Battlefield.IsolatedApron(map,x,y,q) &&
-                        !Battlefield.IsolatedApron(map,hand.X,hand.Y,q,budget:1) &&
-                        Duel.FieldRoute(hand.X,hand.Y,q.X,q.Y,map)==null,"Invalid detached shore proof");
+                    bool localClosed=Battlefield.IsolatedApron(map,x,y,q);
+                    bool budgetProvedClosure=Battlefield.IsolatedApron(map,hand.X,hand.Y,q,budget:1);
+                    bool inlandRoute=Duel.FieldRoute(hand.X,hand.Y,q.X,q.Y,map)!=null;
+                    Require(!localClosed && !budgetProvedClosure && !inlandRoute,"Invalid detached shore proof");
+                    Scenario.ObserveOutcome("apron-detached-approach",new { Board=map.Code, Survey=map.SurveyStamp, Seed=map.SourceSeed,
+                        Seat=v.Seat, Compact=map.Span==RidgeMap.CompactInset, Worker=hand.Id,
+                        LocalClosed=localClosed, BudgetProvedClosure=budgetProvedClosure, InlandRoute=inlandRoute });
                     return;
                 }
             }
@@ -1433,6 +1505,11 @@ namespace Crossing
             else order=Duel.CoastalDecision(view) ??
                 throw new InvalidOperationException($"{map.Code}: no occupied coastal offer for seat {seat}");
             int dock=CompleteCoastalOrder(game,seat,order,detached);
+            var completed=Actor(game,seat,dock);
+            Scenario.ObserveOutcome("off-chart-paid-dock",new { Board=map.Code, Survey=map.SurveyStamp, Seed=game.SourceSeed,
+                Compact=map.Span==RidgeMap.CompactInset, Seat=view.Seat, Detached=detached, Dock=completed.Id,
+                RemainingBuild=completed.BuildTicks, Tick=game.Tick,
+                WestPad=game.View(0).HomePad, EastPad=game.View(1).HomePad });
             Console.WriteLine($"PASS coastal order seed={seed} compact={compact} seat={seat} detached={detached} board={map.Code} dock={dock} tick={game.Tick}");
         }
 
@@ -1684,7 +1761,13 @@ namespace Crossing
                 }
                 aboard=passenger!=0 && view.Residents.Any(r=>r.Id==passenger && r.Host==ferry &&
                     r.Kind==Hull.Patrol && r.Ramp==0 && !r.Leaving);
-                if(aboard) Console.WriteLine($"PASS {label} patrol #{passenger} aboard ferry #{ferry} at {d.Tick}");
+                if(aboard)
+                {
+                    Scenario.ObserveOutcome("investment-boarding",new { Board=view.Layout.Code, Survey=view.Layout.SurveyStamp, Seat=view.Seat,
+                        Faction=view.Own.ToString(), Dock=dockId, Passenger=passenger, Ferry=ferry,
+                        Ticket=ferryTicket.Id, Paid=ferryPaid, Tick=view.Tick });
+                    Console.WriteLine($"PASS {label} patrol #{passenger} aboard ferry #{ferry} at {d.Tick}");
+                }
             }
 
             Private();
@@ -1811,6 +1894,10 @@ namespace Crossing
                 Require(pickup>0 && boat.Cargo==40 && sea==40 && At(ship,slip.Berth) &&
                     after.Stock-v.Stock==land+40,$"{label} invalid first receipt");
                 Private();
+                Scenario.ObserveOutcome("investment-delivery",new { Board=after.Layout.Code, Survey=after.Layout.SurveyStamp, Seat=after.Seat,
+                    Faction=after.Own.ToString(), Dock=dockId, Skimmer=ship.Id, Node=node, Paid=paid,
+                    Launch=launch, Pickup=pickup, Tick=after.Tick, Loaded=boat.Cargo, CargoAfter=ship.Cargo,
+                    Delivered=sea, AlloyDelta=after.Stock-v.Stock-land });
                 Console.WriteLine($"PASS {label} autonomous dock #{dockId} skimmer #{boatId} shoal {node} pickup={pickup} unloaded=40 at {d.Tick}");
                 return;
             }

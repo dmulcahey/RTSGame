@@ -1326,12 +1326,14 @@ def capture_result(folder, key, *, original):
     log = folder / "output.log"
     require_case_log(log)
     family, recorded, assertions, captures = [], [], [], []
+    metrics, outcomes, observations, boundaries = {}, {}, {}, []
     with log.open(errors="replace") as stream:
         for line in stream:
             line = line.rstrip("\r\n")
             if line.startswith("FAMILY "): family.append(line)
             if line.startswith("RECORDED "): recorded.append(line)
-            if passing_line(line): assertions.append(line)
+            timing_evidence(line, metrics, outcomes)
+            assertion_line(line, observations, assertions, boundaries)
             if line.startswith("CAPTURED "): captures.append(line)
     if (len(family) != 1 or not re.fullmatch(r"FAMILY " + re.escape(key) + r" passed elapsed_us=\d+", family[0])
             or (original and (len(captures) != 1 or not re.fullmatch(
@@ -1345,7 +1347,8 @@ def capture_result(folder, key, *, original):
     result = simulation(folder, False, recorded)
     # Exact multiset, including repeated identical histories; no inference
     # from recorded labels or a final state that could hide missing inputs.
-    return result, assertions
+    verified_timing(metrics, outcomes)
+    return result, assertion_results(metrics, observations, assertions, boundaries)
 
 
 def preserve_capture(key, recipes, destination, evidence):
@@ -2670,11 +2673,73 @@ def same_timing(record, evidence):
         "caseMetrics" not in evidence or fingerprint(record["caseMetrics"]) == fingerprint(evidence["caseMetrics"]))
 
 
-def case_log(path, *, copy_to=None, assertions=None, hosts=None):
+OBSERVATION_MARKER = "SCENARIO_OBSERVATION"
+
+
+def observe_line(line, observations):
+    if not line.startswith(OBSERVATION_MARKER):
+        return
+    from workspace import unique
+    try:
+        if not line.startswith(OBSERVATION_MARKER + " ") or len(line) > 8192 or "\ufffd" in line:
+            raise ValueError("Invalid observation marker")
+        row = json.loads(line[len(OBSERVATION_MARKER) + 1:], object_pairs_hook=unique)
+        if (not isinstance(row, dict) or row.keys() != {"Schema", "CaseId", "Name", "Facts"}
+                or type(row["Schema"]) is not int or row["Schema"] != 1
+                or not isinstance(row["CaseId"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", row["CaseId"])
+                or not isinstance(row["Name"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,127}", row["Name"])
+                or not isinstance(row["Facts"], dict) or not row["Facts"]):
+            raise ValueError("Invalid observation fields")
+        # Reject NaN, infinities and invalid Unicode even in an array of measurements.
+        json.dumps(row["Facts"], allow_nan=False, ensure_ascii=False).encode()
+        key = row["CaseId"], row["Name"]
+        if key in observations:
+            raise ValueError("Duplicate case observation")
+        observations[key] = row["Facts"]
+    except (ValueError, RecursionError) as error:
+        raise ValueError("Invalid scenario observation") from error
+
+
+def assertion_results(metrics, observations, diagnostics, boundaries, claims=None):
+    from feature_evidence import observed_case, verify_observations
+    # Compare typed facts only for owners with reconciled assertion sets.
+    # Preserve every unrelated witness in mixed, reordered or resumed suites.
+    results, seen = [], set()
+    first = 0
+    for case, through in boundaries:
+        if observed_case(case):
+            metric = metrics.get(case.casefold())
+            if not metric or metric["CaseId"] != case:
+                raise ValueError("Missing check family timing and assertion identity")
+            seen.add(case)
+            if metric["Passed"]:
+                facts = [(name, data) for (owner, name), data in observations.items() if owner == case]
+                claim = verify_observations(case, facts, metric)
+                if claims is not None:
+                    claims[case] = claim
+                results.append(fingerprint((case, facts)))
+        else:
+            results.extend(diagnostics[first:through])
+        first = through
+    if any(owner not in seen for owner, _ in observations):
+        raise ValueError("Substituted scenario observation")
+    results.extend(diagnostics[first:])
+    return results
+
+
+def assertion_line(line, observations, diagnostics, boundaries):
+    observe_line(line, observations)
+    if passing_line(line):
+        diagnostics.append(line.rstrip("\r\n"))
+    elif line.startswith("FAMILY ") and (match := FAMILY_OUTCOME.fullmatch(line.rstrip("\r\n"))):
+        boundaries.append((match[1], len(diagnostics)))
+
+
+def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     checksum = hashlib.sha256()
-    passed, recorded, errors, tail = 0, [], [], []
+    prose, observations, boundaries, recorded, errors, tail = [], {}, [], [], [], []
     metrics, outcomes = {}, {}
     with path.open("rb") as stream:
         for raw in stream:
@@ -2683,10 +2748,7 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
                 copy_to.write(raw)
             for line in raw.decode(errors="replace").replace("\r\n", "\n").split("\r"):
                 timing_evidence(line, metrics, outcomes)
-                if passing_line(line):
-                    passed += 1
-                    if assertions is not None:
-                        assertions.append(line.rstrip("\r\n"))
+                assertion_line(line, observations, prose, boundaries)
                 if line.startswith("RECORDED "):
                     recorded.append(line.strip())
                 if hosts is not None and line.startswith(HOST_EVIDENCE):
@@ -2697,7 +2759,10 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
-    return dict(log=checksum.hexdigest(), pass_lines=passed, recorded=recorded,
+    results = assertion_results(metrics, observations, prose, boundaries, claims)
+    if assertions is not None:
+        assertions.extend(results)
+    return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded,
                 **verified_timing(metrics, outcomes)), errors, tail
 
 
@@ -3209,7 +3274,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
     key, ticket = job["key"], job["ticket"]
     require_case_log(part)
     checksum = hashlib.sha256()
-    markers, assertions, cases, recorded = [], [], [], []
+    markers, assertions, cases, recorded, observations, boundaries = [], [], [], [], {}, []
     metrics, outcomes = {}, {}
     with part.open("rb") as log:
         for line in log:
@@ -3218,14 +3283,13 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
                 combined.update(line)
             for text in line.decode(errors="replace").replace("\r\n", "\n").split("\r"):
                 timing_evidence(text, metrics, outcomes)
+                assertion_line(text, observations, assertions, boundaries)
                 if not status and text.startswith(FATAL_MARKERS):
                     raise ValueError("Failure marker in passing family output")
                 if text.startswith("RECORDED "):
                     recorded.append(text.strip())
                 if hosts is not None and text.startswith(HOST_EVIDENCE):
                     hosts.append(text)
-                if passing_line(text):
-                    assertions.append(text.rstrip("\r\n"))
             if line.startswith(b"STAGE verified "):
                 markers.append(line.rstrip())
             if line.startswith(b"FAMILY " + key.encode() + b" "):
@@ -3255,6 +3319,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 4 verified, 4 staged"] or len(records) != 4 or drills:
             raise ValueError(f"Missing or substituted investment history for {key}")
+    assertions = assertion_results(metrics, observations, assertions, boundaries)
     return dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing), fingerprint(assertions)
 
 

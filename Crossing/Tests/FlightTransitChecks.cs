@@ -158,6 +158,10 @@ namespace Crossing
                 tape=RecordGuardContact(contact,GuardTransitRules(),contact.BoardCode,Observe);
             CheckGuardContactMarks(tape,original);
             Require(!tape.Staged && launch==tape.StartTick+1 && last==tape.EndTick && impact.All(t=>t>launch && t<last),"Incomplete paid Guard observation");
+            Scenario.ObserveOutcome("real-paid-guard-transit",new
+            {
+                LaunchTick=launch, LastTick=last, ImpactTicks=impact, HullLosses=damage
+            });
             Console.WriteLine($"PASS paid Guard Steps {launch}..{last}, impacts {impact[0]}/{impact[1]}, hull losses {damage[0]}/{damage[1]}");
         }
 

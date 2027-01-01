@@ -234,8 +234,11 @@ namespace Crossing
             var layout=game.View(seat).Layout;
             Require(layout.Coast.TryDock(inputs.DockX,inputs.DockY,out var shore,heading:inputs.Heading),
                 "Saved Dock lost its surveyed apron");
+            Require(layout.Coast.TryDock(inputs.DockX,inputs.DockY,out var natural),
+                "Saved Dock lost its surveyed normal");
             var start=(X:inputs.GunX,Y:inputs.GunY);
-            using var gameplay=Scenario.TimedGameplay(game,$"dock-approach/seat-{owner}/{(canted ? "canted" : "normal")}");
+            string predicate=$"dock-approach/seat-{owner}/{(canted ? "canted" : "normal")}";
+            using var gameplay=Scenario.TimedGameplay(game,predicate);
             var view=game.View(seat);
             var target=view.Units.Single(u=>u.Id==dock);
             var patrol=view.Units.Single(u=>u.Id==gun);
@@ -279,10 +282,18 @@ namespace Crossing
                 RidgeTargeting.Shot(last,arrived,last.Units.Single(u=>u.Id==dock)).InReach &&
                 last.Events.Any(e=>e.Phase==RidgeEventPhase.Launch && e.Source==gun),
                 $"{label} did not reach and launch by {game.Tick}, now {arrived.X},{arrived.Y}");
+            int launchTick=last.Events.Single(e=>e.Phase==RidgeEventPhase.Launch && e.Source==gun).Tick;
             FinishGuard(game,1);
             var hit=GuardTrace(game.View(seat),gun,dock);
             Require(hit.Damage>0 && Actor(game,owner,dock).Health==target.Health-hit.Damage,
                 $"{label} failed to strike material");
+            Scenario.ObserveOutcome(predicate,new
+            {
+                Owner=target.Seat, Attacker=arrived.Seat, target.Heading, NaturalHeading=natural.Heading,
+                DockX=target.X, DockY=target.Y, StartX=patrol.X, StartY=patrol.Y,
+                ApproachX=first.TargetX, ApproachY=first.TargetY, FiringX=arrived.X, FiringY=arrived.Y,
+                LaunchTick=launchTick, ImpactTick=hit.Tick, HullLoss=hit.Damage
+            });
             Console.WriteLine($"PASS staged {label} via {first.TargetX},{first.TargetY}, fired at {arrived.X},{arrived.Y}");
         }
 

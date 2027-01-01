@@ -136,6 +136,58 @@ class Batches(unittest.TestCase):
                    ActorRows=6, AcceptedOrders=2, RejectedOrders=1)
         return "SCENARIO_TIMING " + json.dumps(dict(row, **fields)) + "\n"
 
+    def test_timed_case_results_ignore_prose_and_bind_the_exact_observed_case(self):
+        key = "ROLE_SURVEY.OccupiedWorkshopApproach"
+        job = dict(key=key, ticket="A" * 64, timing=True)
+        marker = self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=7\n"
+        end = marker + f"STAGE verified {key} {job['ticket']}\n"
+        path = self.root / "output.log"
+        fact = dict(Schema=1, CaseId=key, Name="occupied-workshop-approach", Facts=dict(Patrol=5, Paid=93, Tick=41))
+        def observation(**fields):
+            return "SCENARIO_OBSERVATION " + json.dumps(dict(fact, **fields)) + "\n"
+
+        def outcome(text):
+            path.write_text(text)
+            assertions = []
+            evidence, errors, _ = scenario.case_log(path, assertions=assertions)
+            self.assertFalse(errors)
+            result, digest = scenario.family_log(path, job, 0, scenario.digest(path))
+            self.assertEqual(result, evidence)
+            self.assertEqual(digest, scenario.fingerprint(assertions))
+            return digest, evidence
+
+        original, seal = outcome("PASS previous wording\n" + observation() + end)
+        for prose in ("", "A worker returned\n", "PASS new words\nPASS another line\n"):
+            actual, fresh = outcome(prose + observation() + end)
+            self.assertEqual(actual, original)
+            self.assertEqual(fresh["pass_lines"], 1)
+            self.assertNotEqual(seal["log"], fresh["log"])
+            with self.assertRaisesRegex(ValueError, "Changed case log"):
+                scenario.check_case_log(path, dict(seal, status=0))
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            outcome(end)
+        self.assertNotEqual(outcome(observation(Facts=dict(Patrol=5, Paid=93, Tick=40)) + end)[0], original)
+        with self.assertRaisesRegex(ValueError, "Invalid Paid"):
+            outcome("PASS correct\n" + observation(Facts=dict(Patrol=5, Paid=0, Tick=41)) + end)
+        with self.assertRaisesRegex(ValueError, "Invalid Paid"):
+            scenario.family_log(path, job, 0, scenario.digest(path))
+        other = "SIEGE.First"
+        path.write_text("PASS unchanged sibling\n" + self.timing_marker(other) +
+                        f"FAMILY {other} passed elapsed_us=3\n" + observation() + end)
+        results = []
+        self.assertEqual(scenario.case_log(path, assertions=results)[0]["pass_lines"], 2)
+        self.assertEqual(results[0], "PASS unchanged sibling")
+        for bad in (observation(CaseId=key+".Other"), observation()+observation(),
+                    observation(Schema=True), observation(Facts={}), observation(Extra=1),
+                    observation(Facts=dict(Tick=float("nan"))),
+                    observation().replace('"Tick": 41', '"Tick": 40, "Tick": 41'),
+                    observation().replace('"occupied-workshop-approach"', '"invalid name"'),
+                    "SCENARIO_OBSERVATION {}\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                outcome("PASS previous wording\n" + bad + end)
+        with self.assertRaisesRegex(ValueError, "Missing check family timing"):
+            outcome("PASS previous wording\n" + end.removeprefix(self.timing_marker(key)))
+
     def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
         for suite in ("RETAKE", "DUEL_MANAGED", "RIDGE_MANAGED", "RIDGE_SCENARIOS"):
             key = suite + ".RetakeChecks.CONTEST_FIRST"

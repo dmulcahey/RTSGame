@@ -59,6 +59,7 @@ namespace Crossing
             var map=game.View(0).Layout;
             Require(piers[0].Region==piers[1].Region && works[0].Overlaps(works[1]),
                 map.Code+" missed competing coastal foundations");
+            int denials=0,reopenings=0;
             for(int seat=0;seat<game.SeatCount;seat++)
             {
                 var chart=game.View(seat).Layout;
@@ -66,12 +67,17 @@ namespace Crossing
                 var held=chart.WithSites(original.Append(works[1-seat]).ToArray(),chart.Supports);
                 var open=held.WithSites(original,chart.Supports);
                 var own=open.WithSites(original.Append(works[seat]).ToArray(),open.Supports);
-                Require(!held.Fits(works[seat]) && !RidgeFleet.CanLaunch(held,piers[seat],seat) &&
-                    open.Fits(works[seat]) && RidgeFleet.CanLaunch(own,piers[seat],seat),
-                    $"{map.Code} shared berth denial or reopening failed for seat {seat}");
+                bool denied=!held.Fits(works[seat]) && !RidgeFleet.CanLaunch(held,piers[seat],seat);
+                bool reopened=denied && open.Fits(works[seat]) && RidgeFleet.CanLaunch(own,piers[seat],seat);
+                Require(denied && reopened,$"{map.Code} shared berth denial or reopening failed for seat {seat}");
+                denials++;
+                reopenings++;
             }
+            int spacing=CrossingGap((works[0].X,works[0].Y),(works[1].X,works[1].Y));
+            Scenario.ObserveOutcome("shared-berth",new { Board=map.Code, Region=piers[0].Region,
+                Spacing=spacing, Denials=denials, Reopenings=reopenings });
             Console.WriteLine($"PASS {map.Code} shared shore={piers[0].Region} "+
-                $"spacing={CrossingGap((works[0].X,works[0].Y),(works[1].X,works[1].Y))} mm both denials and reopenings");
+                $"spacing={spacing} mm both denials and reopenings");
         }
 
         private static int CrossingGap((int X,int Y) a,(int X,int Y) b) =>
@@ -262,6 +268,8 @@ namespace Crossing
             d.Step();
             Require(d.View(rival).Events.Any(e=>e.Tick==d.Tick && e.Source==gun && e.Target==first && e.Damage>0) &&
                 Actor(d,rival,gun).Rounds==defender.Rounds-1,"Shore gun did not answer");
+            Scenario.ObserveOutcome("naval-exchange",new { Seat=seat, First=first, Second=second,
+                Volley=volley, ShoreHit=d.Tick });
             Console.WriteLine($"PASS naval exchange seat={seat} paid cutters {first}/{second} volley={volley} " +
                 $"fog, paid return service and shore hit at {d.Tick}");
         }
@@ -293,12 +301,14 @@ namespace Crossing
                 d.StageReach(Own(d,seat,Hull.Worker).Id,backup.Service);
                 d.Step();
                 var v=d.View(seat);
-                Require(v.Units.Any(c=>c.Id==rival)==sight,"Wrong blockade knowledge");
+                bool visible=v.Units.Any(c=>c.Id==rival);
+                Require(visible==sight,"Wrong blockade knowledge");
                 d.Think(seat);
                 var ours=d.View(seat).Units.Where(c=>c.Seat==seat).ToArray();
                 bool rebuilding=sight && !spare;
-                Require(ours.Count(c=>c.Placement && c.PlannedKind==Hull.Dock && c.PaidAlloy==cfg.Price(Hull.Dock))
-                    ==(rebuilding ? 1 : 0),$"Unexpected dock fallback seat={seat} sight={sight} spare={spare}");
+                int replacementPlans=ours.Count(c=>c.Placement && c.PlannedKind==Hull.Dock && c.PaidAlloy==cfg.Price(Hull.Dock));
+                Require(replacementPlans==(rebuilding ? 1 : 0),$"Unexpected dock fallback seat={seat} sight={sight} spare={spare}");
+                int trainingDock=0;
                 if(rebuilding)
                 {
                     Require(ours.All(c=>c.Kind!=Hull.Dock || c.Jobs.Length==0),"New order in denied channel");
@@ -308,7 +318,11 @@ namespace Crossing
                     var job=ours.Single(c=>c.Kind==Hull.Dock && c.Jobs.Length>0);
                     Require(job.Jobs.Single().Kind==Hull.Cutter && job.Id==(sight ? second : first),
                         $"AI chose dock {job.Id} while opposing ferry visible={sight}");
+                    trainingDock=job.Id;
                 }
+                Scenario.ObserveOutcome($"channel-choice-{(sight ? "visible" : "hidden")}-{(spare ? "spare" : "single")}",
+                    new { Seat=seat, Sight=visible, Spare=second!=0, First=first, Second=second,
+                        ReplacementPlans=replacementPlans, TrainingDock=trainingDock });
                 Console.WriteLine($"CHANNEL_CHOICE seat={seat} sight={sight} spare={spare}");
             }
             Console.WriteLine($"PASS shipping seat={seat} choose free slip on sight, keep hidden control");
@@ -552,6 +566,8 @@ namespace Crossing
                 }
                 Require(ready>paid && paid>loss && At(now,slip.Berth) && now.Cargo==0 && now.Crew.Credits==1,
                     "Missing or duplicate recovery receipt at the commissioned replacement");
+                Scenario.ObserveOutcome("port-recovery",new { Seat=seat, Loss=loss, Paid=paid, Online=ready,
+                    Boat=now.Id, Delivered=d.Tick });
                 Console.WriteLine($"PASS port recovery seat={seat} lost={loss} paid={paid} online={ready} " +
                     $"boat={boat} delivered={d.Tick}");
                 return;
@@ -703,6 +719,8 @@ namespace Crossing
             }
             Require(paid.Crew.Lineage==inbound.Crew.Lineage && paid.Crew.Credits==1 && paid.Cargo==0,
                 "Missing convoy receipt");
+            Scenario.ObserveOutcome("cover-cargo",new { Seat=seat, Boat=paid.Id, Defended=shot, Delivered=d.Tick,
+                Launch=departing, Held=heldAt, Resumed=resumedAt });
             Console.WriteLine($"PASS convoy seat={seat} loaded skimmer={boat} defended={shot} delivered={d.Tick}, " +
                 $"launch={departing} held={heldAt} resumed={resumedAt}");
         }
@@ -818,6 +836,8 @@ namespace Crossing
                 $"diversion {redirected}, ferry {ferry.X}/{ferry.Y} to {ferry.TargetX}/{ferry.TargetY}, " +
                 $"ramp {end.Residents.FirstOrDefault(r=>r.Id==patrol).Ramp}, " +
                 $"blocked {ferry.BlockedExit}, lost {end.LostCrew}, landed {end.Evacuated}");
+            Scenario.ObserveOutcome("contested-landing",new { Seat=seat, Obstacle=obstacle.ToString(),
+                Redirected=redirected, Crew=id, Tick=d.Tick });
             Console.WriteLine($"PASS denied berth seat={seat} obstacle={obstacle} redirected={redirected}, landed crew={id} at {d.Tick}");
         }
     }

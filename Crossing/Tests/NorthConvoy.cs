@@ -314,6 +314,17 @@ namespace Crossing
                 throw new InvalidOperationException($"Both actors must traverse the selected installation: {Diagnose()}");
             if(partialExit<=0 || parkedExit<centreExit || parkedExit<=partialExit)
                 throw new InvalidOperationException($"Escort must clear the occupied arrival before parking: {Diagnose()}");
+            var openMask=state.Layout.OpenMask;
+            Scenario.ObserveOutcome($"NorthConvoy/{width}/seat-{seat}",new
+            {
+                Board=state.Layout.Code, Survey=state.Layout.SurveyStamp, Compact=state.Layout[0]!=0, state.Seat, Slot=link,
+                SpanCount=state.Layout.SpanCount, OpenMask=Enumerable.Range(0,PassageSet.WordCount(state.Layout.SpanCount))
+                    .Select(openMask.Word).ToArray(),
+                DepartTick=depart, CarrierTick=courierTick, GuardTick=escortTick,
+                PhysicalCarrierTick=physicalCourier, PhysicalGuardTick=physicalEscort,
+                sample.Cargo, MaxGapMm=maxGap, Paid=view.Stock-sample.Stock, CentreExitTick=centreExit,
+                PartialExitTick=partialExit, ParkedExitTick=parkedExit
+            });
             Console.WriteLine($"PASS field convoy compact={compact} seat={seat} slot={link} carrier={courierTick} guard={escortTick} cargo=7 maxGap={maxGap} openMask={expected} paid={paid} partialExit={partialExit} parkedExit={parkedExit}");
         }
     }

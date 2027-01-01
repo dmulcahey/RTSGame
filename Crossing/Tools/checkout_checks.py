@@ -13,6 +13,8 @@ import sys
 import time
 
 import checks
+from feature_evidence import (FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
+                              ROLE_SURVEY_DRAWS, LANDING_OBSTACLES)
 import editor_pipeline
 import scenario
 import workspace
@@ -494,27 +496,7 @@ def reviewed_probe_suffix(owner, predicate, children):
 
 FLIGHT_OWNER = "DuelChecks.FlightContacts"
 FLIGHT_ROOT = f"case:public/FLIGHT_CONTACTS/{FLIGHT_OWNER}"
-FLIGHT_TIMED = (*(f"dock-approach/seat-{seat}/{fit}" for seat in (0, 1) for fit in ("normal", "canted")),
-                "real-paid-guard-transit")
-FLIGHT_DIRECT = ("wide/ordered-ally-and-tower", "compact/contacts", "resized-guard-sections",
-                 *(f"{test}/{fit}" for test in ("brace", "ground") for fit in ("native", "resized")),
-                 "dock-sections/seat-0", "dock-sections/seat-1",
-                 *(f"GuardLane/{mode}" for mode in ("clear", "displaced", "victim-killed", "shooter-killed", "friendly", "zero")),
-                 *(f"{test}/{mode}" for test in ("GuardVolley", "GuardPromotion") for mode in ("scalar", "indexed")),
-                 "GuardClock/unequal-interval-order", "GuardSight/visible-at-launch", "GuardSight/hidden-at-launch",
-                 "GuardSightCut/window", "GuardSegmentSight/segment", "GuardSegmentPublication/publication",
-                 "GuardRejected/rejected-mount")
-FLIGHT_CASES = {f"FLIGHT_CONTACTS.{name.replace('/', '.')}": name for name in (*FLIGHT_TIMED, *FLIGHT_DIRECT)}
-TRAIL_OWNER = "DuelChecks.TrailChecks"
 TRAIL_ROOT = f"case:public/TRAIL/{TRAIL_OWNER}"
-TRAIL_CASES = {
-    **{f"TRAIL.{TRAIL_OWNER}.NorthConvoy.{width.capitalize()}.{seat}":
-       (f"NorthConvoy/{width}/seat-{seat}", "north-convoy")
-       for width in ("wide", "compact") for seat in (0, 1)},
-    **{f"TRAIL.{TRAIL_OWNER}.CrewThrough.{seat}.{side}":
-       (f"CrewThrough/seat-{seat}/side-{sign}", "crew-through")
-       for seat in (0, 1) for side, sign in (("West", -1), ("East", 1))},
-}
 FLIGHT_TRAIL_BINDINGS = {(FLIGHT_ROOT, name): selector for selector, name in FLIGHT_CASES.items()} | {
     (TRAIL_ROOT, name): selector for selector, (name, _) in TRAIL_CASES.items()}
 
@@ -652,20 +634,9 @@ COAST_OPENING_BINDINGS = {
 }
 COAST_OPENING_CONTROLS = {"WoodedShelf", "Apron", "CoveredShoal", "ClosedShortLane", "ShortHaulStaged",
                          "ShortHaulHiddenDeparture", "CoveredRegion", "OffChart.Detached615Wide"}
-OFF_CHART_OPENINGS = {
-    "OffChart.Detached615": (615, True, 1, True),
-    "OffChart.Detached615Wide": (615, False, 1, True),
-    "OffChart.Mainland68231.0": (68231, True, 0, False),
-    "OffChart.Mainland68231.1": (68231, True, 1, False),
-    "OffChart.Mainland0.1": (0, True, 1, False),
-}
-# This regression covers the reopened 68231 wide survey. Each executed draw
-# also reports the live count so a change to the survey cannot go unnoticed.
-ROLE_SURVEY_DRAWS = 240
 ROLE_SURVEY_FIXED = ("OccupiedWorkshopApproach", "RotatedRamp")
 COAST_JOURNEYS = {"exchange": "Exchange", "channel-choice": "ChannelChoice",
                   "port-recovery": "PortRecovery", "cover-cargo": "CoverCargo"}
-LANDING_OBSTACLES = ("Ferry", "Worker", "Heavy")
 ROLE_COAST_BINDINGS = {
     **{(ROLE_SURVEY_ROOT, name): name for name in ROLE_SURVEY_FIXED},
     **{(COAST_OPENING_ROOT, name): suffix for name, suffix in COAST_OPENING_BINDINGS.items()},
@@ -1304,150 +1275,14 @@ def verify_reviewed_roster_outcomes(path, selector):
     workspace.require(observed == list(range(len(patterns))), f"Missing or changed original roster outcomes for {selector}")
 
 
-def verify_coast_opening_outcome(lines, suffix, error):
-    # These two geometry cases have no separate transition witness. Their
-    # typed, independently bound family results carry the C# assertions.
-    if suffix in {"WoodedShelf", "Apron"}:
-        return
-    proofs = [line for line in lines if line.startswith("PASS ")]
-    positive = r"[1-9][0-9]*"
-    board = r"[0-9A-F]{8}"
-    point = r"\(-?[0-9]+, -?[0-9]+\)"
-
-    def witnesses(prefix, pattern):
-        matches = [re.fullmatch(pattern, row) for row in proofs if re.search(prefix, row)]
-        workspace.require(all(matches), error)
-        return matches
-
-    if suffix == "AlternateFerryPickup":
-        held = witnesses(r"^PASS \S+ boarding patrol ",
-                         rf"PASS {board} boarding patrol ({positive}) held after reaching the hidden loss at {positive}")
-        finish = [row for row in proofs if row.startswith("PASS alternate patrol ")]
-        workspace.require(len(held) <= 1 and len(finish) == 1, error)
-        if held:
-            pattern = (rf"PASS alternate patrol {held[0][1]} boarded ferry {positive} "
-                       rf"from a restored local approach at {positive}")
-        else:
-            pattern = rf"PASS alternate patrol {positive} boarded at {positive}, intact and hidden loss agree"
-        workspace.require(re.fullmatch(pattern, finish[0]), error)
-        return
-    if suffix.startswith("CoastInvestment."):
-        seat = int(suffix.rsplit(".", 1)[1])
-        faction = ("FarShore", "Custodians")[seat]
-        label = rf"PASS Coast ({board}) seat {seat} {faction}"
-        deliveries = witnesses(r"^PASS Coast .* autonomous dock ",
-                               rf"{label} autonomous dock #{positive} skimmer #{positive} shoal [0-9]+ "
-                               rf"pickup=({positive}) unloaded=40 at ({positive})")
-        ferry = witnesses(r"^PASS Coast .* aboard ferry ",
-                          rf"{label} patrol #{positive} aboard ferry #{positive} at ({positive})")
-        workspace.require(len(deliveries) == 1 and int(deliveries[0][2]) < int(deliveries[0][3])
-                          and len(ferry) == 1 - seat and (not ferry or (
-                              ferry[0][1] == deliveries[0][1] and int(ferry[0][2]) < int(deliveries[0][3]))), error)
-        return
-    if suffix in OFF_CHART_OPENINGS:
-        seed, compact, seat, detached = OFF_CHART_OPENINGS[suffix]
-        expected = (rf"PASS coastal order seed={seed} compact={compact} seat={seat} detached={detached} "
-                    rf"board={board} dock={positive} tick={positive}",)
-    else:
-        expected = {
-            "CoveredShoal": (
-                rf"PASS {board} water point {point} open before and covered after dock",
-                rf"PASS {board} active wet node [0-9]+ preserved, out-of-prospect row refused by host and seat",
-            ),
-            "ClosedShortLane": (rf"PASS {board} paid dock {positive} launched Skimmer {positive} "
-                                r"and refused the covered active shoal [0-9]+",),
-            "ShortHaulHiddenDeparture": ("PASS paid Ferry used normal hidden parking and spared the same shore's "
-                                         "disclosed harvesting approach",),
-            "CoveredRegion": tuple(rf"PASS {board} {positive} formerly reachable stations covered by launchable docks seat {seat}"
-                                   for seat in (0, 1)),
-            "ShortHaul": (
-                rf"PASS ({board}): district [0-9]+ ordinary founding refused the cliff centre "
-                rf"and accepted the side face {point}",
-                rf"PASS short haul ({board}) shoal [0-9]+ ticket {positive} "
-                rf"held=({positive}) collector={positive} delivered=({positive})",
-            ),
-            "ShortHaulStaged": (rf"PASS staged short haul {board} shoal [0-9]+ ticket {positive} "
-                                rf"held=({positive}) collector={positive} delivered=({positive})",),
-        }[suffix]
-    # Other diagnostic PASS lines must not replace a required outcome.
-    outcomes = re.compile(r"^PASS (?:coastal order |(?:staged )?short haul |paid Ferry |\S+ (?:water point |active wet node |"
-                          r"paid dock |[0-9]+ formerly reachable stations )|\S+: district )")
-    rows = [row for row in proofs if outcomes.match(row)]
-    workspace.require(len(rows) == len(expected), error)
-    matches = [re.fullmatch(pattern, row) for pattern, row in zip(expected, rows, strict=True)]
-    workspace.require(all(matches), error)
-    if suffix == "CoveredShoal":
-        workspace.require(rows[0].split()[1] == rows[1].split()[1], error)
-    if suffix == "ShortHaul":
-        workspace.require(matches[0][1] == matches[1][1] and int(matches[1][2]) < int(matches[1][3]), error)
-    if suffix == "ShortHaulStaged":
-        workspace.require(int(matches[0][1]) < int(matches[0][2]), error)
-
-
-def verify_role_coast_outcome(path, selector):
-    provider, _, suffix = selector.partition(".")
-    error = f"Missing or changed original probe outcomes for {selector}"
-    if provider == "COAST_OPENING":
-        return verify_coast_opening_outcome(path.read_text().splitlines(), suffix, error)
-    parts = suffix.split(".")
-    method = parts[0]
-    positive = r"[1-9][0-9]*"
-    board = r"[0-9A-F]{8}"
-    wire = r"[A-Z0-9]{4}"
-    if provider == "ROLE_SURVEY":
-        if method == "OccupiedWorkshopApproach":
-            expected = (rf"PASS {wire} occupied workshop approach, parked patrol #{positive} and payment, tick {positive}",)
-        elif method == "RotatedRamp":
-            expected = (rf"PASS {wire} rotated Hall, registered door, hidden target and one mm beyond reach",)
-        else:
-            fog = method == "Fog"
-            west = "FarShore" if fog else "Custodians"
-            expected = (rf"PASS {wire} paired survey ({board}), {west} west, fog {fog}, "
-                        rf"draw {parts[1]}/{ROLE_SURVEY_DRAWS} through tick {positive}",)
-        prefixes = ("occupied workshop approach,", "rotated Hall,", "paired survey ")
-        rows = [line for line in path.read_text().splitlines() if line.startswith("PASS ")
-                and line.split(" ", 2)[-1].startswith(prefixes)]
-    else:
-        lines = path.read_text().splitlines()
-        prefixes = ("PASS naval exchange ", "PASS shipping ", "PASS port recovery ", "PASS convoy ",
-                    "PASS denied berth ", "CHANNEL_CHOICE ")
-        rows = [line for line in lines if line.startswith(prefixes)
-                or line.startswith("PASS ") and " shared shore=" in line]
-        if method == "SharedBerth":
-            expected = (rf"PASS {board} shared shore=[0-9]+ spacing={positive} mm both denials and reopenings",)
-        else:
-            seat = parts[1]
-            patterns = {
-                "Exchange": rf"PASS naval exchange seat={seat} paid cutters {positive}/{positive} volley={positive} "
-                            rf"fog, paid return service and shore hit at {positive}",
-                "ChannelChoice": f"PASS shipping seat={seat} choose free slip on sight, keep hidden control",
-                "PortRecovery": rf"PASS port recovery seat={seat} lost=({positive}) paid=({positive}) online=({positive}) "
-                                rf"boat={positive} delivered=({positive})",
-                "CoverCargo": (rf"PASS convoy seat={seat} loaded skimmer=({positive}) defended=({positive}) "
-                               rf"delivered=({positive}), launch=(0|{positive}) held=(0|{positive}) resumed=(0|{positive})"),
-            }
-            if method == "Landing":
-                expected = (rf"PASS denied berth seat={seat} obstacle={parts[2]} redirected={positive}, "
-                            rf"landed crew={positive} at {positive}",)
-            else:
-                expected = (patterns[method],)
-                if method == "ChannelChoice":
-                    expected = tuple(f"CHANNEL_CHOICE seat={seat} sight={sight} spare={spare}"
-                                     for sight in (False, True) for spare in (False, True)) + expected
-    workspace.require(len(rows) == len(expected), error)
-    matches = [re.fullmatch(pattern, line) for pattern, line in zip(expected, rows, strict=True)]
-    workspace.require(all(matches), error)
-    if provider == "ROLE_SURVEY" and method in {"Open", "Fog"}:
-        return matches[0][1]
-    if method == "PortRecovery":
-        loss, paid, online, delivered = map(int, matches[0].groups())
-        workspace.require(loss < paid < online < delivered, error)
-    if method == "CoverCargo":
-        boat, defended, delivered, launch, held, resumed = map(int, matches[0].groups())
-        uninterrupted = (launch, held, resumed) == (0, 0, 0)
-        released = launch > 0 and launch != boat and defended <= held < resumed < delivered
-        workspace.require(defended < delivered and (uninterrupted or released), error)
-    return None
+def require_case_result(path, selector, expected=None):
+    claims = {}
+    evidence, errors, _ = scenario.case_log(path, claims=claims)
+    workspace.require((expected is None or evidence["log"] == expected) and set(claims) == {selector}
+                      and len(evidence.get("caseMetrics", ())) == 1
+                      and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
+                      f"Missing or changed executable result for {selector}")
+    return claims[selector]
 
 
 REVIEWED_DUE_OUTCOMES = {
@@ -1475,82 +1310,9 @@ def verify_idle_visits(lines):
     ], "Missing or changed idle scan or indexed visits")
 
 
-def verify_flight_trail_outcomes(path, selector):
-    lines = path.read_text().splitlines()
-    if selector in FLIGHT_CASES:
-        leaf = FLIGHT_CASES[selector]
-        workspace.require([line for line in lines if line.startswith("PASS FlightContacts/")] ==
-                          [f"PASS FlightContacts/{leaf}"], f"Missing or repeated FlightContacts outcome for {selector}")
-        if leaf == "real-paid-guard-transit":
-            paid = [line for line in lines if line.startswith("PASS paid Guard Steps ")]
-            pattern = r"PASS paid Guard Steps ([0-9]+)\.\.([0-9]+), impacts ([0-9]+)/([0-9]+), hull losses ([1-9][0-9]*)/([1-9][0-9]*)"
-            match = re.fullmatch(pattern, paid[0]) if len(paid) == 1 else None
-            workspace.require(match is not None, "Missing paid Guard impact outcomes")
-            launch, last, first, second = map(int, match.groups()[:4])
-            workspace.require(launch < min(first, second) <= max(first, second) < last,
-                              "Paid Guard impacts were outside the observed transit")
-            metrics, outcomes = {}, {}
-            for line in lines:
-                scenario.timing_evidence(line, metrics, outcomes)
-            row = metrics.get(selector.casefold())
-            if row and row["Complete"]:
-                workspace.require(row["LiveTicks"] == last - launch + 1,
-                                  "Paid Guard timing omitted observed flight steps")
-        elif leaf.startswith("dock-approach/"):
-            _, audience, fit = leaf.split("/")
-            owner = int(audience[-1])
-            # DockCant uses 73 tenths from the local normal, mirrored by seat.
-            heading = 0 if fit == "normal" else (73 if owner == 0 else 3600 - 73)
-            proof = [line for line in lines if line.startswith("PASS staged Guard ")]
-            pattern = (rf"PASS staged Guard {1-owner} to Dock {owner}/{heading} at -?[0-9]+,-?[0-9]+ "
-                       r"via -?[0-9]+,-?[0-9]+, fired at -?[0-9]+,-?[0-9]+")
-            workspace.require(len(proof) == 1 and re.fullmatch(pattern, proof[0]),
-                              f"Missing fitted Dock approach outcome for {selector}")
-        return
-
-    predicate, _ = TRAIL_CASES[selector]
-    if predicate.startswith("NorthConvoy/"):
-        _, width, audience = predicate.split("/")
-        seat = int(audience[-1])
-        proofs = [line for line in lines if line.startswith("PASS field convoy ")]
-        pattern = (rf"PASS field convoy compact={width == 'compact'} seat={seat} slot=([0-9]+) "
-                   r"carrier=[1-9][0-9]* guard=([1-9][0-9]*) cargo=7 maxGap=[1-9][0-9]* openMask=([0-9A-F]+) "
-                   r"paid=[0-9]+ partialExit=([1-9][0-9]*) parkedExit=([1-9][0-9]*)")
-        match = re.fullmatch(pattern, proofs[0]) if len(proofs) == 1 else None
-        workspace.require(match is not None, f"Missing reserved cargo or convoy traversal for {selector}")
-        slot, guard, mask, partial, parked = match.groups()
-        workspace.require(int(guard) <= int(partial) < int(parked),
-                          f"Missing full escort clearance after crossing for {selector}")
-        slot = int(slot)
-        workspace.require(slot < 4 * len(mask) and int(mask[-1 - slot // 4], 16) & 1 << (slot % 4),
-                          f"Convoy used a closed field installation for {selector}")
-        return
-
-    _, audience, side = predicate.split("/")
-    seat, sign = int(audience[-1]), int(side.removeprefix("side-"))
-    final = [line for line in lines if line.startswith("PASS Frontier CrewThrough ")]
-    workspace.require(final == [f"PASS Frontier CrewThrough seat={seat} side={sign}: "
-                                "actual hold, seven paid once, physical outbound dispatch and manual escort stop"],
-                      f"Missing held and completed crew transit for {selector}")
-    legs = [line for line in lines if line.startswith("CREW ")]
-    workspace.require(len(legs) == 2, f"Missing or repeated crew journey leg for {selector}")
-    board, last_arrival = None, 0
-    for expected_leg, line in zip(("to receiver", "to ore"), legs, strict=True):
-        pattern = (rf"CREW (\S+) seat={seat} side={sign} {expected_leg} carrier=([0-9]+) guard=([0-9]+) "
-                   r"arrived=([0-9]+) maxGapMm=([0-9]+) finalGapMm=([0-9]+) paid=7")
-        match = re.fullmatch(pattern, line)
-        workspace.require(match is not None, f"Missing actual crew arrival for {selector}/{expected_leg}")
-        current = match[1]
-        carrier, guard, arrived, maximum, final_gap = map(int, match.groups()[1:])
-        workspace.require((board is None or board == current) and last_arrival < min(carrier, guard)
-                          and max(carrier, guard) <= arrived and 0 < final_gap <= maximum,
-                          f"Crew journey changed its board, progression or spacing for {selector}/{expected_leg}")
-        board, last_arrival = current, arrived
-
-
-def verify_reviewed_probe_outcomes(path, selector):
+def verify_reviewed_probe_outcomes(path, selector, expected=None):
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
-        verify_flight_trail_outcomes(path, selector)
+        require_case_result(path, selector, expected)
         return
     suffix = selector.partition(".")[2]
     scout = re.fullmatch(r"DuelChecks\.ScoutOrders\.(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)\.([01])",
@@ -2294,15 +2056,15 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 members = {selector for root, predicate, selector in review["childSelectors"]
                            if (root, predicate) in ROSTER_AI_BUNDLES}
                 verify_roster_ai_captures(path.parent / provider, outcome, members)
-            role_boards = set()
-            for job in jobs:
+            role_surveys = set()
+            for job, ticket in zip(jobs, outcome["tickets"], strict=True):
                 selector = job["key"]
                 log = path.parent / provider / "parts" / selector / "output.log"
                 if selector in REVIEWED_ROSTER_OUTCOMES:
                     verify_reviewed_roster_outcomes(log, selector)
                 if provider in role_coast:
-                    if board := verify_role_coast_outcome(log, selector):
-                        role_boards.add(board)
+                    if survey := require_case_result(log, selector, ticket["log"]):
+                        role_surveys.add(survey)
                 if selector in reviewed_owners and provider in scenario.RECORDED_CASE_SUITES:
                     owner = reviewed_owners[selector]
                     suffix = selector.removeprefix(provider + ".")
@@ -2310,9 +2072,9 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     workspace.require(reported == owner or reported is None and
                                       (suffix == owner or suffix.startswith(owner + ".")),
                                       f"Changed reviewed probe owner for {selector}")
-                    verify_reviewed_probe_outcomes(log, selector)
+                    verify_reviewed_probe_outcomes(log, selector, ticket["log"])
             if provider == "ROLE_SURVEY":
-                workspace.require(len(role_boards) == 1, "Role Survey deployment draws changed the reopened board")
+                workspace.require(len(role_surveys) == 1, "Role Survey deployment draws changed the reopened survey")
             if managed_execution is not None:
                 reused = {job["key"] for job, ticket in zip(jobs, outcome["tickets"], strict=True)
                           if "reused" in ticket}
@@ -2457,6 +2219,58 @@ def editor_plan(catalogue, project):
     return roles
 
 
+def portable_gameplay_outcomes(gameplay, portable_scope, *, required=None):
+    """Account for original cases and their known assertions independently of provider exits."""
+    coverage = gameplay["dispatchCoverage"]
+    outcomes, reviewed_roots, represented = {}, set(), {}
+    for review in (gameplay, gameplay["supplemental"]):
+        for case in review["caseBindings"]:
+            root, predicate = case["root"], case["predicate"]
+            identity = (root, predicate)
+            workspace.require(identity not in outcomes, f"Duplicate portable gameplay assertion {identity}")
+            workspace.require(coverage["routes"][root]["admission"] in portable_scope,
+                              f"Nonportable gameplay assertion {identity}")
+            reviewed_roots.add(root)
+            selector = case["selector"] or case.get("assertedWith")
+            selectors = case.get("selectors", (selector,) if selector else ())
+            if selectors:
+                execution_root = case.get("executionRoot", root)
+                represented.setdefault(execution_root, set()).update(selectors)
+            outcomes[identity] = case["execution"] if selectors else "unsupported"
+
+    for root, route in coverage["routes"].items():
+        if not route["original"] or route["admission"] not in portable_scope:
+            continue
+        selectors = route["cataloguedSelectors"]
+        cases = coverage["execution"].get(route["provider"], {}).get("cases", {})
+        for selector in selectors:
+            if selector not in represented.get(root, ()):
+                identity = (root, selector)
+                workspace.require(identity not in outcomes, f"Duplicate portable gameplay case {identity}")
+                outcomes[identity] = cases.get(selector, {}).get("status", "incomplete")
+        if not selectors and root not in reviewed_roots:
+            # A declared whole owner needs its own case result, even if the provider runs it in an aggregate.
+            direct = route.get("cataloguedAggregateOwner")
+            outcomes[root, ""] = cases.get(direct, {}).get("status", "incomplete") if direct else "unsupported"
+
+    for identity, opening in gameplay["openingCoverage"]["templates"].items():
+        if opening["state"] != "official-held":
+            workspace.require(opening["assertions"], f"Missing portable opening assertions for {identity}")
+            state = "passed" if opening["state"] == "partition-executed" else "unsupported"
+            for assertion in opening["assertions"]:
+                key = (identity, assertion)
+                workspace.require(key not in outcomes, f"Duplicate portable opening assertion {key}")
+                outcomes[key] = state
+    workspace.require(outcomes, "Missing portable gameplay case and assertion inventory")
+    if required is not None:
+        unresolved = set(required).symmetric_difference(outcomes)
+        unresolved.update(identity for identity, state in outcomes.items() if state != "passed")
+        if unresolved:
+            root, predicate = min(unresolved)
+            raise ValueError(f"Incomplete portable gameplay case or assertion outcomes: {root} {predicate}".rstrip())
+    return outcomes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=("discover", "quick", "affected", "editor", "portable"))
@@ -2505,6 +2319,14 @@ def main():
         missing = [case for case in cases if case in blocked]
         if missing:
             blocked[original] = "Unselected Editor prerequisites: " + ", ".join(missing)
+    if opts.mode == "portable":
+        portable_scope = set(catalogue["scope"]["portable"])
+        gameplay_admission = portable_gameplay_outcomes(gameplay, portable_scope)
+        required_gameplay = frozenset(gameplay_admission)
+        for (root, predicate), state in gameplay_admission.items():
+            if state == "unsupported":
+                identity = f"{root} ({predicate})" if predicate else root
+                blocked[identity] = "Required ordinary gameplay has no verified case or assertion binding"
     report = dict(revision=opts.revision, portableSelectors=portable, heldSelectors=held,
                   blocked=blocked, nonSuiteRoutes=routes, editorRoles=editor_roles, catalogue=catalogue,
                   reviewedGameplay=gameplay)
@@ -2554,6 +2376,7 @@ def main():
 
     if opts.mode == "portable":
         editor_outcomes = report["editorOutcomes"]
+        portable_gameplay_outcomes(gameplay, portable_scope, required=required_gameplay)
         workspace.require(editor_outcomes.keys() == editor_roles.keys()
                           and all(state == "passed" for state in report["editorStaticOutcomes"].values())
                           and all(editor_outcomes[role]["caseIds"] == editor_roles[role]["cases"]
