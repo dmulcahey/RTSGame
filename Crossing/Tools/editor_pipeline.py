@@ -421,15 +421,17 @@ class Editor:
                 inventory = {selection: (key, arguments)}
         return self.run_tests(selection, inventory=inventory)
 
-    def test_role(self, role, methods):
+    def test_role(self, role, methods, *, source_seal=None):
         inventory, denominator = editor_selection(self.project, role, methods)
         if role == "unity-editmode-host":
             from managed import require_host
             require_host(self.project)
         timeout = FOCUSED_TEST_SECONDS if methods else COMPLETE_ROLE_TEST_SECONDS
-        return self.run_tests(role, inventory=inventory, denominator=denominator, timeout=timeout)
+        return self.run_tests(role, inventory=inventory, denominator=denominator, timeout=timeout,
+                              restore_seal=None if methods else source_seal)
 
-    def run_tests(self, selection, *, inventory=None, denominator=None, timeout=FOCUSED_TEST_SECONDS):
+    def run_tests(self, selection, *, inventory=None, denominator=None, timeout=FOCUSED_TEST_SECONDS,
+                  restore_seal=None):
         metal = selection == "unity-editmode-metal"
         sealed = workspace.input_path(self.project.parent, workspace.SEAL).is_file()
         protection = editor_write_protection(self.project)
@@ -486,6 +488,11 @@ class Editor:
         if status:
             print(f"Editor exited {status}. Inspect {folder}", file=sys.stderr)
             raise SystemExit(status if status > 0 else 128 - status)
+        restored = {}
+        if sealed and restore_seal is not None:
+            restored = workspace.restore_editor_import(self.project.parent, restore_seal,
+                                                       f"{self.version} ({self.revision})")
+            workspace.verify(self.project.parent, restore_seal)
         if sealed:
             import workspace_lifecycle
             workspace_lifecycle.record_editor_test_import(
@@ -496,6 +503,8 @@ class Editor:
                        performanceResults=str(perf) if perf.exists() else None)
         if denominator is not None:
             outcome.update(assemblyCases=denominator, caseIds=[value[0] for value in inventory.values()])
+        if restored:
+            outcome["editorImportChanges"] = restored
         print(json.dumps(outcome), flush=True)
 
     def reap(self):
@@ -578,7 +587,7 @@ def main():
         if args.mode == "test":
             return editor.test(args.selection[0])
         if args.mode == "test-role":
-            return editor.test_role(args.selection[0], args.selection[1:])
+            return editor.test_role(args.selection[0], args.selection[1:], source_seal=seal)
         try:
             editor.start()
             if args.mode == "serve":

@@ -82,6 +82,7 @@ IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
 EDITOR_IMPORT_WRITES = {'Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset',
                         'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
+MAX_IMPORT_BLOB_BYTES = 64 * 1024
 CLONE_UNAVAILABLE = (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL)
 ARCHIVE_BLOCK = 1024 * 1024
 
@@ -772,6 +773,36 @@ def verify_managed_inputs(root, seal, observed):
     return authority
 
 
+def _committed_import_blob(registered, path, *, current=False):
+    revision = registered['revision']
+    require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision), 'Invalid committed import revision')
+    origin = Path(registered['sourceCheckout']['path'])
+    repo = origin/'.git'
+    info = repo.lstat()
+    require(stat.S_ISDIR(info.st_mode) and repo.resolve(strict=True) == repo
+            and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            'Unsafe import source origin')
+    args = ['/usr/bin/git', '--git-dir=' + str(repo), '--no-optional-locks',
+            '--no-lazy-fetch', '--no-replace-objects']
+    env = {'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1',
+           'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': ''}
+    try:
+        if current:
+            revision = subprocess.check_output([*args, 'rev-parse', '--verify', 'HEAD'], cwd=origin,
+                                               stderr=subprocess.DEVNULL, env=env, timeout=10).decode().strip()
+            require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision), 'Invalid current import revision')
+        key = revision + ':' + path
+        size = int(subprocess.check_output([*args, 'cat-file', '-s', key], cwd=origin,
+                                           stderr=subprocess.DEVNULL, env=env, timeout=10))
+        require(0 < size <= MAX_IMPORT_BLOB_BYTES, 'Invalid committed import input size')
+        data = subprocess.check_output([*args, 'cat-file', 'blob', key], cwd=origin,
+                                       stderr=subprocess.DEVNULL, env=env, timeout=10)
+    except subprocess.SubprocessError as error:
+        raise ValueError('Missing committed import input: ' + path) from error
+    require(len(data) == size, 'Changed committed import input')
+    return data
+
+
 def _committed_stage_imports(root, seal, actual, *, current=False):
     # An explicit overlay can stage arbitrary reviewed development changes.
     # Only the commit behind this registered copy owns its Stage import rule.
@@ -779,30 +810,10 @@ def _committed_stage_imports(root, seal, actual, *, current=False):
     require(is_digest(expected) and expected == actual.get(STAGE_IMPORTS),
             'Unreviewed Stage import writes: missing or changed policy')
     registered = source_rights.registered_source(root)
-    revision = registered['revision']
-    require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) and revision == seal['revision']
-            and expected == registered['files'].get(STAGE_IMPORTS),
+    require(registered['revision'] == seal['revision'] and expected == registered['files'].get(STAGE_IMPORTS),
             'Unreviewed Stage import writes: policy registration mismatch')
-    origin = Path(registered['sourceCheckout']['path'])
-    repo = origin/'.git'
-    info = repo.lstat()
-    require(stat.S_ISDIR(info.st_mode) and repo.resolve(strict=True) == repo
-            and info.st_uid == os.getuid() and not info.st_mode & 0o022,
-            'Unsafe Stage import policy origin')
-    args = ['/usr/bin/git', '--git-dir=' + str(repo), '--no-optional-locks',
-            '--no-lazy-fetch', '--no-replace-objects', 'cat-file']
-    env = {'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1',
-           'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': ''}
-    key = ('HEAD' if current else revision) + ':' + STAGE_IMPORTS
-    try:
-        size = int(subprocess.check_output([*args, '-s', key], cwd=origin,
-                                           stderr=subprocess.DEVNULL, env=env, timeout=10))
-        require(0 < size <= 64 * 1024, 'Invalid committed Stage import policy size')
-        data = subprocess.check_output([*args, 'blob', key], cwd=origin,
-                                       stderr=subprocess.DEVNULL, env=env, timeout=10)
-    except subprocess.SubprocessError as error:
-        raise ValueError('Missing committed Stage import policy') from error
-    require(len(data) == size and (current or hashlib.sha256(data).hexdigest() == expected),
+    data = _committed_import_blob(registered, STAGE_IMPORTS, current=current)
+    require(current or hashlib.sha256(data).hexdigest() == expected,
             'Stage import policy must match the registered source commit')
     return json.loads(data, object_pairs_hook=unique)
 
@@ -849,6 +860,82 @@ def require_editor_import(root, seal, actual, changes, engine):
     for current in (False, True):
         imports = _committed_stage_imports(root, seal, actual, current=current)
         _require_import_case(imports, version, pairs, engine=engine)
+
+
+def restore_editor_import(root, seal, engine):
+    """Restore approved import writes while the verified Editor still owns the source lease."""
+    expected = seal['files']
+    changes = {}
+    for key in sorted(EDITOR_IMPORT_WRITES):
+        if key not in expected:
+            continue
+        path = input_path(root, key)
+        info = path.lstat()
+        with path.open('rb') as source:
+            imported = source.read(MAX_IMPORT_BLOB_BYTES + 1)
+            opened = os.fstat(source.fileno())
+        require(_entry_state(info) == _entry_state(opened) == _entry_state(path.lstat())
+                and info.st_uid == os.getuid()
+                and bool(info.st_mode & 0o111) == (key in seal['executables']),
+                'Changed Editor import input during readback: ' + key)
+        require(len(imported) <= MAX_IMPORT_BLOB_BYTES, 'Oversized Editor import input: ' + key)
+        digest = hashlib.sha256(imported).hexdigest()
+        if digest != expected[key]:
+            changes[key] = (path, info, digest, imported)
+    if not changes:
+        return {}
+
+    actual = {key: sha(input_path(root, key)) for key in (PROJECT_VERSION, STAGE_IMPORTS)}
+    observed = {key: digest for key, (_, _, digest, _) in changes.items()}
+    registered = source_rights.registered_source(root)
+    require(registered == seal, 'Changed Editor import source registration')
+    repo = Path(registered['sourceCheckout']['path']) / '.git'
+    require(not any(os.path.lexists(repo / key) for key in ('objects/info/alternates', 'commondir')),
+            'Expected a self-contained Editor import object store')
+    require_editor_import(root, seal, actual, observed, engine)
+    idle(root)
+    outputs, rollback, replacement_info = {}, {}, {}
+
+    def stage(destination, key, directory, mode, body):
+        with tempfile.NamedTemporaryFile(dir=directory, prefix='.crossing-editor-', delete=False) as staged:
+            destination[key] = Path(staged.name)
+            staged.write(body)
+            staged.flush()
+            os.fchmod(staged.fileno(), stat.S_IMODE(mode))
+            os.fsync(staged.fileno())
+
+    try:
+        for key, (path, info, _, imported) in changes.items():
+            body = _committed_import_blob(registered, key)
+            require(hashlib.sha256(body).hexdigest() == expected[key],
+                    'Editor import preimage does not match the seal: ' + key)
+            stage(outputs, key, path.parent, info.st_mode, body)
+            stage(rollback, key, path.parent, info.st_mode, imported)
+            replacement_info[key] = outputs[key].lstat()
+        for key, (path, info, _, _) in changes.items():
+            require(input_path(root, key) == path and _entry_state(path.lstat()) == _entry_state(info),
+                    'Changed Editor import input before restoration: ' + key)
+        try:
+            for key, (path, _, _, _) in changes.items():
+                os.replace(outputs[key], path)
+                require(sha(input_path(root, key)) == expected[key], 'Editor import restoration failed: ' + key)
+        except BaseException:
+            try:
+                for key in reversed(changes):
+                    if outputs[key].exists():
+                        continue
+                    path = input_path(root, key)
+                    require(os.path.samestat(path.lstat(), replacement_info[key])
+                            and sha(path) == expected[key], 'Editor import replacement changed: ' + key)
+                    os.replace(rollback[key], path)
+                    require(sha(path) == observed[key], 'Editor import rollback failed: ' + key)
+            except (OSError, ValueError) as error:
+                raise ValueError('Interrupted Editor import restoration. Use a fresh sealed checkout.') from error
+            raise
+    finally:
+        for path in (*outputs.values(), *rollback.values()):
+            path.unlink(missing_ok=True)
+    return observed
 
 
 def _verified(dest, seal, *, staged=None, imported=False):

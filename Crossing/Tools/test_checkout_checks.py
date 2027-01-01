@@ -1,10 +1,14 @@
 """Adverse controls for the checkout result join without launching an Editor."""
 
 from copy import deepcopy
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import checkout_checks as checkout
 from checkout_checks import checks, workspace
@@ -1789,6 +1793,54 @@ class EditorOutcome(unittest.TestCase):
 
     def test_exact_one_current_role_result(self):
         self.assertEqual(self.verify([self.announced, self.outcome]), self.outcome)
+        root, seal, before, after, engine = self.editor_import_fixture()
+        with patch.object(workspace.source_rights, "registered_source", return_value=seal), \
+                patch.object(workspace.source_rights, "inventory_id", return_value=seal["privateSources"]), \
+                patch.object(workspace, "idle") as idle:
+            for _ in range(2):
+                for key, body in after.items():
+                    self.assertEqual((root / key).read_bytes(), before[key])
+                    (root / key).write_bytes(body)
+                self.assertEqual(workspace.restore_editor_import(root, seal, engine),
+                                 {key: hashlib.sha256(body).hexdigest() for key, body in after.items()})
+            self.assertEqual(idle.call_count, 2)
+        for key in after:
+            self.assertEqual((root / key).read_bytes(), before[key])
+        self.assertEqual(self.verify([self.announced, self.outcome]), self.outcome)
+
+    def editor_import_fixture(self):
+        root = self.project.parent
+        source = TemporaryDirectory()
+        self.addCleanup(source.cleanup)
+        origin = Path(source.name).resolve()
+        git = ["/usr/bin/git", "-C", str(origin), "--no-lazy-fetch", "--no-replace-objects"]
+        env = dict(PATH=os.defpath, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_ALLOW_PROTOCOL="")
+        subprocess.run([*git, "init", "--quiet"], env=env, check=True)
+        engine = "6000.7.1f1 (d6f3d73be958)"
+        before = {key: b"sealed Unity input\n" for key in workspace.EDITOR_IMPORT_WRITES}
+        after = {key: b"reviewed Unity import\n" for key in before}
+        before[workspace.PROJECT_VERSION] = (root / workspace.PROJECT_VERSION).read_bytes()
+        digest = lambda body: hashlib.sha256(body).hexdigest()
+        pairs = {key: [digest(before[key]), digest(body)] for key, body in after.items()}
+        case = dict(engine=engine, projectVersion=digest(before[workspace.PROJECT_VERSION]), changes=pairs)
+        before[workspace.STAGE_IMPORTS] = json.dumps(
+            dict(schema=1, cases={"stage": {}}, editorTests={"editmode": case})).encode()
+        for key, body in before.items():
+            for directory in (root, origin):
+                path = directory / key
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+        subprocess.run([*git, "add", "--", "Crossing"], env=env, check=True)
+        subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Import contract"],
+                       env=env, check=True)
+        revision = subprocess.check_output([*git, "rev-parse", "HEAD"], env=env, text=True).strip()
+        seal = dict(sourceCheckout=dict(path=str(origin)), revision=revision, executables=[],
+                    owner="fixture-owner", path=str(root),
+                    privateSources=digest(b"reviewed rights"),
+                    files={key: digest(body) for key, body in before.items()})
+        return root, seal, before, after, engine
 
     def test_refuses_missing_duplicate_wrong_role_or_stale_result(self):
         wrong = deepcopy(self.outcome)
@@ -1802,3 +1854,55 @@ class EditorOutcome(unittest.TestCase):
         self.xml.write_text(self.xml.read_text().replace('testcasecount="3"', 'testcasecount="4"'))
         with self.assertRaisesRegex(ValueError, "count"):
             self.verify([self.announced, self.outcome])
+        root, seal, before, after, engine = self.editor_import_fixture()
+        key = sorted(after)[0]
+        with patch.object(workspace.source_rights, "registered_source", return_value=seal), \
+                patch.object(workspace.source_rights, "inventory_id", return_value=seal["privateSources"]), \
+                patch.object(workspace, "idle"):
+            for fault in ("unreviewed bytes", "partial import", "wrong engine"):
+                invalid = dict(after)
+                if fault == "unreviewed bytes":
+                    invalid[key] += b"unreviewed"
+                elif fault == "partial import":
+                    invalid[key] = before[key]
+                for path, body in invalid.items():
+                    (root / path).write_bytes(body)
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "Unreviewed Editor import"):
+                    workspace.restore_editor_import(root, seal, "foreign engine" if fault == "wrong engine" else engine)
+                self.assertEqual({path: (root / path).read_bytes() for path in invalid}, invalid)
+            read_blob = workspace._committed_import_blob
+            other = sorted(after)[-1]
+            registered = dict(seal, owner="wrong-owner")
+            with patch.object(workspace.source_rights, "registered_source", return_value=registered), \
+                    self.assertRaisesRegex(ValueError, "source registration"):
+                workspace.restore_editor_import(root, seal, engine)
+            self.assertEqual({path: (root / path).read_bytes() for path in after}, after)
+            with patch.object(workspace, "_committed_import_blob", side_effect=lambda source, path, **kwargs:
+                              b"wrong preimage" if path == other else read_blob(source, path, **kwargs)), \
+                    self.assertRaisesRegex(ValueError, "preimage does not match"):
+                workspace.restore_editor_import(root, seal, engine)
+            self.assertEqual({path: (root / path).read_bytes() for path in after}, after)
+            def missing_preimage(source, path, **kwargs):
+                if path == other:
+                    raise ValueError("Missing committed import input")
+                return read_blob(source, path, **kwargs)
+
+            with patch.object(workspace, "_committed_import_blob", side_effect=missing_preimage), \
+                    self.assertRaisesRegex(ValueError, "Missing committed import input"):
+                workspace.restore_editor_import(root, seal, engine)
+            self.assertEqual({path: (root / path).read_bytes() for path in after}, after)
+            replace = workspace.os.replace
+
+            def interrupt_second(source, target):
+                if target == root / other:
+                    raise KeyboardInterrupt
+                replace(source, target)
+
+            with patch.object(workspace.os, "replace", side_effect=interrupt_second), \
+                    self.assertRaises(KeyboardInterrupt):
+                workspace.restore_editor_import(root, seal, engine)
+            self.assertEqual({path: (root / path).read_bytes() for path in after}, after)
+            self.assertFalse(list(root.rglob(".crossing-editor-*")))
+            workspace.restore_editor_import(root, seal, engine)
+            self.assertEqual({path: (root / path).read_bytes() for path in after},
+                             {path: before[path] for path in after})
