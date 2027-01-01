@@ -540,6 +540,13 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(self.invoke("state")["geometry_holds"], [])
         self.assertEqual(self.invoke("inspect")["geometry"], {"component":"Pass"})
 
+        verdict = 1
+        malformed, code = cli["main"](self.options("compare", "--force"))
+        self.assertEqual(code, 1)
+        self.assertEqual(malformed["states"]["component"], "hold")
+        self.assertIn("Invalid Atlas geometry verdict", malformed["results"][0]["error"])
+        self.assertNotIn("component", malformed["reuse"])
+
     def test_focus_cannot_promote_an_unreviewed_or_stale_revision(self):
         revision = self.invoke("state")["revision"]
         brief = self.root/"focus.json"

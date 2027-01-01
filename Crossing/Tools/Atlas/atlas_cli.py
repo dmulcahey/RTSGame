@@ -297,8 +297,10 @@ def run(task):
         if spec['type'] in ('compare','preflight'):
             [verdict] = ledger.run_files(out, ['preflight.json'])
             screen = ledger.parse(verdict.read_text())
-            result['geometry'] = screen['status']
-            if spec['type']=='preflight' and screen['status'].lower()!='pass':
+            geometry = screen.get('status')
+            ledger.require(geometry in ('Pass', 'Hold', 'Unverified'), 'Invalid Atlas geometry verdict')
+            result['geometry'] = geometry
+            if spec['type']=='preflight' and geometry!='Pass':
                 raise ValueError('Correct evaluated geometry before export')
         proof, review = run_evidence(root, spec, folder)
         result['evidence'] = ledger.hashes(folder, proof)
