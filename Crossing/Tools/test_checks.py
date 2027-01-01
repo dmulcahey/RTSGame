@@ -466,6 +466,9 @@ class Dispatch(unittest.TestCase):
     def test_read_the_live_selectors(self):
         self.assertEqual(self.choose("targeted", "A"), ["A"])
         self.assertEqual(self.choose("targeted", "cap:network"), ["A", "B"])
+        # Admission orders selected guards. It never adds an unselected one.
+        guarded = {**self.items, "Tools/test_generate_semantic_adapters.py": {"provider": "python"}}
+        self.assertEqual(checks.select(checks.options(["targeted", "A"]), {}, guarded), ["A"])
         for args in (("targeted",), ("targeted", "CROSSING_A"), ("targeted", "A", "A"), ("targeted", "cap:absent"),
                      ("targeted", "MISSING"), ("targeted", "A", "cap:network")):
             with self.assertRaises(ValueError):
@@ -1752,13 +1755,16 @@ while not (Path(root) / other).is_file():
         # Keep the launcher coupled to the existing owners, not copies of
         # the rules. A fixture costs one local batch and no actual SDK or host.
         scale = "Tools/test_scale.py"
+        # A stale generated-helper fingerprint once failed only after gameplay launched.
+        adapters = "Tools/test_generate_semantic_adapters.py"
         guards = ["ROSTER_SCHEMA", "SCRATCH", "ACTOR_COLUMNS", "ROSTER_LIFETIME", "WATCH_READBACK",
                   "ACTIVE_SCALE", "SCENARIO_LIMITS"]
         suites = ["SCENARIOS", *guards, "B"]
-        selected = ["SCENARIOS", "Tools/test_fixture.py", *guards, scale, "catalogue", "B"]
+        selected = ["SCENARIOS", "Tools/test_fixture.py", *guards, scale, adapters, "catalogue", "B"]
         build = dict(source={"fixture": "input"}, outputs={"Checks.dll": "dll"})
         inventory = {**self.items, **{k: dict(provider="managed") for k in ["SCENARIOS", *guards]},
-                     scale: dict(provider="python"), "catalogue": dict(provider="control")}
+                     scale: dict(provider="python"), adapters: dict(provider="python"),
+                     "catalogue": dict(provider="control")}
         plan = dict(selected=selected, assembly="fixture", build=checks.build_id(build), inventory=inventory)
         real_execute = checks.execute
         project = self.root / "checkout/Crossing"
@@ -1766,10 +1772,11 @@ while not (Path(root) / other).is_file():
         provider_path.parent.mkdir(parents=True)
         provider_path.write_text("# inert provider\n")
         (project / scale).write_text("# inert scale fixture\n")
+        (project / adapters).write_text("# inert adapter fixture\n")
         catalogue = project / "Rules/RidgeScale.json"
         catalogue.parent.mkdir()
         catalogue.write_text("{}")
-        for bad in (*guards, scale, "catalogue", None):
+        for bad in (*guards, scale, adapters, "catalogue", None):
             out = self.root / str(bad)
             folder = out / "suites"
             attempted = []
@@ -1803,6 +1810,8 @@ while not (Path(root) / other).is_file():
                     with patch.object(checks.isolation, "slot") as slot:
                         checks.admission(job, job.log.parent)
                         slot.assert_called_once_with("managed", 2700, project=checks.PROJECT.parent)
+                if job.name == adapters:
+                    self.assertEqual(job.resource, "light")
                 attempted.append(job.name)
                 job.log.touch()
                 return [(job.name, int(job.name == bad), job.log, dict(queue_s=1, run_s=2), None)]
@@ -1819,7 +1828,7 @@ while not (Path(root) / other).is_file():
                 result = checks.runner.read(out / "results.json")
                 summary = checks.runner.read(out / "summary.json")
                 receipt = checks.runner.read(folder / "receipt.json")
-                phase = {*guards, scale, "catalogue"}
+                phase = {*guards, scale, adapters, "catalogue"}
                 self.assertCountEqual(attempted[:len(phase)], phase)
                 self.assertCountEqual(attempted, phase if bad else selected)
                 self.assertEqual(list(result), [k for k in selected if k in attempted])

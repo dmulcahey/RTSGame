@@ -44,8 +44,11 @@ PROJECT_TESTS = {"Tools/test_scale.py"}
 MANAGED_TESTS = PROJECT_TESTS | {"Tools/test_compile.py"}
 # Only promote selected checks. Keep the actual guards with their owners,
 # including the whole scale module that scans stack allocations in production.
+# The semantic adapter check proves generated preparation helpers match their
+# pinned sources. A stale fingerprint there invalidates gameplay preparation.
 ADMISSION = MANAGED_TESTS | {
-    "catalogue", "Tools/test_active_scale.py", "Tools/test_multiplayer.py",
+    "catalogue", "Tools/test_generate_semantic_adapters.py",
+    "Tools/test_active_scale.py", "Tools/test_multiplayer.py",
     "Tools/test_workspace_lifecycle.py", "Tools/test_isolation_lifecycle.py",
     "ROSTER_SCHEMA", "SCRATCH", "ACTOR_COLUMNS", "ROSTER_LIFETIME",
     "EVENT_BATCH", "PUBLICATION", "WORLD_PUBLICATION", "WATCH_READBACK",
