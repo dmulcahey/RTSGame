@@ -8,7 +8,7 @@ using Object = UnityEngine.Object;
 
 namespace Crossing.Editor
 {
-    // VerifyReference checks the ordinary format. Verify also requires packed format support.
+    // Verify exercises the ordinary format and the packed comparison when the target admits it.
     // Readback waits are confined to this isolated correctness check.
     public static class RiverMirrorFormatTests
     {
@@ -752,7 +752,12 @@ namespace Crossing.Editor
         public static void Verify()
         {
             RequireMetal();
-            var depth = VerifyTarget(false, GraphicsFormat.None);
+            var depth = VerifyReferenceTarget();
+            if (!CheckPackedCapability())
+            {
+                Debug.Log("RIVER VERIFY packed rendering unavailable: production target refused admission.");
+                return;
+            }
             VerifyTarget(true, depth);
             Debug.Log("RIVER VERIFY passed control, packed, mip refresh, recovery and stale-mip rejection.");
         }
@@ -763,8 +768,14 @@ namespace Crossing.Editor
         public static void VerifyReference()
         {
             RequireMetal();
-            VerifyTarget(false, GraphicsFormat.None);
+            VerifyReferenceTarget();
+        }
+
+        private static GraphicsFormat VerifyReferenceTarget()
+        {
+            var depth = VerifyTarget(false, GraphicsFormat.None);
             Debug.Log("RIVER VERIFY reference passed FP16 range, resize, mip refresh and fractional filtering.");
+            return depth;
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -773,6 +784,11 @@ namespace Crossing.Editor
         public static void VerifyPackedCapability()
         {
             RequireMetal();
+            CheckPackedCapability();
+        }
+
+        private static bool CheckPackedCapability()
+        {
             const GraphicsFormat format = GraphicsFormat.B10G11R11_UFloatPack32;
             const GraphicsFormatUsage required = GraphicsFormatUsage.Render | GraphicsFormatUsage.Sample |
                 GraphicsFormatUsage.Linear | GraphicsFormatUsage.Blend;
@@ -790,12 +806,14 @@ namespace Crossing.Editor
                 Require(admitted && target.graphicsFormat == format && !target.IsCreated(),
                     "Packed capability guard accepted unsupported or substituted storage.");
                 Debug.Log("RIVER PACKED CAPABILITY admitted the exact uncreated format.");
+                return true;
             }
             catch (NotSupportedException refusal) when (!admitted)
             {
                 Require(refusal.Message == $"River comparison disqualified {format}: missing={missing}, combined={combined}.",
                     "Packed capability guard refused for a different reason.");
                 Debug.Log($"RIVER PACKED CAPABILITY refused {format}: missing={missing}, combined={combined}.");
+                return false;
             }
             finally
             {
