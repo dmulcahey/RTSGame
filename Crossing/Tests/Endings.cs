@@ -96,6 +96,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private const string EndingCaseFamily="DuelChecks.Endings.";
+
         private static void PrepareLastCoast(Duel d,int seat,int alloy)
         {
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Endings admission");
@@ -294,6 +296,14 @@ namespace Crossing
             return branch;
         }
 
+        private static void ObserveEnding(string leaf,DuelView view)
+        {
+            var outcome=view.Outcome;
+            Scenario.ObserveOutcome(leaf,new { Finish=outcome.Finish.ToString(),
+                Winner=outcome.Finish==RidgeFinish.Victory ? (int?)outcome.Seat : null,
+                view.DeadPosition, view.Tick },casePrefix:"RIDGE_ROLES."+EndingCaseFamily);
+        }
+
         private static void SharedDead(Duel match, string name)
         {
             int due = match.Tick + 1;
@@ -332,6 +342,7 @@ namespace Crossing
             Until(d,walk+2,()=>d.View(seat).Residents.Length==0,"Last passenger never evacuated");
             Require(d.Winner < 0 && Actor(d, seat, hand).Cargo == 7 &&
                 d.View(seat).Residents.Length == 0, "Valid evacuation, identity or cargo lost");
+            ObserveEnding(leaf,d.View(seat));
             Console.WriteLine($"PASS Ending {leaf}");
         }
 
@@ -414,6 +425,7 @@ namespace Crossing
                 Require(d.Winner < 0, "Stopping a loaded boat forfeited the last receipt");
                 Order(d, seat, Maneuver.Gather, boat, node);
                 Require(d.HarvestSample(boat).Receiver==dock,"Final load did not reserve the fitted berth");
+                ObserveEnding($"{leaf}/loading",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/loading");
             }
             int returnTicks=Voyage(d,seat,boat,berth);
@@ -424,6 +436,7 @@ namespace Crossing
                 SharedDead(lost,"last receiver lost with cargo at sea");
                 Require(Actor(lost,seat,boat).Cargo==1 && lost.View(seat).Stock==0,
                     "Lost receiver paid a stranded load");
+                ObserveEnding($"{leaf}/lost-dock",lost.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/lost-dock");
             }
             using var gameplay=Scenario.TimedGameplay(d,leaf+"/retained-dock");
@@ -432,6 +445,7 @@ namespace Crossing
             Require(paid.Winner==RidgeOutcome.Draw && paid.DeadPosition && paid.Stock==1 && paid.Delivered==1 &&
                 Actor(d,seat,boat).Cargo==0 && At(Actor(d,seat,boat),berth) &&
                 ShelterPacket(d,1-seat).DeadPosition,"Ending must follow one physical ore credit");
+            ObserveEnding($"{leaf}/retained-dock",paid);
             Console.WriteLine($"PASS Ending {leaf}/retained-dock");
         }
 
@@ -489,6 +503,7 @@ namespace Crossing
                 Until(d, 15 * Duel.Rate, () => d.View(seat).EventSerial > 0, "Last ship never fired on dry ground");
                 Require(d.Winner < 0 && ShelterPacket(d, seat).Events.Any(e => e.Source == cutter && e.Target == depot),
                     "Legal shore broadside was not reported");
+                ObserveEnding($"{leaf}/ship-v-land",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/ship-v-land");
             }
 
@@ -505,6 +520,7 @@ namespace Crossing
                 Until(d, 15 * Duel.Rate, () => d.View(seat).EventSerial > 0, "Last boat evaded the shore battery");
                 Require(ShelterPacket(d, 1 - seat).Events.Any(e => e.Source == tower && e.Target == ferry),
                     "Shore battery never fired");
+                ObserveEnding($"{leaf}/shore-v-boat",d.View(1-seat));
                 Console.WriteLine($"PASS Ending {leaf}/shore-v-boat");
             }
 
@@ -516,6 +532,7 @@ namespace Crossing
                 d.Step();
                 Require(d.Winner<0 && ShelterPacket(d,seat).Events.Any(e=>e.Source==cutter && e.Target==ferry && e.Damage>0),
                     "The original 36 m placement did not report its immediate legal broadside");
+                ObserveEnding($"{leaf}/broadside-immediate",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/broadside-immediate");
             }
 
@@ -547,6 +564,7 @@ namespace Crossing
                 Until(d,Voyage(d,seat,cutter,broadside.Exit),()=>d.View(seat).EventSerial>0,"Last broadside never fired");
                 Require(ShelterPacket(d, seat).Events.Any(e => e.Source == cutter && e.Target == ferry),
                     "Missing ship engagement");
+                ObserveEnding($"{leaf}/broadside",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/broadside");
             }
 
@@ -569,6 +587,7 @@ namespace Crossing
                 March(d,seat,cutter,witness);
                 Until(d,10*Duel.Rate,()=>d.View(seat).EventSerial>0,"Stock short gun did not reach its legal shot");
                 Require(ShelterPacket(d,seat).Events.Any(e=>e.Source==cutter && e.Target==ferry),"Missing stock short gun shot");
+                ObserveEnding($"{leaf}/short-gun",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/short-gun");
             }
 
@@ -583,6 +602,7 @@ namespace Crossing
             using(Scenario.TimedGameplay(d,leaf+"/short-gun-separated"))
             {
                 SharedDead(d,"short gun cannot reach across minimum hull separation");
+                ObserveEnding($"{leaf}/short-gun-separated",d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}/short-gun-separated");
             }
         }
@@ -654,6 +674,7 @@ namespace Crossing
             bool Hit() => ShelterPacket(game,seat).Events.Any(e=>e.Tick>turned.Tick && e.Source==cutter &&
                 e.Target==dock && e.Damage>0);
             Until(game,game.Config.Period(Hull.Cutter)+1,Hit,"Recovered Cutter did not hit the exposed arm");
+            ObserveEnding(leaf,game.View(seat));
             Console.WriteLine($"PASS Ending {leaf}");
         }
 
@@ -678,6 +699,7 @@ namespace Crossing
             using(Scenario.TimedGameplay(blocked,denial))
             {
                 SharedDead(blocked,"target pier excludes all firing positions");
+                ObserveEnding(denial,blocked.View(seat));
                 Console.WriteLine($"PASS Ending {denial}");
             }
 
@@ -692,6 +714,7 @@ namespace Crossing
                 Require(ordinary.Winner<0 && ShelterPacket(ordinary,seat).Events.Any(e=>
                     e.Source==ordinaryShip && e.Target==ordinaryDock && e.Damage>0),
                     "The stock 20 m pier shot must keep the match open");
+                ObserveEnding(stock,ordinary.View(seat));
                 Console.WriteLine($"PASS Ending {stock}");
             }
 
@@ -718,6 +741,7 @@ namespace Crossing
                     "Cutter never reached the exposed berth");
                 bool Hit() => ShelterPacket(d,seat).Events.Any(e=>e.Tick>turned && e.Source==cutter && e.Target==dock && e.Damage>0);
                 Until(d, d.Config.Period(Hull.Cutter)+1, Hit, "Pier never entered reach");
+                ObserveEnding(leaf,d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}");
             }
         }
@@ -886,6 +910,7 @@ namespace Crossing
                 if(offset!=0)
                 {
                     SharedDead(d,"one millimetre beyond the last legal shot");
+                    ObserveEnding(leaf,d.View(seat));
                     Console.WriteLine($"PASS Ending {leaf}");
                     continue;
                 }
@@ -898,6 +923,7 @@ namespace Crossing
                 Require(observed.Units.Any(c=>c.Id==clinic) &&
                     observed.Events.Any(e=>e.Source==ship && e.Target==clinic && e.Damage>0 &&
                         (e.TX,e.TY)==(x.FaceX,x.FaceY)),"Clinic was hidden or the shot missed its legal face");
+                ObserveEnding(leaf,observed);
                 Console.WriteLine($"PASS Ending {leaf}");
             }
         }
@@ -935,6 +961,7 @@ namespace Crossing
             Require(live.Winner < 0 && live.Stock == 0 && Actor(d, seat, dock).Queued == 0 &&
                 live.Units.Count(c => c.Seat == seat && c.Kind == Hull.Cutter) == 1,
                 "Reopened launch or distant opposing pier ignored");
+            ObserveEnding(leaf,live);
             Console.WriteLine($"PASS Ending {leaf}");
         }
 
@@ -954,6 +981,7 @@ namespace Crossing
                 if(!paid)
                 {
                     SharedDead(d,"one alloy short of the last legal purchase");
+                    ObserveEnding(leaf,d.View(seat));
                     Console.WriteLine($"PASS Ending {leaf}");
                     continue;
                 }
@@ -970,6 +998,7 @@ namespace Crossing
                 var last = ShelterPacket(d, seat);
                 Require(last.Winner < 0 && last.Stock == 0 && last.Rare == 0 && Own(d, seat, Hull.Heavy).Health > 0,
                     "The earned Heavy did not launch on its original budget");
+                ObserveEnding(leaf,last);
                 Console.WriteLine($"PASS Ending {leaf}");
             }
         }
@@ -998,6 +1027,7 @@ namespace Crossing
                     "Stranded salvage confused with an attainable load");
                 if(!crew)
                 {
+                    ObserveEnding(leaf,wreck);
                     Console.WriteLine($"PASS Ending {leaf}");
                     continue;
                 }
@@ -1007,6 +1037,7 @@ namespace Crossing
                 Require(paid.Winner < 0 && paid.Stock == paid.Salvaged && paid.Delivered == 0 &&
                     paid.Salvaged + paid.Wrecks.Single().Amount == wreck.Wrecks.Single().Amount,
                     "The last salvaged load changed the material budget");
+                ObserveEnding(leaf,paid);
                 Console.WriteLine($"PASS Ending {leaf}");
             }
         }
@@ -1038,6 +1069,7 @@ namespace Crossing
                 rival ??= SeatPacket(hidden);
                 Require(owner.SequenceEqual(SeatPacket(visible)) && rival.SequenceEqual(SeatPacket(hidden)),
                     "Watch rate changed a final private packet");
+                ObserveEnding(leaf,visible);
                 Console.WriteLine($"PASS Ending {leaf}");
             }
             var next = Scenario.Watch(west, cfg, RidgeMap.Generate(615,seat!=0), 0);
@@ -1046,6 +1078,7 @@ namespace Crossing
             Require(next.Winner < 0 && next.Tick == 0 && !initial.DeadPosition && initial.EventSerial == 0 &&
                 initial.Units.All(c => !RidgeStats.Marine(c.Kind)) && next.Advance(100000) == 3 && next.Winner < 0,
                 "New Watch match inherited result, events or fleet");
+            ObserveEnding($"LastObserver/seat-{seat}/fresh",next.Display(seat));
             Console.WriteLine($"PASS Ending LastObserver/seat-{seat}/fresh");
         }
 
@@ -1124,6 +1157,7 @@ namespace Crossing
                 d.Step();
                 Require(d.Winner == 1 && d.Tick == start.Tick && !d.View(1).DeadPosition,
                     "A pending round delayed surrender");
+                ObserveEnding(leaf,d.View(1));
                 Console.WriteLine($"PASS Ending {leaf}");
                 return;
             }
@@ -1137,6 +1171,7 @@ namespace Crossing
                         view.Winner == 0 && end.Damage > 0 && end.Lethal),
                     $"Last round failed to settle seat {seat} on {end.Phase} at {end.Tick}");
             }
+            ObserveEnding(leaf,d.View(0));
             Console.WriteLine($"PASS Ending {leaf}");
         }
 
@@ -1157,6 +1192,7 @@ namespace Crossing
                 Advance(d,cfg.Duration(Hull.Thimble)+cfg.DeployTicks);
                 Require(d.Winner<0 && Own(d,seat,Hull.Thimble).Health>0 &&
                     d.View(seat).Stock==0,"The last paid surveyor never left HQ");
+                ObserveEnding($"PaidLastSurveyor/seat-{seat}",d.View(seat));
                 Console.WriteLine($"PASS Ending PaidLastSurveyor/seat-{seat}");
             }
 
@@ -1181,6 +1217,7 @@ namespace Crossing
                 Require(!d.Apply(seat,new Directive(Maneuver.Operate,hq,(int)FieldOp.Recover)),
                     "Spent surveyor returned after loss");
                 SharedDead(d,"spent reserve with no other crew");
+                ObserveEnding($"ReserveLastSurveyor/seat-{seat}",d.View(seat));
                 Console.WriteLine($"PASS Ending ReserveLastSurveyor/seat-{seat}");
             }
         }
@@ -1200,6 +1237,7 @@ namespace Crossing
                 Require(rival.Winner<0 && rival.Units.All(c=>c.Id!=ship),"Opponent saw the lone boat");
                 SharedDead(d,$"isolated {kind} on bank {seat}");
                 Require(ShelterPacket(d,1-seat).Units.All(c=>c.Id!=ship),"Dead position exposed the boat");
+                ObserveEnding(leaf,d.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}");
             }
 
@@ -1210,6 +1248,7 @@ namespace Crossing
             using(Scenario.TimedGameplay(exhausted,spent))
             {
                 SharedDead(exhausted,"spent sea with dry renewal");
+                ObserveEnding(spent,exhausted.View(seat));
                 Console.WriteLine($"PASS Ending {spent}");
             }
 
@@ -1229,6 +1268,7 @@ namespace Crossing
                     !ShelterPacket(open,1-seat).DeadPosition &&
                     ShelterPacket(open,1-seat).Units.All(c=>c.Id!=ship),
                     "Reachable shore shot drew or disclosed the Cutter");
+                ObserveEnding(leaf,open.View(seat));
                 Console.WriteLine($"PASS Ending {leaf}");
             }
 
@@ -1244,6 +1284,7 @@ namespace Crossing
             {
                 SharedDead(closed,$"isolated Cutter on bank {seat}");
                 Require(ShelterPacket(closed,1-seat).Units.All(c=>c.Id!=cutter),"Dead position exposed the boat");
+                ObserveEnding(cutterLeaf,closed.View(seat));
                 Console.WriteLine($"PASS Ending {cutterLeaf}");
             }
         }
@@ -1251,7 +1292,7 @@ namespace Crossing
         internal static System.Collections.Generic.IEnumerable<Checks.Family> EndingFamilies()
         {
             static Checks.Family Case(string leaf,Action run) =>
-                Checks.Family.Probe(run,$"DuelChecks.Endings.{leaf}");
+                Checks.Family.Probe(run,EndingCaseFamily+leaf);
             yield return Case("LastGuardRound.Hit",()=>LastGuardRound(miss:false));
             yield return Case("LastGuardRound.Miss",()=>LastGuardRound(miss:true));
             yield return Case("LastGuardRound.Concede",()=>LastGuardRound(miss:false,concede:true));

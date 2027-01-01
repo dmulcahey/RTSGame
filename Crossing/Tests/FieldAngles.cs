@@ -17,14 +17,16 @@ namespace Crossing
             // deposit draw. Keep the first restore cold. Each later load
             // validates that ground and replays its own opening and occupants.
             RidgeMap? openingTerrain=null;
-            void Run(int seat,string mode,string variant,Action<Duel,FieldAngleInputs> check)
+            void Run(int seat,string mode,string variant,Func<Duel,FieldAngleInputs,object> check)
             {
                 string key=FieldAngleRecipe(seat,mode);
                 var (game,inputs)=Scenario.Situation.Load<FieldAngleInputs>(key,startGameplay:false,
                     openingTerrain:openingTerrain);
                 openingTerrain??=game.CheckpointTerrain.DepositGround();
                 string predicate=$"FieldAngles/{variant}/seat-{seat}";
-                using(Scenario.TimedGameplay(game,predicate)) check(game,inputs);
+                object facts;
+                using(Scenario.TimedGameplay(game,predicate)) facts=check(game,inputs);
+                Scenario.ObserveOutcome(predicate,facts,casePrefix:"RIDGE_SCENARIOS.DuelChecks.FieldAngles");
                 Console.WriteLine($"PASS {predicate}");
             }
 
@@ -197,7 +199,7 @@ namespace Crossing
             return game.SpanFixture(seat,kind,span,dx,dy,ore);
         }
 
-        private static void FaceHit(Duel d,FieldAngleInputs input,int dx,int dy,int sector,bool zero)
+        private static object FaceHit(Duel d,FieldAngleInputs input,int dx,int dy,int sector,bool zero)
         {
             int seat=input.Seat, other=1-seat;
             int dir=dx==0 && dy==0 ? 1 : seat==0 ? 1 : -1;
@@ -215,14 +217,18 @@ namespace Crossing
             int expected=(raw*pct+50)/100;
             int instant=d.Config.Shot(Hull.Heavy,Hull.Patrol,d.Config.Damage(Hull.Heavy));
             int launch=d.Tick;
+            int instantDamage=0,guardHealthLost=0;
             foreach(int view in new[]{seat,other})
             {
                 var v=ShelterPacket(d,view);
-                Require(v.Events.Count(e=>e.Tick==launch && e.Source==h && e.Target==g &&
-                    e.Phase==RidgeEventPhase.Instant && e.Damage==instant)==1 &&
-                    v.Units.Single(c=>c.Id==g).Health==guardHP-instant &&
+                var returnFire=v.Events.Where(e=>e.Tick==launch && e.Source==h && e.Target==g &&
+                    e.Phase==RidgeEventPhase.Instant && e.Damage==instant).ToArray();
+                int guardHealth=v.Units.Single(c=>c.Id==g).Health;
+                Require(returnFire.Length==1 && guardHealth==guardHP-instant &&
                     v.Units.Single(c=>c.Id==h).Health==initial.Health,
                     "Heavy return or Guard launch damage mismatch");
+                instantDamage=returnFire[0].Damage;
+                guardHealthLost=guardHP-guardHealth;
             }
             var hit=CompleteGuardStrike(d,other,g,h);
             Require((sector==0 || (sector>0?expected<raw:expected>raw)) && (expected==0)==zero &&
@@ -236,9 +242,16 @@ namespace Crossing
                 Require(GuardTrace(v,g,h).Equals(hit) && v.Units.Single(c=>c.Id==h).Health==initial.Health-expected,
                     "Guard travel, impact or HP mismatch");
             }
+            return new
+            {
+                Seat=seat, DX=dx, DY=dy, RawDamage=raw, ExpectedDamage=expected,
+                InstantDamage=instantDamage, GuardHealthLost=guardHealthLost, LaunchTick=launch,
+                HitTick=hit.Tick, hit.Damage, HeavyHealthLost=initial.Health-Actor(d,seat,h).Health,
+                Outcome=hit.Outcome.ToString(), hit.Lethal
+            };
         }
 
-        private static void FaceOnMove(Duel d,FieldAngleInputs input)
+        private static object FaceOnMove(Duel d,FieldAngleInputs input)
         {
             int seat=input.Seat, dir=seat==0 ? 1 : -1, h=input.First, g=input.Second;
             var p=Actor(d,seat,h);
@@ -255,10 +268,14 @@ namespace Crossing
             d.Step();
             int raw=d.Config.Shot(Hull.Patrol,Hull.Heavy,d.Config.Damage(Hull.Patrol));
             int expected=(raw*(100-d.Config[GridField("frontalGuard")])+50)/100;
-            Require(Actor(d,seat,h).Health==p.Health,"Moving armour took damage before contact");
+            int beforeHit=p.Health-Actor(d,seat,h).Health;
+            Require(beforeHit==0,"Moving armour took damage before contact");
             var hit=CompleteGuardStrike(d,1-seat,g,h);
-            Require(hit.Damage==expected && Actor(d,seat,h).Health==p.Health-expected,
+            int lost=p.Health-Actor(d,seat,h).Health;
+            Require(hit.Damage==expected && lost==expected,
                 "Motion did not turn the armour towards travel");
+            return new { Seat=seat, Travel=(u.X-p.X)*dir, DamageBeforeHit=beforeHit,
+                ExpectedDamage=expected, hit.Damage, HeavyHealthLost=lost };
         }
 
         private static (int High,int Low,int Y) FieldAngleCrestLine(Duel d,int seat,int span,int? crest=null)
@@ -293,28 +310,40 @@ namespace Crossing
             throw new InvalidOperationException($"Missing {(crest==null ? "slope" : "crest "+crest)} control at {span} mm for seat {seat} on {map.Code}");
         }
 
-        private static void CrestSight(Duel d,FieldAngleInputs input)
+        private static object CrestSight(Duel d,FieldAngleInputs input)
         {
             int seat=input.Seat, dir=seat==0 ? -1 : 1;
             var map=d.View(seat).Layout;
+            var forward=new List<bool>();
+            var reverse=new List<bool>();
             foreach(var (span,kind) in new[]{(20000,-1),(24000,0),(30000,1)})
             {
                 var (x,tx,y)=FieldAngleCrestLine(d,seat,span,kind);
-                Require(map.FireLine(x,y,tx,y)==(kind<0) && map.FireLine(tx,y,x,y)==(kind<0),
+                bool ahead=map.FireLine(x,y,tx,y), back=map.FireLine(tx,y,x,y);
+                Require(ahead==(kind<0) && back==(kind<0),
                     $"600 mm ray on {map.Code}, {x} to {tx} at {y}, crest class {kind}");
+                forward.Add(ahead);
+                reverse.Add(back);
             }
             int hi=input.First, lo=input.Second;
             Order(d,seat,Maneuver.Stance,hi,(int)FirePolicy.Hold);
             Order(d,1-seat,Maneuver.Stance,lo,(int)FirePolicy.Hold);
             d.Step();
+            bool higherSeesLower=ShelterPacket(d,seat).Units.Any(c=>c.Id==lo);
+            bool lowerSeesHigher=ShelterPacket(d,1-seat).Units.Any(c=>c.Id==hi);
             Require(d.Config.Fog && d.Config.Sight(Hull.Patrol)<20000 && d.Config.Range(Hull.Patrol)<20000 &&
-                ShelterPacket(d,seat).Units.Any(c=>c.Id==lo) && !ShelterPacket(d,1-seat).Units.Any(c=>c.Id==hi) &&
-                !d.Apply(1-seat,new Directive(Maneuver.Attack,lo,hi)),
+                higherSeesLower && !lowerSeesHigher,
+                $"Seat {seat} failed asymmetric observation at a legal 20 m slope transect");
+            bool lowerAcceptedShot=d.Apply(1-seat,new Directive(Maneuver.Attack,lo,hi));
+            Require(!lowerAcceptedShot,
                 $"Seat {seat} failed asymmetric observation at a legal 20 m slope transect");
             Order(d,seat,Maneuver.Attack,hi,lo);
             d.Step();
-            Require(d.View(seat).Events.Length==0 && (input.X-Actor(d,seat,hi).X)*dir>0,
+            int events=d.View(seat).Events.Length, approach=(input.X-Actor(d,seat,hi).X)*dir;
+            Require(events==0 && approach>0,
                 "An uphill sight advantage must start an approach without granting weapon range");
+            return new { Seat=seat, Forward=forward, Reverse=reverse, HigherSeesLower=higherSeesLower,
+                LowerSeesHigher=lowerSeesHigher, LowerAcceptedShot=lowerAcceptedShot, Approach=approach, Events=events };
         }
     }
 }

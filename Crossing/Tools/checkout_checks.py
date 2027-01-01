@@ -14,7 +14,12 @@ import time
 
 import checks
 from feature_evidence import (FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
-                              ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES)
+                              ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
+                              STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
+                              ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
+                              FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
+                              WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
+                              LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case)
 import editor_pipeline
 import scenario
 import workspace
@@ -232,55 +237,6 @@ def migrated_case_bindings(catalogue, provider):
 
 TACTICAL_ROOT = "case:public/RIDGE_ROLES/DuelChecks.TacticalIntegration"
 TACTICAL_GROUP = "RIDGE_ROLES.DuelChecks.TacticalTargets"
-FOCUS_GAMEPLAY_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
-FIELD_ANGLES = "RIDGE_SCENARIOS.DuelChecks.FieldAngles"
-FIELD_ANGLE_VARIANTS = (*(f"signed-{sign}-{edge}" for sign in ("negative", "positive")
-                          for edge in ("front-edge", "front-near", "rear-near", "rear-edge")),
-                        "zero-heading", "front", "rear", "coincident-zero-heading", "moving", "crest")
-FIELD_ANGLE_SPANS = {(FOCUS_GAMEPLAY_ROOT, predicate): (predicate,)
-                     for seat in (0, 1) for variant in FIELD_ANGLE_VARIANTS
-                     for predicate in (f"FieldAngles/{variant}/seat-{seat}",)}
-REACH_OWNER = "DuelChecks.ReachChecks"
-REACH_ROOT = f"case:public/REACH/{REACH_OWNER}"
-WORKS_RECOVERY = "REACH.DuelChecks.WorksRecoveryEdges"
-WORKS_RECOVERY_SPANS = {(REACH_ROOT, predicate): (predicate,)
-                        for axis in ("normal", "reversed") for seat in (0, 1) for phase in ("before", "after")
-                        for predicate in (f"WorksRecoveryEdges/{axis}/seat-{seat}/{phase}",)}
-DOCTRINE = re.compile(r"RIDGE_SCENARIOS\.DuelChecks\.CheckAllDoctrines\.Seat([01])\.Doctrine([12])")
-DOCTRINE_PAYMENT = "purchase-refund-and-funded-study"
-DOCTRINE_COMPLETION = "completion-and-next-paid-work"
-DOCTRINE_CREDIT = "guard-credit"
-DOCTRINE_LAB_LOSS = "completed-upgrade-survives-loss"
-
-
-def doctrine_spans(seat, branch):
-    phases_by_mode = {}
-    if branch == 1:
-        phases_by_mode["casualty"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION)
-    phases_by_mode["intact"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION, DOCTRINE_CREDIT, DOCTRINE_LAB_LOSS)
-    return {(FOCUS_GAMEPLAY_ROOT, f"CheckAllDoctrines/doctrine-{branch}-{mode}/seat-{seat}"):
-            tuple(f"{mode}-{phase}" for phase in phases)
-            for mode, phases in phases_by_mode.items()}
-
-
-DOCTRINE_SPANS = {f"RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat{seat}.Doctrine{branch}":
-                  doctrine_spans(seat, branch) for seat in (0, 1) for branch in (1, 2)}
-LIVE_OPENING = re.compile(r"REACH\.DuelChecks\.ReachChecks\.LiveOpening\.([01])\.(FarShore|Custodians)")
-# LiveOpening restores the post-cancellation cut at tick 2 and checks the
-# next controller decision at 1 + the edited 15-tick planning interval.
-LIVE_OPENING_CUT_TICK = 2
-LIVE_OPENING_DECISION_TICK = 1 + 15
-LIVE_OPENING_MODES = ("unchanged", "hidden", "scouted", "fog off")
-
-
-def live_opening_spans(seat, faction):
-    return {(REACH_ROOT, f"LiveOpening/seat-{seat}/{faction}/{mode.replace(' ', '-')}"):
-            tuple(f"investment-{phase}-{seat}-{faction}-{mode}" for phase in ("exposure", "decision"))
-            for mode in LIVE_OPENING_MODES}
-
-
-LIVE_OPENING_SPANS = {f"REACH.{REACH_OWNER}.LiveOpening.{seat}.{faction}": live_opening_spans(seat, faction)
-                      for seat in (0, 1) for faction in ("FarShore", "Custodians")}
 LAND_ADMISSION = "SCENARIOS.DuelChecks.ActorStateChecks.LandAdmission"
 ACTOR_STATE_ROOT = "case:public/SCENARIOS/DuelChecks.ActorStateChecks"
 LAND_EVACUATION = (ACTOR_STATE_ROOT, "SavedActorAdmissionChecks/shelter-evacuate")
@@ -319,105 +275,17 @@ TACTICAL_TARGETS = {"TacticalTargets/" + pred: (TACTICAL_GROUP + suffix, span, o
 TACTICAL_SPANS = {(TACTICAL_ROOT, pred): (span,) for pred, (_, span, _) in TACTICAL_TARGETS.items() if span}
 
 
-STANDING_PREFIX = "RIDGE_SCENARIOS.DuelChecks.StandingChecks."
-
-
-def standing_contracts():
-    for seat in (0, 1):
-        yield (f"ServiceSight/seat-{seat}", f"ServiceSight.{seat}", (),
-               f"ServiceSight seat-{seat}: armed contact recalled scout, two distinct service warnings")
-        for kind in ("repair", "ammunition"):
-            yield (f"ServiceCompetition-{kind}/seat-{seat}", f"ServiceCompetition.{kind.capitalize()}.{seat}", (),
-                   f"ServiceCompetition-{kind} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release")
-            yield (f"ServiceDemand-{kind}/seat-{seat}", f"ServiceDemand.{kind.capitalize()}.{seat}", (),
-                   f"ServiceDemand-{kind} seat-{seat}: shared roster, sixteen warnings and budget refusals")
-    yield ("paid-recruitment-replacement", "PaidRecruitmentReplacement",
-           ("standing-paid-recruitment", "standing-paid-replacement"),
-           "paid-recruitment-replacement: private standing orders, one reserve-aware debit, replayed recruitment and paid casualty replacement")
-    yield ("StandingDefence", "StandingDefence", (),
-           "StandingDefence: armed-only and free aim, hold with explicit target, and scout withdrawal")
-    yield ("unsafe-trip", "UnsafeTrip", ("standing-unsafe-trip",),
-           "unsafe-trip: safe paid receiver, legal direct override, unsafe hold and unchanged loaded retry")
-    for mode in ("assigned", "reversed"):
-        yield (f"surveyed-threat-{mode}", f"SurveyedThreat{mode.capitalize()}", ("standing-surveyed-threat",),
-               f"surveyed-threat-{mode}: visible rare deposit did not bypass the unsafe corridor")
-    yield ("unknown-and-loaded-carrier", "UnknownAndLoadedCarrier", ("standing-unknown-and-loaded-carrier",),
-           "unknown-and-loaded-carrier: hidden rare refused, lawful pickup, stop preserved cargo, delivery and manual override")
-    yield ("service-reserve-override", "ServiceReserveOverride", ("standing-service-reserve-override",),
-           "service-reserve-override: one paid automatic repair, second held at reserve and manual debit")
-
-
-STANDING_CONTRACTS = {STANDING_PREFIX + suffix: ((FOCUS_GAMEPLAY_ROOT, f"StandingChecks/{predicate}"), spans,
-                                                  f"PASS Standing {outcome}")
-                      for predicate, suffix, spans, outcome in standing_contracts()}
-STANDING_SELECTORS = {key: selector for selector, (key, _, _) in STANDING_CONTRACTS.items()}
-STANDING_DIRECT = {key: selector for selector, (key, spans, _) in STANDING_CONTRACTS.items() if not spans}
-
-
-ENDINGS_ROOT = "case:public/RIDGE_ROLES/DuelChecks.Endings"
-ENDINGS_PREFIX = "RIDGE_ROLES.DuelChecks.Endings."
-
-
-def ending_contracts():
-    for phase in ("hit", "miss", "concede"):
-        name = f"LastGuardRound/{phase}"
-        yield "LastGuardRound." + phase.capitalize(), name, name, True
-    for seat in (0, 1):
-        def spans(family, cases, *, ticket=None):
-            branch = f"{family}/seat-{seat}"
-            for suffix, owner, short in cases:
-                name = branch + suffix
-                yield ticket or f"{family}.{seat}", name, branch + owner, short
-
-        for family in ("PaidLastSurveyor", "ReserveLastSurveyor"):
-            yield from spans(family, (("", "", False),), ticket=f"Surveyors.{seat}")
-        vessel = f"IsolatedVessels.{seat}"
-        yield from spans("IsolatedVessel", (("/Ferry", "/Ferry", True), ("/Skimmer", "/Skimmer", True)), ticket=vessel)
-        yield from spans("SpentSea", (("", "", True),), ticket=vessel)
-        if seat == 0:
-            yield vessel, "CutterWithReachableHQ/seat-0", "IsolatedVessel/seat-0/Cutter", True
-        yield from spans("IsolatedVessel", (("/Cutter", "/Cutter", True),), ticket=vessel)
-        yield from spans("LastPassengers", (("", "", True),))
-        yield from spans("LastDelivery", (("/loading", "/retained-dock", False),
-                                          ("/lost-dock", "/lost-dock", False),
-                                          ("/retained-dock", "/retained-dock", False)))
-        yield from spans("LastGuns", (("/ship-v-land", "/ship-v-land", False),
-                                      ("/shore-v-boat", "/shore-v-boat", False),
-                                      ("/broadside-immediate", "/broadside", False),
-                                      ("/broadside", "/broadside", False),
-                                      ("/short-gun", "/broadside", False),
-                                      ("/short-gun-separated", "/broadside", False)))
-        yield from spans("LastFacade", (("/1-mm", "/1-mm", False), ("/0-mm", "/0-mm", False)))
-        yield from spans("LastPier", (("/20000", "/20000", False),
-                                      ("/20000-stock", "/20000", False),
-                                      ("/24000-hidden", "/24000", False),
-                                      ("/24000", "/24000", False)))
-        yield from spans("LastLaunch", (("", "", False),))
-        yield from spans("LastStudy", (("/unpaid", "/unpaid", True), ("/paid", "/paid", False)))
-        yield from spans("LastSalvage", (("/no-crew", "/no-crew", True), ("/crew", "/crew", False)))
-        yield from spans("LastObserver", tuple((f"/rate-{rate}", "", True) for rate in (10, 37, 80)) +
-                         (("/fresh", "", True),))
-        yield from spans("RecoveryEdges", (("", "", False),), ticket="RecoveryEdges")
-        yield from spans("TerminalVolley", tuple((f"/{mode}", f"/{mode}", True)
-                                               for mode in ("simultaneous", "one-short", "complete")),
-                         ticket="TerminalVolley")
-    for phase in ("dawn", "clear"):
-        yield "LastWatch", f"LastWatch/{phase}", f"LastWatch/{phase}", True
-
-
-ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS = {}, {}, {}
-for ticket, span, predicate, short in ending_contracts():
-    selector, leaf = ENDINGS_PREFIX + ticket, (ENDINGS_ROOT, predicate)
-    ENDINGS_SPANS.setdefault(selector, []).append(span)
-    ENDINGS_OWNERS.setdefault(selector, {}).setdefault(leaf, []).append(span)
-    ENDINGS_BINDINGS[leaf] = selector, short
+STANDING_CONTRACTS = {STANDING_PREFIX + suffix: ((FOCUS_GAMEPLAY_ROOT, f"StandingChecks/{predicate}"), spans)
+                      for predicate, suffix, spans in standing_contracts()}
+STANDING_SELECTORS = {key: selector for selector, (key, _) in STANDING_CONTRACTS.items()}
+STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACTS.items() if not spans}
 
 
 def shared_span_owners(selector):
     if selector in ENDINGS_OWNERS:
         return ENDINGS_OWNERS[selector]
     if selector in STANDING_CONTRACTS:
-        key, spans, _ = STANDING_CONTRACTS[selector]
+        key, spans = STANDING_CONTRACTS[selector]
         return {key: spans} if spans else {}
     if selector == FIELD_ANGLES:
         return FIELD_ANGLE_SPANS
@@ -1239,13 +1107,13 @@ def verify_idle_visits(lines):
 
 
 def verify_reviewed_probe_outcomes(path, selector, expected=None):
-    if selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES:
+    if (selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
+            or selector in STANDING_CONTRACTS or selector in ENDINGS_SPANS
+            or observed_span_case(selector)):
         require_case_result(path, selector, expected)
         return
     suffix = selector.partition(".")[2]
     denial = re.fullmatch(r"DuelChecks\.FactionDenial\.(Normal|Fast)\.([01])", suffix)
-    opening = LIVE_OPENING.fullmatch(selector)
-    doctrine = DOCTRINE.fullmatch(selector)
     if denial:
         prefix = ("PASS denial ", "PASS DuelChecks.FactionDenial.")
         expected = []
@@ -1262,44 +1130,6 @@ def verify_reviewed_probe_outcomes(path, selector, expected=None):
     elif selector == LAND_ADMISSION:
         prefix = ("RECORDED DuelChecks.ActorStateChecks.",)
         expected = (re.escape("RECORDED DuelChecks.ActorStateChecks.LandAdmission 1 verified, 1 staged"),)
-    elif selector == FIELD_ANGLES:
-        prefix = ("PASS FieldAngles/", "PASS mirrored front and rear inclusive edges")
-        expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in FIELD_ANGLE_SPANS)
-        expected += (re.escape("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
-                               "Guard travel, zero hull damage, movement, crest, observed elevation and level fire"),)
-    elif selector in STANDING_CONTRACTS:
-        prefix = ("PASS Standing ",)
-        expected = (re.escape(STANDING_CONTRACTS[selector][2]),)
-    elif selector in ENDINGS_SPANS:
-        prefix = ("PASS Ending ",)
-        expected = tuple(re.escape(f"PASS Ending {name}") for name in ENDINGS_SPANS[selector])
-    elif selector == WORKS_RECOVERY:
-        prefix = ("PASS WorksRecoveryEdges/", "PASS both banks and factions:")
-        expected = tuple(re.escape(f"PASS {predicate}") for _, predicate in WORKS_RECOVERY_SPANS)
-        expected += (re.escape("PASS both banks and factions: unseen refusal, legal site hit, sponsor destroyed just "
-                               "before or after recovery, cancellation refund, funded retry and last command loss"),)
-    elif doctrine:
-        seat, branch = doctrine.groups()
-        prefix = ("PASS seat ", "PASS progression ")
-        expected = (re.escape(f"PASS progression {seat} branch={branch}, actual work, cancellation, rank and siege."),)
-        if branch == "1":
-            expected = (rf"PASS seat {seat}: rebuilt lab (?P<old>[1-9][0-9]*) to (?!(?P=old),)[1-9][0-9]*, "
-                        r"rejected stale commands, resumed parallel work at quoted price", *expected)
-    elif opening:
-        seat, faction = opening.groups()
-        prefix = ("PASS Seat ",)
-        expected = []
-        for mode in LIVE_OPENING_MODES:
-            observed = mode in ("scouted", "fog off")
-            if mode != "hidden":
-                state = r"phase=Seating builder=0 quote=0"
-            elif faction == "FarShore":
-                state = r"phase=Moving builder=0 quote=0"
-            else:
-                # C# checks exact effective WorksBuildPrice and assigned worker.
-                state = r"phase=Seating builder=[1-9][0-9]* quote=[0-9]+"
-            expected.append(f"PASS Seat {seat} {faction} live investment {mode} "
-                            f"tick={LIVE_OPENING_DECISION_TICK} observed={observed} {state}")
     elif selector in REVIEWED_DUE_OUTCOMES:
         if selector == "DUE_WORK.IdleDueWork":
             verify_idle_visits(path.read_text().splitlines())
@@ -1494,7 +1324,7 @@ def verify_partition_transitions(selector, owners, by_name):
                 require_span(span, minimum=2, accepted=2 + facing, rejected=0, stable_rows=True)
         return
     if selector in STANDING_CONTRACTS:
-        _, names, _ = STANDING_CONTRACTS[selector]
+        _, names = STANDING_CONTRACTS[selector]
         spans = [by_name[name] for name in names]
         outcome = selector.removeprefix(STANDING_PREFIX)
         if outcome == "PaidRecruitmentReplacement":

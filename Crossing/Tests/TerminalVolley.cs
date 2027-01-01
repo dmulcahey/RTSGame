@@ -230,6 +230,7 @@ namespace Crossing
                         Require(!d.Apply(seat,new Directive(Maneuver.Concede)) && d.Winner==expected,
                             "A late command changed a terminal result");
                     }
+                    ObserveEnding(leaf,d.View(seat));
                     Console.WriteLine($"PASS Ending {leaf}");
                 }
             }

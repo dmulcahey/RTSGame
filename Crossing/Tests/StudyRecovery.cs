@@ -8,7 +8,7 @@ namespace Crossing
     {
         // Call at the casualty branch of RidgeStandardChecks.Progression,
         // after the real workers have met both delivery thresholds.
-        private static void RebuildStudy(Duel d,int seat,(int X,int Y) lot,int builder,int old,int branch)
+        private static object RebuildStudy(Duel d,int seat,(int X,int Y) lot,int builder,int old,int branch)
         {
             var c=d.Config;
             var first=d.View(seat);
@@ -17,11 +17,14 @@ namespace Crossing
             Until(d,4*c.Duration(Hull.Depot),()=>d.View(seat).Units.Any(u=>u.Kind==Hull.Depot &&
                 u.Seat==seat && At(u,lot) && u.BuildTicks==0),"lost site could not be rebuilt");
             var lab=Own(d,seat,Hull.Depot);
-            Require(lab.Id!=old && d.View(seat).Stock==first.Stock-c.Price(Hull.Depot) &&
-                !d.Apply(seat,new Directive(Maneuver.Research,old,branch)),"old laboratory reused or charged twice");
+            Require(lab.Id!=old && d.View(seat).Stock==first.Stock-c.Price(Hull.Depot),
+                "old laboratory reused or charged twice");
+            bool staleStudyAccepted=d.Apply(seat,new Directive(Maneuver.Research,old,branch));
+            Require(!staleStudyAccepted,"old laboratory reused or charged twice");
             Order(d,seat,Maneuver.Research,lab.Id,branch);
             Order(d,seat,Maneuver.Train,hq,(int)Hull.Worker);
-            Require(!d.Apply(seat,new Directive(Maneuver.CancelResearch,old)) &&
+            bool staleCancelAccepted=d.Apply(seat,new Directive(Maneuver.CancelResearch,old));
+            Require(!staleCancelAccepted &&
                 d.View(seat).ResearchTicks==c.ProjectTicks(branch),"destroyed site retained control or progress");
             int alloy=first.Stock-c.Price(Hull.Depot)-c.Price(Hull.Worker)-c.ProjectAlloy(branch);
             int rare=first.Rare-c.RareCost(Hull.Depot)-c.RareCost(Hull.Worker)-c.ProjectRare(branch);
@@ -38,10 +41,19 @@ namespace Crossing
                 d.View(1-seat).Doctrine==0 && !d.Apply(seat,new Directive(Maneuver.Research,lab.Id,3-branch)),
                 "priority, payment, branch or privacy changed on reconstruction");
             Advance(d,c.Duration(Hull.Worker));
-            Require(Actor(d,seat,hq).Queued==0 && d.View(seat).Stock==alloy &&
-                d.View(seat).Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker)==
-                first.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker)+1,"training did not resume once");
+            var final=d.View(seat);
+            int workers=final.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker);
+            int workersBefore=first.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker);
+            Require(Actor(d,seat,hq).Queued==0 && final.Stock==alloy && workers==workersBefore+1,
+                "training did not resume once");
             Console.WriteLine($"PASS seat {seat}: rebuilt lab {old} to {lab.Id}, rejected stale commands, resumed parallel work at quoted price");
+            return new
+            {
+                Seat=seat, Branch=branch, OldLab=old, NewLab=lab.Id,
+                StaleStudyAccepted=staleStudyAccepted, StaleCancelAccepted=staleCancelAccepted,
+                v.Doctrine, final.Stock, ExpectedStock=alloy, v.Rare, ExpectedRare=rare,
+                Workers=workers, WorkersBefore=workersBefore
+            };
         }
     }
 }

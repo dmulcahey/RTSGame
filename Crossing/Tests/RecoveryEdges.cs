@@ -159,6 +159,7 @@ namespace Crossing
                     "Final delivery must pay once at default processing and leave the seam empty");
                 Order(d, seat, Maneuver.Concede, 0);
                 Require(d.Winner == 1 - seat && !View().DeadPosition, "Player resolution lost to a draw");
+                ObserveEnding(leaf,View());
                 Console.WriteLine($"PASS Ending {leaf}");
             }
             Console.WriteLine("PASS both banks: last study refund, grid recovery, housed final load, empty return and concession");

@@ -196,6 +196,11 @@ namespace Crossing
             else
                 Require(k.Phase == SitePhase.Seating && k.Builder == 0 && !k.Independent && k.Quote == 0,
                     label + " chose a risky commitment");
+            Scenario.ObserveOutcome($"LiveOpening/seat-{seat}/{inputs.Faction}/{mode.Replace(' ', '-')}", new
+            {
+                Seat = seat, Faction = inputs.Faction.ToString(), Tick = d.Tick, Observed = observed,
+                Phase = k.Phase.ToString(), k.Builder, k.Quote
+            }, casePrefix: $"REACH.DuelChecks.ReachChecks.LiveOpening.{seat}.{inputs.Faction}");
             Console.WriteLine($"PASS {label} tick={d.Tick} observed={observed} phase={k.Phase} builder={k.Builder} quote={k.Quote}");
         }
     }

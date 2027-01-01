@@ -1118,6 +1118,8 @@ namespace Crossing
             var siege=new Directive(Maneuver.Research,id,3);
             var stop=new Directive(Maneuver.CancelResearch,id);
             string mode=casualty ? "casualty" : "intact";
+            string predicate=$"CheckAllDoctrines/doctrine-{branch}-{mode}/seat-{seat}";
+            string casePrefix=$"RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat{seat}.Doctrine{branch}";
             var funded=d.View(seat);
             using(Scenario.TimedGameplay(d,mode+"-purchase-refund-and-funded-study"))
             {
@@ -1146,18 +1148,24 @@ namespace Crossing
                     "double cancellation, duplicate or missing refund");
                 Advance(d,59);
             }
-            if(casualty) d.StrikeSite(id);
-            using(Scenario.TimedGameplay(d,mode+"-completion-and-next-paid-work"))
+            if(casualty)
             {
-                d.Step();
-                if(casualty)
+                d.StrikeSite(id);
+                object recovery;
+                using(Scenario.TimedGameplay(d,mode+"-completion-and-next-paid-work"))
                 {
+                    d.Step();
                     Require(d.View(seat).Research==0 && d.View(seat).Doctrine==0 &&
                         d.View(seat).Stock==funded.Stock-cfg.ProjectAlloy(branch) && !d.Apply(seat,stop),
                         "destroyed study completed or refunded");
-                    RebuildStudy(d,seat,lab,builder,id,branch);
-                    return;
+                    recovery=RebuildStudy(d,seat,lab,builder,id,branch);
                 }
+                Scenario.ObserveOutcome(predicate,recovery,casePrefix:casePrefix);
+                return;
+            }
+            using(Scenario.TimedGameplay(d,mode+"-completion-and-next-paid-work"))
+            {
+                d.Step();
                 Require(d.View(seat).Doctrine==branch && !d.Apply(seat,new Directive(Maneuver.Research,id,3-branch)) &&
                     !d.Apply(seat,heavy) && d.Apply(seat,siege),"permanent branch or siege eligibility");
                 if(seat==0) Require(branch==1 ? d.MarchSpeed(worker)>initial : d.ShotStrength(h)>gun,"Far Shore effect");
@@ -1216,14 +1224,21 @@ namespace Crossing
             var lane=OpenStrip(field,creditRange,Clearance,anchor:field.Pad(view.HomePad),accept:Fits);
             d.StageReach(patrol,lane);
             EarnGuardCredit(d,seat,mode+"-guard-credit",patrol);
-            Require(d.View(seat).Units.Any(c=>c.Kind==Hull.Patrol && c.Veteran==1),"guard veteran did not advance");
+            var creditedGuard=d.View(seat).Units.FirstOrDefault(c=>c.Kind==Hull.Patrol && c.Veteran==1);
+            Require(creditedGuard!=null,"guard veteran did not advance");
             d.StrikeSite(id);
             using(Scenario.TimedGameplay(d,mode+"-completed-upgrade-survives-loss"))
                 d.Step();
-            Require(d.View(seat).Siege && d.View(seat).Doctrine==branch,"upgrade lost with lab");
+            var completed=d.View(seat);
+            Require(completed.Siege && completed.Doctrine==branch,"upgrade lost with lab");
             var fresh=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg).View(seat);
             Require(fresh.Research==0 && !fresh.Siege && fresh.Doctrine==0 && fresh.Delivered==0 &&
                 fresh.Units.All(c=>c.Veteran==0),"fresh match inherited upgrades");
+            Scenario.ObserveOutcome(predicate,new
+            {
+                Seat=seat, Branch=branch, completed.Doctrine, completed.Siege, GuardVeteran=creditedGuard!.Veteran,
+                FreshDoctrine=fresh.Doctrine, FreshSiege=fresh.Siege
+            },casePrefix:casePrefix);
             Console.WriteLine($"PASS progression {seat} branch={branch}, actual work, cancellation, rank and siege.");
         }
         // Commission the active depot with an ordinary paid order.

@@ -100,6 +100,7 @@ namespace Crossing
                         v.Events.Length==2 && v.Events.All(e=>e.Tick==dawn && e.Source>0 && e.Damage>0),
                         "Dawn did not immediately restore valid mutual fire");
                 }
+                ObserveEnding(dawnLeaf,d.View(0));
                 Console.WriteLine($"PASS Ending {dawnLeaf}");
             }
             var (dry,clear)=Scenario.Situation.Load<LastWatchInputs>("ending-last-watch-clear",startGameplay:false,
@@ -109,6 +110,7 @@ namespace Crossing
             {
                 Advance(dry,3);
                 Require(dry.View(0).EventSerial==2 && dry.Winner<0,"Disabled cycle kept night sight");
+                ObserveEnding(clearLeaf,dry.View(0));
                 Console.WriteLine($"PASS Ending {clearLeaf}");
             }
             Console.WriteLine("PASS darkness alone cannot force a draw, both guns wait for sight, both fire at dawn, clear preset ignores cycle");

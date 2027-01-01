@@ -2054,6 +2054,42 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reported live timing"):
             measure(direct, "GuardLane/friendly")
 
+    def verify_typed_probe_controls(self, log, selector, rows, altered):
+        diagnostics = "PASS original wording for a reviewed probe\n"
+        original_assertions = []
+        self.write_probe(log, selector, rows, diagnostics)
+        checkout.verify_reviewed_probe_outcomes(log, selector)
+        checkout.scenario.case_log(log, assertions=original_assertions)
+        self.assertEqual(len(original_assertions), 1)
+        for prose in ("PASS changed cosmetic diagnostic\n", ""):
+            with self.subTest(prose=prose):
+                self.write_probe(log, selector, rows, prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                assertions = []
+                checkout.scenario.case_log(log, assertions=assertions)
+                self.assertEqual(assertions, original_assertions)
+
+        name, facts = rows[0]
+        invalid = {
+            "missing": rows[1:],
+            "duplicate": rows + rows[:1],
+            "wrong name": [(name + "-unexpected", facts), *rows[1:]],
+            "wrong facts": altered,
+            "reordered": [rows[1], rows[0], *rows[2:]],
+        }
+        for issue, changed in invalid.items():
+            with self.subTest(issue=issue):
+                self.write_probe(log, selector, changed, diagnostics)
+                with self.assertRaises(ValueError):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        self.write_probe(log, selector, rows, diagnostics, source=selector + ".Previous")
+        with self.assertRaises(ValueError):
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+        self.write_probe(log, selector, rows, diagnostics, metrics=False)
+        with self.assertRaises(ValueError):
+            checkout.verify_reviewed_probe_outcomes(log, selector)
+
     def test_field_angles_and_live_opening_require_current_exact_spans_and_outcomes(self):
         log = self.folder / "probe.log"
         angles = "RIDGE_SCENARIOS.DuelChecks.FieldAngles"
@@ -2086,39 +2122,58 @@ class Dispatch(unittest.TestCase):
         angle_variants = [f"signed-{side}-{edge}" for side in ("negative", "positive")
                           for edge in ("front-edge", "front-near", "rear-near", "rear-edge")]
         angle_variants += ["zero-heading", "front", "rear", "coincident-zero-heading", "moving", "crest"]
-        angle_spans = []
+        angle_spans, angle_observations = [], []
         for seat in (0, 1):
             for variant in angle_variants:
                 name = f"FieldAngles/{variant}/seat-{seat}"
                 if variant == "crest":
                     angle_spans.append(span(name, 2, 3, 1))
+                    facts = dict(Seat=seat, Forward=[True, False, False], Reverse=[True, False, False],
+                                 HigherSeesLower=True, LowerSeesHigher=False, LowerAcceptedShot=False,
+                                 Approach=50, Events=0)
                 elif variant == "moving":
                     angle_spans.append(span(name, 5, 4, 4))
+                    facts = dict(Seat=seat, Travel=50, DamageBeforeHit=0, ExpectedDamage=80,
+                                 Damage=80, HeavyHealthLost=80)
                 else:
                     angle_spans.append(span(name, 3, 2 if variant.endswith("zero-heading") else 3))
-        angle_lines = [f"PASS {row['Name']}" for row in angle_spans]
-        angle_lines.append("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, "
-                           "Guard travel, zero hull damage, movement, crest, observed elevation and level fire")
+                    # Independent witnesses for the inclusive signed front and rear axes.
+                    offsets = {"front-edge": (2000, 80), "front-near": (1999, 100),
+                               "rear-near": (-1999, 100), "rear-edge": (-2000, 115)}
+                    if variant.startswith("signed-"):
+                        _, side, edge = variant.split("-", 2)
+                        dx, damage = offsets[edge]
+                        dy = -2000 if side == "negative" else 2000
+                    else:
+                        dx, damage = {"front": (2000, 80), "rear": (-2000, 115), "zero-heading": (0, 80),
+                                      "coincident-zero-heading": (0, 0)}[variant]
+                        dy = 0
+                    facts = dict(Seat=seat, DX=dx, DY=dy, RawDamage=100 if damage else 1,
+                                 ExpectedDamage=damage, InstantDamage=24, GuardHealthLost=24, LaunchTick=1,
+                                 HitTick=3, Damage=damage, HeavyHealthLost=damage,
+                                 Outcome="Hull" if damage else "ZeroHull", Lethal=False)
+                angle_observations.append((name, facts))
 
-        opening_spans = []
-        for mode, adjusts in (("unchanged", 1), ("hidden", 2), ("scouted", 2), ("fog off", 3)):
+        opening_spans, opening_observations = [], []
+        for mode, adjusts, observed, builder, price in (
+                ("unchanged", 1, False, 0, 0), ("hidden", 2, False, 29, 260),
+                ("scouted", 2, True, 0, 0), ("fog off", 3, True, 0, 0)):
             opening_spans.append(span(f"investment-exposure-1-Custodians-{mode}", 14, adjusts))
             opening_spans.append(span(f"investment-decision-1-Custodians-{mode}", 0, 2))
-        opening_lines = [
-            "PASS Seat 1 Custodians live investment unchanged tick=16 observed=False phase=Seating builder=0 quote=0",
-            "PASS Seat 1 Custodians live investment hidden tick=16 observed=False phase=Seating builder=29 quote=270",
-            "PASS Seat 1 Custodians live investment scouted tick=16 observed=True phase=Seating builder=0 quote=0",
-            "PASS Seat 1 Custodians live investment fog off tick=16 observed=True phase=Seating builder=0 quote=0",
-        ]
-        for selector, spans, lines, count in (
-                (angles, angle_spans, angle_lines, 28), (reach, opening_spans, opening_lines, 4)):
+            name = f"LiveOpening/seat-1/Custodians/{mode.replace(' ', '-')}"
+            facts = dict(Seat=1, Faction="Custodians", Tick=16, Observed=observed,
+                         Phase="Seating", Builder=builder, Quote=price)
+            opening_observations.append((name, facts))
+        angle_name, angle_facts = angle_observations[0]
+        wrong_angles = [(angle_name, dict(angle_facts, Damage=angle_facts["Damage"] + 1)), *angle_observations[1:]]
+        opening_name, opening_facts = opening_observations[2]
+        wrong_opening = [*opening_observations[:2], (opening_name, dict(opening_facts, Observed=False)),
+                         opening_observations[3]]
+        for selector, spans, observations, wrong, count in (
+                (angles, angle_spans, angle_observations, wrong_angles, 28),
+                (reach, opening_spans, opening_observations, wrong_opening, 4)):
             with self.subTest(selector=selector):
-                log.write_text("\n".join(lines))
-                checkout.verify_reviewed_probe_outcomes(log, selector)
-                for changed in (lines[:-1], lines + lines[:1], [lines[1], lines[0], *lines[2:]]):
-                    log.write_text("\n".join(changed))
-                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                self.verify_typed_probe_controls(log, selector, observations, wrong)
                 self.assertEqual(measure(selector, spans)["shortDirectCovered"], count)
                 self.assertEqual(measure(selector, spans, "reused")["shortDirectCovered"], 0)
                 self.assertEqual(measure(selector, spans, case_id=selector + ".Previous")["shortDirectCovered"], 0)
@@ -2131,10 +2186,6 @@ class Dispatch(unittest.TestCase):
             measure(angles, [dict(angle_spans[0], RejectedOrders=1), *angle_spans[1:]])
         with self.assertRaisesRegex(ValueError, "controller decision"):
             measure(reach, [opening_spans[0], dict(opening_spans[1], AcceptedOrders=0), *opening_spans[2:]])
-        log.write_text("\n".join(opening_lines).replace("scouted tick=16 observed=True", "scouted tick=16 observed=False"))
-        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-            checkout.verify_reviewed_probe_outcomes(log, reach)
-
 
     def test_works_recovery_and_doctrine_keep_original_outcomes_and_time_each_arm_once(self):
         log = self.folder / "recovery.log"
@@ -2159,26 +2210,42 @@ class Dispatch(unittest.TestCase):
 
         works_spans = [span(name, 100, 6, 6) if name.endswith("/before") else span(name, 68, 4, 5)
                        for name in predicates]
-        works_lines = [f"PASS {predicate}" for predicate in predicates]
-        works_lines.append("PASS both banks and factions: unseen refusal, legal site hit, sponsor destroyed just "
-                           "before or after recovery, cancellation refund, funded retry and last command loss")
+        works_observations = []
+        for name in predicates:
+            _, axis, arm, phase = name.split("/")
+            seat = int(arm.removeprefix("seat-"))
+            reversed_map, before = axis == "reversed", phase == "before"
+            faction = "Custodians" if reversed_map == (seat == 0) else "FarShore"
+            works_observations.append((name, dict(
+                Seat=seat, Reversed=reversed_map, Before=before, Faction=faction,
+                UnseenPhase="None", UnseenAttackAccepted=False, HitPhase="Disabled", HitHealth=0,
+                RoundsSpent=1, ProgressLeft=1, StockBefore=500, RecoveryPrice=65, DebitedStock=435,
+                RefundedStock=500 if before else None, RetryStock=435 if before else None,
+                LostSponsor=True, BackupPresent=True, RecoveredOnline=True, RecoveredHealth=50,
+                OriginalHealth=50, RecoveredRack=10, OriginalRack=10, RecoveredRadial=15,
+                OriginalRadial=15, RecoveredStock=435, Winner=1 - seat)))
         doctrine_spans = [span("casualty-purchase-refund-and-funded-study", 60, 12, 4, 1),
                           span("casualty-completion-and-next-paid-work", 460, 4, 4),
                           span("intact-purchase-refund-and-funded-study", 60, 12, 4, 1),
                           span("intact-completion-and-next-paid-work", 500, 2, 2),
                           span("intact-guard-credit", 3, 0, 0),
                           span("intact-completed-upgrade-survives-loss", 1, 0, 0)]
-        doctrine_lines = ["PASS seat 0: rebuilt lab 15 to 18, rejected stale commands, resumed parallel work at quoted price",
-                          "PASS progression 0 branch=1, actual work, cancellation, rank and siege."]
-        for selector, spans, lines, count in (
-                (works, works_spans, works_lines, 8), (doctrine, doctrine_spans, doctrine_lines, 2)):
+        doctrine_observations = [
+            ("CheckAllDoctrines/doctrine-1-casualty/seat-0",
+             dict(Seat=0, Branch=1, OldLab=15, NewLab=18, StaleStudyAccepted=False, StaleCancelAccepted=False,
+                  Doctrine=1, Stock=100, ExpectedStock=100, Rare=10, ExpectedRare=10, Workers=6, WorkersBefore=5)),
+            ("CheckAllDoctrines/doctrine-1-intact/seat-0",
+             dict(Seat=0, Branch=1, Doctrine=1, Siege=True, GuardVeteran=1, FreshDoctrine=0, FreshSiege=False)),
+        ]
+        works_name, works_facts = works_observations[0]
+        wrong_works = [(works_name, dict(works_facts, RefundedStock=499)), *works_observations[1:]]
+        doctrine_name, doctrine_facts = doctrine_observations[0]
+        wrong_doctrine = [(doctrine_name, dict(doctrine_facts, NewLab=15)), doctrine_observations[1]]
+        for selector, spans, observations, wrong, count in (
+                (works, works_spans, works_observations, wrong_works, 8),
+                (doctrine, doctrine_spans, doctrine_observations, wrong_doctrine, 2)):
             with self.subTest(selector=selector):
-                log.write_text("\n".join(lines))
-                checkout.verify_reviewed_probe_outcomes(log, selector)
-                for changed in (lines[1:], lines + lines[:1]):
-                    log.write_text("\n".join(changed))
-                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-                        checkout.verify_reviewed_probe_outcomes(log, selector)
+                self.verify_typed_probe_controls(log, selector, observations, wrong)
                 coverage = measure(selector, spans)
                 self.assertEqual((coverage["covered"], coverage["setupTicks"], coverage["liveTicks"]),
                                  (count, 20, sum(row["LiveTicks"] for row in spans)))
@@ -2191,10 +2258,6 @@ class Dispatch(unittest.TestCase):
             measure(works, [span(predicates[0], 67, 6, 6), *works_spans[1:]])
         with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
             measure(doctrine, [dict(doctrine_spans[0], HeldSteps=0), *doctrine_spans[1:]])
-        log.write_text("\n".join(doctrine_lines).replace("15 to 18", "15 to 15"))
-        with self.assertRaisesRegex(ValueError, "original probe outcomes"):
-            checkout.verify_reviewed_probe_outcomes(log, doctrine)
-
 
     def test_standing_cases_keep_direct_assertions_and_require_current_order_transitions(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -2210,17 +2273,23 @@ class Dispatch(unittest.TestCase):
         live = prefix + "PaidRecruitmentReplacement"
         log = self.folder / "standing.log"
         outcomes = {
-            direct: "PASS Standing ServiceSight seat-0: armed contact recalled scout, two distinct service warnings",
-            live: ("PASS Standing paid-recruitment-replacement: private standing orders, one reserve-aware debit, "
-                   "replayed recruitment and paid casualty replacement"),
+            direct: ("StandingChecks/ServiceSight/seat-0", dict(Seat=0, Warnings=2, Scout=12, State="Returning")),
+            live: ("StandingChecks/paid-recruitment-replacement",
+                   dict(RecruitDebit=90, TotalDebit=180, Price=90, Queued=1, Maintain=0)),
         }
-        for selector, witness in outcomes.items():
-            log.write_text(witness)
-            checkout.verify_reviewed_probe_outcomes(log, selector)
-            for other in ("", witness + "\n" + witness, "PASS Standing different outcome"):
-                log.write_text(other)
-                with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+        for selector, (name, facts) in outcomes.items():
+            witness = (name, facts)
+            for prose in ("PASS Standing useful diagnostic\n", "Updated diagnostics\n", ""):
+                self.write_probe(log, selector, [witness], prose)
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+            for other in ([], [witness, witness], [(name + "-unexpected", facts)]):
+                self.write_probe(log, selector, other, "PASS Standing useful diagnostic\n")
+                with self.assertRaisesRegex(ValueError, "observations|Invalid scenario observation"):
                     checkout.verify_reviewed_probe_outcomes(log, selector)
+            changed = dict(facts, Warnings=1) if selector == direct else dict(facts, TotalDebit=90)
+            self.write_probe(log, selector, [(name, changed)])
+            with self.assertRaisesRegex(ValueError, "Invalid Warnings observation|changed standing outcomes"):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
 
         def span(name, ticks, accepted, rejected):
             return dict(Name=name, LiveTicks=ticks, LiveUs=1_000, HeldSteps=0,
@@ -2311,13 +2380,28 @@ class Dispatch(unittest.TestCase):
         for selector, spans in ((vessels, direct_spans), (delivery, live_spans), (pier, pier_spans),
                                 (volley, volley_spans)):
             with self.subTest(selector=selector):
-                witnesses = [f"PASS Ending {row['Name']}" for row in spans]
-                log.write_text("\n".join(witnesses))
-                checkout.verify_reviewed_probe_outcomes(log, selector)
+                def endpoint(name):
+                    if name.startswith(("IsolatedVessel/", "SpentSea/")) or name.endswith(("/lost-dock", "/retained-dock", "/20000")):
+                        return dict(Finish="Draw", Winner=None, DeadPosition=True, Tick=10)
+                    if name.endswith("/simultaneous"):
+                        return dict(Finish="Draw", Winner=None, DeadPosition=False, Tick=10)
+                    if name.endswith("/one-short"):
+                        return dict(Finish="Victory", Winner=1 - int(name.split("/")[1][-1]), DeadPosition=False, Tick=10)
+                    return dict(Finish="Ongoing", Winner=None, DeadPosition=False, Tick=10)
+
+                witnesses = [(row["Name"], endpoint(row["Name"])) for row in spans]
+                for prose in ("PASS Ending useful diagnostic\n", "Updated diagnostics\n", ""):
+                    self.write_probe(log, selector, witnesses, prose)
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
                 for altered in (witnesses[1:], [*witnesses, witnesses[0]], witnesses[::-1]):
-                    log.write_text("\n".join(altered))
-                    with self.assertRaisesRegex(ValueError, "original probe outcomes"):
+                    self.write_probe(log, selector, altered, "PASS Ending useful diagnostic\n")
+                    with self.assertRaisesRegex(ValueError, "observations|Invalid scenario observation"):
                         checkout.verify_reviewed_probe_outcomes(log, selector)
+                name, facts = witnesses[0]
+                wrong = dict(facts, Winner=0)
+                self.write_probe(log, selector, [(name, wrong), *witnesses[1:]])
+                with self.assertRaisesRegex(ValueError, "Invalid Winner observation"):
+                    checkout.verify_reviewed_probe_outcomes(log, selector)
                 for altered in (spans[1:], [*spans[:-1], spans[0]], spans[::-1]):
                     with self.assertRaisesRegex(ValueError, "gameplay spans"):
                         measure(selector, altered)

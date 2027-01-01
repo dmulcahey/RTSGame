@@ -26,10 +26,10 @@ namespace Crossing
 
         // Only the running case supplies identity. Durable observations are separate
         // from both timing statistics and changeable human-readable diagnostics.
-        internal static void ObserveOutcome(string name, object facts)
+        internal static void ObserveOutcome(string name, object facts, string? casePrefix = null)
         {
-            if (timingCase.Value is { } active) active.Observe(name, facts);
-            else current.Value?.direct?.Add((name, facts));
+            if (timingCase.Value is { } active) active.Observe(name, facts, casePrefix);
+            else if (casePrefix == null) current.Value?.direct?.Add((name, facts));
         }
 
         // A whole-suite command has no family ticket. Collect its actual
@@ -138,7 +138,11 @@ namespace Crossing
                 timingCase.Value = this;
             }
 
-            internal void Observe(string name, object facts) => WriteObservation(caseId, name, facts);
+            internal void Observe(string name, object facts, string? casePrefix)
+            {
+                if (casePrefix == null || caseId.StartsWith(casePrefix, StringComparison.Ordinal))
+                    WriteObservation(caseId, name, facts);
+            }
 
             private void Incomplete(string reason) => Interlocked.CompareExchange(ref gap, reason, null);
 

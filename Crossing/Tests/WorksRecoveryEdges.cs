@@ -97,8 +97,10 @@ namespace Crossing
                     Require(AtWorksRecoveryCut(d,inputs,reverse,seat),"Wrong works recovery opening");
                     openingTerrain??=d.CheckpointTerrain.DepositGround();
                     string branch=$"WorksRecoveryEdges/{(reverse ? "reversed" : "normal")}/seat-{seat}/{(before ? "before" : "after")}";
+                    object facts;
                     using(Scenario.TimedGameplay(d,branch))
-                        CheckWorksRecovery(d,inputs,before);
+                        facts=CheckWorksRecovery(d,inputs,before);
+                    Scenario.ObserveOutcome(branch,facts,casePrefix:"REACH.DuelChecks.WorksRecoveryEdges");
                     Console.WriteLine($"PASS {branch}");
                 }
             }
@@ -107,7 +109,7 @@ namespace Crossing
 
         // The cold site is restored. Commission, disclosure, recovery and
         // sponsor loss all still happen through their original live path.
-        private static void CheckWorksRecovery(Duel d,WorksRecoveryInputs inputs,bool before)
+        private static object CheckWorksRecovery(Duel d,WorksRecoveryInputs inputs,bool before)
         {
             int seat=inputs.Seat,other=1-seat;
             var map=d.CheckpointTerrain.Survey;
@@ -129,8 +131,10 @@ namespace Crossing
             var lot=active.Footprint(seat,start.Own);
             var apron=lot.ToWorld(0,lot.LocalHalfY+CampusReport.StandOff);
             Require(active.Committed && active.Rack>0 && !map.Blocked(apron.X,apron.Y),"Service door blocked");
-            Require(d.View(other).WorksFor(seat).Phase==SitePhase.None &&
-                !d.Apply(other,new Directive(Maneuver.Found,heavy,5)),"Unknown worksite was targetable");
+            var unseenPhase=d.View(other).WorksFor(seat).Phase;
+            Require(unseenPhase==SitePhase.None,"Unknown worksite was targetable");
+            bool unseenAttackAccepted=d.Apply(other,new Directive(Maneuver.Found,heavy,5));
+            Require(!unseenAttackAccepted,"Unknown worksite was targetable");
             // The service apron supports a worker. The gun needs
             // its own footprint and a clear shot to an actual face.
             var attack=Enumerable.Range(0,RidgeSite.ExitCount)
@@ -148,8 +152,9 @@ namespace Crossing
             Order(d,other,Maneuver.Found,heavy,5);
             d.Step();
             var hit=d.View(seat).HomeWorks;
+            int roundsSpent=safe.Rounds-Actor(d,other,heavy).Rounds;
             Require(hit.Phase==SitePhase.Disabled && hit.Committed && hit.Health==0 &&
-                Actor(d,other,heavy).Rounds==safe.Rounds-1,"Legal face shot failed or spent incorrect ammunition");
+                roundsSpent==1,"Legal face shot failed or spent incorrect ammunition");
             d.StageReach(heavy,(safe.X,safe.Y));
             Require(d.View(other).WorksFor(seat).Phase==SitePhase.None,"Remote camera retained a hidden site");
             var service=RidgeSiting.WorkFaces(d.View(seat).Layout,lot)
@@ -177,6 +182,7 @@ namespace Crossing
                 progress.HomeWorks.Quote==cfg.WorksRecovery && progress.HomeWorks.Builder==worker &&
                 progress.Stock==balance-cfg.WorksRecovery,
                 $"Wrong recovery {map.Code} seat {seat}: {progress.HomeWorks.Phase} ticks={progress.HomeWorks.Left} builder={progress.HomeWorks.Builder} stock={progress.Stock}/{balance}");
+            int? refundedStock=null, retryStock=null;
             if(before)
             {
                 Order(d,seat,Maneuver.Found,0,(int)WorksAction.Cancel);
@@ -184,8 +190,11 @@ namespace Crossing
                 Require(cancelled.HomeWorks.Phase==SitePhase.Disabled && cancelled.Stock==balance &&
                     cancelled.HomeWorks.Left==0 && Actor(d,seat,worker).State!=Work.Commission,
                     "Cancellation completed, stranded the worker or kept payment");
+                refundedStock=cancelled.Stock;
                 Require(!d.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Cancel)) &&
-                    d.Apply(seat,job) && d.View(seat).Stock==balance-cfg.WorksRecovery,
+                    d.Apply(seat,job),"Duplicate refund or unpaid retry");
+                retryStock=d.View(seat).Stock;
+                Require(retryStock==balance-cfg.WorksRecovery,
                     "Duplicate refund or unpaid retry");
                 LastStep();
                 Require(d.View(seat).HomeWorks.Left==1,"Interrupted work transferred progress");
@@ -196,8 +205,10 @@ namespace Crossing
             Order(d,other,Maneuver.Attack,gun,sponsor);
             d.Step();
             var lost=Report();
-            Require(lost.Winner<0 && lost.Events.Any(ev=>ev.Target==sponsor && ev.Lethal) &&
-                lost.Units.Any(c=>c.Id==backup) && lost.Units.All(c=>c.Id!=sponsor) &&
+            bool lostSponsor=lost.Events.Any(ev=>ev.Target==sponsor && ev.Lethal) &&
+                lost.Units.All(c=>c.Id!=sponsor);
+            bool backupPresent=lost.Units.Any(c=>c.Id==backup);
+            Require(lost.Winner<0 && lostSponsor && backupPresent &&
                 lost.HomeWorks.Builder==0 && lost.HomeWorks.Quote==0,"Missing sponsor casualty or unreleased worker");
             // Completion survives a producer change. The other
             // sponsor is recorded in the same authoritative step.
@@ -210,7 +221,20 @@ namespace Crossing
                 "Rebuilt twice, refilled, relocated, lost the restored site or paid an incorrect amount");
             d.StrikeSite(backup);
             d.Step();
-            Require(d.View(seat).Winner==other,"A support facility counted as a surviving command structure");
+            int winner=d.View(seat).Winner;
+            Require(winner==other,"A support facility counted as a surviving command structure");
+            return new
+            {
+                Seat=seat, inputs.Reversed, Before=before, Faction=start.Own.ToString(),
+                UnseenPhase=unseenPhase.ToString(), UnseenAttackAccepted=unseenAttackAccepted,
+                HitPhase=hit.Phase.ToString(), HitHealth=hit.Health, RoundsSpent=roundsSpent,
+                ProgressLeft=progress.HomeWorks.Left, StockBefore=balance, RecoveryPrice=progress.HomeWorks.Quote,
+                DebitedStock=progress.Stock, RefundedStock=refundedStock, RetryStock=retryStock,
+                LostSponsor=lostSponsor, BackupPresent=backupPresent, RecoveredOnline=lost.HomeWorks.Online,
+                RecoveredHealth=lost.HomeWorks.Health, OriginalHealth=active.Max, RecoveredRack=lost.HomeWorks.Rack,
+                OriginalRack=active.Rack, RecoveredRadial=lost.HomeWorks.Radial, OriginalRadial=active.Radial,
+                RecoveredStock=lost.Stock, Winner=winner
+            };
         }
     }
 }

@@ -24,7 +24,7 @@ namespace Crossing
             return home.WorkFrontage(field).First(p=>field.Visible(p.X,p.Y,home.X,home.Y));
         }
 
-        internal void ServiceCompetition(int seat, bool ammunition)
+        internal object ServiceCompetition(int seat, bool ammunition)
         {
             using var edit = new Scenario.Edit(this);
             var yard=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
@@ -55,6 +55,7 @@ namespace Crossing
             StandingStep();
             if(serviceRows!=units.Count || first.Standby!=Standby.Ready)
                 throw new Exception($"Service did not share its roster in one pass seat={seat} ammo={ammunition} rows={serviceRows}/{units.Count} response={first.Standby} at {p}");
+            int visited=serviceRows, roster=units.Count, original=ammunition ? first.ResupplyId : first.RepairId;
             if(ammunition)
             {
                 if(first.ResupplyId!=a.Id || first.Receiver!=yard.Id || first.Escrow!=0 ||
@@ -92,9 +93,12 @@ namespace Crossing
                last.Standby!=Standby.Ready || (ammunition ? last.ResupplyId : last.RepairId)!=a.Id ||
                ammunition && last.Receiver!=yard.Id)
                 throw new Exception("A service claim survived an unsafe trip in the same poll");
+            return new { Seat=seat, Ammunition=ammunition, Visited=visited, Roster=roster,
+                Original=original, Reclaimed=ammunition ? last.ResupplyId : last.RepairId,
+                Released=second.Standby.ToString(), Replacement=last.Standby.ToString() };
         }
 
-        internal void ServiceSight(int seat,(int X,int Y) contact)
+        internal object ServiceSight(int seat,(int X,int Y) contact)
         {
             using var edit=new Scenario.Edit(this);
             var p=ServicePost(seat);
@@ -124,9 +128,10 @@ namespace Crossing
                 throw new Exception($"Service scout did not return on {layout.Code}, seat {seat}: {scout.Standby}");
             if(serviceWarnings!=2)
                 throw new Exception($"Service reused a warning across a scout's return: {serviceWarnings} checks");
+            return new { Seat=seat, Warnings=serviceWarnings, Scout=scout.Id, State=scout.Standby.ToString() };
         }
 
-        internal void ServiceDemand(int seat, bool ammunition)
+        internal object ServiceDemand(int seat, bool ammunition)
         {
             using var edit = new Scenario.Edit(this);
             var p=ServicePost(seat);
@@ -145,9 +150,11 @@ namespace Crossing
             stock[seat]=0;
             serviceRows=serviceWarnings=0;
             StandingStep();
-            if(serviceRows!=units.Count || serviceWarnings!=width ||
-               units.Count(u=>u.Duty==Duty.Service && u.Standby==Standby.Budget)!=width)
+            int refused=units.Count(u=>u.Duty==Duty.Service && u.Standby==Standby.Budget);
+            if(serviceRows!=units.Count || serviceWarnings!=width || refused!=width)
                 throw new Exception($"Service expansion or budget changed: {serviceRows}/{units.Count}, {serviceWarnings}/{width}");
+            return new { Seat=seat, Ammunition=ammunition, Visited=serviceRows, Roster=units.Count,
+                Warnings=serviceWarnings, Refused=refused };
         }
 
         internal int ExtraWorks(int seat)
@@ -182,7 +189,7 @@ namespace Crossing
             if(!RepairReach(w,t)) throw new InvalidOperationException($"No repair access at {p} on {field.Code}");
             t.Health-=Config.RepairAmount*3;
         }
-        internal void CheckDefence(int id,int x,int y,int gap)
+        internal object CheckDefence(int id,int x,int y,int gap)
         {
             var guard=Find(id)!;
             SetObserverFixture(id,(x-gap,y));
@@ -205,13 +212,16 @@ namespace Crossing
             if(RidgeAim(guard)!=hostile) throw new Exception("armed threat missed");
             Set(FirePolicy.Hold);
             if(RidgeAim(guard)!=null || !Apply(0,new Directive(Maneuver.Attack,id,victim.Id)) ||
-                RidgeAim(guard)!=victim) throw new Exception("hold vs explicit target");
+                RidgeAim(guard) is not { } explicitTarget || explicitTarget!=victim)
+                throw new Exception("hold vs explicit target");
             if(!RidgeVisible(0,hostile) || !Threat(0,scout.MapX,scout.MapY))
                 throw new Exception("Scout lacks a visible armed threat");
             using (new Scenario.Edit(this)) StandingStep();
             if(scout.Standby!=Standby.Returning || (scout.PostX,scout.PostY)!=post ||
                 (scout.TargetX,scout.TargetY)!=post || !(scout.Path?.Count>0))
                 throw new Exception($"Scout did not withdraw to {post}: {scout.Standby}");
+            return new { Guard=guard.Id, Target=explicitTarget.Id, Unarmed=victim.Id, Armed=hostile.Id,
+                Scout=scout.Id, State=scout.Standby.ToString() };
         }
         // Only the staged scout placement reads the undisclosed geometry.
         // The order and the subsequent assertion use the seat's own report.
@@ -246,7 +256,7 @@ namespace Crossing
             internal (int X,int Y)[] Cover { get; init; }=Array.Empty<(int X,int Y)>();
         }
 
-        internal void CheckUnsafeTrip(int id,ReturnPost post)
+        internal object CheckUnsafeTrip(int id,ReturnPost post)
         {
             var w=Find(id)!;
             var near=units.First(u=>u.Kind==Hull.Base && u.Seat==w.Seat);
@@ -337,11 +347,15 @@ namespace Crossing
             if(w.Cargo!=7 || w.LoadNode!=source || w.Receiver!=near.Id || !w.Returning || remaining[source]!=0 ||
                 !(w.Path?.Count>0) || !SafeTrip(w,w.Path) || stock[w.Seat]!=before)
                 throw new Exception("stopped load required fresh ore");
+            return new { Home=near.Id, Alternate=far, w.Receiver, w.Cargo, w.Returning,
+                Source=source, w.LoadNode, Credits=stock[w.Seat]-before };
         }
     }
 
     public static partial class DuelChecks
     {
+        private const string StandingCaseFamily="DuelChecks.StandingChecks.";
+
         private static Duel.ReturnPost StandingYard(Duel d)
         {
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Standing order opening");
@@ -816,7 +830,7 @@ namespace Crossing
 
         internal static IEnumerable<Checks.Family> StandingFamilies()
         {
-            const string prefix="DuelChecks.StandingChecks.";
+            const string prefix=StandingCaseFamily;
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 int bank=seat;
@@ -839,6 +853,8 @@ namespace Crossing
             yield return Checks.Family.Probe(CheckStandingServiceReserve,prefix+"ServiceReserveOverride");
         }
 
+        private const string StandingOutcomePrefix="RIDGE_SCENARIOS."+StandingCaseFamily;
+
         private static Duel StandingServiceMatch() =>
             CrossingMatch(Scenario.Situation.Proposals(RidgeMap.Reference),RidgeConfig.Standard);
 
@@ -851,19 +867,23 @@ namespace Crossing
                 sight.OpenProjectStand(Hull.Patrol,a,b) && sight.OpenProjectStand(Hull.Scout,a+step,b) &&
                 sight.OpenProjectStand(Hull.Scout,a+2*step,b) && field.FireLine(a,b,a+step,b) &&
                 RidgeConvoy.Clear(field,Hull.Scout,a+step,b,a+2*step,b));
-            sight.ServiceSight(seat,contact);
+            Scenario.ObserveOutcome($"StandingChecks/ServiceSight/seat-{seat}",sight.ServiceSight(seat,contact),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceSight seat-{seat}: armed contact recalled scout, two distinct service warnings");
         }
 
         private static void CheckStandingServiceCompetition(int seat,bool ammunition)
         {
-            StandingServiceMatch().ServiceCompetition(seat,ammunition);
+            string kind=ammunition ? "ammunition" : "repair";
+            Scenario.ObserveOutcome($"StandingChecks/ServiceCompetition-{kind}/seat-{seat}",
+                StandingServiceMatch().ServiceCompetition(seat,ammunition),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceCompetition-{(ammunition ? "ammunition" : "repair")} seat-{seat}: one roster pass, claim tie order, cancellation and unsafe release");
         }
 
         private static void CheckStandingServiceDemand(int seat,bool ammunition)
         {
-            StandingServiceMatch().ServiceDemand(seat,ammunition);
+            string kind=ammunition ? "ammunition" : "repair";
+            Scenario.ObserveOutcome($"StandingChecks/ServiceDemand-{kind}/seat-{seat}",
+                StandingServiceMatch().ServiceDemand(seat,ammunition),casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing ServiceDemand-{(ammunition ? "ammunition" : "repair")} seat-{seat}: shared roster, sixteen warnings and budget refusals");
         }
 
@@ -875,6 +895,7 @@ namespace Crossing
             int yard=inputs.Yard,available=d.Config.StartAlloy-d.Config.Price(Hull.Depot);
             int guard=Own(d,0,Hull.Patrol).Id, count=d.Config.StartingGuards+1;
             int node=RidgeLayout.HomeNode(d.View(0).HomePad);
+            int recruitDebit;
             int Queued() => Actor(d,0,home).Queued+Actor(d,0,yard).Queued;
             using (Scenario.TimedGameplay(d,"standing-paid-recruitment"))
             {
@@ -902,6 +923,7 @@ namespace Crossing
                 Order(d,0,Maneuver.Reserve,0,0,150);
                 Until(d,Rate,()=>Queued()>0,"no automatic payment");
                 Require(Queued()==1 && d.View(0).Stock==available-d.Config.Price(Hull.Patrol),"producer double-spend");
+                recruitDebit=available-d.View(0).Stock;
                 Order(d,0,Maneuver.Maintain,home,(int)Hull.Patrol,0);
                 Require(Queued()==1 && Actor(d,0,home).RallyNode==node,"cancel deleted paid work or independent rally");
                 Until(d,Rate*60,()=>Queued()==0,"automatic recruit blocked");
@@ -919,13 +941,16 @@ namespace Crossing
             Require(Actor(d,0,yard).Queued==1 && d.View(0).Stock==available-2*d.Config.Price(Hull.Patrol),"loss payment");
             Order(d,0,Maneuver.Stop,yard);
             Require(Actor(d,0,yard).Maintain==0 && Queued()==1,"stop refunded paid order");
+            Scenario.ObserveOutcome("StandingChecks/paid-recruitment-replacement",new { RecruitDebit=recruitDebit,
+                TotalDebit=available-d.View(0).Stock, Price=d.Config.Price(Hull.Patrol), Queued=Queued(),
+                Actor(d,0,yard).Maintain },casePrefix:StandingOutcomePrefix);
             Console.WriteLine("PASS Standing paid-recruitment-replacement: private standing orders, one reserve-aware debit, replayed recruitment and paid casualty replacement");
         }
 
         private static void CheckStandingDefence()
         {
             var (d,inputs)=Scenario.Situation.Load<StandingDefenceInputs>("standing-defence",startGameplay:false);
-            d.CheckDefence(inputs.Guard,inputs.X,inputs.Y,inputs.Gap);
+            Scenario.ObserveOutcome("StandingChecks/StandingDefence",d.CheckDefence(inputs.Guard,inputs.X,inputs.Y,inputs.Gap),casePrefix:StandingOutcomePrefix);
             Console.WriteLine("PASS Standing StandingDefence: armed-only and free aim, hold with explicit target, and scout withdrawal");
         }
 
@@ -934,7 +959,7 @@ namespace Crossing
             var (d,inputs)=Scenario.Situation.Load<StandingYardInputs>("standing-yard-paid",startGameplay:false);
             var post=new Duel.ReturnPost(inputs.Side.Position,inputs.Lane.Position,inputs.Origin.Position,
                 inputs.Threat.Position,inputs.Slot) { Cover=inputs.Cover.Select(point=>point.Position).ToArray() };
-            d.CheckUnsafeTrip(inputs.Worker,post);
+            Scenario.ObserveOutcome("StandingChecks/unsafe-trip",d.CheckUnsafeTrip(inputs.Worker,post),casePrefix:StandingOutcomePrefix);
             Console.WriteLine("PASS Standing unsafe-trip: safe paid receiver, legal direct override, unsafe hold and unchanged loaded retry");
         }
 
@@ -942,13 +967,16 @@ namespace Crossing
         {
             string variant=reversed ? "reversed" : "assigned";
             var (d,inputs)=Scenario.Situation.Load<StandingObserverInputs>($"standing-threat-{variant}",startGameplay:false);
-            Require(d.SeesRare(0),"test needs forward observer");
+            bool surveyed=d.SeesRare(0);
+            Require(surveyed,"test needs forward observer");
             using var gameplay=Scenario.TimedGameplay(d,"standing-surveyed-threat");
             Order(d,0,Maneuver.Duty,inputs.Worker,(int)Duty.Rare);
             d.Step();
             var idle=Actor(d,0,inputs.Worker);
             Require(idle.NodeId<0 && idle.Cargo==0 && idle.Standby==Standby.Unsafe,
                 "known deposit beyond sight corridor should hold irrespective of hidden enemy start");
+            Scenario.ObserveOutcome($"StandingChecks/surveyed-threat-{variant}",new { Reversed=reversed,
+                RareVisible=surveyed, idle.NodeId, idle.Cargo, State=idle.Standby.ToString() },casePrefix:StandingOutcomePrefix);
             Console.WriteLine($"PASS Standing surveyed-threat-{variant}: visible rare deposit did not bypass the unsafe corridor");
         }
 
@@ -962,15 +990,20 @@ namespace Crossing
             d.Step();
             Require(Actor(d,0,worker).Standby==Standby.NoWork && Actor(d,0,worker).NodeId<0 &&
                 Actor(d,0,worker).Cargo==0,"unobserved remote deposit was exploited");
+            var hiddenState=Actor(d,0,worker).Standby;
             Order(d,0,Maneuver.Duty,worker,(int)Duty.Alloy);
             Until(d,Rate*30,()=>Actor(d,0,worker).Cargo>0,"no visible auto pickup");
             int aboard=Actor(d,0,worker).Cargo;
             Order(d,0,Maneuver.Stop,worker);
             Require(Actor(d,0,worker).Duty==Duty.Off && Actor(d,0,worker).Cargo==aboard,"manual stop lost load");
+            int stopped=Actor(d,0,worker).Cargo;
             Order(d,0,Maneuver.Duty,worker,(int)Duty.Alloy);
             Until(d,Rate*30,()=>Actor(d,0,worker).Cargo==0,"no automatic return");
             Order(d,0,Maneuver.Gather,worker,RidgeLayout.HomeNode(d.View(0).HomePad));
             Require(Actor(d,0,worker).Duty==Duty.Off,"manual order failed to override");
+            var final=Actor(d,0,worker);
+            Scenario.ObserveOutcome("StandingChecks/unknown-and-loaded-carrier",new { HiddenState=hiddenState.ToString(),
+                Aboard=aboard, Stopped=stopped, final.Cargo, Duty=final.Duty.ToString() },casePrefix:StandingOutcomePrefix);
             Console.WriteLine("PASS Standing unknown-and-loaded-carrier: hidden rare refused, lawful pickup, stop preserved cargo, delivery and manual override");
         }
 
@@ -987,8 +1020,13 @@ namespace Crossing
             for(int i=0;i<d.Config.RepairTicks+Rate;i++) d.Step();
             Require(Actor(d,0,home).Health==hp+d.Config.RepairAmount && d.View(0).Stock==reserve &&
                     Actor(d,0,worker).Standby==Standby.Budget,"second patch breached reserve");
+            int gain=Actor(d,0,home).Health-hp, held=d.View(0).Stock;
+            var holding=Actor(d,0,worker).Standby;
             Order(d,0,Maneuver.Repair,worker,home);
             Until(d,Rate*10,()=>d.View(0).Stock<reserve,"manual service refused override");
+            Scenario.ObserveOutcome("StandingChecks/service-reserve-override",new { Gain=gain,
+                Amount=d.Config.RepairAmount, Held=held, Reserve=reserve, Stock=d.View(0).Stock,
+                State=holding.ToString() },casePrefix:StandingOutcomePrefix);
             Console.WriteLine("PASS Standing service-reserve-override: one paid automatic repair, second held at reserve and manual debit");
         }
     }

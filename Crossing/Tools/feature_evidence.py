@@ -172,12 +172,80 @@ OFF_CHART_OPENINGS = {
 ROLE_SURVEY_DRAWS = 240
 LANDING_OBSTACLES = ("Ferry", "Worker", "Heavy")
 
+FOCUS_GAMEPLAY_ROOT = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+FIELD_ANGLES = "RIDGE_SCENARIOS.DuelChecks.FieldAngles"
+FIELD_ANGLE_VARIANTS = (*(f"signed-{sign}-{edge}" for sign in ("negative", "positive")
+                          for edge in ("front-edge", "front-near", "rear-near", "rear-edge")),
+                        "zero-heading", "front", "rear", "coincident-zero-heading", "moving", "crest")
+FIELD_ANGLE_SPANS = {(FOCUS_GAMEPLAY_ROOT, predicate): (predicate,)
+                     for seat in (0, 1) for variant in FIELD_ANGLE_VARIANTS
+                     for predicate in (f"FieldAngles/{variant}/seat-{seat}",)}
+REACH_OWNER = "DuelChecks.ReachChecks"
+REACH_ROOT = f"case:public/REACH/{REACH_OWNER}"
+WORKS_RECOVERY = "REACH.DuelChecks.WorksRecoveryEdges"
+WORKS_RECOVERY_SPANS = {(REACH_ROOT, predicate): (predicate,)
+                        for axis in ("normal", "reversed") for seat in (0, 1) for phase in ("before", "after")
+                        for predicate in (f"WorksRecoveryEdges/{axis}/seat-{seat}/{phase}",)}
+DOCTRINE = re.compile(r"RIDGE_SCENARIOS\.DuelChecks\.CheckAllDoctrines\.Seat([01])\.Doctrine([12])")
+DOCTRINE_PAYMENT = "purchase-refund-and-funded-study"
+DOCTRINE_COMPLETION = "completion-and-next-paid-work"
+DOCTRINE_CREDIT = "guard-credit"
+DOCTRINE_LAB_LOSS = "completed-upgrade-survives-loss"
+
+
+def doctrine_spans(seat, branch):
+    phases_by_mode = {}
+    if branch == 1:
+        phases_by_mode["casualty"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION)
+    phases_by_mode["intact"] = (DOCTRINE_PAYMENT, DOCTRINE_COMPLETION, DOCTRINE_CREDIT, DOCTRINE_LAB_LOSS)
+    return {(FOCUS_GAMEPLAY_ROOT, f"CheckAllDoctrines/doctrine-{branch}-{mode}/seat-{seat}"):
+            tuple(f"{mode}-{phase}" for phase in phases)
+            for mode, phases in phases_by_mode.items()}
+
+
+DOCTRINE_SPANS = {f"RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat{seat}.Doctrine{branch}":
+                  doctrine_spans(seat, branch) for seat in (0, 1) for branch in (1, 2)}
+# LiveOpening restores the post-cancellation cut at tick 2 and checks the
+# next controller decision at 1 + the edited 15-tick planning interval.
+LIVE_OPENING_CUT_TICK = 2
+LIVE_OPENING_DECISION_TICK = 1 + 15
+LIVE_OPENING_MODES = ("unchanged", "hidden", "scouted", "fog off")
+
+
+def live_opening_spans(seat, faction):
+    return {(REACH_ROOT, f"LiveOpening/seat-{seat}/{faction}/{mode.replace(' ', '-')}"):
+            tuple(f"investment-{phase}-{seat}-{faction}-{mode}" for phase in ("exposure", "decision"))
+            for mode in LIVE_OPENING_MODES}
+
+
+LIVE_OPENING_SPANS = {f"REACH.{REACH_OWNER}.LiveOpening.{seat}.{faction}": live_opening_spans(seat, faction)
+                      for seat in (0, 1) for faction in ("FarShore", "Custodians")}
+
+OBSERVED_SPANS = {
+    FIELD_ANGLES: FIELD_ANGLE_SPANS,
+    WORKS_RECOVERY: WORKS_RECOVERY_SPANS,
+    **DOCTRINE_SPANS,
+    **LIVE_OPENING_SPANS,
+}
+
+
+def observed_span_case(selector):
+    return selector in OBSERVED_SPANS
+
+
 def observed_case(selector):
-    return (selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in ROSTER_CASES or selector in SCOUT_CASES or
+    return (observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
+            selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in ROSTER_CASES or selector in SCOUT_CASES or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
 
 def verify_observations(selector, observations, result):
+    if observed_span_case(selector):
+        return verify_span_outcomes(selector, observations, result)
+    if selector in STANDING_CASES:
+        return verify_standing_outcomes(selector, observations, result)
+    if selector in ENDINGS_SPANS:
+        return verify_endings_outcomes(selector, observations, result)
     if selector in ROSTER_CASES:
         return verify_roster_outcomes(selector, observations, result)
     if selector in SCOUT_CASES:
@@ -185,6 +253,119 @@ def verify_observations(selector, observations, result):
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
         return verify_flight_trail_outcomes(observations, selector, result)
     return verify_role_coast_outcome(observations, selector)
+
+
+def verify_span_outcomes(selector, observations, result):
+    reason = f"Missing or changed executable result for {selector}"
+    require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
+    names = tuple(predicate for _, predicate in OBSERVED_SPANS[selector])
+    rows = probe_observations(observations, selector, *names)
+    for name, row in zip(names, rows, strict=True):
+        if selector == FIELD_ANGLES:
+            verify_field_angle(row, name)
+        elif selector == WORKS_RECOVERY:
+            verify_works_recovery(row, name)
+        elif selector in LIVE_OPENING_SPANS:
+            verify_live_opening(row, name)
+        else:
+            verify_doctrine(row, name)
+    if selector == FIELD_ANGLES:
+        by_name = dict(zip(names, rows, strict=True))
+        for seat in (0, 1):
+            front = by_name[f"FieldAngles/front/seat-{seat}"]["Damage"]
+            require(by_name[f"FieldAngles/moving/seat-{seat}"]["Damage"] == front,
+                    f"Invalid moving armour damage for seat {seat}")
+    return {"observations": len(rows)}
+
+
+def verify_field_angle(row, name):
+    _, variant, actor = name.split("/")
+    seat = int(actor.removeprefix("seat-"))
+    if variant == "crest":
+        def rays(value):
+            return type(value) is list and all(type(ray) is bool for ray in value) and value == [True, False, False]
+
+        verify_probe_facts(row, name, Seat=seat, Forward=rays, Reverse=rays,
+                           HigherSeesLower=True, LowerSeesHigher=False, LowerAcceptedShot=False,
+                           Approach=positive_int, Events=0)
+        return
+    if variant == "moving":
+        verify_probe_facts(row, name, Seat=seat, Travel=positive_int, DamageBeforeHit=0,
+                           ExpectedDamage=positive_int, Damage=positive_int, HeavyHealthLost=positive_int)
+        require(row["Damage"] == row["ExpectedDamage"] == row["HeavyHealthLost"],
+                f"Invalid moving armour damage for {name}")
+        return
+
+    # Independent sector boundaries. The probe emits offsets in the attacker's
+    # coordinate system so both seats use the same inclusive-edge expectations.
+    if variant.startswith("signed-"):
+        _, sign, edge = variant.split("-", 2)
+        dx, sector = {"front-edge": (2000, 1), "front-near": (1999, 0),
+                      "rear-near": (-1999, 0), "rear-edge": (-2000, -1)}[edge]
+        dy = -2000 if sign == "negative" else 2000
+    else:
+        dx, sector = {"zero-heading": (0, 1), "front": (2000, 1), "rear": (-2000, -1),
+                      "coincident-zero-heading": (0, 1)}[variant]
+        dy = 0
+    zero = variant == "coincident-zero-heading"
+    verify_probe_facts(row, name, Seat=seat, DX=dx, DY=dy, RawDamage=positive_int,
+                       ExpectedDamage=nonnegative_int, InstantDamage=positive_int, GuardHealthLost=positive_int,
+                       LaunchTick=positive_int, HitTick=positive_int, Damage=nonnegative_int,
+                       HeavyHealthLost=nonnegative_int, Outcome="ZeroHull" if zero else "Hull", Lethal=False)
+    damage, raw = row["Damage"], row["RawDamage"]
+    correct_sector = (damage - raw) * sector < 0 if sector else damage == raw
+    require(damage == row["ExpectedDamage"] == row["HeavyHealthLost"]
+            and row["InstantDamage"] == row["GuardHealthLost"] and row["LaunchTick"] < row["HitTick"]
+            and (damage == 0) == zero and correct_sector,
+            f"Invalid hit damage or timing for {name}")
+
+
+def verify_works_recovery(row, name):
+    _, axis, actor, phase = name.split("/")
+    seat = int(actor.removeprefix("seat-"))
+    reversed_map, before = axis == "reversed", phase == "before"
+    faction = "Custodians" if reversed_map == (seat == 0) else "FarShore"
+    # WorksRecoveryRules fixes this control's rebuilding fee and health.
+    verify_probe_facts(row, name, Seat=seat, Reversed=reversed_map, Before=before, Faction=faction,
+                       UnseenPhase="None", UnseenAttackAccepted=False, HitPhase="Disabled", HitHealth=0,
+                       RoundsSpent=1, ProgressLeft=1, StockBefore=nonnegative_int, RecoveryPrice=65,
+                       DebitedStock=nonnegative_int, RefundedStock=nonnegative_int if before else None,
+                       RetryStock=nonnegative_int if before else None, LostSponsor=True, BackupPresent=True,
+                       RecoveredOnline=True, RecoveredHealth=50, OriginalHealth=50,
+                       RecoveredRack=positive_int, OriginalRack=positive_int, RecoveredRadial=nonnegative_int,
+                       OriginalRadial=nonnegative_int, RecoveredStock=nonnegative_int, Winner=1-seat)
+    require(row["StockBefore"] - row["RecoveryPrice"] == row["DebitedStock"] == row["RecoveredStock"]
+            and row["RecoveredRack"] == row["OriginalRack"] and row["RecoveredRadial"] == row["OriginalRadial"]
+            and (not before or (row["RefundedStock"], row["RetryStock"]) == (row["StockBefore"], row["DebitedStock"])),
+            f"Invalid recovery payment, rack or position for {name}")
+
+
+def verify_live_opening(row, name):
+    _, actor, faction, mode = name.split("/")
+    seat = int(actor.removeprefix("seat-"))
+    paid = mode == "hidden" and faction == "Custodians"
+    moving = mode == "hidden" and faction == "FarShore"
+    # The restored fixture uses the 260-alloy independent construction quote.
+    verify_probe_facts(row, name, Seat=seat, Faction=faction, Tick=LIVE_OPENING_DECISION_TICK,
+                       Observed=mode in ("scouted", "fog-off"), Phase="Moving" if moving else "Seating",
+                       Builder=positive_int if paid else 0, Quote=260 if paid else 0)
+
+
+def verify_doctrine(row, name):
+    _, arm, actor = name.split("/")
+    _, branch, mode = arm.split("-")
+    seat, branch = int(actor.removeprefix("seat-")), int(branch)
+    if mode == "intact":
+        verify_probe_facts(row, name, Seat=seat, Branch=branch, Doctrine=branch, Siege=True,
+                           GuardVeteran=1, FreshDoctrine=0, FreshSiege=False)
+        return
+    verify_probe_facts(row, name, Seat=seat, Branch=branch, OldLab=positive_int, NewLab=positive_int,
+                       StaleStudyAccepted=False, StaleCancelAccepted=False, Doctrine=branch,
+                       Stock=nonnegative_int, ExpectedStock=nonnegative_int, Rare=nonnegative_int,
+                       ExpectedRare=nonnegative_int, Workers=positive_int, WorkersBefore=positive_int)
+    require(row["OldLab"] != row["NewLab"] and row["Stock"] == row["ExpectedStock"]
+            and row["Rare"] == row["ExpectedRare"] and row["Workers"] == row["WorkersBefore"] + 1,
+            f"Invalid laboratory identity, payment or training for {name}")
 
 
 def verify_coast_opening_outcome(observations, selector, error):
@@ -711,6 +892,168 @@ ROSTER_CASES = frozenset({
     *(f"ROSTER_TEAMS.{size}-seats.sight-{sight}.control-{control}" for size in (4, 8)
       for sight in ("false", "true") for control in ("false", "true")),
 })
+
+
+STANDING_PREFIX = "RIDGE_SCENARIOS.DuelChecks.StandingChecks."
+
+
+def standing_contracts():
+    for seat in (0, 1):
+        yield f"ServiceSight/seat-{seat}", f"ServiceSight.{seat}", ()
+        for kind in ("repair", "ammunition"):
+            yield f"ServiceCompetition-{kind}/seat-{seat}", f"ServiceCompetition.{kind.capitalize()}.{seat}", ()
+            yield f"ServiceDemand-{kind}/seat-{seat}", f"ServiceDemand.{kind.capitalize()}.{seat}", ()
+    yield "paid-recruitment-replacement", "PaidRecruitmentReplacement", ("standing-paid-recruitment", "standing-paid-replacement")
+    yield "StandingDefence", "StandingDefence", ()
+    yield "unsafe-trip", "UnsafeTrip", ("standing-unsafe-trip",)
+    for mode in ("assigned", "reversed"):
+        yield f"surveyed-threat-{mode}", f"SurveyedThreat{mode.capitalize()}", ("standing-surveyed-threat",)
+    yield "unknown-and-loaded-carrier", "UnknownAndLoadedCarrier", ("standing-unknown-and-loaded-carrier",)
+    yield "service-reserve-override", "ServiceReserveOverride", ("standing-service-reserve-override",)
+
+
+STANDING_CASES = {STANDING_PREFIX + suffix: f"StandingChecks/{predicate}"
+                  for predicate, suffix, _ in standing_contracts()}
+
+
+def verify_standing_outcomes(selector, observations, result):
+    reason = f"Missing or changed standing outcomes for {selector}"
+    require(selector in STANDING_CASES and result.get("CaseId") == selector and result.get("Passed") is True, reason)
+    name = STANDING_CASES[selector]
+    facts, = probe_observations(observations, selector, name)
+    branch = name.split("/")[1]
+    if branch.startswith("Service"):
+        seat = int(name[-1])
+        if branch == "ServiceSight":
+            verify_probe_facts(facts, selector, Seat=seat, Warnings=2, Scout=positive_int, State="Returning")
+            return
+        shared = dict(Seat=seat, Ammunition=branch.endswith("-ammunition"), Visited=positive_int, Roster=positive_int)
+        if branch.startswith("ServiceCompetition"):
+            verify_probe_facts(facts, selector, **shared, Original=positive_int, Reclaimed=positive_int,
+                               Released="Unsafe", Replacement="Ready")
+            require(facts["Reclaimed"] == facts["Original"], reason)
+        else:
+            verify_probe_facts(facts, selector, **shared, Warnings=16, Refused=16)
+        require(facts["Visited"] == facts["Roster"], reason)
+    elif branch == "paid-recruitment-replacement":
+        verify_probe_facts(facts, selector, RecruitDebit=positive_int, TotalDebit=positive_int, Price=positive_int,
+                           Queued=1, Maintain=0)
+        require(facts["RecruitDebit"] == facts["Price"] and facts["TotalDebit"] == 2 * facts["Price"], reason)
+    elif branch == "StandingDefence":
+        verify_probe_facts(facts, selector, Guard=positive_int, Target=positive_int, Unarmed=positive_int,
+                           Armed=positive_int, Scout=positive_int, State="Returning")
+        require(facts["Target"] == facts["Unarmed"] and
+                len({facts[key] for key in ("Guard", "Unarmed", "Armed", "Scout")}) == 4, reason)
+    elif branch == "unsafe-trip":
+        verify_probe_facts(facts, selector, Home=positive_int, Alternate=positive_int, Receiver=positive_int,
+                           Cargo=7, Returning=True, Source=nonnegative_int, LoadNode=nonnegative_int, Credits=0)
+        require(facts["Home"] == facts["Receiver"] != facts["Alternate"] and facts["Source"] == facts["LoadNode"], reason)
+    elif branch.startswith("surveyed-threat-"):
+        verify_probe_facts(facts, selector, Reversed=branch.endswith("-reversed"), RareVisible=True,
+                           NodeId=lambda value: type(value) is int and value < 0, Cargo=0, State="Unsafe")
+    elif branch == "unknown-and-loaded-carrier":
+        verify_probe_facts(facts, selector, HiddenState="NoWork", Aboard=positive_int, Stopped=positive_int,
+                           Cargo=0, Duty="Off")
+        require(facts["Aboard"] == facts["Stopped"], reason)
+    elif branch == "service-reserve-override":
+        verify_probe_facts(facts, selector, Gain=positive_int, Amount=positive_int, Held=nonnegative_int,
+                           Reserve=positive_int, Stock=nonnegative_int, State="Budget")
+        require(facts["Gain"] == facts["Amount"] and facts["Stock"] < facts["Held"] == facts["Reserve"], reason)
+    else:
+        require(False, reason)
+
+
+ENDINGS_ROOT = "case:public/RIDGE_ROLES/DuelChecks.Endings"
+ENDINGS_PREFIX = "RIDGE_ROLES.DuelChecks.Endings."
+
+
+def ending_contracts():
+    for phase in ("hit", "miss", "concede"):
+        name = f"LastGuardRound/{phase}"
+        yield "LastGuardRound." + phase.capitalize(), name, name, True
+    for seat in (0, 1):
+        def spans(family, cases, *, ticket=None):
+            branch = f"{family}/seat-{seat}"
+            for suffix, owner, short in cases:
+                name = branch + suffix
+                yield ticket or f"{family}.{seat}", name, branch + owner, short
+
+        for family in ("PaidLastSurveyor", "ReserveLastSurveyor"):
+            yield from spans(family, (("", "", False),), ticket=f"Surveyors.{seat}")
+        vessel = f"IsolatedVessels.{seat}"
+        yield from spans("IsolatedVessel", (("/Ferry", "/Ferry", True), ("/Skimmer", "/Skimmer", True)), ticket=vessel)
+        yield from spans("SpentSea", (("", "", True),), ticket=vessel)
+        if seat == 0:
+            yield vessel, "CutterWithReachableHQ/seat-0", "IsolatedVessel/seat-0/Cutter", True
+        yield from spans("IsolatedVessel", (("/Cutter", "/Cutter", True),), ticket=vessel)
+        yield from spans("LastPassengers", (("", "", True),))
+        yield from spans("LastDelivery", (("/loading", "/retained-dock", False),
+                                          ("/lost-dock", "/lost-dock", False),
+                                          ("/retained-dock", "/retained-dock", False)))
+        yield from spans("LastGuns", (("/ship-v-land", "/ship-v-land", False),
+                                      ("/shore-v-boat", "/shore-v-boat", False),
+                                      ("/broadside-immediate", "/broadside", False),
+                                      ("/broadside", "/broadside", False),
+                                      ("/short-gun", "/broadside", False),
+                                      ("/short-gun-separated", "/broadside", False)))
+        yield from spans("LastFacade", (("/1-mm", "/1-mm", False), ("/0-mm", "/0-mm", False)))
+        yield from spans("LastPier", (("/20000", "/20000", False),
+                                      ("/20000-stock", "/20000", False),
+                                      ("/24000-hidden", "/24000", False),
+                                      ("/24000", "/24000", False)))
+        yield from spans("LastLaunch", (("", "", False),))
+        yield from spans("LastStudy", (("/unpaid", "/unpaid", True), ("/paid", "/paid", False)))
+        yield from spans("LastSalvage", (("/no-crew", "/no-crew", True), ("/crew", "/crew", False)))
+        yield from spans("LastObserver", tuple((f"/rate-{rate}", "", True) for rate in (10, 37, 80)) +
+                         (("/fresh", "", True),))
+        yield from spans("RecoveryEdges", (("", "", False),), ticket="RecoveryEdges")
+        yield from spans("TerminalVolley", tuple((f"/{mode}", f"/{mode}", True)
+                                               for mode in ("simultaneous", "one-short", "complete")),
+                         ticket="TerminalVolley")
+    for phase in ("dawn", "clear"):
+        yield "LastWatch", f"LastWatch/{phase}", f"LastWatch/{phase}", True
+
+
+ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS = {}, {}, {}
+for ticket, span, predicate, short in ending_contracts():
+    selector, leaf = ENDINGS_PREFIX + ticket, (ENDINGS_ROOT, predicate)
+    ENDINGS_SPANS.setdefault(selector, []).append(span)
+    ENDINGS_OWNERS.setdefault(selector, {}).setdefault(leaf, []).append(span)
+    ENDINGS_BINDINGS[leaf] = selector, short
+
+
+def verify_endings_outcomes(selector, observations, result):
+    reason = f"Missing or changed ending outcomes for {selector}"
+    require(selector in ENDINGS_SPANS and result.get("CaseId") == selector and result.get("Passed") is True, reason)
+    names = ENDINGS_SPANS[selector]
+    rows = probe_observations(observations, selector, *names)
+    for name, row in zip(names, rows, strict=True):
+        family, *axes = name.split("/")
+        branch = axes[-1]
+        finish, winner, dead = "Ongoing", None, False
+        if family in ("IsolatedVessel", "SpentSea", "ReserveLastSurveyor") or (family, branch) in {
+            ("LastGuardRound", "miss"), ("LastDelivery", "lost-dock"), ("LastDelivery", "retained-dock"),
+            ("LastGuns", "short-gun-separated"), ("LastFacade", "1-mm"), ("LastPier", "20000"),
+            ("LastStudy", "unpaid"), ("LastSalvage", "no-crew"),
+        } or family == "LastObserver" and branch != "fresh":
+            finish, dead = "Draw", True
+        elif family == "LastGuardRound":
+            finish, winner = "Victory", 1 if branch == "concede" else 0
+        elif family == "RecoveryEdges" or family == "TerminalVolley" and branch == "one-short":
+            finish, winner = "Victory", 1 - int(axes[0][-1])
+        elif family == "TerminalVolley" and branch == "simultaneous":
+            finish = "Draw"
+        elif (family, branch) in {
+            ("LastGuns", "shore-v-boat"), ("LastGuns", "broadside"), ("LastGuns", "short-gun"),
+            ("LastFacade", "0-mm"), ("LastPier", "24000"), ("LastPier", "24000-hidden"),
+        }:
+            # These outcomes assert an actual hit. The hit can settle the match.
+            finish = lambda value: type(value) is str and value in ("Ongoing", "Draw", "Victory")
+            if row.get("Finish") == "Victory":
+                winner = lambda value: type(value) is int and value in (0, 1)
+            dead = bool
+        verify_probe_facts(row, selector, Finish=finish, Winner=winner, DeadPosition=dead, Tick=positive_int)
+        require(not row["DeadPosition"] or row["Finish"] == "Draw", reason)
 
 
 def verify_roster_outcomes(selector, observations, result):
