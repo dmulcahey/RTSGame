@@ -1731,7 +1731,7 @@ class Batches(unittest.TestCase):
     def test_local_failure_must_match_current_ticket_to_continue(self):
         # Keep a bad case red without starving the rest of its independent
         # family. Unknown exits still stop submission and official uses drain.
-        fragment = dict(key="M.move", ticket="a"*64)
+        fragment = dict(key="M.move", ticket="a"*64, command=["--suite-jobs", "M"])
         row = dict(key="M", args=["suite", "M"])
         log = self.root / "output.log"
         def result(marker, code=1):
@@ -2736,11 +2736,13 @@ class Batches(unittest.TestCase):
         row = self.plan("M")[0]
         key = "M.DuelChecks.TacticalCrew"
         ticket = "A" * 64
-        job = dict(key=key, ticket=ticket)
-        issue = dict(schema=1, suite="M", family="DuelChecks.TacticalCrew",
-                     reason="InvalidOperationException", message="Patrol Deploy surveyed the field in 2 probes")
+        job = dict(key=key, ticket=ticket, command=["--suite-jobs", "M"])
+        issue = dict(schema=2, suite="M", family="DuelChecks.TacticalCrew", failingTick=51150,
+                     reason="InvalidOperationException", assertion="Rival return across reopened deck", message=None)
         path = self.root / "output.log"
-        for change in ({}, {"suite": "N"}, {"family": "Other"}, {"schema": True}, {"message": "/private/data"},
+        for change in ({}, {"suite": "N"}, {"family": "Other"}, {"schema": True}, {"schema": 1},
+                       {"message": "/private/data"}, {"assertion": "private\\payload"}, {"assertion": " "},
+                       {"failingTick": True}, {"failingTick": -1}, {"failingTick": 1 << 31},
                        {"message": "a" * 241}, {"message": "bad\npayload"}, {"extra": "unknown"}):
             with self.subTest(change=change):
                 path.write_text(scenario.PRIMARY_FAILURE + json.dumps(dict(issue, **change)) + "\n"
@@ -2753,14 +2755,34 @@ class Batches(unittest.TestCase):
                     self.assertNotIn("primaryFailure", event)
                     self.assertEqual(result.row["error"], "Invalid primary failure diagnostic")
                 else:
-                    self.assertEqual(event["primaryFailure"]["message"], issue["message"])
-                    self.assertEqual(result.row["error"], issue["message"])
+                    self.assertEqual(event["primaryFailure"], dict(reason="InvalidOperationException",
+                                     assertion="Rival return across reopened deck", failingTick=51150, message=None))
+                    self.assertEqual(result.row["error"], issue["assertion"])
         path.write_text(scenario.PRIMARY_FAILURE + json.dumps(issue) + "\n"
                         + f"FAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {ticket}\n")
         rejected = scenario.finish_case(row, self.root, row["args"], False, job, 0, 0, {})
         self.assertNotEqual(rejected.status, 0)
         with self.assertRaisesRegex(ValueError, "Failure marker"):
             scenario.family_log(path, job, 0, scenario.digest(path))
+
+    def test_failed_stage_case_reports_the_owned_assertion_and_progress(self):
+        key = "M.DuelChecks.TacticalCrew"
+        row = dict(self.plan("M")[0], key=key)
+        job = dict(key=key, ticket="A" * 64, command=scenario.STAGE_DEFAULTS)
+        issue = dict(schema=2, suite="M", family="DuelChecks.TacticalCrew", failingTick=51150,
+                     reason="InvalidOperationException", assertion="Rival return across reopened deck", message=None)
+        records = self.root / "records"
+        records.mkdir()
+        snapshot = dict(schema=1, Tick=51098, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=0, seats=[])
+        (records / "recent.json").write_text(json.dumps(snapshot))
+        (self.root / "output.log").write_text(scenario.PRIMARY_FAILURE + json.dumps(issue) + "\n")
+        with patch("builtins.print") as printed:
+            result = scenario.finish_case(row, self.root, row["args"], False, job, 1, 0, {})
+        event, = status_events(printed)
+        self.assertEqual((result.status, event["state"], event["case"], event["owner"]), (1, "failed", key, "M"))
+        self.assertEqual((event["evidence"], event["recentEvidence"]), (f"{key}/output.log", f"{key}/records/recent.json"))
+        self.assertEqual(event["primaryFailure"]["failingTick"], 51150)
+        self.assertEqual(event["lastKnown"]["state"]["Tick"], 51098)
 
     def test_wall_timeout_reports_only_the_owned_last_known_state(self):
         fixture = dict(schema=1, Tick=31, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=2,

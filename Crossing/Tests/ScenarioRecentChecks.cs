@@ -46,6 +46,36 @@ namespace Crossing
             Console.WriteLine("PASS bounded private progress at tick two, identical observed and unobserved state, interruption and path refusal");
         }
 
+        private static void FailureDiagnostic(Duel game)
+        {
+            const string prefix = "SCENARIO_PRIMARY_FAILURE ";
+            const string expected = "Rival return across reopened deck";
+            using var output = new StringWriter();
+            var failure = Scenario.Timeout(game, expected);
+            Require(failure.Message.Contains('/'), "Timeout control no longer exercises redacted state");
+            Scenario.ReportPrimaryFailure(failure, "SCENARIOS", "Progress", output);
+            Scenario.ReportPrimaryFailure(failure, "SCENARIOS", "Progress", output);
+            string line = output.ToString().TrimEnd();
+            Require(line.StartsWith(prefix, StringComparison.Ordinal), "Missing primary failure marker");
+            using (var document = JsonDocument.Parse(line[prefix.Length..]))
+            {
+                var row = document.RootElement;
+                Require(row.GetProperty("schema").GetInt32() == 2 &&
+                    row.GetProperty("assertion").GetString() == expected &&
+                    row.GetProperty("failingTick").GetInt32() == game.Tick &&
+                    row.GetProperty("message").ValueKind == JsonValueKind.Null,
+                    "First failure lost its assertion or disclosed protected details");
+            }
+            output.GetStringBuilder().Clear();
+            var foreign = Scenario.Assertion("first line /private/value", "/private/predicate");
+            Scenario.ReportPrimaryFailure(foreign, "SCENARIOS", "Progress", output);
+            using var redacted = JsonDocument.Parse(output.ToString()[prefix.Length..]);
+            Require(redacted.RootElement.GetProperty("assertion").ValueKind == JsonValueKind.Null &&
+                redacted.RootElement.GetProperty("message").ValueKind == JsonValueKind.Null &&
+                redacted.RootElement.GetProperty("failingTick").ValueKind == JsonValueKind.Null,
+                "Path-bearing or unavailable assertion fields were disclosed");
+        }
+
         internal static void TimingBoundaries()
         {
             ScenarioHarnessChecks.WithPrivateEnvironment(_ => CompareTiming());
@@ -258,6 +288,7 @@ namespace Crossing
             Require(observed.SaveState().SequenceEqual(control.SaveState()) &&
                 observedHistory.Capture().FinalFingerprint == controlHistory.Capture().FinalFingerprint,
                 "Diagnostic observation changed state or the recording fingerprint");
+            FailureDiagnostic(control);
 
             if (!OperatingSystem.IsWindows())
             {

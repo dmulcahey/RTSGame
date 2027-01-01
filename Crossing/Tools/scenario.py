@@ -2450,26 +2450,33 @@ def verify_host_evidence(folder, declarations):
 
 
 PRIMARY_FAILURE = "SCENARIO_PRIMARY_FAILURE "
+PRIMARY_FAILURE_LIMIT = 8192
 FATAL_MARKERS = ("FAILED", "FAIL ", "Unhandled", "Scenario failed.", PRIMARY_FAILURE)
 
 
 def primary_failure(line, owner, key):
     """Only surface the failing invocation's bounded diagnostic. The exit remains authoritative."""
     from workspace import unique
-    if len(line) > 2048:
+    if len(line) > PRIMARY_FAILURE_LIMIT:
         return None
     try:
         row = json.loads(line[len(PRIMARY_FAILURE):], object_pairs_hook=unique)
-        if (not isinstance(row, dict) or set(row) != {"schema", "suite", "family", "reason", "message"}
-                or type(row["schema"]) is not int or row["schema"] != 1 or row["suite"] != owner
+        if (not isinstance(row, dict) or row.keys() !=
+                {"schema", "suite", "family", "reason", "assertion", "failingTick", "message"}
+                or type(row["schema"]) is not int or row["schema"] != 2 or row["suite"] != owner
                 or row["family"] != (key.removeprefix(owner + ".") if key != owner else None)
                 or not isinstance(row["reason"], str) or not re.fullmatch(r"[A-Za-z0-9_]{1,96}", row["reason"])):
             return None
-        message = row["message"]
-        if message is not None and (not isinstance(message, str) or len(message) > 240
-                                    or not message.isprintable() or "/" in message or "\\" in message):
+        for field in ("assertion", "message"):
+            value = row[field]
+            if value is not None and (not isinstance(value, str) or not value.strip()
+                                      or len(value) > 240 or not value.isprintable()
+                                      or "/" in value or "\\" in value):
+                return None
+        tick = row["failingTick"]
+        if tick is not None and (type(tick) is not int or not 0 <= tick < 1 << 31):
             return None
-        return dict(reason=row["reason"], message=message)
+        return {field: row[field] for field in ("reason", "assertion", "failingTick", "message")}
     except (ValueError, RecursionError):
         return None
 
@@ -2588,7 +2595,7 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None):
                 if hosts is not None and line.startswith(HOST_EVIDENCE):
                     hosts.append(line)
                 if line.startswith(PRIMARY_FAILURE):
-                    errors.append(line[:2049].rstrip())
+                    errors.append(line.rstrip("\r\n")[:PRIMARY_FAILURE_LIMIT + 1])
                 elif line.startswith(FATAL_MARKERS + ("ERROR", "Expected")):
                     errors.append(line.strip()[:320])
                 if line.strip():
@@ -2682,7 +2689,7 @@ def last_case_state(records):
                     return None
                 events.append(dict(seat=seat["seat"], **{key: event[key] for key in ("Serial", "Tick", "Phase", "Outcome")}))
         return dict(state={key: row[key] for key in (*numbers, "Paused")}, events=events)
-    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+    except (AttributeError, KeyError, OSError, RecursionError, TypeError, ValueError):
         return None
 
 
@@ -2701,9 +2708,12 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
         data["coverage"] = coverage
     if first_failure is not None:
         data["firstFailure"] = first_failure
-    for key in ("changedDependency", "lastKnown", "primaryFailure"):
+    for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase"):
         if key in row:
             data[key] = row[key]
+    if (data.get("lastKnown") is not None and evidence is not None and Path(evidence).name == "output.log"
+            and data.get("diagnosticCase", data["case"]) == data["case"]):
+        data["recentEvidence"] = str(Path(evidence).parent / "records" / "recent.json")
     print("SCENARIO_STATUS " + json.dumps(data, separators=(",", ":")), flush=True)
 
 
@@ -2792,8 +2802,10 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     marker = next((line for line in errors if line.startswith(PRIMARY_FAILURE)), None)
     issue = None
     if marker is not None:
-        issue = primary_failure(marker, row["key"], key)
-        errors.insert(0, ((issue["message"] or issue["reason"]) if issue else "Invalid primary failure diagnostic"))
+        if row["args"][0] == "suite":
+            issue = primary_failure(marker, row["args"][1], key)
+        errors.insert(0, ((issue["assertion"] or issue["message"] or issue["reason"])
+                          if issue else "Invalid primary failure diagnostic"))
         code = code or 1
     if not code:
         try:
@@ -2824,9 +2836,6 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
         if wall_timeout:
             result["wallTimeout"] = True
-            result["lastKnown"] = last_case_state(folder / "records")
-            evidence = Path(row["key"]) / "parts" / key if key != row["key"] else Path(row["key"])
-            case_update(result, "timed-out", evidence / "output.log", case=key)
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
     elif args[0] == "suite":
@@ -2838,6 +2847,10 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
         for baseline in folder.glob("records/regressions/*/baseline.json"):
             state = runner.read(baseline)
             result["outcome"] = {k: state[k] for k in ("first", "last", "final", "history", "assertions", "evidence")}
+    if result["status"]:
+        result["lastKnown"] = last_case_state(folder / "records")
+        case_update(result, "timed-out" if wall_timeout else "failed",
+                    case_folder(Path(), row, fragment) / "output.log", case=key)
     return CaseCompletion(result["status"], native, result)
 
 
@@ -3040,6 +3053,11 @@ def joined_family(item, jobs, completed):
     if failure := next((r for r in results if r["status"]), None):
         merged.update(status=failure["status"], error=failure["error"],
                       bundles=[path for r in results for path in r.get("bundles", [])])
+        for field in ("lastKnown", "primaryFailure"):
+            if field in failure:
+                merged[field] = failure[field]
+        merged["diagnosticCase"] = next(job["key"] for job, result in zip(jobs, results, strict=True)
+                                        if result is failure)
     elif not merged["pass_lines"]:
         merged.update(status=1, error="The requested suite produced no passing assertions")
     else:
@@ -3641,7 +3659,10 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
                 if row["status"] and "firstFailure" not in status:
                     status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
                     log = receipt.parent / row["key"] / "output.log"
-                    print(f"First failure {row['key']}: {row['error']}\n{log}", file=sys.stderr)
+                    diagnostic = row.get("primaryFailure", {})
+                    summary = (diagnostic.get("assertion") or diagnostic.get("message") or diagnostic.get("reason")
+                               or ("Wall timeout" if row["status"] == 124 else f"Status {row['status']}"))
+                    print(f"First failure {row['key']}: {summary}\n{log}", file=sys.stderr)
                 prefix += 1
             atomic(receipt, status)
             if accepted is not None:

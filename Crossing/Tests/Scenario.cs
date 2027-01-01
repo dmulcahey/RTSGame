@@ -181,7 +181,8 @@ namespace Crossing
                     error.Data["ScenarioFolder"] = group.InnerExceptions[0].Data["ScenarioFolder"];
                 if (!error.Data.Contains("ScenarioFolder"))
                 {
-                    if (!scope.quiet && (ownedCase != null || key != null)) scope.ReportPrimaryFailure(error);
+                    if (!scope.quiet && (ownedCase != null || key != null))
+                        ReportPrimaryFailure(error, scope.suite, scope.family, Console.Error);
                     scope.Failed(error);
                 }
                 throw;
@@ -196,28 +197,36 @@ namespace Crossing
             }
         }
 
-        private void ReportPrimaryFailure(Exception error)
+        internal static void ReportPrimaryFailure(Exception error, string? suite, string? family, TextWriter output)
         {
             const string marker = "SCENARIO_PRIMARY_FAILURE";
-            const int messageLimit = 240;
             if (error.Data.Contains(marker)) return;
             error.Data[marker] = true;
-            string message = error.Message;
-            var line = message.AsSpan(0, Math.Min(message.Length, messageLimit));
-            int newline = line.IndexOfAny('\r', '\n');
-            if (newline >= 0) line = line[..newline];
-            // Preserve the full exception in private evidence. The progress
-            // marker can omit a line containing a filesystem path.
-            string? detail = line.IndexOfAny('/', '\\') >= 0 ? null : line.ToString();
             try
             {
-                Console.Error.WriteLine(marker + " " + JsonSerializer.Serialize(new
+                output.WriteLine(marker + " " + JsonSerializer.Serialize(new
                 {
-                    schema = 1, suite, family, reason = error.GetType().Name, message = detail
+                    schema = 2, suite, family, reason = error.GetType().Name,
+                    assertion = DiagnosticLine(error.Data["Expected"] as string),
+                    failingTick = (error.Data["Match"] as Duel)?.Tick,
+                    message = DiagnosticLine(error.Message)
                 }));
-                Console.Error.Flush();
+                output.Flush();
             }
             catch (IOException) { /* Preserve the original failure if diagnostics are unavailable. */ }
+
+            static string? DiagnosticLine(string? value)
+            {
+                if (string.IsNullOrWhiteSpace(value)) return null;
+                var line = value.AsSpan();
+                int newline = line.IndexOfAny('\r', '\n');
+                if (newline >= 0) line = line[..newline];
+                // State details and source paths remain in private evidence.
+                if (line.IsEmpty || line.IndexOfAny('/', '\\') >= 0) return null;
+                foreach (char item in line)
+                    if (char.IsControl(item)) return null;
+                return line[..Math.Min(line.Length, 240)].ToString();
+            }
         }
 
         internal static void Rerun(string key, string title, string? family,
