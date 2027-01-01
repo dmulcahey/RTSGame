@@ -107,7 +107,7 @@ internal static partial class Checks
         DuelChecks.TacticalDetourSecondFog, DuelChecks.TacticalDetourSecondOpen,
         DuelChecks.TacticalCrossings,
         DuelChecks.EscortBoundaryConvoy, DuelChecks.EscortBoundaryFirstFog, DuelChecks.EscortBoundaryFirstOpen,
-        DuelChecks.EscortBoundaryUnsafe, DuelChecks.EscortBoundaryRejoin,
+        DuelChecks.EscortBoundaryUnsafe, DuelChecks.EscortBoundaryRejoin, DuelChecks.EscortBoundaryEntrance,
         DuelChecks.FerryBoardingEarly, DuelChecks.FerryBoardingLate,
         DuelChecks.TacticalVolley,
         DuelChecks.ConvoyChecks, DuelChecks.CustodianServices, DuelChecks.FarShoreServices,

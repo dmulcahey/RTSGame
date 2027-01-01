@@ -189,6 +189,9 @@ namespace Crossing
             return TravelFor(guard.Seat).FireLine(guard.MapX,guard.MapY,Round(stride.X),Round(stride.Y));
         }
 
+        internal bool EscortCandidate(int workerId,int x,int y) =>
+            EscortAllowsDisplacement(Find(workerId)!,x,y,alternate:true);
+
         internal bool BlockedTreadExit(int workerId)
         {
             var worker=Find(workerId)!;
@@ -506,27 +509,105 @@ namespace Crossing
         private static readonly EscortRejoinInputs escortRejoinInputs=new(escortRejoin.Seed,escortRejoin.Draw,escortRejoin.Tick,
             escortRejoin.Worker,escortRejoin.Guard);
 
-        internal static (Duel Game,EscortRejoinInputs Inputs) AuthorEscortRejoin()
+        internal const string EscortEntranceRecipe="escort-deck-entrance";
+        private static readonly EscortBoundary escortEntrance=new("turn",68231,165,0xC707320596B5D5A0UL,
+            false,8100,25,15,2,1,1000,Work.Return,(-109183,-215524),(-111397,-218083),(-107000,-213000),(-1285000,-658300));
+
+        internal static (Duel Game,EscortRejoinInputs Inputs) AuthorEscortRejoin() =>
+            AuthorEscortCut("tactical-escort-boundary-rejoin",escortRejoin);
+        internal static (Duel Game,EscortRejoinInputs Inputs) AuthorEscortEntrance() =>
+            AuthorEscortCut("tactical-escort-turn",escortEntrance);
+
+        private static (Duel Game,EscortRejoinInputs Inputs) AuthorEscortCut(string source,EscortBoundary e)
         {
             // The retained simulator cut owns the starting facts. The original
             // match prefix is neither rerun nor reconstructed from the seed.
-            var original=ScenarioCase.OpenOccupied("tactical-escort-boundary-rejoin",escortRejoin.Seed,escortRejoin.Tick,
-                true,draw:escortRejoin.Draw);
-            var cursor=original.Open(escortRejoin.Tick,0);
-            Require(cursor.RestoredTick==escortRejoin.Tick && cursor.Applied==0,"Wrong retained Rejoin cursor");
+            var original=ScenarioCase.OpenOccupied(source,e.Seed,e.Tick,true,draw:e.Draw);
+            var cursor=original.Open(e.Tick,0);
+            Require(cursor.RestoredTick==e.Tick && cursor.Applied==0,$"Wrong retained {source} cursor");
             var game=cursor.VerifiedGame;
-            Require(AtEscortRejoinCut(game,escortRejoinInputs),"Wrong retained Rejoin authority");
-            return (game,escortRejoinInputs);
+            var inputs=new EscortRejoinInputs(e.Seed,e.Draw,e.Tick,e.Worker,e.Guard);
+            Require(AtEscortCut(game,inputs,e),$"Wrong retained {source} authority");
+            return (game,inputs);
         }
 
-        internal static bool AtEscortRejoinCut(Duel game,EscortRejoinInputs inputs)
+        internal static bool AtEscortRejoinCut(Duel game,EscortRejoinInputs inputs) =>
+            AtEscortCut(game,inputs,escortRejoin) && game.VeteranScreenedStride(escortRejoin.Worker,escortRejoin.Guard);
+        internal static bool AtEscortEntranceCut(Duel game,EscortRejoinInputs inputs) =>
+            AtEscortCut(game,inputs,escortEntrance);
+        private static bool AtEscortCut(Duel game,EscortRejoinInputs inputs,EscortBoundary e)
         {
-            if(inputs!=escortRejoinInputs || !game.StagedSource || !AtEscortAuthority(game,escortRejoin)) return false;
-            var before=game.CrewStepSample(escortRejoin.Worker,escortRejoin.Guard);
-            var first=game.OrderedNorth(escortRejoin.Worker);
-            return (before.X,before.Y)==escortRejoin.Carrier && (before.GX,before.GY)==escortRejoin.Screen &&
-                first.Length>0 && first[0]==escortRejoin.Turn &&
-                game.VeteranScreenedStride(escortRejoin.Worker,escortRejoin.Guard);
+            if(inputs!=new EscortRejoinInputs(e.Seed,e.Draw,e.Tick,e.Worker,e.Guard) ||
+                !game.StagedSource || !AtEscortAuthority(game,e)) return false;
+            var before=game.CrewStepSample(e.Worker,e.Guard);
+            var first=game.OrderedNorth(e.Worker);
+            return (before.X,before.Y)==e.Carrier && (before.GX,before.GY)==e.Screen &&
+                first.Length>0 && first[0]==e.Turn;
+        }
+
+        internal static void EscortBoundaryEntrance()
+        {
+            var (d,inputs)=Scenario.Situation.Load<EscortRejoinInputs>(EscortEntranceRecipe,startGameplay:false);
+            var e=escortEntrance;
+            Require(AtEscortEntranceCut(d,inputs),"Changed paired entrance cut");
+            var map=d.OccupiedFixtureGround;
+            var bridge=map.Deck(7);
+            var first=d.CrewStepSample(e.Worker,e.Guard);
+            var crew=Actor(d,0,e.Guard).Crew;
+            var carrierBefore=Actor(d,0,e.Worker);
+            Require((carrierBefore.TargetX,carrierBefore.TargetY)==e.Goal,"The retained receiving face changed");
+            Require(crew.Rank>0 && map.Open(7) && !map.Open(e.Entry) &&
+                !bridge.Contains(first.X,first.Y) && !bridge.Contains(first.GX,first.GY),
+                "Wrong entrance, denied span or veteran");
+            bool passed=false,carrierExit=false,guardExit=false;
+            bool FarExit(int x,int y,int tx,int ty) => bridge.Contains(x,y) &&
+                bridge.Along(tx,ty)>bridge.Length && Math.Abs(bridge.Across(tx,ty))<=bridge.HalfWidth;
+            using var time=Scenario.TimedGameplay(d,"screened-deck-entrance");
+            for(int i=0;i<Duel.Rate*90;i++)
+            {
+                if(d.Tick==8296)
+                {
+                    // A through-corner or sidestep cannot pre-empt the
+                    // screened turn. Checking a displacement is read-only.
+                    var prior=d.OrderedNorth(e.Worker);
+                    Require(!bridge.Contains(first.X,first.Y) && bridge.Contains(-107352,-207704) &&
+                        d.VeteranScreenedStride(e.Worker,e.Guard) &&
+                        d.EscortCandidate(e.Worker,first.X,first.Y) &&
+                        !d.EscortCandidate(e.Worker,-107352,-207704) &&
+                        d.OrderedNorth(e.Worker).SequenceEqual(prior),
+                        "Alternate stride skipped the paired entrance or changed the assigned path");
+                }
+                d.Step();
+                var now=d.CrewStepSample(e.Worker,e.Guard);
+                bool Clear(RidgeMap field) => field.Open(7) && field.FireLine(now.GX,now.GY,now.X,now.Y) &&
+                    RidgeConvoy.Clear(field,Hull.Worker,first.X,first.Y,now.X,now.Y) &&
+                    RidgeConvoy.Clear(field,Hull.Patrol,first.GX,first.GY,now.GX,now.GY);
+                Require(now.Escort==e.Worker && now.Free && now.InSight && now.Cargo==7 && now.Stock==e.Stock &&
+                    now.Status!=Standby.Stalled && Clear(d.OccupiedFixtureGround) && Clear(d.View(0).Layout),
+                    $"Lost the screen, supported sweep or load at {d.Tick}: {now}");
+                if(bridge.Contains(now.X,now.Y) && bridge.Contains(now.GX,now.GY))
+                {
+                    if(bridge.Along(now.X,now.Y)>bridge.Length/2 && bridge.Along(now.GX,now.GY)>bridge.Length/2)
+                        passed=true;
+                }
+                if(passed)
+                {
+                    carrierExit|=FarExit(first.X,first.Y,now.X,now.Y);
+                    guardExit|=FarExit(first.GX,first.GY,now.GX,now.GY);
+                    if(carrierExit && guardExit) break;
+                }
+                first=now;
+            }
+            var last=d.CrewStepSample(e.Worker,e.Guard);
+            var carrier=Actor(d,0,e.Worker);
+            Require(carrierExit && guardExit && bridge.Along(last.X,last.Y)>bridge.Length &&
+                bridge.Along(last.GX,last.GY)>bridge.Length,
+                $"Pair did not clear the same supported span before delivery at {d.Tick}: {last}");
+            Require(Actor(d,0,e.Guard).Crew.Equals(crew) && carrier.State==e.CarrierWork &&
+                (carrier.TargetX,carrier.TargetY)==e.Goal && !carrier.RouteHeld && d.View(0).Delivered==0,
+                $"Assignment changed at {d.Tick}: {carrier.State}/{carrier.RouteHeld} ({carrier.TargetX},{carrier.TargetY}) " +
+                $"delivered={d.View(0).Delivered}, retained crew={Actor(d,0,e.Guard).Crew.Equals(crew)}");
+            Console.WriteLine($"PASS screened deck entrance, cargo {last.Cargo}, same escort through {d.Tick}.");
         }
 
         internal static void EscortBoundaryRejoin()

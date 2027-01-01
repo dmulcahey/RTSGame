@@ -128,6 +128,54 @@ namespace Crossing
                 (Round(worker.X+dx*advance/distance),Round(worker.Y+dy*advance/distance));
         }
 
+        // A carrier can step onto the side of a raised deck while the
+        // following guard is still below it. Once the channel deepens the
+        // same turn can leave the guard with no screened way up. Give both
+        // hulls room to reach the near lane before resuming the same order.
+        private bool HoldForEscortEntrance(Unit guard,Unit worker,RidgeMap known,(int X,int Y) step,bool alternate)
+        {
+            int x=worker.MapX,y=worker.MapY;
+            foreach(ref readonly var deck in known.TidalSpans)
+            {
+                if(!deck.Contains(step.X,step.Y)) continue;
+                if(deck.Contains(x,y) || deck.Contains(guard.MapX,guard.MapY) ||
+                    deck.Height(step.X,step.Y)-known.Grade(x,y)<=RidgeTactics.SensorHeight ||
+                    known.TidalSupport(x,y,out _)) return false;
+                double along=deck.Along(x,y);
+                if(along<=0 || along>=deck.Length) return false;
+                // Reject an alternate side entry before the movement writer
+                // cuts a corner. Only the ordinary stride may edit the route.
+                if(alternate) return true;
+                var first=worker.Path!.Peek();
+                int id=known.DeckSection(deck);
+                if(id<0 || !known.Open(id) || !deck.Contains(first.X,first.Y)) return false;
+                // Allow a gap on each side of the turn and one to rejoin.
+                // A route already headed for that landing needs no insertion.
+                int toward=along<=deck.Length*.5 ? -1 : 1;
+                if(toward*(deck.Along(first.X,first.Y)-along)>=Config.EscortGap) return false;
+                double at=Math.Clamp(along+toward*3d*Config.EscortGap,0,deck.Length);
+                double side=Math.Sign(deck.Across(x,y))*deck.HalfWidth*.5;
+                int dx=deck.TX-deck.X,dy=deck.TY-deck.Y;
+                var turn=(X:Round(deck.X+(dx*at-dy*side)/deck.Length),
+                          Y:Round(deck.Y+(dy*at+dx*side)/deck.Length));
+                if(turn==first || Assigned(worker,turn.X,turn.Y,guard)) return false;
+                var route=new RouteSteps(first,new[]{turn},2);
+                bool Approaches(Unit actor)
+                {
+                    var map=PassagePlan(actor,actor.X,actor.Y);
+                    return map.Open(id) &&
+                        RidgeConvoy.Clear(map,actor.Kind,actor.X,actor.Y,turn.X,turn.Y) &&
+                        RidgeConvoy.Clear(map,actor.Kind,turn.X,turn.Y,first.X,first.Y) &&
+                        SafeTrip(actor,route,actor.MapX,actor.MapY);
+                }
+                if(!Approaches(worker) || !Approaches(guard)) return false;
+                worker.Path.Push(turn);
+                guard.CheckAt=Tick;
+                return true;
+            }
+            return false;
+        }
+
         private bool EscortRegroup(Unit worker,(double X,double Y)? displacement=null)
         {
             if (Committed(worker) || !ConvoyLeg(worker)) return false;
@@ -156,6 +204,8 @@ namespace Crossing
                 // A screened turn can briefly use the existing movement
                 // allowance, including when the guard has just stopped.
                 var known=TravelFor(guard.Seat);
+                if(!Committed(guard) && HoldForEscortEntrance(guard,worker,known,step,displacement.HasValue))
+                    return true;
                 if (nextDistance <= reach*reach && known.FireLine(guard.MapX,guard.MapY,step.X,step.Y))
                 {
                     if(KeepsEscortSpacing(guard,worker,guard.X,guard.Y,proposed.X,proposed.Y)) continue;

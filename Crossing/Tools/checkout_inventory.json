@@ -168,6 +168,12 @@
         "source.json"
       ]
     },
+    "escort-deck-entrance": {
+      "tactical-escort-turn": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "escort-screened-rejoin": {
       "tactical-escort-boundary-rejoin": [
         "original.rcm",
@@ -972,6 +978,7 @@
       "DuelChecks.EscortBoundaryFirstOpen",
       "DuelChecks.EscortBoundaryUnsafe",
       "DuelChecks.EscortBoundaryRejoin",
+      "DuelChecks.EscortBoundaryEntrance",
       "DuelChecks.FerryBoardingEarly",
       "DuelChecks.FerryBoardingLate",
       "DuelChecks.TacticalVolley"

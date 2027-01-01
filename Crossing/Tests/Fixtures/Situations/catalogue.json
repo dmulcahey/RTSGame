@@ -559,6 +559,9 @@
       "ending-terminal-volley-1-one-short",
       "ending-terminal-volley-1-complete"
     ],
+    "RIDGE_ROLES.DuelChecks.EscortBoundaryEntrance": [
+      "escort-deck-entrance"
+    ],
     "RIDGE_ROLES.DuelChecks.EscortBoundaryRejoin": [
       "escort-screened-rejoin"
     ],
