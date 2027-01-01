@@ -12,6 +12,16 @@ namespace Crossing
         // Deliberately staged history: exercise current cutting with a
         // large hidden prefix without playing out thousands of old orders.
         internal void StageLaneHistory(RidgeMap.Cut[] pending) => laneWork.AddRange(pending);
+
+        // Differential encoding deliberately changes only the target word.
+        // The alternate bytes locate the field, not a gameplay fixture.
+        internal byte[] SavedFellingAddress(int actorId,int target)
+        {
+            var actor=Find(actorId)!;
+            int original=actor.AimSite;
+            try { actor.AimSite=target; return SaveState(); }
+            finally { actor.AimSite=original; }
+        }
     }
 
     public static partial class DuelChecks
@@ -132,6 +142,64 @@ namespace Crossing
             return d.StageCrossingActor(seat,kind,x,y,loaded);
         }
 
+        private static void CheckFellingAddress(Duel game,int seat,int worker,int grove,DuelView owner)
+        {
+            const string invalid="Invalid actor feature target.";
+            int alternate=RidgeFeature.Grove(0,0);
+            if(alternate==grove) alternate=RidgeFeature.Grove(0,1);
+            int relay=RidgeFeature.WoodLimit;
+            Require(RidgeFeature.Relay(relay) && RidgeFeature.Exists(owner.Layout,relay),"Missing relay alias control");
+
+            int ChangedByte(byte[] before,byte[] after)
+            {
+                Require(before.Length==after.Length,"Target address changed archive width");
+                return Enumerable.Range(0,before.Length).Single(i=>before[i]!=after[i]);
+            }
+            void Refuses(Action decode,string label)
+            {
+                try { decode(); }
+                catch(InvalidDataException error) when(error.Message==invalid) { return; }
+                throw new InvalidOperationException("Accepted invalid fell address in "+label);
+            }
+
+            byte[] saved=game.SaveState();
+            var restored=Duel.RestoreState(saved,game.Scale,game.CheckpointTerrain);
+            var original=Actor(game,seat,worker);
+            var kept=Actor(restored,seat,worker);
+            Require(kept.State==Work.Fell && kept.AimSite==grove && kept.WorkTicks==original.WorkTicks,
+                "Restore lost an active grove assignment");
+            int savedAt=ChangedByte(saved,game.SavedFellingAddress(worker,alternate));
+            Require(BinaryPrimitives.ReadInt32LittleEndian(saved.AsSpan(savedAt))==grove,"Wrong saved address offset");
+            foreach(int target in new[]{relay,-2})
+            {
+                var poisoned=(byte[])saved.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(poisoned.AsSpan(savedAt),target);
+                Refuses(()=>Duel.RestoreState(poisoned,game.Scale,game.CheckpointTerrain),"checkpoint read");
+                Refuses(()=>game.SavedFellingAddress(worker,target),"checkpoint write");
+            }
+
+            var reportActor=owner.Units.Single(u=>u.Id==worker);
+            Require(reportActor.AimSite==grove && reportActor.State==Work.Fell,
+                "Private packet lost an active grove assignment");
+            byte[] PacketWith(int target)
+            {
+                try { reportActor.AimSite=target; return SeatPacket(owner); }
+                finally { reportActor.AimSite=grove; }
+            }
+            byte[] report=SeatPacket(owner);
+            int reportAt=ChangedByte(report,PacketWith(alternate));
+            Require(report[reportAt]==grove+1,"Wrong private packet address offset");
+            report[reportAt]=checked((byte)(relay+1));
+            Refuses(()=>
+            {
+                using var reader=new BinaryReader(new MemoryStream(report));
+                Require(reader.ReadByte()==DuelWire.Playing,"Missing private report marker");
+                DuelWire.ReadView(reader,null,owner.Layout.Scale,owner.Layout.Survey);
+            },"private report read");
+            Refuses(()=>PacketWith(relay),"private report write");
+            Require(game.SaveState().SequenceEqual(saved),"Address controls changed the live match");
+        }
+
         private static void FellAndBuild(RidgeMap survey,int seat,int id)
         {
             var g=CuttingPoint(survey,id);
@@ -167,7 +235,9 @@ namespace Crossing
             Require(walking.State==Work.Fell && walking.AimSite==id && walking.WorkTicks==0 &&
                 walking.Y>offer.Y && Hidden(),"Clearance started before contact or exposed a worker");
             Until(d,420,()=>Actor(d,seat,worker).WorkTicks>0,"No worker contact");
-            var cutting=ShelterPacket(d,seat).Units.Single(c=>c.Id==worker);
+            var cuttingView=ShelterPacket(d,seat);
+            var cutting=cuttingView.Units.Single(c=>c.Id==worker);
+            if(seat==0) CheckFellingAddress(d,seat,worker,id,cuttingView);
             Require(cutting.WorkTicks==5 && At(cutting,(offer.X,offer.Y)) && d.Apply(seat,clear) &&
                 Actor(d,seat,worker).WorkTicks==5,"Duplicate restarted the quoted work");
             Advance(d,4);

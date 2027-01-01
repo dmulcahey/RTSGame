@@ -353,6 +353,11 @@ namespace Crossing
         internal static ulong CrownBit(RidgeMap map,int id)=>
             (uint)id<WoodLimit && Exists(map,id) ? 1UL<<id : 0;
 
+        internal static ulong FellingBit(RidgeMap map,int id) => IsGrove(id) ? CrownBit(map,id) : 0;
+
+        internal static bool ValidFellingTarget(RidgeMap map,OrderFlags flags,int id) =>
+            id==-1 ? flags==OrderFlags.Exact : FellingBit(map,id)!=0;
+
         internal static bool Attackable(int owners,int active,int hostile) =>
             (owners&active)!=0 && (owners&active&~hostile)==0;
 

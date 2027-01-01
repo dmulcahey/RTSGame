@@ -270,7 +270,10 @@ namespace Crossing
                 MatchStream.Check(DirectiveCodec.ValidCargo(u.Kind,row.Cargo,row.CargoKind,cold.Scrap),
                     "Invalid actor cargo or scrap amount.");
                 s.Field(ref cold.Rounds); s.Field(ref cold.AmmoPack); s.Field(ref cold.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
-                s.Field(ref cold.AimSite); s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s,game);
+                s.Field(ref cold.AimSite);
+                MatchStream.Check(row.State!=Work.Fell || RidgeFeature.ValidFellingTarget(game.layout,flags,cold.AimSite),
+                    "Invalid actor feature target.");
+                s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s,game);
                 MatchStream.Check(game.Participants.Paired || !u.AimWorks, "Invalid fixed works target.");
                 s.Field(ref row.LoadNode); s.Field(ref row.Slot); s.Field(ref row.Receiver); s.Field(ref row.ServiceAt);
                 s.Field(ref row.GatherLoad); s.Field(ref cold.RallyX); s.Field(ref cold.RallyY);

@@ -943,6 +943,8 @@ namespace Crossing
 
         internal static void WriteActorOperations(BinaryWriter w,DuelView v,Contact u)
         {
+            if(u.Seat==v.Seat && u.State==Work.Fell && !RidgeFeature.ValidFellingTarget(v.Layout,u.Flags,u.AimSite))
+                throw new InvalidDataException("Invalid actor feature target.");
             w.Write(u.FaceX); w.Write(u.FaceY);
             WriteDetail(w,u,u.Seat==v.Seat);
             if(u.Seat!=v.Seat) return;
@@ -1274,6 +1276,8 @@ namespace Crossing
                         !v.Units.Exists(c=>c.Id==u.JammerId && v.Hostile(c.Seat) && c.Kind==Hull.Scout)))
                         throw new InvalidDataException("Unknown counter-signal");
                 }
+                if(u.State==Work.Fell && !RidgeFeature.ValidFellingTarget(v.Layout,u.Flags,u.AimSite))
+                    throw new InvalidDataException("Invalid actor feature target.");
                 if(u.AimSite>=RidgeFeature.Limit ||
                    u.Rounds>(u.Kind==Hull.Heavy?v.Config.Magazine:0) || u.AmmoPack>RidgeConfig.MagazineLimit ||
                    (u.AmmoPack>0 && u.Kind!=Hull.Worker && !RidgeStanding.Producer(u.Kind)) ||
@@ -1281,8 +1285,6 @@ namespace Crossing
                    u.Capturing && u.State!=Work.Salvage || (u.Concealed || u.Jamming) && u.Kind!=Hull.Scout ||
                    u.Concealed && u.Jamming ||
                    u.Kind==Hull.Worker && u.AimSite>=0 && u.State!=Work.Fell ||
-                   u.State==Work.Fell && (u.AimSite<0 ? u.Flags!=OrderFlags.Exact :
-                       !RidgeFeature.IsGrove(u.AimSite) || !RidgeFeature.Exists(v.Layout,u.AimSite)) ||
                    u.State==Work.Fell && (u.Cargo!=0 || u.AmmoPack!=0))
                     throw new InvalidDataException();
                 u.GridHeld=r.ReadByte(); u.BoardingId=Amount(r); u.WreckId=Amount(r); u.Scrap=Amount(r);

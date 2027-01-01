@@ -183,7 +183,9 @@ namespace Crossing
                     continue;
                 }
                 int id=u.AimSite;
-                if(id<0) { LaneStep(u); continue; }
+                if(id==-1) { LaneStep(u); continue; }
+                ulong bit=RidgeFeature.FellingBit(CurrentPassages,id);
+                if(bit==0) { FinishFelling(u,Standby.NoLane); continue; }
                 int x=u.MapX,y=u.MapY;
                 var lip=RidgeFeature.Point(CurrentPassages,id,x,y);
                 if (Distance2(u,u.TargetX,u.TargetY)>1 ||
@@ -198,7 +200,6 @@ namespace Crossing
                 SetHull(u,lip.X-x,lip.Y-y);
                 // The quote starts at physical contact, survives interruption
                 // and advances once per face per tick, even in a race.
-                ulong bit=1UL<<id;
                 if((worked&bit)==0)
                 {
                     worked|=bit;
