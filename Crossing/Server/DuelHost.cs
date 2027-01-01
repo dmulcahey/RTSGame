@@ -15,6 +15,8 @@ namespace Crossing
 {
     internal static class DuelHost
     {
+        private const int LobbyPulseMs = 500;
+
         public static int Run(string[] args, Func<string,long?>? freeSpace = null)
         {
             bool bot = args[0] == "--bot";
@@ -65,6 +67,8 @@ namespace Crossing
                 Console.Out.Flush();
                 if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : RidgeCapacity.PairedSeats, players)) return 3;
                 listener.Stop();
+                var preparation = Stopwatch.StartNew();
+                long Elapsed() => preparation.ElapsedMilliseconds;
                 Side first = players[0].Side;
                 if (bot && owner != null && first != owner.West) return 3;
                 Duel game;
@@ -79,19 +83,29 @@ namespace Crossing
                     var survey = board!;
                     if(survey.PairedDrawCount<=0) return 2;
                     int starts=RandomNumberGenerator.GetInt32(survey.PairedDrawCount);
-                    if (FreshOpening(survey, config, bot, players, starts, guardSpeed) is not Duel opened)
+                    if (FreshOpening(survey, config, bot, players, starts, guardSpeed, Elapsed) is not Duel opened)
                         return 3;
                     game = opened;
                 }
                 // Only the public paired lobby assigns seats by invitation order.
                 using var peers = new MatchPeers(game);
                 for (int seat = 0; seat < players.Count; seat++)
-                    if (!peers.Bind(seat, players[seat])) return 3;
-                var local = players[0];
-                if (owner?.Restored != null) local.Resume(game.WatchSerial(0));
-                using var recording = HostRecordings.Start(game, owner, freeSpace);
-                peers.Play(recording, owner == null ? null : () => owner.Poll(game, local.ReceivedOrders));
-                return 0;
+                    if (!players[seat].CanBind(game, seat)) return 3;
+                HostRecordings? recording = null;
+                try
+                {
+                    // Restored capture can import multiple saved segments. Do
+                    // that under the same admission clock as fresh deployment.
+                    if (!PrepareOpening(players, () => recording = HostRecordings.Start(game, owner, freeSpace), Elapsed))
+                        return 3;
+                    for (int seat = 0; seat < players.Count; seat++)
+                        if (!peers.Bind(seat, players[seat])) return 3;
+                    var local = players[0];
+                    if (owner?.Restored != null) local.Resume(game.WatchSerial(0));
+                    peers.Play(recording, owner == null ? null : () => owner.Poll(game, local.ReceivedOrders));
+                    return 0;
+                }
+                finally { recording?.Dispose(); }
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
             finally { foreach (Peer p in players) p.Dispose(); }
@@ -103,13 +117,10 @@ namespace Crossing
         // Public survey admission happens before READY. The private authority
         // resolves the actual opening only after the lobby authenticates its seats.
         internal static Duel? FreshOpening(RidgeMap survey, RidgeConfig rules, bool solo,
-            IReadOnlyList<Peer> players, int draw, int? guardSpeed = null)
+            IReadOnlyList<Peer> players, int draw, int? guardSpeed = null, Func<long>? elapsed = null)
         {
             if (players.Count != (solo ? 1 : RidgeCapacity.PairedSeats))
                 throw new ArgumentException("Wrong number of authenticated participants.", nameof(players));
-            foreach (var player in players)
-                if (!player.AwaitingOpening)
-                    throw new InvalidOperationException("Opening requires an authenticated lobby participant.");
 
             Side first = players[0].Side;
             if (players.Count == RidgeCapacity.PairedSeats && ReferenceEquals(players[0], players[1]))
@@ -117,16 +128,64 @@ namespace Crossing
             // Solo supplies one request. The paired game assigns both factions,
             // including when two players ask for the same one.
             Side secondRequest = solo ? first : players[1].Side;
-            try
+            Duel? opened = null;
+            if (!PrepareOpening(players, () =>
             {
-                return new Duel(Arena.Ridge, first, secondRequest, rules, solo, survey, draw,
-                    guardProjectileSpeed:guardSpeed);
-            }
-            catch (ArgumentException error) when (RidgeMap.IsUnavailable(error))
-            {
+                try
+                {
+                    opened = new Duel(Arena.Ridge, first, secondRequest, rules, solo, survey, draw,
+                        guardProjectileSpeed:guardSpeed);
+                }
+                catch (ArgumentException error) when (RidgeMap.IsUnavailable(error)) { }
+            }, elapsed)) return null;
+            if (opened == null)
                 foreach (var player in players) player.RefuseOpening();
-                return null;
+            return opened;
+        }
+
+        // The private deployment is synchronous. Give the unbound peers one
+        // owner while it runs, then join that owner before binding the game.
+        // Liveness pulses never extend the absolute preparation deadline.
+        internal static bool PrepareOpening(IReadOnlyList<Peer> players, Action prepare, Func<long>? elapsedMs = null)
+        {
+            foreach (var player in players)
+                if (!player.AwaitingOpening)
+                    throw new InvalidOperationException("Opening requires an authenticated lobby participant.");
+            var clock = Stopwatch.StartNew();
+            Func<long> elapsed = elapsedMs ?? (() => clock.ElapsedMilliseconds);
+            bool Retire()
+            {
+                foreach (var player in players) _ = player.Release();
+                return false;
             }
+            bool Live()
+            {
+                if (elapsed() >= DuelSession.StartupTimeoutMs) return false;
+                foreach (var player in players)
+                    if (!player.Receive(null, 0, out _)) return false;
+                return elapsed() < DuelSession.StartupTimeoutMs;
+            }
+            if (!Live()) return Retire();
+            using var prepared = new ManualResetEventSlim();
+            var pulses = Task.Factory.StartNew(() =>
+            {
+                while (!prepared.Wait(LobbyPulseMs))
+                {
+                    if (!Live()) return Retire();
+                    foreach (var player in players)
+                        if (!player.SendPreparing()) return Retire();
+                }
+                return Live() || Retire();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            bool connected;
+            bool started = elapsed() < DuelSession.StartupTimeoutMs;
+            try { if (started) prepare(); }
+            finally
+            {
+                prepared.Set();
+                connected = pulses.GetAwaiter().GetResult();
+            }
+            return started && connected;
         }
 
         // Do not let a half-written invitation block either seat. Only authenticated
@@ -172,7 +231,7 @@ namespace Crossing
                     if (players.Count != 0 && clock.ElapsedMilliseconds >= nextPulse)
                     {
                         if (!players[0].Receive(null, 0, out _) || !players[0].Send(null)) return false;
-                        nextPulse = clock.ElapsedMilliseconds + 500;
+                        nextPulse = clock.ElapsedMilliseconds + LobbyPulseMs;
                     }
                     Thread.Sleep(15);
                 }
@@ -377,7 +436,7 @@ namespace Crossing
             private int viewer;
             private Task? release;
             private bool invited, deciding;
-            private bool openingConfirmed;
+            private bool preparingOpening, openingConfirmed;
             private long openingQueuedAt;
             private readonly Func<long> openingClock;
             private (long Sequence, Directive Order)? pairTail;
@@ -403,12 +462,13 @@ namespace Crossing
                 Stop("opening unavailable");
             }
 
+            internal bool CanBind(Duel game, int seat) => AwaitingOpening &&
+                Commands.CanIssue(game, seat) &&
+                (game.Participants.Paired && seat != 0 || game.Participants[seat].Faction == Side);
+
             internal bool Bind(Duel game, int seat)
             {
-                if (AdmittedAt == 0 || Disconnect.Length != 0 || match != null || release != null ||
-                    !Commands.CanIssue(game, seat) ||
-                    (!game.Participants.Paired || seat == 0) && game.Participants[seat].Faction != Side)
-                    return false;
+                if (!CanBind(game, seat)) return false;
                 match = game;
                 viewer = seat;
                 return true;
@@ -583,6 +643,7 @@ namespace Crossing
             public bool Send(DuelView? view, long source = 0)
             {
                 if (release != null || Disconnect.Length != 0) return false;
+                if (view == null && preparingOpening) return false;
                 if ((view == null) != (match == null) || view != null &&
                     (view.IsAllSeatsObserver || view.Seat != viewer || view.SeatCount != match!.SeatCount ||
                      view.Paired != match.Participants.Paired || view.Own != match.Participants[viewer].Faction ||
@@ -595,6 +656,14 @@ namespace Crossing
                 if (!views.Send(view, source))
                     return Stop(views.Failure.Length == 0 ? "invalid publication" : views.Failure);
                 if (view != null && openingQueuedAt == 0) openingQueuedAt = openingClock();
+                return true;
+            }
+
+            internal bool SendPreparing()
+            {
+                if (!AwaitingOpening) return false;
+                if (!views.Send(null, prelude:DuelWire.Preparing)) return Stop(views.Failure);
+                preparingOpening = true;
                 return true;
             }
 
@@ -615,8 +684,8 @@ namespace Crossing
         {
             // A replaceable state fences reliable decisions and the newest
             // authorized effects. Only the latter can expire under pressure.
-            private readonly Channel<(DuelView? View, long Through, long At, long Generation, long Source)> views =
-                Channel.CreateBounded<(DuelView?, long, long, long, long)>(new BoundedChannelOptions(1)
+            private readonly Channel<(DuelView? View, long Through, long At, long Generation, long Source, byte Prelude)> views =
+                Channel.CreateBounded<(DuelView?, long, long, long, long, byte)>(new BoundedChannelOptions(1)
                 {
                     SingleReader = true,
                     AllowSynchronousContinuations = false,
@@ -788,7 +857,7 @@ namespace Crossing
                 return view.SightMask == (sight & live) && view.ControlMask == (control & live);
             }
 
-            public bool Send(DuelView? view, long source = 0)
+            public bool Send(DuelView? view, long source = 0, byte prelude = DuelWire.Waiting)
             {
                 long now = Stopwatch.GetTimestamp();
                 lock (pending)
@@ -814,7 +883,7 @@ namespace Crossing
                         revoked = view.EffectsThrough;
                         queuedGeneration++;
                     }
-                    if (!views.Writer.TryWrite((view, queuedOrders, now, queuedGeneration, source))) return false;
+                    if (!views.Writer.TryWrite((view, queuedOrders, now, queuedGeneration, source, prelude))) return false;
                     lastSource = source;
                     deferred = false;
                     return true;
@@ -906,14 +975,14 @@ namespace Crossing
                 try
                 {
                     DuelTransport.Audience? audience = null;
-                    await foreach (var (view, through, at, generation, source) in views.Reader.ReadAllAsync())
+                    await foreach (var (view, through, at, generation, source, prelude) in views.Reader.ReadAllAsync())
                     {
                         if (failed != 0) break;
                         long started = Stopwatch.GetTimestamp();
                         MaxQueueTicks = Math.Max(MaxQueueTicks, started - at);
                         output.SetLength(0);
                         var frame = output;
-                        if (view == null) output.WriteByte(DuelWire.Waiting);
+                        if (view == null) output.WriteByte(prelude);
                         else
                         {
                             var packet = Batch(view, generation, through, out var events, out var decisions);

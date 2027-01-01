@@ -296,8 +296,8 @@ class Dispatch(unittest.TestCase):
 
         records = [f"HOST_EVIDENCE hosts-{'a' * 32}/host-{digit * 32}/completed/host-{digit * 32}.rcm {'A' * 64} 1"
                    for digit in ("1", "2")]
-        fog = "PASS DL45 native pair, 99 seams, private reports, both blind claims refused and home berths assigned"
-        clear = ("PASS DL45 native pair, 99 seams, private reports, "
+        fog = "PASS DL46 native pair, 99 seams, private reports, both blind claims refused and home berths assigned"
+        clear = ("PASS DL46 native pair, 99 seams, private reports, "
                  "both wet claims refused and surveyed expansion berths assigned")
         log = self.folder / "frontier-outcome.log"
         log.write_text("\n".join([fog, clear, *records]) + "\n")
@@ -329,7 +329,7 @@ class Dispatch(unittest.TestCase):
             log.write_text("PASS family execution\n" + "\n".join(lines) + "\n")
             return checkout.verify_role_coast_outcome(log, selector)
 
-        draw = "PASS DL45 paired survey A1234567, FarShore west, fog True, draw 239/240 through tick 300"
+        draw = "PASS DL46 paired survey A1234567, FarShore west, fog True, draw 239/240 through tick 300"
         self.assertEqual(verify("ROLE_SURVEY.Fog.239", draw), "A1234567")
         open_draw = draw.replace("FarShore west, fog True", "Custodians west, fog False")
         self.assertEqual(verify("ROLE_SURVEY.Open.239", open_draw), "A1234567")

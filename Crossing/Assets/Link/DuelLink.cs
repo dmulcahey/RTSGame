@@ -15,19 +15,20 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL45 uses signed Int32 crossing slots and byte-checked Int32 clearing row counts.
+    // DL46 distinguishes authenticated opening preparation from lobby waiting.
+    // Crossing slots and byte-checked clearing row counts use signed Int32.
     // Seat-private work and the home directory remain separately authorized.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x35344C44;
+        public const uint Version = 0x36344C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         // Reject stale or mixed layouts before reading variable-length fields.
         private const byte RidgeTag = 0xD0 | (byte)Arena.Ridge;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
-        public const byte OpeningUnavailable = 8;
+        public const byte OpeningUnavailable = 8, Preparing = 10;
 
         public static bool ValidToken(string token)
         {
@@ -1772,10 +1773,14 @@ namespace Crossing
             private readonly Action expire;
             private readonly Func<long> now;
             private readonly Timer timer;
-            private long due, surveyStart=-1;
+            private long due, preparationStart=-1, surveyStart=-1;
             private int left;
             private bool stopped;
             internal long SurveyMs { get; private set; }=-1;
+            internal long PreparationMs { get; private set; }=-1;
+            internal bool Preparing => preparationStart>=0;
+            private long Deadline => Preparing && PreparationMs<0
+                ? Math.Min(due,preparationStart+DuelSession.StartupTimeoutMs) : due;
 
             internal FrameDeadline(Action expire,Func<long>? monotonicMs=null)
             {
@@ -1789,7 +1794,7 @@ namespace Crossing
             private void Arm(long at,int milliseconds)
             {
                 due=at+milliseconds;
-                timer.Change(milliseconds,Timeout.Infinite);
+                timer.Change((int)(Deadline-at),Timeout.Infinite);
             }
 
             private void Check(object? state)
@@ -1797,7 +1802,7 @@ namespace Crossing
                 lock(timer)
                 {
                     if(stopped) return;
-                    long remaining=due-now();
+                    long remaining=Deadline-now();
                     if(remaining>0) { timer.Change((int)remaining,Timeout.Infinite); return; }
                     stopped=true;
                 }
@@ -1807,7 +1812,7 @@ namespace Crossing
             private long Current()
             {
                 long at=now();
-                if(stopped || at>=due) throw new IOException("Report deadline expired.");
+                if(stopped || at>=Deadline) throw new IOException("Report deadline expired.");
                 return at;
             }
 
@@ -1842,6 +1847,33 @@ namespace Crossing
                 }
             }
 
+            internal bool AcceptPrelude(byte tag, bool opening)
+            {
+                if (tag is not (DuelWire.Waiting or DuelWire.Preparing)) return false;
+                lock(timer)
+                {
+                    if (!opening || PreparationMs>=0 || Preparing && tag == DuelWire.Waiting)
+                        throw new InvalidDataException("Invalid opening phase.");
+                    long at=Current();
+                    if (!Preparing && tag == DuelWire.Preparing) preparationStart=at;
+                    Arm(at,FrameTimeoutMs);
+                    return true;
+                }
+            }
+
+            internal void BeginOpeningReport()
+            {
+                lock(timer)
+                {
+                    long at=Current();
+                    if (Preparing && PreparationMs<0)
+                    {
+                        PreparationMs=at-preparationStart;
+                        timer.Change((int)(due-at),Timeout.Infinite);
+                    }
+                }
+            }
+
             public void Dispose()
             {
                 lock(timer) { stopped=true; timer.Dispose(); }
@@ -1850,6 +1882,10 @@ namespace Crossing
 
         private long openingSurveyMs=-1;
         public long OpeningSurveyMs => Interlocked.Read(ref openingSurveyMs);
+        private volatile bool openingPreparation;
+        internal bool OpeningPreparation => openingPreparation;
+        private long openingPreparationMs=-1;
+        internal long OpeningPreparationMs => Interlocked.Read(ref openingPreparationMs);
         private readonly TcpClient socket = new TcpClient(AddressFamily.InterNetwork);
         private readonly DuelOrders pending = new DuelOrders();
         private int session;
@@ -2069,13 +2105,18 @@ namespace Crossing
                         status = "Could not find a playable opening. Choose another map or setup.";
                         return;
                     }
-                    if (message == DuelWire.Waiting && latest == null)
+                    if (deadline.AcceptPrelude(message, latest == null))
                     {
-                        deadline.NextFrame();
-                        status = "Waiting for opponent";
+                        openingPreparation = deadline.Preparing;
+                        status = openingPreparation ? "Preparing match" : "Waiting for opponent";
                     }
                     else if (message is DuelTransport.Report or DuelTransport.Gzip or DuelTransport.Changes)
                     {
+                        if (latest == null && message != DuelTransport.Changes)
+                        {
+                            deadline.BeginOpeningReport();
+                            Interlocked.Exchange(ref openingPreparationMs,deadline.PreparationMs);
+                        }
                         DuelView? view;
                         (long Sequence, RidgeOrderResult Result)[] outcomes;
                         if (message == DuelTransport.Changes)

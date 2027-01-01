@@ -30,13 +30,13 @@ internal static partial class NetworkChecks
         // update here and an old-peer refusal in StalledReader.
         // Keep every arena id separate from the physical packet tag.
         foreach(Arena arena in Enum.GetValues(typeof(Arena)))
-            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL45 packet tag");
-        const uint expected = 0x35344C44u;
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL46 packet tag");
+        const uint expected = 0x36344C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x34344C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x35344C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -60,11 +60,20 @@ internal static partial class NetworkChecks
 
     // The ordinary action and lobby waits never borrow time from terrain.
     // Check each seat at its own first report on the same admission clock.
-    // Until publication the receiver still polices each byte and the local
-    // build separately. A missing report cannot wait beyond their sum.
-    internal static bool OpeningInTime(long elapsed,long local) =>
+    // A waiting heartbeat starts a new wire frame. The receiver polices
+    // each frame and its local build. This wait still bounds the whole opening.
+    // The first preparation header completes a frame. Time before it
+    // and after the report tag belongs to separate wire frames.
+    private static int OpeningWireAllowance(bool preparing) =>
+        preparing ? 2 * DuelLink.FrameTimeoutMs : DuelLink.FrameTimeoutMs;
+
+    internal static bool OpeningInTime(long elapsed,long local,long preparation=-1) =>
         local>=-1 && local<DuelSession.StartupTimeoutMs &&
-        elapsed<DuelLink.FrameTimeoutMs+Math.Max(0,local);
+        preparation>=-1 && preparation<DuelSession.StartupTimeoutMs &&
+        elapsed<OpeningWireAllowance(preparation>=0)+Math.Max(0,local)+Math.Max(0,preparation);
+
+    internal static int OpeningLimit(bool preparing) => OpeningWireAllowance(preparing) +
+        DuelSession.StartupTimeoutMs + (preparing ? DuelSession.StartupTimeoutMs : 0);
 
     private static void WaitForOpenings(string why,params DuelLink[] links) =>
         WaitForOpenings(why,link=>link.Latest!=null,links);
@@ -82,9 +91,10 @@ internal static partial class NetworkChecks
                 bool published=link.Latest!=null;
                 long elapsed=clock.ElapsedMilliseconds, local=link.OpeningSurveyMs;
                 if(link.Closed && !ready) throw new IOException(why+": "+link.Status);
-                if(elapsed>=DuelLink.FrameTimeoutMs+DuelSession.StartupTimeoutMs ||
-                    (ready || published) && !OpeningInTime(elapsed,local))
-                    throw new TimeoutException($"{why}: elapsed {elapsed}ms, survey {local}ms");
+                long preparation=link.OpeningPreparationMs;
+                if(elapsed>=OpeningLimit(link.OpeningPreparation) ||
+                    (ready || published) && !OpeningInTime(elapsed,local,preparation))
+                    throw new TimeoutException($"{why}: elapsed {elapsed}ms, preparation {preparation}ms, survey {local}ms");
                 if(ready) pending.RemoveAt(i);
             }
             if(pending.Count!=0) Thread.Sleep(5);
@@ -163,7 +173,56 @@ internal static partial class NetworkChecks
         stuck.BeginSurvey();
         now+=DuelSession.StartupTimeoutMs;
         Reject(stuck.EndSurvey,"A stalled opening exceeded the startup bound");
-        Console.WriteLine("PASS guest survey, partial frame and independent local deadline");
+        using var waiting = new DuelLink.FrameDeadline(()=>{},()=>now);
+        now += frame - 1;
+        Require(waiting.AcceptPrelude(DuelWire.Waiting, true), "lobby heartbeat was not recognized");
+        now += frame - 1;
+        Require(waiting.AcceptPrelude(DuelWire.Preparing, true), "authenticated preparation was not recognized");
+        Reject(() => waiting.AcceptPrelude(DuelWire.Waiting, true), "preparation returned to the invite lobby");
+        Reject(() => waiting.AcceptPrelude(DuelWire.Preparing, false), "bound view accepted an opening phase");
+        now += frame;
+        Reject(() => waiting.AcceptPrelude(DuelWire.Preparing, true),
+            "A stalled frame could renew itself after a valid preparation heartbeat");
+        using var inviting = new DuelLink.FrameDeadline(()=>{},()=>now);
+        for (int i = 0; i < 7; i++)
+        {
+            now += frame - 1000;
+            Require(inviting.AcceptPrelude(DuelWire.Waiting, true), "invitation reused the preparation deadline");
+        }
+        using var preparing = new DuelLink.FrameDeadline(()=>{},()=>now);
+        Require(preparing.AcceptPrelude(DuelWire.Preparing, true), "preparation phase did not start");
+        for (int i = 0; i < 6; i++)
+        {
+            now += frame - 1000;
+            if (i < 5) Require(preparing.AcceptPrelude(DuelWire.Preparing, true), "preparation expired early");
+        }
+        Reject(preparing.BeginOpeningReport, "valid heartbeats renewed the absolute preparation budget");
+        using var separate = new DuelLink.FrameDeadline(()=>{},()=>now);
+        Require(separate.AcceptPrelude(DuelWire.Preparing, true), "preparation phase did not start");
+        for (int i = 0; i < 5; i++)
+        {
+            now += frame - 1000;
+            Require(separate.AcceptPrelude(DuelWire.Preparing, true), "preparation did not retain its frame deadline");
+        }
+        now += 4000;
+        separate.BeginOpeningReport();
+        separate.BeginSurvey();
+        now += DuelSession.StartupTimeoutMs-1;
+        separate.EndSurvey();
+        Require(separate.PreparationMs==29000 && separate.SurveyMs==local &&
+            OpeningInTime(29000+local,local,29000), "preparation consumed the independent guest survey budget");
+        long start=now;
+        using var split = new DuelLink.FrameDeadline(()=>{},()=>now);
+        now+=frame-1;
+        Require(split.AcceptPrelude(DuelWire.Preparing,true),"Missing authenticated preparation frame");
+        now+=1;
+        split.BeginOpeningReport();
+        now+=frame-2;
+        split.NextFrame();
+        Require(OpeningInTime(now-start,-1,split.PreparationMs) &&
+            !OpeningInTime(2L*frame+split.PreparationMs,-1,split.PreparationMs),
+            "Opening helper combined the prelude and the final report into one frame or lost its deadline");
+        Console.WriteLine("PASS guest survey, partial frame, waiting heartbeat and independent local deadline");
     }
 
     private static void WaitForLobby(DuelSession host, string why) =>
@@ -1706,7 +1765,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u, 0x33344C44u, 0x34344C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u, 0x33344C44u, 0x34344C44u, 0x35344C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -1754,7 +1813,11 @@ internal static partial class NetworkChecks
         var decisions = new Dictionary<long, RidgeOrderResult>();
         DuelView ReadGuest()
         {
-            Require(input.ReadByte() == DuelTransport.Report, "stall guest frame type");
+            byte type = input.ReadByte();
+            while (budget.AcceptPrelude(type, previousFrame == null))
+                type = input.ReadByte();
+            Require(type == DuelTransport.Report, "stall guest frame type");
+            if (previousFrame == null) budget.BeginOpeningReport();
             var view = reports.Read(input, previousFrame, out var replies);
             Require(view.Seat == 1 && view.Map == Arena.Ridge && !view.Solo, "stall guest seat");
             foreach (var (number, result) in replies)
@@ -2166,7 +2229,7 @@ internal static partial class NetworkChecks
         catch(EndOfStreamException) { }
     }
 
-    // Match a whole DL45 crossing row in a genuine encoded view. Corrupt
+    // Match a whole DL46 crossing row in a genuine encoded view. Corrupt
     // the peer bytes only, so the writer cannot accidentally mask a reader bug.
     private static void CrossingFrames(DuelView source,int i)
     {
@@ -2176,7 +2239,7 @@ internal static partial class NetworkChecks
         var received=copy.Passages[i];
         Require(copy.Layout.SpanNearY(i)==map.SpanNearY(i) && copy.Layout.SpanFarY(i)==map.SpanFarY(i) &&
             received.Y==p.Y && received.FarY==p.FarY && received.Builder==p.Builder &&
-            received.Total==p.Total && received.Left==p.Left,"DL45 landing or reservation changed");
+            received.Total==p.Total && received.Left==p.Left,"DL46 landing or reservation changed");
         using var bytes=new MemoryStream();
         using var field=new BinaryWriter(bytes);
         field.Write(map.SpanNearY(i)); field.Write(map.SpanFarY(i));
@@ -2356,9 +2419,209 @@ internal static partial class NetworkChecks
         Invalid(invalid,"sent a truncated work directory");
     }
 
-    private static void OpeningAvailability()
+    private sealed class OpeningLobby : IDisposable
+    {
+        private readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        internal string Token { get; } = Guid.NewGuid().ToString("N");
+        internal byte[] Invitation { get; }
+        internal int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        internal OpeningLobby()
+        {
+            Invitation = Encoding.ASCII.GetBytes(Token);
+            listener.Start(2);
+        }
+
+        internal DuelLink Join(Side side, RidgeMap? survey, string? token = null) =>
+            new("127.0.0.1", Port, token ?? Token, side, false, preparedSurvey:survey);
+
+        internal (TcpClient Socket, DuelHost.Peer Peer) Admit(bool accepted = true)
+        {
+            Wait(listener.Pending, "opening connection did not reach the host");
+            var socket = listener.AcceptTcpClient();
+            var peer = new DuelHost.Peer(socket);
+            try
+            {
+                bool? result = null;
+                Wait(() => (result = peer.CheckInvite(Invitation)).HasValue,
+                    "opening authentication did not finish");
+                Require(result == accepted && peer.AwaitingOpening == accepted, "incorrect invite decision");
+                return (socket, peer);
+            }
+            catch
+            {
+                peer.Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose() => listener.Dispose();
+    }
+
+    internal static void OpeningPreparation()
+    {
+        using var lobby = new OpeningLobby();
+        var survey = RoleBoard();
+        var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, RoleRules(true), survey:survey);
+        string wrongToken = lobby.Token[..^1] + (lobby.Token[^1] == '0' ? '1' : '0');
+        using (var wrong = lobby.Join(Side.Custodians, survey, wrongToken))
+        using (var denied = lobby.Admit(false).Peer)
+        {
+            bool started = false, refused = false;
+            try { DuelHost.PrepareOpening(new[] { denied }, () => started = true); }
+            catch (InvalidOperationException) { refused = true; }
+            Require(refused && !started, "unauthenticated preparation ran its recording step");
+        }
+        foreach (string outcome in new[] { "ready", "disconnect", "expired", "before-capture", "during-capture" })
+        {
+            using var owner = lobby.Join(Side.FarShore, survey);
+            var admittedOwner = lobby.Admit();
+            using var first = admittedOwner.Peer;
+            using var guest = lobby.Join(Side.Custodians, survey);
+            using var second = lobby.Admit().Peer;
+            using var ready = new ManualResetEventSlim();
+            long elapsed = 0;
+            long Elapsed() => Interlocked.Read(ref elapsed);
+            var peers = new[] { first, second };
+            var preparation = Task.Run(() => DuelHost.PrepareOpening(peers, ready.Wait, Elapsed));
+            try
+            {
+                Wait(() => owner.Status == "Preparing match" && guest.Status == "Preparing match",
+                    "opening preparation did not pulse both seats");
+                Require(owner.Latest == null && guest.Latest == null,
+                    "preparing hosts disclosed a view before binding");
+                if (outcome == "disconnect") guest.Dispose();
+                if (outcome == "expired") Interlocked.Exchange(ref elapsed, DuelSession.StartupTimeoutMs);
+                if (outcome is "disconnect" or "expired")
+                    Wait(() => owner.Closed && guest.Closed, $"preparing peers did not retire after {outcome}");
+            }
+            finally
+            {
+                ready.Set();
+                preparation.GetAwaiter().GetResult();
+            }
+            bool continued = outcome is not ("disconnect" or "expired");
+            Require(preparation.Result == continued && first.AwaitingOpening == continued &&
+                second.AwaitingOpening == continued && owner.Latest == null && guest.Latest == null,
+                $"opening handoff changed authenticated peer authority after {outcome}");
+            if (!continued) continue;
+
+            if (outcome == "before-capture")
+            {
+                Interlocked.Exchange(ref elapsed, DuelSession.StartupTimeoutMs);
+                bool started = false;
+                Require(!DuelHost.PrepareOpening(peers, () => started = true, Elapsed) && !started,
+                    "expired deployment started capture on a renewed clock");
+                Wait(() => owner.Closed && guest.Closed, "expired capture gate left peers connected");
+                continue;
+            }
+            if (outcome == "during-capture")
+            {
+                using var entered = new ManualResetEventSlim();
+                using var release = new ManualResetEventSlim();
+                var capture = Task.Run(() => DuelHost.PrepareOpening(peers, () =>
+                {
+                    entered.Set();
+                    release.Wait();
+                }, Elapsed));
+                try
+                {
+                    Wait(() => entered.IsSet, "admitted deployment did not start its recording step");
+                    Interlocked.Exchange(ref elapsed, DuelSession.StartupTimeoutMs);
+                    Wait(() => owner.Closed && guest.Closed, "capture readiness renewed the preparation deadline");
+                }
+                finally
+                {
+                    release.Set();
+                    capture.GetAwaiter().GetResult();
+                }
+                Require(!capture.Result && owner.Latest == null && guest.Latest == null,
+                    "interrupted capture reached report publication");
+                continue;
+            }
+            Require(DuelHost.PrepareOpening(peers, () => { }, Elapsed),
+                "lawful capture step lost admission");
+            Require(!first.Send(null), "preparation resumed the invite lobby");
+            using var seats = new DuelHost.MatchPeers(game);
+            Require(seats.Bind(0, first) && seats.Bind(1, second) &&
+                seats.Publish(new HostCadence(Stopwatch.Frequency, TextWriter.Null), Stopwatch.StartNew(), true),
+                "opening preparation did not hand off to both live reports");
+            WaitForOpenings("prepared opening", owner, guest);
+            RidgePair(owner.Latest!, guest.Latest!);
+            Require(owner.Latest!.Tick == 0 && guest.Latest!.Tick == 0 &&
+                owner.Latest.HomeFor(1) == -1 && guest.Latest.HomeFor(0) == -1,
+                "prepared opening advanced or disclosed a rival start");
+            Require(!first.SendPreparing(), "bound host sent a preparation control");
+            var opening = owner.Latest;
+            admittedOwner.Socket.GetStream().WriteByte(DuelWire.Preparing);
+            Wait(() => owner.Closed, "bound client accepted a preparation control");
+            Require(owner.Status == "Match disconnected. Invalid data or missing combat events." &&
+                ReferenceEquals(owner.Latest, opening), "late preparation replaced the published view");
+        }
+        VerifyOpeningRefusal(lobby, survey, (first, second, preparing) =>
+        {
+            Require(DuelHost.PrepareOpening(new[] { first, second },
+                () => Wait(() => preparing.IsSet, "raw peer did not receive preparation")),
+                "raw refusal lost admission before the terminal response");
+            first.RefuseOpening();
+            second.RefuseOpening();
+        });
+        OpeningDeadline();
+        Console.WriteLine("PASS prepared opening heartbeats, live reports, disconnect, refusal and absolute expiry");
+    }
+
+    private static void VerifyOpeningRefusal(OpeningLobby lobby, RidgeMap survey,
+        Action<DuelHost.Peer,DuelHost.Peer,ManualResetEventSlim> refuse)
     {
         const string unavailable = "Could not find a playable opening. Choose another map or setup.";
+        const byte refusal = 8;
+        using (var rejected = lobby.Join(Side.FarShore, survey))
+        using (var first = lobby.Admit(true).Peer)
+        using (var raw = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = DuelLink.FrameTimeoutMs })
+        {
+            raw.Connect(IPAddress.Loopback, lobby.Port);
+            using var hello = new BinaryWriter(raw.GetStream(), Encoding.ASCII, leaveOpen:true);
+            hello.Write(DuelWire.Version);
+            hello.Write(lobby.Invitation);
+            hello.Write((byte)Side.Custodians);
+            DuelTransport.WriteCapabilities(hello);
+            hello.Flush();
+            using var second = lobby.Admit(true).Peer;
+            Require(first.Send(null), "authenticated lobby could not send its waiting pulse");
+            Wait(() => rejected.Status == "Waiting for opponent", "the waiting pulse was lost");
+            using var budget = new DuelLink.FrameDeadline(raw.Close);
+            using var preparing = new ManualResetEventSlim();
+            var clock = Stopwatch.StartNew();
+            var stream = raw.GetStream();
+            int ReadOpeningTag()
+            {
+                if (clock.ElapsedMilliseconds >= OpeningLimit(budget.Preparing))
+                    throw new TimeoutException("No terminal opening response");
+                return stream.ReadByte();
+            }
+            var terminal = Task.Run(() =>
+            {
+                int tag;
+                do
+                {
+                    tag = ReadOpeningTag();
+                    if (tag < 0 || !budget.AcceptPrelude((byte)tag, true)) return tag;
+                    if (budget.Preparing) preparing.Set();
+                } while (true);
+            });
+            var preparation = Task.Run(() => refuse(first, second, preparing));
+            ReadOpening(Task.WhenAll(preparation, terminal), hello);
+            second.Dispose();
+            Require(terminal.Result == refusal && ReadOpeningTag() == -1,
+                "opening refusal did not end after its one-byte response");
+            Wait(() => rejected.Closed, "unavailable opening did not close the authenticated link");
+            Require(rejected.Status == unavailable && rejected.Latest == null,
+                "unavailable opening was hidden by another terminal status or published a report");
+        }
+    }
+
+    private static void OpeningAvailability()
+    {
         const byte refusal = 8;
         var rules = RidgeConfig.Standard;
         var authored = RidgeMap.Generate(0, false, rules.CoverCount).WithCapacity(RidgeCapacity.PairedSeats);
@@ -2375,35 +2638,13 @@ internal static partial class NetworkChecks
         Require(rules.TrySet(RidgeConfig.IndexOf("worksEnabled"), 0, out var noWorks) && rules.WorksEnabled &&
             DuelHost.TryPublicOpening(authored.Blueprint(), noWorks, out _), "The supported rules failed public admission");
 
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start(2);
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        string token = Guid.NewGuid().ToString("N");
-        byte[] invitation = Encoding.ASCII.GetBytes(token);
-        DuelLink Join(string key, Side side) => new("127.0.0.1", port, key, side, false, preparedSurvey:survey);
-        (TcpClient Socket, DuelHost.Peer Peer) Admit(bool accepted)
-        {
-            Wait(listener.Pending, "opening connection did not reach the host");
-            var socket = listener.AcceptTcpClient();
-            var peer = new DuelHost.Peer(socket);
-            try
-            {
-                bool? result = null;
-                Wait(() => (result = peer.CheckInvite(invitation)).HasValue,
-                    "opening authentication did not finish");
-                Require(result == accepted && peer.AwaitingOpening == accepted, "incorrect invite decision");
-                return (socket, peer);
-            }
-            catch
-            {
-                peer.Dispose();
-                throw;
-            }
-        }
+        using var lobby = new OpeningLobby();
+        DuelLink Join(string key, Side side) => lobby.Join(side, survey, key);
+        var token = lobby.Token;
 
         string wrongToken = token[..^1] + (token[^1] == '0' ? '1' : '0');
         using (var wrong = Join(wrongToken, Side.FarShore))
-        using (var denied = Admit(false).Peer)
+        using (var denied = lobby.Admit(false).Peer)
         {
             Wait(() => wrong.Closed, "wrong invitation stayed connected");
             bool unauthorized = false;
@@ -2416,35 +2657,15 @@ internal static partial class NetworkChecks
 
         // This is the actual post-lobby authority with a fixed draw, reached
         // only after both protocol hellos have been accepted.
-        using (var rejected = Join(token, Side.FarShore))
-        using (var first = Admit(true).Peer)
-        using (var raw = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = DuelLink.FrameTimeoutMs })
-        {
-            raw.Connect(IPAddress.Loopback, port);
-            using var hello = new BinaryWriter(raw.GetStream(), Encoding.ASCII, leaveOpen:true);
-            hello.Write(DuelWire.Version);
-            hello.Write(invitation);
-            hello.Write((byte)Side.Custodians);
-            DuelTransport.WriteCapabilities(hello);
-            hello.Flush();
-            using var second = Admit(true).Peer;
-            Require(first.Send(null), "authenticated lobby could not send its waiting pulse");
-            Wait(() => rejected.Status == "Waiting for opponent", "the waiting pulse was lost");
+        VerifyOpeningRefusal(lobby, survey, (first, second, _) =>
             Require(DuelHost.FreshOpening(authority, rules, false, new[] { first, second }, 0) == null,
-                "the unserved occupied opening was admitted");
-            second.Dispose();
-            Require(raw.GetStream().ReadByte() == refusal && raw.GetStream().ReadByte() == -1,
-                "opening refusal did not end after its one-byte response");
-            Wait(() => rejected.Closed, "unavailable opening did not close the authenticated link");
-            Require(rejected.Status == unavailable && rejected.Latest == null,
-                "unavailable opening was hidden by another terminal status or published a report");
-        }
+                "the unserved occupied opening was admitted"));
 
         using var owner = Join(token, Side.FarShore);
-        var acceptedOwner = Admit(true);
+        var acceptedOwner = lobby.Admit(true);
         using var ownerPeer = acceptedOwner.Peer;
         using var guest = Join(token, Side.FarShore);
-        using var guestPeer = Admit(true).Peer;
+        using var guestPeer = lobby.Admit(true).Peer;
         void ExpectInvalidLobby(bool solo, params DuelHost.Peer[] peers)
         {
             bool refused = false;

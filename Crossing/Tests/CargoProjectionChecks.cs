@@ -166,7 +166,7 @@ namespace Crossing
 
         // The only staged combat input is the one-hit wreck from RidgeGridChecks.
         // Recovery, ore, settlement, snapshots and seat filtering are production.
-        // Protect the duplicate scrap field on the current DL45 wire separately
+        // Protect the duplicate scrap field on the current DL46 wire separately
         // from the material totals. Revisit the offsets on a protocol change.
         private static void CargoPacket(DuelView report,int id)
         {
@@ -179,7 +179,7 @@ namespace Crossing
             // eight single-byte fields. After Scrap come four flags, an ID and a span.
             var suffix=contact.ToArray().AsSpan()[^64..];
             var operationTail=operation.ToArray().AsSpan()[^16..];
-            Require(DuelWire.Version==0x35344C44 &&
+            Require(DuelWire.Version==0x36344C44 &&
                 BinaryPrimitives.ReadInt32LittleEndian(suffix)==7 &&
                 BinaryPrimitives.ReadInt32LittleEndian(suffix[4..])==0 &&
                 BinaryPrimitives.ReadInt32LittleEndian(operationTail)==7 &&
@@ -199,7 +199,7 @@ namespace Crossing
             Receive();
         }
 
-        // Screen the real archive independently of DL45. Locate the saved
+        // Screen the real archive independently of DL46. Locate the saved
         // marker with a one-field control so both a bad writer and a bad
         // reader are challenged, even if they agree with one another.
         private static void CargoCheckpoint(Duel game,int id)

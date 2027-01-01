@@ -60,16 +60,28 @@ internal static class FirstAdmission
             DuelView Read(int seat)
             {
                 bool initial=previous[seat]==null;
+                long lastWaiting=0;
                 void InTime()
                 {
-                    if(initial ? !NetworkChecks.OpeningInTime(clock.ElapsedMilliseconds,budgets[seat].SurveyMs) :
+                    long elapsed=clock.ElapsedMilliseconds;
+                    if(initial ? elapsed>=NetworkChecks.OpeningLimit(budgets[seat].Preparing) ||
+                        !NetworkChecks.OpeningInTime(elapsed-lastWaiting,budgets[seat].SurveyMs) :
                         clock.Elapsed>TimeSpan.FromSeconds(5)) throw new TimeoutException(initial ?
                         $"No initial report for seat {seat}" : "No command acknowledgement");
                 }
                 var input=seat==0?a:b;
                 byte type;
-                do { InTime(); type=input.ReadByte(); } while(type==DuelWire.Waiting);
+                do
+                {
+                    InTime();
+                    type=input.ReadByte();
+                    if(budgets[seat].AcceptPrelude(type, initial))
+                    {
+                        lastWaiting=clock.ElapsedMilliseconds;
+                    }
+                } while(type is DuelWire.Waiting or DuelWire.Preparing);
                 if(type!=DuelTransport.Report) throw new IOException("Missing live frame");
+                if(initial) budgets[seat].BeginOpeningReport();
                 var view=reports[seat].Read(input,previous[seat],out _);
                 if(view.Seat!=seat || view.Solo || view.Paused || view.ConfigRevision!=0 || !view.Config.Equals(agreed))
                     throw new InvalidOperationException("Authority changed with connection order");

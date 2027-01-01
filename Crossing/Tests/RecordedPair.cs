@@ -365,6 +365,7 @@ internal static class RecordedPair
             CheckAdmissionStatus();
             CheckStorage(root.FullName);
             NetworkChecks.RecordedRounds(executable, root.FullName);
+            NetworkChecks.OpeningPreparation();
             Scenario.NativeCapture.PublishPrivateRounds(output, root.FullName);
             Environment.SetEnvironmentVariable(keys[0], null);
             Environment.SetEnvironmentVariable(keys[1], "-1");
