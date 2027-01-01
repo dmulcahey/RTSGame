@@ -842,7 +842,9 @@ class BatchEditor(unittest.TestCase):
                                  f'{plain.replace(selected, selected + "(FarShore)")}</test-suite>', 2)
         self.report = self.report.replace('type="Assembly"', 'type="Assembly" testcasecount="2"')
         self.log_extra = "Forcing GfxDevice: Null\n"
-        Editor(self.project).test_role("unity-editmode", (selected,))
+        with patch.object(editor_pipeline.time, "monotonic", return_value=4):
+            Editor(self.project).test_role("unity-editmode", (selected,))
+        self.child.wait.assert_called_with(timeout=1200)
         outcome = json.loads(self.output.getvalue().splitlines()[-1])
         self.assertEqual(outcome["caseIds"], [key])
         self.assertEqual(outcome["assemblyCases"], 2)
@@ -896,7 +898,9 @@ class BatchEditor(unittest.TestCase):
             self.log_extra = f"Forcing GfxDevice: {device}\n"
             if role == metal:
                 self.log_extra += "Initializing Metal device caps: fixture\n"
-            Editor(self.project).test_role(role, ())
+            with patch.object(editor_pipeline.time, "monotonic", return_value=4):
+                Editor(self.project).test_role(role, ())
+            self.child.wait.assert_called_with(timeout=2400)
             outcomes[role] = json.loads(self.output.getvalue().splitlines()[-1])
             self.assertEqual(outcomes[role]["caseIds"], [case for case, _ in selected.values()])
         self.assertEqual(self.launch.call_count, 2)

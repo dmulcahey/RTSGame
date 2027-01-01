@@ -144,6 +144,10 @@ def test_name(value):
 
 EDITOR_ROLES = ("unity-editmode", "unity-editmode-metal", "unity-editmode-host")
 EDITOR_COLUMNS = ["originalId", "selector", "sourceFile", "runner", "explicitFactionArguments", "classification"]
+FOCUSED_TEST_SECONDS = 1200
+# The full catalogue can outlast a focused run. Leave five minutes for verification
+# and teardown within editor.sh's existing 2700-second owned process limit.
+COMPLETE_ROLE_TEST_SECONDS = 2400
 
 
 def editor_cases(path):
@@ -422,9 +426,10 @@ class Editor:
         if role == "unity-editmode-host":
             from managed import require_host
             require_host(self.project)
-        return self.run_tests(role, inventory=inventory, denominator=denominator)
+        timeout = FOCUSED_TEST_SECONDS if methods else COMPLETE_ROLE_TEST_SECONDS
+        return self.run_tests(role, inventory=inventory, denominator=denominator, timeout=timeout)
 
-    def run_tests(self, selection, *, inventory=None, denominator=None):
+    def run_tests(self, selection, *, inventory=None, denominator=None, timeout=FOCUSED_TEST_SECONDS):
         metal = selection == "unity-editmode-metal"
         sealed = workspace.input_path(self.project.parent, workspace.SEAL).is_file()
         protection = editor_write_protection(self.project)
@@ -445,7 +450,7 @@ class Editor:
         self.process = subprocess.Popen(command, cwd=self.project, stdin=subprocess.DEVNULL)
         child = self.process
         try:
-            deadline = time.monotonic() + 1200
+            deadline = time.monotonic() + timeout
             while not self.helpers and child.poll() is None and time.monotonic() < deadline:
                 self.helpers = package_manager(child.pid)
                 if not self.helpers:
