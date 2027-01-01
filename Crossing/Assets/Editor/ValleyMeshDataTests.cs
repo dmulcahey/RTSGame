@@ -1069,10 +1069,13 @@ namespace Crossing.Editor
             }
         }
 
-        private static RidgeMap ServiceSurvey(bool compact=true)
+        private static RidgeMap? RollTidalSurvey(int seed,bool compact) =>
+            RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var chart) ? chart : null;
+
+        private static RidgeMap ServiceSurvey(bool compact=true,Func<int,bool,RidgeMap?>? roll=null)
         {
-            Check(RidgeMap.TryRollBoard(68231,compact,RidgeConfig.Standard.CoverCount,null,out var chart),
-                "Missing dock service survey.");
+            var chart=(roll??RollTidalSurvey)(68231,compact) ??
+                throw new InvalidOperationException("Missing dock service survey.");
             return chart.WithSites(Array.Empty<RidgeSite>());
         }
 
@@ -1157,7 +1160,8 @@ namespace Crossing.Editor
         }
 
         internal static (DuelView report,Contact unit,ShoreSite site) TidalFixture(
-            int seat,int bearing,bool wide=false,bool deep=false,Func<RidgeMap,ShoreSite,bool>? accept=null)
+            int seat,int bearing,bool wide=false,bool deep=false,Func<RidgeMap,ShoreSite,bool>? accept=null,
+            Func<int,bool,RidgeMap?>? roll=null)
         {
             const int turn=RidgeHeading.Turn;
             int angle=bearing>RidgeHeading.HalfTurn ? bearing-turn : bearing;
@@ -1178,7 +1182,8 @@ namespace Crossing.Editor
             var evidence=new List<string>();
             foreach(var (seed,compact) in TidalSurveys(seat==0))
             {
-                if(!RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var chart))
+                var chart=(roll??RollTidalSurvey)(seed,compact);
+                if(chart==null)
                 {
                     evidence.Add($"Seed {seed}/{compact} rejected by survey roll.");
                     continue;
@@ -3751,10 +3756,24 @@ namespace Crossing.Editor
 #endif
         public static void TidalCutsFollowInstalledDock()
         {
-            static void Verify(int seat,int bearing,bool wide=false,bool deep=false,
+            // Share the fixed production rolls only. Each control still fits its own berth
+            // on the required dimensions and creates a fresh report and mutable contact.
+            var surveys=new Dictionary<(int Seed,bool Compact),RidgeMap?>();
+            RidgeMap? Roll(int seed,bool compact)
+            {
+                var key=(seed,compact);
+                if(!surveys.TryGetValue(key,out var chart))
+                {
+                    chart=RollTidalSurvey(seed,compact);
+                    surveys.Add(key,chart);
+                }
+                return chart;
+            }
+
+            void Verify(int seat,int bearing,bool wide=false,bool deep=false,
                 (DuelView report,Contact unit,ShoreSite site)? fixture=null)
             {
-                var (report,unit,site)=fixture??TidalFixture(seat,bearing,wide,deep);
+                var (report,unit,site)=fixture??TidalFixture(seat,bearing,wide,deep,roll:Roll);
                 var map=report.Layout;
                 bool scaled=wide || deep;
                 var cuts=new List<ValleyMesh.Apron>();
@@ -3892,7 +3911,7 @@ namespace Crossing.Editor
                 report.Units=Array.Empty<Contact>();
                 Expect(0);
             }
-            var cardinal=ServiceSurvey();
+            var cardinal=ServiceSurvey(roll:Roll);
             Check(FittedDock(cardinal,-1062500,-1045880,0,out var cardinalCut) &&
                 cardinalCut.DX!=0 && cardinalCut.DY!=0,"Missing occupied cardinal dock on its oblique coast.");
             Verify(0,0,fixture:InstalledDock(cardinal,cardinalCut,0));
@@ -3907,7 +3926,7 @@ namespace Crossing.Editor
             Verify(1,3527,wide:true,deep:true);
             foreach(int bearing in new[]{0,73})
             {
-                var (report,unit,site)=TidalFixture(0,bearing);
+                var (report,unit,site)=TidalFixture(0,bearing,roll:Roll);
                 var observed=new List<ValleyMesh.Apron>();
                 ValleyScene.ObserveAprons(report,observed);
                 var pier=observed.Single();
