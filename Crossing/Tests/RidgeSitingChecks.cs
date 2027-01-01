@@ -788,6 +788,7 @@ namespace Crossing
                 var game=Scenario.Open(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
                     compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
                 var starts=new int[2];var built=new int[2];var shipped=new int[2];
+                var paidFoundations=new[]{new HashSet<int>(),new HashSet<int>()};
                 // A paid harbor expedition is a different job. Each
                 // seat must dispatch its own land builder promptly. Measure
                 // its ordered approach and the quoted construction separately.
@@ -797,16 +798,18 @@ namespace Crossing
                 for(int n=0;n<Math.Max(deadline[0],deadline[1]);n++)
                 {
                     game.Think(0);game.Think(1);game.Step();
-                    if(n%cadence!=0)continue;
+                    if(n%cadence!=0 && game.Tick!=openingWindow)continue;
                     for(int seat=0;seat<2;seat++)
                     {
                         var v=game.View(seat);
                         if(built[seat]!=0 && shipped[seat]!=0)continue;
                         Require(built[seat]!=0 || game.Tick<=deadline[seat],
                             $"No land structure on {board.Code} seat {seat} by {deadline[seat]}");
-                        Require(shipped[seat]!=0 || game.Tick<=openingWindow,
-                            $"No paid first alloy shipment on {board.Code} seat {seat} by {openingWindow}");
+                        // Starting stock can fund the site before the first haul.
+                        // A completed purchase never satisfies the shipment requirement.
                         if(shipped[seat]==0 && v.Delivered>0)shipped[seat]=game.Tick;
+                        Require(game.Tick<openingWindow || shipped[seat]>0 && shipped[seat]<=openingWindow,
+                            $"No paid first alloy shipment on {board.Code} seat {seat} by {openingWindow}");
                         if(starts[seat]==0 && v.Units.FirstOrDefault(c=>c.Seat==seat && c.Placement &&
                             (c.PlannedKind is Hull.Depot or Hull.Tower)) is Contact builder)
                         {
@@ -815,10 +818,18 @@ namespace Crossing
                             deadline[seat]=Math.Max(openingWindow,game.Tick+travel+
                                 v.Config.Duration(builder.PlannedKind)+cadence+Duel.Rate);
                         }
-                        var post=v.Units.FirstOrDefault(c=>c.Seat==seat && (c.Kind is Hull.Depot or Hull.Tower) && c.BuildTicks==0);
-                        if(post==null || built[seat]!=0)continue;
-                        Require(shipped[seat]>0 && shipped[seat]<=game.Tick,
-                            $"First completed structure preceded alloy delivery on {board.Code} seat {seat} by {game.Tick}");
+                        if(built[seat]!=0)continue;
+                        Contact? post=null;
+                        foreach(var site in v.Units)
+                        {
+                            if(site.Seat!=seat || site.Kind is not (Hull.Depot or Hull.Tower))continue;
+                            if(site.BuildTicks==0) post??=site;
+                            else if(site.PaidAlloy>0 && site.PaidAlloy==v.Config.Price(site.Kind) &&
+                                site.PaidRare==v.Config.RareCost(site.Kind)) paidFoundations[seat].Add(site.Id);
+                        }
+                        if(post==null)continue;
+                        Require(paidFoundations[seat].Contains(post.Id),
+                            $"First completed {post.Kind} #{post.Id} on {board.Code} seat {seat} was not observed as a paid foundation");
                         Require(post.Pad==-1 && !Enumerable.Range(0,v.Layout.ActivePads).Any(i=>v.Layout.Pad(i)==(post.X,post.Y)) &&
                             ShelterPacket(game,seat).Layout.Structures.Any(s=>s.Id==post.Id),"CPU built on a historical pad");
                         built[seat]=game.Tick;
