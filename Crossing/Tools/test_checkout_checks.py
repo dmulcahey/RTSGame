@@ -1758,7 +1758,7 @@ class Dispatch(unittest.TestCase):
             jobs.append(dict(key=key, suite="SCALE_OPENING", survey=board))
             folder = parts / key
             folder.mkdir(parents=True)
-            lines = [marker, f"PASS {family}", controls]
+            lines = [marker, f"FAMILY {key} passed elapsed_us=12", controls]
             if occupied:
                 history = folder / "records/simulator/completed/history.rcm"
                 history.parent.mkdir(parents=True)

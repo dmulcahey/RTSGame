@@ -3085,7 +3085,10 @@ class Batches(unittest.TestCase):
             key = fragment["key"]
             name = key.split(".", 1)[1]
             second = name.endswith(".slot-2")
-            stdout.write(f"PASS {name}\n".encode())
+            if not fragment["openings"]:
+                stdout.write(f"PASS {name}\n".encode())
+            elif mode == "paired-reverse":
+                stdout.write(b"PASS localized diagnostic\nPASS unrelated detail\n")
             if mode == "failed-owner" and second:
                 stdout.write(b"FAILED original opening case\n")
                 return 3
@@ -3102,6 +3105,7 @@ class Batches(unittest.TestCase):
                 if mode != "missing-marker" or not second:
                     identity = "B" * 64 if mode == "changed-control" and second else control
                     stdout.write(f"OPENINGS verified {identity}\n".encode())
+                stdout.write(self.timing_marker(key).encode())
             elif mode == "borrowed-marker":
                 stdout.write(f"OPENINGS verified {control}\n".encode())
             elif not mode.endswith("standalone"):
@@ -3133,7 +3137,7 @@ class Batches(unittest.TestCase):
                                       for i, letter in enumerate("AB", 1)]
                         jobs = [dict(key=f"{suite}.{key}", suite=suite, openings=opening, resource="managed",
                                      survey="68231W" if opening else None,
-                                     ticket=letter * 64, command=["--suite-jobs", suite])
+                                     ticket=letter * 64, command=["--suite-jobs", suite], timing=opening)
                                 for key, opening, letter in cases]
                         families[suite] = jobs
                         rows.append(row)
@@ -3344,7 +3348,7 @@ class Batches(unittest.TestCase):
                 history.parent.mkdir(parents=True)
                 key, case_ticket, board = job["key"], job["ticket"], job["survey"]
                 name = key.removeprefix(suite + ".")
-                payload = f"PASS {name}\nOPENINGS verified {control}\n"
+                payload = f"OPENINGS verified {control}\n"
                 if name.endswith(".header"):
                     draws = 2 if board == additional_draw_board else 1
                     payload += f"OPENING SURVEY board={board} draws={draws} {authority}\n"
@@ -3380,6 +3384,9 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing the compiled Stage case partition"):
                 scenario.stage_openings(receipt, dll, current)
             complete = assembled(due)
+            with self.assertRaisesRegex(ValueError, "Missing or invalid verified opening evidence"):
+                scenario.opening_witness(dict(complete, pass_lines=complete["pass_lines"] + 1),
+                                         self.root, "verified", due)
             seal(complete, families={complete["key"]: due})
             self.assertEqual(scenario.stage_openings(receipt, dll, current), (control, outputs))
             with self.assertRaisesRegex(ValueError, "does not match"):
@@ -3476,9 +3483,23 @@ class Batches(unittest.TestCase):
         job = dict(key="SCALE_OPENING." + name, suite="SCALE_OPENING", survey="615C")
         recorded = [f"RECORDED {name} 1 verified, 0 staged"]
         control = "A" * 64
-        log.write_text("\n".join(["OPENING CASE case:r55/opportunity/615C/request-0/walk requested=0 assigned=0",
-                                   *recorded, f"PASS {name}", f"OPENINGS verified {control}"]) + "\n")
-        self.assertEqual(scenario.opening_case_proof(log, job, recorded), control)
+        witness = "\n".join(["OPENING CASE case:r55/opportunity/615C/request-0/walk requested=0 assigned=0",
+                             *recorded, f"OPENINGS verified {control}"]) + "\n"
+        outcome = f"FAMILY {job['key']} passed elapsed_us=12\n"
+        for prose in ("", f"PASS {name}\n", "PASS edited detail\nPASS additional text\n"):
+            log.write_text(witness + prose + outcome)
+            assertions = []
+            self.assertEqual(scenario.case_log(log, assertions=assertions)[0]["pass_lines"], 1)
+            self.assertEqual(assertions, [scenario.fingerprint((job["key"], True))])
+            self.assertEqual(scenario.opening_case_proof(log, job, recorded), control)
+        for invalid in ("", outcome + outcome, outcome + "FAMILY\n", outcome.replace("passed", "failed"),
+                        outcome.replace("elapsed_us=12", "elapsed_us=invalid"),
+                        outcome.replace("request-0", "request-1")):
+            with self.subTest(outcome=invalid):
+                log.write_text(witness + f"PASS {name}\n" + invalid)
+                with self.assertRaisesRegex(ValueError, "Missing or invalid opening evidence"):
+                    scenario.opening_case_proof(log, job, recorded)
+        log.write_text(witness + outcome)
         sibling = self.root / "other-case.rcm"
         history.rename(sibling)
         for hardlink in (True, False):

@@ -917,9 +917,10 @@ def opening_witness(row, root, role, jobs=None):
     marks = [line for line in lines if line.startswith("OPENINGS ")]
     probes = [m[1] if int(m[2]) else None for line in lines
               if (m := re.match(r"RECORDED (SCALE_OPENING|ScaleOpenings|OpeningDeliveries) (\d+) verified, ", line))]
-    if (row["native"] or row["inputs"] or row["status"] or digest(log) != row["log"]
-            or row["pass_lines"] != sum(passing_line(line) for line in lines) or not row["pass_lines"]
-            or row["recorded"] != [line for line in lines if line.startswith("RECORDED ")]
+    evidence, _, _ = case_log(log)
+    if (row["native"] or row["inputs"] or row["status"] or evidence["log"] != row["log"]
+            or not row["pass_lines"] or row["pass_lines"] != evidence["pass_lines"]
+            or row["recorded"] != evidence["recorded"]
             or not row.get("simulation", {}).get("count")
             or any(line.startswith(("FAILED", "FAIL ", "ERROR", "Unhandled", "Scenario failed.")) for line in lines)):
         raise ValueError(f"Missing or invalid {role} opening evidence")
@@ -1022,7 +1023,9 @@ def opening_case_proof(log, job, recorded=None):
     lines = log.read_text().splitlines()
     markers = [line for line in lines if line.startswith("OPENINGS ")]
     match = re.fullmatch(r"OPENINGS verified ([A-F0-9]{64})", markers[0]) if len(markers) == 1 else None
-    if not match or lines.count(f"PASS {name}") != 1:
+    families = [line for line in lines if line == "FAMILY" or line.startswith(("FAMILY ", "FAMILY\t"))]
+    outcome = FAMILY_OUTCOME.fullmatch(families[0]) if len(families) == 1 else None
+    if not match or not outcome or outcome.groups() != (key, "passed"):
         raise ValueError(f"Missing or invalid opening evidence for {key}")
     occupied = [line for line in lines if line.startswith("OPENING CASE ")]
     declarations = [line for line in lines if line.startswith("RECORDED ")]
@@ -1365,8 +1368,8 @@ def capture_result(folder, key, *, original):
             line = line.rstrip("\r\n")
             if line.startswith("FAMILY "): family.append(line)
             if line.startswith("RECORDED "): recorded.append(line)
-            timing_evidence(line, metrics, outcomes)
-            assertion_line(line, observations, assertions, boundaries)
+            outcome = timing_evidence(line, metrics, outcomes)
+            assertion_line(line, observations, assertions, boundaries, outcome)
             if line.startswith("CAPTURED "): captures.append(line)
     if (len(family) != 1 or not re.fullmatch(r"FAMILY " + re.escape(key) + r" passed elapsed_us=\d+", family[0])
             or (original and (len(captures) != 1 or not re.fullmatch(
@@ -2667,6 +2670,7 @@ def timing_evidence(line, metrics, outcomes):
         if match:
             key, outcome = match.groups()
             outcomes.setdefault(key, []).append(outcome == "passed")
+        return match
     if line.startswith(SPAN_MARKER):
         from workspace import unique
         try:
@@ -2798,13 +2802,19 @@ def require_direct_result(args, claims):
         raise ValueError(f"Missing returned suite assertion for {args[1]}")
 
 
+def partitioned_opening_result(case):
+    suite, _, name = case.partition(".")
+    return suite in OPENING_SUITES and name.startswith(("OpeningDeliveries.delivery.",
+                                                        "OpeningDeliveries.opportunity."))
+
+
 def assertion_results(metrics, observations, diagnostics, boundaries, claims=None):
     from feature_evidence import observed_case, verify_observations
     # Compare typed facts only for owners with reconciled assertion sets.
     # Preserve every unrelated witness in mixed, reordered or resumed suites.
     results, seen = [], set()
     first = 0
-    for case, through in boundaries:
+    for case, passed, through in boundaries:
         if observed_case(case):
             metric = metrics.get(case.casefold())
             if not metric or metric["CaseId"] != case:
@@ -2816,6 +2826,11 @@ def assertion_results(metrics, observations, diagnostics, boundaries, claims=Non
                 if claims is not None:
                     claims[case] = claim
                 results.append(fingerprint((case, facts)))
+        elif partitioned_opening_result(case):
+            # Opening authority, histories and the ticket are checked separately.
+            # This result comes from the completed executable family.
+            if passed:
+                results.append(fingerprint((case, passed)))
         else:
             results.extend(diagnostics[first:through])
         first = through
@@ -2833,19 +2848,19 @@ def assertion_results(metrics, observations, diagnostics, boundaries, claims=Non
         if claims is not None:
             claims[provider] = claim
         results.append(fingerprint((provider, facts)))
-    elif not boundaries or not observed_case(boundaries[-1][0]):
+    elif not boundaries or not (observed_case(boundaries[-1][0]) or partitioned_opening_result(boundaries[-1][0])):
         # Legacy paths still use prose witnesses. Once the final family
         # has a typed result, trailing prose has no assertion owner.
         results.extend(diagnostics[first:])
     return results
 
 
-def assertion_line(line, observations, diagnostics, boundaries):
+def assertion_line(line, observations, diagnostics, boundaries, outcome):
     observe_line(line, observations)
     if passing_line(line):
         diagnostics.append(line.rstrip("\r\n"))
-    elif line.startswith("FAMILY ") and (match := FAMILY_OUTCOME.fullmatch(line.rstrip("\r\n"))):
-        boundaries.append((match[1], len(diagnostics)))
+    elif outcome:
+        boundaries.append((outcome[1], outcome[2] == "passed", len(diagnostics)))
 
 
 def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
@@ -2860,8 +2875,8 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None):
             if copy_to is not None:
                 copy_to.write(raw)
             for line in raw.decode(errors="replace").replace("\r\n", "\n").split("\r"):
-                timing_evidence(line, metrics, outcomes)
-                assertion_line(line, observations, prose, boundaries)
+                outcome = timing_evidence(line, metrics, outcomes)
+                assertion_line(line, observations, prose, boundaries, outcome)
                 if line.startswith("RECORDED "):
                     recorded.append(line.strip())
                 if hosts is not None and line.startswith(HOST_EVIDENCE):
@@ -3409,8 +3424,8 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
             if combined is not None:
                 combined.update(line)
             for text in line.decode(errors="replace").replace("\r\n", "\n").split("\r"):
-                timing_evidence(text, metrics, outcomes)
-                assertion_line(text, observations, assertions, boundaries)
+                outcome = timing_evidence(text, metrics, outcomes)
+                assertion_line(text, observations, assertions, boundaries, outcome)
                 if not status and text.startswith(FATAL_MARKERS):
                     raise ValueError("Failure marker in passing family output")
                 if text.startswith("RECORDED "):
@@ -3423,7 +3438,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
                 cases.append(line.rstrip())
     if checksum.hexdigest() != expected:
         raise ValueError("Changed check family log")
-    if any(owner != key for owner, _ in boundaries):
+    if any(owner != key for owner, _, _ in boundaries):
         raise ValueError("Foreign executable case result in check family log")
     if not status and (len(cases) != 1 or
             not re.fullmatch(b"FAMILY " + re.escape(key.encode()) + rb" passed elapsed_us=[0-9]+", cases[0])):

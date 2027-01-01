@@ -2590,7 +2590,7 @@
     "test_scenario.Batches.test_prebuild_suite_policy_and_local_scope": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_scenario.Batches.test_saved_situation_refuses_invalid_catalogue_and_required_files": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_scenario.Batches.test_sharded_opening_witness_matches_each_case_and_the_paired_alias": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
-    "test_scenario.Batches.test_stage_proof_requires_its_own_recording_inode": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
+    "test_scenario.Batches.test_stage_proof_requires_its_own_recording_inode": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 2, "skipSites": 0},
     "test_scenario.Batches.test_wall_timeout_reports_only_the_owned_last_known_state": {"owner": "Crossing/Tools/test_scenario.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_source_rights.Intake.test_ambiguous_evidence": {"owner": "Crossing/Tools/KitTransfer/test_source_rights.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
     "test_source_rights.Intake.test_checked_inputs_single_read_placement_and_mutation": {"owner": "Crossing/Tools/KitTransfer/test_source_rights.py", "classGuards": 0, "subcases": 1, "skipSites": 0},
