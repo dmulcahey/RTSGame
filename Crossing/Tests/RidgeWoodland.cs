@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 namespace Crossing
@@ -41,11 +42,12 @@ namespace Crossing
             }
         }
 
-        internal WoodlandFace ScreenFace(int bank,Func<WoodlandFace,bool>? supports=null)
+        internal WoodlandFace ScreenFace(int bank,Func<WoodlandFace,bool>? supports=null,Func<string>? details=null)
         {
             var map=CurrentPassages;
             int outward=bank==0 ? -1 : 1;
             int edge=Config.EdgeDepth,scan=Config.ScanRadius;
+            int faces=0,open=0,admitted=0;
             // Rigid rotations and reflections keep every bearing and range
             // on one real flank without moving the test to another map.
             for(int reverse=1;reverse>=-1;reverse-=2)
@@ -76,7 +78,9 @@ namespace Crossing
                         var site=face.At(ScreenDistance(kind,dx),dy);
                         return RidgeConvoy.Fits(map,kind,site.X,site.Y);
                     }
+                    faces++;
                     if(!Fits(Hull.Scout,edge)) continue;
+                    open++;
                     if(supports!=null)
                     {
                         if(!supports(face)) continue;
@@ -88,11 +92,13 @@ namespace Crossing
                         !Fits(Hull.Heavy,1900) || !Fits(Hull.Patrol,300,9000) ||
                         !Fits(Hull.Patrol,3500,9000) || !map.FireLine(probe.X,probe.Y,eye.X,eye.Y) ||
                         Participants.Paired && !ScreenShots(map,bank,face)) continue;
+                    admitted++;
                     if(map.WoodedEdge(edge,probe.X,probe.Y,key=>FeatureHealth(key)>0)!=id)continue;
                     return face;
                 }
             }
-            throw new InvalidOperationException($"No woodland firing lane on {map.Code} bank {bank}.");
+            throw new InvalidOperationException($"No woodland firing lane on {map.Code} bank {bank}. " +
+                $"Faces {faces}, open default fringe {open}, admitted before default edge check {admitted}. {details?.Invoke()}");
         }
         // A scout's ray along the normal says nothing about either
         // diagonal shot. Use the actual slopes and Guard mount before
@@ -129,7 +135,9 @@ namespace Crossing
             ulong bit=1UL<<id;
             if(disclose)
             {
-                var report=copy.TravelFor(seat);
+                // The checkpoint stores observed terrain with authoritative
+                // deposit identity. TravelFor is the filtered query layer.
+                var report=copy.HostRoute(seat);
                 copy.reports[seat]=report.WithClearings(report.ClearedMask|bit);
             }
             else
@@ -150,6 +158,58 @@ namespace Crossing
             return __semanticResult;
         }
 
+        internal int RelayTestRadius(int bank,int owner,Hull kind,int preferred)
+        {
+            int stride=RidgeMap.ReliefPitch/8;
+            int maximum=Math.Min(Config.RelaySight,Math.Min(Config.Sight(kind),Config.Reach(kind)));
+            // Retain the original ring when it fits. A surveyed relay can
+            // face a different approach, so test other exact rings within
+            // the same live weapon and observation envelope.
+            for(int shift=0; shift<=maximum; shift+=stride)
+            {
+                int farther=preferred+shift,closer=preferred-shift;
+                if(farther<=maximum && TryRelayPosition(bank,owner,kind,(long)farther*farther,out _))
+                    return farther;
+                if(shift>0 && closer>0 && closer<=maximum && TryRelayPosition(bank,owner,kind,(long)closer*closer,out _))
+                    return closer;
+            }
+            throw new InvalidOperationException($"No isolated relay ring for {kind} on {layout.Code} bank {bank}.");
+        }
+
+        private bool TryRelayPosition(int bank,int owner,Hull kind,long squared,out (int X,int Y) position)
+        {
+            int node=layout.ServiceId(homePads[bank]);
+            var p=layout.ServicePoint(node);
+            var sensor=ServiceSensor(bank,false) ?? throw new InvalidOperationException("No live relay sensor.");
+            var map=CurrentPassages;
+            for(int along=0;(long)along*along<=squared;along++)
+            {
+                long across=squared-(long)along*along;
+                int outward=(int)Math.Sqrt(across);
+                if((long)outward*outward!=across) continue;
+                for(int direction=1;direction>=-1;direction-=2)
+                for(int side=1;side>=-1;side-=2)
+                {
+                    if(along==0 && side<0 || outward==0 && direction<0) break;
+                    var point=(X:p.X+direction*outward,Y:p.Y+side*along);
+                    var gun=TacticalProbeActor(owner,kind,point);
+                    var cover=map.Overhead(point.X,point.Y);
+                    // Natural canopy is lawful when the actual relay can
+                    // observe through it. The battery must see and reach
+                    // the relay, and nothing else may retain the target.
+                    if(!RidgeOpen(gun,point.X,point.Y) || !ServiceSight(bank,point.X,point.Y) ||
+                        !CrownAllows(cover,gun,sensor.X,sensor.Y,point.X,point.Y,sensor.Radius,false) ||
+                        !GroundSight(gun,p.X,p.Y) || !CanFireAtSite(gun,node) || ShopSight(bank,point.X,point.Y) ||
+                        units.Any(u=>u.Seat==bank && RidgeSees(u,point.X,point.Y,
+                            RidgeTactics.Elevated(Config,map,u.MapX,u.MapY,point.X,point.Y,FieldSight(u))))) continue;
+                    position=point;
+                    return true;
+                }
+            }
+            position=default;
+            return false;
+        }
+
         private int AtScreenSemanticCore(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
         {
             (int x,int y) Site()
@@ -159,30 +219,7 @@ namespace Crossing
                     var face=lane??ScreenFace(bank);
                     return face.At(ScreenDistance(kind,dx),dy);
                 }
-                var p=layout.ServicePoint(layout.ServiceId(homePads[bank]));
-                // Isolate the real station. An HQ, scout or workshop must
-                // not keep the target visible after the relay is destroyed.
-                // Test every exact bearing before touching either report.
-                long squared=(long)dx*dx+(long)dy*dy;
-                for(int along=0;(long)along*along<=squared;along++)
-                {
-                    long across=squared-(long)along*along;
-                    int outward=(int)Math.Sqrt(across);
-                    if((long)outward*outward!=across) continue;
-                    for(int direction=1;direction>=-1;direction-=2)
-                    for(int side=1;side>=-1;side-=2)
-                    {
-                        if(along==0 && side<0 || outward==0 && direction<0) break;
-                        int tx=p.X+direction*outward,ty=p.Y+side*along;
-                        if(ShopSight(bank,tx,ty) || units.Any(u=>u.Seat==bank &&
-                            RidgeSees(u,tx,ty,RidgeTactics.Elevated(Config,CurrentPassages,
-                                u.MapX,u.MapY,tx,ty,FieldSight(u))))) continue;
-                        if(CurrentPassages.Overhead(tx,ty)==RidgeMap.Canopy.Open &&
-                           RidgeOpen(new Unit(0,owner,kind,tx,ty,sides[owner]),tx,ty) &&
-                           CurrentPassages.FireLine(p.X,p.Y,tx,ty) &&
-                           CurrentPassages.FireLine(tx,ty,p.X,p.Y)) return (tx,ty);
-                    }
-                }
+                if(TryRelayPosition(bank,owner,kind,(long)dx*dx+(long)dy*dy,out var point)) return point;
                 throw new InvalidOperationException($"No clear {kind} approach to relay on {layout.Code} bank {bank} offset={dx},{dy}.");
             }
             var (x,y)=Site();
@@ -201,32 +238,95 @@ namespace Crossing
         // the effect at the outer fringe from an adjacent, continuous roof.
         private static void EdgeLoss(RidgeConfig settings,int bank,bool roof)
         {
-            var game=Match(settings);
+            var game=DeployedMatch(settings);
             Scenario.Audience(game);
-            const int depth=1900;
+            const int stride=RidgeMap.ReliefPitch/8;
             int rival=1-bank,range=settings.Reach(Hull.Patrol);
-            var map=game.View(bank).Layout;
+            var map=game.OccupiedFixtureGround;
             var cleared=new RidgeMap?[RidgeFeature.Fixed];
+            int depth=0,along=0;
+            var cuts=new List<Directive>();
+            var plants=roof ? null : map.HighlandForest().ToArray();
+            var localPlants=new Dictionary<int,(int X,int Y,int Radius,int Seed)[]>();
+            int worker=roof ? 0 : Own(game,rival,Hull.Worker).Id;
+            int stationBlocked=0,siteRayBlocked=0,points=0,scoutBlocked=0,workerBlocked=0,
+                scoutRayBlocked=0,screenAbsent=0,otherScreen=0,stoneWitness=0;
+            var crowns=new int[3,3];
+            var isolation=new int[9];
             bool Clear(Duel.WoodlandFace face)
             {
-                var tip=face.At(depth);
                 var station=face.At(range);
                 var lip=RidgeFeature.Point(map,face.Id,station.X,station.Y);
-                if(!game.OpenProjectStand(Hull.Scout,tip.X,tip.Y) ||
-                    !game.OpenProjectStand(Hull.Patrol,station.X,station.Y) ||
-                    !roof && !game.OpenProjectStand(Hull.Worker,tip.X,tip.Y) ||
-                    !map.FireLine(station.X,station.Y,lip.X,lip.Y) ||
-                    !map.FireLine(station.X,station.Y,tip.X,tip.Y) ||
-                    map.WoodedEdge(settings.EdgeDepth,tip.X,tip.Y,id=>id!=face.Id)>=0 ||
-                    map.Overhead(tip.X,tip.Y)!=(roof ? RidgeMap.Canopy.Continuous : RidgeMap.Canopy.Patchy)) return false;
-                var after=cleared[face.Id]??=map.WithClearings(map.ClearedMask|1UL<<face.Id);
-                return (after.Overhead(tip.X,tip.Y)!=RidgeMap.Canopy.Open)==roof;
+                if(!game.OpenProjectStand(Hull.Patrol,station.X,station.Y)) { stationBlocked++; return false; }
+                if(!map.FireLine(station.X,station.Y,lip.X,lip.Y)) { siteRayBlocked++; return false; }
+                // Crown projection and the legal scout footprint need not
+                // meet at the old fixed offset from a screen's bounding box.
+                int first=game.Scale.Wall(Hull.Scout)+1;
+                var cover=map.Cover(bank,face.Id%RidgeFeature.PerBank);
+                var origin=face.At(0);
+                var tangent=face.Bearing(0,1);
+                int half=tangent.X==0 ? cover.Depth : cover.Width;
+                int offset=(origin.X-cover.X)*tangent.X+(origin.Y-cover.Y)*tangent.Y;
+                int toCorner=half-Math.Abs(offset);
+                // Only the outermost face samples need to fan out around
+                // the corner. The intervening side is already sampled.
+                int last=Math.Abs(toCorner)<stride ? settings.EdgeDepth : 0;
+                int outward=offset<0 ? -1 : 1;
+                for(int candidate=first;candidate<=settings.EdgeDepth;candidate+=stride)
+                for(int tangentOffset=0;tangentOffset<=last;tangentOffset+=stride)
+                {
+                    var tip=face.At(candidate,tangentOffset*outward);
+                    points++;
+                    if(!game.OpenProjectStand(Hull.Scout,tip.X,tip.Y)) { scoutBlocked++; continue; }
+                    if(!roof && !game.OpenProjectStand(Hull.Worker,tip.X,tip.Y)) { workerBlocked++; continue; }
+                    if(!map.FireLine(station.X,station.Y,tip.X,tip.Y)) { scoutRayBlocked++; continue; }
+                    if(map.WoodedEdge(settings.EdgeDepth,tip.X,tip.Y,id=>id==face.Id)!=face.Id)
+                    { screenAbsent++; continue; }
+                    if(map.WoodedEdge(settings.EdgeDepth,tip.X,tip.Y,id=>id!=face.Id)>=0)
+                    { otherScreen++; continue; }
+                    var before=map.Overhead(tip.X,tip.Y);
+                    var after=cleared[face.Id]??=map.WithClearings(map.ClearedMask|1UL<<face.Id);
+                    var retained=after.Overhead(tip.X,tip.Y);
+                    crowns[(int)before,(int)retained]++;
+                    if(!map.Blocked(cover.X,cover.Y) ||
+                        map.FireLine(tip.X,tip.Y,cover.X,cover.Y) ||
+                        map.WoodlandSight(tip.X,tip.Y,cover.X,cover.Y)) continue;
+                    stoneWitness++;
+                    var wanted=roof ? RidgeMap.Canopy.Continuous : RidgeMap.Canopy.Patchy;
+                    if(before!=wanted || (retained!=RidgeMap.Canopy.Open)!=roof)
+                    {
+                        if(roof || retained!=RidgeMap.Canopy.Patchy) continue;
+                        if(!localPlants.TryGetValue(face.Id,out var nearby))
+                            localPlants[face.Id]=nearby=plants!.Where(p =>
+                                Math.Abs(p.X-cover.X)<=cover.Width+settings.EdgeDepth+p.Radius+RidgeMap.ReliefPitch &&
+                                Math.Abs(p.Y-cover.Y)<=cover.Depth+settings.EdgeDepth+p.Radius+RidgeMap.ReliefPitch).ToArray();
+                        if(!IsolateScreen(game,worker,face.Id,tip,nearby,cuts,isolation)) continue;
+                    }
+                    else cuts.Clear();
+                    depth=candidate;
+                    along=tangentOffset*outward;
+                    return true;
+                }
+                return false;
             }
-            var lane=game.ScreenFace(bank,Clear);
-            int agent=game.AtScreen(bank,bank,Hull.Scout,depth,0,lane:lane);
+            var lane=game.ScreenFace(bank,Clear,() =>
+                $"Roof {roof}, blocked station {stationBlocked}, blocked site ray {siteRayBlocked}, " +
+                $"candidate points {points}, blocked scout {scoutBlocked}, blocked worker {workerBlocked}, " +
+                $"blocked scout ray {scoutRayBlocked}, missing selected screen {screenAbsent}, another screen {otherScreen}. " +
+                "Canopy transition counts, Open/Patchy/Continuous before × after " +
+                $"{string.Join(",",crowns.Cast<int>())}. Stone witnesses {stoneWitness}. " +
+                "Background search (sites, contributing stems, blocked start, no work, root missed, " +
+                $"screen clipped, blocked cut route, target rank mismatch, residual canopy) {string.Join(",",isolation)}.");
+            ApplyScreenCuts(game,rival,cuts);
+            var beforeStrike=game.OccupiedFixtureGround;
+            var stand=lane.At(depth,along);
+            Require(beforeStrike.StandingWood(lane.Id).SequenceEqual(map.StandingWood(lane.Id)) &&
+                beforeStrike.Overhead(stand.X,stand.Y)==(roof ? RidgeMap.Canopy.Continuous : RidgeMap.Canopy.Patchy),
+                "Background clearing changed the selected screen or failed to prepare its crown.");
+            int agent=game.AtScreen(bank,bank,Hull.Scout,depth,along,lane:lane);
             int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
             var p=map.Cover(bank,lane.Id%RidgeFeature.PerBank);
-            var edge=lane.At(depth);
+            var edge=lane.At(depth,along);
             bool Hidden()=>ShelterPacket(game,rival).ReportedContact(agent)==null;
             var attack=new Directive(Maneuver.Attack,shooter,agent);
             Require(Hidden() && Actor(game,bank,agent).Concealed && !game.Apply(rival,attack),"Concealment bypass");
@@ -250,16 +350,97 @@ namespace Crossing
             }
             Require(Hidden()==roof && game.Apply(rival,attack)!=roof,
                 $"Wrong scout disclosure after loss of screen {lane.Id}, bank {bank}, adjacent canopy {roof}");
-            if(!roof) RememberScreen(settings,bank,lane,edge,range);
+            if(!roof) RememberScreen(settings,bank,lane,edge,range,cuts);
+        }
+
+        // The screen is deliberately sited within high-canopy woodland.
+        // Isolate its own crown with narrow worker lanes through nearby
+        // detached stems. Forecast using normal lane geometry and keep the
+        // actual work and disclosure in the playable match below.
+        private static bool IsolateScreen(Duel game,int worker,int id,(int X,int Y) tip,
+            (int X,int Y,int Radius,int Seed)[] plants,List<Directive> orders,int[] count)
+        {
+            count[0]++;
+            orders.Clear();
+            var map=game.OccupiedFixtureGround;
+            var prepared=map;
+            int sample=RidgeMap.ReliefPitch/2;
+            foreach(var tree in plants)
+            {
+                bool Covers(int x,int y) =>
+                    (long)(x-tree.X)*(x-tree.X)+(long)(y-tree.Y)*(y-tree.Y)<=(long)tree.Radius*tree.Radius;
+                if(Math.Abs(tree.X-tip.X)>tree.Radius+sample || Math.Abs(tree.Y-tip.Y)>tree.Radius+sample ||
+                    !(Covers(tip.X,tip.Y) || Covers(tip.X-sample,tip.Y-sample) || Covers(tip.X+sample,tip.Y-sample) ||
+                      Covers(tip.X-sample,tip.Y+sample) || Covers(tip.X+sample,tip.Y+sample)) ||
+                    prepared.CutAt(tree.X,tree.Y)) continue;
+                count[1]++;
+                bool found=false;
+                foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+                foreach(int distance in new[]{RidgeSite.Access,2*RidgeSite.Access})
+                {
+                    int x=tree.X-dx*distance,y=tree.Y-dy*distance;
+                    if(!game.OpenProjectStand(Hull.Worker,x,y)) { count[2]++; continue; }
+                    var order=new Directive(Maneuver.ClearSite,worker,x,y,RidgeFelling.MinWidth,
+                        OrderFlags.Exact,tree.X,tree.Y);
+                    if(!RidgeFelling.ValidLane(order,game.Scale)) continue;
+                    var lane=new RidgeFelling.Lane(order);
+                    var marks=new List<RidgeMap.Cut>();
+                    for(int i=0;i<=lane.Steps;i++)
+                    {
+                        var mark=lane.At(i);
+                        if(prepared.NeedsLaneWork(mark,marks)) marks.Add(mark);
+                    }
+                    if(marks.Count==0) { count[3]++; continue; }
+                    var after=prepared.ExtendCuts(marks);
+                    if(!after.CutAt(tree.X,tree.Y)) { count[4]++; continue; }
+                    if(!map.StandingWood(id).SequenceEqual(after.StandingWood(id))) { count[5]++; continue; }
+                    if(!RidgeConvoy.Clear(after,Hull.Worker,x,y,tree.X,tree.Y)) { count[6]++; continue; }
+                    prepared=after;
+                    orders.Add(order);
+                    found=true;
+                    break;
+                }
+                if(!found) return false;
+            }
+            if(prepared.Overhead(tip.X,tip.Y)!=RidgeMap.Canopy.Patchy) { count[7]++; return false; }
+            if(prepared.WithClearings(prepared.ClearedMask|1UL<<id).Overhead(tip.X,tip.Y)!=RidgeMap.Canopy.Open)
+            { count[8]++; return false; }
+            return orders.Count>0;
+        }
+
+        private static void ApplyScreenCuts(Duel game,int seat,List<Directive> cuts)
+        {
+            if(cuts.Count==0) return;
+            var worker=Own(game,seat,Hull.Worker);
+            var witness=Own(game,1-seat,Hull.Worker);
+            foreach(var order in cuts)
+            {
+                game.SetObserverFixture(worker.Id,(order.X,order.Y));
+                var offer=RidgeFelling.PreviewLane(game.View(seat),worker.Id,
+                    order.X,order.Y,order.X2,order.Y2,RidgeFelling.Width(order));
+                Require(offer.Allowed,$"Screen background clearing refused: {offer.Reason}.");
+                Scenario.Order(game,seat,offer.Order);
+                int steps=new RidgeFelling.Lane(order).Steps;
+                Until(game,offer.TravelTicks+offer.Ticks+steps+Duel.Rate,
+                    ()=>Actor(game,seat,worker.Id).State!=Work.Fell,"Screen background clearing stalled.");
+                Require(game.OccupiedFixtureGround.CutAt(order.X2,order.Y2),"Screen background stem remained.");
+                game.SetObserverFixture(worker.Id,(worker.X,worker.Y));
+                game.SetObserverFixture(witness.Id,(order.X,order.Y));
+                game.Step();
+                Require(ShelterPacket(game,1-seat).Layout.CutAt(order.X2,order.Y2),"Screen background clearing was not witnessed.");
+                game.SetObserverFixture(witness.Id,(witness.X,witness.Y));
+            }
         }
 
         // Keep the same physical strike off the other seat's sight.
         // Its observer arrives later, then withdraws into fog again.
-        private static void RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range)
+        private static void RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range,
+            List<Directive> cuts)
         {
-            var game=Match(settings);
+            var game=DeployedMatch(settings);
             Scenario.Audience(game);
             int rival=1-bank,id=lane.Id;
+            ApplyScreenCuts(game,rival,cuts);
             int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
             var observer=Own(game,bank,Hull.Worker);
             game.SetObserverFixture(observer.Id,edge);
@@ -283,7 +464,10 @@ namespace Crossing
             foreach(bool disclose in new[]{true,false})
             {
                 var bad=game.InvalidCrownState(bank,id,disclose);
-                RejectRecording(()=>Duel.RestoreState(bad,game.Scale),"inconsistent saved screen");
+                string expected=disclose ? "Unobserved woodland loss." : "Saved crowns disagree with feature damage.";
+                try { _=Duel.RestoreState(bad,game.Scale); }
+                catch(System.IO.InvalidDataException error) when(error.Message==expected) { continue; }
+                throw new InvalidOperationException($"Accepted inconsistent saved screen. Expected {expected}");
             }
             game.SetObserverFixture(observer.Id,edge);
             game.Step();
@@ -309,7 +493,9 @@ namespace Crossing
                 var rival=1-bank;
                 foreach(bool flank in new[]{false,true})
                 {
-                    var d=Match(settings);
+                    // Use the same seed and requested draw, with the production
+                    // deployment check for each faction's industrial opening.
+                    var d=DeployedMatch(settings);
                     int tip=d.AtScreen(bank,bank,Hull.Worker,1900,0);
                     int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
                     var victim=Actor(d,bank,tip);
@@ -332,7 +518,7 @@ namespace Crossing
                 // Stage a short-range, stationary garrison with isolated
                 // station sight. Real weapons and both private reports
                 // must agree before, during and after the strike.
-                var relay=Match(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
+                var relay=DeployedMatch(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
                     (GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100),
                     (GridField("sightPercent"),50),(GridField("highSight"),0)));
                 relay.StageScaleDuel();
@@ -354,7 +540,7 @@ namespace Crossing
                     Require(!relay.HasFeature(id) && home.Features[id].Equals(default(RidgeFeature)) &&
                         other.Features[id].Equals(default(RidgeFeature)),"Unused proposal acquired a station");
                 }
-                const int range=7000;
+                int range=relay.RelayTestRadius(bank,rival,Hull.Patrol,7000);
                 int attacker=relay.AtScreen(bank,rival,Hull.Patrol,range,0,true);
                 var post=map.ServicePoint(node);
                 var patrol=Actor(relay,rival,attacker);
