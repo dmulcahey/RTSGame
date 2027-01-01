@@ -359,6 +359,7 @@ def verify_frontier_pair(selector, observations):
 
 def observed_case(selector):
     return (selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
+            site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
             observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
@@ -368,6 +369,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if deployment := site_trial_deployment(selector):
+        return verify_site_trial_draws(selector, deployment, observations)
     if selector == FRONTIER_PAIR:
         return verify_frontier_pair(selector, observations)
     if selector in DENIAL_OBSERVATIONS:
@@ -403,6 +406,55 @@ def verify_observations(selector, observations, result):
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
         return verify_flight_trail_outcomes(observations, selector, result)
     return verify_role_coast_outcome(observations, selector)
+
+
+def site_trial_deployment(selector):
+    match = re.fullmatch(r"(?:SITING|RIDGE_FOCUS|RIDGE_MANAGED)\.DuelChecks\.SiteTrial\.FreeDeployment\."
+                         r"(Wide|Compact)\.(Standard|Expanded)\.(Normal|Rich)(?:\.([0-3]))?", selector)
+    if match:
+        width, profile, grade, block = match.groups()
+        split = width == "Compact" and profile == "Expanded"
+        if split == (block is not None):
+            return width == "Compact", profile == "Expanded", grade == "Rich", int(block or 0), 4 if split else 1
+    return None
+
+
+def verify_site_trial_draws(selector, deployment, observations):
+    compact, expanded, rich, partition, partitions = deployment
+    facts, = probe_observations(observations, selector, "site-deployment-draws")
+    verify_probe_facts(facts, selector, Board=str, Survey=int, Seed=615 if compact else 0, Compact=compact,
+                       Expanded=expanded, Rich=rich, Partition=partition, Partitions=partitions,
+                       DrawCount=positive_int, SeatCommitments=positive_int, RequestedDraws=list,
+                       AssignedDraws=list, RecordedDraws=list, SubstitutedDraws=list)
+    survey_identity(facts, selector)
+    draws = facts["DrawCount"]
+    first, end = draws * partition // partitions, draws * (partition + 1) // partitions
+    requested, assigned, recorded, substituted = (facts[key] for key in (
+        "RequestedDraws", "AssignedDraws", "RecordedDraws", "SubstitutedDraws"))
+    reason = f"Missing or substituted SiteTrial deployment draws for {selector}"
+    require(draws >= partitions and len(requested) == len(assigned) == end - first
+            and all(type(draw) is int and draw == first + i for i, draw in enumerate(requested))
+            and all(nonnegative_int(draw) and draw < draws for draw in assigned)
+            and all(type(draw) is int for draw in recorded + substituted) and recorded == requested
+            and substituted == [before for before, after in zip(requested, assigned) if before != after]
+            and facts["SeatCommitments"] == 2 * len(requested), reason)
+    return {"recordings": len(recorded)}
+
+
+def site_trial_recording_count(selector, claim):
+    if site_trial_deployment(selector) is not None:
+        require(claim is not None and positive_int(claim.get("recordings")),
+                f"Missing SiteTrial deployment recording evidence for {selector}")
+        return claim["recordings"]
+    provider, _, owner = selector.partition(".")
+    if provider not in ("SITING", "RIDGE_FOCUS", "RIDGE_MANAGED"):
+        return None
+    return {
+        "CompactCrossing": 1, "DisplacedPickup": 1, "HaulFrontage": 1, "FreeReservations.Held": 1,
+        "PaidDeploymentLots": 6, "AutonomousSites": 2, "FreeReservations.0": 1, "FreeReservations.1": 1,
+        "FreeMemory.0": 1, "FreeMemory.1": 1, "FreeSupply": 2, "FreeBankChecks": 12,
+        "FreeCampus": 6, "TerrainOccupancy": 0,
+    }.get(owner.removeprefix("DuelChecks.SiteTrial.")) if owner.startswith("DuelChecks.SiteTrial.") else None
 
 
 def verify_span_outcomes(selector, observations, result):

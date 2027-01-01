@@ -604,6 +604,10 @@ namespace Crossing
                 "Invalid paired deployment partition");
             int firstDraw=draws*partition/partitions;
             int endDraw=draws*(partition+1)/partitions;
+            var requestedDraws=new List<int>(endDraw-firstDraw);
+            var assignedDraws=new List<int>(endDraw-firstDraw);
+            var recordedDraws=new List<int>(endDraw-firstDraw);
+            var substitutedDraws=new List<int>();
             for(int start=firstDraw;start<endDraw;start++)
             {
                 bool sample=progress && ((start-firstDraw)%15==0 || start==endDraw-1);
@@ -639,8 +643,24 @@ namespace Crossing
                     Require(game.Apply(seat,Ready) && !game.Apply(seat,choose),"Commit did not lock this HQ");
                     reports++;
                 }
+                var deployment=game.Deployment!;
+                requestedDraws.Add(deployment.RequestedDraw);
+                assignedDraws.Add(game.StartDraw);
+                if(deployment.DrawChange.Length!=0) substitutedDraws.Add(deployment.RequestedDraw);
+                if(game.Recording!=null) recordedDraws.Add(deployment.RequestedDraw);
             }
             Require(reports==2*(endDraw-firstDraw),"Missing paired personal HQ check");
+            var evidence=new
+            {
+                Board=restored.Code, Survey=restored.SurveyStamp, Seed=chart.SourceSeed,
+                Compact=compact, restored.Expanded, restored.Rich,
+                Partition=partition, Partitions=partitions, DrawCount=draws, SeatCommitments=reports,
+                RequestedDraws=requestedDraws, AssignedDraws=assignedDraws, RecordedDraws=recordedDraws,
+                SubstitutedDraws=substitutedDraws
+            };
+            foreach(string suite in new[]{"SITING","RIDGE_FOCUS","RIDGE_MANAGED"})
+                Scenario.ObserveOutcome("site-deployment-draws",evidence,
+                    casePrefix:$"{suite}.DuelChecks.SiteTrial.FreeDeployment.");
             Console.WriteLine($"PASS {chart.Code} {reports} exact personal HQ changes, private preview and commitment " +
                 $"for draws {firstDraw}–{endDraw-1} of {draws}");
         }

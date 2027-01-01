@@ -816,6 +816,21 @@ def case_histories(folder):
     return records, drills
 
 
+def verify_site_trial_histories(folder, key, recorded, claim):
+    from feature_evidence import site_trial_recording_count
+
+    count = site_trial_recording_count(key, claim)
+    if count is None:
+        return
+    records, drills = case_histories(folder)
+    owner = key.partition(".")[2]
+    declared = (re.fullmatch(rf"RECORDED {re.escape(owner)} {count} verified, ([0-9]+) staged", recorded[0])
+                if len(recorded) == 1 else None)
+    declaration_matches = declared is not None and int(declared[1]) <= count if count else not recorded
+    if len(records) != count or drills or not declaration_matches:
+        raise ValueError(f"Missing or substituted SiteTrial histories for {key}")
+
+
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots.
@@ -3115,6 +3130,8 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
         result["outcome"] = result["log"]
     elif args[0] == "suite":
         try:
+            if fragment:
+                verify_site_trial_histories(folder, key, result["recorded"], claims.get(key))
             result["simulation"] = simulation(folder, native, result["recorded"])
         except ValueError as error:
             result.update(status=1, error=str(error))
@@ -3412,7 +3429,10 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None):
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 4 verified, 4 staged"] or len(records) != 4 or drills:
             raise ValueError(f"Missing or substituted investment history for {key}")
-    assertions = assertion_results(metrics, observations, assertions, boundaries)
+    claims = {}
+    assertions = assertion_results(metrics, observations, assertions, boundaries, claims)
+    if not status:
+        verify_site_trial_histories(part.parent, key, recorded, claims.get(key))
     if not status and key == LAND_ADMISSION:
         records, drills = case_histories(part.parent)
         if recorded != [f"RECORDED {case} 1 verified, 1 staged"] or len(records) != 1 or drills:

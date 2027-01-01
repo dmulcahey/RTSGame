@@ -2069,6 +2069,80 @@ class Batches(unittest.TestCase):
             with self.assertRaises(ValueError):
                 discover(bad)
 
+        part = self.root / "output.log"
+        key, ticket = partition["key"], partition["ticket"]
+        passed = f"FAMILY {key} passed elapsed_us=7\n"
+        marked = f"STAGE verified {key} {ticket}\n"
+        timing = self.timing_marker(key)
+
+        def outcome(verdict, marker=marked):
+            part.write_text(timing + verdict + marker)
+            return scenario.family_log(part, dict(partition, timing=True), 0, scenario.digest(part))
+
+        self.assertEqual(outcome(passed)[0]["caseMetrics"][0]["CaseId"], key)
+        for wrong in ("", passed * 2, passed.replace(key, sites[0]["key"])):
+            with self.assertRaisesRegex(ValueError, "executable case result"):
+                outcome(wrong)
+        with self.assertRaisesRegex(ValueError, "check family ticket"):
+            outcome(passed, marked.replace(ticket, cases[0]["ticket"]))
+        self.assertFalse(scenario.family_host_evidence(self.root, dict(partition, privateHost=True), []))
+
+        def verify_histories(job, count, facts=None):
+            key, ticket = job["key"], job["ticket"]
+            folder = self.root / key
+            retained = folder / "records/simulator/completed"
+            retained.mkdir(parents=True)
+            log = folder / "output.log"
+            case = key.partition(".")[2]
+            markers = self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=7\nSTAGE verified {key} {ticket}\n"
+            record = f"RECORDED {case} {count} verified, 0 staged\n"
+            inputs = dict(key=suite, args=["suite", suite], inputs={})
+
+            def publish(declaration=record, values=facts):
+                typed = ("SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=key,
+                         Name="site-deployment-draws", Facts=values)) + "\n" if values is not None else "")
+                log.write_text(typed + declaration + markers)
+
+            def fresh():
+                fragment = dict(job, command=["--suite-jobs", suite])
+                return scenario.finish_case(inputs, folder, inputs["args"], True, fragment, 0, time.monotonic(), {})
+
+            def read():
+                return scenario.family_log(log, job, 0, scenario.digest(log))[0]
+
+            for i in range(count):
+                (retained / f"{i}.rcm").write_bytes(f"control {i}".encode())
+            publish()
+            self.assertEqual(fresh().status, 0)
+            self.assertEqual(read()["recorded"], [record.strip()])
+            if facts is not None:
+                for invalid in (None, dict(facts, RequestedDraws=[4, 4]), dict(facts, RecordedDraws=[4]),
+                                dict(facts, SubstitutedDraws=[]), dict(facts, SeatCommitments=3)):
+                    publish(values=invalid)
+                    with self.assertRaises(ValueError):
+                        read()
+            (retained / "extra.rcm").write_bytes(b"spurious recording")
+            publish()
+            with self.assertRaisesRegex(ValueError, "SiteTrial histories"):
+                read()
+            (retained / "extra.rcm").unlink()
+            for declaration in ("", record.replace(f" {count} verified", f" {count - 1} verified")):
+                publish(declaration)
+                with self.assertRaisesRegex(ValueError, "SiteTrial histories"):
+                    read()
+            (retained / "0.rcm").unlink()
+            publish("")
+            self.assertEqual(fresh().status, 1)
+            with self.assertRaisesRegex(ValueError, "SiteTrial histories"):
+                read()
+
+        chart = next(job for job in cases if job["key"].endswith("FreeDeployment.Compact.Expanded.Normal.2"))
+        facts = dict(Board="12345678", Survey=0x1234567800000000, Seed=615, Compact=True, Expanded=True, Rich=False,
+                     Partition=2, Partitions=4, DrawCount=9, SeatCommitments=4, RequestedDraws=[4, 5],
+                     AssignedDraws=[4, 3], RecordedDraws=[4, 5], SubstitutedDraws=[5])
+        verify_histories(chart, 2, facts)
+        verify_histories(next(job for job in cases if job["key"].endswith(".CompactCrossing")), 1)
+
     def test_frontier_keeps_the_fog_and_open_histories_together(self):
         job = dict(key="FRONTIER.NetworkChecks.Frontier", suite="FRONTIER", hostEvidence=True, privateHost=True)
         declarations = []
@@ -2103,6 +2177,9 @@ class Batches(unittest.TestCase):
             scenario.family_host_evidence(self.root, dict(job, key="FRONTIER.DuelChecks.WatchParity"), declarations)
         with self.assertRaisesRegex(ValueError, "private-host family evidence"):
             scenario.family_host_evidence(self.root, dict(job, hostEvidence=False), declarations)
+        site = dict(focus, key="RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing", hostEvidence=False)
+        with self.assertRaisesRegex(ValueError, "private-host family evidence"):
+            scenario.family_host_evidence(self.root, site, declarations)
 
     def test_local_private_host_family_keeps_native_evidence_on_join_and_resume(self):
         row = dict(key="N", args=["suite", "N"])
