@@ -15,7 +15,7 @@ import time
 import affected
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
-                              RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, observed_target_case,
+                              RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
@@ -350,6 +350,7 @@ def flight_trail_span_owners(selector):
 
 
 ACTIVE_ROSTER_OWNER = "DuelChecks.ActiveRosterChecks"
+DRILL_MANAGED_ROOT = "case:public/DRILL/Managed"
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
     "unequal-combined-activity": "Combined",
@@ -782,6 +783,11 @@ def reviewed_gameplay(catalogue, admissions):
     bindings.update({key: bindings[runner] for key, runner in relocated.items() if runner in bindings})
     coupled = {LAND_PAID_TICKET: LAND_ADMISSION} if bindings.get(LAND_EVACUATION) == LAND_ADMISSION else {}
     coupled[ACTIVE_ROSTER_PAID] = bindings.pop(ACTIVE_ROSTER_PAID)
+    drill = {(root, name) for root, name, kind in cases if root == DRILL_MANAGED_ROOT}
+    workspace.require(drill == {(DRILL_MANAGED_ROOT, name) for name in DRILL_MANAGED_CHILDREN}
+                      and drill.isdisjoint(bindings) and drill.isdisjoint(multiple),
+                      "Changed managed Drill child coverage")
+    coupled.update(dict.fromkeys(drill, "DRILL.Managed"))
     bound = bindings.keys() | multiple.keys()
 
     def report(group):
@@ -1423,10 +1429,15 @@ def account_gameplay_timing(reviewed, managed_execution):
             ticket = case["assertedWith"]
             land = identity == LAND_PAID_TICKET and short_direct and ticket == LAND_ADMISSION
             roster = identity == ACTIVE_ROSTER_PAID and eligible and ticket == ACTIVE_ROSTER_FRESH
-            workspace.require(selector is None and (land or roster),
-                              "Changed owner of the coupled paid ticket assertion")
+            drill = (identity[0] == DRILL_MANAGED_ROOT and identity[1] in DRILL_MANAGED_CHILDREN
+                     and ticket == "DRILL.Managed" and provider == "DRILL")
+            workspace.require(selector is None and (land or roster or drill),
+                              "Changed owner of the coupled assertion")
             totals["coupledAssertions"] += 1
-            result = outcomes.get(ticket) if roster or ticket in partitions else None
+            result = outcomes.get(ticket) if roster or drill or ticket in partitions else None
+            if drill and result and result["status"] == "passed":
+                workspace.require(result.get("verifiedChildren") == list(DRILL_MANAGED_CHILDREN),
+                                  "Missing verified managed Drill child observations")
             execution = result["status"] if result else "not-selected"
             case["execution"] = execution
             totals["coupledAssertionsCovered"] += execution == "passed"
@@ -1690,6 +1701,10 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 managed_execution[provider] = dict(workerWidthLimit=1, cases={
                     metric["CaseId"]: dict(status="passed", resourceClass=runner, timing=metric)
                     for metric in outcome["caseMetrics"]})
+                if provider == "DRILL":
+                    # verify_settled_case has reopened and checked each child's histories.
+                    # Their assertions share a clock, never multiply that clock by child count.
+                    managed_execution[provider]["cases"]["DRILL.Managed"]["verifiedChildren"] = list(DRILL_MANAGED_CHILDREN)
         for provider in ticket_providers:
             jobs = batch["families"][provider]
             if provider in family_contracts:

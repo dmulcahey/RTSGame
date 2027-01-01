@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Crossing;
 using static Crossing.ScenarioFiles;
 using static DrillScenarios;
@@ -54,6 +55,7 @@ internal sealed class DrillCase
     internal static void Check(string name, Action<DrillCase> test, bool host = false)
     {
         var run = new DrillCase(name, host);
+        var recordings = new List<object>();
         Scenario.Run(name, () =>
         {
             try
@@ -64,8 +66,10 @@ internal sealed class DrillCase
                 {
                     run.MarkState(game);
                     byte[] data = Encode(history);
-                    Replay(Decode(data), out _);
+                    var stored = Decode(data);
+                    var replayed = Replay(stored, out int verified);
                     Store(data);
+                    recordings.Add(Observe(stored, data, verified, game, replayed));
                 }
                 Console.WriteLine($"RECORDED {name} {run.histories.Count} verified, " +
                     $"{run.histories.Values.Count(h => h.Marks.Any(m => m.Staged != null))} staged");
@@ -77,7 +81,32 @@ internal sealed class DrillCase
                 throw;
             }
         }, run.reproduce);
+        // Publish only after the original check returned and each history
+        // replayed from its stored bytes. Like drill-recovery, this goes to the
+        // owning family or direct managed suite. The stdio families own their
+        // transport observations.
+        if (!host) Scenario.ObserveOutcome("drill-case/" + Key(name), new { Recordings = recordings });
     }
+
+    // Observation names are machine keys. Each recording keeps the actual
+    // title in Case, and the scenario parser enforces name shape and uniqueness.
+    internal static string Key(string title) => Regex.Replace(title, "[^A-Za-z0-9_./-]", "-");
+
+    // Facts come from the decoded stored history and its replay, never from the
+    // case's own assertions. Ticks are natural values, not timing claims.
+    // North is the stored starting passage. Speed and spacing are the rules in
+    // effect at the verified end, after any accepted Admin orders.
+    private static object Observe(History stored, byte[] data, int verified, Drill live, Drill replayed) => new
+    {
+        stored.Case, Fingerprint = Convert.ToHexString(data.AsSpan(^32)), Operations = verified,
+        North = ((Passage)stored.Initial.north).ToString(), Speed = replayed.Rules.speed,
+        Spacing = replayed.Rules.spacing,
+        Marks = stored.Marks.Count, Orders = stored.Marks.Count(m => m.Order?.Accepted == true),
+        Refused = stored.Marks.Count(m => m.Order?.Accepted == false),
+        Staged = stored.Marks.Count(m => m.Staged != null),
+        live.Generation, live.Tick, Digest = live.Digest(),
+        ReplayGeneration = replayed.Generation, ReplayTick = replayed.Tick, ReplayDigest = replayed.Digest()
+    };
 
     internal Drill Open(Rules rules)
     {

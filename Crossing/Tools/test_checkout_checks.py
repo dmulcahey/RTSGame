@@ -141,8 +141,8 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 628, False))
-        self.assertEqual(reviewed["coupledAssertionBindings"], 2)
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (497, 0, 603, False))
+        self.assertEqual(reviewed["coupledAssertionBindings"], 27)
         self.check_coast_expedition_bindings(catalogue, items, reviewed)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
@@ -190,8 +190,24 @@ class Dispatch(unittest.TestCase):
         paid_ticket = leaves[checkout.LAND_PAID_TICKET]
         self.assertIsNone(paid_ticket["selector"])
         self.assertEqual((paid_ticket["assertedWith"], paid_ticket["execution"]), (checkout.LAND_ADMISSION, "not-selected"))
+        drill = [row for (root, _), row in leaves.items() if root == "case:public/DRILL/Managed"]
+        self.assertEqual(len(drill), 25)
+        self.assertIn("InterruptedDetour", {row["predicate"] for row in drill})
+        self.assertTrue(all(row["selector"] is None and row["assertedWith"] == "DRILL.Managed"
+                            and row["execution"] == "not-selected" for row in drill))
+        children = list(checkout.DRILL_MANAGED_CHILDREN)
+        run = dict(status="passed", verifiedChildren=children)
+        sample = deepcopy(reviewed)
+        execution = {"DRILL": dict(cases={"DRILL.Managed": run})}
+        checkout.account_gameplay_timing(sample, execution)
+        passed = [r for r in sample["caseBindings"] if r["execution"] == "passed"]
+        self.assertEqual({r["predicate"] for r in passed}, set(children))
+        self.assertTrue(all(r["timing"]["disposition"] == "coupled-assertion" for r in passed))
+        for invalid in (None, children[:-1], children + children[:1], children[:-1] + ["Unknown"]):
+            run["verifiedChildren"] = invalid
+            with self.assertRaisesRegex(ValueError, "verified managed Drill child"):
+                checkout.account_gameplay_timing(deepcopy(reviewed), execution)
         for root, predicate in (("RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"),
-                                ("DRILL/Managed", "InterruptedDetour"),
                                 ("ARCHIVE_ASYNC/DuelChecks.ArchiveAsyncChecks", "held-writer-terminal"),
                                 ("WATCH_PRESSURE/DuelChecks.WatchPressure", "HeldVolleys/installed-reserve")):
             case = leaves["case:public/" + root, predicate]

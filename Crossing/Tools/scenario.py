@@ -858,22 +858,29 @@ def verify_survey_histories(folder, key, recorded, claim):
 
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
-    # and preserve multiplicity. Live hosts draw fresh boards and start slots.
+    # and preserve multiplicity. Live hosts draw fresh boards and start slots,
+    # while native drills record nondeterministic stdio ticks; keep those out
+    # of cross-run comparison while still binding every retained recording in-run.
     require_case_directory(folder)
     parts_dir = folder / "parts"
     require_case_directory(parts_dir, optional=True)
     parts = {p.name: p for p in parts_dir.glob("*")}
-    files, groups, retained = [], {}, 0
+    files, retained_files, groups, retained = [], [], {}, 0
     for key, directory in (parts.items() if parts else [(None, folder)]):
         require_case_directory(directory)
         records, drills = case_histories(directory)
         retained += len(records) + len(drills)
-        if not native:
-            records.extend(drills)
-        hashes = sorted(digest(f) for f in records)
+        record_hashes = [digest(f) for f in records]
+        drill_hashes = [digest(f) for f in drills]
+        hashes = sorted(record_hashes if native else record_hashes + drill_hashes)
+        part_retained = sorted(record_hashes + drill_hashes)
         files.extend(hashes)
+        retained_files.extend(part_retained)
         if key is not None:
-            groups[key] = dict(count=len(hashes), sha256=fingerprint(hashes))
+            group = dict(count=len(hashes), sha256=fingerprint(hashes))
+            if native and drill_hashes:
+                group["retained"] = dict(count=len(part_retained), sha256=fingerprint(part_retained))
+            groups[key] = group
     if parts:
         records = folder / "records"
         require_case_directory(records, optional=True)
@@ -890,8 +897,29 @@ def simulation(folder, native, recorded):
     if declared != retained:
         raise ValueError(f"Expected {declared} verified histories, retained {retained}")
     result = dict(count=len(files), sha256=fingerprint(sorted(files)))
+    if native and len(retained_files) != len(files):
+        result["retained"] = dict(count=len(retained_files), sha256=fingerprint(sorted(retained_files)))
     if groups:
         result["families"] = groups
+    return result
+
+
+def same_simulation(record, actual):
+    return isinstance(record, dict) and record == actual and fingerprint(record) == fingerprint(actual)
+
+
+def comparable_simulation(value, native):
+    if not native or not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if (key == "retained" and isinstance(item, dict) and set(item) == {"count", "sha256"}
+                and type(item["count"]) is int and isinstance(item["sha256"], str)):
+            result[key] = dict(count=item["count"])
+        elif key == "families" and isinstance(item, dict):
+            result[key] = {part: comparable_simulation(group, True) for part, group in item.items()}
+        else:
+            result[key] = item
     return result
 
 
@@ -2955,7 +2983,8 @@ def verify_case_evidence(folder, row):
     command = row["args"][0]
     if command == "suite" and not row["status"] and (not row["pass_lines"] or "simulation" not in row):
         raise ValueError("Missing passing assertions or simulated histories")
-    if "simulation" in row and row["simulation"] != simulation(folder, row["native"], row["recorded"]):
+    if "simulation" in row and (type(row.get("native")) is not bool
+                                or not same_simulation(row["simulation"], simulation(folder, row["native"], row["recorded"]))):
         raise ValueError(f"Changed simulated histories for {folder.name}")
     if not row["status"] and command in ("replay", "verify", "record", "fork"):
         if row.get("outcome") != row["log"]:
@@ -3461,7 +3490,8 @@ def joined_family(item, jobs, completed):
         merged.update(status=1, error="The requested suite produced no passing assertions")
     else:
         merged["simulation"] = simulation(folder, merged["native"], merged["recorded"])
-        if merged["simulation"]["families"] != {j["key"]: r["simulation"] for j, r in zip(jobs, results, strict=True)}:
+        if not same_simulation(merged["simulation"]["families"],
+                               {j["key"]: r["simulation"] for j, r in zip(jobs, results, strict=True)}):
             raise ValueError("Substituted family histories before publication")
     if merged["status"]:
         # A failed sibling owns its failure bundle. A completed sibling
@@ -3610,7 +3640,7 @@ def verify_families(folder, jobs, result):
                     raise UnfinishedFamily(f"Invalid private-host evidence for failed case {key}: {error}") from error
                 raise
         if result["status"] and independently_failed and not row["status"]:
-            if row.get("simulation") != simulation(part.parent, result["native"], report["recorded"]):
+            if not same_simulation(row.get("simulation"), simulation(part.parent, result["native"], report["recorded"])):
                 raise ValueError("Changed successful sibling histories")
         elif "simulation" in row:
             raise ValueError("Unexpected partial evidence")
@@ -3674,7 +3704,7 @@ def restore_part(folder, archived, job, row, proof, parent):
             for file, expected in host_files.items():
                 freeze(file, part / file.relative_to(archived), expected)
             family_host_evidence(part, job, hosts)
-            if proof["simulation"] != simulation(part, native, evidence["recorded"]):
+            if not same_simulation(proof["simulation"], simulation(part, native, evidence["recorded"])):
                 raise ValueError("Changed prior family histories")
             part.rename(folder)
     except (OSError, ValueError):
@@ -3923,14 +3953,14 @@ def run_stage_cases(cases, width, compiled):
                     verify_host_evidence(folder, hosts)
                     markers = [f"OPENINGS shared {controls}", f"STAGE verified {key} {ticket}"]
                     if (log.read_text().splitlines() != markers
-                            or result["simulation"] != simulation(folder, False, [])):
+                            or not same_simulation(result["simulation"], simulation(folder, False, []))):
                         raise ValueError("Missing or substituted Stage opening reuse")
                 else:
                     hosts = []
                     evidence, _ = family_log(log, job, 0, result["log"], hosts=hosts)
                     verify_host_evidence(folder, hosts)
                     if (not same_timing(result, evidence) or any(result[k] != v for k, v in evidence.items())
-                            or result["simulation"] != simulation(folder, result["native"], evidence["recorded"])):
+                            or not same_simulation(result["simulation"], simulation(folder, result["native"], evidence["recorded"]))):
                         raise ValueError("Changed Stage case assertions or histories")
                     if job["suite"] == "SCALE_OPENING":
                         opening_controls.add(opening_case_proof(log, job, evidence["recorded"]))
@@ -4100,7 +4130,11 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
             result = {key: value for key, value in result.items() if key != "output"}
             if prior:
                 for field in ("status", "pass_lines", "recorded", "inputs", "outcome", "simulation", "assertions"):
-                    if (field in prior[i] or field == "assertions" and field in result) and result.get(field) != prior[i].get(field):
+                    current_value = (comparable_simulation(result.get(field), result.get("native"))
+                                     if field == "simulation" else result.get(field))
+                    prior_value = (comparable_simulation(prior[i].get(field), prior[i].get("native"))
+                                   if field == "simulation" else prior[i].get(field))
+                    if (field in prior[i] or field == "assertions" and field in result) and current_value != prior_value:
                         result.setdefault("error", f"{field} differs from reference")
                         result["status"] = result["status"] or 1
                         if field == "inputs":
@@ -4377,7 +4411,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         evidence, assertions = family_log(path, job, 0, result["log"], hosts=hosts)
         family_host_evidence(path.parent, job, hosts)
         histories = simulation(path.parent, native, evidence["recorded"])
-        if histories != result["simulation"] or any(result.get(k) != v for k, v in evidence.items()):
+        if not same_simulation(result["simulation"], histories) or any(result.get(k) != v for k, v in evidence.items()):
             raise ValueError("Changed local family evidence")
         status["familyProgress"].setdefault(row["key"], {})[job["ticket"]] = dict(
             log=evidence["log"], assertions=assertions, simulation=histories)

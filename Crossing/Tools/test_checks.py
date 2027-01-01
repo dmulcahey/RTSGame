@@ -119,9 +119,8 @@ def drill_observations(case):
     from feature_evidence import DRILL_LINK_CASES
 
     if case == "DRILL.Managed":
-        return [("drill-recovery", dict(Tick=1500, KnownDown=True, Caught=10, Rerouted=25, Complete=True,
-                                       Holding=0, BeaconInside=12, Rescued=36, Digest=45,
-                                       ReplayTick=1500, ReplayDigest=45))]
+        from test_feature_evidence import drill_managed_observations
+        return drill_managed_observations()
     if case == "DRILL.CheckPipeBoundary":
         refused = dict(ExitCode=3, HasReply=False)
         opened = dict(ExitCode=3, Protocol=0x31475243, Reply="Checkpoint", Tick=0, InitialDigest=45,
@@ -3347,7 +3346,7 @@ class StageDefaults(unittest.TestCase):
                                    "SCENARIO_TIMING " + json.dumps(metric) + "\n").encode())
                     elif key in DRILL_CASES:
                         for name, facts in drill_observations(key):
-                            if fault == "missing-drill-recovery" and key == "DRILL.Managed":
+                            if fault == "missing-drill-recovery" and name == "drill-recovery":
                                 continue
                             if fault == "invalid-drill-pipe" and name == "previous-hello":
                                 facts = dict(facts, HasReply=True)

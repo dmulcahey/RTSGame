@@ -409,6 +409,34 @@ RIDGE_NETWORK = "RIDGE_FOCUS.NetworkChecks.Run.Ridge"
 LAYOUT_CASES = ("LAYOUT.LayoutChecks", "LAYOUT.FilmChecks")
 DRILL_LINK_CASES = {f"DRILL.CheckLink.{passage}": passage for passage in ("Unknown", "Safe", "Closed")}
 DRILL_CASES = ("DRILL.Managed", "DRILL.CheckPipeBoundary", *DRILL_LINK_CASES)
+DRILL_CHILD_PREFIX = "drill-case/"
+
+
+def drill_child_name(title):
+    """Observation name for a managed DrillCase.Check: DrillCase.Key of its title.
+    The actual title remains in each recording's Case."""
+    return DRILL_CHILD_PREFIX + re.sub(r"[^A-Za-z0-9_./-]", "-", title)
+
+
+def drill_managed_children():
+    """Inventory predicate, DrillCase.Check title, verified histories and the
+    stored settings that distinguish the variant, in Managed execution order."""
+    yield "HiddenUntilContact", "HiddenUntilContact", 2, dict(North="Unknown")
+    for north, detour in (("Safe", "known"), ("Unknown", "uncharted")):
+        yield f"SplitBanks/{north}", f"Split banks with {detour} detour", 1, dict(North=north)
+    for name in ("ScoutRestoresRoute", "StandingOrderAndRedirection", "InterruptedDetour", "StopClearsQueue",
+                 "GarrisonAndEvacuation", "LossStands", "PausedOrders"):
+        yield name, name, 1, {}
+    for speed in (1000, 4600, 12000):
+        for spacing in (1600, 2600):
+            yield (f"AutomaticCollapse/speed-{speed}/spacing-{spacing}", f"AutomaticCollapse {speed}/{spacing}",
+                   1, dict(Speed=speed, Spacing=spacing))
+    for name in ("Mixed", "Solo", "Warning", "Reversal", "Turnaround", "Lanes", "Incident", "Formation", "Rescue"):
+        yield name, name, 1, {}
+
+
+DRILL_MANAGED_CHILDREN = {predicate: (title, histories, settings)
+                          for predicate, title, histories, settings in drill_managed_children()}
 
 
 def observed_case(selector):
@@ -430,7 +458,7 @@ def verify_observations(selector, observations, result):
         require(result.get("CaseId") == selector and result.get("Passed") is True,
                 f"Missing or changed executable result for {selector}")
         if selector == "DRILL.Managed":
-            return verify_drill_recovery(selector, observations)
+            return verify_drill_managed(selector, observations)
         if selector == "DRILL.CheckPipeBoundary":
             return verify_drill_pipe(selector, observations)
         return verify_drill_link(selector, observations)
@@ -980,6 +1008,44 @@ def verify_drill_recovery(selector, observations):
                        Rescued=positive_int, Digest=drill_digest, ReplayTick=1500,
                        ReplayDigest=row.get("Digest"))
     return row
+
+
+def drill_passage(value):
+    return type(value) is str and value in DRILL_LINK_CASES.values()
+
+
+def drill_fingerprint(value):
+    return type(value) is str and re.fullmatch(r"[0-9A-F]{64}", value) is not None
+
+
+def verify_drill_managed(selector, observations):
+    """Each managed DrillCase.Check reports its replayed stored histories, then the recovery."""
+    expected = tuple(DRILL_MANAGED_CHILDREN.values())
+    names = (*(drill_child_name(title) for title, _, _ in expected), "drill-recovery")
+    *children, _ = probe_observations(observations, selector, *names)
+    recovery = verify_drill_recovery(selector, observations[-1:])
+    reason = f"Missing, repeated or unverified Drill child history for {selector}"
+    fingerprints = set()
+    for (title, histories, settings), facts in zip(expected, children, strict=True):
+        verify_probe_facts(facts, selector, Recordings=list)
+        recordings = facts["Recordings"]
+        require(len(recordings) == histories and all(type(row) is dict for row in recordings), reason)
+        for row in recordings:
+            verify_probe_facts(row, selector, Case=title, Fingerprint=drill_fingerprint,
+                               North=settings.get("North", drill_passage), Speed=settings.get("Speed", positive_int),
+                               Spacing=settings.get("Spacing", positive_int),
+                               Operations=positive_int, Marks=row.get("Operations"), Orders=nonnegative_int,
+                               Refused=nonnegative_int, Staged=nonnegative_int, Generation=positive_int,
+                               Tick=nonnegative_int, Digest=drill_digest, ReplayGeneration=row.get("Generation"),
+                               ReplayTick=row.get("Tick"), ReplayDigest=row.get("Digest"))
+            # The opening mark carries neither an order nor a staged edit.
+            require(row["Orders"] + row["Refused"] + row["Staged"] < row["Marks"] and
+                    row["Fingerprint"] not in fingerprints, reason)
+            fingerprints.add(row["Fingerprint"])
+    rescue = children[-1]["Recordings"]
+    require(any((row["Tick"], row["Digest"]) == (recovery["Tick"], recovery["Digest"]) for row in rescue),
+            f"Drill recovery is not the verified Rescue history for {selector}")
+    return recovery
 
 
 def verify_drill_pipe(selector, observations):
@@ -1879,7 +1945,7 @@ def verify_direct_outcomes(provider, owners, observations):
     if provider.startswith("CONTENTION_"):
         return verify_contention(provider, outcomes)
     if provider == "DRILL_MANAGED":
-        verify_drill_recovery(provider, outcomes)
+        verify_drill_managed(provider, outcomes)
     elif provider == "SITING_HOST":
         verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":

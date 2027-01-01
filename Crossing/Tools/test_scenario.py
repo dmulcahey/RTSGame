@@ -1605,6 +1605,218 @@ class Batches(unittest.TestCase):
         first.write_bytes(b"different")
         self.assertNotEqual(original, scenario.simulation(self.root, False, one))
 
+    def test_native_drill_histories_bind_in_run_membership_and_multiplicity(self):
+        def make_case(name, payloads, *, native, rcm=None):
+            folder = self.root / name
+            drills = folder / "records/drill/completed"
+            drills.mkdir(parents=True)
+            files = []
+            for index, body in enumerate(payloads):
+                path = drills / f"exercise-{index}.drill"
+                path.write_bytes(body)
+                files.append(path)
+            if rcm is not None:
+                sim = folder / "records/simulator/completed"
+                sim.mkdir(parents=True)
+                (sim / "sim.rcm").write_bytes(rcm)
+            total = len(payloads) + int(rcm is not None)
+            recorded = [f"RECORDED probe {total} verified, 0 staged"]
+            log = folder / "output.log"
+            log.write_text("PASS drill fixture\n" + recorded[0] + "\n")
+            evidence, _, _ = scenario.case_log(log)
+            row = dict(evidence, key=name, args=["suite", "N" if native else "M"], inputs={},
+                       status=0, native=native, simulation=scenario.simulation(folder, native, recorded))
+            return folder, files, row
+
+        # Positive native drill case: cross-run comparable count stays 0 while
+        # all retained .drill bytes are bound independently of filename.
+        folder, files, row = make_case("native-drill", [b"one", b"two", b"three"], native=True)
+        self.assertEqual(row["simulation"]["count"], 0)
+        self.assertEqual(row["simulation"]["sha256"], scenario.fingerprint([]))
+        self.assertEqual(row["simulation"]["retained"],
+                         dict(count=3, sha256=scenario.fingerprint(sorted(scenario.digest(p) for p in files))))
+        scenario.verify_settled_case(folder, None, row)
+
+        renamed = files[2].rename(files[2].with_name("exercise-renamed.drill"))
+        scenario.verify_settled_case(folder, None, row)
+        files[2] = renamed.rename(files[2])
+
+        # Same-count duplicate substitution must fail closed.
+        saved = files[2].read_bytes()
+        files[2].write_bytes(files[0].read_bytes())
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(folder, None, row)
+        files[2].write_bytes(saved)
+        scenario.verify_settled_case(folder, None, row)
+
+        # Missing or extra .drill files fail retention count reconciliation.
+        files[2].unlink()
+        with self.assertRaisesRegex(ValueError, "Expected 3 verified histories, retained 2"):
+            scenario.verify_settled_case(folder, None, row)
+        files[2].write_bytes(saved)
+        extra = files[0].with_name("exercise-extra.drill")
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "Expected 3 verified histories, retained 4"):
+            scenario.verify_settled_case(folder, None, row)
+        extra.unlink()
+
+        # Cross-kind substitution with the same total count is refused.
+        files[2].unlink()
+        sim = folder / "records/simulator/completed"
+        sim.mkdir(parents=True)
+        decoy = sim / "decoy.rcm"
+        decoy.write_bytes(saved)
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(folder, None, row)
+        decoy.unlink()
+        files[2].write_bytes(saved)
+
+        # Unpinned legacy receipt and boolean-as-integer count are both refused.
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(folder, None, dict(row, simulation=dict(count=0, sha256=scenario.fingerprint([]))))
+        single, single_files, single_row = make_case("native-single", [b"solo"], native=True)
+        forged = dict(single_row["simulation"], retained=dict(single_row["simulation"]["retained"], count=True))
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(single, None, dict(single_row, simulation=forged))
+        self.assertEqual(len(single_files), 1)
+
+        # Multiplicity is preserved: {A, A, B} cannot be replaced by {A, B, B}.
+        multi, multi_files, multi_row = make_case("native-multi", [b"same", b"same", b"other"], native=True)
+        scenario.verify_settled_case(multi, None, multi_row)
+        multi_files[1].write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(multi, None, multi_row)
+
+        # Managed control keeps the exact existing schema and rejects substitution.
+        managed, managed_files, managed_row = make_case("managed-drill", [b"one", b"two", b"three"], native=False)
+        self.assertEqual(managed_row["simulation"]["count"], 3)
+        self.assertNotIn("retained", managed_row["simulation"])
+        scenario.verify_settled_case(managed, None, managed_row)
+        managed_renamed = managed_files[0].rename(managed_files[0].with_name("exercise-alt.drill"))
+        scenario.verify_settled_case(managed, None, managed_row)
+        managed_files[0] = managed_renamed.rename(managed_files[0])
+        managed_files[2].write_bytes(managed_files[0].read_bytes())
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(managed, None, managed_row)
+        managed_files[2].unlink()
+        with self.assertRaisesRegex(ValueError, "Expected 3 verified histories, retained 2"):
+            scenario.verify_settled_case(managed, None, managed_row)
+
+        # Native family join, per-part ownership, and part reuse bind .drill bytes.
+        suite_row = dict(key="NF", args=["suite", "N"], inputs={})
+        names = {"N": dict(entry("N", True), localFamilies=True, recording="PrivateHost")}
+        jobs = [dict(key=f"N.{part}", suite="N", ticket=token * 64, privateHost=True,
+                     hostEvidence=False, command=["--suite-jobs", "N"], resource="native")
+                for part, token in (("alpha", "A"), ("beta", "B"))]
+        suite_dir = self.root / "NF"
+        parts_dir = suite_dir / "parts"
+        parts_dir.mkdir(parents=True)
+        completions = {}
+        for job, bodies in zip(jobs, ([b"p0-a", b"p0-b"], [b"p1-a", b"p1-b"]), strict=True):
+            part = parts_dir / job["key"]
+            drills = part / "records/drill/completed"
+            drills.mkdir(parents=True)
+            for idx, body in enumerate(bodies):
+                (drills / f"ex-{idx}.drill").write_bytes(body)
+            log = part / "output.log"
+            log.write_text(f"PASS {job['key']}\nRECORDED {job['key']} {len(bodies)} verified, 0 staged\n"
+                           f"FAMILY {job['key']} passed elapsed_us=1\nSTAGE verified {job['key']} {job['ticket']}\n")
+            with patch("builtins.print"):
+                done = scenario.finish_case(suite_row, part, suite_row["args"], True, job, 0, time.monotonic(), {})
+            self.assertEqual(done.status, 0)
+            completions[job["ticket"]] = dict(done.row, output=str(log))
+        joined = scenario.joined_family((None, suite_row, self.root, None, names, {}, suite_row["args"]),
+                                        jobs, completions).row
+        self.assertEqual(joined["simulation"]["count"], 0)
+        self.assertEqual(joined["simulation"]["retained"]["count"], 4)
+        scenario.verify_settled_case(suite_dir, jobs, joined)
+        left = parts_dir / jobs[0]["key"] / "records/drill/completed/ex-0.drill"
+        right = parts_dir / jobs[1]["key"] / "records/drill/completed/ex-0.drill"
+        left_bytes, right_bytes = left.read_bytes(), right.read_bytes()
+        left.write_bytes(right_bytes)
+        right.write_bytes(left_bytes)
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(suite_dir, jobs, joined)
+        left.write_bytes(left_bytes)
+        right.write_bytes(right_bytes)
+        scenario.verify_settled_case(suite_dir, jobs, joined)
+        proofs = scenario.archive_parts(dict(results=[joined]), suite_row, jobs)
+        renamed_part_drill = left.rename(left.with_name("ex-renamed.drill"))
+        restored = scenario.restore_part(self.root / "restored-native-drill", parts_dir / jobs[0]["key"],
+                                         jobs[0], suite_row, proofs[jobs[0]["ticket"]], "prior")
+        self.assertIsNotNone(restored)
+        renamed_part_drill.write_bytes(b"p0-b")
+        refused = self.root / "refused-native-drill"
+        self.assertIsNone(scenario.restore_part(refused, parts_dir / jobs[0]["key"],
+                                                jobs[0], suite_row, proofs[jobs[0]["ticket"]], "prior"))
+        self.assertFalse(refused.exists())
+
+    def test_native_drill_comparison_separates_stdio_nondeterminism_from_controls(self):
+        def build_run(tag, key, *, native, drills, rcm=None):
+            out = self.root / tag
+            folder = out / key
+            if drills:
+                drill_dir = folder / "records/drill/completed"
+                drill_dir.mkdir(parents=True)
+                for index, body in enumerate(drills):
+                    (drill_dir / f"exercise-{index}.drill").write_bytes(body)
+            if rcm is not None:
+                sim_dir = folder / "records/simulator/completed"
+                sim_dir.mkdir(parents=True)
+                (sim_dir / "sim.rcm").write_bytes(rcm)
+            folder.mkdir(parents=True, exist_ok=True)
+            total = len(drills) + int(rcm is not None)
+            recorded = [f"RECORDED probe {total} verified, 0 staged"] if total else []
+            log = folder / "output.log"
+            log.write_text("PASS compare fixture\n" + "".join(line + "\n" for line in recorded))
+            evidence, _, _ = scenario.case_log(log)
+            row = dict(evidence, key=key, args=["suite", key], inputs={}, status=0, native=native,
+                       simulation=scenario.simulation(folder, native, recorded))
+            return out, row
+
+        def compare(run_tag, key, *, native, prior_row, current_row):
+            out = self.root / run_tag
+            rows = [dict(key=key, args=["suite", key], inputs={})]
+            status = dict(jobs=1, results=[], complete=False, workload=scenario.workload(rows))
+            receipt = out / "receipt.json"
+            delivered = completion(dict(current_row, output=str(out / key / "output.log")))
+            native_cases = {key} if native else set()
+            with patch.object(scenario.submissions, "completed", return_value=[(0, delivered)]), patch("builtins.print"):
+                return scenario.execute([], rows, status, receipt, [prior_row], time.monotonic(),
+                                        native_cases=native_cases)[0]
+
+        # Native drills with fresh stdio bytes pass cross-run comparison while
+        # still binding each run's own retained files against substitution.
+        _, prior_native = build_run("native-run1", "N", native=True, drills=[b"r1-a", b"r1-b", b"r1-c"])
+        out_native, current_native = build_run("native-run2", "N", native=True, drills=[b"r2-a", b"r2-b", b"r2-c"])
+        self.assertNotEqual(prior_native["simulation"]["retained"]["sha256"],
+                            current_native["simulation"]["retained"]["sha256"])
+        settled = compare("native-run2", "N", native=True, prior_row=prior_native, current_row=current_native)
+        self.assertEqual(settled["status"], 0)
+        self.assertEqual(settled["simulation"], current_native["simulation"])
+        scenario.verify_settled_case(out_native / "N", None, settled)
+        (out_native / "N/records/drill/completed/exercise-2.drill").write_bytes(b"r2-a")
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+            scenario.verify_settled_case(out_native / "N", None, settled)
+
+        # Managed drills stay deterministic across cross-run comparisons.
+        _, prior_managed = build_run("managed-run1", "M", native=False, drills=[b"r1-a", b"r1-b", b"r1-c"])
+        _, current_managed = build_run("managed-run2", "M", native=False, drills=[b"r2-a", b"r2-b", b"r2-c"])
+        mismatch = compare("managed-run2", "M", native=False, prior_row=prior_managed, current_row=current_managed)
+        self.assertEqual(mismatch["status"], 1)
+        self.assertEqual(mismatch["error"], "simulation differs from reference")
+
+        # Mixed native suites still compare deterministic .rcm histories across runs
+        # while allowing nondeterministic native .drill bytes to vary.
+        _, prior_mixed = build_run("mixed-run1", "N", native=True, drills=[b"stdio-1"], rcm=b"deterministic-rcm")
+        _, same_rcm = build_run("mixed-run2", "N", native=True, drills=[b"stdio-2"], rcm=b"deterministic-rcm")
+        passed_mixed = compare("mixed-run2", "N", native=True, prior_row=prior_mixed, current_row=same_rcm)
+        self.assertEqual(passed_mixed["status"], 0)
+        _, changed_rcm = build_run("mixed-run3", "N", native=True, drills=[b"stdio-1"], rcm=b"regressed-rcm")
+        failed_mixed = compare("mixed-run3", "N", native=True, prior_row=prior_mixed, current_row=changed_rcm)
+        self.assertEqual(failed_mixed["status"], 1)
+        self.assertEqual(failed_mixed["error"], "simulation differs from reference")
+
     def test_prebuild_suite_policy_and_local_scope(self):
         # Independent release expectations. Review these when moving any
         # suite into or out of the official run or changing family ownership.
