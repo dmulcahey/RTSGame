@@ -612,10 +612,10 @@ namespace Crossing
                             // An open first ray can lead straight back to
                             // an older corner. Measure the route remaining
                             // after a bounded screened continuation.
-                            var (continuation,gain)=ScreenedReconnect(bypass,rejoin,shoulder,replaceThrough,
+                            var (continuation,gain,recovers)=ScreenedReconnect(bypass,rejoin,shoulder,replaceThrough,
                                 advance ? bestGain : 0);
                             if(advance && (gain<bestGain || gain==bestGain && continuation<=bestContinuation)) continue;
-                            if(!advance && (continuation==0 || gain<=0)) continue;
+                            if(!advance && (!recovers || gain<=0)) continue;
                             if(!ScreenedApproach(bypass,shoulder,duration))
                             {
                                 TraceEscort(guard,worker,"bypass fails ordered movement proof");
@@ -662,7 +662,7 @@ namespace Crossing
                 return false;
             }
 
-            (int Steps,double Gain) ScreenedReconnect((int X,int Y) bypass,(int X,int Y)? reconnect,
+            (int Steps,double Gain,bool Recovers) ScreenedReconnect((int X,int Y) bypass,(int X,int Y)? reconnect,
                 (int X,int Y) shoulder,int replace,double gainFloor)
             {
                 var rest=route.GetEnumerator();
@@ -674,12 +674,19 @@ namespace Crossing
                     oldLength+=Battlefield.Length(turn.X-ox,turn.Y-oy);
                     ox=turn.X; oy=turn.Y;
                 }
-                var next=reconnect??rest.Current;
-                bool joining=next!=rest.Current;
+                var retained=rest.Current;
+                var next=reconnect??retained;
+                bool joining=next!=retained;
                 double x=bypass.X,y=bypass.Y;
                 double gain=oldLength-Battlefield.Length(next.X-x,next.Y-y);
                 if(joining) gain-=Battlefield.Length(rest.Current.X-next.X,rest.Current.Y-next.Y);
-                if(gain+(double)interval*worker.Speed/Rate<gainFloor) return (0,gain);
+                if(gain+(double)interval*worker.Speed/Rate<gainFloor) return (0,gain,false);
+                // A shorter stack can still leave the carrier behind its
+                // original position. A retreat needs a screened return past
+                // that position toward the retained turn before it can win.
+                double before=Battlefield.Length(retained.X-worker.X,retained.Y-worker.Y);
+                double stride=(double)worker.Speed/Rate;
+                bool recovers=false;
                 int covered=0;
                 for(;covered<interval;covered++)
                 {
@@ -690,12 +697,14 @@ namespace Crossing
                         !RidgeConvoy.Clear(carrierMap,worker.Kind,x,y,step.X,step.Y)) break;
                     gain+=Battlefield.Length(step.X-x,step.Y-y);
                     x=step.X; y=step.Y;
+                    recovers|=step.End && next==retained ||
+                        Battlefield.Length(retained.X-x,retained.Y-y)+stride<=before+.001;
                     if(!step.End) continue;
-                    if(!joining && !rest.MoveNext()) return (interval,gain);
+                    if(!joining && !rest.MoveNext()) return (interval,gain,recovers);
                     next=rest.Current;
                     joining=false;
                 }
-                return (covered,gain);
+                return (covered,gain,recovers);
             }
 
             (int X,int Y)? JoinLeg((int X,int Y) bypass,(int X,int Y) from,(int X,int Y) end)

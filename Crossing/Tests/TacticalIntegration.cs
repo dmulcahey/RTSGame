@@ -499,6 +499,147 @@ namespace Crossing
         internal static void EscortBoundaryUnsafe() => CheckEscortBoundary(new("unsafe",68231,165,0xC707320596B5D5A0UL,
             true,694,25,15,2,1,1000,Work.Return,(-381992,-440420),(-379721,-441601),(-380250,-437169),(-1285000,-658300)));
 
+        internal const string EscortRejoinRecipe="escort-screened-rejoin";
+        internal sealed record EscortRejoinInputs(int Seed,int Draw,int Tick,int Worker,int Guard);
+        private static readonly EscortBoundary escortRejoin=new("rejoin",68231,165,0xC707320596B5D5A0UL,
+            false,19608,25,15,2,1,1000,Work.Return,(-277513,-377375),(-279053,-380719),(-277441,-376992),(-1280800,-658300));
+        private static readonly EscortRejoinInputs escortRejoinInputs=new(escortRejoin.Seed,escortRejoin.Draw,escortRejoin.Tick,
+            escortRejoin.Worker,escortRejoin.Guard);
+
+        internal static (Duel Game,EscortRejoinInputs Inputs) AuthorEscortRejoin()
+        {
+            // The retained simulator cut owns the starting facts. The original
+            // match prefix is neither rerun nor reconstructed from the seed.
+            var original=ScenarioCase.OpenOccupied("tactical-escort-boundary-rejoin",escortRejoin.Seed,escortRejoin.Tick,
+                true,draw:escortRejoin.Draw);
+            var cursor=original.Open(escortRejoin.Tick,0);
+            Require(cursor.RestoredTick==escortRejoin.Tick && cursor.Applied==0,"Wrong retained Rejoin cursor");
+            var game=cursor.VerifiedGame;
+            Require(AtEscortRejoinCut(game,escortRejoinInputs),"Wrong retained Rejoin authority");
+            return (game,escortRejoinInputs);
+        }
+
+        internal static bool AtEscortRejoinCut(Duel game,EscortRejoinInputs inputs)
+        {
+            if(inputs!=escortRejoinInputs || !game.StagedSource || !AtEscortAuthority(game,escortRejoin)) return false;
+            var before=game.CrewStepSample(escortRejoin.Worker,escortRejoin.Guard);
+            var first=game.OrderedNorth(escortRejoin.Worker);
+            return (before.X,before.Y)==escortRejoin.Carrier && (before.GX,before.GY)==escortRejoin.Screen &&
+                first.Length>0 && first[0]==escortRejoin.Turn &&
+                game.VeteranScreenedStride(escortRejoin.Worker,escortRejoin.Guard);
+        }
+
+        internal static void EscortBoundaryRejoin()
+        {
+            var (game,_)=Scenario.Situation.Load<EscortRejoinInputs>(EscortRejoinRecipe,startGameplay:false);
+            var e=escortRejoin;
+            Require(AtEscortRejoinCut(game,escortRejoinInputs),"Changed escort cut");
+            var initial=game.OrderedNorth(e.Worker);
+            var crew=Actor(game,0,e.Guard).Crew;
+            Require(crew.Rank>0 && initial.Length>1 && initial[1]==(-276792,-376291),
+                "Veteran or forward landmark changed");
+            int worker=e.Worker,guard=e.Guard;
+            var first=game.CrewStepSample(worker,guard);
+            bool Split(RidgeMap field) =>
+                field.TidalSupport(first.X,first.Y,out int tread) &&
+                !field.TidalSupport(first.GX,first.GY,out _) &&
+                tread-field.Grade(first.GX,first.GY)>RidgeMap.CliffRise &&
+                !RidgeConvoy.Clear(field,Hull.Patrol,first.GX,first.GY,first.X,first.Y);
+            Require(Split(game.OccupiedFixtureGround) && Split(game.View(0).Layout),
+                "The screen and carrier no longer straddle an unsupported deck edge");
+
+            var previous=first;
+            void Step(Duel d,bool escort)
+            {
+                d.Step();
+                var now=d.CrewStepSample(worker,guard);
+                var view=d.View(0);
+                var carrier=Actor(d,0,worker);
+                var screen=Actor(d,0,guard);
+                bool Supported(RidgeMap field) =>
+                    RidgeConvoy.Clear(field,Hull.Worker,previous.X,previous.Y,now.X,now.Y) &&
+                    RidgeConvoy.Clear(field,Hull.Patrol,previous.GX,previous.GY,now.GX,now.GY) &&
+                    (!escort || field.FireLine(now.GX,now.GY,now.X,now.Y));
+                Require(carrier.HasOwnerFacts && screen.HasOwnerFacts && now.Free && now.Cargo==7 && now.Stock==e.Stock && view.Delivered==0 &&
+                    carrier.Kind==Hull.Worker && carrier.State==e.CarrierWork && !carrier.RouteHeld &&
+                    (carrier.TargetX,carrier.TargetY)==e.Goal && screen.Kind==Hull.Patrol && screen.Crew.Equals(crew) &&
+                    now.Escort==(escort?worker:0) && (!escort || now.InSight) &&
+                    Supported(view.Layout) && Supported(d.OccupiedFixtureGround),
+                    $"Escort owner, supported sweep, screen or cargo changed at {d.Tick}: {now}");
+                previous=now;
+            }
+
+            // A local reroute may settle. It must not repeatedly shorten
+            // the stack by retreating under a guard on the wrong level.
+            using(Scenario.TimedGameplay(game,"settle-screen"))
+                for(int i=0;i<Duel.Rate;i++) Step(game,true);
+            var held=previous;
+            var course=game.OrderedNorth(worker);
+            var station=Actor(game,0,guard);
+            Require(held.Status==Standby.NoLane && !game.VeteranScreenedStride(worker,guard) &&
+                course.Length>0 && game.OrderedNorth(guard).Length==0,
+                $"Expected a hold without a screened next stride: {held}");
+            void CheckReports(Duel d)
+            {
+                var enemy=ShelterPacket(d,1);
+                var own=ShelterPacket(d,0);
+                foreach(int id in new[]{worker,guard})
+                {
+                    var seen=enemy.Units.Single(c=>c.Id==id);
+                    var local=own.Units.Single(c=>c.Id==id);
+                    var sight=d.View(1).ReportedContact(id);
+                    // The wire reader materializes a neutral destination
+                    // at the sighting. The live projection shares no order.
+                    bool Public(Contact row) => !row.HasOwnerFacts && row.EscortId==0 &&
+                        row.Cargo==0 && row.Orders.Length==0 && row.Standby==default &&
+                        (row.TargetX,row.TargetY)==(row.X,row.Y) && row.Kind==local.Kind &&
+                        (row.X,row.Y)==(local.X,local.Y);
+                    Require(local.HasOwnerFacts && sight!=null && !sight.HasAssignment &&
+                        Public(sight) && Public(seen) &&
+                        (id==worker ? local.Cargo==7 && (local.TargetX,local.TargetY)==e.Goal :
+                            local.EscortId==d.CrewStepSample(worker,guard).Escort),
+                        $"Private screen or load changed across the wire, seat 1 contact {id} at {d.Tick}: "+
+                        $"owner {local.HasOwnerFacts}, view {sight?.HasOwnerFacts}/{sight?.HasAssignment}, "+
+                        $"wire {seen.HasOwnerFacts} {seen.Standby} at {seen.X},{seen.Y} toward {seen.TargetX},{seen.TargetY}");
+                }
+            }
+            CheckReports(game);
+            var fork=game.CaptureCheckpoint().Restore();
+            using var mirror=Scenario.Record(fork,origin:"escort release");
+            using(Scenario.TimedGameplay(game,"held-screen"))
+            for(int i=0;i<Duel.Rate;i++)
+            {
+                if(i==Duel.Rate/2)
+                    Require(!game.Apply(1,new Directive(Maneuver.Stop,guard)),
+                        "Opponent could release a veteran escort");
+                Step(game,true);
+                var current=Actor(game,0,guard);
+                Require(previous==held && (current.TargetX,current.TargetY)==(station.TargetX,station.TargetY) &&
+                    game.OrderedNorth(guard).Length==0 && game.OrderedNorth(worker).SequenceEqual(course),
+                    $"Repeated detour under an unchanged screen at {game.Tick}: {previous}");
+            }
+            // Only a deliberate owner release may leave the screen. Judge
+            // the carrier against the recorded landmark, not a shorter stack.
+            previous=held;
+            Require(fork.CrewStepSample(worker,guard)==held,"Release fork changed the hold");
+            using(Scenario.TimedGameplay(fork,"owner-release"))
+            {
+                Order(fork,0,Maneuver.Stop,guard);
+                for(int i=0;i<Duel.Rate;i++) Step(fork,false);
+            }
+            CheckReports(game);
+            CheckReports(fork);
+            long dx=previous.X-held.X,dy=previous.Y-held.Y;
+            Require(dx*dx+dy*dy>=600L*600 && previous.X>=initial[1].X && previous.Y>=initial[1].Y &&
+                (previous.GX,previous.GY)==(held.GX,held.GY),
+                $"Explicit release did not free the same load past its next turn: {previous}");
+            Console.WriteLine($"PASS escort hold {game.Tick}, rejected foreign release and deliberate owner release {fork.Tick}, cargo {previous.Cargo}.");
+        }
+
+        private static bool AtEscortAuthority(Duel game,EscortBoundary expected) =>
+            game.Tick==expected.Tick && game.Config.Fog==expected.Fog && game.StartDraw==expected.Draw &&
+            game.CheckpointTerrain.SurveyStamp==expected.Survey && game.AllActiveSeatsReady;
+
         private static void CheckEscortBoundary(EscortBoundary expected)
         {
             string id=$"tactical-escort-boundary-{expected.Profile}";

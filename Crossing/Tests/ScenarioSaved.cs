@@ -49,6 +49,8 @@ namespace Crossing
                 {
                     ["same-bank-freight"] = Define(DuelChecks.AuthorSameBankFreight,
                         "Paid Thimble stopped with its entire load uncredited", DuelChecks.AtSameBankFreightCut),
+                    [DuelChecks.EscortRejoinRecipe] = Define(DuelChecks.AuthorEscortRejoin,
+                        "Loaded worker held by an escort below the deck before explicit owner release", DuelChecks.AtEscortRejoinCut),
                     ["queued-intent"] = Define(DuelChecks.AuthorQueuedIntent, "Before first March, two human reports",
                         (d, x) => d.Tick == 1 && !d.Solo && !d.Paused && x.FirstX != x.SecondX),
                     ["private-travel-geometry"] = Define(DuelChecks.AuthorPrivateTravelGeometry,

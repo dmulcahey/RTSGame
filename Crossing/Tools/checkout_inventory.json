@@ -168,6 +168,12 @@
         "source.json"
       ]
     },
+    "escort-screened-rejoin": {
+      "tactical-escort-boundary-rejoin": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "RIDGE_ROLES.DuelChecks.FerryBoardingEarly": {
       "ferry-boarding-9606": [
         "original.rcm",
@@ -965,6 +971,7 @@
       "DuelChecks.EscortBoundaryFirstFog",
       "DuelChecks.EscortBoundaryFirstOpen",
       "DuelChecks.EscortBoundaryUnsafe",
+      "DuelChecks.EscortBoundaryRejoin",
       "DuelChecks.FerryBoardingEarly",
       "DuelChecks.FerryBoardingLate",
       "DuelChecks.TacticalVolley"

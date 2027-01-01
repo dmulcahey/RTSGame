@@ -105,7 +105,8 @@ namespace Crossing
             "tactical-escort-boundary-convoy" or
             "tactical-escort-boundary-first-fog" or
             "tactical-escort-boundary-first-open" or
-            "tactical-escort-boundary-unsafe";
+            "tactical-escort-boundary-unsafe" or
+            "tactical-escort-boundary-rejoin";
 
         private static OccupiedSource ReadSource(DirectoryInfo folder)
         {
