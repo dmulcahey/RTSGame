@@ -93,8 +93,12 @@ def route_receipt(route, seat, blocked):
             type(route["worksRelease"]) is not int or route["worksRelease"] <= 0):
         raise ValueError("Invalid carrier control")
     trace = route["trace"]
+    if len(trace) < (6 if blocked else 4):
+        raise ValueError("Incomplete carrier trace")
     first, last = trace[0], trace[-1]
     for row in trace:
+        if any(type(row.get(key)) is not int for key in ("tick", "x", "y")):
+            raise ValueError("Invalid carrier trace position or tick")
         for key in ("openMask", "knownMask"):
             words = row[key]
             if (not isinstance(words, list) or len(words) != (slots+63)//64 or
@@ -108,6 +112,20 @@ def route_receipt(route, seat, blocked):
                 raise ValueError("Wrong available crossing")
         if row["openMask"] != row["knownMask"]:
             raise ValueError("No-fog crossing disagreement")
+    def position(row):
+        return row["x"], row["y"]
+
+    if blocked:
+        holds = [row for row in trace if row["stage"] == "safe-hold"]
+        if (len(holds) != 1 or holds[0].get("held") is not True or holds[0].get("standby") != "Unsafe"
+                or holds[0].get("path") != [] or position(holds[0]) != position(first)
+                or holds[0]["tick"] <= first["tick"]):
+            raise ValueError("Invalid carrier safety hold")
+    departure, crossed = trace[-3:-1]
+    if (crossed["stage"] != "crossed" or not departure["tick"] < crossed["tick"] < last["tick"]
+            or position(crossed) in (position(first), position(departure))
+            or position(last) in (position(first), position(crossed))):
+        raise ValueError("Missing carrier movement from departure through crossing and delivery")
     if any(row["cargo"] != 7 or any(row[k] != first[k] for k in ("stock", "delivered", "rack"))
            for row in trace[:-1]):
         raise ValueError("Early depot credit or missing cargo")
@@ -118,23 +136,49 @@ def route_receipt(route, seat, blocked):
 
 
 def route_controls(run):
+    def checked_route(case, seat, blocked):
+        route = runner.read(case / "route.json")
+        outcome = "blocked-return" if blocked else "detour"
+        stages = [row["stage"] for row in route["trace"]]
+        expected = ["ready", "cut"]
+        if blocked:
+            expected += ["safe-hold", "manual-recovery"]
+        if stages != expected + ["crossed", outcome] or route["outcome"] != outcome:
+            raise ValueError(f"Unexpected route evidence in {case}")
+        holds = [lead for lead in route["leads"] if lead["kind"] == "loaded-hold"
+                 and lead["actor"] == route["worker"] and lead["reason"] == "route"]
+        if len(holds) != int(blocked):
+            raise ValueError(f"Carrier hold misclassified in {case}")
+        route_receipt(route, seat, blocked)
+
+        ready = route["trace"][0]
+        pickup = route["pickup"]
+        if (route["fixture"] != "PassageHaul" or type(route["board"]) is not str or not route["board"]
+                or type(route["rules"]) is not str or not route["rules"]
+                or type(route["depot"]) is not int or route["depot"] <= 0
+                or type(ready["receiver"]) is not int or ready["receiver"] != route["depot"]
+                or type(ready["path"]) is not list or not ready["path"]
+                or type(pickup) is not dict or pickup.keys() != {"X", "Y"}
+                or any(type(value) is not int for value in pickup.values())):
+            raise ValueError(f"Invalid paid-return opening in {case}")
+        inputs = {key: route[key] for key in ("fixture", "seat", "starts", "freePlacement", "span", "spanCount",
+                  "worksRelease", "faction", "west", "board", "rules", "stagedCargo", "worker", "depot", "node", "pickup")}
+        # Compare the complete prefix before the first route-specific cut.
+        # JSON preserves the distinction between boolean and numeric values.
+        return runner.opening_key(case, required=True), json.dumps((inputs, ready), sort_keys=True, allow_nan=False)
+
     for seat in (0, 1):
-        for mode, outcome in (("blocked", "blocked-return"), ("detour", "detour")):
-            name = f"{mode}-seat{seat}"
-            case = run(name, "--", "--route", mode, "--seat", seat, expected=2 if mode=="blocked" else 0)
-            route = runner.read(case / "route.json")
-            stages = [row["stage"] for row in route["trace"]]
-            expected = ["ready", "cut"]
-            if mode == "blocked":
-                expected += ["safe-hold", "manual-recovery"]
-            if stages != expected + ["crossed", outcome] or route["outcome"] != outcome:
-                raise ValueError(f"Unexpected route evidence in {case}")
-            holds = [lead for lead in route["leads"] if lead["kind"] == "loaded-hold"
-                     and lead["actor"] == route["worker"] and lead["reason"] == "route"]
-            if len(holds) != int(mode == "blocked"):
-                raise ValueError(f"Carrier hold misclassified in {case}")
-            route_receipt(route, seat, mode == "blocked")
-            run(name + "-repeat", "--replay", case)
+        detour = run(f"detour-seat{seat}", "--", "--route", "detour", "--seat", seat)
+        opening = checked_route(detour, seat, False)
+        run(f"detour-seat{seat}-repeat", "--replay", detour)
+        blocked = run(f"blocked-seat{seat}", "--", "--route", "blocked", "--seat", seat,
+                      expected=2, compare_from=detour)
+        compared = checked_route(blocked, seat, True)
+        if opening[0] != compared[0]:
+            raise ValueError(f"Different private opening in {blocked}")
+        if opening[1] != compared[1]:
+            raise ValueError(f"Different paid-return ready state or geometry in {blocked}")
+        run(f"blocked-seat{seat}-repeat", "--replay", blocked)
 
 
 def exception_batch(worker, root, *, purpose):

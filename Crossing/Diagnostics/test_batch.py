@@ -81,21 +81,36 @@ class BatchTests(unittest.TestCase):
 
     def test_route_receipt(self):
         import verify
+
+        def route(seat, blocked):
+            row = dict(stock=100, delivered=0, rack=20, cargo=7, tick=40, x=102, y=103, held=False,
+                       standby="Ready", receiver=21, path=[dict(X=104, Y=105)])
+            def mark(stage, words, **observed):
+                return {**row, "stage": stage, "openMask": words, "knownMask": words.copy(), **observed}
+            high = [0, 0, 0, 1 << 62]
+            cut = [0] * len(high) if blocked else high
+            trace = [mark("ready", [1, 0, 0, 0]), mark("cut", cut)]
+            departure = row["tick"]
+            if blocked:
+                departure += 30
+                trace += [mark("safe-hold", cut, tick=departure, held=True, standby="Unsafe", path=[]),
+                          mark("manual-recovery", high, tick=departure)]
+            paid = 7 + 2 * seat
+            outcome = "blocked-return" if blocked else "detour"
+            trace += [mark("crossed", high, tick=departure+8, x=110, y=111),
+                      mark(outcome, high, tick=departure+20, x=120, y=121, path=[], stock=100+paid,
+                           delivered=paid, rack=20-2*seat, cargo=0)]
+            return dict(seat=seat, faction=("FarShore", "Custodians")[seat], worksRelease=2,
+                        spanCount=255, span=254, blocked=blocked, trace=trace, outcome=outcome,
+                        fixture="PassageHaul", starts=0, freePlacement=True, west="FarShore", board="fixture",
+                        rules="fixture rules", stagedCargo=7, worker=12, depot=21, node=4, pickup=dict(X=100, Y=101),
+                        leads=[dict(kind="loaded-hold", actor=12, reason="route")] if blocked else [])
+
         for seat in (0, 1):
             for blocked in (False, True):
-                row = dict(stock=100, delivered=0, rack=20, cargo=7)
-                def mark(stage, words, **changes):
-                    return dict(row, stage=stage, openMask=words, knownMask=words.copy(), **changes)
-                high = [0, 0, 0, 1 << 62]
-                cut = [0] * len(high) if blocked else high
-                trace = [mark("ready", [1, 0, 0, 0]), mark("cut", cut)]
-                if blocked:
-                    trace += [mark("safe-hold", cut), mark("manual-recovery", high)]
-                paid = 7 + 2 * seat
-                trace += [mark("crossed", high), dict(mark("end", high), stock=100+paid,
-                                                     delivered=paid, rack=20-2*seat, cargo=0)]
-                receipt = dict(seat=seat, faction=("FarShore", "Custodians")[seat], worksRelease=2,
-                               spanCount=255, span=254, blocked=blocked, trace=trace)
+                receipt = route(seat, blocked)
+                trace = receipt["trace"]
+                cut = trace[1]["knownMask"]
                 verify.route_receipt(receipt, seat, blocked)
                 for index, change in ((-1, dict(rack=10)), (-1, dict(stock=106)),
                                       (-1, dict(delivered=6)), (1, dict(cargo=0)),
@@ -105,6 +120,75 @@ class BatchTests(unittest.TestCase):
                     bad[index] = dict(trace[index], **change)
                     with self.subTest(change=change), self.assertRaises(ValueError):
                         verify.route_receipt(dict(receipt, trace=bad), seat, blocked)
+
+        for blocked in (False, True):
+            receipt = route(0, blocked)
+            trace = receipt["trace"]
+            for index, position_source, tick_source in ((-2, 0, -3), (-1, -2, -2)):
+                stationary = dict(x=trace[position_source]["x"], y=trace[position_source]["y"])
+                for changes in (stationary, dict(tick=trace[tick_source]["tick"])):
+                    bad = trace.copy()
+                    bad[index] = dict(trace[index], **changes)
+                    with self.subTest(blocked=blocked, index=index, changes=changes), self.assertRaisesRegex(
+                            ValueError, "Missing carrier movement"):
+                        verify.route_receipt(dict(receipt, trace=bad), 0, blocked)
+
+        def controls(folder, calls, fault=None):
+            def run(name, *args, expected=0, compare_from=None):
+                calls.append(name)
+                case = folder / name
+                if name.endswith("-repeat"):
+                    self.assertEqual(args, ("--replay", folder / name.removesuffix("-repeat")))
+                    self.assertEqual(expected, 0)
+                    self.assertIsNone(compare_from)
+                    return case
+                _, _, mode, _, seat = args
+                self.assertEqual(args, ("--", "--route", mode, "--seat", seat))
+                blocked = mode == "blocked"
+                self.assertEqual(expected, 2 if blocked else 0)
+                self.assertEqual(compare_from, folder / f"detour-seat{seat}" if blocked else None)
+                case.mkdir(parents=True)
+                key = runner.opening_key(compare_from, required=True) if blocked else str(seat + 1) * 64
+                receipt = route(seat, blocked)
+                if fault and name == fault[0]:
+                    key = fault[1](receipt, key)
+                runner.save(case / "opening.json", dict(key=key))
+                runner.save(case / "route.json", receipt)
+                return case
+
+            verify.route_controls(run)
+
+        calls = []
+        controls(self.root / "valid", calls)
+        self.assertEqual(calls, [f"{mode}-seat{seat}{suffix}" for seat in (0, 1)
+                                 for mode in ("detour", "blocked") for suffix in ("", "-repeat")])
+        for name, field, change, error in (
+                ("detour-seat0", None, lambda receipt: receipt["trace"][-1].update(delivered=0), "Incorrect delivered"),
+                ("blocked-seat0", None, None, "Different private opening"),
+                ("blocked-seat0", "board", "another fixture", "Different paid-return"),
+                ("blocked-seat0", "pickup", dict(X=100, Y=999), "Different paid-return"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][0].update(path=[dict(X=999, Y=105)]), "Different paid-return"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][0].update(receiver=999), "Invalid paid-return"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][2].update(held=False), "Invalid carrier safety hold"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][2].update(standby="Ready"), "Invalid carrier safety hold"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][2].update(path=[dict(X=104, Y=105)]), "Invalid carrier safety hold"),
+                ("blocked-seat0", None, lambda receipt: receipt["trace"][2].update(x=999), "Invalid carrier safety hold")):
+            with self.subTest(name=name, field=field, error=error):
+                def mutate(receipt, key):
+                    if change is None:
+                        return "F" * 64
+                    if field is None:
+                        change(receipt)
+                    else:
+                        receipt[field] = change
+                    return key
+
+                calls = []
+                with tempfile.TemporaryDirectory(dir=self.root.parent) as folder:
+                    with self.assertRaisesRegex(ValueError, error):
+                        controls(Path(folder), calls, (name, mutate))
+                self.assertEqual(calls, ["detour-seat0"] if name == "detour-seat0"
+                                 else ["detour-seat0", "detour-seat0-repeat", "blocked-seat0"])
 
     def test_plan(self):
         options = dict(batch.DEFAULTS, count=9999, seed=2**31-1)

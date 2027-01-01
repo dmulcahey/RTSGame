@@ -337,21 +337,30 @@ def repeat_origin(folder, manifest, worker_hashes, args, *, comparison=False):
     if manifest["sha256"] != worker_hashes:
         raise ValueError("Worker changed since recording")
     if comparison:
-        # Keep all non-clock inputs fixed. Batch pairs also reverse west
-        # on the same survey with unchanged cadence and an explicit ordinal.
-        def fixed(values):
-            if len(values) % 2 or any(not arg.startswith("--") for arg in values[::2]):
-                raise ValueError("Invalid comparison arguments")
-            return [(k, v) for k, v in zip(values[::2], values[1::2]) if k not in ("--speed", "--pace")]
-        before, after = fixed(manifest["args"]), fixed(args)
-        if before != after:
-            target = list(manifest["args"])
-            if ("--ordinal" not in target or target.count("--west") != 1
-                    or target[target.index("--west")+1] != "1"):
-                raise ValueError("Different comparison inputs")
-            target[target.index("--west")+1] = "0"
-            if target != args:
-                raise ValueError("Different comparison inputs")
+        # A route comparison changes only the response to the cut. Both
+        # arms must refer to the same seat on the same occupied opening.
+        original = manifest["args"]
+        if "--route" in original or "--route" in args:
+            for arm in (original, args):
+                if (len(arm) != 4 or arm[0] != "--route" or arm[1] not in ("detour", "blocked")
+                        or arm[2] != "--seat" or arm[3] not in ("0", "1") or arm[3] != original[3]):
+                    raise ValueError("Different comparison inputs")
+        else:
+            # Keep all non-clock inputs fixed. Batch pairs also reverse west
+            # on the same survey with unchanged cadence and an explicit ordinal.
+            def fixed(values):
+                if len(values) % 2 or any(not arg.startswith("--") for arg in values[::2]):
+                    raise ValueError("Invalid comparison arguments")
+                return [(k, v) for k, v in zip(values[::2], values[1::2]) if k not in ("--speed", "--pace")]
+            before, after = fixed(manifest["args"]), fixed(args)
+            if before != after:
+                target = list(manifest["args"])
+                if ("--ordinal" not in target or target.count("--west") != 1
+                        or target[target.index("--west")+1] != "1"):
+                    raise ValueError("Different comparison inputs")
+                target[target.index("--west")+1] = "0"
+                if target != args:
+                    raise ValueError("Different comparison inputs")
     key = opening_key(folder, required=comparison or "opening" in manifest)
     if key != manifest.get("opening"):
         raise ValueError("Changed private opening identity")
@@ -399,7 +408,7 @@ def main(argv=None, *, mode=None):
     parser.add_argument("--limit", type=float, help="Total seconds (default 3600)")
     reuse = parser.add_mutually_exclusive_group()
     reuse.add_argument("--replay", type=Path, help="Use saved arguments and check incident signature")
-    reuse.add_argument("--same-opening", type=Path, help="Match a trusted local clock comparison or faction swap")
+    reuse.add_argument("--same-opening", type=Path, help="Match a trusted local clock, faction or route comparison")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args(argv)
     scenario.parse_purpose(opts)

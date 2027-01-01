@@ -18,7 +18,7 @@ Keep `root`, `cases` and `worker` in the same shell. Use a fresh child directory
 
 For a historical incident, inspect `report.json`, `manifest.json`, `case.json` if present, the end of `checkpoints.jsonl`, `recent.json` and `worker.log`. Validate local provenance before replaying arguments. The worker and adjacent files are fingerprinted. Preserve changed-build comparisons as new cases.
 
-Keep the case, its private scenario store and the same worker together through replay. The board seed leaves deposit locations and yields undecided. Use `--same-opening` for a clock comparison and `--replay` for the original arguments and outcome. A missing or altered origin invalidates the comparison.
+Keep the case, its private scenario store and the same worker together through replay. The board seed leaves deposit locations and yields undecided. Use `--same-opening` for a clock comparison or [paired carrier routes](gameplay.md#isolate-a-blocked-return) and `--replay` for the original arguments and outcome. A missing or altered origin invalidates the comparison.
 
 Follow the supervisor’s `recording.json` to the private history outside its case directory. A completed run names an `archive`. On failure preserve the entire `folder` under `$CROSSING_RECORD_DIR/probe/failed`, including `invocation.json`, the last sealed `latest.rcm` checkpoint and any failure evidence. Preserve needed archives before rotation. `CROSSING_RECORD_KEEP` defaults to 16 completed histories. For a [20-case survey](../../../../Crossing/Diagnostics/README.md#screen-for-unusual-behavior), give each batch its own private recording root and allow for its replays.
 

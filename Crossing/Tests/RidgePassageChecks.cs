@@ -269,7 +269,11 @@ namespace Crossing
             Func<RidgeMap,Side,RidgeMap>? opening=null)
         {
             var clear=Preset((GridField("fog"),0),(GridField("alloyRecovery"),100),(GridField("startAlloy"),500));
-            var survey=PassageBoard(map=>map.PublicCount>0 && FieldSlot(map)>=0,"paid return",true,615);
+            const int seed=615;
+            Require(RidgeMap.TryRollBoard(seed,true,RidgeConfig.Standard.CoverCount,null,out var survey),
+                $"Paid return premise unmet at survey admission for compact seed {seed}");
+            Require(survey.PublicCount>0 && FieldSlot(survey)>=0,
+                $"Paid return premise unmet at crossing selection on {survey.Code} for compact seed {seed}");
             if(opening!=null) survey=opening(survey,Side.FarShore);
             var d=CrossingMatch(survey,clear);
             if(opening!=null) Require(d.CheckpointTerrain.SameDeposits(survey),"Paid return changed private deposits");
@@ -286,7 +290,8 @@ namespace Crossing
             Require(reason.Length==0,$"Cannot fund a receiving depot on {m.Code}: {reason}");
             var cut=m.WithPassages(default);
             int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
-            int landings=0,isolated=0,lots=0,faces=0,crews=0;
+            int landings=0,publicLandings=0,isolated=0,pickups=0,lots=0,faces=0,isolatedReceivers=0,crews=0;
+            int incompleteLandingIsolation=0,incompleteReceiverIsolation=0;
             (int Span,(int X,int Y) Start,RidgeSite Yard,(int X,int Y) Stand,int Node) FindReturn()
             {
                 // Try both directions on this one occupied survey. Neither
@@ -304,11 +309,16 @@ namespace Crossing
                             alternate.CheckLandPassage(Hull.Worker,start.X,start.Y,landing.X,landing.Y)
                                 !=RidgeMap.LandPassage.Clear) continue;
                         landings++;
-                        if(Duel.FieldRoute(start.X,start.Y,landing.X,landing.Y,m)==null ||
-                            Duel.FieldRoute(start.X,start.Y,landing.X,landing.Y,cut)!=null) continue;
+                        if(Duel.FieldRoute(start.X,start.Y,landing.X,landing.Y,m)==null) continue;
+                        publicLandings++;
+                        var landingIsolation=RidgeConvoy.PlanLeg(null,cut,Hull.Worker,
+                            start.X,start.Y,landing.X,landing.Y).Resolution;
+                        if(landingIsolation==Battlefield.RouteResolution.Incomplete) incompleteLandingIsolation++;
+                        if(landingIsolation!=Battlefield.RouteResolution.Unreachable) continue;
                         isolated++;
                         int node=d.PassageSupply(seat,cut,start);
                         if(node<0) continue;
+                        pickups++;
                         var pickup=m.PickupAt(node,SlotCount/2);
                         // Existing local placement rings. Check the future
                         // footprint as well as the approach to each face.
@@ -347,8 +357,12 @@ namespace Crossing
                             var detour=SeatedSpan(lost,span);
                             var route=Duel.FieldRoute(start.X,start.Y,face.X,face.Y,detour);
                             if(route==null || !Duel.CrossesDeck(detour,span,start.X,start.Y,route) ||
-                                Duel.FieldRoute(start.X,start.Y,face.X,face.Y,occupied)==null ||
-                                Duel.FieldRoute(start.X,start.Y,face.X,face.Y,lost)!=null) continue;
+                                Duel.FieldRoute(start.X,start.Y,face.X,face.Y,occupied)==null) continue;
+                            var receiverIsolation=RidgeConvoy.PlanLeg(null,lost,Hull.Worker,
+                                start.X,start.Y,face.X,face.Y).Resolution;
+                            if(receiverIsolation==Battlefield.RouteResolution.Incomplete) incompleteReceiverIsolation++;
+                            if(receiverIsolation!=Battlefield.RouteResolution.Unreachable) continue;
+                            isolatedReceivers++;
                             foreach(var stand in RidgeSiting.WorkFaces(m,site))
                             {
                                 crews++;
@@ -361,7 +375,18 @@ namespace Crossing
                         }
                     }
                 }
-                throw new InvalidOperationException($"No paid return on {m.Code} for seat {seat}: " +
+                string stage=landings==0 ? "alternate crossing landings"
+                    : publicLandings==0 ? "public crossing route"
+                    : isolated==0 ? "landing isolation"
+                    : pickups==0 ? "reachable alloy pickup"
+                    : lots==0 ? "depot placement"
+                    : faces==0 ? "receiving frontage"
+                    : isolatedReceivers==0 ? "receiver approach and isolation"
+                    : "construction crew stand";
+                string cause=incompleteLandingIsolation>0 || incompleteReceiverIsolation>0
+                    ? $"isolation search incomplete (landing: {incompleteLandingIsolation}, receiver: {incompleteReceiverIsolation})"
+                    : $"premise unmet at {stage}";
+                throw new InvalidOperationException($"No paid return on {m.Code} for seat {seat}: {cause}. " +
                     $"{m.FieldCount} sites, {landings} landings, {isolated} isolated, {lots} lots, {faces} faces, {crews} stands");
             }
             var choice=FindReturn();

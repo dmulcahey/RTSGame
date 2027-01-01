@@ -77,14 +77,14 @@ The [crossing-simulation skill](../../.agents/skills/crossing-simulation/SKILL.m
 * **AI and movement** count scheduled decisions and commands per bank. Four refusals of the same request on distinct ticks without an intervening acceptance, a loaded hold, or a stationary returning worker or skimmer warrant investigation. Stationarity uses the longer of one gather period or four decision intervals. A release restarts the stationary window. Keep the first 64 advisories, count omissions and preserve hard ledger errors separately from the advisory limit. A lead alone does not fail the match. `report.json` includes the count and a fingerprint of the full audit for replay.
 * **Independent controls** include `--fault map` for a detached obstruction, `--fault loop` for an invalid recurring command and `--fault credit` for corruption after a real delivery. Use `--ticks 6000 --pace 0` with the default survey. Map and credit should produce incidents. Loop should produce a repeated-refusal lead in audit.json even with exit 0. Archive the original executable separately before rebuilding, since replay checks binary identity.
 
-For a staged comparison on an isolated reach selected by the paid-return gameplay test, set `seat=0` and issue each command separately. Then set `seat=1` and repeat both commands.
+Set `seat=0` and run the detour first. Verify the occupied approach, loaded crossing, receiving face and credited delivery before running the cut. If the route premise fails or remains unresolved, preserve the opening and hold that pair without redrawing. Repeat for `seat=1` in fresh directories.
 
 ```sh
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/detour-$seat" -- --route detour --seat "$seat"
-benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/cut-$seat" -- --route blocked --seat "$seat"
+benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/cut-$seat" --same-opening "$cases/detour-$seat" -- --route blocked --seat "$seat"
 ```
 
-Inspect `route.json` and both passage masks in the trace. The blocked control returns 2 on the expected `blocked-return` incident. Verify the safety hold and explicit recovery after reopening. The detour case must reroute automatically over the commissioned span. Both cases must deliver the seven-unit load exactly once. Account separately for any matching civic rack debit and credit. The checks stage a carrier with cargo under no fog, without autonomous enemy play. Only the normal live case measures autonomous orders.
+A missing or changed opening or mismatched seat invalidates the comparison. Check the occupied route and receiving face in `route.json` and compare the known and physical passage masks. An incomplete search leaves isolation unproven. The blocked control returns 2 on the expected `blocked-return` incident. Verify the safety hold and explicit recovery after reopening. The detour case must reroute automatically over the commissioned span. Both cases must deliver the seven-unit load exactly once. Account separately for any matching civic rack debit and credit. The checks stage a carrier with cargo under no fog, without autonomous enemy play. Only the normal live case measures autonomous orders.
 
 ## Normal-speed verification
 

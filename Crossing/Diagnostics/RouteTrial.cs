@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -13,12 +14,17 @@ namespace Crossing
             internal Incident(string detail) : base(detail) { }
         }
 
-        internal static (int tick, bool incident, string detail, object evidence)
+        internal static (int tick, bool incident, string detail, object evidence, string outcome)
             Run(int seat, bool blocked, Action<int> beat, string reproduce)
         {
             if ((uint)seat >= RidgeCapacity.PairedSeats) throw new ArgumentOutOfRangeException(nameof(seat));
-            (int tick, bool incident, string detail, object evidence) result = default;
+            (int tick, bool incident, string detail, object evidence, string outcome) result = default;
             string name = "route/" + (blocked ? "blocked" : "detour") + "/" + seat;
+            // These are private control inputs until their last consumer has
+            // checked both arms. A shared rolling history is not their owner.
+            string root = ScenarioFiles.NewFolder("routes", ProbeHistory.Root);
+            int applied = -1;
+            string? terminal = null;
             try
             {
                 Scenario.Run(name, () =>
@@ -27,22 +33,32 @@ namespace Crossing
                     beat(game.Tick);
                     result=game.ObserveReturn(seat,blocked,beat,receiver,span,from,node);
                     Probe.SealRoute(result.tick);
-                    if (result.incident) throw new Incident(result.detail);
-                }, reproduce, silent:true, verification:ProbeHistory.Progress());
+                    // A proved hold and recovery is the expected incident.
+                    // Finish the complete recording through the success path.
+                    if (result.incident && result.outcome != "blocked-return")
+                        throw new Incident(result.detail);
+                    applied = game.Recording!.InputCount;
+                    terminal = Convert.ToHexString(MatchRecording.Fingerprint(game));
+                }, reproduce, destination:root, silent:true, verification:ProbeHistory.Progress());
             }
             catch (Incident incident)
             {
-                // A controlled blocked return is still an incident under the
-                // supervisor's contract. Keep the complete staged history.
                 Probe.Write("recording.json", new { name, folder = incident.Data["ScenarioFolder"], reproduce });
+                return result;
             }
+            string archive = Directory.EnumerateFiles(Path.Combine(root,"simulator","completed"),"*.rcm").Single();
+            var history = RecordedMatch.Read(ScenarioFiles.Read(archive));
+            if (!history.Staged || history.EndTick != result.tick || history.InputCount != applied ||
+                history.FinalFingerprint != terminal)
+                throw new InvalidDataException("Carrier recording did not retain the verified terminal cursor");
+            Probe.Write("recording.json", new { name, archive, reproduce, recording = ScenarioFiles.Summary(history) });
             return result;
         }
     }
 
     public sealed partial class Duel
     {
-        internal (int tick, bool incident, string detail, object evidence)
+        internal (int tick, bool incident, string detail, object evidence, string outcome)
             ObserveReturn(int seat, bool blocked, Action<int> beat, int receiver, int span, (int X,int Y) from, int node)
         {
             var depot=SiteOf(Find(receiver)!);
@@ -79,7 +95,7 @@ namespace Crossing
                 openMask=Words(CurrentPassages), knownMask=Words(TravelFor(seat)),
                 receiver = worker.Receiver, path = OrderedNorth(worker.Id).Select(p => new { p.X, p.Y }).ToArray()
             });
-            (int, bool, string, object) Finish(string outcome, bool incident, string detail)
+            (int, bool, string, object, string) Finish(string outcome, bool incident, string detail)
             {
                 Mark(outcome);
                 return (Tick, incident, detail, new {
@@ -87,7 +103,7 @@ namespace Crossing
                     span, spanCount=layout.SpanCount, worksRelease=Config.WorksRelease, faction=sides[seat].ToString(),
                     west = Side.FarShore.ToString(), board = layout.Blueprint(), rules = Config.Encode(),
                     stagedCargo = load, worker = worker.Id, depot = receiver, node, pickup=new {source.X,source.Y}, trace, leads = monitor.CarrierLeads
-                });
+                }, outcome);
             }
 
             Mark("ready");

@@ -29,6 +29,14 @@ if mode == '--ticks':
     else:
         assert key in (None, 'A'*64)
     send('opening', dict(key=key or 'A'*64))
+if mode == '--route':
+    route, flag, seat = sys.argv[4:]
+    assert route in ('detour', 'blocked') and flag == '--seat' and seat in ('0', '1')
+    key = os.environ.get('CROSSING_PROBE_ORIGIN')
+    opening = ('C' if seat == '0' else 'D')*64
+    assert key in (None, opening)
+    send('route-observed', dict(route=route, seat=seat, origin=key))
+    send('opening', dict(key=key or opening))
 if mode == 'startup':
     time.sleep(30)
 send('heartbeat', dict(tick=15, phase='attack'))
@@ -50,7 +58,7 @@ if mode == 'audited':
 if mode == 'regression':
     send('result', dict(status='passed', kind='ok', tick=0))
     sys.exit(0)
-incident = mode == 'blocked'
+incident = mode == 'blocked' or (mode == '--route' and route == 'blocked')
 send('result', dict(status='incident' if incident else 'passed',
                     kind='blocked' if incident else 'ok', tick=30, stateHash='123', winner=-1, detail='fixture'))
 sys.exit(2 if incident else 0)
@@ -164,6 +172,32 @@ class WatchdogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Different comparison"):
             self.run_case("changed", "--same-opening", str(case), "--", "--ticks", "31", "--speed", "10")
         self.assertFalse((self.root / "changed").exists())
+        for seat, original_route, opposite, key in (("0", "detour", "blocked", "C" * 64),
+                                                   ("1", "blocked", "detour", "D" * 64)):
+            original = f"route-{seat}"
+            matched = f"matched-route-{seat}"
+            self.run_case(original, "--", "--route", original_route, "--seat", seat,
+                          code=2 if original_route == "blocked" else 0)
+            self.assertEqual(runner.read(self.root / original / "route-observed.json"),
+                             dict(route=original_route, seat=seat, origin=None))
+            self.run_case(matched, "--same-opening", str(self.root / original),
+                          "--", "--route", opposite, "--seat", seat, code=2 if opposite == "blocked" else 0)
+            self.assertEqual(runner.read(self.root / matched / "route-observed.json"),
+                             dict(route=opposite, seat=seat, origin=key))
+            self.assertEqual(runner.read(self.root / matched / "manifest.json")["opening"], key)
+            self.assertTrue(self.run_case(f"replayed-{matched}", "--replay", str(self.root / matched))["reproduced"])
+        original = self.root / "route-0"
+        for args in (("--route", "blocked", "--seat", "1"),
+                     ("--route", "blocked", "--seat", "2"),
+                     ("--route", "blocked", "--seat", "0", "--speed", "10"),
+                     ("--route", "detour", "--seat", "0", "--speed", "10"),
+                     ("--seat", "0", "--route", "blocked"),
+                     ("--route", "other", "--seat", "0")):
+            with self.subTest(args=args), patch.object(runner, "owned", wraps=runner.owned) as launch:
+                with self.assertRaisesRegex(ValueError, "Different comparison"):
+                    self.run_case("refused-route", "--same-opening", str(original), "--", *args)
+                launch.assert_not_called()
+                self.assertFalse((self.root / "refused-route").exists())
         for key in ("A"*63, "../linked", "B"*64):
             runner.save(case / "opening.json", dict(key=key))
             with self.assertRaisesRegex(ValueError, "private opening"):
