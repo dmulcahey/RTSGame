@@ -2728,10 +2728,7 @@ def capture(args, folder, config, plan, available, leases=None):
         finally:
             check_capture_session("watch-exit", args, environment)
     text = log.read_text(errors="replace")
-    if any(fragment in text for fragment in
-           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error",
-            "Failed to load plugin", "Plugin loading is only allowed on main thread")):
-        raise RuntimeError(f"Unity reported a failure. Inspect {log}")
+    watch_graphics.check_player_log(text, log)
     if args.replay or hasattr(args,"landscape"):
         plants = watch_experiment.routed_plants(text)
         if hasattr(args,"landscape"):

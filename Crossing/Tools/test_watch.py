@@ -2230,6 +2230,8 @@ class OfflineBatchPinTests(unittest.TestCase):
             ("missing-completion", "progress.jsonl", b"", "missing final acknowledgement"),
             ("wrong-view", "frames.jsonl", lambda raw: raw.replace(b'"pov": 0', b'"pov": 1'), "pov"),
             ("missing-frame", "west-absent.png", None, "unexpected frame"),
+            ("unity-exception", "unity.log", lambda raw: raw + b"\nInvalidCastException: actor draw failed\n",
+             "Unity reported a failure"),
         ):
             path = self.folder / file
             original = path.read_bytes()

@@ -34,6 +34,13 @@ UPLOAD_MODES = ("direct", "merge", "scatter")
 DEFAULT_UPLOAD = "scatter"
 
 
+def check_player_log(text, path):
+    if any(fragment in text for fragment in
+           ("Exception:", "Assertion failed", "Failed to initialize graphics", "Shader error",
+            "Failed to load plugin", "Plugin loading is only allowed on main thread")):
+        raise RuntimeError(f"Unity reported a failure. Inspect {path}")
+
+
 def runtime(text, graphics, backend, workers=None):
     check_shutdown(text)
     require(graphics in MODES, "Missing or unknown graphics request")
@@ -55,6 +62,7 @@ def runtime(text, graphics, backend, workers=None):
 
 def retained(folder, log, identity):
     """Repeat runtime checks from the retained request and player inputs."""
+    check_player_log(log, folder / "unity.log")
     case = json.loads(read(folder / "case.json"), object_pairs_hook=unique)
     inputs = identity.get("inputs", {})
     native = "GameAssembly.dylib" in inputs
