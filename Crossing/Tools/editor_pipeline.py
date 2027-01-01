@@ -313,6 +313,55 @@ def verify_writers(text, xml, perf):
                         for row in data["Results"]), "Invalid Editor performance result.")
 
 
+def verify_test_results(folder, project, selection, pid, engine, started, *,
+                        inventory=None, denominator=None, owner=None, require_log=True):
+    """Verify one completed batch Editor test run's files, NUnit report, device, writers and shutdown."""
+    folder = Path(folder)
+    project = Path(project)
+    require(type(pid) is int and pid > 0 and type(started) is int and started >= 0
+            and isinstance(engine, str) and bool(engine.strip()),
+            "Invalid Editor test verification identity.")
+    if selection in EDITOR_ROLES:
+        require(isinstance(inventory, dict) and bool(inventory) and type(denominator) is int and denominator > 0,
+                f"Editor role verification requires inventory and denominator for {selection}.")
+    else:
+        require(test_name(selection) == selection and denominator is None,
+                f"Invalid Editor test selection: {selection}.")
+    folder_info = folder.lstat()
+    require(folder.is_absolute() and folder.parent == project / "Logs" and folder.name.startswith("pipeline-test-")
+            and folder.resolve(strict=True) == folder and stat.S_ISDIR(folder_info.st_mode)
+            and folder_info.st_uid == os.getuid() and not (folder_info.st_mode & 0o077)
+            and (owner is None or os.path.samestat(owner, folder_info)),
+            f"Replaced or foreign Editor test run directory {folder}.")
+    xml, perf, log, old_log = (folder / name for name in
+                               ("tests.xml", "performance.json", "editor.log", "editor_old.log"))
+    # A companion process can rotate the startup log at shutdown.
+    for path in (xml, perf, log, old_log):
+        checked = workspace.input_path(folder, path.name)
+        if os.path.lexists(checked):
+            info = checked.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and info.st_uid == os.getuid() and info.st_mtime_ns >= started,
+                    f"Stale or foreign {path}")
+    summary = verify_nunit(xml, selection, project, pid, inventory=inventory, denominator=denominator)
+    logs = [path for path in (old_log, log) if path.exists()]
+    require(logs, f"Missing fresh Editor test log in {folder}.")
+    text = "\n".join(path.read_text(errors="replace") for path in logs)
+    lines = verify_editor_log(text, project, log=log if require_log else None, engine=engine)
+    if selection in EDITOR_ROLES:
+        metal = selection == "unity-editmode-metal"
+        device = "Metal" if metal else "Null"
+        devices = [line for line in lines if line.startswith("Forcing GfxDevice:")]
+        metal_caps = [line for line in lines if line.startswith("Initializing Metal device caps:")]
+        require(devices == [f"Forcing GfxDevice: {device}"]
+                and (bool(metal_caps) and all(re.fullmatch(r"Initializing Metal device caps: .*\S.*", line)
+                                              for line in metal_caps) if metal else not metal_caps),
+                f"Editor did not activate the required {device} device.")
+    verify_writers(text, xml, perf)
+    check_shutdown(text)
+    return summary
+
+
 class Editor:
     descriptor_name = "Library/Pipeline/.unity-pipeline-port"
     def __init__(self, project):
@@ -482,26 +531,9 @@ class Editor:
         finally:
             self.reap()
         try:
-            require(folder.resolve(strict=True) == folder and os.path.samestat(owner, folder.lstat()),
-                    f"Replaced Editor test run directory {folder}.")
-            # A companion process can rotate the startup log at shutdown.
-            for path in (xml, perf, self.log, folder / "editor_old.log"):
-                if workspace.input_path(folder, path.name).exists():
-                    info = path.stat()
-                    require(info.st_uid == os.getuid() and info.st_mtime_ns >= started, f"Stale or foreign {path}")
-            summary = verify_nunit(xml, selection, self.project, child.pid,
-                                   inventory=inventory, denominator=denominator)
-            text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
-                             if path.exists())
-            verify_editor_log(text, self.project, log=self.log if sealed else None,
-                              engine=f"{self.version} ({self.revision})")
-            if denominator is not None:
-                device = "Metal" if metal else "Null"
-                require(f"Forcing GfxDevice: {device}" in text.splitlines()
-                        and (not metal or re.search(r"^Initializing Metal device caps: .+", text, re.M)),
-                        f"Editor did not activate the required {device} device.")
-            verify_writers(text, xml, perf)
-            check_shutdown(text)
+            summary = verify_test_results(
+                folder, self.project, selection, child.pid, f"{self.version} ({self.revision})", started,
+                inventory=inventory, denominator=denominator, owner=owner, require_log=sealed)
         except (OSError, ValueError) as error:
             if not status:
                 raise

@@ -2962,7 +2962,12 @@ class EditorOutcome(unittest.TestCase):
         config.write_text("m_EditorVersion: 6000.7.1f1\nm_EditorVersionWithRevision: 6000.7.1f1 (d6f3d73be958)\n")
         self.folder = self.project / "Logs/pipeline-test-owned"
         self.folder.mkdir(mode=0o700, parents=True)
-        (self.folder / "editor.log").write_text("owned log\n")
+        self.editor_log = self.folder / "editor.log"
+        self.editor_log.write_text(
+            f"Batch mode: YES\n-logFile\n{self.editor_log}\n"
+            f"Successfully changed project path to: {self.project}\n"
+            "Initialize engine version: 6000.7.1f1 (d6f3d73be958)\n"
+            f"Forcing GfxDevice: Null\nSaving results to: {self.folder / 'tests.xml'}\n")
         self.role = "unity-editmode"
         self.method = "Crossing.Editor.ReceiptChecks.Run"
         self.key = "tool:public/test/nunit/ReceiptChecks.Run"
@@ -3044,6 +3049,12 @@ class EditorOutcome(unittest.TestCase):
                 self.verify(rows)
         with self.assertRaisesRegex(ValueError, "Stale"):
             self.verify([self.announced, self.outcome], previous=[self.folder])
+        original = self.editor_log.read_bytes()
+        for damaged in (b"owned log\n", original.replace(b"Null", b"Metal"), original + b"Leak Detected: buffer\n"):
+            self.editor_log.write_bytes(damaged)
+            with self.assertRaises(ValueError):
+                self.verify([self.announced, self.outcome])
+        self.editor_log.write_bytes(original)
         self.xml.write_text(self.xml.read_text().replace('testcasecount="3"', 'testcasecount="4"'))
         with self.assertRaisesRegex(ValueError, "count"):
             self.verify([self.announced, self.outcome])

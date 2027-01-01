@@ -1106,6 +1106,166 @@ class BatchEditor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not pass"):
             Editor(self.project).test_role(metal, ())
 
+        # Shared verify_test_results controls for second readers (e.g. verify_editor).
+        engine = "6000.7.1f1 (abc)"
+        cpu_selected, _ = editor_pipeline.editor_selection(self.project, cpu)
+        cpu_name = next(iter(cpu_selected))
+        cpu_owner, cpu_method = cpu_name.rsplit(".", 1)
+        cpu_report = self.nunit(
+            f'<test-case fullname="{cpu_name}" classname="{cpu_owner}" methodname="{cpu_method}" result="Passed"/>',
+            1).replace('type="Assembly"', 'type="Assembly" testcasecount="4"')
+
+        def role_log(folder, *, device, metal_caps=None, log_path=None, project_path=None,
+                     engine_line=engine, results_path=None, extra=""):
+            log_file = folder / "editor.log" if log_path is None else log_path
+            xml_file = folder / "tests.xml" if results_path is None else results_path
+            lines = ["Batch mode:    YES"]
+            if log_file:
+                lines.extend(["-logFile", str(log_file)])
+            lines.extend([
+                f"Successfully changed project path to: {self.project if project_path is None else project_path}",
+                f"Initialize engine version: {engine_line}",
+            ])
+            if device is not None:
+                lines.append(f"Forcing GfxDevice: {device}")
+            if metal_caps is not None:
+                lines.append(f"Initializing Metal device caps: {metal_caps}")
+            if xml_file:
+                lines.append(f"Saving results to: {xml_file}")
+            return "\n".join(lines) + "\n" + extra
+
+        # Positive: all three roles (Null, Metal, Host/Null), rotated editor_old.log, and non-sealed single method.
+        for tag, role, inv, report, device, caps in (
+            ("pos-cpu", cpu, cpu_selected, cpu_report, "Null", None),
+            ("pos-metal", metal, selected, passed_report, "Metal", "Apple M4"),
+            ("pos-host", "unity-editmode-host", cpu_selected, cpu_report, "Null", None),
+        ):
+            folder = self.logs / f"pipeline-test-{tag}"
+            folder.mkdir(mode=0o700)
+            (folder / "tests.xml").write_text(report)
+            (folder / "editor.log").write_text(role_log(folder, device=device, metal_caps=caps))
+            started = min((folder / "tests.xml").stat().st_mtime_ns, (folder / "editor.log").stat().st_mtime_ns)
+            self.assertEqual(
+                editor_pipeline.verify_test_results(
+                    folder, self.project, role, 123, engine, started, inventory=inv, denominator=4),
+                dict(total=len(inv), passed=len(inv)))
+
+        rotated = self.logs / "pipeline-test-rotated"
+        rotated.mkdir(mode=0o700)
+        (rotated / "tests.xml").write_text(passed_report)
+        (rotated / "editor_old.log").write_text(role_log(rotated, device="Metal", metal_caps="Apple M4"))
+        (rotated / "performance.json").write_text('{"Results":[{"Name":"ValleyCompositeTests.VerifyGraphics"}]}')
+        (rotated / "editor.log").write_text(f"Saving performance results to: {rotated / 'performance.json'}\n")
+        started = min((rotated / n).stat().st_mtime_ns
+                      for n in ("tests.xml", "editor_old.log", "editor.log", "performance.json"))
+        self.assertEqual(
+            editor_pipeline.verify_test_results(
+                rotated, self.project, metal, 123, engine, started, inventory=selected, denominator=4),
+            dict(total=3, passed=3))
+
+        single = self.logs / "pipeline-test-single"
+        single.mkdir(mode=0o700)
+        (single / "tests.xml").write_text(self.nunit(self.case))
+        (single / "editor.log").write_text(role_log(single, device=None, log_path=False))
+        started = min((single / "tests.xml").stat().st_mtime_ns, (single / "editor.log").stat().st_mtime_ns)
+        self.assertEqual(
+            editor_pipeline.verify_test_results(
+                single, self.project, self.selected, 123, engine, started, require_log=False),
+            dict(total=1, passed=1))
+
+        # Absent, device-change / swapped-renderer, foreign, and shutdown failures.
+        absent_dir = self.logs / "pipeline-test-absent-log"
+        absent_dir.mkdir(mode=0o700)
+        (absent_dir / "tests.xml").write_text(passed_report)
+        with self.assertRaisesRegex(ValueError, "Missing fresh Editor test log"):
+            editor_pipeline.verify_test_results(
+                absent_dir, self.project, metal, 123, engine, (absent_dir / "tests.xml").stat().st_mtime_ns,
+                inventory=selected, denominator=4)
+
+        for label, role, inv, report, kwargs, pattern in (
+            ("metal-missing-device", metal, selected, passed_report, dict(device=None), "required Metal device"),
+            ("metal-wrong-null", metal, selected, passed_report, dict(device="Null"), "required Metal device"),
+            ("metal-missing-caps", metal, selected, passed_report, dict(device="Metal", metal_caps=None),
+             "required Metal device"),
+            ("metal-blank-caps", metal, selected, passed_report, dict(device="Metal", metal_caps="   "),
+             "required Metal device"),
+            ("metal-contradictory", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", extra="Forcing GfxDevice: Null\n"), "required Metal device"),
+            ("cpu-wrong-metal", cpu, cpu_selected, cpu_report,
+             dict(device="Metal", metal_caps="Apple M4"), "required Null device"),
+            ("cpu-metal-caps", cpu, cpu_selected, cpu_report,
+             dict(device="Null", metal_caps="Apple M4"), "required Null device"),
+            ("host-wrong-metal", "unity-editmode-host", cpu_selected, cpu_report,
+             dict(device="Metal", metal_caps="Apple M4"), "required Null device"),
+            ("minimal-owned-log", metal, selected, passed_report, None, "Wrong engine, project or Editor mode"),
+            ("missing-logfile-flag", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", log_path=False), r"."),
+            ("foreign-logfile", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", log_path=self.logs / "pipeline-test-other/editor.log"),
+             "different invocation"),
+            ("foreign-project", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", project_path=self.project.parent / "Other"),
+             "Wrong engine, project or Editor mode"),
+            ("foreign-writer", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", results_path=self.logs / "foreign.xml"),
+             "result destination"),
+            ("shutdown-leak", metal, selected, passed_report,
+             dict(device="Metal", metal_caps="Apple M4", extra="A Native Collection has not been disposed\n"),
+             "outstanding resource"),
+        ):
+            with self.subTest(case=label):
+                folder = self.logs / f"pipeline-test-{label}"
+                folder.mkdir(mode=0o700)
+                (folder / "tests.xml").write_text(report)
+                text = "owned log\n" if kwargs is None else role_log(folder, **kwargs)
+                (folder / "editor.log").write_text(text)
+                ts = min((folder / "tests.xml").stat().st_mtime_ns, (folder / "editor.log").stat().st_mtime_ns)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    editor_pipeline.verify_test_results(
+                        folder, self.project, role, 123, engine, ts, inventory=inv, denominator=4)
+
+        # Foreign/linked/mode-exposed directory, stale/linked/hardlinked/leaked editor_old.log, and missing denominator.
+        outside = self.project.parent / "pipeline-test-outside"
+        outside.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "Replaced or foreign"):
+            editor_pipeline.verify_test_results(
+                outside, self.project, metal, 123, engine, 0, inventory=selected, denominator=4)
+        rotated.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "Replaced or foreign"):
+            editor_pipeline.verify_test_results(
+                rotated, self.project, metal, 123, engine, started, inventory=selected, denominator=4)
+        rotated.chmod(0o700)
+        with self.assertRaisesRegex(ValueError, "requires inventory and denominator"):
+            editor_pipeline.verify_test_results(rotated, self.project, metal, 123, engine, started, inventory=selected)
+
+        stale_old = self.logs / "pipeline-test-stale-old"
+        stale_old.mkdir(mode=0o700)
+        (stale_old / "tests.xml").write_text(passed_report)
+        (stale_old / "editor_old.log").write_text(role_log(stale_old, device="Metal", metal_caps="Apple M4"))
+        (stale_old / "editor.log").write_text("VBCSCompilerPreWarmer: requested VBCSCompiler shutdown\n")
+        ts = (stale_old / "tests.xml").stat().st_mtime_ns
+        os.utime(stale_old / "editor_old.log", (1, 1))
+        with self.assertRaisesRegex(ValueError, "Stale or foreign"):
+            editor_pipeline.verify_test_results(
+                stale_old, self.project, metal, 123, engine, ts, inventory=selected, denominator=4)
+        (stale_old / "editor_old.log").unlink()
+        (stale_old / "editor_old.log").symlink_to(rotated / "editor_old.log")
+        with self.assertRaisesRegex(ValueError, "Link in"):
+            editor_pipeline.verify_test_results(
+                stale_old, self.project, metal, 123, engine, ts, inventory=selected, denominator=4)
+        (stale_old / "editor_old.log").unlink()
+        os.link(rotated / "editor_old.log", stale_old / "editor_old.log")
+        with self.assertRaises(ValueError):
+            editor_pipeline.verify_test_results(
+                stale_old, self.project, metal, 123, engine, ts, inventory=selected, denominator=4)
+        (stale_old / "editor_old.log").unlink()
+        (stale_old / "editor_old.log").write_text(
+            role_log(stale_old, device="Metal", metal_caps="Apple M4",
+                     extra="A Native Collection has not been disposed\n"))
+        with self.assertRaisesRegex(ValueError, "outstanding resource"):
+            editor_pipeline.verify_test_results(
+                stale_old, self.project, metal, 123, engine, ts, inventory=selected, denominator=4)
+
     def test_performance_writer_must_finish_in_scratch_if_active(self):
         def write(*args, **kwargs):
             self.write_result(*args, **kwargs)

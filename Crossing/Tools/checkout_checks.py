@@ -1855,14 +1855,9 @@ def verify_editor(output, project, role, selection, denominator, previous, start
                       and result["testResults"] == str(folder / "tests.xml"),
                       f"Stale, incomplete or foreign Editor result for {role}")
     private_directory(folder)
-    xml = workspace.input_path(folder, "tests.xml")
-    editor_log = workspace.input_path(folder, "editor.log")
-    for path in (xml, editor_log):
-        info = path.stat()
-        workspace.require(info.st_uid == os.getuid() and info.st_mtime_ns >= started,
-                          f"Stale or foreign Editor evidence for {role}")
-    verified = editor_pipeline.verify_nunit(xml, role, project, result["pid"],
-                                            inventory=selection, denominator=denominator)
+    verified = editor_pipeline.verify_test_results(
+        folder, project, role, result["pid"], f"{version[1]} ({version[2]})", started,
+        inventory=selection, denominator=denominator)
     workspace.require(result["tests"] == verified, f"Changed Editor result for {role}")
     return result
 
