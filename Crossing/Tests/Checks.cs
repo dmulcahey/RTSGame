@@ -409,7 +409,7 @@ internal static partial class Checks
             () => ProbeFamilies(RidgeManagedProbes(), originalTitle:true).Concat(ParameterizedCases("RIDGE_MANAGED"))),
         new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run, DuelChecks.MatchFamilies),
         new("LAYOUT", Policy.Managed, "interface", () => RunFamilies("LAYOUT"), LayoutFamilies),
-        new("NETWORK", Policy.Host, "network", NetworkChecks.Run, NetworkChecks.Families),
+        new("NETWORK", Policy.Host, "network", () => RunFamilies("NETWORK"), NetworkChecks.Families),
         new("HOST_CADENCE", Policy.Managed, "network movement combat bridges", DuelChecks.HostCadenceChecks),
     };
 
@@ -461,11 +461,16 @@ internal static partial class Checks
             throw new ArgumentException(scope + " requires explicit --purpose official.");
     }
 
+    private static void RequireSuitePurpose(string key)
+    {
+        if (OfficialSuites.Split(' ').Contains(key)) RequireOfficial(key);
+    }
+
     internal static void Suite(string name, bool recordedControls = false)
     {
         var group = Resolve(name);
         string key = group.Key;
-        if (OfficialSuites.Split(' ').Contains(key)) RequireOfficial(key);
+        RequireSuitePurpose(key);
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
         // A stale shell selector must never shorten NETWORK. Only an explicit
         // regression has already restored the flags that belong to its case.

@@ -199,6 +199,7 @@ internal static partial class Checks
     // selected the schema suite separately. No game or helper is started.
     private static void CheckFamilyDiscovery()
     {
+        if (!official) CheckLocalNetworkRefusal();
         static void Reject(string suite, Family[] invalid)
         {
             try { ValidateFamilies(suite, invalid); }
@@ -399,6 +400,7 @@ internal static partial class Checks
 
     internal static void RunFamilies(string suite)
     {
+        RequireSuitePurpose(suite);
         if (selected is Job job)
         {
             if (suite != job.Suite) throw new InvalidDataException("Wrong family owner.");
@@ -420,6 +422,26 @@ internal static partial class Checks
             }
         }
         if (failures.Count != 0) throw new AggregateException(failures);
+    }
+
+    private static void CheckLocalNetworkRefusal()
+    {
+        // A sentinel keeps the adverse check inert even if the guard regresses.
+        var probe = new Job("NETWORK", new Family("ScopeRefusal", () =>
+            throw new InvalidDataException("A local call reached the official network worker.")));
+        var prior = selected;
+        selected = probe;
+        try
+        {
+            RunFamilies("NETWORK");
+        }
+        catch (ArgumentException error) when (error.Message == "NETWORK requires explicit --purpose official." &&
+            ReferenceEquals(selected, probe))
+        {
+            return;
+        }
+        finally { selected = prior; }
+        throw new InvalidDataException("The local network call was not refused before dispatch.");
     }
 
     // The batch freezes membership once. A worker validates one exact

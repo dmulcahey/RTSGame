@@ -2626,18 +2626,25 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS helper rejected malformed settings before READY and sent all {values.Length} maxima to both seats");
     }
 
-    public static void Run() => Checks.RunFamilies("NETWORK");
+    // RIDGE_FOCUS keeps the original abbreviated network probes. The suite
+    // sets its siege switch and restores recorded controls for regression.
+    public static void Run()
+    {
+        foreach (var family in NetworkFamilies(officialOpenings: false)) family.Test();
+    }
 
     // The packet, acknowledgement and retirement steps of one connection
     // always run together. Construct a fixture only inside its selected job.
-    internal static IEnumerable<Checks.Family> Families()
+    internal static IEnumerable<Checks.Family> Families() => NetworkFamilies(officialOpenings: true);
+
+    private static IEnumerable<Checks.Family> NetworkFamilies(bool officialOpenings)
     {
         string exe = Path.GetFullPath("Builds/Host/CrossingServer");
         yield return new("Transport", () =>
         {
             CheckWireLabel();
             DeadPosition();
-            OpeningDeadline();
+            if (officialOpenings) OpeningDeadline();
             ImmediateOrders();
             TransportChecks();
             ReportChangeChecks();
@@ -2651,7 +2658,7 @@ internal static partial class NetworkChecks
             foreach (bool server in new[] { true, false })
                 VolleyConnection(Duel.RidgeVolleyFixture(), (game, link, stream) => EventOverflow(game, link, stream, server));
         });
-        yield return new(nameof(OpeningAvailability), OpeningAvailability);
+        if (officialOpenings) yield return new(nameof(OpeningAvailability), OpeningAvailability);
         yield return new(nameof(RidgeAdmission), () => RidgeAdmission(exe));
         yield return new(nameof(PresetLimits), () => PresetLimits(exe));
         yield return new(nameof(Frontier), () => Frontier(exe));
