@@ -12,6 +12,7 @@ import tempfile
 from typing import NamedTuple
 
 import lod
+import workspace
 from toolchain import resolve, CLI_ENV, EDITOR_OFFLINE
 from workspace import PLUGIN, SEAL, input_path, require, sha, source_entries, source_rights, unique
 
@@ -22,14 +23,6 @@ NATIVE = {'Tower': ('WatchTowerCU_Base','WatchTowerCU_Turret','WatchTowerFS_Base
           'PublicLift': ('PublicLift','PublicLiftGlass')}
 TOOLS = 'Crossing/Tools/KitTransfer/'
 FBX = 'Crossing/Assets/Editor/Cutwater.fbx'
-# Two known first-import changes. Neither can enter the collected native payload.
-IMPORTS = {
-    'Crossing/Assets/Settings/UniversalRenderPipelineGlobalSettings.asset': (
-        'b236df5075a0f7fe9caf35aab0df7e4f840c1511c4bc3946bb9b2096303858f9',
-        'ddff43483244e2f8f68d4b97cf2be8f3e0106d7935215ad527f663c70634b35a'),
-    'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta': (
-        '9e08a2bad38fdfa1ee3109ee7de3bc99f1112fcd8d22cd725c6d798486029072',
-        '5a311780a4b4095286d280098f20e1d0bc080ee8d15d4ab058dc46c92c21a498')}
 
 
 class BlenderMaster(NamedTuple):
@@ -89,17 +82,33 @@ def script_inputs(origin,family):
             for source,assembly in selected}
 
 
-def guard(before, after, outputs, metadata=()):
+def guard(before, after, outputs, metadata=(), *, review_imports=None):
     changed = {}
+    imports = {}
     for name in sorted(before.keys() | after.keys()):
         pair = before.get(name), after.get(name)
         if pair[0] == pair[1]:
             continue
-        require((name in outputs and all(pair)) or
-                (name in metadata and pair[0] is None and pair[1]) or IMPORTS.get(name) == pair,
-                f'Unexpected editor write {name} {pair}')
+        if not ((name in outputs and all(pair)) or
+                (name in metadata and pair[0] is None and pair[1])):
+            require(review_imports is not None and name in workspace.EDITOR_IMPORT_WRITES and all(pair),
+                    f'Unexpected editor write {name} {pair}')
+            imports[name] = pair
         changed[name] = pair
+    if imports:
+        review_imports(imports)
     return changed
+
+
+def require_reviewed_imports(origin, seal, pairs):
+    """Authorize observed private imports through the committed workspace policy."""
+    for name, (old, new) in pairs.items():
+        require(old == seal['files'].get(name), f'Unexpected editor write {name} {(old, new)}')
+    actual = {key: sha(input_path(origin, key)) for key in (workspace.PROJECT_VERSION, workspace.STAGE_IMPORTS)}
+    versions = resolve('editor', origin/'Crossing')['versions']
+    engine = versions['editor'] + ' (' + versions['revision'] + ')'
+    workspace.require_editor_import(origin, seal, actual, {name: pair[1] for name, pair in pairs.items()},
+                                    engine, partial=True)
 
 
 def inspect_editor(origin, root, family=None, *, staged=None, before=None,
@@ -147,9 +156,14 @@ def inspect_editor(origin, root, family=None, *, staged=None, before=None,
         observed = source_rights.inspect_kit(entries, seal)
         require(sorted(modes) == sorted(set(seal['executables']) & expected.keys()),
                 'Editor changed an executable mode')
-    changes = guard(expected, observed, outputs, additions)
+    changes = guard(expected, observed, outputs, additions,
+                    review_imports=lambda pairs: require_reviewed_imports(origin, seal, pairs))
     if before is not None:
-        changes = guard(before, observed, outputs, metadata)
+        def check_phase_imports(pairs):
+            for name, pair in pairs.items():
+                require(changes.get(name) == pair, f'Unexpected editor write {name} {pair}')
+
+        changes = guard(before, observed, outputs, metadata, review_imports=check_phase_imports)
     elif not warm and origin != root:
         require(not changes, 'Changed inputs before private import')
     require(source_rights.registered_source(origin) == seal, 'Changed kit source registration')

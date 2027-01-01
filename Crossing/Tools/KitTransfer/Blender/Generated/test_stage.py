@@ -1,4 +1,5 @@
 """Check the generated mesh probe and its compiler inputs without starting Unity."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -67,14 +68,18 @@ class GeneratedImport(unittest.TestCase):
     # Exercise private writes with small files. The shared rights fixture pins the
     # original product, while the actual Editor and clean mesh reader own byte parity.
     def setUp(self):
-        from test_transfer import fixture_source
+        from test_transfer import fixture_import_policy, fixture_source
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.source=self.root/'source'
         self.source.mkdir(mode=0o700)
-        self.setting=next(k for k in stage.kit_editor.IMPORTS if k.endswith('.asset'))
+        self.setting=next(k for k in stage.kit_editor.workspace.EDITOR_IMPORT_WRITES if k.endswith('.asset'))
+        self.unchanged_setting, = stage.workspace.EDITOR_IMPORT_WRITES - {self.setting}
         original=self.source/self.setting
         original.parent.mkdir(parents=True)
         original.write_bytes(b'sealed settings')
+        unchanged=self.source/self.unchanged_setting
+        unchanged.parent.mkdir(parents=True)
+        unchanged.write_bytes(b'unchanged settings')
         self.generated=self.source/Path(stage.BUILDER).parent
         self.generated.mkdir(parents=True)
         for book in stage.BOOKS:
@@ -82,14 +87,18 @@ class GeneratedImport(unittest.TestCase):
         for path in stage.EXPORT_SCRIPTS.values():
             shutil.copyfile(stage.ROOT/path,self.source/path)
         fixture_source(self,'fixture','example')
+        self.imported=b'imported'
+        pair=stage.sha(original),hashlib.sha256(self.imported).hexdigest()
+        _, _, self.committed=fixture_import_policy(self,{self.setting:pair})
         self.seal=stage.source_rights.registered_source(self.source)
         self.folder=self.root/'native'
         self.folder.mkdir(mode=0o700)
         self.job=self.folder/'editor'
-        for name,data in ((self.setting,original.read_bytes()),(stage.PROBE,b'probe')):
-            (self.job/name).parent.mkdir(parents=True)
+        for name,data in ((self.setting,original.read_bytes()),(self.unchanged_setting,unchanged.read_bytes()),
+                          (stage.PROBE,b'probe')):
+            (self.job/name).parent.mkdir(parents=True,exist_ok=True)
             (self.job/name).write_bytes(data)
-        self.initial={name:stage.sha(self.job/name) for name in (self.setting,stage.PROBE)}
+        self.initial={name:stage.sha(self.job/name) for name in (self.setting,self.unchanged_setting,stage.PROBE)}
         self.meta=stage.PROBE+'.meta'
 
     def inspect(self,**options):
@@ -98,18 +107,16 @@ class GeneratedImport(unittest.TestCase):
     def test_exact_import_only_after_admission(self):
         self.assertEqual(self.inspect(),self.initial)
         setting=self.job/self.setting
-        setting.write_bytes(b'imported')
-        pair=self.initial[self.setting],stage.sha(setting)
-        with patch.dict(stage.kit_editor.IMPORTS,{self.setting:pair}):
-            with self.assertRaisesRegex(ValueError,'before generated import'):
-                self.inspect()
-            with self.assertRaisesRegex(ValueError,'Missing generated'):
-                self.inspect(imported=True)
-            (self.job/self.meta).write_bytes(b'probe metadata')
-            self.assertEqual(self.inspect(imported=True)[self.setting],pair[1])
-            setting.write_bytes(b'unreviewed')
-            with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
-                self.inspect(imported=True)
+        setting.write_bytes(self.imported)
+        with self.assertRaisesRegex(ValueError,'before generated import'):
+            self.inspect()
+        with self.assertRaisesRegex(ValueError,'Missing generated'):
+            self.inspect(imported=True)
+        (self.job/self.meta).write_bytes(b'probe metadata')
+        self.assertEqual(self.inspect(imported=True)[self.setting],stage.sha(setting))
+        setting.write_bytes(b'unreviewed')
+        with self.assertRaisesRegex(ValueError,'Unreviewed Editor import'):
+            self.inspect(imported=True)
         with self.assertRaisesRegex(ValueError,'registration'):
             stage.inspect_job(self.source,dict(self.seal,owner='wrong'),self.job,self.initial)
         with self.assertRaisesRegex(ValueError,'private path'):
@@ -119,40 +126,91 @@ class GeneratedImport(unittest.TestCase):
         clean=self.root/'clean'/'editor'
         clean.parent.mkdir(mode=0o700)
         shutil.copytree(self.job,clean)
+        (self.job/self.setting).write_bytes(self.imported)
         (self.job/self.meta).write_bytes(b'probe metadata')
         (self.job/stage.HANDOFF).mkdir(parents=True)
         for name in stage.HANDOFF_FILES:
             (self.job/name).write_text(name)
         observed=self.inspect(imported=True,create_native=True)
         handoff={p:observed[p] for p in stage.HANDOFF_FILES}
-        producer=dict(adapter='stage',probe='builder',versions={'editor':'current'})
-        proof=dict(**producer,blender='export',source=self.initial,sourceSeal=self.registration,reopened=False,handoff=handoff,
+        files = {Path(path).relative_to(stage.ROOT).as_posix():stage.sha(Path(path)) for path in (
+            stage.__file__,stage.kit_editor.__file__,stage.source_rights.__file__,stage.background.__file__,
+            stage.portable.__file__,stage.contract.__file__,stage.toolchain.__file__,*stage.isolation.SOURCES)}
+        adapter = stage.adapter_identity(dict(files=files))
+        for key in files:
+            with self.subTest(reader=key), self.assertRaisesRegex(ValueError,'Unbound generated shape reader'):
+                stage.adapter_identity(dict(files=files | {key:'0'*64}))
+        producer=dict(adapter=adapter,probe='builder',versions={'editor':'current'})
+        proof=dict(**producer,blender='export',source=self.initial,sourceSeal=self.registration,reopened=False,
+                   imports=stage.import_pairs(self.initial,observed),handoff=handoff,
                    native={k:observed[p] for k,p in stage.NATIVE.items()})
-        (self.folder/'receipt.json').write_text(json.dumps(proof))
-        for stamp,identity in ((self.registration,'other'),('wrong','export')):
-            with self.assertRaisesRegex(ValueError,'Different or incomplete'):
-                stage.bring_native(self.folder,clean,identity,self.initial,stamp,**producer)
-        for key in producer:
-            with self.subTest(stale=key), self.assertRaisesRegex(ValueError,'Different or incomplete'):
-                stage.bring_native(self.folder,clean,'export',self.initial,self.registration,**(producer|{key:'stale'}))
-        staged=stage.bring_native(self.folder,clean,'export',self.initial,self.registration,**producer)
-        self.assertEqual(staged,handoff)
-        before=self.initial|staged
-        stage.inspect_job(self.source,self.seal,clean,before)
-        (clean/self.meta).write_bytes(b'new probe metadata')
-        stage.inspect_job(self.source,self.seal,clean,before,imported=True)
+        receipt=self.folder/'receipt.json'
+        receipt.write_text(json.dumps(proof))
         name=stage.NATIVE['Bridge-Sill']
-        (clean/name).write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
-            stage.inspect_job(self.source,self.seal,clean,before,imported=True)
         extra=self.job/stage.HANDOFF/'extra.asset'
         extra.write_bytes(b'extra')
         with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
             self.inspect(imported=True,create_native=True)
         extra.unlink()
-        (self.job/(name+'.meta')).unlink()
+        metadata=self.job/(name+'.meta')
+        retained_metadata=metadata.read_bytes()
+        metadata.unlink()
         with self.assertRaisesRegex(ValueError,'Missing generated'):
             self.inspect(imported=True,create_native=True)
+        metadata.write_bytes(retained_metadata)
+
+        # Retire fixture inputs unrelated to the handoff, leaving only the
+        # imported settings and native files and their corresponding receipt.
+        (self.job/stage.PROBE).unlink()
+        (self.job/self.meta).unlink()
+        self.assertEqual({p.relative_to(self.folder).as_posix() for p in self.folder.rglob('*') if p.is_file()},
+                         {'receipt.json'} | {'editor/'+path for path in
+                                            stage.HANDOFF_FILES | stage.workspace.EDITOR_IMPORT_WRITES})
+
+        def reopen(stamp, identity, details):
+            return stage.bring_native(self.folder,clean,identity,self.initial,stamp,
+                                      base=self.source,seal=self.seal,**details)
+
+        for stamp,identity in ((self.registration,'other'),('wrong','export')):
+            with self.assertRaisesRegex(ValueError,'Different or incomplete'):
+                reopen(stamp,identity,producer)
+        for key in producer:
+            with self.subTest(stale=key), self.assertRaisesRegex(ValueError,'Different or incomplete'):
+                reopen(self.registration,'export',producer|{key:'stale'})
+        setting=self.job/self.setting
+        setting.write_bytes(b'changed after export')
+        with self.assertRaisesRegex(ValueError,'Changed prior generated Editor imports'):
+            reopen(self.registration,'export',producer)
+        setting.write_bytes(self.imported)
+        unchanged=self.job/self.unchanged_setting
+        unchanged_data=unchanged.read_bytes()
+        unchanged.unlink()
+        with self.assertRaises(FileNotFoundError) as missing:
+            reopen(self.registration,'export',producer)
+        self.assertEqual(Path(missing.exception.filename),unchanged)
+        unchanged.write_bytes(unchanged_data)
+        receipt.write_text(json.dumps(proof | {'imports':{}}))
+        with self.assertRaisesRegex(ValueError,'Changed prior generated Editor imports'):
+            reopen(self.registration,'export',producer)
+        receipt.write_text(json.dumps(proof | {'imports':{self.setting:[self.initial[self.setting],'0'*64]}}))
+        with self.assertRaisesRegex(ValueError,'Changed prior generated Editor imports'):
+            reopen(self.registration,'export',producer)
+        receipt.write_text(json.dumps(proof))
+        self.committed.side_effect = lambda _, path, current: (
+            (stage.ROOT/path).read_bytes() if current else self.committed.return_value)
+        with self.assertRaisesRegex(ValueError,'Unreviewed Editor import'):
+            reopen(self.registration,'export',producer)
+        self.committed.side_effect = None
+        self.assertFalse((clean/stage.HANDOFF).exists())
+        staged=reopen(self.registration,'export',producer)
+        self.assertEqual(staged,handoff)
+        before=self.initial|staged
+        stage.inspect_job(self.source,self.seal,clean,before)
+        (clean/self.meta).write_bytes(b'new probe metadata')
+        stage.inspect_job(self.source,self.seal,clean,before,imported=True)
+        (clean/name).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
+            stage.inspect_job(self.source,self.seal,clean,before,imported=True)
 
     def test_output_containment_before_any_write_or_launch(self):
         # Both modes share the same boundary, including unsealed recovery inputs.

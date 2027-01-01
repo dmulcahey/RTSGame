@@ -118,6 +118,20 @@ class Ownership(unittest.TestCase):
                           dict(list(accepted.items())[:-1])):
                 with self.assertRaisesRegex(ValueError, 'Unreviewed Editor import writes'):
                     ws._require_import_case(reviewed, case['projectVersion'], wrong, engine=case['engine'])
+        # A warm authoring comparison may see a subset, but it cannot
+        # assemble an apparent match from two distinct reviewed imports.
+        first, second = keys
+        project = digest(version)
+        one_write = {first: pairs[first]}
+        ws._require_import_case(imports, project, one_write, engine=engine, partial=True)
+        split = dict(imports, editorTests={name: dict(engine=engine, projectVersion=project,
+                     changes={key: pairs[key]}) for name, key in zip(('first', 'second'), keys)})
+        for policy, stamp, changed, writer in (
+                (split, project, pairs, engine), (imports, project, {}, engine),
+                (imports, project, {second: pairs[second][::-1]}, engine),
+                (imports, digest(after), one_write, engine), (imports, project, one_write, engine+'x')):
+            with self.assertRaisesRegex(ValueError, 'Unreviewed Editor import writes'):
+                ws._require_import_case(policy, stamp, changed, engine=writer, partial=True)
         for fault in (None, 'alternate-writer', 'engine', 'changed', 'partial', 'extra', 'extra-file', 'evidence',
                       'revoked', 'failed', 'abandoned', 'later-editor'):
             with self.subTest(fault=fault):

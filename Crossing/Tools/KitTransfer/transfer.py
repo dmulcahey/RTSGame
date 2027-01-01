@@ -297,6 +297,12 @@ def request(args, seal, slots=None):
         adapters.append(Path(background.__file__))
     files,scope = dependencies(args.copy,family,seal)
     edits = changes(family,args.allow,root=args.copy)
+    if not args.exchange or edits:
+        # Only the path which runs the Editor consumes the import policy.
+        adapters.append(Path(workspace.__file__))
+        for key in (workspace.STAGE_IMPORTS, workspace.PROJECT_VERSION):
+            if key in seal['files']:
+                files[key] = seal['files'][key]
     if slots:
         require(slots.added and slots.added <= edits.keys(), 'Every new slot requires a changed exchange')
         registration['slots'] = dict(slots.changes)

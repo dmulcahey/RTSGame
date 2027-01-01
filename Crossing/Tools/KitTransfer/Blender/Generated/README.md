@@ -62,7 +62,12 @@ readback=("$base" --owner "$owner" --assemblies "${assemblies:?}" --read "$run/e
 
 For unchanged masters omit the book overlay, its plan command and all `--edit` flags. To inspect just an unchanged Verge, use `"$P" -B "$runner/$G/blend.py" export "$base/$G" --book Verge --out "$run/inspect"`. Each transfer requires a full export.
 
-Keep `export/{result.json,receipt.json,meshes}` together with `native/receipt.json` and `native/editor/Crossing/Assets/Editor/GeneratedHandoff` plus its metadata through clean reopen. Check `clean/receipt.json` for the same source seal, Blender receipt digest and native hashes, `reopened: true` and the renderer binding count. Confirm the shoreline check in `clean/editor.log`.
+Until clean reopen succeeds, keep `export/{result.json,receipt.json,meshes}`, `native/receipt.json`, and these files under `native/editor/Crossing/Assets/`.
+
+- Keep `Editor/GeneratedHandoff/` and its `.meta` file.
+- Keep `Settings/UniversalRenderPipelineGlobalSettings.asset` and `Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta`, including unchanged copies. Reopen checks these bytes against the recorded changes and the approved [import policy](../../../dependencies/stage-imports.json).
+
+Check `clean/receipt.json` for the same source seal, Blender receipt digest and native hashes, `reopened: true` and the renderer binding count. Confirm the shoreline check in `clean/editor.log`.
 
 Reject forged, stale or mismatched receipts, undeclared edits and changed sealed inputs. Preserve the first failure, correct the source, then recreate both workspaces and re-export in fresh scratch. [Retain only needed evidence](../../../../../AGENTS.md#project-output-retention) after the last consumer.
 

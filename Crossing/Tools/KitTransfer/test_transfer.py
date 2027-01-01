@@ -1,5 +1,6 @@
 """Guard and CLI tests without engines. Real batch reproduction is documented separately."""
 from contextlib import contextmanager, nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,41 @@ def reseal(case):
     path.chmod(0o600)
     case.registration = t.sha(path)
     return inputs
+
+
+def fixture_import_policy(case, changes=None):
+    workspace = t.workspace
+    version = case.source/workspace.PROJECT_VERSION
+    version.parent.mkdir(parents=True, exist_ok=True)
+    version.write_bytes((t.ROOT/workspace.PROJECT_VERSION).read_bytes())
+    policy_path = case.source/workspace.STAGE_IMPORTS
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    policy = json.loads((t.ROOT/workspace.STAGE_IMPORTS).read_bytes())
+    engine, = [line.split(': ', 1)[1] for line in version.read_text().splitlines()
+               if line.startswith('m_EditorVersionWithRevision: ')]
+    project = t.sha(version)
+    # Include a legitimate earlier case for the same Editor and project.
+    # Its preimages or scope must never select the checkout's control.
+    key = min(workspace.EDITOR_IMPORT_WRITES)
+    other = dict(engine=engine, projectVersion=project,
+                 changes={key: [t.sha(version), hashlib.sha256(b'first import').hexdigest()]})
+    cases = {'fixture-other-source': other, **policy['editorTests']}
+    preimages = {name: t.sha(t.ROOT/name) for name in workspace.EDITOR_IMPORT_WRITES}
+    entries = [entry for entry in cases.values()
+               if entry['engine'] == engine and entry['projectVersion'] == project
+               and {name: pair[0] for name, pair in entry['changes'].items()} == preimages]
+    case.assertTrue(entries, 'Missing reviewed editor import for the checkout settings')
+    entry = min(entries, key=lambda row: json.dumps(row['changes'], sort_keys=True))
+    policy['editorTests'] = cases
+    if changes is not None:
+        cases['fixture-new-import'] = dict(entry, changes=changes)
+    body = json.dumps(policy).encode()
+    policy_path.write_bytes(body)
+    current = case.enterContext(patch.object(workspace, '_committed_import_blob', return_value=body))
+    editor, revision = engine.rstrip(')').split(' (')
+    case.enterContext(patch.object(t.editor, 'resolve',
+                                  return_value={'versions': {'editor': editor, 'revision': revision}}))
+    return reseal(case), entry, current
 
 
 def set_count(source,name,count):
@@ -607,16 +643,35 @@ class Guard(unittest.TestCase):
             t.native_mesh(self.source,key,'Heavy',self.root)
 
     def test_clean_import_starts_at_current_settings_and_rejects_other_writes(self):
-        # A stale input digest blocks every cold transfer. Keep both ends
-        # pinned to the reviewed import when updating the Editor or pipeline.
-        before={key:t.editor.sha(t.ROOT/key) for key in t.editor.IMPORTS}
-        after={key:pair[1] for key,pair in t.editor.IMPORTS.items()}
-        self.assertEqual(t.editor.guard(before,after,set()),t.editor.IMPORTS)
+        for key in t.workspace.EDITOR_IMPORT_WRITES:
+            target = self.source/key
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((t.ROOT/key).read_bytes())
+        _, entry, _ = fixture_import_policy(self)
+        before={key:t.sha(self.source/key) for key in entry['changes']}
+        after={key:pair[1] for key,pair in entry['changes'].items()}
+        alternative = {key:hashlib.sha256(key.encode()).hexdigest() for key in before}
+        fixture_import_policy(self, {key:[value,alternative[key]] for key,value in before.items()})
+        seal = t.workspace.source_rights.registered_source(self.source)
+
+        def review(pairs):
+            t.editor.require_reviewed_imports(self.source, seal, pairs)
+
+        expected = {key:tuple(pair) for key,pair in entry['changes'].items()}
+        self.assertEqual(t.editor.guard(before,after,set(),review_imports=review), expected)
+        self.assertEqual(t.editor.guard(before,alternative,set(),review_imports=review),
+                         {key:(value,alternative[key]) for key,value in before.items()})
+        first, second = sorted(before)
+        with self.assertRaisesRegex(ValueError,'Unreviewed Editor import'):
+            t.editor.guard(before,{first:after[first],second:alternative[second]},set(),review_imports=review)
+        for key in before:
+            self.assertEqual(t.editor.guard(before,before | {key:after[key]},set(),review_imports=review),
+                             {key:expected[key]})
         for key in before:
             for side in (before,after):
                 with self.subTest(key=key), patch.dict(side,{key:'0'*64}):
-                    with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
-                        t.editor.guard(before,after,set())
+                    with self.assertRaisesRegex(ValueError,'Unexpected editor write|Unreviewed Editor import'):
+                        t.editor.guard(before,after,set(),review_imports=review)
 
     def test_reject_unexpected_writes(self):
         for before,after in (({}, {'unlisted':1}),({'protected':1},{}),({'protected':1},{'protected':2})):
@@ -636,28 +691,33 @@ class Guard(unittest.TestCase):
     def test_private_first_import_cannot_approve_packaged_content(self):
         # Exercise real reads of a temporary settings pair. The production
         # import pairs are checked separately against the current checkout.
-        key = next(k for k in t.editor.IMPORTS if k.endswith('.asset'))
+        key = next(k for k in t.workspace.EDITOR_IMPORT_WRITES if k.endswith('.asset'))
         value = self.source/key
         value.parent.mkdir(parents=True)
         value.write_bytes(b'fixture settings')
-        original = reseal(self)
-        value.write_bytes(b'fixture import')
-        pair = original[key],t.sha(value)
-        with patch.dict(t.editor.IMPORTS,{key:pair}):
-            observed, changed = t.editor.inspect_editor(self.source,self.source)
-            self.assertEqual(changed,{key:pair})
-            self.assertEqual(observed,original|{key:pair[1]})
-            with self.assertRaisesRegex(ValueError,'Only reviewed import'):
-                t.editor.inspect_editor(self.source,self.source,outputs={key})
-            with self.assertRaisesRegex(ValueError,'reviewed product'):
-                t.workspace.files(self.source)
-            with self.assertRaisesRegex(ValueError,'packaged product'):
-                t.workspace.source_rights.require_products(observed)
-            with self.assertRaisesRegex(ValueError,'reviewed product'):
-                t.workspace.source_rights.check_exports([(key,pair[1],value)])
-            value.write_bytes(b'foreign')
-            with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
-                t.editor.inspect_editor(self.source,self.source)
+        imported = b'fixture import'
+        pair = t.sha(value), hashlib.sha256(imported).hexdigest()
+        original, _, committed = fixture_import_policy(self, {key:pair})
+        value.write_bytes(imported)
+        observed, changed = t.editor.inspect_editor(self.source,self.source)
+        self.assertEqual(changed,{key:pair})
+        self.assertEqual(observed,original|{key:pair[1]})
+        committed.side_effect = lambda _, path, current: (
+            (t.ROOT/path).read_bytes() if current else committed.return_value)
+        with self.assertRaisesRegex(ValueError,'Unreviewed Editor import'):
+            t.editor.inspect_editor(self.source,self.source)
+        with self.assertRaisesRegex(ValueError,'Only reviewed import'):
+            t.editor.inspect_editor(self.source,self.source,outputs={key})
+        with self.assertRaisesRegex(ValueError,'reviewed product'):
+            t.workspace.files(self.source)
+        with self.assertRaisesRegex(ValueError,'packaged product'):
+            t.workspace.source_rights.require_products(observed)
+        with self.assertRaisesRegex(ValueError,'reviewed product'):
+            t.workspace.source_rights.check_exports([(key,pair[1],value)])
+        committed.side_effect = None
+        value.write_bytes(b'foreign')
+        with self.assertRaisesRegex(ValueError,'Unreviewed Editor import'):
+            t.editor.inspect_editor(self.source,self.source)
 
     def test_required_non_shape_change_and_reopen(self):
         self.mock_engines()
@@ -940,13 +1000,21 @@ class MasterExchange(unittest.TestCase):
         return ['--master',str(changed),'--allow',self.key+'=color']
 
     def test_noop_is_engine_free_and_recoverable(self):
+        # Give the checkout a real policy source. A no-op never consults it.
+        policy = self.source/t.workspace.STAGE_IMPORTS
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_bytes((t.ROOT/t.workspace.STAGE_IMPORTS).read_bytes())
+        reseal(self)
         with patch.object(t.editor,'batch',side_effect=AssertionError('unexpected engine')):
             plan = self.invoke('inspect')
             self.assertTrue(plan['unchanged'])
             exported = self.invoke('export','--expect',plan['request'])
             ready = self.case/'ready'
             self.assertFalse(list((ready/'payload').iterdir()))
-            self.assertEqual(t.read(ready/'receipt.json')['export'],dict(engine='none',unchanged=True))
+            result = t.read(ready/'receipt.json')
+            self.assertEqual(result['export'],dict(engine='none',unchanged=True))
+            self.assertNotIn(t.workspace.STAGE_IMPORTS, result['request']['dependencies'])
+            self.assertNotIn('workspace.py', result['request']['adapter'])
             self.assertEqual('already complete',self.invoke('recover','--expect',plan['request'],
                     '--receipt',exported['receipt'],exchange=ready/'exchange')['status'])
 

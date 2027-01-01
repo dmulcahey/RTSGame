@@ -818,7 +818,7 @@ def _committed_stage_imports(root, seal, actual, *, current=False):
     return json.loads(data, object_pairs_hook=unique)
 
 
-def _require_import_case(imports, version, pairs, *, engine=None):
+def _require_import_case(imports, version, pairs, *, engine=None, partial=False):
     require(isinstance(imports, dict) and imports.keys() in
             ({'schema', 'cases'}, {'schema', 'cases', 'editorTests'})
             and type(imports['schema']) is int and imports['schema'] == 1
@@ -843,6 +843,13 @@ def _require_import_case(imports, version, pairs, *, engine=None):
         require(signature not in approved, 'Duplicate Stage import case')
         approved.add(signature)
     signature = engine, version, tuple(sorted((key, *pair) for key, pair in pairs.items()))
+    # A warm authoring pass can leave some reviewed files untouched. Every
+    # change must still belong to one case on the same engine and project.
+    if partial:
+        require(engine is not None and partial is True and pairs and any(
+            signature[:2] == candidate[:2] and set(signature[2]).issubset(candidate[2])
+            for candidate in approved), 'Unreviewed Editor import writes')
+        return
     require(signature in approved, 'Unreviewed Editor import writes' if engine is not None
             else 'Unreviewed Stage import writes')
 
@@ -851,7 +858,7 @@ def _require_stage_import(imports, version, pairs):
     _require_import_case(imports, version, pairs)
 
 
-def require_editor_import(root, seal, actual, changes, engine):
+def require_editor_import(root, seal, actual, changes, engine, *, partial=False):
     version = seal['files'].get(PROJECT_VERSION)
     require(isinstance(engine, str) and engine and is_digest(version)
             and actual.get(PROJECT_VERSION) == version, 'Changed Editor project version or engine')
@@ -859,7 +866,7 @@ def require_editor_import(root, seal, actual, changes, engine):
     pairs = {key: [seal['files'][key], value] for key, value in changes.items()}
     for current in (False, True):
         imports = _committed_stage_imports(root, seal, actual, current=current)
-        _require_import_case(imports, version, pairs, engine=engine)
+        _require_import_case(imports, version, pairs, engine=engine, partial=partial)
 
 
 def restore_editor_import(root, seal, engine):

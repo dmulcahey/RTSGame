@@ -15,12 +15,14 @@ TOOLS = HERE.parents[2]
 ROOT = TOOLS.parents[1]
 sys.path[:0] = map(str, (HERE.parent, TOOLS, TOOLS/'KitTransfer', ROOT/'benchmark'))
 import background
+import contract
 import isolation
 import kit_editor
 import portable
 import toolchain
+import workspace
 from workspace import PLUGIN, SEAL, input_path, is_digest, lease, require, sha, source_entries, source_rights, unique, verify
-from contract import BINDINGS, BOOKS, KEYS, chunks, digest, read_group
+from contract import BINDINGS, BOOKS, KEYS, chunks, digest, encoded, read_group
 
 BUILDER='Crossing/Tools/KitTransfer/Blender/Generated/GeneratedShapes.cs'
 EXPORT_SCRIPTS={p.name:p.relative_to(ROOT).as_posix() for p in
@@ -285,7 +287,27 @@ def capture(folder,exchange_dir):
     return outputs,bindings
 
 
-def bring_native(previous,job,identity,initial,source_seal,*,adapter,probe,versions):
+def adapter_identity(seal):
+    readers = {}
+    # Bind the adapters loaded in the controller. Run the separate compiler
+    # from the verified source so its imports resolve in the same lease.
+    for module_path in (__file__, kit_editor.__file__, source_rights.__file__, background.__file__,
+                        portable.__file__, contract.__file__, toolchain.__file__, *isolation.SOURCES):
+        path = Path(module_path)
+        require(path.is_relative_to(ROOT), 'Generated shape reader is outside the controller')
+        key = path.relative_to(ROOT).as_posix()
+        actual = sha(input_path(ROOT,key))
+        require(seal['files'].get(key) == actual, 'Unbound generated shape reader: ' + key)
+        readers[key] = actual
+    return digest(encoded(readers).encode())
+
+
+def import_pairs(initial, observed):
+    return {key:[initial[key],observed[key]] for key in workspace.EDITOR_IMPORT_WRITES & initial.keys()
+            if initial[key] != observed[key]}
+
+
+def bring_native(previous,job,identity,initial,source_seal,*,base,seal,adapter,probe,versions):
     private_folder(previous)
     proof=json.loads(input_path(previous,'receipt.json').read_bytes(),object_pairs_hook=unique)
     files=proof['handoff']
@@ -295,6 +317,11 @@ def bring_native(previous,job,identity,initial,source_seal,*,adapter,probe,versi
             and files.keys()==HANDOFF_FILES and proof['native']=={k:files[p] for k,p in NATIVE.items()},
             'Different or incomplete native import')
     source=previous/'editor'
+    imported = import_pairs(initial, {key:sha(input_path(source,key))
+                            for key in workspace.EDITOR_IMPORT_WRITES & initial.keys()})
+    require(proof.get('imports') == imported, 'Changed prior generated Editor imports')
+    if imported:
+        kit_editor.require_reviewed_imports(base,seal,imported)
     require({p.name for p in (source/HANDOFF).iterdir()}=={Path(p).name for p in files if p!=HANDOFF+'.meta'},
             'Unexpected handoff inventory')
     for name,h in files.items():
@@ -319,19 +346,23 @@ def inspect_job(base,seal,job,initial,*,imported=False,create_native=False):
     additions={PROBE+'.meta'} if imported else set()
     if imported and create_native:
         additions.update(HANDOFF_FILES)
-    changes=kit_editor.guard(initial,observed,set(),additions)
+
+    def review_imports(pairs):
+        require(imported,'Changed inputs before generated import')
+        kit_editor.require_reviewed_imports(base,seal,pairs)
+
+    changes=kit_editor.guard(initial,observed,set(),additions,review_imports=review_imports)
     require(imported or not changes,'Changed inputs before generated import')
     require(additions<=changes.keys(),'Missing generated Editor output')
     return observed
 
 
-def execute(base, seal, temp, input_dir, edits, wait, assemblies, reopen):
+def execute(base, seal, temp, input_dir, edits, wait, assemblies, reopen, adapter):
     isolation.preflight('editor')
     identity=exchange(input_dir,edits,base,seal) if input_dir else None
     versions=toolchain.resolve('editor',base/'Crossing')
     job=temp/'editor'
     source_seal=sha(input_path(base,SEAL))
-    adapter=sha(HERE/'stage.py')
     project,extras,instrumented=stage(base,job)
     # Never trust a compiler or an Editor to describe its own input set.
     initial={k:h for k,h in seal['files'].items() if k!=PLUGIN+'.meta' and
@@ -339,11 +370,11 @@ def execute(base, seal, temp, input_dir, edits, wait, assemblies, reopen):
     initial.update({k:seal['files'][k] for k in extras})
     initial.update(instrumented)
     if reopen:
-        initial.update(bring_native(reopen,job,identity,initial,source_seal,adapter=adapter,
+        initial.update(bring_native(reopen,job,identity,initial,source_seal,base=base,seal=seal,adapter=adapter,
                                     probe=seal['files'][BUILDER],versions=versions['versions']))
     inspect_job(base,seal,job,initial)
     with (temp/'compile.log').open('xb') as out:
-        subprocess.run([sys.executable,'-B',TOOLS/'compile.py','--project',project,'--target','editor',
+        subprocess.run([sys.executable,'-B',input_path(base,'Crossing/Tools/compile.py'),'--project',project,'--target','editor',
                         '--assemblies',assemblies,'--output',temp/'compile'],
                        stdout=out,stderr=subprocess.STDOUT,check=True)
     result=temp/'meshes'
@@ -380,6 +411,7 @@ def execute(base, seal, temp, input_dir, edits, wait, assemblies, reopen):
                     'Missing renderer or shoreline checks')
         require(current.splitlines().count(token+str(len(outputs)))==1,'Unexpected returned shape')
     return dict(versions=versions['versions'],adapter=adapter,source=initial,sourceSeal=source_seal,
+        imports=import_pairs(initial,observed),
         edited=edits,blender=identity,native=outputs,
         reopened=bool(reopen),bindings=bindings if reopen else None,
         handoff={p:observed[p] for p in HANDOFF_FILES} if input_dir else {},outputs=captures)
@@ -409,11 +441,12 @@ def main():
     base=args.sealed.resolve(strict=True)
     with lease(base,args.owner) as seal:
         require(source_rights.registered_source(base)==seal,'Unregistered shape source')
+        adapter=adapter_identity(seal)
         verify(base,seal)
         scratch.mkdir(mode=0o700)
-        details=execute(base,seal,scratch,read,args.edit,args.wait,args.assemblies,reopen)
+        details=execute(base,seal,scratch,read,args.edit,args.wait,args.assemblies,reopen,adapter)
         verify(base,seal)
-        require(details['adapter']==sha(HERE/'stage.py'),'Changed generated shape adapter')
+        require(details['adapter']==adapter_identity(seal),'Changed generated shape adapter')
         details.update(revision=seal['revision'],probe=seal['files'][BUILDER])
         require(source_rights.registered_source(base)==seal and sha(input_path(base,SEAL))==details['sourceSeal'],
                 'Changed shape source registration')
