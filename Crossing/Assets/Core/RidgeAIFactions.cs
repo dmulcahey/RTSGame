@@ -228,17 +228,20 @@ namespace Crossing
                         }
                         if (choices.Count>=8) break;
                     }
+                    List<ApproachBid>? detours=null;
+                    var crew=Finalists(hands,CrewHead,Cut).ToArray();
                     foreach (var p in FacilityOrder(shape,choices))
                     {
                         if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y,scale:map.Scale))) continue;
-                        foreach (var hand in hands.Take(3))
+                        foreach (var hand in crew)
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
-                            if (kind==Hull.Depot && !Reaches(hand,new RidgeSite(0,view.Seat,kind,p.X,p.Y,
-                                scale:map.Scale))) continue;
+                            if (kind==Hull.Depot && !DirectBid(hand,new RidgeSite(0,view.Seat,kind,p.X,p.Y,
+                                scale:map.Scale),ref detours)) continue;
                             if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),hand.Id,p.X,p.Y))) return hand;
                         }
                     }
+                    if(detours!=null) return TryDetour(detours,Cut/Math.Max(1,hands.Length-CrewHead),apply);
                     reconsider[kind]=view.Tick+view.Config.Duration(kind);
                     return null;
                 }

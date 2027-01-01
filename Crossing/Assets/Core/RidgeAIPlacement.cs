@@ -552,7 +552,7 @@ namespace Crossing
                         Math.Abs(centre.Y-receiver.Y)>local+reach+lane) return best;
 
                     var starts=new List<(int X,int Y)>(SlotCount);
-                    var doors=new List<(int X,int Y)>(2*SlotCount+RidgeSite.Faces);
+                    var doors=new List<(int X,int Y)>(DeliveryDoors);
                     void Consider((int X,int Y) q) { if(!doors.Contains(q) && Door(q)) doors.Add(q); }
                     for(int i=0;i<SlotCount;i++)
                     {
@@ -953,13 +953,52 @@ namespace Crossing
                     return best;
                 }
 
-                private bool Reaches(Contact crew,RidgeSite site)
+                // A site may have dozens of work faces. Check all direct
+                // approaches before spending a world search on any one of
+                // them. Keep only this decision's authorized chart and bids.
+                private readonly struct ApproachBid
+                {
+                    internal readonly Contact Hand;
+                    internal readonly RidgeSite Lot;
+                    internal readonly (int X,int Y)[] Faces;
+                    internal ApproachBid(Contact hand,RidgeSite lot,(int X,int Y)[] faces)
+                    { Hand=hand; Lot=lot; Faces=faces; }
+                }
+
+                private bool DirectBid(Contact hand,RidgeSite lot,ref List<ApproachBid>? detours)
                 {
                     var map=view.Layout;
-                    bool Reach((int X,int Y) p) => map.Clear(crew.X,crew.Y,p.X,p.Y) ||
-                        FieldRoute(crew.X,crew.Y,p.X,p.Y,map)!=null;
-                    return RidgeSiting.WorkFaces(map,site).Any(Reach) ||
-                        RidgeSiting.InspectionFaces(new RuleQuery(view),map,site).Any(Reach);
+                    var faces=RidgeSiting.WorkFaces(map,lot)
+                        .Concat(RidgeSiting.InspectionFaces(new RuleQuery(view),map,lot)).Distinct().ToArray();
+                    if(faces.Any(p=>RidgeConvoy.Clear(map,Hull.Worker,hand.X,hand.Y,p.X,p.Y))) return true;
+                    if(faces.Length>0) (detours??=new()).Add(new ApproachBid(hand,lot,faces));
+                    return false;
+                }
+
+                // Rotate the crew/lot first, then its faces. A missed or
+                // incomplete quote does not close the lot or reserve stock.
+                private Contact? TryDetour(List<ApproachBid>? detours,int pass,Func<int,Directive,bool> apply)
+                {
+                    if(detours==null) return null;
+                    var bid=detours[pass%detours.Count];
+                    var hand=bid.Hand;
+                    var face=bid.Faces[pass/detours.Count%bid.Faces.Length];
+                    var trip=RidgeConvoy.PlanLeg(null,view.Layout,Hull.Worker,hand.X,hand.Y,face.X,face.Y);
+                    if(trip.Resolution!=Battlefield.RouteResolution.Found) return null;
+                    var lot=bid.Lot;
+                    return apply(view.Seat,new Directive(RidgeSiting.Action(lot.Kind),hand.Id,lot.X,lot.Y)) ? hand : null;
+                }
+
+                // Each pickup contributes at most one page per door.
+                // For a fixed haul page, advance the approach independently
+                // on successive sweeps. Lockstep rotation can miss a side
+                // approach forever when only alternate hauls are legal.
+                private const int DeliveryDoors=2*SlotCount+RidgeSite.Faces;
+                private static (int Haul,int Approach) BidPages(int cut,bool needsHaul)
+                {
+                    if(!needsHaul) return (0,cut);
+                    int page=cut%DeliveryDoors;
+                    return (page,page+cut/DeliveryDoors);
                 }
 
                 private static int Page(int count,int width,int cut)=>
@@ -968,6 +1007,7 @@ namespace Crossing
                 // Keep the best-ranked bids first. One rotating alternative
                 // on each axis covers the remainder, including every pair.
                 // Rebuild from the owner's latest claims and chart every cut.
+                private const int CrewHead=2;
                 private static IEnumerable<T> Finalists<T>(T[] rows,int head,int step)
                 {
                     for(int i=0;i<Math.Min(rows.Length,head);i++) yield return rows[i];
@@ -977,7 +1017,7 @@ namespace Crossing
                 internal Contact? Dispatch(RidgeOpponent memory,Hull kind,(int X,int Y,int Resume,int Node) focus,
                     Contact[] workers, Func<int,Directive,bool> apply)
                 {
-                    const int LotHead=3,CrewHead=2;
+                    const int LotHead=3;
                     var hands=workers.Where(Eligible).OrderBy(c=>c.State==Work.Gather)
                         .ThenBy(c=>Distance(c,focus.X,focus.Y)).ThenBy(c=>c.Id).ToArray();
                     if (hands.Length==0) return null;
@@ -1171,7 +1211,9 @@ namespace Crossing
                     // all three by one on the same cut would skip combinations.
                     int crewCut=Cut/lotCycle;
                     int routeCut=crewCut/Math.Max(1,hands.Length-CrewHead);
+                    var pages=BidPages(routeCut,focus.Node>=0);
                     var crews=Finalists(hands,CrewHead,crewCut).ToArray();
+                    List<ApproachBid>? detours=null;
                     foreach (var point in Finalists(lots,LotHead,Cut))
                     {
                         var proposed=new RidgeSite(0,view.Seat,kind,point.X,point.Y,scale:map.Scale);
@@ -1181,15 +1223,17 @@ namespace Crossing
                             // the proposed footprint cannot justify payment.
                             var chart=RidgeSiting.ForPlacement(view,proposed);
                             chart=chart.WithSites(chart.Structures.Append(proposed).ToArray(),chart.Supports);
-                            double distance=DeliveryLeg(focus.Node,proposed,chart,routeCut,out var service);
+                            double distance=DeliveryLeg(focus.Node,proposed,chart,pages.Haul,out var service);
                             if(service!=Bid.Accepted || point.Short && distance>local) continue;
                         }
                         foreach (var crew in crews)
                         {
-                            if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0 || !Reaches(crew,proposed)) continue;
+                            if (RidgeSiting.Probe(view,crew.Id,kind,point.X,point.Y).Length!=0 ||
+                                !DirectBid(crew,proposed,ref detours)) continue;
                             if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),crew.Id,point.X,point.Y))) return crew;
                         }
                     }
+                    if(TryDetour(detours,pages.Approach,apply) is Contact builder) return builder;
                     // A suitable ore seam can have no permissible frontage.
                     // Use the same paid, owner-visible industrial siting search
                     // around the working HQ rather than repeatedly bidding for

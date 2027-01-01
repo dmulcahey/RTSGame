@@ -240,6 +240,16 @@ namespace Crossing
                     label + " hidden deployment affected the decision");
                 ++pairs;
             }
+            // With works disabled the first compact Custodian district
+            // has no direct depot approach. It used to exhaust the decision
+            // on one crew before giving the other occupants a turn.
+            bool detached=!fs && seat==0;
+            if(detached)
+            {
+                Pair(2,500,0,"worksEnabled",0);
+                Require(comparison is { A:0 },"Missing the detached depot decision");
+                comparison=null;
+            }
             foreach (int style in new[] { 0, 1, 2 }) Pair(style, 220, 1);
             Pair(1, 500, 1);
             Pair(2, 500, 2);
@@ -251,7 +261,7 @@ namespace Crossing
                 Pair(2, 500, 1, "worksPrime", RidgeConfig.Standard.WorksStock);
             }
             else Pair(2, 500, 1, "worksBuildPrice", 600);
-            Require(pairs==(fs ? 9 : 7),$"Incomplete private opening comparisons for {seat} {faction}");
+            Require(pairs==(fs ? 9 : detached ? 8 : 7),$"Incomplete private opening comparisons for {seat} {faction}");
             Console.WriteLine($"PASS seat {seat} {faction} industrial openings, {pairs} private deployment pairs, funded choice and fallback");
         }
     }

@@ -91,6 +91,17 @@ namespace Crossing
                 // fit a normal rotated depot, including the occupied opening.
                 internal bool CompareService()
                 {
+                    // Only the first of two haul pages admits a delivery.
+                    // Both the second crew and its third face must still
+                    // receive a turn while that same haul is admissible.
+                    var seen=new HashSet<(int Crew,int Face)>();
+                    for(int cut=0;cut<6*(SlotCount*2+RidgeSite.Faces);cut++)
+                    {
+                        var (haul,approach)=BidPages(cut,true);
+                        if(Page(SlotCount+1,SlotCount,haul)==0)
+                            seen.Add((approach%2,approach/2%3));
+                    }
+                    if(seen.Count!=6) throw new Exception("Haul paging lost a construction approach");
                     var map=view.Layout;
                     int node=HomeNode(view.HomePad);
                     if(!view.KnownSeam(node) || !seams.Contains(node))
