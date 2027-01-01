@@ -371,6 +371,9 @@ namespace Crossing
                 throw new InvalidOperationException("Missing open or obstructed survey crossings");
         }
 
+        internal static bool ClosedLoadingPocket(RidgeMap map,(int X,int Y) from,(int X,int Y) to) =>
+            TerrainPocket(map,from.X,from.Y,to.X,to.Y,map.Scale.Wall(Hull.Worker));
+
         // Occupied loading row. Both ends fit but the selected worker
         // cannot get to the loading row across the relief saddle.
         internal static void CheckLoadingBasin(RidgeMap map,(int X,int Y) from,(int X,int Y) face)

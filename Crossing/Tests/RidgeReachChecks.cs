@@ -97,7 +97,7 @@ namespace Crossing
             yield return ReachOrdersFirst;
             yield return ReachOrdersSecond;
             yield return WatchParity;
-            yield return FrontierArea;
+            foreach(var block in FrontierAreaBlocks()) yield return block;
             yield return FrontierRoutes;
             yield return WatchPressure;
             yield return TrailChecks;
