@@ -2621,8 +2621,14 @@ namespace Crossing
             // after the first volley. Exercise ordinary workload admission
             // and all AI inputs from the archived pre-decision opening.
             const int crossfireSeats=RidgeCapacity.Participants, mixed=2*RidgeCandidateKernel.Width*crossfireSeats;
-            var source=ActiveRoster(mixed,crossfireSeats,CrossfireTicks,crossfire:true).Encode();
-            var crossfireWorkload=RidgeWatchWorkload.Read(source,mixed,crossfireSeats,CrossfireTicks);
+            var (history,source,terrain)=Scenario.Situation.ReadHostInput(OrderBatchesRecipe);
+            CheckCrossfire(history,terrain);
+            var changed=(byte[])source.Clone();
+            changed[^1]^=1;
+            RejectRecording(()=>RidgeWatchWorkload.ReadVerifiedFixture(history,changed,terrain,
+                mixed,crossfireSeats,CrossfireTicks),"changed crossfire bytes with a verified journal");
+            var crossfireWorkload=RidgeWatchWorkload.ReadVerifiedFixture(history,source,terrain,
+                mixed,crossfireSeats,CrossfireTicks);
             var live=crossfireWorkload.Open(out var capture);
             using(capture)
             {

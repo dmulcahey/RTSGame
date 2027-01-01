@@ -535,6 +535,7 @@ namespace Crossing
     public sealed class RidgeWatchWorkload
     {
         private readonly RecordedMatch source;
+        private readonly RidgeMap? openingTerrain;
         private readonly Dictionary<int,(int X,int Y)> opening = new();
         private readonly long openingSerial;
         // The stress control splits the remainder by seat order. A declared
@@ -623,16 +624,33 @@ namespace Crossing
         // The reference writer can consume the fully verified cursor directly.
         internal RidgeWatchWorkload(byte[] bytes,int active,int participants,int ticks,out Duel end,
             bool movement=false,Action<Duel,int>? observe=null,int[]? shares=null)
+            : this(null,null,bytes,active,participants,ticks,out end,movement,observe,shares) { }
+
+#if CROSSING_CHECKS
+        // The saved-situation reader already verified this exact archive. Bind
+        // the bytes again and let each cursor validate the same private ground.
+        internal static RidgeWatchWorkload ReadVerifiedFixture(RecordedMatch verified,byte[] bytes,
+            RidgeMap terrain,int active,int participants,int ticks)
+        {
+            Check(verified.Encode().AsSpan().SequenceEqual(bytes),"Workload archive differs from its verified fixture.");
+            return new RidgeWatchWorkload(verified,terrain.DepositGround(),bytes,active,participants,ticks,out _);
+        }
+#endif
+
+        private RidgeWatchWorkload(RecordedMatch? verified,RidgeMap? openingTerrain,byte[] bytes,
+            int active,int participants,int ticks,out Duel end,bool movement=false,Action<Duel,int>? observe=null,
+            int[]? shares=null)
         {
             Check(active>0 && (participants==RidgeCapacity.PairedSeats || participants==RidgeCapacity.Participants)
                 && ticks>0,"Missing or invalid workload counts.");
-            source=RecordedMatch.Read(bytes);
+            source=verified??RecordedMatch.Read(bytes);
+            this.openingTerrain=openingTerrain;
             Check(Staged && StartTick==1 && source.Marks[0].Applied==0 &&
                 EndTick-StartTick==ticks,"Expected a complete staged Watch cut from tick one.");
             Seed=source.Seed ?? throw new InvalidDataException("Missing workload seed.");
             // The default fork already includes that tick's orders. Verification
             // and live execution both start before the first order or decision.
-            var cursor=source.Open(StartTick,0);
+            var cursor=source.Timeline.Open(source.Timeline.At(StartTick,0),openingTerrain);
             var game=cursor.Game;
             SeatCount=game.SeatCount;
             Paired=game.Participants.Paired;
@@ -722,7 +740,7 @@ namespace Crossing
 
         public RidgeWatch Open(out MatchRecording journal)
         {
-            var game=source.Fork(StartTick,0);
+            var game=source.Timeline.Open(source.Timeline.At(StartTick,0),openingTerrain).VerifiedGame;
             game.StartWatchActivity();
             var watch=Players>0 ? RidgeWatch.MovementControl(game,source.Timeline) : new RidgeWatch(game);
             watch.LiveStop=EndTick;

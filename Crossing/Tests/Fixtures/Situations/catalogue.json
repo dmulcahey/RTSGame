@@ -6,6 +6,9 @@
     "ACTION_QUERY.GatherWhileCarrying.Seat1": [
       "action-query-courier-1"
     ],
+    "ACTIVE_ROSTER.PackedCrossfire": [
+      "engagement-order-batches"
+    ],
     "BOARD_LIBRARY.carrying.C.exits": [
       "carrying-exits-compact"
     ],
