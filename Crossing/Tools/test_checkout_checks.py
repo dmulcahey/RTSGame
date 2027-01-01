@@ -360,10 +360,18 @@ class Dispatch(unittest.TestCase):
             return name, dict(Board=f"{(survey ^ (survey >> 32)) & 0xffffffff:08X}",
                               Survey=survey, **facts)
 
-        def verify(case, rows, prose="", *, source=None):
+        def verify(case, rows, prose="", *, source=None, footer=""):
             selector = "COAST_OPENING." + case
             self.write_probe(log, selector, rows, prose, source="COAST_OPENING." + (source or case))
+            if footer:
+                with log.open("a") as output:
+                    output.write(footer)
             return checkout.require_case_result(log, selector)
+
+        def assertion_identity():
+            assertions = []
+            evidence, _, _ = checkout.scenario.case_log(log, assertions=assertions)
+            return evidence["pass_lines"], assertions
 
         def altered(observation, **changes):
             name, facts = observation
@@ -460,12 +468,23 @@ class Dispatch(unittest.TestCase):
         for case, rows in cases.items():
             with self.subTest(case=case):
                 verify(case, rows)
-                verify(case, rows, "PASS entirely rewritten prose\n")
+                expected_identity = assertion_identity()
+                verify(case, rows, "PASS entirely rewritten prose\n", footer="PASS rewritten footer\n")
+                self.assertEqual(assertion_identity(), expected_identity)
                 for bad in (rows[1:], (*rows, rows[-1]), (("wrong-name", rows[0][1]), *rows[1:])):
                     with self.assertRaises(ValueError):
-                        verify(case, bad, "PASS family execution\n")
+                        verify(case, bad, "PASS family execution\n", footer="PASS all requested checks\n")
                 with self.assertRaises(ValueError):
                     verify(case, rows, source="OtherCase")
+        legacy = "PASS legacy witness\nFAMILY LEGACY.Unmigrated passed elapsed_us=0\n"
+        verify("CoveredRegion", covered_regions)
+        typed = log.read_text()
+        count, expected_typed = assertion_identity()
+        self.assertEqual(count, 1)
+        log.write_text(legacy + typed + "PASS summary after typed result\n")
+        self.assertEqual(assertion_identity(), (2, ["PASS legacy witness", *expected_typed]))
+        log.write_text(typed + legacy)
+        self.assertEqual(assertion_identity(), (2, [*expected_typed, "PASS legacy witness"]))
         verify("AlternateFerryPickup", (hidden_loss, uninterrupted))
         equivalent_regions = [dict(regions[0], Covered=6), *regions[1:]]
         verify("CoveredRegion", (altered(covered_regions[0], Regions=equivalent_regions), *covered_regions[1:]))

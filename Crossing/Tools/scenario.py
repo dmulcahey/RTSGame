@@ -2817,10 +2817,10 @@ def assertion_results(metrics, observations, diagnostics, boundaries, claims=Non
         if claims is not None:
             claims[provider] = claim
         results.append(fingerprint((provider, facts)))
-        # Direct tests have no timing family boundary. Their diagnostics
-        # are not assertion counts or input to serial/parallel equivalence.
-        first = len(diagnostics)
-    results.extend(diagnostics[first:])
+    elif not boundaries or not observed_case(boundaries[-1][0]):
+        # Legacy paths still use prose witnesses. Once the final family
+        # has a typed result, trailing prose has no assertion owner.
+        results.extend(diagnostics[first:])
     return results
 
 
