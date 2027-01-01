@@ -138,6 +138,38 @@ namespace Crossing
             return true;
         }
 
+        private static List<(int X,int Y)>? KnownSlipSources(RidgeMap chart,RidgeConfig rules,
+            int seat,ShoreSite site,Func<int,bool> hasStock)
+        {
+            List<(int X,int Y)>? sources=null;
+            var mouth=site.Exit;
+            for(int node=chart.DrySites;node<chart.SiteTotal;node++)
+            {
+                if(!chart.Active(rules,node) || !chart.TrySite(node,out var source) ||
+                    !RidgeFleet.InApproach(site,source.X,source.Y) || !hasStock(node)) continue;
+                // A surveyed deposit can still be covered by a completed
+                // pier. Only a usable direct service leg reserves parking.
+                if(!RidgeFleet.Navigable(chart,source.X,source.Y,seat) ||
+                    !RidgeFleet.Clear(chart,seat,mouth.X,mouth.Y,source.X,source.Y)) continue;
+                (sources??=new()).Add((source.X,source.Y));
+            }
+            return sources;
+        }
+
+        private static bool BlocksSlipService(ShoreSite site,(int X,int Y) stop,double x,double y)
+        {
+            var mouth=site.Exit;
+            return RidgeFleet.Obstructs(stop.X,stop.Y,mouth.X,mouth.Y,x,y,site.Marine.Separation);
+        }
+
+        private static bool KeepsSlipSourcesClear(ShoreSite site,(int X,int Y) stop,List<(int X,int Y)>? sources)
+        {
+            if(sources==null) return true;
+            foreach(var source in sources)
+                if(BlocksSlipService(site,stop,source.X,source.Y)) return false;
+            return true;
+        }
+
         // Check before consuming the ticket. Reuse the same test for a
         // collector clearing its berth after the last receipt. Only friendly
         // plans and currently visible bodies can influence the departure.
@@ -157,6 +189,9 @@ namespace Crossing
                 goal=(owner.RallyX,owner.RallyY);
                 return RidgeFleet.Plan(map,b.X,b.Y,goal.X,goal.Y,seat,game:this)!=null;
             }
+            // A Skimmer that yielded to this launch may temporarily have
+            // no task. Its disclosed working approach stays open.
+            var sources=KnownSlipSources(map,Config,seat,site,node=>ReportedSeam(seat,node,false,false,out _)>0);
             bool Free((int X,int Y) p)
             {
                 if(!RidgeFleet.Clear(map,seat,b.X,b.Y,p.X,p.Y)) return false;
@@ -180,13 +215,22 @@ namespace Crossing
                     // Do not park across a working boat's next approach,
                     // even if it is still loading while this ship launches.
                     var source=layout.Site(other.NodeId);
-                    if(RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,source.X,source.Y,separation) ||
-                       other.Returning && RidgeFleet.Obstructs(p.X,p.Y,b.X,b.Y,other.X,other.Y,separation)) return false;
+                    if(BlocksSlipService(site,p,source.X,source.Y) ||
+                       other.Returning && BlocksSlipService(site,p,other.X,other.Y)) return false;
                 }
                 return true;
             }
+            (int X,int Y)? fallback=null;
             foreach(var p in RidgeFleet.ExitOptions(site))
+            {
+                if(!KeepsSlipSourcesClear(site,p,sources))
+                {
+                    if(owner.Kind==Hull.Skimmer && fallback==null && Free(p)) fallback=p;
+                    continue;
+                }
                 if(Free(p)) { goal=p; return true; }
+            }
+            if(fallback is { } stop) { goal=stop; return true; }
             if(owner.Kind==Hull.Dock && !BerthClaimed(owner,owner.Id))
             {
                 // A clear slip can launch to its mouth when there is no

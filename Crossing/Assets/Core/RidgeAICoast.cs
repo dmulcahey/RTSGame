@@ -474,13 +474,36 @@ namespace Crossing
 
             private static bool StepAside(DuelView v,Contact boat,ShoreSite site,Func<int,Directive,bool> apply,Contact? withdraw=null)
             {
+                var sources=withdraw!=null ? null : KnownSlipSources(v.Layout,v.Config,v.Seat,site,node=>
+                    v.KnownSeam(node) && v.Remaining[node]>0);
+                bool WorkingLane((int X,int Y) stop)
+                {
+                    foreach(var other in v.Units)
+                    {
+                        if(other.Id==boat.Id || other.Seat!=v.Seat || other.Kind!=Hull.Skimmer) continue;
+                        if(other.State==Work.Return && other.Cargo>0 && (other.TargetX,other.TargetY)==site.Berth &&
+                            BlocksSlipService(site,stop,other.X,other.Y)) return true;
+                        if(other.State==Work.Gather && other.NodeId>=0 && v.Layout.TrySite(other.NodeId,out var source) &&
+                            RidgeFleet.InApproach(site,source.X,source.Y) &&
+                            BlocksSlipService(site,stop,source.X,source.Y)) return true;
+                    }
+                    return false;
+                }
+                (int X,int Y)? fallback=null;
                 foreach(var p in RidgeFleet.ExitOptions(site))
                 {
+                    if(!KeepsSlipSourcesClear(site,p,sources))
+                    {
+                        if(fallback==null && boat.Cargo==0 && !WorkingLane(p) &&
+                            OpenStation(v,boat,p,withdraw:withdraw)) fallback=p;
+                        continue;
+                    }
                     if(!OpenStation(v,boat,p,withdraw:withdraw)) continue;
                     if(apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) return true;
                     if(boat.Kind==Hull.Skimmer) return false;
                 }
-                return false;
+                return fallback is { } stop &&
+                    apply(v.Seat,new Directive(Maneuver.March,boat.Id,stop.X,stop.Y));
             }
 
             // Automatic launch plans use only our installed slips and the
