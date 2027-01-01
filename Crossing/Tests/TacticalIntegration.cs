@@ -890,11 +890,6 @@ namespace Crossing
             }
         }
 
-        internal static void TacticalCrossings()
-        {
-            for(int seat=0;seat<2;seat++) TacticalCrossing(seat);
-        }
-
         internal static void TacticalVolley()
         {
             var survey=RidgeMap.Generate(68231).WithPrivateDeposits();

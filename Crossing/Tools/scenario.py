@@ -160,7 +160,8 @@ PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
     "FRONTIER": ("DuelChecks.FrontierArea",),
     "ESTUARY": ("Checks.Estuary",),
-    "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
+    "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.RecordedCrossings",
+                  "DuelChecks.ActorStateChecks", "DuelChecks.MatchStateChecks"),
     "RIDGE_ROLES": (*PROJECT_PROBES, "DuelChecks.TacticalIntegration", "DuelChecks.ScoutOrders",
                     "DuelChecks.IndustrialHarvest", "DuelChecks.Endings"),
     "RIDGE_OPENINGS": ("DuelChecks.FactionOpponent",),

@@ -187,6 +187,7 @@ class Dispatch(unittest.TestCase):
                             "DuelChecks.TacticalDetourFirstFog", "DuelChecks.TacticalDetourFirstOpen",
                             "DuelChecks.TacticalDetourSecondFog", "DuelChecks.TacticalDetourSecondOpen",
                             "DuelChecks.TacticalBlockedSecondFog", "DuelChecks.TacticalBlockedSecondOpen",
+                            "DuelChecks.CrossingFirst", "DuelChecks.CrossingSecond",
                             "DuelChecks.EscortBoundaryConvoy",
                             "DuelChecks.EscortBoundaryFirstFog", "DuelChecks.EscortBoundaryFirstOpen",
                             "DuelChecks.EscortBoundaryUnsafe", "DuelChecks.EscortBoundaryRejoin",
@@ -201,6 +202,7 @@ class Dispatch(unittest.TestCase):
             "SCENARIOS": ("Scenario.SituationChecks", "DuelChecks.PendingGestureChecks",
                           "DuelChecks.MatchStateChecks.Watch", "DuelChecks.MatchStateChecks.Integrity",
                           "DuelChecks.ActorStateChecks.Freight", "DuelChecks.ActorStateChecks.LandAdmission",
+                          "DuelChecks.CrossingFirst", "DuelChecks.CrossingSecond",
                           "DuelChecks.QueuedIntentBoundary", "DuelChecks.RecordingChecks",
                           "DuelChecks.PowerCut.Kiln.1", "DuelChecks.FactionDenial.Fast.0",
                           "DuelChecks.BayTraffic.Procession.0"),
@@ -220,7 +222,7 @@ class Dispatch(unittest.TestCase):
                                                      ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 102}
+            counts = {"RIDGE_SCENARIOS": 84, "RIDGE_MANAGED": 89, "RIDGE_ROLES": 103}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"

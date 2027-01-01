@@ -20,6 +20,42 @@
     }
   },
   "scenarioInputs": {
+    "recorded-crossing-0": {
+      "recorded-crossing-0": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "SCENARIOS.DuelChecks.CrossingFirst": {
+      "recorded-crossing-0": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.CrossingFirst": {
+      "recorded-crossing-0": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "recorded-crossing-1": {
+      "recorded-crossing-1": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "SCENARIOS.DuelChecks.CrossingSecond": {
+      "recorded-crossing-1": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "RIDGE_ROLES.DuelChecks.CrossingSecond": {
+      "recorded-crossing-1": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "faction-scout-refused-lookout": {
       "faction-scout-refused-lookout": [
         "original.rcm",
@@ -1166,6 +1202,10 @@
       "DuelChecks.MatchStateChecks.HeldOut",
       "DuelChecks.MatchStateChecks.Integrity"
     ],
+    "DuelChecks.RecordedCrossings": [
+      "DuelChecks.CrossingFirst",
+      "DuelChecks.CrossingSecond"
+    ],
     "DuelChecks.ActorStateChecks": [
       "DuelChecks.ActorStateChecks.Codec",
       "DuelChecks.ActorStateChecks.Bunks",
@@ -1227,7 +1267,8 @@
       "DuelChecks.TacticalDetourSecondOpen",
       "DuelChecks.TacticalBlockedSecondFog",
       "DuelChecks.TacticalBlockedSecondOpen",
-      "DuelChecks.TacticalCrossings",
+      "DuelChecks.CrossingFirst",
+      "DuelChecks.CrossingSecond",
       "DuelChecks.EscortBoundaryConvoy",
       "DuelChecks.EscortBoundaryFirstFog",
       "DuelChecks.EscortBoundaryFirstOpen",

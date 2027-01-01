@@ -462,6 +462,12 @@
     "RIDGE_ROLES.DuelChecks.BayTraffic.Procession.1": [
       "bay-traffic-1-procession"
     ],
+    "RIDGE_ROLES.DuelChecks.CrossingFirst": [
+      "recorded-crossing-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.CrossingSecond": [
+      "recorded-crossing-1"
+    ],
     "RIDGE_ROLES.DuelChecks.Endings.IsolatedVessels.0": [
       "ending-coast-0",
       "ending-isolated-cutter-0"
@@ -1017,6 +1023,12 @@
       "controller-history-normal",
       "controller-history-wide-base",
       "controller-history-slow-guard"
+    ],
+    "SCENARIOS.DuelChecks.CrossingFirst": [
+      "recorded-crossing-0"
+    ],
+    "SCENARIOS.DuelChecks.CrossingSecond": [
+      "recorded-crossing-1"
     ],
     "SCENARIOS.DuelChecks.FactionDenial.Fast.0": [
       "faction-denial-fast-0"

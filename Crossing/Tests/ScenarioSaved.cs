@@ -610,6 +610,23 @@ namespace Crossing
                     DuelChecks.AtFactionScoutLookoutCut, historyInputs: 0,
                     verifyHistory: (_, cut) => RecordedCut(DuelChecks.FactionScoutLookoutRecipe,
                         "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch", cut)));
+                for (int side = 0; side < 2; side++)
+                {
+                    int bank = side;
+                    string id = $"recorded-crossing-{bank}";
+                    string selector = bank == 0 ? "SCENARIOS.DuelChecks.CrossingFirst" : "SCENARIOS.DuelChecks.CrossingSecond";
+                    recipes.Add(id, Define(
+                        () => AuthorRecordedCut<DuelChecks.CrossingInputs>(id, selector,
+                            cut =>
+                            {
+                                var pair = DuelChecks.AuthorRecordedCrossing(bank, cut);
+                                DuelChecks.VerifyRecordedCrossingRegeneration(pair.Inputs, cut);
+                                return pair;
+                            }),
+                        "Occupied tactical crossing before the first order, with the loaded worker and both observers.",
+                        (Duel game, DuelChecks.CrossingInputs inputs) => DuelChecks.AtRecordedCrossingCut(game, inputs, bank),
+                        historyInputs:3, verifyHistory: (_, cut) => RecordedCut(id, selector, cut)));
+                }
                 recipes.Add("port-inbound-launch", Define(
                     () => AuthorRecordedCut<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
                     "Inbound cargo and paid launch sharing the original berth before deployment",

@@ -1,0 +1,1750 @@
+{
+  "Bank": 1,
+  "Seed": 615,
+  "Entry": 9,
+  "Link": 27,
+  "LinkEnd": 0,
+  "First": -631999,
+  "Far": -605999,
+  "Founder": 6,
+  "Builder": 22,
+  "Other": 21,
+  "Gun": 24,
+  "Enemy": 23,
+  "Guard": 26,
+  "Load": 28,
+  "Exposed": 25,
+  "Witness": 27,
+  "Receiver": {
+    "X": 31181,
+    "Y": -640818
+  },
+  "Stand": {
+    "X": 22700,
+    "Y": -590000
+  },
+  "Lookout": {
+    "X": 66819,
+    "Y": -605180
+  },
+  "Retreat": {
+    "X": 78819,
+    "Y": -611180
+  },
+  "Goal": {
+    "X": 22000,
+    "Y": -590000
+  },
+  "Park": {
+    "X": 22700,
+    "Y": -586400
+  },
+  "Observe": {
+    "X": 21400,
+    "Y": -593600
+  },
+  "Preparation": {
+    "Version": 1,
+    "Survey": 14523373884360243974,
+    "Scale": "DC30BCF18D593523C526B3344B3FAEF69A5B0CD8337DB624F122379C7B8F2259",
+    "RequestedDraw": 0,
+    "AssignedDraw": 7,
+    "ProjectileSpeed": 120000,
+    "SnapshotEvery": 600,
+    "FingerprintEvery": 120,
+    "Rules": [
+      {
+        "Key": "startAlloy",
+        "Value": 1000
+      },
+      {
+        "Key": "startRare",
+        "Value": 0
+      },
+      {
+        "Key": "gatherPercent",
+        "Value": 100
+      },
+      {
+        "Key": "yieldPercent",
+        "Value": 100
+      },
+      {
+        "Key": "trainPercent",
+        "Value": 100
+      },
+      {
+        "Key": "buildPercent",
+        "Value": 100
+      },
+      {
+        "Key": "costPercent",
+        "Value": 100
+      },
+      {
+        "Key": "damagePercent",
+        "Value": 100
+      },
+      {
+        "Key": "healthPercent",
+        "Value": 100
+      },
+      {
+        "Key": "speedPercent",
+        "Value": 100
+      },
+      {
+        "Key": "fog",
+        "Value": 1
+      },
+      {
+        "Key": "sightPercent",
+        "Value": 100
+      },
+      {
+        "Key": "west.home",
+        "Value": 5000
+      },
+      {
+        "Key": "west.reserve",
+        "Value": 6800
+      },
+      {
+        "Key": "west.rare",
+        "Value": 1600
+      },
+      {
+        "Key": "east.home",
+        "Value": 5000
+      },
+      {
+        "Key": "east.reserve",
+        "Value": 6800
+      },
+      {
+        "Key": "east.rare",
+        "Value": 1600
+      },
+      {
+        "Key": "capacity",
+        "Value": 2000
+      },
+      {
+        "Key": "queueLimit",
+        "Value": 2000
+      },
+      {
+        "Key": "fireRatePercent",
+        "Value": 100
+      },
+      {
+        "Key": "rangePercent",
+        "Value": 100
+      },
+      {
+        "Key": "repairCost",
+        "Value": 2
+      },
+      {
+        "Key": "repairAmount",
+        "Value": 96
+      },
+      {
+        "Key": "repairTicks",
+        "Value": 30
+      },
+      {
+        "Key": "recovery",
+        "Value": 1
+      },
+      {
+        "Key": "gatherTicks",
+        "Value": 120
+      },
+      {
+        "Key": "alloyLoad",
+        "Value": 8
+      },
+      {
+        "Key": "rareLoad",
+        "Value": 5
+      },
+      {
+        "Key": "Lead.hp",
+        "Value": 200
+      },
+      {
+        "Key": "Lead.damage",
+        "Value": 7
+      },
+      {
+        "Key": "Lead.rangeMm",
+        "Value": 10000
+      },
+      {
+        "Key": "Lead.periodTicks",
+        "Value": 30
+      },
+      {
+        "Key": "Lead.cuSpeedMm",
+        "Value": 450
+      },
+      {
+        "Key": "Lead.fsSpeedMm",
+        "Value": 480
+      },
+      {
+        "Key": "Worker.hp",
+        "Value": 75
+      },
+      {
+        "Key": "Worker.speedMm",
+        "Value": 1500
+      },
+      {
+        "Key": "Worker.alloy",
+        "Value": 30
+      },
+      {
+        "Key": "Worker.ticks",
+        "Value": 180
+      },
+      {
+        "Key": "Patrol.hp",
+        "Value": 120
+      },
+      {
+        "Key": "Patrol.damage",
+        "Value": 5
+      },
+      {
+        "Key": "Patrol.rangeMm",
+        "Value": 9000
+      },
+      {
+        "Key": "Patrol.periodTicks",
+        "Value": 30
+      },
+      {
+        "Key": "Patrol.speedMm",
+        "Value": 1500
+      },
+      {
+        "Key": "Heavy.hp",
+        "Value": 180
+      },
+      {
+        "Key": "Heavy.damage",
+        "Value": 48
+      },
+      {
+        "Key": "Heavy.rangeMm",
+        "Value": 12500
+      },
+      {
+        "Key": "Heavy.periodTicks",
+        "Value": 12
+      },
+      {
+        "Key": "Heavy.speedMm",
+        "Value": 1000
+      },
+      {
+        "Key": "Patrol.alloy",
+        "Value": 70
+      },
+      {
+        "Key": "Patrol.ticks",
+        "Value": 240
+      },
+      {
+        "Key": "Heavy.alloy",
+        "Value": 125
+      },
+      {
+        "Key": "Heavy.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "Heavy.rare",
+        "Value": 30
+      },
+      {
+        "Key": "Base.hp",
+        "Value": 900
+      },
+      {
+        "Key": "Base.damage",
+        "Value": 22
+      },
+      {
+        "Key": "Base.rangeMm",
+        "Value": 12000
+      },
+      {
+        "Key": "Base.periodTicks",
+        "Value": 21
+      },
+      {
+        "Key": "Base.alloy",
+        "Value": 140
+      },
+      {
+        "Key": "Base.ticks",
+        "Value": 540
+      },
+      {
+        "Key": "Tower.hp",
+        "Value": 360
+      },
+      {
+        "Key": "Tower.damage",
+        "Value": 25
+      },
+      {
+        "Key": "Tower.rangeMm",
+        "Value": 11500
+      },
+      {
+        "Key": "Tower.periodTicks",
+        "Value": 18
+      },
+      {
+        "Key": "Tower.alloy",
+        "Value": 160
+      },
+      {
+        "Key": "Tower.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "Depot.hp",
+        "Value": 480
+      },
+      {
+        "Key": "Depot.alloy",
+        "Value": 260
+      },
+      {
+        "Key": "Depot.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "startingWorkers",
+        "Value": 5
+      },
+      {
+        "Key": "startingGuards",
+        "Value": 3
+      },
+      {
+        "Key": "thinkTicks",
+        "Value": 60
+      },
+      {
+        "Key": "attackStrength",
+        "Value": 7
+      },
+      {
+        "Key": "west.yardAlloy",
+        "Value": 5000
+      },
+      {
+        "Key": "west.yardRare",
+        "Value": 420
+      },
+      {
+        "Key": "east.yardAlloy",
+        "Value": 5000
+      },
+      {
+        "Key": "east.yardRare",
+        "Value": 420
+      },
+      {
+        "Key": "guardVsHeavy",
+        "Value": 180
+      },
+      {
+        "Key": "heavyVsGuard",
+        "Value": 200
+      },
+      {
+        "Key": "siege",
+        "Value": 100
+      },
+      {
+        "Key": "heavyYard",
+        "Value": 1
+      },
+      {
+        "Key": "guardVsBuilding",
+        "Value": 20
+      },
+      {
+        "Key": "Scout.hp",
+        "Value": 65
+      },
+      {
+        "Key": "Scout.speedMm",
+        "Value": 2400
+      },
+      {
+        "Key": "Scout.alloy",
+        "Value": 45
+      },
+      {
+        "Key": "Scout.ticks",
+        "Value": 210
+      },
+      {
+        "Key": "Scout.sightMm",
+        "Value": 26000
+      },
+      {
+        "Key": "doctrine.alloy",
+        "Value": 160
+      },
+      {
+        "Key": "doctrine.rare",
+        "Value": 20
+      },
+      {
+        "Key": "doctrine.ticks",
+        "Value": 900
+      },
+      {
+        "Key": "doctrine.requiredAlloy",
+        "Value": 260
+      },
+      {
+        "Key": "doctrine.requiredRare",
+        "Value": 20
+      },
+      {
+        "Key": "siege.alloy",
+        "Value": 400
+      },
+      {
+        "Key": "siege.rare",
+        "Value": 120
+      },
+      {
+        "Key": "siege.ticks",
+        "Value": 1800
+      },
+      {
+        "Key": "siege.requiredAlloy",
+        "Value": 1400
+      },
+      {
+        "Key": "siege.requiredRare",
+        "Value": 180
+      },
+      {
+        "Key": "progression",
+        "Value": 1
+      },
+      {
+        "Key": "doctrinePercent",
+        "Value": 25
+      },
+      {
+        "Key": "veteranPercent",
+        "Value": 10
+      },
+      {
+        "Key": "veteranWork",
+        "Value": 10
+      },
+      {
+        "Key": "veteranKills",
+        "Value": 1
+      },
+      {
+        "Key": "alloyFronts",
+        "Value": 2
+      },
+      {
+        "Key": "rareFronts",
+        "Value": 2
+      },
+      {
+        "Key": "alloyRegion",
+        "Value": 0
+      },
+      {
+        "Key": "rareRegion",
+        "Value": 0
+      },
+      {
+        "Key": "coverCount",
+        "Value": 4
+      },
+      {
+        "Key": "alloyRecovery",
+        "Value": 100
+      },
+      {
+        "Key": "rareRecovery",
+        "Value": 100
+      },
+      {
+        "Key": "bunks",
+        "Value": 4
+      },
+      {
+        "Key": "evacPercent",
+        "Value": 35
+      },
+      {
+        "Key": "basePower",
+        "Value": 3
+      },
+      {
+        "Key": "depotPower",
+        "Value": 2
+      },
+      {
+        "Key": "baseCompute",
+        "Value": 1
+      },
+      {
+        "Key": "depotCompute",
+        "Value": 1
+      },
+      {
+        "Key": "trainPower",
+        "Value": 2
+      },
+      {
+        "Key": "trainCompute",
+        "Value": 1
+      },
+      {
+        "Key": "studyPower",
+        "Value": 2
+      },
+      {
+        "Key": "studyCompute",
+        "Value": 2
+      },
+      {
+        "Key": "towerPower",
+        "Value": 2
+      },
+      {
+        "Key": "salvagePercent",
+        "Value": 0
+      },
+      {
+        "Key": "renewTicks",
+        "Value": 0
+      },
+      {
+        "Key": "coverPerGuard",
+        "Value": 8
+      },
+      {
+        "Key": "salvageTicks",
+        "Value": 60
+      },
+      {
+        "Key": "deployTicks",
+        "Value": 0
+      },
+      {
+        "Key": "spanHP",
+        "Value": 100
+      },
+      {
+        "Key": "collapseTicks",
+        "Value": 30
+      },
+      {
+        "Key": "fs.repairBridge",
+        "Value": 60
+      },
+      {
+        "Key": "cu.repairBridge",
+        "Value": 80
+      },
+      {
+        "Key": "fs.newBridge",
+        "Value": 120
+      },
+      {
+        "Key": "cu.newBridge",
+        "Value": 150
+      },
+      {
+        "Key": "fs.repairBridgeTicks",
+        "Value": 60
+      },
+      {
+        "Key": "cu.repairBridgeTicks",
+        "Value": 30
+      },
+      {
+        "Key": "fs.newBridgeTicks",
+        "Value": 90
+      },
+      {
+        "Key": "cu.newBridgeTicks",
+        "Value": 60
+      },
+      {
+        "Key": "escortGap",
+        "Value": 3500
+      },
+      {
+        "Key": "fit.alloy",
+        "Value": 100
+      },
+      {
+        "Key": "fit.rare",
+        "Value": 15
+      },
+      {
+        "Key": "fit.ticks",
+        "Value": 300
+      },
+      {
+        "Key": "fit.requiredAlloy",
+        "Value": 300
+      },
+      {
+        "Key": "fit.requiredRare",
+        "Value": 40
+      },
+      {
+        "Key": "network.alloy",
+        "Value": 460
+      },
+      {
+        "Key": "network.rare",
+        "Value": 130
+      },
+      {
+        "Key": "network.ticks",
+        "Value": 1500
+      },
+      {
+        "Key": "network.requiredAlloy",
+        "Value": 1600
+      },
+      {
+        "Key": "network.requiredRare",
+        "Value": 220
+      },
+      {
+        "Key": "opticsPercent",
+        "Value": 25
+      },
+      {
+        "Key": "toolsPercent",
+        "Value": 25
+      },
+      {
+        "Key": "networkPercent",
+        "Value": 25
+      },
+      {
+        "Key": "magazine",
+        "Value": 4
+      },
+      {
+        "Key": "packCost",
+        "Value": 8
+      },
+      {
+        "Key": "packTicks",
+        "Value": 60
+      },
+      {
+        "Key": "capturePercent",
+        "Value": 50
+      },
+      {
+        "Key": "captureTicks",
+        "Value": 180
+      },
+      {
+        "Key": "recommissionPercent",
+        "Value": 35
+      },
+      {
+        "Key": "frontalGuard",
+        "Value": 20
+      },
+      {
+        "Key": "flankExposure",
+        "Value": 15
+      },
+      {
+        "Key": "coverGuard",
+        "Value": 20
+      },
+      {
+        "Key": "highSight",
+        "Value": 15
+      },
+      {
+        "Key": "weatherTicks",
+        "Value": 600
+      },
+      {
+        "Key": "nightSight",
+        "Value": 75
+      },
+      {
+        "Key": "rainSight",
+        "Value": 50
+      },
+      {
+        "Key": "closeDetect",
+        "Value": 5500
+      },
+      {
+        "Key": "scanRadius",
+        "Value": 16500
+      },
+      {
+        "Key": "jamRadius",
+        "Value": 20000
+      },
+      {
+        "Key": "edgeDepth",
+        "Value": 2400
+      },
+      {
+        "Key": "treeHealth",
+        "Value": 55
+      },
+      {
+        "Key": "relayHealth",
+        "Value": 100
+      },
+      {
+        "Key": "relaySight",
+        "Value": 12000
+      },
+      {
+        "Key": "aiStyle",
+        "Value": 0
+      },
+      {
+        "Key": "aiMemory",
+        "Value": 900
+      },
+      {
+        "Key": "worksEnabled",
+        "Value": 1
+      },
+      {
+        "Key": "worksHP",
+        "Value": 300
+      },
+      {
+        "Key": "worksSpeed",
+        "Value": 2000
+      },
+      {
+        "Key": "worksSeat",
+        "Value": 90
+      },
+      {
+        "Key": "worksBuild",
+        "Value": 300
+      },
+      {
+        "Key": "worksRecovery",
+        "Value": 65
+      },
+      {
+        "Key": "worksPower",
+        "Value": 4
+      },
+      {
+        "Key": "worksReserve",
+        "Value": 2
+      },
+      {
+        "Key": "worksStock",
+        "Value": 120
+      },
+      {
+        "Key": "worksPrime",
+        "Value": 200
+      },
+      {
+        "Key": "worksRelease",
+        "Value": 2
+      },
+      {
+        "Key": "worksBuildPrice",
+        "Value": 260
+      },
+      {
+        "Key": "outerLimit",
+        "Value": 2
+      },
+      {
+        "Key": "hqLimit",
+        "Value": 0
+      },
+      {
+        "Key": "depotLimit",
+        "Value": 0
+      },
+      {
+        "Key": "towerLimit",
+        "Value": 0
+      },
+      {
+        "Key": "dockLimit",
+        "Value": 0
+      },
+      {
+        "Key": "Dock.hp",
+        "Value": 600
+      },
+      {
+        "Key": "Dock.alloy",
+        "Value": 180
+      },
+      {
+        "Key": "Dock.ticks",
+        "Value": 450
+      },
+      {
+        "Key": "Skimmer.hp",
+        "Value": 100
+      },
+      {
+        "Key": "Skimmer.speedMm",
+        "Value": 2400
+      },
+      {
+        "Key": "Skimmer.sightMm",
+        "Value": 24000
+      },
+      {
+        "Key": "Ferry.hp",
+        "Value": 200
+      },
+      {
+        "Key": "Ferry.speedMm",
+        "Value": 2200
+      },
+      {
+        "Key": "Ferry.sightMm",
+        "Value": 24000
+      },
+      {
+        "Key": "Cutter.hp",
+        "Value": 175
+      },
+      {
+        "Key": "Cutter.damage",
+        "Value": 10
+      },
+      {
+        "Key": "Cutter.rangeMm",
+        "Value": 24000
+      },
+      {
+        "Key": "Cutter.periodTicks",
+        "Value": 30
+      },
+      {
+        "Key": "Cutter.speedMm",
+        "Value": 3000
+      },
+      {
+        "Key": "Cutter.sightMm",
+        "Value": 28000
+      },
+      {
+        "Key": "Skimmer.alloy",
+        "Value": 60
+      },
+      {
+        "Key": "Skimmer.ticks",
+        "Value": 240
+      },
+      {
+        "Key": "Cutter.alloy",
+        "Value": 130
+      },
+      {
+        "Key": "Cutter.ticks",
+        "Value": 420
+      },
+      {
+        "Key": "Ferry.alloy",
+        "Value": 90
+      },
+      {
+        "Key": "Ferry.ticks",
+        "Value": 330
+      },
+      {
+        "Key": "ferryCapacity",
+        "Value": 4
+      },
+      {
+        "Key": "fellTicks",
+        "Value": 90
+      },
+      {
+        "Key": "skimmerTicks",
+        "Value": 120
+      },
+      {
+        "Key": "skimmerLoad",
+        "Value": 40
+      },
+      {
+        "Key": "coastSeams",
+        "Value": 2
+      },
+      {
+        "Key": "shoalPairs",
+        "Value": 3
+      },
+      {
+        "Key": "coastAlloy",
+        "Value": 7400
+      },
+      {
+        "Key": "coastRare",
+        "Value": 1200
+      },
+      {
+        "Key": "shoalAlloy",
+        "Value": 8000
+      },
+      {
+        "Key": "clinicPower",
+        "Value": 1
+      },
+      {
+        "Key": "kilnDuty",
+        "Value": 90
+      },
+      {
+        "Key": "canopyRadius",
+        "Value": 6500
+      },
+      {
+        "Key": "Hall.hp",
+        "Value": 560
+      },
+      {
+        "Key": "Hall.alloy",
+        "Value": 160
+      },
+      {
+        "Key": "Hall.ticks",
+        "Value": 390
+      },
+      {
+        "Key": "Hall.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Clinic.hp",
+        "Value": 400
+      },
+      {
+        "Key": "Clinic.alloy",
+        "Value": 130
+      },
+      {
+        "Key": "Clinic.ticks",
+        "Value": 330
+      },
+      {
+        "Key": "Clinic.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Substation.hp",
+        "Value": 420
+      },
+      {
+        "Key": "Substation.alloy",
+        "Value": 150
+      },
+      {
+        "Key": "Substation.ticks",
+        "Value": 390
+      },
+      {
+        "Key": "Substation.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Radiator.hp",
+        "Value": 340
+      },
+      {
+        "Key": "Radiator.alloy",
+        "Value": 130
+      },
+      {
+        "Key": "Radiator.ticks",
+        "Value": 330
+      },
+      {
+        "Key": "Radiator.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Workshop.hp",
+        "Value": 500
+      },
+      {
+        "Key": "Workshop.alloy",
+        "Value": 160
+      },
+      {
+        "Key": "Workshop.ticks",
+        "Value": 390
+      },
+      {
+        "Key": "Workshop.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Crane.hp",
+        "Value": 420
+      },
+      {
+        "Key": "Crane.alloy",
+        "Value": 150
+      },
+      {
+        "Key": "Crane.ticks",
+        "Value": 390
+      },
+      {
+        "Key": "Crane.limit",
+        "Value": 0
+      },
+      {
+        "Key": "Sluice.hp",
+        "Value": 145
+      },
+      {
+        "Key": "Sluice.alloy",
+        "Value": 90
+      },
+      {
+        "Key": "Sluice.ticks",
+        "Value": 300
+      },
+      {
+        "Key": "Sluice.speedMm",
+        "Value": 1000
+      },
+      {
+        "Key": "Cradle.hp",
+        "Value": 255
+      },
+      {
+        "Key": "Cradle.alloy",
+        "Value": 135
+      },
+      {
+        "Key": "Cradle.ticks",
+        "Value": 390
+      },
+      {
+        "Key": "Cradle.speedMm",
+        "Value": 900
+      },
+      {
+        "Key": "Ward.hp",
+        "Value": 165
+      },
+      {
+        "Key": "Ward.alloy",
+        "Value": 120
+      },
+      {
+        "Key": "Ward.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "Ward.speedMm",
+        "Value": 1200
+      },
+      {
+        "Key": "Bailiff.hp",
+        "Value": 150
+      },
+      {
+        "Key": "Bailiff.alloy",
+        "Value": 100
+      },
+      {
+        "Key": "Bailiff.ticks",
+        "Value": 300
+      },
+      {
+        "Key": "Bailiff.speedMm",
+        "Value": 1350
+      },
+      {
+        "Key": "Thimble.hp",
+        "Value": 70
+      },
+      {
+        "Key": "Thimble.alloy",
+        "Value": 35
+      },
+      {
+        "Key": "Thimble.ticks",
+        "Value": 150
+      },
+      {
+        "Key": "Thimble.speedMm",
+        "Value": 1900
+      },
+      {
+        "Key": "Sifter.hp",
+        "Value": 155
+      },
+      {
+        "Key": "Sifter.alloy",
+        "Value": 90
+      },
+      {
+        "Key": "Sifter.ticks",
+        "Value": 300
+      },
+      {
+        "Key": "Sifter.speedMm",
+        "Value": 1000
+      },
+      {
+        "Key": "Parasol.hp",
+        "Value": 165
+      },
+      {
+        "Key": "Parasol.alloy",
+        "Value": 120
+      },
+      {
+        "Key": "Parasol.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "Parasol.speedMm",
+        "Value": 1200
+      },
+      {
+        "Key": "Shuttle.hp",
+        "Value": 125
+      },
+      {
+        "Key": "Shuttle.alloy",
+        "Value": 105
+      },
+      {
+        "Key": "Shuttle.ticks",
+        "Value": 300
+      },
+      {
+        "Key": "Shuttle.speedMm",
+        "Value": 1300
+      },
+      {
+        "Key": "Eccentric.hp",
+        "Value": 155
+      },
+      {
+        "Key": "Eccentric.alloy",
+        "Value": 130
+      },
+      {
+        "Key": "Eccentric.rare",
+        "Value": 10
+      },
+      {
+        "Key": "Eccentric.ticks",
+        "Value": 360
+      },
+      {
+        "Key": "Eccentric.speedMm",
+        "Value": 1350
+      },
+      {
+        "Key": "Eccentric.damage",
+        "Value": 5
+      },
+      {
+        "Key": "Eccentric.rangeMm",
+        "Value": 8000
+      },
+      {
+        "Key": "Eccentric.periodTicks",
+        "Value": 30
+      },
+      {
+        "Key": "Procession.hp",
+        "Value": 720
+      },
+      {
+        "Key": "Procession.alloy",
+        "Value": 320
+      },
+      {
+        "Key": "Procession.rare",
+        "Value": 30
+      },
+      {
+        "Key": "Procession.ticks",
+        "Value": 900
+      },
+      {
+        "Key": "Procession.speedMm",
+        "Value": 650
+      },
+      {
+        "Key": "Mover.hp",
+        "Value": 620
+      },
+      {
+        "Key": "Mover.alloy",
+        "Value": 300
+      },
+      {
+        "Key": "Mover.rare",
+        "Value": 30
+      },
+      {
+        "Key": "Mover.ticks",
+        "Value": 840
+      },
+      {
+        "Key": "Mover.speedMm",
+        "Value": 750
+      },
+      {
+        "Key": "reactionTicks",
+        "Value": 0
+      },
+      {
+        "Key": "shotRevealTicks",
+        "Value": 30
+      },
+      {
+        "Key": "patchySight",
+        "Value": 75
+      },
+      {
+        "Key": "engineHearing",
+        "Value": 13000
+      },
+      {
+        "Key": "cutHearing",
+        "Value": 16000
+      },
+      {
+        "Key": "siteLimit",
+        "Value": 64
+      },
+      {
+        "Key": "frontierReserve",
+        "Value": 150
+      }
+    ],
+    "Deposits": [
+      {
+        "Id": 0,
+        "X": 1548100,
+        "Y": -250850,
+        "Yield": 0
+      },
+      {
+        "Id": 1,
+        "X": 13585,
+        "Y": -612300,
+        "Yield": 0
+      },
+      {
+        "Id": 2,
+        "X": 752051,
+        "Y": -688400,
+        "Yield": 0
+      },
+      {
+        "Id": 3,
+        "X": -1556900,
+        "Y": -358950,
+        "Yield": 0
+      },
+      {
+        "Id": 4,
+        "X": 480151,
+        "Y": -362000,
+        "Yield": 0
+      },
+      {
+        "Id": 5,
+        "X": -292881,
+        "Y": -854900,
+        "Yield": 0
+      },
+      {
+        "Id": 6,
+        "X": -505247,
+        "Y": -475800,
+        "Yield": 0
+      },
+      {
+        "Id": 7,
+        "X": -446181,
+        "Y": -149700,
+        "Yield": 0
+      },
+      {
+        "Id": 8,
+        "X": -657047,
+        "Y": -892100,
+        "Yield": 0
+      },
+      {
+        "Id": 9,
+        "X": 40519,
+        "Y": -175700,
+        "Yield": 0
+      },
+      {
+        "Id": 10,
+        "X": 114100,
+        "Y": -1021350,
+        "Yield": 0
+      },
+      {
+        "Id": 11,
+        "X": 1324700,
+        "Y": -1143450,
+        "Yield": 0
+      },
+      {
+        "Id": 12,
+        "X": -568300,
+        "Y": -332550,
+        "Yield": 0
+      },
+      {
+        "Id": 13,
+        "X": 548400,
+        "Y": -398750,
+        "Yield": 0
+      },
+      {
+        "Id": 14,
+        "X": -608300,
+        "Y": -1030650,
+        "Yield": 0
+      },
+      {
+        "Id": 15,
+        "X": 722000,
+        "Y": -1105550,
+        "Yield": 0
+      },
+      {
+        "Id": 16,
+        "X": -1337400,
+        "Y": -1181150,
+        "Yield": 0
+      },
+      {
+        "Id": 17,
+        "X": -21500,
+        "Y": 1750,
+        "Yield": 0
+      },
+      {
+        "Id": 18,
+        "X": 1141700,
+        "Y": -478850,
+        "Yield": 0
+      },
+      {
+        "Id": 19,
+        "X": -312500,
+        "Y": -668850,
+        "Yield": 0
+      },
+      {
+        "Id": 20,
+        "X": -1064200,
+        "Y": -234650,
+        "Yield": 0
+      },
+      {
+        "Id": 21,
+        "X": 184500,
+        "Y": -553450,
+        "Yield": 0
+      },
+      {
+        "Id": 22,
+        "X": 1403400,
+        "Y": -753450,
+        "Yield": 0
+      },
+      {
+        "Id": 23,
+        "X": 534700,
+        "Y": -853950,
+        "Yield": 0
+      },
+      {
+        "Id": 24,
+        "X": -197281,
+        "Y": -455400,
+        "Yield": 0
+      },
+      {
+        "Id": 25,
+        "X": 329051,
+        "Y": -986000,
+        "Yield": 0
+      },
+      {
+        "Id": 26,
+        "X": 883717,
+        "Y": -1109100,
+        "Yield": 0
+      },
+      {
+        "Id": 27,
+        "X": -233581,
+        "Y": -1073700,
+        "Yield": 0
+      },
+      {
+        "Id": 28,
+        "X": 1148550,
+        "Y": -515000,
+        "Yield": 0
+      },
+      {
+        "Id": 29,
+        "X": 5119,
+        "Y": -367300,
+        "Yield": 0
+      },
+      {
+        "Id": 30,
+        "X": 609450,
+        "Y": -952550,
+        "Yield": 0
+      },
+      {
+        "Id": 31,
+        "X": 1049217,
+        "Y": -809200,
+        "Yield": 0
+      },
+      {
+        "Id": 32,
+        "X": -684400,
+        "Y": -564400,
+        "Yield": 0
+      },
+      {
+        "Id": 33,
+        "X": -988300,
+        "Y": -983500,
+        "Yield": 0
+      },
+      {
+        "Id": 34,
+        "X": -1049300,
+        "Y": -309200,
+        "Yield": 0
+      },
+      {
+        "Id": 35,
+        "X": -758600,
+        "Y": -764200,
+        "Yield": 0
+      },
+      {
+        "Id": 36,
+        "X": -620747,
+        "Y": -706900,
+        "Yield": 0
+      },
+      {
+        "Id": 37,
+        "X": -372047,
+        "Y": -1050800,
+        "Yield": 0
+      },
+      {
+        "Id": 38,
+        "X": -486447,
+        "Y": -826700,
+        "Yield": 0
+      },
+      {
+        "Id": 39,
+        "X": -634047,
+        "Y": -725700,
+        "Yield": 0
+      },
+      {
+        "Id": 40,
+        "X": -139881,
+        "Y": -598400,
+        "Yield": 0
+      },
+      {
+        "Id": 41,
+        "X": -158881,
+        "Y": -484700,
+        "Yield": 0
+      },
+      {
+        "Id": 42,
+        "X": 62719,
+        "Y": -690800,
+        "Yield": 0
+      },
+      {
+        "Id": 43,
+        "X": -274681,
+        "Y": -401000,
+        "Yield": 0
+      },
+      {
+        "Id": 44,
+        "X": -43115,
+        "Y": -306400,
+        "Yield": 0
+      },
+      {
+        "Id": 45,
+        "X": 1685,
+        "Y": -409000,
+        "Yield": 0
+      },
+      {
+        "Id": 46,
+        "X": 8185,
+        "Y": -438000,
+        "Yield": 0
+      },
+      {
+        "Id": 47,
+        "X": 64685,
+        "Y": -444300,
+        "Yield": 0
+      },
+      {
+        "Id": 48,
+        "X": 652851,
+        "Y": -71900,
+        "Yield": 0
+      },
+      {
+        "Id": 49,
+        "X": 623151,
+        "Y": -553000,
+        "Yield": 0
+      },
+      {
+        "Id": 50,
+        "X": 423051,
+        "Y": -241900,
+        "Yield": 0
+      },
+      {
+        "Id": 51,
+        "X": 350651,
+        "Y": -733600,
+        "Yield": 0
+      },
+      {
+        "Id": 52,
+        "X": 1089517,
+        "Y": -1008900,
+        "Yield": 0
+      },
+      {
+        "Id": 53,
+        "X": 1010317,
+        "Y": -271700,
+        "Yield": 0
+      },
+      {
+        "Id": 54,
+        "X": 1115617,
+        "Y": 13900,
+        "Yield": 0
+      },
+      {
+        "Id": 55,
+        "X": 1004517,
+        "Y": -1048800,
+        "Yield": 0
+      },
+      {
+        "Id": 56,
+        "X": -973800,
+        "Y": -1358400,
+        "Yield": 0
+      },
+      {
+        "Id": 57,
+        "X": -618800,
+        "Y": -1341200,
+        "Yield": 0
+      },
+      {
+        "Id": 58,
+        "X": 1628200,
+        "Y": -734000,
+        "Yield": 0
+      },
+      {
+        "Id": 59,
+        "X": 1459900,
+        "Y": -1017600,
+        "Yield": 0
+      },
+      {
+        "Id": 60,
+        "X": -301324,
+        "Y": -1339600,
+        "Yield": 0
+      },
+      {
+        "Id": 61,
+        "X": -275524,
+        "Y": -1150700,
+        "Yield": 0
+      },
+      {
+        "Id": 62,
+        "X": -1602300,
+        "Y": -593900,
+        "Yield": 0
+      },
+      {
+        "Id": 63,
+        "X": -1566800,
+        "Y": -761800,
+        "Yield": 0
+      },
+      {
+        "Id": 64,
+        "X": 279796,
+        "Y": -1346700,
+        "Yield": 0
+      },
+      {
+        "Id": 65,
+        "X": -32604,
+        "Y": -1162200,
+        "Yield": 0
+      },
+      {
+        "Id": 66,
+        "X": 1513200,
+        "Y": -550000,
+        "Yield": 0
+      },
+      {
+        "Id": 67,
+        "X": -1598700,
+        "Y": -200600,
+        "Yield": 0
+      },
+      {
+        "Id": 68,
+        "X": 680016,
+        "Y": -1270800,
+        "Yield": 0
+      },
+      {
+        "Id": 69,
+        "X": 462516,
+        "Y": -1267700,
+        "Yield": 0
+      },
+      {
+        "Id": 70,
+        "X": 1588600,
+        "Y": -175000,
+        "Yield": 0
+      },
+      {
+        "Id": 71,
+        "X": -1396400,
+        "Y": -64600,
+        "Yield": 0
+      },
+      {
+        "Id": 72,
+        "X": 1105236,
+        "Y": -1331800,
+        "Yield": 0
+      },
+      {
+        "Id": 73,
+        "X": 865436,
+        "Y": -1367800,
+        "Yield": 0
+      }
+    ],
+    "Actors": [
+      {
+        "X": 39081,
+        "Y": -632918
+      },
+      {
+        "X": 61300,
+        "Y": -590000
+      },
+      {
+        "X": 36000,
+        "Y": -590000
+      },
+      {
+        "X": 48000,
+        "Y": -590000
+      },
+      {
+        "X": 60000,
+        "Y": -588000
+      },
+      {
+        "X": 62500,
+        "Y": -588000
+      },
+      {
+        "X": 60000,
+        "Y": -585800
+      },
+      {
+        "X": 78819,
+        "Y": -611180
+      }
+    ],
+    "Founder": {
+      "X": 31181,
+      "Y": -648118
+    }
+  }
+}

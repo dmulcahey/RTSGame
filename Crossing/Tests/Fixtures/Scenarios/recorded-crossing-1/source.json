@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "recorded-crossing-1",
+  "selector": "SCENARIOS.DuelChecks.CrossingSecond",
+  "seed": 615,
+  "through": 0,
+  "applied": 3,
+  "archiveSha256": "2D2A3C02A6CFF2E6A11C9F7629128089F8DB1EC4EA2FCE2CEF94CEA013A02C11"
+}
