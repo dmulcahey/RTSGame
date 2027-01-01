@@ -331,6 +331,29 @@ namespace Crossing
             y>ShelfTop && y<Bottom && Math.Abs(x-OriginX)<LandMargin &&
             TidalBank(x,y) && InlandGrade(x,y)<RidgeCoast.Water && !TidalSupport(x,y,out _);
 
+        // Only the fixed walls of this occupied snapshot. Unlike the
+        // ordinary movement query this is a necessary condition for every
+        // possible centre in the cell. Never sample traffic or wrecks here.
+        internal bool BlocksCentre(int x,int y,int square,int disc,bool occupied)
+        {
+            if(TerrainBarrier(x,y,square) || Coast.WaterIndex.Contains(x,y) ||
+                !Coast.CutsClear(x,y,x,y,square,square)) return true;
+            if(!occupied) return false;
+            if(disc>0 && !TimberClear(x,y,x,y,disc,disc)) return true;
+            if(movementIndex==null) return false;
+            var rows=new Battlefield.WallIndex.Rows(movementIndex,x-square,y-square,x+square,y+square);
+            for(int i=rows.Next();i<WaterWallStart;i=rows.Next())
+            {
+                var box=walls[i];
+                // MovementWalls pre-expands the lot and deposit rows.
+                int pad=i<terrain.Length ? square : square-Clearance;
+                if(x<box.L-pad || x>box.R+pad || y<box.T-pad || y>box.B+pad) continue;
+                if(!SiteWall(i,out var site) || disc>=0 && site.IntersectsPath(x,y,x,y,disc,disc,false))
+                    return true;
+            }
+            return false;
+        }
+
         public bool SupportsTravel(Hull kind,double x,double y,double tx,double ty,int heading=-1)
         {
             bool Within(double px,double py)=>px>=OriginX-Margin && px<=OriginX+Margin && py>=Top && py<=Bottom;
@@ -508,6 +531,7 @@ namespace Crossing
 
         private const int TrailCells=(1<<RidgeTileRanges.Shift)/RidgeMap.ReliefPitch;
         private const int TrailSide=CornerRows.Limit*TrailCells*TrailCells;
+        private const int LocalTrailPitch=RidgeMap.ReliefPitch/8;
 
         // A small dry shelf may be a long way from its crew. Search from
         // the shelf, using the same possible terrain cells plus the coast's
@@ -519,10 +543,11 @@ namespace Crossing
 
         // A negative proof for the installed square clearance layer only.
         // Every position in a cell covers its centre, with room for wire
-        // rounding. Every continuous clear sweep therefore visits a chain
-        // of possible cells, including diagonal and exact corner crossings.
-        // A solid grove wall is part of this map. A separate stem,
-        // structure or route hint alone cannot exclude a cell.
+        // rounding. Use closed cells. Even a diagonal through an exact
+        // corner touches both side cells at that instant, so a continuous
+        // clear sweep must have an edge-connected chain of possible cells.
+        // Only a wall containing every possible centre can close a
+        // cell. A route hint or an obstacle near the centre cannot.
         // The installed convoy walls keep centres at least half-.5 mm
         // inside the map. Even a clipped edge cell must therefore have an
         // in-map witness. Continue through the outer coast beyond the
@@ -540,7 +565,6 @@ namespace Crossing
             // The same two-sided budget as the final survey search.
             // A FIFO needs only coordinates and a hash chain, so even
             // that many cells fit inside the previous scratch allowance.
-            var coast=map.Coast;
             var heads=ArrayPool<int>.Shared.Rent(TrailSide);
             var points=ArrayPool<(int X,int Y,int Next)>.Shared.Rent(budget);
             try
@@ -555,7 +579,14 @@ namespace Crossing
                 // this hull. Failure to disprove a route cannot certify it.
                 // Reuse the queue at finer resolution. A full queue
                 // still cannot establish separation.
-                return Sealed(sx,sy,tx,ty,coarse/2) ?? Sealed(tx,ty,sx,sy,coarse/2)==true;
+                if(Sealed(sx,sy,tx,ty,coarse/2) ?? Sealed(tx,ty,sx,sy,coarse/2)==true) return true;
+                // A narrow gap at a loading lot may still join the coarse
+                // cells. Resolve small pockets at the local detour pitch
+                // with at most one tile of cells per end, in the same queue.
+                const int cells=(1<<RidgeTileRanges.Shift)/LocalTrailPitch+1;
+                int local=Math.Min(budget,cells*cells);
+                return Sealed(sx,sy,tx,ty,LocalTrailPitch,local)==true ||
+                    Sealed(tx,ty,sx,sy,LocalTrailPitch,local)==true;
             }
             finally
             {
@@ -566,14 +597,18 @@ namespace Crossing
             // Null means this queue filled. Reverse only the undirected
             // necessary condition, never a movement sweep. A moving
             // worker's original position remains exact on either pass.
-            bool? Sealed(double ax,double ay,double goalX,double goalY,int pitch)
+            bool? Sealed(double ax,double ay,double goalX,double goalY,int pitch,int? cap=null)
             {
                 int offset=pitch/2;
                 // A legal square sweep covers this central square even
                 // at a cell corner, allowing a millimetre for rounding.
-                // Only slope support uses it. Disc-shaped stems and live
-                // traffic cannot be tested with this erosion.
-                int support=pitch==coarse ? 0 : half-offset-1;
+                // Oriented sites test a turning disc instead. Erode its
+                // radius by the greatest possible distance to the centre.
+                int support=half-offset-1;
+                int disc=half-(int)Math.Ceiling(Math.Sqrt(2)*offset)-1;
+                int limit=cap??budget;
+                bool Barrier(int x,int y,int radius) =>
+                    map.BlocksCentre(x,y,support,radius,budget>TrailSide);
                 int columns=(2*map.Margin/pitch+1)|1;
                 int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
                 int Bucket(int x,int y)=>((y-map.Top)/pitch*columns+(x-left)/pitch)%TrailSide;
@@ -587,18 +622,20 @@ namespace Crossing
                 {
                     int x=points[from].X,y=points[from].Y;
                     if(Math.Abs(goalX-x)<=offset && Math.Abs(goalY-y)<=offset) return false;
-                    if(from!=0 && (map.TerrainBarrier(x,y,support) || coast.WaterIndex.Contains(x,y) ||
-                        !coast.CutsClear(x,y,x,y,0,0))) continue;
+                    if(from!=0 && Barrier(x,y,disc)) continue;
                     for(int j=-1;j<=1;j++)
                     for(int i=-1;i<=1;i++)
                     {
-                        if(i==0 && j==0) continue;
+                        if(Math.Abs(i)+Math.Abs(j)!=1) continue;
                         int a=x+i*pitch,b=y+j*pitch;
                         if(!map.Contains(a,b)) continue;
                         int bucket=Bucket(a,b),id=heads[bucket]-1;
                         while(id>=0 && (points[id].X!=a || points[id].Y!=b)) id=points[id].Next-1;
                         if(id>=0) continue;
-                        if(count==budget) return null;
+                        // At a shared edge every crossing point is at most
+                        // offset from its midpoint, even for a turning disc.
+                        if(pitch<coarse && Barrier(x+i*offset,y+j*offset,support)) continue;
+                        if(count==limit) return null;
                         points[count]=(a,b,heads[bucket]);
                         heads[bucket]=++count;
                     }
@@ -834,7 +871,7 @@ namespace Crossing
         internal static bool RejoinTrail(RidgeMap map,double sx,double sy,(int X,int Y) stop,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> leg)
         {
-            const int pitch=RidgeMap.ReliefPitch/8;
+            const int pitch=LocalTrailPitch;
             const int tile=1<<RidgeTileRanges.Shift;
             const int cells=tile/pitch;
             bool Local(double x,double y,double tx,double ty) =>

@@ -221,6 +221,10 @@ namespace Crossing
                     var second=deployment.Home(1);
                     var m=OccupiedPair(deployment);
                     FrontierBerths(m);
+                    if(seed==68231 && compact && i==0)
+                        Battlefield.CheckLoadingBasin(m,first.Crew[1],m.PickupAt(1,0));
+                    if(seed==615 && !compact && i==3)
+                        Battlefield.CheckLoadingBasin(m,first.Crew[1],m.PickupAt(27,0));
                     if(i==3 && (seed==ProjectSeed || seed==615)) FrontierClaims(survey,seed==615,compact);
                     Require(m.Expanded==(i>=2) && m.Rich==((i&1)!=0) && m.SourceSeed==basis.SourceSeed,
                         "Resource settings changed the source seed or count");

@@ -371,6 +371,35 @@ namespace Crossing
                 throw new InvalidOperationException("Missing open or obstructed survey crossings");
         }
 
+        // Occupied loading row. Both ends fit but the selected worker
+        // cannot get to the loading row across the relief saddle.
+        internal static void CheckLoadingBasin(RidgeMap map,(int X,int Y) from,(int X,int Y) face)
+        {
+            var layer=map.ConvoyWalls(Hull.Worker);
+            int half=layer.HalfX;
+            if(!RidgeConvoy.Fits(map,Hull.Worker,from.X,from.Y) || !RidgeConvoy.Fits(map,Hull.Worker,face.X,face.Y) ||
+                TerrainPocket(map,from.X,from.Y,face.X,face.Y,half,1) ||
+                !TerrainPocket(map,from.X,from.Y,face.X,face.Y,half) ||
+                RidgeConvoy.PlanLeg(null,map,Hull.Worker,from.X,from.Y,face.X,face.Y).Resolution!=RouteResolution.Unreachable)
+                throw new InvalidOperationException("Missing occupied loading basin or exhausted search treated as proof");
+
+            // An actual clear diagonal through the point shared by four
+            // closed cells must survive the component proof in both directions.
+            const int pitch=RidgeMap.ReliefPitch;
+            int x0=from.X-(from.X-(OriginX-map.Margin))%pitch;
+            int y0=from.Y-(from.Y-map.Top)%pitch;
+            for(int y=y0;y<=y0+pitch;y+=pitch)
+            for(int x=x0;x<=x0+pitch;x+=pitch)
+            {
+                if(!RidgeConvoy.Clear(map,Hull.Worker,x-.25,y-.25,x+1,y+1) ||
+                   !RidgeConvoy.Clear(map,Hull.Worker,x+1,y+1,x-1,y-1)) continue;
+                if(TerrainPocket(map,x-.25,y-.25,x+1,y+1,half) || TerrainPocket(map,x+1,y+1,x-1,y-1,half))
+                    throw new InvalidOperationException("Closed a clear corner crossing");
+                return;
+            }
+            throw new InvalidOperationException("Missing clear corner control");
+        }
+
         // The first field order on occupied 68231W, draw 165. Both ends
         // fit and share a dry district, but the worker's steep basin reaches
         // the south map edge. The old proof abandoned this command and ran
