@@ -534,7 +534,9 @@ namespace Crossing
             int left=OriginX-map.Margin;
             if(half<=offset+1 || !(sx>=left && sx<=OriginX+map.Margin &&
                sy>=map.Top && sy<=map.Bottom) || !map.Contains(tx,ty)) return false;
-            var grid=map.ReliefSurface;
+            // Anchor cells to the actual travel bounds, as in CrossSections.
+            // The inland relief grid can be shifted by half a cell, leaving
+            // false openings between obstacles on the occupied chart.
             int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
             // The same two-sided budget as the final survey search.
             // A FIFO needs only coordinates and a hash chain, so even
@@ -562,7 +564,7 @@ namespace Crossing
             // worker's original position remains exact on either pass.
             bool? Sealed(double ax,double ay,double goalX,double goalY)
             {
-                int startX=Centre(ax,grid.Left),startY=Centre(ay,grid.Top);
+                int startX=Centre(ax,left),startY=Centre(ay,map.Top);
                 if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
                 Array.Clear(heads,0,TrailSide);
                 int count=1;

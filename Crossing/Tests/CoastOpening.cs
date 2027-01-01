@@ -697,18 +697,23 @@ namespace Crossing
             throw new InvalidOperationException($"{map.Code}: missing an isolated patrol nearer the ramp ({islands.Length} sites)");
         }
 
-        // Regression for the long, repeatedly failed eastern bids on 615C.
-        // Occupied 68231W. The loading row fits, but the second crew used to
-        // exhaust its search through standing woodland at all five faces.
+        // Occupied 68231W. The second crew exhausted its search at five
+        // faces behind standing woodland and five on the rich survey
+        // where the inland relief origin misses a barrier by half a cell.
         // Remove only the cuttable obstacles on a separate chart. Losing a
         // proof of closure does not by itself prove a route or a paid cut.
         private static void CheckWoodedShelf(RidgeConfig cfg)
         {
-            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false,expanded:false,rich:false));
+            CheckShelf(cfg,rich:false,node:42);
+            CheckShelf(cfg,rich:true,node:33);
+        }
+
+        private static void CheckShelf(RidgeConfig cfg,bool rich,int node)
+        {
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(68231,false,expanded:false,rich:rich));
             var deployment=RidgeDeployment.CreatePair(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false),
                 survey,cfg,0);
             var map=OccupiedPair(deployment);
-            const int node=42;
             var worker=deployment.Home(1).Crew[1];
             Require(map.CoastNode(node) && !map.WetNode(node) && map.Active(cfg,node),"Missing dry coastal witness");
             for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
@@ -724,6 +729,8 @@ namespace Crossing
             Require(!Battlefield.IsolatedApron(map,worker.X,worker.Y,mid,budget:1) &&
                 !Battlefield.IsolatedApron(map,side.X,side.Y,mid) &&
                 RidgeConvoy.Clear(map,Hull.Worker,side.X,side.Y,mid.X,mid.Y),"Refused a local loading row or an unfinished search");
+            // Only the first witness specifically depends on removable woodland.
+            if(rich) return;
             ulong cuts=map.ClearedMask;
             for(int district=0;district<RidgeMap.Banks;district++)
             {
