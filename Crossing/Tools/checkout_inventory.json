@@ -190,20 +190,26 @@
         "source.json"
       ]
     },
-    "RIDGE_FOCUS.DuelChecks.SiteTrial": {
-      "site-held-reservation": [
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": {
+      "site-trial-compact-crossing": [
         "original.rcm",
         "source.json"
-      ],
+      ]
+    },
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.DisplacedPickup": {
       "site-displaced-pickup": [
         "original.rcm",
         "source.json"
-      ],
-      "site-haul-frontage": [
+      ]
+    },
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.FreeReservations.Held": {
+      "site-held-reservation": [
         "original.rcm",
         "source.json"
-      ],
-      "site-trial-compact-crossing": [
+      ]
+    },
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.HaulFrontage": {
+      "site-haul-frontage": [
         "original.rcm",
         "source.json"
       ]

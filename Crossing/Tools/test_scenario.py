@@ -99,6 +99,38 @@ class Batches(unittest.TestCase):
                 self.assertEqual(inputs("Transport"), expected)
                 self.assertFalse(inputs("Volley") & expected)
 
+        # SiteTrial keeps the Host policy, but each local ticket receives
+        # only the saved situation and author source its simulator case uses.
+        names, _ = coverage_registry.selectors([entry("RIDGE_FOCUS", host=True), entry("SITING")])
+        bindings = {
+            "CompactCrossing": "site-trial-compact-crossing",
+            "HaulFrontage": "site-haul-frontage",
+            "DisplacedPickup": "site-displaced-pickup",
+            "FreeReservations.Held": "site-held-reservation",
+        }
+        owner = "DuelChecks.SiteTrial"
+        visited = set()
+        for child, recipe in bindings.items():
+            inputs = {}
+            for suite in ("SITING", "RIDGE_FOCUS"):
+                key = f"{suite}.{owner}.{child}"
+                fragment = dict(key=key, suite=suite, resource=names[suite]["execution"],
+                                privateHost=names[suite]["host"], hostEvidence=False)
+                inputs[suite] = set(scenario.runtime_files(["suite", suite], names, True, fragment,
+                                                          catalogue=catalogue))
+            expected = {scenario.PROJECT / root / recipe / leaf for leaf in SITUATION_FILES}
+            expected.update(scenario.PROJECT / scenario.SCENARIO_SOURCES / recipe / leaf
+                            for leaf in ("original.rcm", "source.json"))
+            self.assertEqual(inputs["SITING"], expected)
+            self.assertEqual(inputs["RIDGE_FOCUS"], expected | {scenario.HOST})
+            visited.update(expected)
+        fragment = dict(key=f"RIDGE_FOCUS.{owner}.FreeSupply", suite="RIDGE_FOCUS",
+                        resource="native", privateHost=True, hostEvidence=False)
+        self.assertEqual(set(scenario.runtime_files(["suite", "RIDGE_FOCUS"], names, True, fragment,
+                                                   catalogue=catalogue)), {scenario.HOST})
+        self.assertLessEqual(visited, set(scenario.runtime_files(["suite", "RIDGE_FOCUS"], names, True,
+                                                                catalogue=catalogue)))
+
     def test_nested_fixture_preflight_rejects_missing_and_substituted_companions(self):
         cases = {"N.A": ["alpha"], "N.B": ["beta"], "P.C": ["unrelated"]}
         catalogue = self.situation_catalogue(self.root, cases)
@@ -1988,24 +2020,54 @@ class Batches(unittest.TestCase):
         self.assertFalse(refused.exists())
 
     def test_ridge_focus_uses_the_local_network_children_and_real_recording_owners(self):
-        source = json.loads(Path(scenario.__file__).with_name("checkout_inventory.json").read_text())
         suite = "RIDGE_FOCUS"
         self.assertEqual(scenario.family_host_policy(suite), "Host")
-        leaf = ["Checks.Estuary", "DuelChecks.SiteTrial", "DuelChecks.ReachChecks", "DuelChecks.RidgeFocus"]
+        leaf = ["Checks.Estuary", "DuelChecks.ReachChecks", "DuelChecks.RidgeFocus"]
         native = ["PresetLimits", "Frontier", "LiveCrossings", "CoastHost", "RoleHost", "Ridge",
                   "RidgeRematch", "FirstAdmission", "StalledReader"]
+        site_owner = "DuelChecks.SiteTrial"
+        site = [
+            "CompactCrossing", "HaulFrontage", "DisplacedPickup",
+            "FreeDeployment.Wide.Standard.Normal", "FreeDeployment.Wide.Standard.Rich",
+            "FreeDeployment.Wide.Expanded.Normal", "FreeDeployment.Wide.Expanded.Rich",
+            "FreeDeployment.Compact.Standard.Normal", "FreeDeployment.Compact.Standard.Rich",
+            *(f"FreeDeployment.Compact.Expanded.{grade}.{block}"
+              for grade in ("Normal", "Rich") for block in range(4)),
+            "PaidDeploymentLots", "AutonomousSites", "FreeReservations.0", "FreeMemory.0",
+            "FreeReservations.1", "FreeMemory.1", "FreeReservations.Held", "FreeSupply",
+            "FreeBankChecks", "FreeCampus", "TerrainOccupancy",
+        ]
+        self.assertEqual(len(site), 28)
         cases = [dict(suite=suite, resource="native", key=suite + "." + name, owner=name, hostEvidence=False)
                  for name in leaf]
         cases += [dict(suite=suite, resource="native", key=suite + ".NetworkChecks.Run." + name,
                        owner="NetworkChecks.Run", hostEvidence=name in native)
                   for name in ["Transport", "Volley", "RidgeAdmission", *native]]
-        scenario.verify_recorded_cases(cases[::-1], source, suite)
-        for bad in (cases[1:], cases + [cases[1]], [*cases[:-1], dict(cases[-1], hostEvidence=False)],
-                    [*cases[:-1], dict(cases[-1], owner="NetworkChecks.Frontier")],
-                    [*cases[:-1], dict(cases[-1], key=suite + ".NetworkChecks.Run.OpeningAvailability")],
-                    [*cases[:-1], dict(cases[-1], resource="managed")]):
+        network = cases[-1]
+        sites = [dict(suite=suite, resource="native", key=f"{suite}.{site_owner}.{name}",
+                      owner=site_owner, hostEvidence=False) for name in site]
+        cases.extend(sites)
+        cases = [dict(case, ticket=f"{index:064X}", openings=False) for index, case in enumerate(cases, 1)]
+
+        def discover(rows):
+            with patch.object(scenario.isolation, "command",
+                              return_value=Namespace(stdout=json.dumps(rows).encode())):
+                return scenario.discover_jobs("Checks.dll", ["--suite-jobs", suite])
+
+        self.assertEqual(discover(cases[::-1]), cases[::-1])
+        partition = cases[-1]
+        network = next(case for case in cases if case["key"] == network["key"])
+        others = [case for case in cases if case != network]
+        for bad in (cases[1:], cases + [cases[1]], [*others, dict(network, hostEvidence=False)],
+                    [*others, dict(network, owner="NetworkChecks.Frontier")],
+                    [*others, dict(network, key=suite + ".NetworkChecks.Run.OpeningAvailability")],
+                    [*others, dict(network, resource="managed")],
+                    cases[:-1], [*cases[:-1], dict(partition, key=f"{suite}.{site_owner}")],
+                    [*cases[:-1], dict(partition, owner="DuelChecks.ReachChecks")],
+                    [*cases[:-1], dict(partition, hostEvidence=True)],
+                    cases + [dict(partition, ticket="F" * 64)]):
             with self.assertRaises(ValueError):
-                scenario.verify_recorded_cases(bad, source, suite)
+                discover(bad)
 
     def test_frontier_keeps_the_fog_and_open_histories_together(self):
         job = dict(key="FRONTIER.NetworkChecks.Frontier", suite="FRONTIER", hostEvidence=True, privateHost=True)

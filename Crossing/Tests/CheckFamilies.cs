@@ -70,11 +70,18 @@ internal static partial class Checks
 
     // Frozen delegates carry no socket, game or recording across cases.
     // Every network lifecycle keeps the same abbreviated-mode operations.
-    private static readonly Family[] FocusCases = FocusFamilies().ToArray();
+    private static Family[] FocusCases => LocalFocusCases.Value;
+    private static readonly Lazy<Family[]> LocalFocusCases = new(() => FocusFamilies().ToArray());
     private static IEnumerable<Family> FocusFamilies()
     {
         foreach (Action test in new Action[] { Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus })
         {
+            if (test == DuelChecks.SiteTrial)
+            {
+                // These are simulator cases. Only the network children below own native histories.
+                foreach (var site in SiteCases) yield return site;
+                continue;
+            }
             string owner = test.Method.DeclaringType!.Name + "." + test.Method.Name;
             yield return new(owner, test, Nested: true, ProbeTitle: test.Method.Name, Owner: owner);
         }

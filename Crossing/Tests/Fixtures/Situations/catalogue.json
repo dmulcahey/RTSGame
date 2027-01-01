@@ -392,11 +392,17 @@
       "standing-unknown-carrier",
       "standing-service-reserve"
     ],
-    "RIDGE_FOCUS.DuelChecks.SiteTrial": [
-      "site-trial-compact-crossing",
-      "site-haul-frontage",
-      "site-displaced-pickup",
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
+      "site-trial-compact-crossing"
+    ],
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.DisplacedPickup": [
+      "site-displaced-pickup"
+    ],
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.FreeReservations.Held": [
       "site-held-reservation"
+    ],
+    "RIDGE_FOCUS.DuelChecks.SiteTrial.HaulFrontage": [
+      "site-haul-frontage"
     ],
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat0.Doctrine1": [
       "doctrine-funded-0-1"

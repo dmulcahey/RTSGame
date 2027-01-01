@@ -160,7 +160,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
     "FRONTIER": ("DuelChecks.FrontierArea",),
-    "RIDGE_FOCUS": ("NetworkChecks.Run",),
+    "RIDGE_FOCUS": ("NetworkChecks.Run", "DuelChecks.SiteTrial"),
     "ESTUARY": ("Checks.Estuary",),
     "SITING": ("DuelChecks.SiteTrial",),
     "SCENARIOS": (*PROJECT_PROBES, "DuelChecks.FactionDenial", "DuelChecks.RecordedCrossings",
