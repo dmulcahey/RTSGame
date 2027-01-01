@@ -10,6 +10,49 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal bool EscortStripGround(int x,int y,int front,int inner,int outer)
+        {
+            var field=CurrentPassages;
+            int padding=Scale.Gap(Hull.Patrol,Hull.Sifter);
+            if(units.Exists(actor=>Math.Abs(actor.X-x)<=front+padding && Math.Abs(actor.Y-y)<=outer+padding))
+                return false;
+            return RidgeConvoy.Fits(field,Hull.Sifter,x,y,900) &&
+                RidgeConvoy.Clear(field,Hull.Patrol,x-front,y+inner,x-front,y+outer) &&
+                RidgeConvoy.Clear(field,Hull.Patrol,x-front,y+outer,x+front,y+outer) &&
+                RidgeConvoy.Clear(field,Hull.Patrol,x+front,y+outer,x+front,y+inner) &&
+                RidgeConvoy.Clear(field,Hull.Patrol,x-front,y+inner,x+front,y+inner);
+        }
+
+        internal bool EscortStripControl(int workerId,int x,int y,int front,int inner,int outer,out string details)
+        {
+            var worker=Find(workerId)!;
+            Unit patrol,sifter;
+            using(new Scenario.Edit(this))
+            {
+                sifter=RidgeAdd(worker.Seat,Hull.Sifter,(x,y),heading:900);
+                SetHull(sifter,1,0);
+                patrol=RidgeAdd(worker.Seat,Hull.Patrol,(x-front,y+inner));
+            }
+            bool accepted=Apply(worker.Seat,new Directive(Maneuver.Escort,patrol.Id,workerId));
+            var end=(X:x+front,Y:y+inner);
+            // Both courses have the same endpoints. One traverses the
+            // strip; the other turns outside it before passing alongside.
+            var around=new RouteSteps(end,new[]{(x+front,y+outer),(x-front,y+outer)},3);
+            var through=new RouteSteps(end,null,1);
+            int heading=TravelHeading(sifter),wall=Scale.Wall(Hull.Patrol),gap=Gap(patrol,sifter);
+            var strip=RidgeConvoy.SweepBody(sifter.Kind,x,y,x,y,heading,Scale);
+            bool broadFlank=RidgeFleet.Obstructs(x,y,x-front,y+outer,x+front,y+outer,gap);
+            bool footprintFlank=strip.IntersectsPath(x-front,y+outer,x+front,y+outer,wall,wall,false);
+            bool footprintChord=strip.IntersectsPath(patrol.X,patrol.Y,end.X,end.Y,wall,wall,false);
+            bool acceptedFlank=ClearsEscortTraffic(patrol,worker,around);
+            bool acceptedChord=ClearsEscortTraffic(patrol,worker,through);
+            details=$"escort={accepted}, hull heading={heading}, half extents={strip.HalfX}/{strip.HalfY}, " +
+                $"circle flank={broadFlank}, body flank/chord={footprintFlank}/{footprintChord}, " +
+                $"accepted flank/chord={acceptedFlank}/{acceptedChord}";
+            return accepted && heading==900 && broadFlank && !footprintFlank && footprintChord &&
+                acceptedFlank && !acceptedChord;
+        }
+
         // A full report exercises sight. Preview uses that report alone.
         // Only an accepted change to scout service can change optics.
         internal void CheckCrewOperations(int seat,Hull kind)
@@ -553,6 +596,17 @@ namespace Crossing
             var e=escortEntrance;
             Require(AtEscortEntranceCut(d,inputs),"Changed paired entrance cut");
             var map=d.OccupiedFixtureGround;
+            var traffic=d.CaptureCheckpoint().Restore();
+            var size=map.Scale.Site(Hull.Sifter);
+            int wall=map.Scale.Wall(Hull.Patrol),margin=wall/4;
+            int front=(size.Depth+1)/2+wall+margin;
+            int inner=(size.Width+1)/2+wall-margin,outer=inner+2*margin;
+            Require(outer<map.Scale.Gap(Hull.Patrol,Hull.Sifter),
+                "The Sifter flank did not distinguish its occupied strip from the broad-phase circle");
+            var strip=OpenStrip(map,front,outer,across:true,
+                accept:(x,y)=>traffic.EscortStripGround(x,y,front,inner,outer));
+            Require(traffic.EscortStripControl(e.Worker,strip.X,strip.Y,front,inner,outer,out string stripDetails),
+                "An escort must take the routed flank and reject the chord through the same parked Sifter. "+stripDetails);
             var bridge=map.Deck(7);
             var first=d.CrewStepSample(e.Worker,e.Guard);
             var crew=Actor(d,0,e.Guard).Crew;

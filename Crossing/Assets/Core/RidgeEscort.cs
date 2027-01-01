@@ -411,12 +411,49 @@ namespace Crossing
             return true;
         }
 
-        private Stack<(int X,int Y)>? GuardApproach(Unit guard,Unit worker,int x,int y,RidgeMap map,bool workerWaits)
+        // The corner planner drops traffic squares containing its start so
+        // a hull can leave them. A close escort still needs the exact body
+        // sweep before choosing a shoulder through that square.
+        private bool ClearsEscortTraffic(Unit guard,Unit worker,RouteSteps route)
+        {
+            var grid=PositionCandidates();
+            Span<uint> rows=grid==null ? default : grid.Selection();
+            grid?.Detours(rows,this,guard,TrafficX,TrafficY);
+            var scan=new CandidateRows(rows,units.Count,grid==null ? default : grid.OtherMedium(false));
+            for(int i=scan.Next();i>=0 && i<units.Count;i=scan.Next())
+            {
+                var body=units[i];
+                if(body==guard || body==worker || body.Health<=0 || body.Speed<=0 ||
+                    RidgeStats.Marine(body.Kind) || !HoldsPosition(guard,body)) continue;
+                int gap=Gap(guard,body);
+                if(Math.Abs(body.X-guard.X)>TrafficX+gap || Math.Abs(body.Y-guard.Y)>TrafficY+gap ||
+                    body.Seat!=guard.Seat && !RidgeVisible(guard.Seat,body)) continue;
+                RidgeSite? strip=null;
+                double x=guard.X,y=guard.Y;
+                foreach(var point in route)
+                {
+                    if(RidgeFleet.Obstructs(body.X,body.Y,x,y,point.X,point.Y,gap) ||
+                        RidgeFleet.Obstructs(body.MapX,body.MapY,Round(x),Round(y),point.X,point.Y,gap))
+                    {
+                        if(!RidgeConvoy.Large(body.Kind)) return false;
+                        strip??=RidgeConvoy.SweepBody(body.Kind,body.X,body.Y,body.X,body.Y,TravelHeading(body),Scale);
+                        int wall=Scale.Wall(guard.Kind);
+                        if(strip.Value.IntersectsPath(x,y,point.X,point.Y,wall,wall,false)) return false;
+                    }
+                    x=point.X;
+                    y=point.Y;
+                }
+            }
+            return true;
+        }
+
+        private Stack<(int X,int Y)>? GuardApproach(Unit guard,Unit worker,int x,int y,RidgeMap map,bool workerWaits,bool screened)
         {
             var route=FieldRoute(guard,x,y,map);
-            if(!workerWaits || route==null) return route;
-            bool clear=ClearsWaitingCarrier(guard,worker,route);
-            if(clear && guard.Stalled==0) return route;
+            if(route==null || !screened) return route;
+            bool clear=!workerWaits || ClearsWaitingCarrier(guard,worker,route);
+            bool trafficClear=ClearsEscortTraffic(guard,worker,route);
+            if(clear && trafficClear && (!workerWaits || guard.Stalled==0)) return route;
 
             using var traffic=new DetourScratch(this);
             Parked(guard,guard.X,guard.Y,PositionCandidates(),traffic.Boxes,keepDestination:false);
@@ -428,9 +465,10 @@ namespace Crossing
                 if(Math.Abs(guard.X-wx)<=r && Math.Abs(guard.Y-wy)<=r) return null;
                 traffic.Boxes.Add((wx-r,wy-r,wx+r,wy+r));
             }
-            if(traffic.Boxes.Count==0) return clear ? route : null;
+            if(traffic.Boxes.Count==0) return clear && trafficClear ? route : null;
             var alternate=RidgeConvoy.Plan(this,map,guard.Kind,guard.X,guard.Y,x,y,traffic.Boxes);
-            return alternate!=null && ClearsWaitingCarrier(guard,worker,alternate) ? alternate : null;
+            return alternate!=null && (!workerWaits || ClearsWaitingCarrier(guard,worker,alternate)) &&
+                ClearsEscortTraffic(guard,worker,alternate) ? alternate : null;
         }
 
         private bool ClearEscortLanding(Unit guard,Unit worker,RidgeMap map,int sight)
@@ -563,10 +601,11 @@ namespace Crossing
                 // there. A still-blind candidate must not take up the exit.
                 if(covered<best || covered==best && (best>0 || setupGap>=setupDistance ||
                     RidgeFleet.Obstructs(x,y,wx,wy,carrier[0].X,carrier[0].Y,separation))) continue;
+                var approach=new RouteSteps((x,y),null,1);
                 if(!map.FireLine(x,y,wx,wy) || Assigned(guard,x,y) ||
                     RidgeFleet.Obstructs(worker.X,worker.Y,guard.X,guard.Y,x,y,separation) ||
                     !RidgeConvoy.Clear(map,guard.Kind,guard.X,guard.Y,x,y) ||
-                    !SafeTrip(guard,new RouteSteps((x,y),null,1),gx,gy)) continue;
+                    !ClearsEscortTraffic(guard,worker,approach) || !SafeTrip(guard,approach,gx,gy)) continue;
 
                 // Check each actual position on the approach. If the worker
                 // can already take its first stride, either travel order
@@ -744,8 +783,9 @@ namespace Crossing
                                 TraceEscort(guard,worker,"bypass fails legal carrier trip");
                                 break;
                             }
+                            var guardApproach=new RouteSteps(shoulder,null,1);
                             if(i>0 && (Assigned(guard,shoulder.X,shoulder.Y,worker) ||
-                                !SafeTrip(guard,new RouteSteps(shoulder,null,1),gx,gy)))
+                                !ClearsEscortTraffic(guard,worker,guardApproach) || !SafeTrip(guard,guardApproach,gx,gy)))
                             {
                                 TraceEscort(guard,worker,"bypass fails legal guard trip");
                                 continue;
@@ -1080,7 +1120,7 @@ namespace Crossing
                 }
                 if (plan.Blocked(px, py) || Assigned(guard, px, py) || !convoy && !plan.Clear(px, py, x, y) ||
                     !direct && !RidgeSees(guard, px, py, sight)) continue;
-                var route = GuardApproach(guard,target,px,py,plan,!direct && close && !currentScreen);
+                var route = GuardApproach(guard,target,px,py,plan,!direct && close && !currentScreen,!direct && close);
                 if (route == null) continue;
                 if (screening && route.Count > 1 && LeavesScreen(route, x, y, px, py, reach2)) continue;
                 if (!direct && close && route.Count>0)
