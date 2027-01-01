@@ -160,8 +160,12 @@ TRAIL_CASES = {
        for width in ("wide", "compact") for seat in (0, 1)},
     **{f"TRAIL.{TRAIL_OWNER}.CrewThrough.{seat}.{side}":
        (f"CrewThrough/seat-{seat}/side-{sign}", "crew-through")
-       for seat in (0, 1) for side, sign in (("West", -1), ("East", 1))},
+       for seat in (1, 0) for side, sign in (("West", -1), ("East", 1))},
 }
+# Reach invokes the same TrailFamilies in order, inside one enclosing case.
+# Their observations stay bound to that case, without separate timing credit.
+TRAIL_GROUPS = frozenset({f"REACH.{TRAIL_OWNER}", "RIDGE_MANAGED.DuelChecks.ReachChecks",
+                          "RIDGE_FOCUS.DuelChecks.ReachChecks"})
 OFF_CHART_OPENINGS = {
     "OffChart.Detached615": (615, True, 1, True),
     "OffChart.Detached615Wide": (615, False, 1, True),
@@ -358,7 +362,8 @@ def observed_case(selector):
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
             observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
-            selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in ROSTER_CASES or selector in SCOUT_CASES or
+            selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES or
+            selector in ROSTER_CASES or selector in SCOUT_CASES or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
 
@@ -387,6 +392,14 @@ def verify_observations(selector, observations, result):
         return verify_roster_outcomes(selector, observations, result)
     if selector in SCOUT_CASES:
         return verify_scout_outcomes(observations, selector, result)
+    if selector in TRAIL_GROUPS:
+        start = 0
+        for predicate, kind in TRAIL_CASES.values():
+            end = start + (1 if kind == "north-convoy" else 3)
+            verify_trail_group(observations[start:end], selector, predicate)
+            start = end
+        require(len(observations) == start, f"Unexpected nested Trail observations for {selector}")
+        return {"trailCases": len(TRAIL_CASES)}
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
         return verify_flight_trail_outcomes(observations, selector, result)
     return verify_role_coast_outcome(observations, selector)
@@ -1098,7 +1111,11 @@ def verify_flight_trail_outcomes(observations, selector, result):
             probe_observations(observations, selector)
         return
 
-    predicate, _ = TRAIL_CASES[selector]
+    verify_trail_group(observations, selector, TRAIL_CASES[selector][0])
+
+
+def verify_trail_group(observations, selector, predicate):
+    positive, nonnegative = positive_int, nonnegative_int
     if predicate.startswith("NorthConvoy/"):
         _, width, audience = predicate.split("/")
         seat = int(audience[-1])

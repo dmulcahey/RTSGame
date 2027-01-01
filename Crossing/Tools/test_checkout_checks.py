@@ -2135,6 +2135,43 @@ class Dispatch(unittest.TestCase):
             checkout.verify_roster_ai_captures(folder, skipped, orders)
 
 
+    def test_reach_aggregates_admit_their_nested_situations(self):
+        scenario = checkout.scenario
+        trail = {
+            *(f"trail-north-convoy-{width}-{seat}" for width in ("wide", "compact") for seat in (0, 1)),
+            *(f"trail-crew-through-{seat}-{side}" for seat in (0, 1) for side in ("west", "east")),
+        }
+        reach = trail | {
+            *(f"live-opening-{seat}-{faction}" for seat in (0, 1) for faction in ("far", "custodians")),
+            *(f"works-recovery-{axis}-seat-{seat}" for axis in ("normal", "reversed") for seat in (0, 1)),
+        }
+        catalogue = scenario.situation_catalogue(runtime=True)
+        root = scenario.PROJECT / "Tests/Fixtures/Situations"
+        for suite, case, recipes in (
+                ("REACH", "DuelChecks.TrailChecks", trail),
+                ("RIDGE_MANAGED", "DuelChecks.ReachChecks", reach),
+                ("RIDGE_FOCUS", "DuelChecks.ReachChecks", reach)):
+            with self.subTest(suite=suite):
+                host = suite == "RIDGE_FOCUS"
+                names = {suite: {"host": host, "recording": "Host" if host else "Managed"}}
+                key = f"{suite}.{case}"
+                job = dict(key=key, suite=suite, resource="native")
+
+                def inputs(bindings):
+                    return set(scenario.runtime_files(
+                        ["suite", suite], names, host, job, catalogue=bindings))
+
+                expected = {root / recipe / leaf for recipe in recipes for leaf in workspace.SITUATION_FILES}
+                if host:
+                    expected.add(scenario.HOST)
+                self.assertEqual(inputs(catalogue), expected)
+
+                # A lost child must be visible at the isolated input boundary.
+                omitted = "trail-north-convoy-wide-0"
+                changed = dict(catalogue, **{key: [recipe for recipe in catalogue[key] if recipe != omitted]})
+                self.assertEqual(expected - inputs(changed), {
+                    root / omitted / leaf for leaf in workspace.SITUATION_FILES})
+
     def test_flight_contacts_and_trail_require_original_outcomes_and_current_timing(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         review = checkout.reviewed_gameplay(catalogue, {row[0]: row[4] for row in catalogue["managedRoutes"]})
@@ -2189,6 +2226,26 @@ class Dispatch(unittest.TestCase):
         def changed(row, **updates):
             name, facts = row
             return name, dict(facts, **updates)
+
+        # Reach records each live convoy and both legs of each escort under
+        # its own enclosing selector, in the original TrailFamilies order.
+        nested = [(f"NorthConvoy/{width}/seat-{seat}",
+                   dict(convoy_row[1], Compact=width == "compact", Seat=seat))
+                  for width in ("wide", "compact") for seat in (0, 1)]
+        for seat in (1, 0):
+            for sign in (-1, 1):
+                for name, facts in (receiver, ore, finished):
+                    nested.append((f"CrewThrough/seat-{seat}/side-{sign}/" + name.rsplit("/", 1)[1],
+                                   dict(facts, Seat=seat, Side=sign)))
+        for owner in ("REACH.DuelChecks.TrailChecks", "RIDGE_MANAGED.DuelChecks.ReachChecks",
+                      "RIDGE_FOCUS.DuelChecks.ReachChecks"):
+            verify(owner, nested, prose="Changed progress wording\n")
+            for wrong in (nested[1:], nested + [dock_row], nested[::-1], nested[:-1] + [nested[0]],
+                          nested[:-1] + [changed(nested[-1], FinalStock=0)]):
+                with self.subTest(owner=owner, rows=len(wrong)), self.assertRaises(ValueError):
+                    verify(owner, wrong)
+            with self.assertRaises(ValueError):
+                verify(owner, nested, source=convoy)
 
         for selector, rows in witnesses.items():
             with self.subTest(selector=selector):

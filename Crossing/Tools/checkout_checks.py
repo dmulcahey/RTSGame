@@ -15,7 +15,7 @@ import time
 import checks
 from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, observed_target_case,
-                              FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES,
+                              FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
@@ -1021,7 +1021,7 @@ def require_case_result(path, selector, expected=None):
 
 
 def verify_reviewed_probe_outcomes(path, selector, expected=None):
-    if (selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
+    if (selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
             or selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES
             or selector in STANDING_CONTRACTS or selector in ENDINGS_SPANS
             or selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS
