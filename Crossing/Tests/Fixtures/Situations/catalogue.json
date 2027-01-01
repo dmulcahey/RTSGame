@@ -684,6 +684,57 @@
     "RIDGE_ROLES.DuelChecks.EscortBoundaryRejoin": [
       "escort-screened-rejoin"
     ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.115bdecb5bc118a984b0": [
+      "landmark-return-trip-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.12b43ff46ba8fce6fc15": [
+      "landmark-concourse-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.1b7a2c7dde65c702ce35": [
+      "landmark-return-trip-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.1e5813895aafb4742b7f": [
+      "landmark-blocked-landing-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.4183d69da7cde4110d09": [
+      "landmark-concourse-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.46c1ab5eb7c3495b2ee7": [
+      "landmark-local-recovery-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.5abe635754b6c9023277": [
+      "landmark-relocated-survey-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.5b7b97ca71c8a27bddb2": [
+      "landmark-local-recovery-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.6effe062e28cd360e9c0": [
+      "landmark-destroyed-lift-restore-check"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.727029904a89c536cc58": [
+      "landmark-partial-lift-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.7549b388fe2723a5f7be": [
+      "landmark-partial-lift-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.7756b77ff0e564d1a9c2": [
+      "landmark-house-trip-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.7db360aaf67720560b04": [
+      "landmark-blocked-landing-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.a1c599f52eb6792dee88": [
+      "landmark-relocated-survey-check-0"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.d4a4ffa62917b39e45ac": [
+      "landmark-freight-loss-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.f3e4109665f68f0f128e": [
+      "landmark-house-trip-check-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.ff784385cc0fdd5786c0": [
+      "landmark-freight-loss-check-0"
+    ],
     "RIDGE_ROLES.DuelChecks.PowerCut.Clinic.0": [
       "power-cut-clinic-0"
     ],
