@@ -25,7 +25,7 @@ internal static class TerrainRejectionChecks
             var counts=Points(sea);
             points+=counts.Checked;
             unsafeSamples+=counts.Unsafe;
-            Routes(sea);
+            Routes(sea,chart.Code);
             if(seed==68231) Occupancy(chart);
             charts++;
         }
@@ -113,21 +113,43 @@ internal static class TerrainRejectionChecks
         return (count,bad);
     }
 
-    private static void Routes(RidgeCoast sea)
+    private static void Routes(RidgeCoast sea,string chart)
     {
         int r=sea.Marine.StandOff;
         var sailing=sea.Land.ToArray().Select(p=>(p.L-r,p.T-r,p.R+r,p.B+r)).ToArray();
         var (x,tx,y,axis)=DuelChecks.IslandSection(sea);
+        bool ReferenceClear(double start,double lane,double end)
+        {
+            if(start<sea.Left+r || start>sea.Right-r || end<sea.Left+r || end>sea.Right-r ||
+                lane<sea.Top+r || lane>sea.Bottom-r || !Battlefield.Clear(sailing,start,lane,end,lane)) return false;
+            foreach(var cut in sea.Cuts)
+            {
+                double first=0,last=1;
+                if(cut.Clip(start,lane,end-start,0,r,r,true,ref first,ref last)) return false;
+            }
+            return true;
+        }
         bool Across(double start,int lane,List<Box>? parked=null)
         {
             var expected=Battlefield.Route(start,lane,tx,lane,parked,null,sailing,sea);
             var actual=sea.Route(start,lane,tx,lane,parked);
             Require(expected==null ? actual==null : actual!=null && expected.SequenceEqual(actual),
-                "Shore index changed the ordered route");
+                $"{chart} shore index changed the ordered route from ({start},{lane}), traffic={parked!=null}");
             return actual!=null;
         }
         var traffic=new List<Box>{(axis,sea.Top,axis,y)};
-        Require(Across(x,y) && Across(x+.5,y) && Across(x,y,traffic),"Lost island detour");
+        Require(Across(x,y),$"{chart} lost integer island detour from ({x},{y})");
+        double fractional=x+.5;
+        // An integer island approach can be 1 mm off the expanded shore.
+        // Moving half a millimetre toward land reaches its closed margin.
+        if(!ReferenceClear(fractional,y,fractional))
+        {
+            Require(!Across(fractional,y),$"{chart} route started on a blocked half-mm shore margin");
+            fractional=x-.5;
+        }
+        Require(ReferenceClear(fractional,y,fractional) && Across(fractional,y),
+            $"{chart} lost fractional island detour from ({fractional},{y})");
+        Require(Across(x,y,traffic),$"{chart} lost island detour with one channel blocked from ({x},{y})");
         traffic[0]=(axis,sea.Top,axis,sea.Bottom);
         int open=sea.Top+r;
         while(open<sea.Bottom-r && !sea.Clear(x,open,tx,open)) open+=RidgeMap.ReliefPitch;
@@ -138,14 +160,7 @@ internal static class TerrainRejectionChecks
         {
             double sy=p.T-r+offset;
             int left=p.L-2,right=p.R+2;
-            bool clear=left>=sea.Left+r && right<=sea.Right-r && sy>=sea.Top+r && sy<=sea.Bottom-r &&
-                Battlefield.Clear(sailing,left,sy,right,sy);
-            foreach(var cut in sea.Cuts)
-            {
-                double first=0,last=1;
-                if(cut.Clip(left,sy,right-left,0,r,r,true,ref first,ref last)) { clear=false; break; }
-            }
-            Require(sea.Clear(left,sy,right,sy)==clear,"Changed fractional shore clip");
+            Require(sea.Clear(left,sy,right,sy)==ReferenceClear(left,sy,right),"Changed fractional shore clip");
         }
     }
 
