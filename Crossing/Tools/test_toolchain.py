@@ -14,6 +14,8 @@ import editor_pipeline
 from editor_pipeline import Editor, completed, identity, ready, wait_for_exit
 import player_native
 import toolchain
+import workspace_archive
+import workspace_lifecycle
 
 
 class ProjectLaunch(unittest.TestCase):
@@ -918,6 +920,74 @@ class BatchEditor(unittest.TestCase):
                        (mode_prefix + "ValleyCompositeTests.VerifyGraphics", [leaf_prefix + "Missing.Run"])])
         with self.assertRaisesRegex(ValueError, "unsupported static Editor binding"):
             editor_pipeline.editor_static_routes(unknown)
+        root = self.project.parent
+        workspace = editor_pipeline.workspace
+        (root / workspace.SEAL).touch()
+        meta_key = workspace.PLUGIN + ".meta"
+        meta = root / meta_key
+        meta.parent.mkdir(parents=True)
+        meta.write_bytes(b"fileFormatVersion: 2\nguid: owned fixture\n")
+        body = meta.read_bytes()
+        seal = dict(files={meta_key: workspace.sha(meta)}, executables=[], revision="fixture",
+                    privateSources="a" * 64)
+
+        def write_import(*args, **kwargs):
+            child = self.write_result(*args, **kwargs)
+            with self.log.open("a") as stream:
+                stream.write(f"-logFile\n{self.log}\n")
+            if changed:
+                meta.write_bytes(b"changed metadata")
+            else:
+                meta.unlink()
+            return child
+
+        passed_report = self.report
+        for fault in (None, "changed metadata", "failed XML", "publish race"):
+            meta.write_bytes(body)
+            changed = fault == "changed metadata"
+            if fault == "failed XML":
+                self.report = passed_report.replace('result="Passed"/>', 'result="Failed"/>', 1)
+            else:
+                self.report = passed_report
+            with self.subTest(fault=fault), patch.object(subprocess, "Popen", side_effect=write_import), \
+                    patch.object(workspace, "restore_editor_import", return_value={}) as restore, \
+                    patch.object(workspace, "_checked_files", side_effect=lambda *_args, **_kwargs:
+                                 ({meta_key: workspace.sha(meta)}, [])), \
+                    patch.object(workspace_lifecycle, "record_editor_test_import") as evidence:
+                if fault == "failed XML":
+                    output_start = len(self.output.getvalue())
+                    with self.assertRaisesRegex(ValueError, "did not pass"):
+                        Editor(self.project).test_role(metal, (), source_seal=seal)
+                    self.assertFalse(meta.exists())
+                    self.assertNotIn('"tests":', self.output.getvalue()[output_start:])
+                    restore.assert_not_called()
+                    evidence.assert_not_called()
+                elif fault == "publish race":
+                    publish = workspace_archive._publish
+
+                    def competing_file(stage, target):
+                        self.assertEqual(stage.parent, meta.parent)
+                        self.assertEqual(stage.read_bytes(), body)
+                        target.write_bytes(b"competing metadata")
+                        publish(stage, target)
+
+                    with patch.object(workspace_archive, "_publish", side_effect=competing_file), \
+                            self.assertRaises(FileExistsError):
+                        Editor(self.project).test_role(metal, (), source_seal=seal)
+                    self.assertEqual(meta.read_bytes(), b"competing metadata")
+                    restore.assert_not_called()
+                    evidence.assert_not_called()
+                elif changed:
+                    with self.assertRaisesRegex(ValueError, "Staged input changed"):
+                        Editor(self.project).test_role(metal, (), source_seal=seal)
+                    self.assertEqual(meta.read_bytes(), b"changed metadata")
+                    evidence.assert_not_called()
+                else:
+                    Editor(self.project).test_role(metal, (), source_seal=seal)
+                    self.assertEqual(meta.read_bytes(), body)
+                    evidence.assert_called_once()
+                self.assertFalse(list(meta.parent.glob(".crossing-editor-*")))
+        (root / workspace.SEAL).unlink()
         self.report = self.report.replace('result="Passed"/>', 'result="Skipped"/>', 1)
         with self.assertRaisesRegex(ValueError, "did not pass"):
             Editor(self.project).test_role(metal, ())

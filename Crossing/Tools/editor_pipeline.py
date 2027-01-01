@@ -1,12 +1,14 @@
 """Operate only a sealed, owned batch Editor. Never forward untrusted commands."""
 import argparse
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
 import select
+import stat
 import subprocess
 import sys
 import tempfile
@@ -433,7 +435,21 @@ class Editor:
     def run_tests(self, selection, *, inventory=None, denominator=None, timeout=FOCUSED_TEST_SECONDS,
                   restore_seal=None):
         metal = selection == "unity-editmode-metal"
-        sealed = workspace.input_path(self.project.parent, workspace.SEAL).is_file()
+        root = self.project.parent
+        sealed = workspace.input_path(root, workspace.SEAL).is_file()
+        bundle = root / workspace.PLUGIN
+        meta_key = workspace.PLUGIN + ".meta"
+        orphan = None
+        if sealed and restore_seal is not None and not os.path.lexists(bundle) and meta_key in restore_seal["files"]:
+            # Cold Unity imports can remove metadata for the absent generated plugin.
+            # Keep its sealed preimage so the strict test readback can precede shell exit.
+            with workspace.input_path(root, meta_key).open("rb") as stream:
+                body = stream.read(workspace.MAX_IMPORT_BLOB_BYTES + 1)
+                info = os.fstat(stream.fileno())
+            require(len(body) <= workspace.MAX_IMPORT_BLOB_BYTES
+                    and hashlib.sha256(body).hexdigest() == restore_seal["files"][meta_key],
+                    "Changed tracked plugin metadata before Editor launch.")
+            orphan = body, stat.S_IMODE(info.st_mode)
         protection = editor_write_protection(self.project)
         folder = run_folder(self.project, "pipeline-test-")
         self.log = folder / "editor.log"
@@ -490,9 +506,23 @@ class Editor:
             raise SystemExit(status if status > 0 else 128 - status)
         restored = {}
         if sealed and restore_seal is not None:
-            restored = workspace.restore_editor_import(self.project.parent, restore_seal,
-                                                       f"{self.version} ({self.revision})")
-            workspace.verify(self.project.parent, restore_seal)
+            if orphan is not None and not os.path.lexists(bundle) and not os.path.lexists(root / meta_key):
+                from workspace_archive import _publish
+                target = workspace.input_path(root, meta_key)
+                body, mode = orphan
+                with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".crossing-editor-",
+                                                 delete=False) as stream:
+                    stage = Path(stream.name)
+                    try:
+                        stream.write(body)
+                        stream.flush()
+                        os.fchmod(stream.fileno(), mode)
+                        os.fsync(stream.fileno())
+                        _publish(stage, target)
+                    finally:
+                        stage.unlink(missing_ok=True)
+            restored = workspace.restore_editor_import(root, restore_seal, f"{self.version} ({self.revision})")
+            workspace.verify(root, restore_seal)
         if sealed:
             import workspace_lifecycle
             workspace_lifecycle.record_editor_test_import(
