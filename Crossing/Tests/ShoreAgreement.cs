@@ -16,41 +16,109 @@ namespace Crossing
         // A reachable pier can require an inland detour or a crossing.
         // The assigned seat must actually walk it before building.
         private static (int Hand,ShoreSite Pier) WorkingPier(Duel game,int seat,
-            Func<ShoreSite,RidgeMap,bool>? accepts=null)
+            bool requireFerryRamp,Func<ShoreSite,RidgeMap,bool>? accepts=null)
         {
             var view=game.View(seat);
             var hand=Own(game,seat,Hull.Worker);
             var board=view.Layout;
-            ShoreSite? Find(bool local)
+            int fit=0,faces=0,mainland=0,disconnected=0,equivalent=0,incomplete=0,unreachable=0;
+            int reached=0,seatedFaceBlocked=0,seatedLaunchBlocked=0,missionRejected=0;
+            ShoreSite? Find(IEnumerable<ShoreSite> options)
             {
                 var home=(hand.X,hand.Y);
                 var portals=board.ConvoyWalls(hand.Kind).Portals;
-                var failed=new System.Collections.Generic.List<(int X,int Y)>();
-                var options=local ? DockCandidates(view,hand) :
-                    ChartBeaches(board.Coast,hand.X,hand.Y,true)
-                        .OrderBy(p=>Battlefield.Length(hand.X-p.Service.X,hand.Y-p.Service.Y))
-                        .Where(p=>DockAvailable(view,hand.Id,p));
+                var failed=new List<(int X,int Y)>();
                 foreach(var dock in options)
                 {
                     var lot=RidgeSiting.Site(board,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
                     if(!board.Fits(lot)) continue;
+                    fit++;
+                    RidgeMap? built=null;
                     foreach(var face in DockStations(board,dock,lot).OrderBy(q=>ShoreAccess(board,view.HomePad,dock,q)))
                     {
-                        if(portals?.Disconnected(board,hand.X,hand.Y,face.X,face.Y)==true ||
-                            failed.Any(q=>SameApproach(board,q,face))) continue;
-                        var path=face==home ? null : Duel.FieldRoute(hand.X,hand.Y,face.X,face.Y,board,hand.Kind);
-                        if(face!=home && path==null) { failed.Add(face); continue; }
-                        var built=board.WithSites(board.Structures.Append(lot).ToArray(),board.Supports);
-                        if((face==home ? RidgeConvoy.Fits(built,hand.Kind,home.X,home.Y) :
-                            SlipPaths(built,home,face,path)!=null) && RidgeFleet.CanLaunch(built,dock,seat) &&
-                            (accepts==null || accepts(dock,built))) return dock;
+                        faces++;
+                        if(board.MainlandAccess(view.HomePad,face.X,face.Y)) mainland++;
+                        if(portals?.Disconnected(board,hand.X,hand.Y,face.X,face.Y)==true)
+                        { disconnected++; continue; }
+                        if(failed.Any(q=>SameApproach(board,q,face))) { equivalent++; continue; }
+                        var leg=face==home ? default : RidgeConvoy.PlanLeg(game,board,hand.Kind,
+                            hand.X,hand.Y,face.X,face.Y);
+                        if(face!=home && leg.Resolution!=Battlefield.RouteResolution.Found)
+                        {
+                            if(leg.Resolution==Battlefield.RouteResolution.Unreachable)
+                            { unreachable++; failed.Add(face); }
+                            else incomplete++;
+                            continue;
+                        }
+                        reached++;
+                        built??=board.WithSites(board.Structures.Append(lot).ToArray(),board.Supports);
+                        bool keepsAccess=face==home ? RidgeConvoy.Fits(built,hand.Kind,home.X,home.Y) :
+                            SlipPaths(built,home,face,leg.AsStack())!=null;
+                        if(!keepsAccess) { seatedFaceBlocked++; continue; }
+                        if(!RidgeFleet.CanLaunch(built,dock,seat)) { seatedLaunchBlocked++; break; }
+                        if(accepts!=null && !accepts(dock,built)) { missionRejected++; break; }
+                        return dock;
                     }
                 }
                 return null;
             }
+            if(!requireFerryRamp)
+            {
+                // The berth needs an occupied land approach and a launch.
+                // Use every surveyed shore region and project the actual crew
+                // and homeland anchors; a ferry gangway serves another job.
+                int sampled=0,turned=0,launchable=0,available=0;
+                var regions=new HashSet<int>();
+                var reasons=new Dictionary<string,int>();
+                bool Available(ShoreSite dock)
+                {
+                    sampled++;
+                    regions.Add(dock.Region);
+                    var lot=RidgeSiting.Site(board,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
+                    if(!RidgeFleet.CanLaunch(RidgeSiting.ForPlacement(view,lot),dock,seat)) return false;
+                    launchable++;
+                    string reason=RidgeSiting.Probe(view,hand.Id,Hull.Dock,dock.X,dock.Y,dock.Heading);
+                    if(reason.Length!=0)
+                    {
+                        reasons.TryGetValue(reason,out int count);
+                        reasons[reason]=count+1;
+                        return false;
+                    }
+                    available++;
+                    return true;
+                }
+                var origins=board.Homelands.ToArray().Select(pad=>board.Pad(pad)).Prepend((hand.X,hand.Y));
+                var normal=origins.SelectMany(p=>board.Coast.Beaches(p.X,p.Y,dock:true))
+                    .DistinctBy(p=>(p.X,p.Y,p.Heading))
+                    .OrderByDescending(p=>board.MainlandAccess(view.HomePad,p.Service.X,p.Service.Y))
+                    .ThenBy(p=>Battlefield.Length(hand.X-p.Service.X,hand.Y-p.Service.Y)).ToArray();
+                IEnumerable<ShoreSite> AlternateBearings()
+                {
+                    foreach(var lip in normal)
+                    foreach(var dock in RidgeSiting.ObliqueDocks(board,lip))
+                    {
+                        turned++;
+                        yield return dock;
+                    }
+                }
+                // The player can rotate a dock at the same lip. The survey
+                // uses these bearings when a bank-normal apron cannot connect.
+                var berths=normal.Concat(AlternateBearings()).DistinctBy(p=>(p.X,p.Y,p.Heading)).Where(Available);
+                if(Find(berths) is { } berth) return (hand.Id,berth);
+                throw new InvalidOperationException($"{board.Code} draw {game.StartDraw} seat {seat} " +
+                    $"worker {hand.Id} at {hand.X}/{hand.Y} found no usable launch berth. " +
+                    $"Distinct dock samples={sampled}, rotated proposals={turned}, regions={string.Join(",",regions.OrderBy(i=>i))}, " +
+                    $"launchable={launchable}, placement offers={available}, fitted lots={fit}, " +
+                    $"preview rejections={string.Join(", ",reasons.OrderBy(p=>p.Key).Select(p=>$"{p.Key} {p.Value}"))}. " +
+                    $"Fitted work faces={faces}, mainland={mainland}, graph-disconnected={disconnected}, " +
+                    $"equivalent to unreachable={equivalent}, route unreachable={unreachable}, " +
+                    $"route incomplete={incomplete}, reached={reached}, seated access failed={seatedFaceBlocked}. " +
+                    $"Seated launch failed={seatedLaunchBlocked}, mission rejected={missionRejected}.");
+            }
             var frontage=ChartBeaches(board.Coast,hand.X,hand.Y,false)
                 .Where(p=>RidgeConvoy.Fits(board,hand.Kind,p.Landing.X,p.Landing.Y));
-            if(BoardingLinks(board,view.HomePad,frontage,hand.Kind).Any(p=>p.Turn.HasValue) && Find(true) is { } here)
+            if(BoardingLinks(board,view.HomePad,frontage,hand.Kind).Any(p=>p.Turn.HasValue) &&
+                Find(DockCandidates(view,hand)) is { } here)
                 return (hand.Id,here);
             var (id,moves)=HomeSlip(view,board.Code+" working port",1);
             foreach(var point in moves)
@@ -68,7 +136,10 @@ namespace Crossing
             view=game.View(seat);
             board=view.Layout;
             hand=Actor(game,seat,id);
-            if(Find(false) is { } away) return (id,away);
+            var options=ChartBeaches(board.Coast,hand.X,hand.Y,true)
+                .OrderBy(p=>Battlefield.Length(hand.X-p.Service.X,hand.Y-p.Service.Y))
+                .Where(p=>DockAvailable(view,hand.Id,p));
+            if(Find(options) is { } away) return (id,away);
             throw new InvalidOperationException($"{board.Code} seat {seat} missing reachable fishing port");
         }
 
@@ -94,7 +165,7 @@ namespace Crossing
             {
                 var view=d.View(seat);
                 Require(cfg.Fog && view.HomeWorks.Online,chart.Code+" missing commissioned harbor services");
-                var (worker,p)=WorkingPier(d,seat);
+                var (worker,p)=WorkingPier(d,seat,requireFerryRamp:true);
                 crews[seat]=worker;
                 moorings[seat]=p;
                 Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,crews[seat],p.X,p.Y,p.Heading));

@@ -21,12 +21,17 @@ namespace Crossing
             // private positions and reserves, for every normal/fast pair.
             var bank=Scenario.Situation.Proposals(board);
             board=board.WithPrivateDeposits();
-            var compact=RidgeMap.Generate(68231,true).WithPrivateDeposits();
-            static void TimedBerth(RidgeMap chart,int seat)
+            // These are survey pad IDs, not seat IDs. The first paired
+            // draw can be inland. Bind each positive berth encounter to
+            // its actual two production settlements on the same survey.
+            var compact=Scenario.Situation.Proposals(RidgeMap.Generate(68231,true));
+            static void TimedBerth(RidgeMap chart,int seat,int first,int second)
             {
-                var normal=OutpostBerth(chart,seat,10);
+                int draw=RidgeDeployment.PairedDraw(chart,first,second);
+                Require(draw>=0,$"Missing coastal pair {first}/{second} on {chart.Code}");
+                var normal=OutpostBerth(chart,seat,10,draw);
                 foreach(int speed in new[]{37,80})
-                    Require(OutpostBerth(chart,seat,speed).SequenceEqual(normal),"Playback altered a death at the berth");
+                    Require(OutpostBerth(chart,seat,speed,draw).SequenceEqual(normal),"Playback altered a death at the berth");
             }
             foreach(int seat in new[]{0,1})
             {
@@ -37,8 +42,8 @@ namespace Crossing
                 foreach(int speed in new[]{37,80})
                     Require(OutpostDoors(board,seat,speed).SequenceEqual(doors),"Playback altered a paid release");
                 OutpostBank(bank,seat);
-                TimedBerth(compact,seat);
-                if(seat==0) TimedBerth(RidgeMap.Generate(615,false).WithPrivateDeposits(),seat);
+                TimedBerth(compact,seat,34,24);
+                if(seat==0) TimedBerth(Scenario.Situation.Proposals(RidgeMap.Generate(615,false)),seat,0,24);
             }
         }
 

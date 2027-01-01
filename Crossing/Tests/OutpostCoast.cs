@@ -23,21 +23,24 @@ namespace Crossing
     {
         // Compare the last approach with and without a lethal volley. Both
         // owners build a dock and launch a real hull from it on the same coast.
-        internal static byte[] OutpostBerth(RidgeMap map,int seat,int speed)
+        internal static byte[] OutpostBerth(RidgeMap map,int seat,int speed,int draw)
         {
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
                 (GridField("Dock.ticks"),90),(GridField("Skimmer.ticks"),90),(GridField("Cutter.ticks"),90),
                 (GridField("Skimmer.hp"),20),(GridField("Cutter.damage"),48),
                 (GridField("skimmerLoad"),17),(GridField("alloyRecovery"),125));
-            var watch=Scenario.Watch(Side.FarShore,config,map,0, speed:speed);
+            var watch=Scenario.Watch(Side.FarShore,config,map,draw,speed:speed);
             var d=watch.WatchFixture;
+            Require(d.StartDraw==draw,$"Expected coastal pairing {draw} on {map.Code}, got {d.StartDraw}");
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Port readiness");
             foreach(int s in new[]{seat,rival}) Order(d,s,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,config.WorksSeat);
             var port=new ShoreSite[RidgeMap.Banks];
             int node=-1;
             (int X,int Y) flank=default;
+            (int X,int Y)[] approach=Array.Empty<(int,int)>();
+            var stations=new System.Collections.Generic.List<(int X,int Y)>();
             bool Engagement(ShoreSite dock,RidgeMap built)
             {
                 // Reach a real shoal far enough for its survey to go stale
@@ -61,29 +64,60 @@ namespace Crossing
                         if(RidgeFleet.InApproach(dock,spot.X,spot.Y) ||
                             CrossingGap(spot,dock.Berth)>config.Range(Hull.Cutter) ||
                             !RidgeFleet.Navigable(built,spot.X,spot.Y,rival))continue;
-                        node=id;flank=spot;
-                        Console.WriteLine($"PORT {map.Code} seat={seat} lip=({dock.X},{dock.Y}) " +
-                            $"flank={flank} seaward={along-dock.Pier.BerthDistance}mm shoal={node}");
-                        return true;
+                        stations.Add(spot);
                     }
+                    if(stations.Count==0) continue;
+                    node=id;
+                    return true;
                 }
                 return false;
             }
             // On a cut-off peninsula both builders can reach the same
             // coast. Keep the cutter clear of the collector until ordered.
-            bool OtherPort(ShoreSite dock,RidgeMap built)=>
-                CrossingGap(dock.Berth,port[seat].Berth)>2*config.Sight(Hull.Cutter) &&
-                RidgeFleet.Route(built,dock.Berth.X,dock.Berth.Y,flank.X,flank.Y,rival)!=null;
+            int tooNear=0,unreachableFlank=0;
+            bool OtherPort(ShoreSite dock,RidgeMap built)
+            {
+                if(CrossingGap(dock.Berth,port[seat].Berth)<=2*config.Sight(Hull.Cutter))
+                { tooNear++; return false; }
+                // The opposing dock is undisclosed at launch. A route on
+                // the Cutter's chart alone can run through the occupied
+                // slip. Select a clear broadside without granting any sight.
+                var pier=port[seat];
+                var lot=RidgeSiting.Site(built,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading);
+                var occupied=built.WithSites(built.Structures.Append(lot).ToArray(),built.Supports);
+                var (x,y)=pier.Berth;
+                int sep=built.Marine.Separation;
+                var traffic=new System.Collections.Generic.List<(int,int,int,int)> { (x-sep,y-sep,x+sep,y+sep) };
+                foreach(var spot in stations.OrderBy(p=>CrossingGap(dock.Exit,p)))
+                {
+                    var path=RidgeFleet.Plan(occupied,dock.Berth.X,dock.Berth.Y,spot.X,spot.Y,rival,traffic);
+                    if(path==null) continue;
+                    flank=spot;
+                    approach=path.ToArray();
+                    return true;
+                }
+                unreachableFlank++;
+                return false;
+            }
             int budget=0;
             foreach(int s in new[]{seat,rival})
             {
-                var (worker,dock)=WorkingPier(d,s,s==seat ? Engagement : OtherPort);
+                (int worker,ShoreSite dock) choice;
+                try { choice=WorkingPier(d,s,requireFerryRamp:false,accepts:s==seat ? Engagement : OtherPort); }
+                catch(InvalidOperationException) when(s==rival)
+                {
+                    Console.WriteLine($"CUTTER BERTH seat={rival} collector berth={port[seat].Berth} " +
+                        $"flank={flank} too near={tooNear} no sailing route={unreachableFlank}");
+                    throw;
+                }
+                var (worker,dock)=choice;
                 var hand=Actor(d,s,worker);
                 port[s]=dock;
                 Scenario.Order(d,s,new Directive(Maneuver.PlaceDock,hand.Id,dock.X,dock.Y,dock.Heading));
                 budget=Math.Max(budget,checked((map.Width+map.Height)*1000*Rate/hand.Speed));
             }
             var here=port[seat];
+            Console.WriteLine($"PORT {map.Code} seat={seat} lip=({here.X},{here.Y}) flank={flank} shoal={node}");
             var pier=here.Berth;
             Until(d,budget+config.Duration(Hull.Dock),()=>d.Tick%15==0 && Enumerable.Range(0,2).All(s=>
                 d.View(s).Units.Any(c=>c.Seat==s && c.Kind==Hull.Dock && c.BuildTicks==0 &&
@@ -96,12 +130,18 @@ namespace Crossing
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Stop,boat);
             Require(At(ship,pier) && !RidgeFleet.InApproach(here,flank.X,flank.Y),"Wrong berth or blocked approach");
-            March(d,rival,gun,flank);
-            Until(d,Voyage(d,rival,gun,flank),()=>
+            // The test knows both planned sites. Issue normal helm orders
+            // via open water, leaving the Cutter's own map and fog intact.
+            Require(approach.Length>0 && approach[^1]==flank,"Incomplete Cutter approach");
+            foreach(var point in approach)
             {
-                var s=d.CrewStepSample(gun,boat);
-                return (s.X,s.Y)==flank;
-            },"Cutter failed to reach a legal firing position");
+                March(d,rival,gun,point);
+                Until(d,Voyage(d,rival,gun,point),()=>
+                {
+                    var s=d.CrewStepSample(gun,boat);
+                    return (s.X,s.Y)==point;
+                },"Cutter failed to reach a legal firing position");
+            }
 
             int left=Duel.InitialDeposit(d.ResourceFixtureMap,config,node,d.SeatCount);
             // A lethal event records the nearest surface, not the ship's

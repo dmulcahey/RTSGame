@@ -79,17 +79,45 @@ namespace Crossing
             var before=d.View(seat);
             var site=Actor(d,seat,post);
             Require(site.QueueTicks+site.DeployTicks==1 && site.Jobs.Single().Id==job.Id,"No last-tick job");
+            // Watch issues any due orders before resolving the impact.
+            // Price new work on an independent pre-impact fork. A paid
+            // extra order must not look like a refund or a loss on defeat.
+            int authorizedSpend=0;
+            if(cfg.AIDue(before.Tick))
+            {
+                var cut=Scenario.Staged(d.CaptureCheckpoint().Restore());
+                cut.ThinkControllers(watch:true);
+                var orders=Actor(cut,seat,post).Jobs.ToArray();
+                Require(orders.Length>0 && orders[0].Equals(job),"Decision changed the terminal ticket");
+                foreach(var extra in orders.Skip(1))
+                {
+                    Require(extra.Id!=job.Id && extra.Alloy==cfg.Price(extra.Kind),"Incorrect extra ticket charge");
+                    authorizedSpend=checked(authorizedSpend+extra.Alloy);
+                }
+                var pending=cut.View(seat);
+                // A new build debits the worker's escrow before a foundation
+                // exists. The loss of the last standing site is still fatal.
+                foreach(var worker in pending.Units.Where(c=>c.Seat==seat && c.Placement &&
+                    c.FoundationId==0 && !before.Units.Any(prior=>prior.Id==c.Id && prior.Placement)))
+                {
+                    Require(worker.PaidAlloy==cfg.Price(worker.PlannedKind),"Incorrect construction escrow");
+                    authorizedSpend=checked(authorizedSpend+worker.PaidAlloy);
+                }
+                Require(pending.Stock==before.Stock-authorizedSpend,
+                    "Unaccounted stock change before last-site defeat");
+            }
             // Even a frame with enough credit for three ticks must stop at
             // the losing volley before deployment or a resident evacuation.
             int ticks=speed==10?1:3;
             watch.Advance((10000000L*ticks+speed*Rate-1)/(speed*Rate));
             var final=ShelterPacket(d,seat);
             Require(final.Tick==before.Tick+1 && final.Winner==rival && final.LostCrew==1 &&
-                final.Residents.Length==0 && final.Stock==before.Stock && final.Evacuated==0 &&
+                final.Residents.Length==0 && final.Stock==before.Stock-authorizedSpend && final.Evacuated==0 &&
                 final.Units.All(c=>c.Id!=post && c.Id!=builder && c.Kind!=Hull.Scout) &&
                 final.Events.Any(e=>e.Lethal && e.Target==post && e.Tick==final.Tick) &&
                 d.View(rival).LostCrew==0 && !d.Apply(seat,new Directive(Maneuver.CancelJob,post,job.Id)),
-                "Last-site loss changed the quote, resident, winner or release tick");
+                $"Last-site loss at {final.Tick}, winner {final.Winner}, lost {final.LostCrew}, evacuated {final.Evacuated}, " +
+                $"stock {final.Stock} after {before.Stock} less {authorizedSpend} authorized before impact");
             Console.WriteLine($"PASS last depot bank {seat} at {speed/10.0}x defeated tick {final.Tick} with resident and ticket {job.Id}");
             return SeatPacket(final);
         }
@@ -106,7 +134,11 @@ namespace Crossing
             d.Step();
             DuelView V()=>d.View(seat);
             var hands=V().Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
-            int builder=hands[0],other=hands[1],direction=seat==0?1:-1;
+            int builder=hands[0],other=hands[1];
+            // The first door faces local +X, regardless of the owner's seat.
+            (int X,int Y) Vacate(RidgeSite yard)=>yard.ExitAt(0,yard.Scale.Service(Hull.Worker)+6000);
+            (int X,int Y) Rally(RidgeSite yard)=>
+                yard.ToWorld(yard.LocalHalfX+yard.Scale.Service(Hull.Scout)+8000,-1800);
             // This test exercises all twelve usable release points. Find
             // physical doors for both hulls, plus a clear onward leg.
             var ground=V().Layout;
@@ -118,9 +150,14 @@ namespace Crossing
                     var p=RidgeConvoy.Door(candidate,role,door);
                     if(ground.Blocked(p.X,p.Y) || !d.OpenProjectStand(role,p.X,p.Y)) return false;
                 }
-                var exit=RidgeConvoy.Door(candidate,Hull.Worker,0);
-                return RidgeConvoy.Clear(ground,Hull.Worker,exit.X,exit.Y,exit.X+direction*6000,exit.Y) &&
-                    RidgeConvoy.Clear(ground,Hull.Scout,exit.X,exit.Y,exit.X+direction*8000,exit.Y-1800);
+                var built=ground.WithSites(ground.Structures.Append(candidate).ToArray(),ground.Supports);
+                bool Clear(Hull kind,(int X,int Y) goal)
+                {
+                    var exit=RidgeConvoy.Door(candidate,kind,0);
+                    return d.OpenProjectStand(kind,goal.X,goal.Y) &&
+                        RidgeConvoy.Clear(built,kind,exit.X,exit.Y,goal.X,goal.Y);
+                }
+                return Clear(Hull.Worker,Vacate(candidate)) && Clear(Hull.Scout,Rally(candidate));
             }
             var lot=LotPoint(d,seat,builder,Hull.Depot,0,suitable:Walkouts);
             Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
@@ -202,11 +239,11 @@ namespace Crossing
                 d.View(1-seat).Residents.Length==0,"Blocked evacuation lost or disclosed a resident");
             var door=doors[0];
             int worker=V().Units.Single(c=>At(c,door)).Id;
-            March(d,seat,worker,(door.X+direction*6000,door.Y));
+            March(d,seat,worker,Vacate(site));
             Until(d,100,()=>V().Evacuated==1,"Resident failed to use the opened exit");
             Require(At(Actor(d,seat,builder),door) && V().Residents.Length==0,"Evacuation changed crew or exit");
             Order(d,seat,Maneuver.Stop,builder);
-            var goal=(X:door.X+direction*8000,Y:door.Y-1800);
+            var goal=Rally(site);
             Order(d,seat,Maneuver.Rally,id,goal.X,goal.Y);
             var waiting=Recruit(Hull.Scout);
             Advance(d,waiting.Duration+waiting.DeployTicks+1);
