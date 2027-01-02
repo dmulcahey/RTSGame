@@ -700,6 +700,61 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaises(ValueError):
                 derive(**change)
 
+    def test_aggregate_unbraced_loop_runs_only_its_exact_call(self):
+        from scenario import grouped_probes as partition
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        inventory = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        header = "for(int seat=0;seat<2;seat++)"
+
+        def derive(text, parent="TacticalScoutReports", method="ScoutReport", seats=("0", "1"), **change):
+            key = "RIDGE_ROLES.DuelChecks." + parent
+            row = self.candidate(method, (("int", "bank"),))
+            call = {**row["callers"][0], "owner":parent, "ownerSha256":"a"*64, "anchor":method + "(seat)",
+                    "arguments":[{"expression":"seat","constant":False}], "forLoops":[text], "loops":[], **change}
+            owner = {"name":parent, "declaringType":"Crossing.DuelChecks", "path":row["path"],
+                     "parameters":[], "anchorSha256":"a"*64}
+            facts = {"schema":1, "compilerErrors":0, "methods":[owner], "candidates":[{**row, "callers":[call]}]}
+            plan, = convert_preparation.compiler_plans(facts, inventory, [{
+                "method":"DuelChecks." + method, "boundary":"After the opening",
+                "variants":[{"selector":key, "recipe":"report-" + s, "args":[s]} for s in seats]}], partition)
+            # The one route to this parent is its own root, which has no reference.
+            self.assertEqual([v["cases"] for v in plan["variants"]], [[key]] * len(seats))
+            return plan
+
+        # The compiler's whole unbraced statement, and the braced header it already accepted.
+        for parent, method in (("TacticalScoutReports", "ScoutReport"), ("TacticalCrests", "WalkingCrest")):
+            for body in (f" {method}(seat);", f"\n                {method}(seat);", "\n            "):
+                with self.subTest(parent=parent, body=body):
+                    plan = derive(header + body, parent, method)
+                    self.assertIs(plan["completeVariants"], True)
+                    self.assertEqual(plan["callerAnchors"], [method + "(seat)"])
+                    self.assertEqual([v["args"] for v in plan["variants"]], [["0"], ["1"]])
+
+        reported = [{"variable":"fog","domain":"new[]{false,true}"}]
+        for label, text, change in (
+                ("condition", header + " if(seat==0) ScoutReport(seat);", {}),
+                ("extra statement", header + " ScoutReport(seat); ScoutReport(seat);", {}),
+                ("leading statement", header + " Prepare(); ScoutReport(seat);", {}),
+                ("extra expression", header + " Run(ScoutReport(seat));", {}),
+                ("trailing expression", header + " ScoutReport(seat).Dispose();", {}),
+                ("partial call", header + " ScoutReport(seat", {}),
+                ("missing terminator", header + " ScoutReport(seat)", {}),
+                ("prefixed call", header + " AuthorScoutReport(seat);", {}),
+                ("substituted method", header + " WalkingCrest(seat);", {}),
+                ("substituted argument", header + " ScoutReport(1-seat);", {}),
+                ("consistently substituted call", header + " WalkingCrest(seat);", {"anchor":"WalkingCrest(seat)"}),
+                ("empty body", header + ";", {}),
+                ("nested for", header + " for(int n=0;n<2;n++) ScoutReport(seat);", {}),
+                ("nested foreach call", header + " foreach(bool fog in Modes()) ScoutReport(seat);", {"loops":reported}),
+                ("wider bound", "for(int seat=0;seat<3;seat++) ScoutReport(seat);", {}),
+                ("inclusive bound", "for(int seat=0;seat<=1;seat++) ScoutReport(seat);", {}),
+                ("other start", "for(int seat=1;seat<2;seat++) ScoutReport(seat);", {}),
+                ("other step", "for(int seat=0;seat<2;seat+=1) ScoutReport(seat);", {}),
+                ("other variable", "for(int n=0;n<2;n++) ScoutReport(seat);", {}),
+                ("missing seat", "for(int seat=0;seat<3;seat++) ScoutReport(seat);", {"seats":("0", "2")})):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "aggregate loops|argument domain"):
+                derive(text, **change)
+
     def test_partition_negatives(self):
         for root in (self.NESTED, self.WHOLE):
             inventory, keys = self.layout(root)

@@ -331,8 +331,9 @@ def owning_cases(inventory, selector, grouped, aggregate=False):
     cases = []
     for key, provider, owner, _, _, reference in inventory["managedRoutes"]:
         # A registered partition child runs as its own job under its
-        # canonical root, which then has no separate aggregate case.
-        canonical = partitioned and key == root
+        # canonical root, which then has no separate aggregate case. An
+        # aggregate's root can omit its reference, since it names itself.
+        canonical = (partitioned or aggregate) and key == root
         if owner != leaf and reference != root and not canonical:
             continue
         if owner in grouped(provider) or canonical:
@@ -437,9 +438,11 @@ def aggregate_domain(row, variants, facts):
         loops.append((loop["variable"], [v.strip() for v in values[1].split(",")] if values else []))
     for text in call["forLoops"]:
         # Roslyn's text stops at the first brace. That may be the literal array
-        # of a directly nested foreach, which must be one reported above.
+        # of a directly nested foreach, which must be one reported above. An
+        # unbraced loop has no brace, so its whole body must be this exact call.
         loop = re.fullmatch(r"\s*for\s*\(\s*int\s+(\w+)\s*=\s*0\s*;\s*\1\s*<\s*([1-9][0-9]*)\s*;\s*\1\s*\+\+\s*\)"
-                            r"\s*(?:foreach\s*\(\s*\w+\s+(\w+)\s+in\s+new\s*\[\]\s*)?", text)
+                            r"\s*(?:foreach\s*\(\s*\w+\s+(\w+)\s+in\s+new\s*\[\]\s*|" +
+                            re.escape(call["anchor"]) + r"\s*;)?", text)
         # No dimension can exceed the variants. Compare digits before converting.
         if (not loop or loop[3] and loop[3] not in {l["variable"] for l in call["loops"]} or
                 len(loop[2]) > len(str(limit)) or int(loop[2]) > limit):
