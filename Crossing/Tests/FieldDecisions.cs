@@ -29,7 +29,7 @@ namespace Crossing
                 1 => "field-decision-scout-opening-1",
                 _ => throw new ArgumentOutOfRangeException(nameof(seat))
             };
-            var (d,_)=Scenario.Situation.LoadTimeline<ScoutApproachOutputs>(__preparedRecipe);
+            var (d,_)=Scenario.Situation.LoadTimeline<ScoutApproachOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var opening=d.View(seat);
             var m=opening.Layout;
@@ -108,62 +108,66 @@ namespace Crossing
                 m.Visible(edge.X,edge.Y,pad.X,pad.Y) && d.OpenProjectStand(Hull.Patrol,edge.X,edge.Y) &&
                 d.OpenProjectStand(Hull.Scout,quiet.X,quiet.Y),
                 "Reference basin or sight fixture changed");
-            Order(d,seat,Maneuver.Train,home,(int)Hull.Scout);
-            Advance(d,cfg.Duration(Hull.Scout));
-            int scout=Own(d,seat,Hull.Scout).Id;
-            Require(d.View(seat).Stock==opening.Stock-cfg.Price(Hull.Scout),"Scout cost");
+            int scout;
             bool Visible() => d.View(seat).Units.Any(u=>u.Id==target);
-            bool DepositHidden(DuelView report,int id) =>
-                !report.Observed(id) && !report.KnownSeam(id) && report.Remaining[id]<0 &&
-                report.SurveyTicks[id]<0 && !report.Layout.TrySite(id,out _);
-            var beforeSurvey=ShelterPacket(d,seat);
-            Require(DepositHidden(beforeSurvey,node) && DepositHidden(beforeSurvey,occupiedNode),
-                "Founding observers already disclosed one of the two privacy controls");
-            d.SetObserverFixture(scout,quiet);
-            d.Step();
-            bool MeasuredBasin(DuelView report) =>
-                report.Observed(node) && report.SurveyTick(node)==d.Tick && report.KnownSeam(node) &&
-                report.Layout.TrySite(node,out var surveyed) && surveyed==basin;
-            var stocked=ShelterPacket(d,seat);
-            Require(MeasuredBasin(stocked) && stocked.Remaining[node]>0 &&
-                RidgeStanding.SupplyReason(stocked,node).Length==0 && stocked.HomeFor(rival)<0 && !Visible(),
-                $"Scout {seat} did not privately measure stocked basin {node} at tick {d.Tick}: " +
-                $"observed={stocked.Observed(node)}, survey={stocked.SurveyTick(node)}, raw={stocked.Remaining[node]}, " +
-                $"known={stocked.KnownSeam(node)}, rival home={stocked.HomeFor(rival)}");
-
-            // An unused district still has a deposit. Author a later
-            // depleted state at that same location and let the real scout
-            // observe it on the next tick. The rival keeps its prior report.
-            var rivalBefore=ShelterPacket(d,rival);
-            d.HarvestRemainder(node,0);
-            d.Step();
-            var blank=ShelterPacket(d,seat);
-            var rivalAfter=ShelterPacket(d,rival);
-            Require(MeasuredBasin(blank) && blank.SurveyTick(node)==stocked.SurveyTick(node)+1 &&
-                blank.Remaining[node]==0 && blank.HomeFor(rival)<0 && !Visible(),
-                $"Scout {seat} did not measure depleted basin {node} at tick {d.Tick}: " +
-                $"observed={blank.Observed(node)}, survey={blank.SurveyTick(node)}, raw={blank.Remaining[node]}");
-            Require(DepositHidden(rivalBefore,node) && DepositHidden(rivalAfter,node),
-                "Private depletion disclosed an unknown deposit to the rival");
-            int worker=Own(d,seat,Hull.Worker).Id;
-            Require(!d.Apply(seat,new Directive(Maneuver.Gather,worker,node)),
-                "Surveying a depleted deposit enabled extraction");
-            foreach(int id in otherNodes)
+            using(Scenario.TimedGameplay(d,$"ScoutApproach/seat-{seat}/survey"))
             {
-                if(DepositHidden(beforeSurvey,id))
+                Order(d,seat,Maneuver.Train,home,(int)Hull.Scout);
+                Advance(d,cfg.Duration(Hull.Scout));
+                scout=Own(d,seat,Hull.Scout).Id;
+                Require(d.View(seat).Stock==opening.Stock-cfg.Price(Hull.Scout),"Scout cost");
+                bool DepositHidden(DuelView report,int id) =>
+                    !report.Observed(id) && !report.KnownSeam(id) && report.Remaining[id]<0 &&
+                    report.SurveyTicks[id]<0 && !report.Layout.TrySite(id,out _);
+                var beforeSurvey=ShelterPacket(d,seat);
+                Require(DepositHidden(beforeSurvey,node) && DepositHidden(beforeSurvey,occupiedNode),
+                    "Founding observers already disclosed one of the two privacy controls");
+                d.SetObserverFixture(scout,quiet);
+                d.Step();
+                bool MeasuredBasin(DuelView report) =>
+                    report.Observed(node) && report.SurveyTick(node)==d.Tick && report.KnownSeam(node) &&
+                    report.Layout.TrySite(node,out var surveyed) && surveyed==basin;
+                var stocked=ShelterPacket(d,seat);
+                Require(MeasuredBasin(stocked) && stocked.Remaining[node]>0 &&
+                    RidgeStanding.SupplyReason(stocked,node).Length==0 && stocked.HomeFor(rival)<0 && !Visible(),
+                    $"Scout {seat} did not privately measure stocked basin {node} at tick {d.Tick}: " +
+                    $"observed={stocked.Observed(node)}, survey={stocked.SurveyTick(node)}, raw={stocked.Remaining[node]}, " +
+                    $"known={stocked.KnownSeam(node)}, rival home={stocked.HomeFor(rival)}");
+
+                // An unused district still has a deposit. Author a later
+                // depleted state at that same location and let the real scout
+                // observe it on the next tick. The rival keeps its prior report.
+                var rivalBefore=ShelterPacket(d,rival);
+                d.HarvestRemainder(node,0);
+                d.Step();
+                var blank=ShelterPacket(d,seat);
+                var rivalAfter=ShelterPacket(d,rival);
+                Require(MeasuredBasin(blank) && blank.SurveyTick(node)==stocked.SurveyTick(node)+1 &&
+                    blank.Remaining[node]==0 && blank.HomeFor(rival)<0 && !Visible(),
+                    $"Scout {seat} did not measure depleted basin {node} at tick {d.Tick}: " +
+                    $"observed={blank.Observed(node)}, survey={blank.SurveyTick(node)}, raw={blank.Remaining[node]}");
+                Require(DepositHidden(rivalBefore,node) && DepositHidden(rivalAfter,node),
+                    "Private depletion disclosed an unknown deposit to the rival");
+                int worker=Own(d,seat,Hull.Worker).Id;
+                Require(!d.Apply(seat,new Directive(Maneuver.Gather,worker,node)),
+                    "Surveying a depleted deposit enabled extraction");
+                foreach(int id in otherNodes)
                 {
-                    Require(DepositHidden(stocked,id) && DepositHidden(blank,id),
-                        $"Surveying basin {node} disclosed unrelated deposit {id}");
-                    continue;
+                    if(DepositHidden(beforeSurvey,id))
+                    {
+                        Require(DepositHidden(stocked,id) && DepositHidden(blank,id),
+                            $"Surveying basin {node} disclosed unrelated deposit {id}");
+                        continue;
+                    }
+                    // Keep information already learned by the stationary
+                    // founding observers. Their measurement can stay current.
+                    bool known=beforeSurvey.Layout.TrySite(id,out var prior);
+                    Require(stocked.Layout.TrySite(id,out var found)==known &&
+                        blank.Layout.TrySite(id,out var retained)==known &&
+                        found==prior && retained==prior && stocked.Remaining[id]==beforeSurvey.Remaining[id] &&
+                        blank.Remaining[id]==beforeSurvey.Remaining[id],
+                        $"Surveying basin {node} changed unrelated deposit {id}");
                 }
-                // Keep information already learned by the stationary
-                // founding observers. Their measurement can stay current.
-                bool known=beforeSurvey.Layout.TrySite(id,out var prior);
-                Require(stocked.Layout.TrySite(id,out var found)==known &&
-                    blank.Layout.TrySite(id,out var retained)==known &&
-                    found==prior && retained==prior && stocked.Remaining[id]==beforeSurvey.Remaining[id] &&
-                    blank.Remaining[id]==beforeSurvey.Remaining[id],
-                    $"Surveying basin {node} changed unrelated deposit {id}");
             }
 
             // Fixture authoring can use occupied geometry. The observers
@@ -191,11 +195,14 @@ namespace Crossing
                 occluded.RestoreKnowledge(d.CaptureKnowledge());
                 Scenario.Staged(occluded);
                 occluded.SetObserverFixture(scout,edge);
-                occluded.Step();
-                var report=occluded.View(seat);
-                Require(report.ReportedContact(target)==null && report.HomeFor(rival)<0 &&
-                    !occluded.Apply(seat,new Directive(Maneuver.Attack,scout,target)),
-                    "Occluded scout stand disclosed or enabled an attack on the HQ");
+                using(Scenario.TimedGameplay(occluded,$"ScoutApproach/seat-{seat}/occluded"))
+                {
+                    occluded.Step();
+                    var report=occluded.View(seat);
+                    Require(report.ReportedContact(target)==null && report.HomeFor(rival)<0 &&
+                        !occluded.Apply(seat,new Directive(Maneuver.Attack,scout,target)),
+                        "Occluded scout stand disclosed or enabled an attack on the HQ");
+                }
 
                 edge=Edge(quiet,(x,y,_,_)=>
                     HasScoutSight(x,y) && d.OpenProjectStand(Hull.Patrol,x,y) &&
@@ -203,6 +210,7 @@ namespace Crossing
                     RidgeConvoy.Plan(ground,Hull.Scout,quiet.X,quiet.Y,x,y)!=null);
             }
 
+            using var routeTiming=Scenario.TimedGameplay(d,$"ScoutApproach/seat-{seat}/route");
             Require(HasScoutSight(edge.X,edge.Y),"No clear scout approach outside patrol range");
             Console.WriteLine($"Scout {seat} on {m.Code}: basin {node} at {quiet}, HQ sight line from {edge}");
 

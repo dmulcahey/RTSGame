@@ -1032,7 +1032,8 @@ namespace Crossing
         {
             int fronts=GridField("alloyFronts");
             var rules=Preset((fronts,1),(GridField("alloyRegion"),1),(GridField("fog"),0));
-            var (game,inputs)=Scenario.Situation.Load<PrivateDepositActivationInputs>("private-deposit-activation");
+            var (game,inputs)=Scenario.Situation.Load<PrivateDepositActivationInputs>("private-deposit-activation",
+                startGameplay:false);
             var field=game.CheckpointTerrain;
             var initial=game.View(0);
             var held=game.TestPhysicalDeposits;
@@ -1050,34 +1051,52 @@ namespace Crossing
                 !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !held.Blocked(site.X,site.Y) && field.Blocked(site.X,site.Y),
                 "An inactive field still has a hidden physical obstacle.");
             game.SetObserverFixture(worker,approach);
-            Order(game,0,Maneuver.March,worker,site.X,site.Y);
-            for(int i=0;i<15*Duel.Rate;i++)
+            using(Scenario.TimedGameplay(game,"cross-disabled-deposit"))
             {
-                var unit=game.View(0).ReportedContact(worker)!;
-                if(unit.X==site.X && unit.Y==site.Y) break;
-                game.Step();
+                Order(game,0,Maneuver.March,worker,site.X,site.Y);
+                for(int i=0;i<15*Duel.Rate;i++)
+                {
+                    var unit=game.View(0).ReportedContact(worker)!;
+                    if(unit.X==site.X && unit.Y==site.Y) break;
+                    game.Step();
+                }
+                var arrived=game.View(0).ReportedContact(worker)!;
+                Require(arrived.X==site.X && arrived.Y==site.Y,"A disabled seam still stopped legal travel.");
             }
-            var arrived=game.View(0).ReportedContact(worker)!;
-            Require(arrived.X==site.X && arrived.Y==site.Y,"A disabled seam still stopped legal travel.");
             var restore=game.CaptureCheckpoint().Restore();
             Require(game.SaveState().SequenceEqual(restore.SaveState()),
                 "Inactive terrain changed saved layer ownership across restore.");
             int revision=game.ConfigRevision;
             var command=new Directive(Maneuver.Tune,fronts,2,revision);
-            Require(!restore.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
-                !game.Apply(0,command) && game.ConfigRevision==revision && !restore.Apply(0,command) &&
-                !game.TestPhysicalDeposits.Blocked(site.X,site.Y),
+            bool refused;
+            using(Scenario.TimedGameplay(game,"refuse-occupied-activation"))
+                refused=!restore.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                    !game.Apply(0,command) && game.ConfigRevision==revision;
+            if(refused)
+            {
+                using(Scenario.TimedGameplay(restore,"refuse-restored-occupied-activation"))
+                    refused=!restore.Apply(0,command);
+            }
+            Require(refused && !game.TestPhysicalDeposits.Blocked(site.X,site.Y),
                 "An occupied field reactivated or changed a rejected revision.");
             game.SetObserverFixture(worker,approach);
-            Require(game.Apply(0,command) && game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
-                game.CaptureCheckpoint().Restore().TestPhysicalDeposits.Blocked(site.X,site.Y) &&
-                game.TestTravelDeposits(0).Blocked(site.X,site.Y) && game.View(0).Layout.TrySite(id,out var known) && known==site &&
-                !held.Blocked(site.X,site.Y) && !initial.Layout.TrySite(id,out _),
-                "A cleared field failed to reactivate exactly or mutated a held reader.");
-            Order(game,0,Maneuver.Tune,fronts,1,game.ConfigRevision);
-            Require(!game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
-                !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !game.View(0).Layout.TrySite(id,out _),
-                "Disabling a live field left a collision or an observable position.");
+            using(Scenario.TimedGameplay(game,"activate-and-disable-cleared-deposit"))
+            {
+                bool RestoredSiteBlocked()
+                {
+                    using var verification=Scenario.TimingVerification();
+                    return game.CaptureCheckpoint().Restore().TestPhysicalDeposits.Blocked(site.X,site.Y);
+                }
+                Require(game.Apply(0,command) && game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                    RestoredSiteBlocked() &&
+                    game.TestTravelDeposits(0).Blocked(site.X,site.Y) && game.View(0).Layout.TrySite(id,out var known) && known==site &&
+                    !held.Blocked(site.X,site.Y) && !initial.Layout.TrySite(id,out _),
+                    "A cleared field failed to reactivate exactly or mutated a held reader.");
+                Order(game,0,Maneuver.Tune,fronts,1,game.ConfigRevision);
+                Require(!game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                    !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !game.View(0).Layout.TrySite(id,out _),
+                    "Disabling a live field left a collision or an observable position.");
+            }
             Console.WriteLine("PASS disabled crossing, occupied activation refused, cleared reactivation, both restores");
         }
         internal static IEnumerable<Checks.Family> BoardLibraryFamilies() =>
