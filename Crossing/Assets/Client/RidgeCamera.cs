@@ -80,6 +80,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         // An offscreen replay can pin the command lens after normal camera motion.
         internal (Vector3 centre, float distance, float pitch, float yaw)? DiagnosticPose;
+        internal float SweepGrade => LocalGrade(centre, centre.y);
 #endif
         // Fit the complete home-to-home road at 16:10 including the near corners.
         // Keep both approaches in view on narrower windows too.

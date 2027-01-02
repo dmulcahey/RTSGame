@@ -152,15 +152,17 @@ def settings_map(raw):
 
 def opening(text, fields, requested):
     # Only the generated geography determines the set of legal starting
-    # pairs. Bind its count to the chosen opening and that exact survey.
-    row, = probes(text, "Watch openings ", "pairedDraws assigned stamp")
-    count, selected = row["pairedDraws"], row["assigned"]
+    # pairs. Bind the request separately from the actual occupied assignment.
+    row, = probes(text, "Watch openings ", "pairedDraws requested assigned stamp")
+    count, asked, selected = row["pairedDraws"], row["requested"], row["assigned"]
     require(re.fullmatch(r"[1-9][0-9]{0,9}", count) and int(count) < 2**31 and
+            re.fullmatch(r"0|[1-9][0-9]{0,9}", asked) and int(asked) < int(count) and
             re.fullmatch(r"0|[1-9][0-9]{0,9}", selected) and int(selected) < int(count) and
             row["stamp"] == fields.get("stamp") and count == fields.get("pairedDraws") and
-            selected == fields.get("starts") and (requested is None or requested == int(selected)),
-            "Paired deployment count or assignment disagrees with the live survey")
-    return int(count)
+            asked == fields.get("requested") and selected == fields.get("starts") and
+            (requested is None or requested == int(asked)),
+            "Paired deployment count, request or assignment disagrees with the live survey")
+    return int(count), int(asked), int(selected)
 
 
 def profile(text, defaults):
@@ -540,7 +542,8 @@ def observe(folder, args, fields):
     defaults = args.configuration == "defaults"
     selected, differences, policy = profile(text, defaults)
     if args.workload:
-        require("pairedDraws" not in fields and not any(line.startswith("Watch openings ") for line in text.splitlines()),
+        require("pairedDraws" not in fields and "requested" not in fields and "starts" not in fields and
+                not any(line.startswith("Watch openings ") for line in text.splitlines()),
                 "Staged workload claimed a paired opening")
     else:
         opening(text, fields, args.starts)

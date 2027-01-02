@@ -199,7 +199,7 @@ def live_windows(group, rate, speed, *, first=TRANSITION_POLLS):
 
 
 def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency, functional=False, desk=None,
-            allocation=None, desk_interval=False):
+            allocation=None, desk_interval=False, prelude=None):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
@@ -264,7 +264,7 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
         # CheckedWatch holds the next poll until its camera markers prove completion.
         # A gap counts only when the log proves every waiting frame.
         try:
-            waits = viewer_waits((folder / "unity.log").read_text(errors="replace"), frames, cycles)
+            waits = viewer_waits((folder / "unity.log").read_text(errors="replace"), frames, cycles, prelude=prelude)
         except (OSError, ValueError) as problem:
             raise ValueError(f"Missing or reordered poll in cycle {gapped[0]}. Timing requires consecutive Unity "
                              f"frames or proven viewer waits ({problem}). "
@@ -404,6 +404,13 @@ def field_gesture(t, crew):
             isclose(t["hudPress"]["y"] + t["press"]["y"], height, rel_tol=1e-6) and
             t["press"] == t["capturedPress"] and t["selectedUnit"] in {o["unit"] for o in t["orders"]},
             "Missing active surface, actor or target press")
+    def camera_pivot(cut):
+        rx, ry, rz, rw = (cut["rotation"][k] for k in "xyzw")
+        fx, fy, fz = 2*(rx*rz + rw*ry), 2*(ry*rz - rw*rx), 1 - 2*(rx*rx + ry*ry)
+        d = cut["distance"]
+        eye = cut["eye"]
+        return (eye["x"] + fx*d, eye["y"] + fy*d, eye["z"] + fz*d), fy
+
     steps = ("yard", "sweeping", "survey", "click", "down", "up", "target", "delayed") if crew else ("target",)
     cuts = steps + ("motion",) + (("overview", "home") if crew else ())
     poses = []
@@ -411,9 +418,12 @@ def field_gesture(t, crew):
         cut = t[name]
         rotation = [cut["rotation"][k] for k in "xyzw"]
         require(stops.integers(cut, ("tick", "frame")) and cut["frame"] > 0 and
-                field_stamps(cut, "lensAt", "submission") and 0 < cut["fov"] < 180 and
-                isfinite(cut["distance"]) and cut["distance"] > 0 and
-                all(isfinite(cut["eye"][k]) for k in "xyz") and
+                field_stamps(cut, "lensAt", "submission") and
+                type(cut.get("fov")) in (int, float) and isfinite(cut["fov"]) and 0 < cut["fov"] < 180 and
+                type(cut.get("distance")) in (int, float) and isfinite(cut["distance"]) and cut["distance"] > 0 and
+                type(cut.get("grade")) in (int, float) and isfinite(cut["grade"]) and
+                all(type(cut["eye"].get(k)) in (int, float) and isfinite(cut["eye"][k]) for k in "xyz") and
+                all(type(v) in (int, float) and isfinite(v) for v in rotation) and
                 isclose(sum(v*v for v in rotation), 1, rel_tol=1e-5), "Invalid active camera pose")
         if i:
             previous = t[cuts[i-1]]
@@ -423,25 +433,32 @@ def field_gesture(t, crew):
         # The real flight advances by frame delta. Match its exact endpoints
         # across trials and check the intermediate sample on each trajectory.
         if name != "sweeping":
-            poses.append((cut["eye"], cut["rotation"], cut["distance"], cut["fov"]))
+            poses.append((cut["eye"], cut["rotation"], cut["distance"], cut["fov"], cut["grade"]))
     require(t["target"]["lensAt"] <= t["queuedAt"] and t[steps[-1]]["tick"] == t["inputTick"],
             "Press and dispatch did not use the declared reports")
     if crew:
         dx, dy = (t["dragTo"][k] - t["dragFrom"][k] for k in "xy")
-        yard, flight, survey = (t[k]["eye"] for k in ("yard", "sweeping", "survey"))
-        span = [survey[k] - yard[k] for k in "xyz"]
-        step = [flight[k] - yard[k] for k in "xyz"]
-        dot = sum(v*w for v, w in zip(span, step))
-        total = sum(v*v for v in span)
+        (x0, y0, z0), _ = camera_pivot(t["yard"])
+        (xf, yf, zf), fy = camera_pivot(t["sweeping"])
+        (x1, y1, z1), _ = camera_pivot(t["survey"])
+        sx, sz = x1 - x0, z1 - z0
+        hx, hz = xf - x0, zf - z0
+        dot = sx*hx + sz*hz
+        total = sx*sx + sz*sz
         # The inset flight retains command pitch, yaw and lens. FlyTo
-        # interpolates range through a float log/exp round trip.
+        # interpolates range through a float log/exp round trip and lifts the
+        # pivot to the public ground grade when crossing higher terrain.
         distance = t["sweeping"]["distance"]
         low, high = sorted((t["yard"]["distance"], t["survey"]["distance"]))
+        fraction = dot / total if total > 0 else 0
+        expected_eye_y = max(y0 + (y1 - y0)*fraction, t["sweeping"]["grade"]) - fy*distance
         require(0 < dot < total and t["openingTick"] <= t["yard"]["tick"] and
                 t["cutTick"] == t["survey"]["tick"] and
                 all(t["yard"][k] == t["sweeping"][k] == t["survey"][k] for k in ("rotation", "fov")) and
                 isclose(distance, min(high, max(low, distance)), rel_tol=1e-5) and
-                all(isclose(v*dot/total, w, abs_tol=1e-3) for v, w in zip(span, step)),
+                isclose(x0 + sx*fraction, xf, abs_tol=1e-3) and
+                isclose(z0 + sz*fraction, zf, abs_tol=1e-3) and
+                isclose(expected_eye_y, t["sweeping"]["eye"]["y"], abs_tol=1e-3),
                 "Missing live camera flight between matched endpoints")
         require(isfinite(t["clickTolerance"]) and t["clickTolerance"] > 0 and
                 dx*dx + dy*dy >= t["clickTolerance"]**2 and t["selectedBefore"] == 1 and
@@ -763,7 +780,12 @@ def bind_opening(args, folder=None):
             isinstance(state, str) and re.fullmatch("[0-9A-F]{64}", state) and
             runner.read(origin / "result.json").get("status") == "passed",
             "Missing or changed worker opening")
-    wanted = dict(seed=args.seed, compact=args.compact, lobby=args.lobby, starts=args.starts,
+    draws, requested, assigned = (case.get(k) for k in ("pairedDraws", "requested", "starts"))
+    require(type(draws) is int and 0 < draws < 2**31 and
+            type(requested) is int and 0 <= requested < draws and
+            type(assigned) is int and 0 <= assigned < draws,
+            "Missing or invalid worker opening assignment")
+    wanted = dict(seed=args.seed, compact=args.compact, lobby=args.lobby, requested=args.starts,
                   west=args.west, ticks=args.ticks, scenario="live", fault="none")
     require(all(type(case.get(k)) is type(v) and case[k] == v for k, v in wanted.items()),
             "Worker and Watch comparison inputs differ")
@@ -774,8 +796,12 @@ def bind_opening(args, folder=None):
     if folder is None:
         require(digest(source).upper() == key, "Changed private opening bytes")
         args.same_opening_sha256, args.initial_state = key, state
+        args.same_opening_starts, args.same_opening_paired_draws = assigned, draws
         return
-    require((key, state) == (args.same_opening_sha256, args.initial_state), "Worker opening changed during admission")
+    require((key, state, assigned, draws) == (
+            args.same_opening_sha256, args.initial_state,
+            getattr(args, "same_opening_starts", None), getattr(args, "same_opening_paired_draws", None)),
+            "Worker opening changed during admission")
     with source.open("rb") as src, (folder / "origin.bin").open("xb") as out:
         os.fchmod(out.fileno(), 0o600)
         fingerprint = hashlib.sha256()
@@ -829,7 +855,7 @@ def check_ordinary(folder, args, fields, seats, recordings):
             and survey_code(fields.get("stamp")) == fields["board"]
             and re.fullmatch("[1-9][0-9]*", fields.get("survey", "")), "Invalid paired Watch survey")
     columns = ("cycle startTick endTick applied winner pov speedTenths staged controller decisions controllers seed "
-               "rolledSeed starts west board surveyStamp survey rules finalFingerprint fullHash seatHashes recordingSha256 population").split()
+               "rolledSeed requested starts west board surveyStamp survey rules finalFingerprint fullHash seatHashes recordingSha256 population").split()
     path = folder / "ordinary.csv"
     require(path.is_file() and not path.is_symlink(), "Missing ordinary Watch endpoints")
     with path.open(newline="") as stream:
@@ -838,15 +864,17 @@ def check_ordinary(folder, args, fields, seats, recordings):
         rows = list(reader)
     require(len(rows) == args.cycles + 1, "Incomplete ordinary Watch lifecycle")
     seen = {}
+    fresh = getattr(args, "fresh_menu", False)
     for cycle, row in enumerate(rows):
         packets = seats[cycle*count:(cycle+1)*count]
         expected = dict(cycle=cycle, startTick=0, endTick=args.ticks if cycle else args.warmup_ticks,
                         winner=packets[0]["winner"], pov=stops.viewpoint(args.view, False), speedTenths=args.speed,
-                        staged=False, controller="Watch", seed=args.seed, starts=args.starts, west=args.west,
+                        staged=False, controller="Watch", seed=args.seed,
+                        requested=fields["requested"] if fresh else args.starts, starts=fields["starts"], west=args.west,
                         board=fields["board"], surveyStamp=fields["stamp"], survey=fields["survey"], rules=fields["rules"],
                         seatHashes="|".join(packet["hash"] for packet in packets), recordingSha256=recordings[cycle])
-        if getattr(args,"fresh_menu",False):
-            expected.update(pov=1,seed=fields["seed"],rolledSeed=fields["seed"],starts=fields["starts"])
+        if fresh:
+            expected.update(pov=1,seed=fields["seed"],rolledSeed=fields["seed"])
         require(None not in row and all(row[k] == str(v) for k, v in expected.items())
                 and all(re.fullmatch("[0-9A-F]{64}", row[k] or "") for k in ("finalFingerprint", "fullHash"))
                 and all(re.fullmatch("0|[1-9][0-9]{0,9}", row[k] or "") and int(row[k]) < 2**31
@@ -1533,21 +1561,25 @@ def live_viewer_waits(log, pairs, allocation_only):
     return drains
 
 
-def viewer_waits(log, frames, cycles):
+PRELUDE_MARKERS = (
+    ("panel", "Live issue panel verified "),
+    ("history", "Live history verified "),
+    ("solo", "Private solo save verified "),
+    ("drill", "Watch drill verified "),
+    ("input", "Watch input verified "),
+    ("field", "Watch field verified "),
+)
+
+
+def viewer_waits(log, frames, cycles, *, prelude=None):
     """Ordinary CheckedWatch resumes its iterator only after both camera markers prove completion.
-    Bind each poll to its renderer ordinal and its own pair. Credit a gap only as proven waiting frames."""
+    Bind any verified live-issue prelude, then each poll to its renderer ordinal and its own pair.
+    Credit a gap only as proven waiting frames."""
+    require(prelude in (None, 0, 2, 3), "Invalid viewer prelude mode")
     require([int(row["cycle"]) for row in frames] == sorted(int(row["cycle"]) for row in frames),
             "Reordered viewer cycle")
-    schedule = []
-    for cycle in range(cycles + 1):
-        group = [row for row in frames if int(row["cycle"]) == cycle]
-        require(group and all(int(row["rendered"]) == len(schedule)+i+1 for i, row in enumerate(group)),
-                f"Unbound renderer ordinal or missing lobby submissions in cycle {cycle}")
-        schedule.extend(group)
-        schedule.extend([None] * LOBBY_SUBMISSIONS)
-    require(len(schedule) == len(frames) + (cycles+1) * LOBBY_SUBMISSIONS, "Unexpected viewer cycle")
     # Submit plans each pair from the live mirror before sending its cameras.
-    mirrors, planned = [], False
+    mirrors, planned, markers = [], False, []
     for line in log.splitlines():
         if line.startswith("LANDSCAPE STATIC cube=False "):
             item = re.match(r"LANDSCAPE STATIC cube=False views=([12]) ", line)
@@ -1557,16 +1589,82 @@ def viewer_waits(log, frames, cycles):
         elif line.startswith("PILOT CAMERA slot=0 mirror="):
             require(planned, "Camera submission without its viewer plan")
             planned = False
-    require(not planned and len(mirrors) == len(schedule), "Missing or extra viewer submissions")
+        elif line.startswith("Watch openings "):
+            require(not planned, "Watch openings interrupted a planned camera submission")
+            markers.append(("openings", len(mirrors), line))
+        else:
+            for kind, prefix in PRELUDE_MARKERS:
+                if line.startswith(prefix):
+                    require(prelude is not None, "Unexpected live issue prelude in ordinary viewer log")
+                    require(not planned, "Prelude marker interrupted a planned camera submission")
+                    markers.append((kind, len(mirrors), line))
+                    break
+    require(not planned, "Missing or extra viewer submissions")
+    field_slices = []
+    if prelude is None:
+        require(all(count == 0 for _, count, _ in markers), "Unexpected camera submissions before Watch openings")
+        prelude_count = 0
+    else:
+        expected_markers = ["panel"] * 4 + ["history", "solo", "drill", "input"] + ["field"] * prelude + ["openings"]
+        require([kind for kind, _, _ in markers] == expected_markers,
+                "Missing, extra or reordered live issue prelude markers")
+        counts = [count for _, count, _ in markers]
+        p0, p1, p2, p3, history, solo, drill, single = counts[:8]
+        require(p0 >= 5 and p1 == p0 + 3 and p2 == p1 + 3 and p3 == p2 + 3 and
+                history > p3 and solo == history and drill == solo and single > drill,
+                "Inconsistent live issue prelude camera counts")
+        if prelude == 0:
+            prelude_count = single
+        else:
+            fields = markers[8:8 + prelude]
+            require(fields[0][1] == single, "Single field receipt disagrees with Watch input camera count")
+            prev = drill
+            for index, (_, end, line) in enumerate(fields):
+                require(end > prev, "Missing camera submissions for prelude field trial")
+                field_slices.append((prev, end, index > 0, line))
+                prev = end
+            prelude_count = prev
+        require(counts[-1] == prelude_count, "Unexpected camera submissions between prelude and Watch openings")
+    schedule = []
+    for cycle in range(cycles + 1):
+        group = [row for row in frames if int(row["cycle"]) == cycle]
+        require(group and all(int(row["rendered"]) == prelude_count + len(schedule) + i + 1
+                              for i, row in enumerate(group)),
+                f"Unbound renderer ordinal or missing lobby submissions in cycle {cycle}")
+        schedule.extend(group)
+        schedule.extend([None] * LOBBY_SUBMISSIONS)
+    require(len(schedule) == len(frames) + (cycles + 1) * LOBBY_SUBMISSIONS, "Unexpected viewer cycle")
+    require(len(mirrors) == prelude_count + len(schedule), "Missing or extra viewer submissions")
     pairs = viewer_markers(log, mirrors)
+    if prelude_count:
+        for k in range(prelude_count):
+            begin, done = pairs[k]
+            following, ready = pairs[k + 1][0], max(begin + 1, done)
+            require(following >= ready, "Prelude camera submission before viewer completion")
+        from workspace import unique
+        for start, end, crew, line in field_slices:
+            data = json.loads(line[len("Watch field verified "):], object_pairs_hook=unique)
+            cut_names = ("yard", "sweeping", "survey", "click", "down", "up",
+                         "target", "delayed", "motion", "overview", "home") if crew else ("target", "motion")
+            trial_frames = [pairs[k][0] for k in range(start, end)]
+            pos = 0
+            for name in cut_names:
+                cut = data.get(name)
+                frame = cut.get("frame") if isinstance(cut, dict) else None
+                require(type(frame) is int, f"Malformed prelude field frame for {name}")
+                while pos < len(trial_frames) and trial_frames[pos] < frame:
+                    pos += 1
+                require(pos < len(trial_frames) and trial_frames[pos] == frame,
+                        f"Prelude field cut {name} does not match a submitted camera pair")
+                pos += 1
     waits = dict.fromkeys(range(cycles + 1), 0)
     for i, row in enumerate(schedule):
-        begin, done = pairs[i]
+        begin, done = pairs[prelude_count + i]
         require(row is None or int(row["pollFrame"]) == begin, "Poll did not submit its own camera pair")
         if i + 1 == len(schedule):
             break
-        following, ready = pairs[i+1][0], max(begin + 1, done)
-        if row is not None and schedule[i+1] is None:
+        following, ready = pairs[prelude_count + i + 1][0], max(begin + 1, done)
+        if row is not None and schedule[i + 1] is None:
             # FinishWalkers can hold the lobby handoff without a viewer event. Never credit it.
             require(following >= ready, "Lobby submission before viewer completion")
         else:
@@ -2133,26 +2231,27 @@ def walker_periods(folder, result, snapshots):
 
 
 def menu_roll(log, fields, contract):
-    deployments = watch_defaults.opening(log, fields, None)
+    deployments, asked, assigned = watch_defaults.opening(log, fields, None)
     # A current label or matching camera alone cannot establish a new board.
     rows=[s for s in log.splitlines() if s.startswith("LIVE MENU ")]
     require(len(rows)==1,"Missing or ambiguous fresh menu action")
-    entry=re.fullmatch(r"LIVE MENU draws=(-?\d+),(-?\d+) starts=(\d+) board=([0-9A-F]{8}) stamp=([0-9A-F]{16}) "
+    entry=re.fullmatch(r"LIVE MENU draws=(-?\d+),(-?\d+) requested=(\d+) starts=(\d+) board=([0-9A-F]{8}) stamp=([0-9A-F]{16}) "
                        r"expected=([0-9A-F]{8}) expectedStamp=([0-9A-F]{16}) "
                        r"width=(\d+) height=(\d+) version=(\d+) rules=([0-9A-F]{8}) guard=(\d+) "
                        r"cliffs=([1-9]\d*) reaches=([1-9]\d*)",rows[0])
     require(entry, "Malformed ordinary menu receipt")
-    first,second,starts,board,stamp,expected,fresh,width,height,version,rules,guard,cliffs,reaches=entry.groups()
+    first,second,requested,starts,board,stamp,expected,fresh,width,height,version,rules,guard,cliffs,reaches=entry.groups()
     draws = [int(first),int(second)]
     require(all(-(1<<31)<=d<(1<<31) for d in draws) and
             fields["seed"]==str(draws[0]&0x7fffffff) and
-            fields["starts"]==starts and int(starts)<deployments and
+            fields["requested"]==requested and int(requested)==asked and
+            fields["starts"]==starts and int(starts)==assigned < deployments and
             fields["board"]==board==expected==survey_code(stamp) and fields.get("stamp")==stamp==fresh and
             fields["rules"]==rules and fields["survey"]==version and
             tuple(map(int,(width,height,version,guard)))==
             tuple(contract[k] for k in ("width","height","version","guardSpeedMmPerSecond")),
             "Menu draw, deployment, actual dimensions, current survey or rules mismatch")
-    return dict(draws=draws, starts=int(starts), width=int(width), height=int(height),
+    return dict(draws=draws, requested=int(requested), starts=int(starts), width=int(width), height=int(height),
                 survey=int(version), board=board, surveyStamp=stamp, rules=rules,
                 cliffs=int(cliffs), reaches=int(reaches))
 
@@ -2174,10 +2273,10 @@ def live_result(folder, args, player):
         expected["stamp"] = reference["surveyStamp"]
         ticks = warmup = reference["endTick"]
     else:
-        expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
+        expected.update(west=args.west, requested=args.starts, seed=args.seed, compact=int(args.compact))
     fresh = getattr(args,"fresh_menu",False)
     if fresh:
-        del expected["starts"], expected["seed"]
+        del expected["requested"], expected["seed"]
     require(all(fields.get(k) == str(v) for k, v in expected.items()), "Live player disagrees with the request")
     require(fields.get("cpuTimerFrequency", "").isdigit(), "Missing CPU timer frequency")
     desk = allocation = None
@@ -2196,16 +2295,26 @@ def live_result(folder, args, player):
         else:
             require(fields["stamp"] == landscape_stamp(args.seed,args.compact), "Unexpected live desk survey")
         desk = (log,fields["board"],fields["stamp"])
+    prelude = None
+    if args.verify_live_issues:
+        prelude = 0 if not args.verify_field_orders else 3 if getattr(args, "field_pressure_sha256", None) else 2
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      frequency=int(fields["cpuTimerFrequency"]),
                      functional=short_workload(args) or desk is not None or allocation is not None,
-                     desk=desk, allocation=allocation, desk_interval=getattr(args,"desk_interval",False))
+                     desk=desk, allocation=allocation, desk_interval=getattr(args,"desk_interval",False),
+                     prelude=prelude)
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup, fresh_menu=fresh)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
     if hasattr(args, "same_opening"):
-        require(fields.get("privateOpening") == args.same_opening_sha256 and
+        assigned = getattr(args, "same_opening_starts", None)
+        draws = getattr(args, "same_opening_paired_draws", None)
+        require(type(draws) is int and 0 < draws < 2**31 and
+                type(assigned) is int and 0 <= assigned < draws and
+                fields.get("privateOpening") == args.same_opening_sha256 and
                 fields.get("initialState") == args.initial_state and
+                fields.get("starts") == str(assigned) and
+                fields.get("pairedDraws") == str(draws) and
                 digest(folder / "origin.bin").upper() == args.same_opening_sha256,
                 "Watch did not use the worker opening")
         raw.append("origin.bin")
@@ -2285,10 +2394,13 @@ def live_result(folder, args, player):
         inputs.update(source="workload", workloadKind=result["workloadKind"],
                       seed=reference["seed"], sourceSha256=reference["sourceSha256"])
     else:
-        inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed, starts=args.starts,
-                      pairedDraws=int(fields["pairedDraws"]), rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
+        inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed,
+                      requested=args.starts, starts=int(fields["starts"]),
+                      pairedDraws=int(fields["pairedDraws"]),
+                      rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
     if fresh:
-        inputs.update(source="fresh-menu",seed=int(fields["seed"]),starts=int(fields["starts"]))
+        inputs.update(source="fresh-menu", seed=int(fields["seed"]),
+                      requested=int(fields["requested"]), starts=int(fields["starts"]))
     result["configurationComparison"]["inputs"] = inputs
     if args.verify_live_issues:
         log = (folder / "unity.log").read_text(errors="replace")

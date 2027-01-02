@@ -673,7 +673,7 @@ namespace Crossing
             public long submission,lensAt;
             public Vector3 eye;
             public Quaternion rotation;
-            public float distance,fov;
+            public float distance,fov,grade;
         }
 
         [Serializable]
@@ -801,6 +801,7 @@ namespace Crossing
                 cut.rotation=lens.transform.rotation;
                 cut.fov=lens.fieldOfView;
                 cut.distance=fieldView.CameraPath.Distance;
+                cut.grade=fieldView.CameraPath.SweepGrade;
             }
             // Only a completed request for this exact lens and report can
             // supply pixels. WatchImage synchronizes, converts and encodes.
@@ -883,6 +884,20 @@ namespace Crossing
                         Vector2.Distance(point*Scale,new Vector2(pixel.x,trace.height-pixel.y))>=1 ||
                         ui.Hit(point*Scale,false) || !ui.Hit(ui.HudPixel(new Vector2(card.x,trace.height-card.y)),false))
                         throw new InvalidDataException("Field projection or HUD hit controls failed.");
+                    // Live and retained rays on the same submitted camera must
+                    // match bit-for-bit, while a shifted pose must diverge.
+                    var sample=new Vector2(pixel.x,pixel.y);
+                    var liveRay=fieldView.InputRay(sample);
+                    var savedRay=new RidgeSelection.RayFrame(lens).ScreenRay(sample);
+                    var cameraRay=lens.ScreenPointToRay(sample);
+                    var shiftedRay=new RidgeSelection.RayFrame(
+                        Matrix4x4.Translate(Vector3.right)*lens.cameraToWorldMatrix,
+                        lens.projectionMatrix,lens.pixelRect).ScreenRay(sample);
+                    if (!liveRay.origin.Equals(savedRay.origin) || !liveRay.direction.Equals(savedRay.direction) ||
+                        Vector3.Distance(liveRay.direction,cameraRay.direction)>=.0001f ||
+                        Vector3.Distance(liveRay.origin,cameraRay.origin)>=.001f ||
+                        Vector3.Distance(shiftedRay.origin,liveRay.origin)<=.5f)
+                        throw new InvalidDataException("Field input ray parity or shifted-camera control failed.");
                 }
                 // RidgeSnapshot selects the living crew on the opening report.
                 // A cancelled gesture must preserve that exact selection.
@@ -1067,11 +1082,19 @@ namespace Crossing
                 for (int i=0;i<count;i++)
                 {
                     var s=marchIntent[slots[i]];
+                    double elapsedMs=(Time.realtimeSinceStartupAsDouble-queued)*1000;
                     if (s.Sequence!=i+1 || !selected.Contains(s.Start.Id) || s.InputTick!=start.Tick ||
-                        s.PointerQueueMs<=0 || s.PointerQueueMs>(Time.realtimeSinceStartupAsDouble-queued)*1000 ||
-                        s.PointerQueueMs<stalledMs || measure && (s.PreviewAt<s.InputAt ||
-                        s.Start.Id!=expected[i].Unit || s.RequestedX!=expected[i].X || s.RequestedY!=expected[i].Y))
-                        throw new InvalidDataException($"Missing field preview or invalid queue seq={s.Sequence} unit={s.Start.Id}.");
+                        s.PointerQueueMs<=0 || s.PointerQueueMs>elapsedMs || s.PointerQueueMs<stalledMs ||
+                        measure && (s.PreviewAt<s.InputAt || s.Start.Id!=expected[i].Unit ||
+                        s.RequestedX!=expected[i].X || s.RequestedY!=expected[i].Y))
+                        throw new InvalidDataException(
+                            $"Missing field preview or invalid queue seq={s.Sequence} unit={s.Start.Id} " +
+                            $"(expectedSeq={i+1}, selected={selected.Contains(s.Start.Id)}, tick={s.InputTick}/{start.Tick}, " +
+                            $"queueMs={s.PointerQueueMs:F3} in [{stalledMs:F3},{elapsedMs:F3}], " +
+                            $"previewAt={s.PreviewAt} inputAt={s.InputAt} stage={s.Stage}, measure={measure}, " +
+                            $"expectedUnit={(measure ? expected[i].Unit : -1)}, " +
+                            $"requested=({s.RequestedX},{s.RequestedY}) expected=({(measure ? expected[i].X : 0)},{(measure ? expected[i].Y : 0)}), " +
+                            $"submissions={trace.target.submission}/{trace.delayed.submission}).");
                     trace.orders[i]=new FieldOrderSample { sequence=s.Sequence,unit=s.Start.Id,
                         startX=s.Start.X,startY=s.Start.Y,heading=s.Start.Heading,
                         x=s.RequestedX,y=s.RequestedY,inputAt=s.InputAt,previewAt=s.PreviewAt,pointerQueueMs=s.PointerQueueMs };

@@ -55,12 +55,12 @@ class ParityTests(unittest.TestCase):
     def trace(self, folder):
         (folder / "checkpoints.jsonl").write_text("\n".join(map(json.dumps, self.rows)))
 
-    def live(self, roster, view="all", winner=-1):
+    def live(self, roster, view="all", winner=-1, *, paired_draws=4, requested=0, starts=0):
         self.write([30, 60, 85], roster=roster, winner=winner)
         core, player = self.paths
-        settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
-        case = dict(runner.read(core / "case.json"), **settings, scenario="live", fault="none",
-                    initialState="C"*64)
+        settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=requested, ticks=85)
+        case = {**runner.read(core / "case.json"), **settings, "pairedDraws": paired_draws,
+                "requested": requested, "starts": starts, "scenario": "live", "fault": "none", "initialState": "C"*64}
         runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
         # The worker's opening.json key, as the renderer and Watch case carry it.
         settings.update(graphics="native", metal_walkers="production", replay=None, same_opening_sha256="A"*64,
@@ -70,14 +70,17 @@ class ParityTests(unittest.TestCase):
         metadata = (f"board=88888888 stamp=0123456789ABCDEF pov={stops.viewpoint(view, True)} rules=ABCD1234 "
                     f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']} "
                     f"privateOpening={'A'*64} initialState={'C'*64}\n"
-                    "lobby=True speedTenths=10 rate=30 warmupTicks=85 survey=13 west=FarShore starts=0 "
-                    "seed=68231 compact=0\ngraphics=NativeGraphicsJobs workers=3")
+                    f"lobby=True speedTenths=10 rate=30 warmupTicks=85 survey=13 west=FarShore "
+                    f"requested={requested} starts={starts} pairedDraws={paired_draws} seed=68231 compact=0\n"
+                    "graphics=NativeGraphicsJobs workers=3")
         seats = "cycle,tick,winner,seat,hash\n" + "".join(
             f"{cycle},85,{winner},{seat},{digest}\n" for cycle in range(2) for seat,digest in enumerate(self.hashes))
         (player / "player.txt").write_text(metadata)
         (player / "seats.csv").write_text(seats)
         log = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
-               "Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH)
+               "Watch runtime backend=IL2CPP device=Metal graphics=NativeGraphicsJobs workers=3\n"
+               f"Watch openings pairedDraws={paired_draws} requested={requested} assigned={starts} stamp=0123456789ABCDEF\n"
+               + BATCH)
         (player / "unity.log").write_text(log)
         observed = watch_graphics.runtime(log, settings["graphics"], "IL2CPP")
         runner.save(player / "summary.json", dict(cycles=[{}], seats=list(csv.DictReader(seats.splitlines())),
@@ -199,7 +202,8 @@ class ParityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lobby"):
                 rendered(core, player)
         runner.save(player / "case.json", dict(settings, view="all", cycles=1, warmup_ticks=85))
-        for field, changed in (("west=FarShore", "west=Custodians"), ("starts=0", "starts=1"),
+        for field, changed in (("west=FarShore", "west=Custodians"), ("requested=0", "requested=1"),
+                               ("starts=0", "starts=1"), ("pairedDraws=4", "pairedDraws=3"),
                                ("lobby=True", "lobby=False"), ("seed=68231", "seed=68232"), ("compact=0", "compact=1")):
             (player / "player.txt").write_text(metadata.replace(field, changed))
             with self.assertRaisesRegex(ValueError, "faction"):
@@ -213,6 +217,60 @@ class ParityTests(unittest.TestCase):
         (player / "seats.csv").write_text(seats.replace(self.hashes[1], "C"*64))
         with self.assertRaisesRegex(ValueError, "Private reports"):
             rendered(core, player)
+
+    def test_rendered_separates_requested_and_assigned_opening(self):
+        roster = pairs.fixture_roster()
+        # Same pair and a legitimately resolved different pair both pass.
+        self.live(roster, paired_draws=4, requested=1, starts=1)
+        core, player = self.paths
+        self.assertEqual(rendered(core, player), 1)
+        case, settings, metadata, _ = self.live(roster, paired_draws=4, requested=1, starts=3)
+        self.assertEqual(rendered(core, player), 1)
+        worker = runner.read(core / "case.json")
+        watch_case = runner.read(player / "case.json")
+        log = (player / "unity.log").read_text()
+
+        def seal():
+            summary = runner.read(player / "summary.json")
+            for name in ("case.json", "player.txt", "unity.log"):
+                summary["files"][name] = stops.sha(stops.read(player / name))
+            runner.save(player / "summary.json", summary)
+
+        # Confusing Watch requested starts with worker assigned starts must reject.
+        runner.save(player / "case.json", dict(watch_case, starts=3))
+        seal()
+        with self.assertRaisesRegex(ValueError, "Input differs at starts"):
+            rendered(core, player)
+        runner.save(player / "case.json", watch_case)
+        seal()
+
+        # Missing, wrong-typed, out-of-range or mismatched worker opening fields must reject.
+        for bad in ({k: v for k, v in worker.items() if k != "requested"},
+                    {k: v for k, v in worker.items() if k != "pairedDraws"},
+                    {k: v for k, v in worker.items() if k != "starts"},
+                    dict(worker, pairedDraws=0), dict(worker, requested=4), dict(worker, starts=4),
+                    dict(worker, requested=True), dict(worker, starts=False),
+                    dict(worker, requested=2), dict(worker, starts=2)):
+            runner.save(core / "case.json", bad)
+            with self.subTest(worker=bad), self.assertRaises(ValueError):
+                rendered(core, player)
+        runner.save(core / "case.json", worker)
+
+        # Missing or altered Watch openings log or player.txt opening fields must reject.
+        for bad_log in (log.replace("Watch openings pairedDraws=4 requested=1 assigned=3 stamp=0123456789ABCDEF\n", ""),
+                        log.replace("requested=1 assigned=3", "requested=1 assigned=1"),
+                        log.replace("requested=1 assigned=3", "requested=2 assigned=3"),
+                        log.replace("pairedDraws=4 requested=1", "pairedDraws=3 requested=1")):
+            (player / "unity.log").write_text(bad_log)
+            seal()
+            with self.subTest(bad_log=bad_log[:120]), self.assertRaises(ValueError):
+                rendered(core, player)
+        (player / "unity.log").write_text(log)
+        for drop in (" requested=1", " pairedDraws=4", " starts=3"):
+            (player / "player.txt").write_text(metadata.replace(drop, ""))
+            seal()
+            with self.subTest(drop=drop), self.assertRaises(ValueError):
+                rendered(core, player)
 
     def test_all_final_packets_and_last_slot_are_checked_against_the_worker(self):
         paired, maximum = stops.participant_limits()
@@ -290,6 +348,20 @@ class ParityTests(unittest.TestCase):
         runner.save(player / "case.json", dict(settings, view="all", cycles=1, warmup_ticks=85, compact=0))
         with self.assertRaisesRegex(ValueError, "Input differs at compact"):
             rendered(core, player)
+        # Missing or wrong-typed required inputs must fail even when both files match.
+        for key, bad_values in (("seed", (None, True, -1, 2**31)), ("compact", (None, 0, "False")),
+                                ("west", (None, "", "Other", 0)), ("ticks", (None, False, 0, -5))):
+            for value in bad_values:
+                self.live(pairs.fixture_roster())
+                for folder in (core, player):
+                    data = runner.read(folder / "case.json")
+                    if value is None:
+                        data.pop(key, None)
+                    else:
+                        data[key] = value
+                    runner.save(folder / "case.json", data)
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "Input differs at " + key):
+                    rendered(core, player)
 
     def test_identically_damaged_traces_are_rejected(self):
         for ticks in ([30, 85], [60, 85], [60, 30, 85], [30, 30, 60, 85], [30, 60], [30, 60, 90]):

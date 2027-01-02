@@ -317,6 +317,32 @@ namespace Crossing
                 actor.Kind==Kind && actor.Sighting==Sighting && actor.SeenFrom==SeenFrom && actor.SeenAfter==SeenAfter;
         }
 
+        // One authoritative pixel-to-ray projection shared by live and retired
+        // input so delayed edges on the same submitted camera hit identically.
+        internal readonly struct RayFrame
+        {
+            private readonly Matrix4x4 cameraToWorld,invProjection;
+            private readonly Rect viewport;
+
+            internal RayFrame(Camera lens) : this(lens.cameraToWorldMatrix,lens.projectionMatrix,lens.pixelRect) { }
+
+            internal RayFrame(Matrix4x4 cameraToWorld,Matrix4x4 projection,Rect viewport)
+            {
+                this.cameraToWorld=cameraToWorld;
+                invProjection=projection.inverse;
+                this.viewport=viewport;
+            }
+
+            internal Ray ScreenRay(Vector2 pixel)
+            {
+                float x=viewport.width>0 ? 2*(pixel.x-viewport.x)/viewport.width-1 : 0;
+                float y=viewport.height>0 ? 2*(pixel.y-viewport.y)/viewport.height-1 : 0;
+                var near=invProjection.MultiplyPoint(new Vector3(x,y,-1));
+                var mid=invProjection.MultiplyPoint(new Vector3(x,y,0));
+                return new Ray(cameraToWorld.MultiplyPoint3x4(near),cameraToWorld.MultiplyVector(mid-near));
+            }
+        }
+
         internal sealed class History
         {
             private struct Shape
@@ -357,7 +383,7 @@ namespace Crossing
             private int supportStart;
             private Matrix4x4 view,projection;
             private Rect viewport;
-            private Vector3 origin,dx,dy,forward,fx,fy;
+            private RayFrame ray;
             internal float Near,Far,Focal;
             internal readonly bool[] Occupied=new bool[RidgeLayout.PadCount];
 
@@ -486,6 +512,7 @@ namespace Crossing
             {
                 Stamp=default;
                 surface=default;
+                ray=default;
                 columns=rows=0;
                 System.Array.Clear(Occupied,0,Occupied.Length);
                 heads.Clear();
@@ -516,19 +543,8 @@ namespace Crossing
                 view=lens.worldToCameraMatrix;
                 projection=lens.projectionMatrix;
                 viewport=lens.pixelRect;
+                ray=field.CurrentRayFrame();
                 GeometryUtility.CalculateFrustumPlanes(lens,frustum);
-                // On a flat near plane the ray origins and directions at
-                // unit axial depth are affine in the two pixel coordinates.
-                var a=lens.ScreenPointToRay(viewport.min);
-                var b=lens.ScreenPointToRay(new Vector2(viewport.xMax,viewport.yMin));
-                var c=lens.ScreenPointToRay(new Vector2(viewport.xMin,viewport.yMax));
-                origin=a.origin;
-                dx=b.origin-origin;
-                dy=c.origin-origin;
-                var axis=lens.transform.forward;
-                forward=a.direction/Vector3.Dot(a.direction,axis);
-                fx=b.direction/Vector3.Dot(b.direction,axis)-forward;
-                fy=c.direction/Vector3.Dot(c.direction,axis)-forward;
                 foreach(var actor in shown.Contacts)
                 {
                     if(!field.TryPose(shown,actor,out var ground)) continue;
@@ -570,11 +586,7 @@ namespace Crossing
                 Stamp=field.Submitted;
             }
 
-            internal Ray ScreenRay(Vector2 pixel)
-            {
-                var uv=Rect.PointToNormalized(viewport,pixel);
-                return new Ray(origin+dx*uv.x+dy*uv.y,forward+fx*uv.x+fy*uv.y);
-            }
+            internal Ray ScreenRay(Vector2 pixel) => ray.ScreenRay(pixel);
 
             internal Vector3 Pixel(Vector3 world)
             {
@@ -758,7 +770,7 @@ namespace Crossing
         {
             var lens=field.Lens;
             var prior=field.Borrowed;
-            var ray=prior?.ScreenRay(pixel) ?? lens.ScreenPointToRay(pixel);
+            var ray=field.InputRay(pixel);
             float focal=prior?.Focal ?? FocalPixels(lens);
             float near=prior?.Near ?? lens.nearClipPlane,far=prior?.Far ?? lens.farClipPlane;
             Vector3 Screen(Vector3 point) => prior?.Pixel(point) ?? lens.WorldToScreenPoint(point);

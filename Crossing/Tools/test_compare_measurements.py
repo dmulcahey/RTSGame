@@ -238,8 +238,8 @@ class Comparisons(unittest.TestCase):
                 "".join(f"{c},61,-1,{i},{p}\n" for c in (0,1) for i,p in enumerate(packets)))
             (root/"ordinary.csv").write_text(
                 "cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
-                "rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population\n" +
-                "".join(f"{c},0,61,12,-1,-1,10,False,Watch,4,8,17,18,0,FarShore,1234ABCD,000000001234ABCD,13,5678CDEF,"
+                "rolledSeed,requested,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population\n" +
+                "".join(f"{c},0,61,12,-1,-1,10,False,Watch,4,8,17,18,0,0,FarShore,1234ABCD,000000001234ABCD,13,5678CDEF,"
                         f"{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(root/f'cycle-{c}.rcm')},"
                         f"{watch.population_row(test_watch.population_fixture(count, 61))}\n"
                         for c in (0,1)))

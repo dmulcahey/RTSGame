@@ -112,9 +112,14 @@ def live_capture(folder, args, metadata):
     """Exercise the production command, environment and receipts with a synthetic subprocess."""
     opening = ""
     if not args.workload:
-        metadata += f" pairedDraws={TEST_DRAWS}"
         fields = dict(pair.split("=") for pair in metadata.split())
-        opening = f"Watch openings pairedDraws={TEST_DRAWS} assigned={fields['starts']} stamp={fields['stamp']}\n"
+        extra = f" pairedDraws={TEST_DRAWS}"
+        if "requested" not in fields:
+            extra = f" requested={fields['starts']}" + extra
+        metadata = metadata.rstrip("\n") + extra
+        fields = dict(pair.split("=") for pair in metadata.split())
+        opening = (f"Watch openings pairedDraws={TEST_DRAWS} requested={fields['requested']} "
+                   f"assigned={fields['starts']} stamp={fields['stamp']}\n")
     config = {k: v for k, v in vars(args).items() if k not in ("gpu", "timing")}
     (folder / "case.json").write_text(json.dumps(config))
     defaults = args.configuration == "defaults"
@@ -374,7 +379,7 @@ class ReplayTests(unittest.TestCase):
             raw = b"synthetic probe origin"
             key = watch.stops.sha(raw).upper()
             state = "B"*64
-            case = dict(seed=68231, compact=False, lobby=False, starts=10, west="FarShore",
+            case = dict(seed=68231, compact=False, lobby=False, pairedDraws=16, requested=10, starts=10, west="FarShore",
                         scenario="live", fault="none", initialState=state, ticks=150)
             for name, data in (("case", case), ("opening", {"key":key}),
                                ("manifest", {"opening":key}), ("result", {"status":"passed"})):
@@ -388,18 +393,42 @@ class ReplayTests(unittest.TestCase):
                        "--seed","68231","--starts","10","--ticks","150"]
             with patch.dict(os.environ, CROSSING_RECORD_DIR=str(root)):
                 args = watch.parse_case(command)
-                self.assertEqual((args.same_opening_sha256,args.initial_state), (key,state))
+                self.assertEqual((args.same_opening_sha256, args.initial_state,
+                                  args.same_opening_starts, args.same_opening_paired_draws), (key, state, 10, 16))
+                # A legitimately resolved pair (requested=10, assigned starts=13) binds on requested and retains exact assignment.
+                changed = dict(case, starts=13)
+                (worker/"case.json").write_text(json.dumps(changed))
+                args = watch.parse_case(command)
+                self.assertEqual((args.same_opening_sha256, args.initial_state,
+                                  args.same_opening_starts, args.same_opening_paired_draws), (key, state, 13, 16))
                 with self.assertRaises(SystemExit):
                     watch.parse_case([*command, "--landscape", str(destination/"lens.json")])
-                args.starts = 11
-                with self.assertRaisesRegex(ValueError, "inputs differ"):
-                    watch.bind_opening(args, destination)
+                for wrong_request in (11, 13):
+                    args.starts = wrong_request
+                    with self.subTest(wrong_request=wrong_request), self.assertRaisesRegex(ValueError, "inputs differ"):
+                        watch.bind_opening(args, destination)
+                args.starts = 16
+                (worker/"case.json").write_text(json.dumps(dict(changed, requested=16)))
+                with self.assertRaisesRegex(ValueError, "opening assignment"):
+                    watch.bind_opening(args)
                 args.starts = 10
-                (worker/"case.json").write_text(json.dumps(dict(case,initialState="C"*64)))
-                with self.assertRaisesRegex(ValueError, "changed during admission"):
-                    watch.bind_opening(args, destination)
-                self.assertFalse((destination/"origin.bin").exists())
-                (worker/"case.json").write_text(json.dumps(case))
+                for bad in ({k:v for k,v in changed.items() if k!="requested"},
+                            {k:v for k,v in changed.items() if k!="pairedDraws"},
+                            {k:v for k,v in changed.items() if k!="starts"},
+                            dict(changed, pairedDraws=0), dict(changed, starts=16),
+                            dict(changed, starts=True), dict(changed, requested=True),
+                            dict(changed, requested=-1), dict(changed, requested=16)):
+                    (worker/"case.json").write_text(json.dumps(bad))
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        watch.bind_opening(args)
+                # Valid-looking substitutions between first and second admission calls must fail before origin.bin is created.
+                for drifted in (dict(changed, starts=11), dict(changed, pairedDraws=17),
+                                dict(changed, initialState="C"*64)):
+                    (worker/"case.json").write_text(json.dumps(drifted))
+                    with self.subTest(drifted=drifted), self.assertRaisesRegex(ValueError, "changed during admission"):
+                        watch.bind_opening(args, destination)
+                    self.assertFalse((destination/"origin.bin").exists())
+                (worker/"case.json").write_text(json.dumps(changed))
                 origin.write_bytes(raw+b"changed")
                 with self.assertRaisesRegex(ValueError, "opening bytes"):
                     watch.bind_opening(args)
@@ -449,14 +478,29 @@ class ReplayTests(unittest.TestCase):
     def test_menu_uses_fresh_physical_survey(self):
         # One label can describe two different public surveys. Both the live
         # match and the fresh reconstruction have to bind the complete stamp.
-        header = dict(seed="615", starts="0", pairedDraws="1", board="1234ABCD", stamp="000000001234ABCD",
+        header = dict(seed="615", requested="0", starts="0", pairedDraws="1", board="1234ABCD", stamp="000000001234ABCD",
                       survey="1", rules="5678CDEF")
         contract = dict(width=900, height=600, version=1, guardSpeedMmPerSecond=1000)
-        line = ("Watch openings pairedDraws=1 assigned=0 stamp=000000001234ABCD\n"
-                "LIVE MENU draws=615,1 starts=0 board=1234ABCD stamp=000000001234ABCD "
+        line = ("Watch openings pairedDraws=1 requested=0 assigned=0 stamp=000000001234ABCD\n"
+                "LIVE MENU draws=615,1 requested=0 starts=0 board=1234ABCD stamp=000000001234ABCD "
                 "expected=1234ABCD expectedStamp=000000001234ABCD width=900 height=600 "
                 "version=1 rules=5678CDEF guard=1000 cliffs=10 reaches=9")
-        self.assertEqual(watch.menu_roll(line, header, contract)["surveyStamp"], header["stamp"])
+        same = watch.menu_roll(line, header, contract)
+        self.assertEqual((same["requested"], same["starts"], same["surveyStamp"]), (0, 0, header["stamp"]))
+        changed_header = dict(header, pairedDraws="4", requested="1", starts="3")
+        changed_line = ("Watch openings pairedDraws=4 requested=1 assigned=3 stamp=000000001234ABCD\n"
+                        "LIVE MENU draws=615,1 requested=1 starts=3 board=1234ABCD stamp=000000001234ABCD "
+                        "expected=1234ABCD expectedStamp=000000001234ABCD width=900 height=600 "
+                        "version=1 rules=5678CDEF guard=1000 cliffs=10 reaches=9")
+        moved = watch.menu_roll(changed_line, changed_header, contract)
+        self.assertEqual((moved["requested"], moved["starts"]), (1, 3))
+        for bad_line, bad_header in (
+                (changed_line.replace("LIVE MENU draws=615,1 requested=1", "LIVE MENU draws=615,1 requested=2"), changed_header),
+                (changed_line.replace("LIVE MENU draws=615,1 requested=1 starts=3", "LIVE MENU draws=615,1 requested=1 starts=1"), changed_header),
+                (changed_line.replace(" requested=1", "", 1), changed_header),
+                (changed_line, {k: v for k, v in changed_header.items() if k != "requested"})):
+            with self.subTest(bad_line=bad_line[:80]), self.assertRaises(ValueError):
+                watch.menu_roll(bad_line, bad_header, contract)
         other = "100000000234ABCD"
         self.assertEqual(watch.survey_code(other), header["board"])
         for key in ("stamp", "expectedStamp"):
@@ -496,7 +540,7 @@ class ReplayTests(unittest.TestCase):
         first = dict(unit=42, x=49000, y=3000, acceptedTick=18, sequence=1, pointerQueueMs=16,
                      inputAt=100, previewAt=101, receivedAt=107, startX=40000, startY=2000, heading=0)
         def cut(frame, tick, lens):
-            return dict(frame=frame, tick=tick, lensAt=lens, submission=frame, distance=32, fov=50,
+            return dict(frame=frame, tick=tick, lensAt=lens, submission=frame, distance=32, fov=50, grade=4,
                         eye=dict(x=0, y=4, z=1), rotation=dict(x=0, y=0, z=0, w=1))
         motion = dict(cut(9, 19, 115), beginAt=110, readAt=119, pixels="c"*64)
         ctrl = dict(opening=opening, id="b"*32, fingerprint="D"*64, crew=2, orders=[first], inputTick=17,
@@ -588,6 +632,44 @@ class ReplayTests(unittest.TestCase):
                     dict(visibleTraces=1), dict(capturedAt=88), dict(observedAt=111), dict(ackAt=104)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check(**bad)
+
+        # Lawful ridge lift during FlyTo: pivot Y rises to max(interpolated Y, grade)
+        # under the actual camera rotation and lens distance, while XZ stays collinear.
+        check(sweeping=dict(crew["sweeping"], eye=dict(x=-3, y=7, z=1), grade=7))
+        import math
+        pitch = math.radians(48)
+        rot = dict(x=math.sin(pitch/2), y=0.0, z=0.0, w=math.cos(pitch/2))
+        fy, fz = -math.sin(pitch), math.cos(pitch)
+        dist = 38.0
+        def angled(base, px, py, pz, grade):
+            return dict(base, rotation=rot, distance=dist, grade=grade,
+                        eye=dict(x=px, y=py - fy*dist, z=pz - fz*dist))
+        pitched_yard = angled(crew["yard"], -12.0, 4.0, 2.0, 4.0)
+        pitched_survey = angled(crew["survey"], 0.0, 6.0, 8.0, 6.0)
+        # u = 0.5 -> interp pivot = (-6, 5, 5); ordinary (grade <= 5) and lifted (grade = 8.5 > 5).
+        pitched_plain = angled(crew["sweeping"], -6.0, 5.0, 5.0, 3.5)
+        pitched_lifted = angled(crew["sweeping"], -6.0, 8.5, 5.0, 8.5)
+        check(yard=pitched_yard, survey=pitched_survey, sweeping=pitched_plain)
+        check(yard=pitched_yard, survey=pitched_survey, sweeping=pitched_lifted)
+        for bad_sweep in (
+                # Missing, nonfinite or wrong-type grade must reject (all other fields valid).
+                {k: v for k, v in pitched_plain.items() if k != "grade"},
+                dict(pitched_plain, grade=None), dict(pitched_plain, grade=True),
+                dict(pitched_plain, grade="3.5"), dict(pitched_plain, grade=float("nan")),
+                dict(pitched_plain, grade=float("inf")),
+                # Unlifted eye when grade demands a lift, or wrong lifted height, must reject.
+                angled(crew["sweeping"], -6.0, 5.0, 5.0, 8.5),
+                angled(crew["sweeping"], -6.0, 8.6, 5.0, 8.5),
+                # Wrong XZ, endpoint (u=0 or u=1), overshoot (u>1) or wrong lens must reject.
+                angled(crew["sweeping"], -6.0, 8.5, 5.05, 8.5),
+                angled(crew["sweeping"], -12.0, 4.0, 2.0, 4.0),
+                angled(crew["sweeping"], 0.0, 6.0, 8.0, 6.0),
+                angled(crew["sweeping"], 3.0, 8.5, 9.5, 8.5),
+                dict(pitched_lifted, distance=40.0),
+                dict(pitched_lifted, fov=60),
+                dict(pitched_lifted, rotation=dict(x=0.0, y=0.0, z=0.0, w=1.0))):
+            with self.subTest(bad_sweep=bad_sweep), self.assertRaises(ValueError):
+                check(yard=pitched_yard, survey=pitched_survey, sweeping=bad_sweep)
 
         # A replayed effect from the checkpoint or an unrelated crew command
         # must fail before these functional samples can be compared.
@@ -1175,16 +1257,29 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_STARTS"], str(TEST_DRAWS - 1))
         for count in (1, TEST_DRAWS):
             with self.subTest(count=count):
-                fields = dict(pairedDraws=str(count), starts=str(count-1), stamp="000000001234ABCD")
-                line = f"Watch openings pairedDraws={count} assigned={count-1} stamp={fields['stamp']}"
-                self.assertEqual(watch_defaults.opening(line, fields, count-1), count)
+                fields = dict(pairedDraws=str(count), requested=str(count-1), starts=str(count-1), stamp="000000001234ABCD")
+                line = f"Watch openings pairedDraws={count} requested={count-1} assigned={count-1} stamp={fields['stamp']}"
+                self.assertEqual(watch_defaults.opening(line, fields, count-1), (count, count-1, count-1))
+                if count > 1:
+                    changed_fields = dict(fields, requested="0", starts=str(count-1))
+                    changed_line = f"Watch openings pairedDraws={count} requested=0 assigned={count-1} stamp={fields['stamp']}"
+                    self.assertEqual(watch_defaults.opening(changed_line, changed_fields, 0), (count, 0, count-1))
+                    with self.assertRaises(ValueError):
+                        watch_defaults.opening(changed_line, changed_fields, count-1)
                 for bad in ("0", "01", "-1", str(2**31), str(count-1)):
                     wrong = line.replace(f"pairedDraws={count}", f"pairedDraws={bad}")
                     with self.assertRaises(ValueError):
                         watch_defaults.opening(wrong, dict(fields, pairedDraws=bad), count-1)
                 beyond = line.replace(f"assigned={count-1}", f"assigned={count}")
                 with self.assertRaises(ValueError):
-                    watch_defaults.opening(beyond, dict(fields, starts=str(count)), count)
+                    watch_defaults.opening(beyond, dict(fields, starts=str(count)), count-1)
+                beyond_req = line.replace(f"requested={count-1}", f"requested={count}")
+                with self.assertRaises(ValueError):
+                    watch_defaults.opening(beyond_req, dict(fields, requested=str(count)), count)
+                with self.assertRaises(ValueError):
+                    watch_defaults.opening(line.replace(f" requested={count-1}", ""), fields, count-1)
+                with self.assertRaises(ValueError):
+                    watch_defaults.opening(line, {k: v for k, v in fields.items() if k != "requested"}, count-1)
                 with self.assertRaises(ValueError):
                     watch_defaults.opening(line, dict(fields, stamp="100000000234ABCD"), count-1)
                 with self.assertRaises(ValueError):
@@ -2613,13 +2708,13 @@ class WatchTests(unittest.TestCase):
         count, limit = watch.stops.participant_limits()
         live_capture(self.folder, args,
             f"board=1234ABCD stamp=000000001234ABCD pov=1 rules=5678CDEF seats={count} paired=True draw={limit+1}\n"
-            "lobby=True speedTenths=11 rate=30 warmupTicks=60 survey=13 west=Custodians starts=7 seed=76039 compact=0")
+            "lobby=True speedTenths=11 rate=30 warmupTicks=60 survey=13 west=Custodians requested=7 starts=3 seed=76039 compact=0")
         # Reuse the observation windows with distinct warmup and measured endpoints.
         memory = self.folder / "memory.csv"
         memory.write_text(memory.read_text().replace("0,active,59,", "0,active,60,").replace(",active,59,", ",active,75,"))
         self.frames.write_text(self.frames.read_text().replace("0,58,59,", "0,58,60,").replace(",58,59,", ",58,75,"))
         columns = ("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
-                   "rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population")
+                   "rolledSeed,requested,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population")
         rows, seats = [], ["cycle,tick,winner,seat,hash"]
         for cycle in range(args.cycles+1):
             tick = args.ticks if cycle else args.warmup_ticks
@@ -2627,7 +2722,7 @@ class WatchTests(unittest.TestCase):
             archive.write_text(f"synthetic recording to tick {tick}")
             packets = [f"{seat + tick:064X}" for seat in range(count)]
             seats.extend(f"{cycle},{tick},-1,{seat},{packet}" for seat, packet in enumerate(packets))
-            rows.append(f"{cycle},0,{tick},12,-1,1,11,False,Watch,4,8,76039,76040,7,Custodians,"
+            rows.append(f"{cycle},0,{tick},12,-1,1,11,False,Watch,4,8,76039,76040,7,3,Custodians,"
                         f"1234ABCD,000000001234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)},"
                         f"{watch.population_row(population_fixture(count, tick))}")
         (self.folder / "seats.csv").write_text("\n".join(seats))
@@ -2640,11 +2735,14 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(result["ordinary"][-1]["endTick"], "75")
         self.assertEqual(result["ordinary"][-1]["population"]["live"], 100+count)
         seeds = result["configurationComparison"]["inputs"]
-        self.assertEqual((seeds["seed"], seeds["rolledSeed"]), (76039, 76040))
+        self.assertEqual((seeds["seed"], seeds["rolledSeed"], seeds["requested"], seeds["starts"]), (76039, 76040, 7, 3))
         self.assertEqual(result["files"]["ordinary.csv"], watch.digest(table))
         path = self.folder / "unity.log"
         log = path.read_text()
         path.write_text(log.replace(f"pairedDraws={TEST_DRAWS}", f"pairedDraws={TEST_DRAWS-1}"))
+        with self.assertRaisesRegex(ValueError, "deployment count"):
+            check(rows)
+        path.write_text(log.replace("assigned=3", "assigned=7"))
         with self.assertRaisesRegex(ValueError, "deployment count"):
             check(rows)
         path.write_text(log)
@@ -2655,7 +2753,7 @@ class WatchTests(unittest.TestCase):
             with self.subTest(column=name):
                 parts = rows[-1].split(",")
                 parts[index] = {"fullHash":"C"*64, "finalFingerprint":"D"*64, "rolledSeed":"76041",
-                                "board":"1234ABCE", "surveyStamp":"100000000234ABCD", "starts":"6", "applied":"11"}.get(name, "wrong")
+                                "board":"1234ABCE", "surveyStamp":"100000000234ABCD", "requested":"6", "starts":"6", "applied":"11"}.get(name, "wrong")
                 with self.assertRaises(ValueError):
                     check(rows[:-1]+[",".join(parts)])
         with self.assertRaises(ValueError):
@@ -2663,6 +2761,88 @@ class WatchTests(unittest.TestCase):
         (self.folder / "cycle-0.rcm").write_text("replaced opening")
         with self.assertRaises(ValueError):
             check(rows)
+
+    def test_same_opening_live_result_enforces_worker_assigned_draw_and_count(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            worker = root / "worker"
+            worker.mkdir(mode=0o700)
+            origins = root / "probe" / "openings"
+            origins.mkdir(parents=True, mode=0o700)
+            raw = b"synthetic live worker origin"
+            key = watch.stops.sha(raw).upper()
+            state = "C"*64
+            case = dict(seed=76039, compact=False, lobby=True, pairedDraws=TEST_DRAWS, requested=7, starts=3,
+                        west="Custodians", scenario="live", fault="none", initialState=state, ticks=75)
+            for name, data in (("case", case), ("opening", {"key": key}),
+                               ("manifest", {"opening": key}), ("result", {"status": "passed"})):
+                path = worker / (name + ".json")
+                path.write_text(json.dumps(data))
+                path.chmod(0o600)
+            origin = origins / key
+            origin.write_bytes(raw)
+            origin.chmod(0o600)
+            with patch.dict(os.environ, CROSSING_RECORD_DIR=str(root)):
+                args = watch.parse_case(["--output", str(self.folder), "--lobby", "--seed", "76039", "--starts", "7",
+                                         "--west", "Custodians", "--view", "east", "--speed", "1.1",
+                                         "--warmup-ticks", "60", "--ticks", "75", "--same-opening", str(worker)])
+                watch.bind_opening(args, self.folder)
+            count, limit = watch.stops.participant_limits()
+            memory = self.folder / "memory.csv"
+            memory.write_text(memory.read_text().replace("0,active,59,", "0,active,60,").replace(",active,59,", ",active,75,"))
+            self.frames.write_text(self.frames.read_text().replace("0,58,59,", "0,58,60,").replace(",58,59,", ",58,75,"))
+            columns = ("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
+                       "rolledSeed,requested,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population")
+            live_capture(self.folder, args,
+                f"board=1234ABCD stamp=000000001234ABCD pov=1 rules=5678CDEF seats={count} paired=True draw={limit+1} "
+                f"privateOpening={key} initialState={state}\n"
+                f"lobby=True speedTenths=11 rate=30 warmupTicks=60 survey=13 west=Custodians requested=7 starts=3 seed=76039 compact=0")
+            base_player = (self.folder / "player.txt").read_text()
+            base_log = (self.folder / "unity.log").read_text()
+
+            def arm(assigned, draws, origin_bytes=raw):
+                (self.folder / "player.txt").write_text(
+                    base_player.replace("starts=3", f"starts={assigned}").replace(f"pairedDraws={TEST_DRAWS}", f"pairedDraws={draws}"))
+                (self.folder / "unity.log").write_text(
+                    base_log.replace("assigned=3", f"assigned={assigned}").replace(f"pairedDraws={TEST_DRAWS}", f"pairedDraws={draws}"))
+                rows, seats = [], ["cycle,tick,winner,seat,hash"]
+                for cycle in range(args.cycles + 1):
+                    tick = args.ticks if cycle else args.warmup_ticks
+                    archive = self.folder / f"cycle-{cycle}.rcm"
+                    archive.write_text(f"synthetic recording to tick {tick}")
+                    packets = [f"{seat + tick:064X}" for seat in range(count)]
+                    seats.extend(f"{cycle},{tick},-1,{seat},{packet}" for seat, packet in enumerate(packets))
+                    rows.append(f"{cycle},0,{tick},12,-1,1,11,False,Watch,4,8,76039,76040,7,{assigned},Custodians,"
+                                f"1234ABCD,000000001234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)},"
+                                f"{watch.population_row(population_fixture(count, tick))}")
+                (self.folder / "seats.csv").write_text("\n".join(seats))
+                (self.folder / "ordinary.csv").write_text("\n".join([columns, *rows]))
+                (self.folder / "origin.bin").write_bytes(origin_bytes)
+                return watch.live_result(self.folder, args, "player")
+
+            result = arm(3, TEST_DRAWS)
+            self.assertEqual(result["files"]["origin.bin"], watch.digest(self.folder / "origin.bin"))
+            self.assertEqual((result["configurationComparison"]["inputs"]["requested"],
+                              result["configurationComparison"]["inputs"]["starts"]), (7, 3))
+            # Valid-looking substitutions of assigned draw, pairedDraws count or origin.bin bytes must reject.
+            for assigned, draws, blob in ((5, TEST_DRAWS, raw), (3, TEST_DRAWS + 1, raw), (3, TEST_DRAWS, raw + b"other")):
+                with self.subTest(assigned=assigned, draws=draws, same_blob=blob == raw), \
+                        self.assertRaisesRegex(ValueError, "worker opening"):
+                    arm(assigned, draws, blob)
+            # Missing or bool-typed bound opening metadata on args must reject even when artifacts match.
+            arm(3, TEST_DRAWS)
+            for attr, bad in (("same_opening_starts", True), ("same_opening_paired_draws", True),
+                              ("same_opening_starts", None), ("same_opening_paired_draws", None)):
+                saved = getattr(args, attr)
+                if bad is None:
+                    delattr(args, attr)
+                else:
+                    setattr(args, attr, bad)
+                try:
+                    with self.subTest(attr=attr, bad=bad), self.assertRaisesRegex(ValueError, "worker opening|Watch invocation"):
+                        watch.live_result(self.folder, args, "player")
+                finally:
+                    setattr(args, attr, saved)
 
     def test_incomplete_gpu_coverage_and_transient_memory(self):
         result = watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
@@ -2962,6 +3142,147 @@ class WatchTests(unittest.TestCase):
             self.waited(late=k)
             with self.assertRaisesRegex(ValueError, "Unexplained viewer gap"):
                 watch.analyze(self.folder, 3, 59, rate=30, speed=10, frequency=1000)
+
+    def test_viewer_waits_binds_live_issue_prelude_variants_and_rejects_drift(self):
+        # Match real producer cadence: live panels (+3 each), history/solo/drill, single input,
+        # optional group & pressure field trials, Watch openings, then cycles + 30 lobby pairs each.
+        def build(prelude, *, cycle_sizes=(7, 15)):
+            events, blocks, frames = [], [], []
+            frame = 100
+            rendered = 0
+            def emit(delay, mirror, gap=0):
+                nonlocal frame, rendered
+                begin = frame
+                blocks.append(len(events))
+                events.append(f"LANDSCAPE STATIC cube=False views={1 + mirror} meshes=1")
+                for slot in ((3, 0) if mirror else (0,)):
+                    events.extend((f"PILOT CAMERA slot={slot} mirror={slot == 3} begin frame={begin}",
+                                   f"PILOT CAMERA slot={slot} marker=sent frame={begin}"))
+                if mirror:
+                    events.append(f"PILOT CAMERA slot=3 proven=True frame={begin + delay // 2}")
+                events.append(f"PILOT CAMERA slot=0 proven=True frame={begin + delay}")
+                frame = max(begin + 1, begin + delay) + gap
+                rendered += 1
+                return begin, rendered
+
+            def emit_run(count, gap=1):
+                begins = []
+                for j in range(count):
+                    b, _ = emit((4, 1, 0, 2)[j % 4], j % 2 == 0, gap=gap)
+                    begins.append(b)
+                return begins
+
+            def field_line(crew, begins):
+                names = ("yard", "sweeping", "survey", "click", "down", "up",
+                         "target", "delayed", "motion", "overview", "home") if crew else ("target", "motion")
+                assert len(begins) >= len(names)
+                chosen = begins[:len(names) - 1] + [begins[-1]]
+                return "Watch field verified " + json.dumps({name: dict(frame=f) for name, f in zip(names, chosen)})
+
+            if prelude is not None:
+                # 25 + 3 + 3 + 3 + 15 = 49 cameras at solo/drill; +5 = 54 at input; +49 = 103 at group.
+                emit_run(25)
+                events.append("Live issue panel verified tick=4 applied=4 viewer=-1 test=False frames=0 id=" + "a"*32)
+                for viewer, test in ((0, False), (1, False), (1, True)):
+                    emit_run(3)
+                    events.append(f"Live issue panel verified tick=5 applied=5 viewer={viewer} test={test} frames=0 id=" + "a"*32)
+                emit_run(15)
+                events.append("Live history verified held=6 rewind=5 live=7 viewer=0")
+                events.append("Private solo save verified id=" + "b"*32 + " tick=1")
+                events.append("Watch drill verified tick=2 checkpoints=2")
+                single_begins = emit_run(5)
+                events.append("Watch input verified host=" + "c"*64 + " id=" + "d"*32)
+                if prelude >= 2:
+                    events.append(field_line(False, single_begins))
+                    group_begins = emit_run(49)
+                    events.append(field_line(True, group_begins))
+                if prelude == 3:
+                    pressure_begins = emit_run(20)
+                    events.append(field_line(True, pressure_begins))
+            events.append("Watch openings pairedDraws=240 requested=0 assigned=165 stamp=C707320596B5D5A0")
+            prelude_end = rendered
+            frame += 5
+            waits = dict.fromkeys(range(len(cycle_sizes)), 0)
+            for cycle, count in enumerate(cycle_sizes):
+                for j in range(count):
+                    delay = (9, 10, 0, 11)[j % 4]
+                    begin, ordinal = emit(delay, j % 3 != 0, gap=3 if j == count - 1 else 0)
+                    frames.append(dict(cycle=str(cycle), pollFrame=str(begin), rendered=str(ordinal)))
+                    if j + 1 < count:
+                        waits[cycle] += max(0, delay - 1)
+                for j in range(watch.LOBBY_SUBMISSIONS):
+                    emit((1, 0, 2)[j % 3], j % 2 == 0)
+            return events, blocks, frames, waits, prelude_end
+
+        # Verify exact real raw counts (49 solo, 54 input, 103 group + 7 + 30 + 15 + 30 = 185).
+        events, blocks, frames, waits, prelude_end = build(2)
+        self.assertEqual((prelude_end, int(frames[0]["rendered"]), int(frames[7]["rendered"]), len(blocks)),
+                         (103, 104, 141, 185))
+        self.assertEqual(watch.viewer_waits("\n".join(events), frames, 1, prelude=2), waits)
+
+        # Verify input-only (prelude=0) and field+pressure (prelude=3) variants.
+        for mode, expected_prelude in ((0, 54), (3, 123)):
+            ev, bl, fr, wt, pe = build(mode)
+            self.assertEqual((pe, int(fr[0]["rendered"]), len(bl)),
+                             (expected_prelude, expected_prelude + 1, expected_prelude + 7 + 30 + 15 + 30))
+            self.assertEqual(watch.viewer_waits("\n".join(ev), fr, 1, prelude=mode), wt)
+
+        # Ordinary non-live run (prelude=None) must reject prelude markers, pre-openings cameras,
+        # and shifted ordinals (never guessing an offset from frames[0]["rendered"]).
+        plain_events, _, plain_frames, plain_waits, plain_end = build(None)
+        self.assertEqual((plain_end, int(plain_frames[0]["rendered"])), (0, 1))
+        self.assertEqual(watch.viewer_waits("\n".join(plain_events), plain_frames, 1, prelude=None), plain_waits)
+        with self.assertRaisesRegex(ValueError, "Unexpected live issue prelude"):
+            watch.viewer_waits("\n".join(events), frames, 1, prelude=None)
+        with self.assertRaisesRegex(ValueError, "Unbound renderer ordinal"):
+            watch.viewer_waits("\n".join(plain_events), [dict(r, rendered=str(int(r["rendered"]) + 103)) for r in plain_frames], 1, prelude=None)
+        pre_cam = [
+            "LANDSCAPE STATIC cube=False views=1 meshes=1",
+            "PILOT CAMERA slot=0 mirror=False begin frame=1",
+            "PILOT CAMERA slot=0 marker=sent frame=1",
+            "PILOT CAMERA slot=0 proven=True frame=1",
+        ]
+        with self.assertRaisesRegex(ValueError, "before Watch openings"):
+            watch.viewer_waits("\n".join(pre_cam + plain_events), plain_frames, 1, prelude=None)
+        for wrong_mode in (0, 3):
+            with self.subTest(wrong_mode=wrong_mode), self.assertRaisesRegex(ValueError, "prelude markers"):
+                watch.viewer_waits("\n".join(events), frames, 1, prelude=wrong_mode)
+
+        # Extra camera between last Watch field verified and Watch openings must reject.
+        openings_at = next(i for i, line in enumerate(events) if line.startswith("Watch openings "))
+        extra_cam = [
+            "LANDSCAPE STATIC cube=False views=1 meshes=1",
+            "PILOT CAMERA slot=0 mirror=False begin frame=999",
+            "PILOT CAMERA slot=0 marker=sent frame=999",
+            "PILOT CAMERA slot=0 proven=True frame=999",
+        ]
+        with self.assertRaisesRegex(ValueError, "between prelude and Watch openings"):
+            watch.viewer_waits("\n".join(events[:openings_at] + extra_cam + events[openings_at:]), frames, 1, prelude=2)
+
+        # Missing/reordered/forged prelude markers, cut frame mismatch, dropped prelude plan/proof,
+        # and shifted measured ordinal must all reject.
+        solo_at = next(i for i, line in enumerate(events) if line.startswith("Private solo save verified "))
+        drill_at = next(i for i, line in enumerate(events) if line.startswith("Watch drill verified "))
+        field_lines = [i for i, line in enumerate(events) if line.startswith("Watch field verified ")]
+        m = blocks[10]  # Prelude camera pair with mirror.
+        bad_cases = dict(
+            missingOpenings=(events[:openings_at] + events[openings_at+1:], frames),
+            missingDrill=(events[:drill_at] + events[drill_at+1:], frames),
+            reorderedSoloDrill=(events[:solo_at] + [events[drill_at], events[solo_at]] + events[drill_at+1:], frames),
+            droppedPreludePlan=(events[:m] + events[m+1:], frames),
+            droppedPreludeProof=(events[:m+6] + events[m+7:], frames),
+            wrongPreludeMirror=(events[:m] + [events[m].replace("views=2", "views=1")] + events[m+1:], frames),
+            forgedCutFrame=(events[:field_lines[1]] +
+                            [events[field_lines[1]].replace('"yard": {"frame": ', '"yard": {"frame": 99999, "x": ')] +
+                            events[field_lines[1]+1:], frames),
+            boolCutFrame=(events[:field_lines[0]] +
+                          ['Watch field verified {"target": {"frame": true}, "motion": {"frame": 1}}'] +
+                          events[field_lines[0]+1:], frames),
+            shiftedOrdinal=(events, [dict(frames[0], rendered="105"), *frames[1:]]),
+        )
+        for name, (bad_events, bad_frames) in bad_cases.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                watch.viewer_waits("\n".join(bad_events), bad_frames, 1, prelude=2)
 
     def fresh_desk(self, proofs):
         """Fresh menu order: audience to tick 17, seat zero at 18, seat one panning to 87, then 30 lobby pairs.

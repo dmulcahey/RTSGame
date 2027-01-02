@@ -6,6 +6,7 @@ from pathlib import Path
 import runner
 import verify
 import watch_stops as stops
+import watch_defaults
 import watch_graphics
 from workspace import unique
 
@@ -17,9 +18,19 @@ def rendered(core, player):
         raise ValueError("Only natural matches can be compared with the player")
     if type(expected.get("lobby")) is not bool or expected["lobby"] is not actual.get("lobby"):
         raise ValueError("Missing or different lobby generation mode")
-    for key in ("seed", "compact", "west", "starts", "ticks"):
-        if type(expected[key]) is not type(actual[key]) or expected[key] != actual[key]:
+    for key, kind in (("seed", int), ("compact", bool), ("west", str), ("ticks", int)):
+        left, right = expected.get(key), actual.get(key)
+        if (type(left) is not kind or type(right) is not kind or left != right or
+                key == "seed" and not 0 <= left < 2**31 or
+                key == "west" and left not in ("FarShore", "Custodians") or
+                key == "ticks" and left <= 0):
             raise ValueError("Input differs at " + key)
+    draws, requested, assigned = (expected.get(k) for k in ("pairedDraws", "requested", "starts"))
+    if (any(type(v) is not int for v in (draws, requested, assigned)) or
+            not (0 < draws < 2**31 and 0 <= requested < draws and 0 <= assigned < draws)):
+        raise ValueError("Missing or invalid worker paired opening")
+    if type(actual.get("starts")) is not int or actual["starts"] != requested:
+        raise ValueError("Input differs at starts")
     metadata = (player / "player.txt").read_text().splitlines()
     board, = [line for line in metadata if line.startswith("board=")]
     lobby, = [line for line in metadata if line.startswith("lobby=")]
@@ -35,7 +46,8 @@ def rendered(core, player):
         raise ValueError("Rendered survey geometry differs")
     if (fields["board"] != expected["code"] or fields["pov"] != str(view) or view >= seats or
             not roster["paired"] and actual["view"] in ("west", "east") or
-            fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"]) or
+            fields.get("west") != expected["west"] or fields.get("pairedDraws") != str(draws) or
+            fields.get("requested") != str(requested) or fields.get("starts") != str(assigned) or
             fields["lobby"] != str(expected["lobby"]) or fields.get("seed") != str(expected["seed"]) or
             fields.get("compact") != str(int(expected["compact"]))):
         raise ValueError("Rendered board, starts, faction, lobby settings or viewpoint differ")
@@ -72,6 +84,8 @@ def rendered(core, player):
                 for name in ("case.json", "player.txt"))):
         raise ValueError("Changed Watch runtime evidence")
     text = log.decode(errors="replace")
+    if watch_defaults.opening(text, fields, requested) != (draws, requested, assigned):
+        raise ValueError("Rendered opening log disagrees with worker opening")
     backend, = re.findall(r"^Watch runtime backend=(IL2CPP|Mono) ", text, re.M)
     observed = watch_graphics.confirm(player, argparse.Namespace(**actual), text, backend, None)
     if summary.get("features") != observed["features"]:

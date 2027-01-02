@@ -174,7 +174,7 @@ namespace Crossing
             return WatchDigest(bytes.ToArray()).ToUpperInvariant();
         }
 
-        private void PreserveOrdinary(int cycle, int pov, RidgeMap board, int starts, string[] packets, StreamWriter receipts)
+        private void PreserveOrdinary(int cycle, int pov, RidgeMap board, int requested, int starts, string[] packets, StreamWriter receipts)
         {
             var live = watch ?? throw new InvalidOperationException("Missing live Watch.");
             if (watchPov != pov || view == null || view.Tick != live.Tick ||
@@ -187,7 +187,7 @@ namespace Crossing
                     if (PacketHash(replay.View(seat)) != packets[seat])
                         throw new InvalidDataException($"Watch packet disagrees with the replay at seat {seat}.");
                 receipts.WriteLine(FormattableString.Invariant(
-                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{OrdinarySeed},{saved.Seed},{starts},{side},{board.Code},{board.SurveyStamp:X16},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)},{replay.WatchPopulation.Row()}"));
+                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{OrdinarySeed},{saved.Seed},{requested},{starts},{side},{board.Code},{board.SurveyStamp:X16},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)},{replay.WatchPopulation.Row()}"));
                 receipts.Flush();
             });
         }
@@ -263,7 +263,7 @@ namespace Crossing
 
         private int OrdinarySeed => freshMenu ? observedDraws[0]&int.MaxValue : int.Parse(Setting("SEED"));
 
-        private RidgeMap OpenFreshMenu(RenderTexture target,out int starts)
+        private RidgeMap OpenFreshMenu(RenderTexture target,out int requested,out int starts)
         {
             if(!liveDesk || !freshMenu || board!=null || view!=null || session!=null || watch!=null ||
                CurrentSheet()!=Sheet.Lobby || side!=Side.FarShore || !localSettings.OrdinarySession ||
@@ -310,11 +310,11 @@ namespace Crossing
                !map.HighlandForest().SequenceEqual(fresh.HighlandForest()) ||
                map.Tributaries.Length!=fresh.Tributaries.Length || map.CliffWalls.Length!=fresh.CliffWalls.Length)
                 throw new InvalidDataException("Unexpected menu survey or geometry.");
-            int requested=new System.Random(observedDraws[1]).Next(fresh.PairedDrawCount);
+            requested=new System.Random(observedDraws[1]).Next(fresh.PairedDrawCount);
             starts=watch.AssignedOpening;
             if((uint)starts>=map.PairedDrawCount || !watch.AppliedOpening(requested))
                 throw new InvalidDataException("Menu draw and accepted opening do not match this survey.");
-            Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} starts={starts} board={map.Code} stamp={map.SurveyStamp:X16} expected={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
+            Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} requested={requested} starts={starts} board={map.Code} stamp={map.SurveyStamp:X16} expected={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
             return map;
         }
 
@@ -708,7 +708,7 @@ namespace Crossing
                 Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS")!=null ||
                 Setting("VIEW")!="all" || cycles!=0))
                 throw new InvalidDataException("Fresh menu requires one unconfigured live game.");
-            int starts = 0;
+            int requested = 0, assigned = -1;
             RidgeWatchWorkload? workload = null;
             long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (source != null)
@@ -740,9 +740,9 @@ namespace Crossing
                 }
                 if(!freshMenu)
                 {
-                    starts = int.Parse(Setting("STARTS"));
-                    if(replay==null && (uint)starts>=board.PairedDrawCount)
-                        throw new InvalidDataException($"Opening {starts} is outside this survey's {board.PairedDrawCount} paired choices.");
+                    requested = int.Parse(Setting("STARTS"));
+                    if(replay==null && (uint)requested>=board.PairedDrawCount)
+                        throw new InvalidDataException($"Opening {requested} is outside this survey's {board.PairedDrawCount} paired choices.");
                     side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
                     // LandscapeOnly needs the public survey, before either seat deploys.
                     if (replay == null && landscape == null)
@@ -768,7 +768,7 @@ namespace Crossing
             var interval=Environment.GetEnvironmentVariable("CROSSING_WATCH_DESK_INTERVAL");
             if(interval!=null && (interval!="1" || !liveDesk || freshMenu))
                 throw new InvalidDataException("Camera intervals require the isolated west desk.");
-            if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || starts!=0 ||
+            if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || requested!=0 ||
                 Setting("WEST")!="FarShore" ||
                 !freshMenu && (Setting("SEED")!="905595137" || Setting("VIEW")!="west" ||
                     !DuelView.AdmittedLandscape(board,905595137) || cycles!=1) ||
@@ -871,7 +871,7 @@ namespace Crossing
                     throw new ArgumentOutOfRangeException("SPEED");
                 int warmup = int.Parse(Setting("WARMUP_TICKS"));
                 if (Setting("VERIFY_LIVE_ISSUES") == "1")
-                    foreach (var frame in VerifyLiveIssues(folder, board, starts, speed, Render)) yield return frame;
+                    foreach (var frame in VerifyLiveIssues(folder, board, requested, speed, Render)) yield return frame;
                 var listenerProbe = GetComponent<WatchCombatAudio>();
                 bool checkCuts = listenerProbe != null && listenerProbe.CheckCuts;
                 if (checkCuts && (workload == null || cycles != 1 || pov < 0 || workload.SeatCount < RidgeCapacity.PairedSeats))
@@ -891,7 +891,7 @@ namespace Crossing
                 using var receipts = workload == null ? null : new StreamWriter(Path.Combine(folder, "workload.csv"));
                 using var ordinary = workload == null && Setting("RECORD") == "1" ?
                     new StreamWriter(Path.Combine(folder, "ordinary.csv")) : null;
-                ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population");
+                ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,requested,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population");
                 receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks,population");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
@@ -913,10 +913,10 @@ namespace Crossing
                         lastFrame = 0;
                         long restoreStart = System.Diagnostics.Stopwatch.GetTimestamp();
                         if(freshMenu)
-                            board=OpenFreshMenu(texture,out starts);
+                            board=OpenFreshMenu(texture,out requested,out _);
                         else if (workload == null)
                         {
-                            watch = RidgeWatch.LiveControl(side, board, starts, initialState);
+                            watch = RidgeWatch.LiveControl(side, board, requested, initialState);
                             initialState ??= watch.InitialState;
                         }
                         else
@@ -930,15 +930,21 @@ namespace Crossing
                                 throw new InvalidDataException("Incorrect staged opening.");
                         }
                         if(watch==null || !watch.CanObserve(pov)) throw new InvalidDataException("Viewer is outside the live roster.");
-                        if(workload==null && (watch.AssignedOpening!=starts || !freshMenu && !watch.AppliedOpening(starts)))
-                            throw new InvalidDataException("The live game could not use the requested opening pair.");
+                        if(workload==null)
+                        {
+                            int actual=watch.AssignedOpening;
+                            if((uint)actual>=board.PairedDrawCount || !watch.AppliedOpening(requested) ||
+                               assigned>=0 && assigned!=actual)
+                                throw new InvalidDataException("The live game could not use the requested opening pair.");
+                            assigned=actual;
+                        }
                         watch.LiveStop = target;
                         if (cycle == 0)
                         {
                             if(workload==null)
-                                Debug.Log(FormattableString.Invariant($"Watch openings pairedDraws={board.PairedDrawCount} assigned={watch.AssignedOpening} stamp={board.SurveyStamp:X16}"));
+                                Debug.Log(FormattableString.Invariant($"Watch openings pairedDraws={board.PairedDrawCount} requested={requested} assigned={assigned} stamp={board.SurveyStamp:X16}"));
                             string origin = workload == null
-                                ? $"west={side} starts={starts} pairedDraws={board.PairedDrawCount} seed={OrdinarySeed} compact={Setting("COMPACT")}"
+                                ? $"west={side} requested={requested} starts={assigned} pairedDraws={board.PairedDrawCount} seed={OrdinarySeed} compact={Setting("COMPACT")}"
                                 : $"seed={workload.Seed} active={workload.Active} startTick={watch.Tick} firstApplied={watch.Applied} openingFingerprint={workload.OpeningFingerprint} sourceSha256={workload.SourceSha256}";
                             string comparison = originKey == null ? "" :
                                 $" privateOpening={originKey} initialState={watch.InitialState}";
@@ -1083,7 +1089,7 @@ namespace Crossing
                             PreserveWorkload(workload, cycle, pov, receipts!);
                             Debug.Log(FormattableString.Invariant($"Watch costs cycle={cycle} opening={workload.OpeningFingerprint} restoreAndSetup={runStart-restoreStart} live={proofStart-runStart} verifyAndSave={System.Diagnostics.Stopwatch.GetTimestamp()-proofStart}"));
                         }
-                        else if (ordinary != null) PreserveOrdinary(cycle, pov, board, starts, packets!, ordinary);
+                        else if (ordinary != null) PreserveOrdinary(cycle, pov, board, requested, assigned, packets!, ordinary);
                         if (checkCuts)
                             foreach (var frame in VerifyListenerCut(listenerProbe!, cycle, pov, Render)) yield return frame;
                         foreach (var wait in FinishWalkers(folder,cycle.ToString())) yield return wait;

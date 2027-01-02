@@ -1244,9 +1244,13 @@ namespace Crossing
         }
         internal bool PickSupport(DuelView v,Vector2 pixel) =>
             InputReport(v)!=null && Lens.pixelRect.Contains(pixel) && (Borrowed is { } prior ?
-                prior.Support(v,pixel) : campuses.Pick(v,Lens.ScreenPointToRay(pixel)));
+                prior.Support(v,pixel) : campuses.Pick(v,InputRay(pixel)));
 
-        internal Ray InputRay(Vector2 pixel) => Borrowed?.ScreenRay(pixel) ?? Lens.ScreenPointToRay(pixel);
+        internal RidgeSelection.RayFrame CurrentRayFrame() =>
+            SubmittedSequence!=0 && Surface.Matches(Lens) && SameProjection(Lens)
+                ? submittedRay : new RidgeSelection.RayFrame(Lens);
+
+        internal Ray InputRay(Vector2 pixel) => Borrowed?.ScreenRay(pixel) ?? CurrentRayFrame().ScreenRay(pixel);
 
         public bool TryTarget(Vector2 screen, out int x, out int y) =>
             TryGround(screen,out x,out y) && !layout.Blocked(x,y);
@@ -1409,6 +1413,7 @@ namespace Crossing
                 Display==lens.targetDisplay && viewport.Equals(lens.pixelRect) && ReferenceEquals(target,lens.targetTexture);
         }
         private Matrix4x4 submittedView,submittedProjection;
+        private RidgeSelection.RayFrame submittedRay;
         private int preparedFrame;
         internal RidgeOutput.InputPass InputPass;
         internal InputSurface Surface { get; private set; }
@@ -1480,6 +1485,7 @@ namespace Crossing
             preparedSequence=0;
             InputPass=default;
             Surface=default;
+            submittedRay=default;
         }
 
         internal void RevokeInput()
@@ -1537,6 +1543,7 @@ namespace Crossing
             var lens=Lens;
             submittedView=lens.worldToCameraMatrix;
             submittedProjection=lens.projectionMatrix;
+            submittedRay=new RidgeSelection.RayFrame(lens);
             Surface=new InputSurface(lens);
             preparedFrame=frame;
             preparedSequence=motion.Frame.Sequence;

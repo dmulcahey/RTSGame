@@ -1273,12 +1273,12 @@ class StageSmoke(unittest.TestCase):
             _, maximum = watch.stops.participant_limits()
             (out / "player.txt").write_text(
                 f"pov=-1 lobby=True speedTenths=10 warmupTicks=60 west=FarShore compact=0 "
-                f"cpuTimerFrequency=1000 rate=30 seed=7 starts=0 pairedDraws=1 paired=True seats=2 draw={maximum+1} "
+                f"cpuTimerFrequency=1000 rate=30 seed=7 requested=0 starts=0 pairedDraws=1 paired=True seats=2 draw={maximum+1} "
                 f"board={board} stamp={stamp} survey={replay['BoardVersion']} rules={replay['rules']}\n")
             settings_row = ",".join(f"{k}:{v}" for k, v in survey["localDefaults"].items())
             (out / "unity.log").write_text(
-                f"Watch openings pairedDraws=1 assigned=0 stamp={stamp}\n"
-                f"LIVE MENU draws=7,1 starts=0 board={board} stamp={stamp} expected={board} expectedStamp={stamp} "
+                f"Watch openings pairedDraws=1 requested=0 assigned=0 stamp={stamp}\n"
+                f"LIVE MENU draws=7,1 requested=0 starts=0 board={board} stamp={stamp} expected={board} expectedStamp={stamp} "
                 f"width={survey['width']} height={survey['height']} version={replay['BoardVersion']} "
                 f"rules={replay['rules']} guard={survey['guardSpeedMmPerSecond']} cliffs=31 reaches=9\n"
                 f"Watch profile defaults={settings_row} initial={settings_row} hdr=Auto target=60\n")
@@ -1293,9 +1293,9 @@ class StageSmoke(unittest.TestCase):
             with (out / "ordinary.csv").open("w", newline="") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(("cycle startTick endTick applied winner pov speedTenths staged controller decisions "
-                                 "controllers seed rolledSeed starts west board surveyStamp survey rules finalFingerprint "
+                                 "controllers seed rolledSeed requested starts west board surveyStamp survey rules finalFingerprint "
                                  "fullHash seatHashes recordingSha256 population").split())
-                writer.writerow((0, 0, 60, 4, -1, 1, 10, False, "Watch", 2, 2, 7, 7, 0, "FarShore", board, stamp,
+                writer.writerow((0, 0, 60, 4, -1, 1, 10, False, "Watch", 2, 2, 7, 7, 0, 0, "FarShore", board, stamp,
                                  replay["BoardVersion"], replay["rules"], replay["FinalFingerprint"], "D"*64,
                                  "|".join(packets), digest, watch.population_row(population_fixture(2, 60))))
             for name in ("case.json", "invocation.json", "memory.csv", "frames.csv", "walkers-0.json",
