@@ -457,27 +457,39 @@ class Dispatch(unittest.TestCase):
         # Keep the real partition reader, exact ordered names, totals, ownership,
         # eligibility and timing checks. Abstract only the gameplay-specific values.
         with patch.object(checkout, "verify_partition_transitions"):
-            self.assertEqual(len(clocks), 960)
+            # Simulate complete high-speed rows even from archive playback,
+            # asynchronous workers and a different private opening. None
+            # can contribute a live interval for the frozen original.
+            withheld_owners = {"COMBAT_ARCHIVE.CombatIssues", "SITING.DuelChecks.SiteTrial.CompactCrossing",
+                               "SITING.DuelChecks.WatchParity", "ACTIVE_ROSTER.PackedCrossfire",
+                               "ACTIVE_ROSTER.Movement.2", "ACTIVE_ROSTER.Movement.8",
+                               "ACTIVE_ROSTER.Combined.2", "ACTIVE_ROSTER.Combined.8",
+                               "ACTIVE_ROSTER.FreshWatch.2", "ACTIVE_ROSTER.FreshWatch.8"}
+            omitted = {(c["root"], c["predicate"]) for c in eligible if c["selector"] in withheld_owners}
+            self.assertEqual(len(omitted), 11)
+            self.assertTrue(omitted <= clocks)
+            clocks -= omitted
+            self.assertEqual(len(clocks), 949)
             totals = reviewed["timingCoverage"]
             self.assertEqual(totals["executionScope"], "ordinary")
             self.assertEqual(totals["opening"]["standardEconomy"], "official-held")
             self.assertEqual(totals["nonSuite"]["held"], 10)
-            self.assertEqual(totals["timingRoutes"], dict(individual=705, ownedSpans=253, bundles=2))
+            self.assertEqual(totals["timingRoutes"], dict(individual=696, ownedSpans=251, bundles=2))
             self.assertEqual((totals["allDue"], totals["strictMajorityRequired"],
                               totals["independentlyAttributable"]), (1788, 895, len(clocks)))
             self.assertEqual(earned(), clocks)
-            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 960)
+            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], len(clocks))
             self.assertEqual(reviewed["timingCoverage"]["shortDirectAtOrAboveThreshold"], 1)
 
             role = dispatch["ROLE_SURVEY"]["cases"]
-            withheld = sorted(selector for selector in role if selector.startswith("ROLE_SURVEY.Open."))[:66]
-            self.assertEqual(len(withheld), 66)
+            withheld = sorted(selector for selector in role if selector.startswith("ROLE_SURVEY.Open."))[:len(clocks) - 894]
+            self.assertEqual(len(withheld), len(clocks) - 894)
             for selector in withheld:
                 role[selector]["status"] = "reused"
             self.assertEqual(len(earned()), 894)
             self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 894)
             self.assertIs(reviewed["timingCoverage"]["strictMajorityVerified"], False)
-            self.assertEqual(reviewed["timingCoverage"]["reused"], 66)
+            self.assertEqual(reviewed["timingCoverage"]["reused"], len(withheld))
             role[withheld[0]]["status"] = "passed"
             self.assertEqual(len(earned()), 895)
             self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 895)

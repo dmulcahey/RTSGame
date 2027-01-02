@@ -624,8 +624,14 @@ namespace Crossing
         {
             const long retired=(long)uint.MaxValue+1;
             using var record=game.Record(1,1,watch:true);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Wide cursor deployment");
-            game.Step();
+            const string span="projectile-wide-fence";
+            int started=game.Tick;
+            using(Scenario.TimedGameplay(game,span))
+            {
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Wide cursor deployment");
+                game.Step();
+            }
+            ObserveProjectileOpening(game,span,started);
             game.StageArchiveFence(retired);
             game.ServiceNotice(0);
             var ground=game.CheckpointTerrain.DepositGround();
@@ -1132,6 +1138,10 @@ namespace Crossing
             }
         }
 
+        private static void ObserveProjectileOpening(Duel game,string span,int started) =>
+            Scenario.ObserveOutcome(span,new { Compact=game.CheckpointSurvey.Span!=0,
+                Speed=game.GuardSpeedMmPerSecond, Started=started, Ended=game.Tick });
+
         // Quiet legal orders expose metadata drift even before any Patrol
         // shoots. Keep this with the archive reader when launch fields change.
         private static void ProjectileArchive(string folder)
@@ -1162,19 +1172,24 @@ namespace Crossing
                 json.RootElement.GetProperty("aimRevision").GetInt32()==RidgeMountGeometry.AimRevision,
                 "Launch rules lost launch scope or geometry");
 
-            RecordedMatch Played(RidgeMap map,int? value=null)
+            RecordedMatch Played(RidgeMap map,string span,int? value=null)
             {
                 var game=Start(map,value);
                 using var record=game.Record(1,1,watch:true);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Projectile control deployment");
-                game.Step();
+                int started=game.Tick;
+                using(Scenario.TimedGameplay(game,span))
+                {
+                    Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Projectile control deployment");
+                    game.Step();
+                }
+                ObserveProjectileOpening(game,span,started);
                 return record.Freeze().Export(game.CheckpointTerrain.DepositGround());
             }
             // Reuse the same exact private geology as the minimum-speed
             // witness so the speed-only comparison has one authority.
             var authority=Scenario.Situation.Proposals(relief);
-            var usual=Played(authority);
-            var fast=Played(authority,speed.Max);
+            var usual=Played(authority,"projectile-wide-initial");
+            var fast=Played(authority,"projectile-wide-maximum",speed.Max);
             ArchiveEventGrammar(fast.Timeline.Open(fast.Timeline.End,authority).VerifiedGame);
             WideArchiveFence(Start(authority));
             var (flying,_)=Scenario.Situation.Load<ProjectileFlightArchiveInputs>("combat-archive-projectile-flight",
@@ -1229,7 +1244,7 @@ namespace Crossing
                 "Lost projectile profile in issue");
 
             var compact=RidgeMap.Generate(ScenarioRules.DefaultSeed,true);
-            var coast=Played(compact,speed.Max);
+            var coast=Played(compact,"projectile-compact-maximum",speed.Max);
             var savedCoast=library.Store("Compact",coast);
             var reopened=library.Read(savedCoast.Id,out var compactRead);
             var compactGround=compactRead.VerifiedGame.CheckpointTerrain.DepositGround();

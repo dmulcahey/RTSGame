@@ -918,8 +918,11 @@ FOCUS_OPENING_ASSERTIONS = {
 }
 
 
+PROJECTILE_ARCHIVE = "COMBAT_ARCHIVE.ProjectileArchive"
+
+
 def observed_case(selector):
-    if selector == SELECTED_CROSSING:
+    if selector in (SELECTED_CROSSING, PROJECTILE_ARCHIVE):
         return True
     if (selector in FOCUS_OPENING_ASSERTIONS or selector in (FOCUS_VOLLEY, PASSAGE_COVERAGE)
             or selector in PASSAGE_GEOMETRY or selector in FOCUS_HOST_MEMBERS):
@@ -944,6 +947,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == PROJECTILE_ARCHIVE:
+        return verify_projectile_openings(selector, observations, result)
     if selector == SELECTED_CROSSING:
         return verify_compact_crossing(selector, observations, result)
     if selector == FOCUS_VOLLEY or selector in FOCUS_OPENING_ASSERTIONS:
@@ -2284,6 +2289,25 @@ def probe_observations(observations, selector, *names):
     require([name for name, _ in observations] == list(names) and len(set(names)) == len(names),
                       f"Missing, repeated or substituted observations for {selector}")
     return [facts for _, facts in observations]
+
+
+def verify_projectile_openings(selector, observations, result):
+    # Only the four fresh Ready transitions count. The flight edits,
+    # archive validation and seek controls are outside these intervals.
+    names = ("projectile-wide-initial", "projectile-wide-maximum",
+             "projectile-wide-fence", "projectile-compact-maximum")
+    rows = probe_observations(observations, selector, *names)
+    reason = "Missing or changed live projectile opening"
+    require(result is not None and result.get("CaseId") == selector and result.get("Passed") is True
+            and result.get("Complete") is True and result.get("SpanCount") == result.get("LiveTicks") == len(names)
+            and len(result.get("Spans", ())) == len(names), reason)
+    for index, (name, row, span) in enumerate(zip(names, rows, result["Spans"], strict=True)):
+        verify_probe_facts(row, name, Compact=index == 3, Speed=positive_int, Started=0, Ended=1)
+        verify_probe_facts(span, name, Name=name, LiveTicks=1, HeldSteps=0, ActorRows=positive_int, LiveUs=positive_int,
+                           AcceptedOrders=2, RejectedOrders=0)
+    initial, maximum, fence, compact = (row["Speed"] for row in rows)
+    require(initial == fence < maximum == compact, reason)
+    return {"observations": len(names)}
 
 
 def verify_compact_crossing(selector, observations, result):

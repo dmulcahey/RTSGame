@@ -2472,6 +2472,19 @@ def non_suite_gameplay_cases(evidence=None):
     return rows
 
 
+# Current producer contracts. Neither a successful controller result nor
+# a complete timer on a different world establishes independent live time.
+# Revisit these bindings when a producer supplies the missing live interval.
+NON_LIVE_TIMING = {
+    SELECTED_CROSSING: "different-opening",  # Draw 0 refuses. The paid journeys use draw 32.
+    "COMBAT_ARCHIVE.CombatIssues": "archive-replay",
+    "SITING.DuelChecks.WatchParity": "worker-clock",
+    HISTORY_GAMEPLAY_SELECTOR: "worker-clock",
+    **{f"ACTIVE_ROSTER.{family}.{seats}": "worker-clock"
+       for family in ("Combined", "Movement", "FreshWatch") for seats in (2, 8)},
+}
+
+
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
     ordinary = "ordinaryDue" in reviewed
@@ -2570,7 +2583,8 @@ def account_gameplay_timing(reviewed, managed_execution):
         bound = selector and (selector.startswith(provider + ".") or short_direct and selector == provider)
         shared = bound and selector not in partitions and (
             selectors[selector.casefold()] != 1 or shared_span_owners(selector))
-        if eligible and bound and not shared and not standing_direct:
+        unavailable = NON_LIVE_TIMING.get(selector) if eligible else None
+        if eligible and bound and not shared and not standing_direct and not unavailable:
             routes["ownedSpans" if selector in partitions else "individual"] += 1
         if not bound:
             disposition = "unbound"
@@ -2586,7 +2600,9 @@ def account_gameplay_timing(reviewed, managed_execution):
         else:
             totals["fresh"] += eligible
             row = result.get("timing")
-            if standing_direct:
+            if unavailable:
+                disposition = unavailable
+            elif standing_direct:
                 workspace.require(row is None or row.get("CaseId") == selector and row.get("Passed") is True
                                   and row.get("Complete") is False and row.get("LiveTicks") == 0,
                                   f"Direct StandingChecks assertion reported live timing for {selector}")

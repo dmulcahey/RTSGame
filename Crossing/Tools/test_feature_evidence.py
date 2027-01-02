@@ -283,6 +283,30 @@ class FeatureEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "executable result"):
             evidence.verify_observations(selector, rows, dict(result, CaseId="ESTUARY.DuelChecks.BeachConvoy"))
 
+    def test_projectile_archive_accounts_only_for_four_fresh_openings(self):
+        selector = "COMBAT_ARCHIVE.ProjectileArchive"
+        names = ("projectile-wide-initial", "projectile-wide-maximum", "projectile-wide-fence",
+                 "projectile-compact-maximum")
+        rows = [(name, dict(Compact=i == 3, Speed=speed, Started=0, Ended=1))
+                for i, (name, speed) in enumerate(zip(names, (10, 20, 10, 20), strict=True))]
+        spans = [dict(Name=name, LiveTicks=1, HeldSteps=0, ActorRows=20, LiveUs=17,
+                      AcceptedOrders=2, RejectedOrders=0) for name in names]
+        def verify(facts, measured):
+            result = dict(CaseId=selector, Passed=True, Complete=True, LiveTicks=4, SpanCount=4, Spans=measured)
+            return evidence.verify_observations(selector, facts, result)
+
+        self.assertTrue(evidence.observed_case(selector))
+        self.assertEqual(verify(rows, spans), {"observations": 4})
+        for malformed in (rows[:-1], rows[::-1], [*rows[:-1], rows[0]],
+                          [*rows[:-1], (names[-1], dict(rows[-1][1], Speed=10))],
+                          [*rows[:-1], (names[-1], dict(rows[-1][1], Compact=False))]):
+            with self.assertRaises(ValueError):
+                verify(malformed, spans)
+        for invalid in (spans[:-1], spans[::-1], [*spans[:-1], spans[0]],
+                        [dict(spans[0], LiveTicks=2), *spans[1:]], [dict(spans[0], AcceptedOrders=1), *spans[1:]]):
+            with self.assertRaises(ValueError):
+                verify(rows, invalid)
+
     def test_classify_observations_without_confusing_configuration_and_verification(self):
         for log, expected in ((BATCH, "environment unavailable"), (WINDOW, "inconclusive"),
                               (INCOMPATIBLE, "confirmed unsupported")):
