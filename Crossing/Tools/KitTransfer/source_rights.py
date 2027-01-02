@@ -417,17 +417,15 @@ def _reviewed_digest():
         raise ValueError("Missing or changed trusted project source") from error
 
 
-def _current_registry():
-    # A changed private backlink may be newer than the immutable workspace.
-    # Establish current authority independently of the private decision and
-    # compare only what was previously admitted for the selected consumer.
+def _current_registry(selected, sources):
+    # Compare both the reviewed reference and any pending local change.
+    # A local hold applies immediately, but local edits cannot grant rights.
     try:
         origin, _ = _trusted_checkout()
         registry, digest = _reviewed_blob(origin, include_registry=True)
-        _check(type(registry) is dict and registry.get("project") == "Crossing"
-               and type(registry.get("schema")) is int and registry["schema"] == 1
-               and all(type(registry.get(k)) is dict for k in ("sources", "protected", "products", "masters")),
-               "Unknown current managed registry")
+        current, working = _record(origin / PRODUCT_KEY)
+        if working != digest:
+            _require_managed_lineage(current, selected, sources)
         return registry, digest
     except (OSError, KeyError, TypeError, UnicodeError, RecursionError, subprocess.SubprocessError) as error:
         raise ValueError("Missing or changed trusted project source") from error
@@ -474,8 +472,7 @@ def _scope():
 
     def bind(name, table, row_key, row):
         keys = sorted(key for key in row[1:] if type(key) is str and key in grants)
-        if keys:
-            lineage[name] = [keys, table, row_key, row]
+        lineage[name] = [keys, table, row_key, row]
 
     for namespace in ("sources", "protected"):
         for key, row in sorted(manifest[namespace].items()):
@@ -690,20 +687,35 @@ def checked_inputs(entries, *, managed_policy=None):
     identity = _finish(scope)
     if managed_policy is not None:
         _check(not managed_policy, "Expected an empty managed asset policy")
-        sources = {key: scope.source_rows[key] for _, _, _, row in scope.lineage.values() for key in row[1:]}
-        managed_policy.update(version=2, manifest=scope.manifest, lineage=scope.lineage,
-                              grants=scope.managed_terms, sources=sources)
+        lineage = {path: row for path, row in scope.lineage.items() if path in files}
+        managed_policy.update(version=3, manifest=scope.manifest, lineage=lineage,
+                              grants=scope.managed_terms, sources=scope.source_rows)
     return identity, files
 
 
-def checked_managed_inputs(paths, policy):
-    """Recheck consumed files and grants from a lifecycle-authenticated source seal."""
+def _require_managed_lineage(registry, selected, sources):
+    _check(type(registry) is dict and registry.get("project") == "Crossing"
+           and type(registry.get("schema")) is int and registry["schema"] == 1
+           and all(type(registry.get(k)) is dict for k in ("sources", "protected", "products", "masters")),
+           "Unknown current managed registry")
+    for path, (_, table, name, row) in selected.items():
+        _check(registry[table].get(name) == row and
+               (table != "masters" or path not in registry["products"]),
+               "Changed managed asset lineage: " + name)
+        for key in row[1:]:
+            namespace, origin = sources[key]
+            alternate = "sources" if namespace == "protected" else "protected"
+            _check(registry[namespace].get(key) == origin and key not in registry[alternate],
+                   "Changed managed asset origin: " + key)
+
+
+def checked_managed_lineage(names, policy):
+    """Reconcile the selected public and protected origins with the registered seal."""
     files, manifest = policy["files"], policy["manifest"]
-    _check(policy.get("version") == 2 and _digest(manifest) and files.get(PRODUCT_KEY) == manifest,
+    _check(policy.get("version") == 3 and _digest(manifest) and files.get(PRODUCT_KEY) == manifest,
            "Changed managed asset approval")
-    entries = tuple(paths)
-    selected, used = {}, set()
-    for name, _ in entries:
+    selected = {}
+    for name in names:
         _check(isinstance(name, str) and _digest(files.get(name)) and
                (name.startswith(ASSETS) and name != GENERATED_PLUGIN or
                 name.startswith("Crossing/Tools/KitTransfer/Blender/") and name.endswith((".json", ".blend"))),
@@ -711,8 +723,19 @@ def checked_managed_inputs(paths, policy):
         entry = policy["lineage"].get(name)
         if entry is not None:
             selected[name] = entry
-            used.update(entry[0])
+    if not selected:
+        return selected, None
+    registry, reviewed = _current_registry(selected, policy["sources"])
+    _require_managed_lineage(registry, selected, policy["sources"])
+    return selected, reviewed
 
+
+def checked_managed_inputs(paths, policy):
+    """Recheck consumed files and grants from a lifecycle-authenticated source seal."""
+    entries = tuple(paths)
+    files, manifest = policy["files"], policy["manifest"]
+    selected, reviewed = checked_managed_lineage((name for name, _ in entries), policy)
+    used = {key for entry in selected.values() for key in entry[0]}
     protected = {}
     grants, current_backlinks = {}, set()
     for key in sorted(used):
@@ -724,20 +747,7 @@ def checked_managed_inputs(paths, policy):
             current_backlinks.add(current.manifest)
         for digest, anchor in current.files.values():
             protected[digest] = anchor
-    if selected:
-        registry, reviewed = _current_registry()
-        _check(current_backlinks <= {reviewed}, "Unreviewed managed asset grant registry")
-        # An approval bound to the sealed registry still needs live product
-        # and source authority. A later revocation need not rewrite that file.
-        for path, (_, table, name, row) in selected.items():
-            _check(registry[table].get(name) == row and
-                   (table != "masters" or path not in registry["products"]),
-                   "Changed managed asset lineage: " + name)
-            for key in row[1:]:
-                namespace, origin = policy["sources"][key]
-                alternate = "sources" if namespace == "protected" else "protected"
-                _check(registry[namespace].get(key) == origin and key not in registry[alternate],
-                       "Changed managed asset origin: " + key)
+    _check(current_backlinks <= {reviewed}, "Unreviewed managed asset grant registry")
 
     # Read actual bytes through the same link, mutation and leak checks as
     # export. Exact accepted paths and hashes come from the sealed full scan.

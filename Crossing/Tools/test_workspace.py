@@ -167,7 +167,11 @@ class Fixture(unittest.TestCase):
         source = self.dest/self.key
         physical = self.dest/bounds
         (self.dest/unrelated).write_text('changed rendering input')
+        # This isolated lifecycle registry has no copy of the runner's
+        # checkout registration. The live origin test uses a real local ref.
+        active = json.loads(ws.source_rights.PRODUCTS.read_bytes())
         with ws.lease(self.dest, None, read_only=True) as seal, \
+                mock.patch.object(ws.source_rights, '_current_registry', return_value=(active, self.reviewed)), \
                 mock.patch.object(ws.source_rights, 'checked_inputs',
                                   side_effect=AssertionError('unrelated assets read')):
             observed = {self.key: ws.sha(source), bounds: ws.sha(physical)}
@@ -201,6 +205,78 @@ class Fixture(unittest.TestCase):
             source.symlink_to(self.original)
             with self.assertRaisesRegex(ValueError, 'Link in'):
                 ws.verify_managed_inputs(self.dest, seal, {self.key: self.h})
+
+    def test_live_managed_reuse_checks_current_origins_on_the_same_seal(self):
+        import affected
+        rights = ws.source_rights
+        checkout, git = self.git_checkout()
+        git('symbolic-ref', 'HEAD', 'refs/heads/main')
+        registry = checkout/rights.PRODUCT_KEY
+        registry.parent.mkdir(parents=True)
+        original = rights.PRODUCTS.read_bytes()
+        registry.write_bytes(original)
+        self.commit(git)
+        contract = 'Blender/Masters/CombatPatrolCU.json'
+        bounds = 'Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD0.asset'
+        direct = 'Crossing/Assets/Resources/RidgeLod.json'
+        products = json.loads(original)
+        source = products['masters'][contract][1]
+        self.assertIn(direct, products['products'])
+        approved = []
+        for name in (rights.PRODUCT_KEY, direct, bounds, bounds+'.meta', direct+'.meta'):
+            copy = self.root/Path(name).name
+            copy.write_bytes((ws.ROOT/name).read_bytes())
+            approved.append((name, None, copy))
+        with mock.patch.object(ws, 'ROOT', checkout):
+            self.build(self.overlay('reviewed inputs', approved))
+        # Execute the same live readers as targeted dispatch. Only the
+        # installation path and this reduced projection list are synthetic.
+        observed = {k: ws.sha(self.dest/k) for k in (bounds, direct)}
+        with mock.patch.object(rights, '__file__', str(self.dest/'Crossing/Tools/KitTransfer/source_rights.py')), \
+                mock.patch.object(rights, 'PRODUCTS', self.dest/rights.PRODUCT_KEY), \
+                mock.patch.object(affected, 'PROJECT', self.dest/'Crossing'), \
+                mock.patch.object(affected.scenario.projections, 'patrol_inputs',
+                                  return_value=[self.dest/k for k in observed]), \
+                mock.patch.object(rights, '_scope', side_effect=AssertionError('full asset rescan')):
+            def admit(recheck=False):
+                identity, _, approval = affected.verified_managed_source(observed, {}, recheck=recheck)
+                return identity, approval
+
+            expected = admit()
+            self.assertEqual(admit(True), expected)
+            # Changing the source hold alone must invalidate admission even
+            # when the earlier review and the measured bytes are unchanged.
+            revised = json.loads(original)
+            revised['sources'][source]['status'] = 'held'
+            registry.write_text(json.dumps(revised))
+            with self.assertRaisesRegex(ValueError, 'Changed managed asset origin'):
+                admit(True)
+            self.commit(git)
+            registry.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, 'Changed managed asset origin'):
+                admit()
+            self.commit(git)
+            self.assertEqual(admit(), expected)
+            revised = json.loads(original)
+            revised['masters'][contract][0] = '0'*64
+            registry.write_text(json.dumps(revised))
+            self.commit(git)
+            with self.assertRaisesRegex(ValueError, 'Changed managed asset lineage'):
+                admit()
+            revised = json.loads(original)
+            del revised['products'][direct]
+            registry.write_text(json.dumps(revised))
+            self.commit(git)
+            with self.assertRaisesRegex(ValueError, 'Changed managed asset lineage'):
+                admit()
+            revised = json.loads(original)
+            revised['masters']['Blender/Cutwater.json'][0] = '1'*64
+            registry.write_text(json.dumps(revised))
+            self.commit(git)
+            self.assertEqual(admit(True), expected)
+            registry.write_bytes(original)
+            self.commit(git)
+            self.assertEqual(admit(), expected)
 
     def test_reviewed_stage_case_matches_the_signed_build_imports(self):
         imports = json.loads((ws.ROOT/ws.STAGE_IMPORTS).read_bytes())

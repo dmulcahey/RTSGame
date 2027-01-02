@@ -672,11 +672,10 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
             shutil.copyfile(source, p)
             if before is None:
                 p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
-    # Derive relevant grant ownership during the existing complete intake.
-    # A public-only workspace has no private claims to partition.
+    # Record physical ownership once, including public sources whose review
+    # can change independently of the frozen workspace.
     registry = expected.get(source_rights.PRODUCT_KEY)
-    managed_policy = ({} if registry and private_sources != hashlib.sha256(bytes.fromhex(registry)).hexdigest()
-                      else None)
+    managed_policy = {} if registry else None
     actual, executables = _checked_files(stage, private_sources=private_sources, managed_policy=managed_policy)
     require(actual == expected, 'Incomplete capture')
     if 'Crossing/Directory.Build.targets' in expected:
@@ -766,16 +765,20 @@ def verify_managed_inputs(root, seal, observed):
     if not physical:
         return hashlib.sha256(b'no managed physical inputs').hexdigest()
     manifest = seal['files'].get(source_rights.PRODUCT_KEY)
-    # The registered seal authenticates the reviewed product list at capture.
-    # Mutable authority for selected private products is checked below.
+    # The seal authenticates capture. Live admission also checks the
+    # selected origins against current authority before and after dispatch.
     require(is_digest(manifest) and manifest == sha(input_path(root, source_rights.PRODUCT_KEY)),
             'Changed managed asset approval')
-    public_inventory = hashlib.sha256(bytes.fromhex(manifest)).hexdigest()
-    if seal['privateSources'] == public_inventory:
-        return public_inventory
     policy = seal.get('managedAuthority')
     require(isinstance(policy, dict) and policy.get('manifest') == manifest, 'Missing managed source authority')
-    authority, verified = source_rights.checked_managed_inputs(physical.items(), policy | {'files': seal['files']})
+    policy = policy | {'files': seal['files']}
+    public_inventory = hashlib.sha256(bytes.fromhex(manifest)).hexdigest()
+    if seal['privateSources'] == public_inventory:
+        # The caller already measured these files under the lease. Only a
+        # private entitlement needs additional inspection of the actual bytes.
+        source_rights.checked_managed_lineage(physical, policy)
+        return public_inventory
+    authority, verified = source_rights.checked_managed_inputs(physical.items(), policy)
     require(is_digest(authority) and verified == {key: observed[key] for key in physical},
             'Changed managed asset rights or bytes')
     return authority
