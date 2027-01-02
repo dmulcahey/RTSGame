@@ -917,27 +917,35 @@ class CompilerPartitionCases(unittest.TestCase):
         from scenario import grouped_probes as partition
         project = Path(convert_preparation.__file__).resolve().parent.parent
         real = json.loads((project/"Tools/checkout_inventory.json").read_text())
-        leaf, root = "DuelChecks.FieldReports", "case:public/RIDGE_ROLES/DuelChecks.FieldReports"
-        key, path, suites = "RIDGE_ROLES." + leaf, "Crossing/Tests/FieldReports.cs", "Crossing/Tests/Checks.cs"
-        nodes = [{"id":name, "name":name, "declaringType":owner, "path":file, "line":line} for name, owner, file, line in (
-            ("FieldReports", "Crossing.DuelChecks", path, 12), ("Neighbour", "Crossing.DuelChecks", path, 90),
-            ("RoleProbes", "Checks", suites, 114), ("OtherProbes", "Checks", suites, 140))]
-        edge = lambda source="RoleProbes", kind="method-group-reference": {
-            "from":source, "to":"FieldReports", "kind":kind, "line":116}
-        mention = lambda use="escape", line=116, file=suites: {"path":file, "line":line, "use":use}
-        # Discovery's typed row: the suite's own list, read by it and by its membership check.
-        listed = {"suite":"RIDGE_ROLES", "list":"RoleProbes", "name":leaf, "method":"FieldReports", "line":116,
-                  "dispatches":1, "listUses":["registration", "validation"], "references":[mention()]}
+        def direct_fixture(method, path):
+            leaf = "DuelChecks." + method
+            suites = "Crossing/Tests/Checks.cs"
+            nodes = [{"id":name, "name":name, "declaringType":owner, "path":file, "line":line} for name, owner, file, line in (
+                (method, "Crossing.DuelChecks", path, 12), ("Neighbour", "Crossing.DuelChecks", path, 90),
+                ("RoleProbes", "Checks", suites, 114), ("OtherProbes", "Checks", suites, 140))]
+            edge = lambda source="RoleProbes", kind="method-group-reference": {
+                "from":source, "to":method, "kind":kind, "line":116}
+            mention = lambda use="escape", line=116, file=suites: {"path":file, "line":line, "use":use}
+            # Discovery's typed row: the suite's own list, read by it and by its membership check.
+            listed = {"suite":"RIDGE_ROLES", "list":"RoleProbes", "name":leaf, "method":method, "line":116,
+                      "dispatches":1, "listUses":["registration", "validation"], "references":[mention()]}
+            row = {**self.candidate(method, ()), "path":path, "line":12, "callers":[], "references":[mention()]}
+            return row, nodes, edge, mention, listed
+
+        leaf = "DuelChecks.BridgeNavigationPaid0"
+        root, key = "case:public/RIDGE_ROLES/" + leaf, "RIDGE_ROLES." + leaf
+        path = "Crossing/Tests/BridgeNavigationChecks.cs"
+        row, nodes, edge, mention, listed = direct_fixture("BridgeNavigationPaid0", path)
         neighbour = {**listed, "name":"DuelChecks.Neighbour", "method":"Neighbour"}
 
         def derive(typed=(listed, neighbour), rows=real, nodes=nodes, edges=(edge(),), selector=key,
-                   recipes=("reports",), captured=("reports",), retire=False, **change):
-            row = {**self.candidate("FieldReports", ()), "path":path, "line":12, "callers":[], "references":[mention()], **change}
+                   recipes=("bridge",), captured=("bridge",), retire=False, candidate=row, **change):
+            row = {**candidate, **change}
             facts = {"schema":1, "compilerErrors":0, "candidates":[row], "graphNodes":nodes, "graphEdges":list(edges)}
             if typed is not None:
                 facts["probeRegistrations"] = list(typed)
             plan, = convert_preparation.compiler_plans(facts, rows, [{
-                "method":leaf, "boundary":"After the opening", "retire":retire,
+                "method":"DuelChecks." + row["method"], "boundary":"After the opening", "retire":retire,
                 "variants":[{"selector":selector, "recipe":r, "args":[]} for r in recipes]}],
                 partition, lambda keys: {k: captured for k in keys})
             return plan
@@ -947,7 +955,7 @@ class CompilerPartitionCases(unittest.TestCase):
         self.assertEqual((variant["originalRoot"], variant["originalPredicate"], variant["cases"]), (root, leaf, [key]))
         self.assertIs(plan["completeVariants"], True)
         self.assertTrue(derive(retire=True)["retireGenericTimeline"])
-        for captured in ((), ("other",), ("reports", "other")):
+        for captured in ((), ("other",), ("bridge", "other")):
             with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
                 derive(retire=True, captured=captured)
         # A suite without a membership check needs no second read of its list.
@@ -956,6 +964,16 @@ class CompilerPartitionCases(unittest.TestCase):
         typed = lambda **change: dict(typed=[{**listed, **change}, neighbour])
         both = lambda *uses: dict(references=list(uses), typed=[{**listed, "references":list(uses)}, neighbour])
         routes, due = real["managedRoutes"], real["reviewedGameplayDue"]
+        # A directly registered runtime ticket can still own several frozen assertions.
+        coupled = "RIDGE_ROLES.DuelChecks.FieldReports"
+        field_row, field_nodes, field_edge, _, field_registration = direct_fixture(
+            "FieldReports", "Crossing/Tests/FieldReports.cs")
+        self.assertIn(["case:public/RIDGE_ROLES/DuelChecks.FieldReports", "ResidentsAndPaidTicket", coupled],
+                      due["childSelectors"])
+        with self.assertRaisesRegex(ValueError, "Selector does not run DuelChecks.FieldReports"):
+            derive(typed=[field_registration], nodes=field_nodes, edges=[field_edge()],
+                   selector=coupled, candidate=field_row)
+
         routed = lambda rows: dict(rows={**real, "managedRoutes":rows})
         edited = lambda index, value: routed([[*r[:index], value, *r[index + 1:]] if r[0] == root else r for r in routes])
         reviewed = lambda row: dict(rows={**real, "reviewedGameplayDue":{**due, "childSelectors":[*due["childSelectors"], row]}})
@@ -984,7 +1002,7 @@ class CompilerPartitionCases(unittest.TestCase):
                 ("second suite", registration, dict(typed=[listed, {**listed, "suite":"OTHER"}])),
                 ("other suite", registration, typed(suite="OTHER")),
                 ("other name", registration, typed(name="DuelChecks.Neighbour")),
-                ("swapped delegate", registration, dict(typed=[{**listed, "method":"Neighbour"}, {**neighbour, "method":"FieldReports"}])),
+                ("swapped delegate", registration, dict(typed=[{**listed, "method":"Neighbour"}, {**neighbour, "method":row["method"]}])),
                 ("substituted delegate", registration, typed(method="Neighbour")),
                 ("unknown list", registration, typed(list="Missing")),
                 ("field alias", another, both(mention(), mention("escape", 300))),
@@ -1006,7 +1024,7 @@ class CompilerPartitionCases(unittest.TestCase):
                 ("list read elsewhere", another, typed(listUses=["registration", "validation", "escape"])),
                 ("list registered twice", another, typed(listUses=["registration", "registration"])),
                 ("list only validated", another, typed(listUses=["validation"])),
-                ("repeated recipes", "Repeated selector", dict(recipes=("reports", "second")))):
+                ("repeated recipes", "Repeated selector", dict(recipes=("bridge", "second")))):
             with self.subTest(label), self.assertRaisesRegex(ValueError, message):
                 derive(**change)
 

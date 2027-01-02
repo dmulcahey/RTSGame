@@ -829,10 +829,12 @@ def reference(path, target):
 
 
 def local_family_plan(data):
-    if data.get("purpose") != "local" or not data.get("families") or data.get("openingPair"):
+    families = data.get("families", {})
+    if (data.get("purpose") != "local" or data.get("openingPair")
+            or not (families or data.get("rejectedDirect"))):
         return None
     rows = data["results"] if data.get("complete") is True else data.get("familyPlan")
-    if rows and data["families"].keys() <= {r["key"] for r in rows if r["args"][:1] == ["suite"]}:
+    if rows and families.keys() <= {r["key"] for r in rows if r["args"][:1] == ["suite"]}:
         return rows
 
 
@@ -842,9 +844,9 @@ def retry_rows(data):
         return data["results"]
     observed = {r["key"]: r["status"] for r in data["results"]}
     # An interrupted dispatcher can resume its family cases. Whole-command
-    # retries retain the original selection rule for a completed batch.
+    # retries also include an explicitly rejected direct case.
     return [dict(row, status=observed.get(row["key"], 1)) for row in rows
-            if data["complete"] or row["key"] in data["families"]]
+            if data["complete"] or row["key"] in data["families"] or row["key"] in data.get("rejectedDirect", ())]
 
 
 def local_family_reference(path, target, *, interrupted):
@@ -852,6 +854,11 @@ def local_family_reference(path, target, *, interrupted):
     plan = local_family_plan(data)
     results = {r["key"]: r for r in data["results"]}
     keys = [r["key"] for r in plan] if plan else []
+    rejected = data.get("rejectedDirect", [])
+    if (not isinstance(rejected, list) or any(not isinstance(k, str) for k in rejected)
+            or len(rejected) != len(set(rejected)) or set(rejected) - (set(keys) - results.keys() - data["families"].keys())
+            or rejected and not interrupted):
+        raise ValueError("Changed rejected direct case membership")
     if (not keys or len({k.casefold() for k in keys}) != len(keys) or not data["families"].keys() <= set(keys)
             or len(keys) != data["requested"] or data["workload"] != workload(plan)
             or len(results) != len(data["results"]) or list(results) != [k for k in keys if k in results]
@@ -862,7 +869,7 @@ def local_family_reference(path, target, *, interrupted):
                                     or data["failures"] != sum(bool(r["status"]) for r in results.values()))
             or data.get("releaseSource") is not None or parent != digest(path)):
         raise ValueError("Changed local family retry manifest")
-    if not interrupted:
+    if not interrupted or rejected:
         # Whole-command retries keep their existing evidence checks. A stale
         # owned family part is handled at its own boundary below.
         for key, row in results.items():
@@ -920,23 +927,33 @@ def workload(rows):
     return fingerprint([{k: r[k] for k in ("key", "args", "inputs")} for r in rows])
 
 
+class CaseEvidenceOwnershipError(ValueError):
+    pass
+
+
+class CaseRecordingMismatch(ValueError):
+    pass
+
+
 def require_case_directory(path, *, optional=False):
     """A case must own its entire path to evidence, including its ancestors."""
     try:
         linked = path.resolve() != Path(os.path.abspath(path))
     except (OSError, RuntimeError) as error:
-        raise ValueError(f"Missing or linked case directory: {path.name}") from error
+        raise CaseEvidenceOwnershipError(f"Missing or linked case directory: {path.name}") from error
     if linked or (not optional or path.exists()) and not path.is_dir():
-        raise ValueError(f"Missing or linked case directory: {path.name}")
+        raise CaseEvidenceOwnershipError(f"Missing or linked case directory: {path.name}")
 
 
 def require_case_file(path, *, nonempty=True):
     """Check a file beneath an already-verified case directory."""
     try:
         info = path.stat(follow_symlinks=False)
-    except OSError as error:
+    except FileNotFoundError as error:
         raise ValueError(f"Missing case evidence file: {path.name}") from error
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or nonempty and not info.st_size:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise CaseEvidenceOwnershipError(f"Empty, linked or substituted case evidence file: {path.name}")
+    if nonempty and not info.st_size:
         raise ValueError(f"Empty, linked or substituted case evidence file: {path.name}")
 
 
@@ -954,7 +971,12 @@ def case_histories(folder):
         require_case_directory(directory.parent, optional=True)
         require_case_directory(directory, optional=True)
         for path in directory.glob(pattern):
-            require_case_file(path)
+            try:
+                require_case_file(path)
+            except CaseEvidenceOwnershipError:
+                raise
+            except ValueError as error:
+                raise CaseRecordingMismatch(str(error)) from error
             files.append(path)
     return records, drills
 
@@ -962,7 +984,10 @@ def case_histories(folder):
 def verify_survey_histories(folder, key, recorded, claim):
     from feature_evidence import TACTICAL_DETAIL_OUTCOMES, survey_recording_count
 
-    count = survey_recording_count(key, claim)
+    try:
+        count = survey_recording_count(key, claim)
+    except ValueError as error:
+        raise CaseRecordingMismatch(str(error)) from error
     if count is None:
         return
     records, drills = case_histories(folder)
@@ -976,7 +1001,7 @@ def verify_survey_histories(folder, key, recorded, claim):
     if len(records) != count or drills or not declaration_matches:
         family = "SiteTrial" if owner.startswith("DuelChecks.SiteTrial.") else (
             "Reach" if key.startswith("REACH.") else owner)
-        raise ValueError(f"Missing or substituted {family} histories for {key}")
+        raise CaseRecordingMismatch(f"Missing or substituted {family} histories for {key}")
 
 
 DRILL_MAX_BYTES = 4 * 1024 * 1024
@@ -1080,10 +1105,10 @@ def simulation(folder, native, recorded):
     for line in recorded:
         match = re.fullmatch(r"RECORDED .+ (\d+) verified, (\d+) staged", line)
         if not match or int(match[2]) > int(match[1]):
-            raise ValueError(f"Invalid recording declaration {line}")
+            raise CaseRecordingMismatch(f"Invalid recording declaration {line}")
         declared += int(match[1])
     if declared != retained:
-        raise ValueError(f"Expected {declared} verified histories, retained {retained}")
+        raise CaseRecordingMismatch(f"Expected {declared} verified histories, retained {retained}")
     result = dict(count=len(files), sha256=fingerprint(sorted(files)))
     if native and len(retained_files) != len(files):
         result["retained"] = dict(count=len(retained_files), sha256=fingerprint(sorted(retained_files)))
@@ -2836,14 +2861,14 @@ def verify_host_evidence(folder, declarations):
     root = Path(os.path.abspath(folder / "records"))
     actual = {}
     if root.is_symlink() or root.exists() and (root.resolve(strict=True) != root or not root.is_dir()):
-        raise ValueError("Missing or linked native recording root")
+        raise CaseEvidenceOwnershipError("Missing or linked native recording root")
     for scope in root.glob("hosts-*"):
         if scope.is_symlink() or not scope.is_dir() or not HOST_DIRECTORY.fullmatch(scope.name):
-            raise ValueError("Invalid native recording scope")
+            raise CaseEvidenceOwnershipError("Invalid native recording scope")
         for entry in scope.rglob("*"):
             name = entry.relative_to(root).as_posix()
             if entry.is_symlink():
-                raise ValueError("Unexpected or linked native recording evidence")
+                raise CaseEvidenceOwnershipError("Unexpected or linked native recording evidence")
             if HOST_CHAIN_SCRATCH.fullmatch(name):
                 # A failed rollover can retain a raw, possibly torn producer
                 # file. Only the separately replay-verified publication counts.
@@ -2860,7 +2885,7 @@ def verify_host_evidence(folder, declarations):
                 raise ValueError("Undeclared native recording evidence")
             info = entry.stat(follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("Substituted native recording evidence")
+                raise CaseEvidenceOwnershipError("Substituted native recording evidence")
             actual[name] = (entry, info.st_size)
     if actual.keys() != declared.keys():
         raise ValueError("Missing native recording evidence")
@@ -3172,7 +3197,7 @@ def assertion_line(line, observations, diagnostics, boundaries, outcome):
 
 
 def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None,
-             check_recordings=True, failed_family=None):
+             check_recordings=True, failed_family=None, failed_direct=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     family_contract = family_result_contracts().get(suite) if suite else None
@@ -3198,12 +3223,22 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
-    results = assertion_results(metrics, observations, prose, boundaries, validated,
-                                failed_family=failed_family)
-    from feature_evidence import CONTROL_SPANS, DIRECT_CONTROLS
-    direct = {key for key, claim in validated.items()
-              if isinstance(claim, tuple) and key in DIRECT_CONTROLS and CONTROL_SPANS[DIRECT_CONTROLS[key]]}
-    timing = verified_timing(metrics, outcomes, direct)
+    marker = next((line for line in errors if line.startswith(PRIMARY_FAILURE)), None)
+    if (failed_direct and marker and not boundaries and (failed_direct, "case-complete") not in observations
+            and failed_direct in current_direct_owners() and primary_failure(marker, failed_direct, failed_direct)):
+        # An owning suite can fail after some observations and before its
+        # terminal verdict. Retain the log without crediting that prefix.
+        if (any(owner != failed_direct for owner, _ in observations)
+                or any(row["CaseId"] != failed_direct for row in metrics.values())):
+            raise ValueError("Substituted scenario observation")
+        results, timing = [], {}
+    else:
+        results = assertion_results(metrics, observations, prose, boundaries, validated,
+                                    failed_family=failed_family)
+        from feature_evidence import CONTROL_SPANS, DIRECT_CONTROLS
+        direct = {key for key, claim in validated.items()
+                  if isinstance(claim, tuple) and key in DIRECT_CONTROLS and CONTROL_SPANS[DIRECT_CONTROLS[key]]}
+        timing = verified_timing(metrics, outcomes, direct)
     if family_contract:
         require_family_results(suite, family_contract[0], validated, outcomes, timing)
     if (check_recordings and not any(line.startswith(FATAL_MARKERS) for line in errors)
@@ -3225,12 +3260,13 @@ def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None,
                    failed_family=None):
     args = result.get("args", ())
     claims = {}
-    direct = not result.get("status") and "ticket" not in result and "tickets" not in result
+    failed = bool(result.get("status"))
+    direct = "ticket" not in result and "tickets" not in result
     suite = args[1] if direct and len(args) > 1 and args[0] == "suite" else None
     evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims,
-                                   suite=suite, check_recordings=not result.get("status"),
-                                   failed_family=failed_family)
-    if direct:
+                                   suite=None if failed else suite, check_recordings=not failed,
+                                   failed_family=failed_family, failed_direct=suite if failed else None)
+    if direct and not failed:
         require_direct_result(args, claims)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
@@ -3268,8 +3304,22 @@ def verify_case_evidence(folder, row, jobs=None):
     if not row["status"] and command in ("replay", "verify", "record", "fork"):
         if row.get("outcome") != row["log"]:
             raise ValueError("Missing or changed recording outcome")
-        if command in ("record", "fork"):
-            require_case_file(folder / "history.rcm")
+        if command in ("record", "fork") and row.get("recordingOutputs") != recording_outputs(folder, row["args"]):
+            raise ValueError("Missing or changed recording output")
+
+
+def recording_outputs(folder, args):
+    require_case_directory(folder)
+    names = ["history.rcm"]
+    if args[0] == "record" and any(option in args for option in
+                                   ("--movement-roster", "--active-roster", "--renewal-roster", "--combined-roster")):
+        names.append("history.rcm.json")
+    files = {}
+    for name in names:
+        path = folder / name
+        require_case_file(path)
+        files[name] = digest(path)
+    return files
 
 
 def verify_settled_case(folder, jobs, row):
@@ -3287,6 +3337,9 @@ class CaseCompletion(NamedTuple):
 class CaseEvidenceRejection(NamedTuple):
     key: str
     reason: str
+
+
+RAW_FAMILY_LOG = object()
 
 
 class OpeningCompletion(NamedTuple):
@@ -3468,6 +3521,38 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                        wall_timeout=wall_timeout, wait_expired=wait_expired, local=purpose == "local")
 
 
+def reject_case_evidence(row, folder, fragment, started, source, error):
+    require_case_directory(folder)
+    key = fragment["key"] if fragment else row["key"]
+    reason = str(error)[:320] or "Invalid case evidence"
+    diagnostic = dict(row, status=1, seconds=time.monotonic()-started,
+                      caseEvidenceRejection=dict(source=source, reason=reason),
+                      lastKnown=last_case_state(folder / "records"))
+    case_update(diagnostic, "evidence-rejected", case_folder(Path(), row, fragment) / "output.log", case=key)
+    return CaseEvidenceRejection(key, reason)
+
+
+def owns_unparsed_failure(log, fragment, suite, code):
+    grouped = code == 1 and fragment is not None
+    direct = code == 2 and fragment is None and suite in current_direct_owners()
+    if not grouped and not direct:
+        return False
+    require_case_log(log)
+    # The returning worker writes its own failure near the end, after the
+    # case (and its controls) have been verified. Never credit the broken log.
+    with log.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        start = max(0, size - 65536)
+        stream.seek(start)
+        if start:
+            stream.readline()
+        lines = [line for line in stream.read().decode(errors="replace").splitlines() if line.strip()]
+    if grouped:
+        return bool(lines and lines[-1] == f"FAILED local case {fragment['key']} {fragment['ticket']}")
+    markers = [line for line in lines if line.startswith(PRIMARY_FAILURE)]
+    return len(markers) == 1 and bool(primary_failure(markers[0], suite, suite))
+
+
 def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False,
                 wait_expired=None, local=False):
     if wait_expired is not None:
@@ -3479,29 +3564,35 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     log = folder / "output.log"
     hosts = []
     claims = {}
-    suite = args[1] if not code and not fragment and args[0] == "suite" else None
+    suite = args[1] if not fragment and args[0] == "suite" else None
     failed_family = fragment["key"] if code and fragment and wait_expired is None else None
+    outputs = None
     try:
-        evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code,
-                                         failed_family=failed_family)
+        if local and fragment and not code:
+            evidence, _ = family_log(log, fragment, code, RAW_FAMILY_LOG, hosts=hosts)
+            errors, tail = [], []
+        else:
+            evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=None if code else suite,
+                                             check_recordings=not code, failed_family=failed_family,
+                                             failed_direct=suite if code else None)
+        if local and not code and not fragment:
+            require_direct_result(args, claims)
+            if any(line.startswith(FATAL_MARKERS) for line in errors):
+                raise ValueError("Failure marker in passing case output")
+        if not code and args[0] in ("replay", "verify", "record", "fork"):
+            require_case_file(log)
+            if args[0] in ("record", "fork"):
+                outputs = recording_outputs(folder, args)
     except ValueError as error:
-        owned_failure = failed_family is not None and (code, wall_timeout) in ((1, False), (124, True))
-        evidence_rejection = owned_failure or code == 0 and not wall_timeout and wait_expired is None
-        if not local or type(code) is not int or not evidence_rejection:
+        if (isinstance(error, CaseEvidenceOwnershipError) or not local
+                or type(code) is not int or wait_expired is not None
+                or not ((code, wall_timeout) == (124, True)
+                        or not wall_timeout and (code == 0 or owns_unparsed_failure(log, fragment, suite, code)))):
             raise
-        require_case_log(log)
-        # Leave the invalid log unsealed so independently verified siblings
-        # can finish without crediting anything from this case.
-        key = fragment["key"] if fragment else row["key"]
-        reason = str(error)[:320] or "Invalid case log evidence"
-        diagnostic = dict(row, status=1, seconds=time.monotonic()-started,
-                          caseEvidenceRejection=dict(source="case-log", reason=reason),
-                          lastKnown=last_case_state(folder / "records"))
-        case_update(diagnostic, "evidence-rejected", case_folder(Path(), row, fragment) / "output.log", case=key)
-        return CaseEvidenceRejection(key, reason)
+        return reject_case_evidence(row, folder, fragment, started, "case-log", error)
     if wait_expired is not None and (evidence["pass_lines"] or evidence["recorded"] or "caseMetrics" in evidence):
         raise ValueError("Unexpected execution evidence for slot wait expiry")
-    if not code and not fragment:
+    if not code and not fragment and not local:
         try:
             require_direct_result(args, claims)
         except ValueError as error:
@@ -3523,12 +3614,16 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
                 family_host_evidence(folder, fragment, hosts, code)
             else:
                 verify_host_evidence(folder, hosts)
-        except (OSError, ValueError) as error:
+        except (CaseEvidenceOwnershipError, OSError):
+            raise
+        except ValueError as error:
+            if local and not code:
+                return reject_case_evidence(row, folder, fragment, started, "host-recordings", error)
             host_evidence_invalid = True
             if not code:
                 code = 1
                 errors.insert(0, str(error))
-    if fragment and not code:
+    if fragment and not code and not local:
         marker = f"STAGE verified {fragment['key']} {fragment['ticket']}"
         if not tail or tail[-1] != marker:
             code = 1
@@ -3557,12 +3652,16 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
             result["slotWaitExpired"] = wait_expired
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
+        if outputs is not None:
+            result["recordingOutputs"] = outputs
     elif args[0] == "suite":
         try:
-            if fragment:
+            if fragment and not local:
                 verify_survey_histories(folder, key, result["recorded"], claims.get(key))
             result["simulation"] = simulation(folder, native, result["recorded"])
-        except ValueError as error:
+        except CaseRecordingMismatch as error:
+            if local:
+                return reject_case_evidence(row, folder, fragment, started, "recordings", error)
             result.update(status=1, error=str(error))
     else:
         for baseline in folder.glob("records/regressions/*/baseline.json"):
@@ -3821,6 +3920,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
     checksum = hashlib.sha256()
     markers, assertions, cases, recorded, observations, boundaries = [], [], [], [], {}, []
     metrics, outcomes = {}, {}
+    last_typed = None
     with part.open("rb") as log:
         for line in log:
             checksum.update(line)
@@ -3835,18 +3935,22 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
                     recorded.append(text.strip())
                 if hosts is not None and text.startswith(HOST_EVIDENCE):
                     hosts.append(text)
-            if line.startswith(b"STAGE verified "):
-                markers.append(line.rstrip())
-            if line.startswith(b"FAMILY " + key.encode() + b" "):
-                cases.append(line.rstrip())
-    if checksum.hexdigest() != expected:
+                if text.startswith(("STAGE ", "FAMILY ", "RECORDED ", "OPENINGS shared ", HOST_EVIDENCE,
+                                    TIMING_MARKER, SPAN_MARKER, OBSERVATION_MARKER)):
+                    last_typed = text.rstrip()
+                if text.startswith("STAGE "):
+                    markers.append(last_typed)
+                if text.startswith(f"FAMILY {key} "):
+                    cases.append(last_typed)
+    observed = checksum.hexdigest()
+    if expected is not RAW_FAMILY_LOG and observed != expected:
         raise ValueError("Changed check family log")
     if any(owner != key for owner, _, _ in boundaries):
         raise ValueError("Foreign executable case result in check family log")
     if not status and (len(cases) != 1 or
-            not re.fullmatch(b"FAMILY " + re.escape(key.encode()) + rb" passed elapsed_us=[0-9]+", cases[0])):
+            not re.fullmatch(r"FAMILY " + re.escape(key) + r" passed elapsed_us=[0-9]+", cases[0])):
         raise ValueError("Missing or duplicate executable case result")
-    if not status and markers != [f"STAGE verified {key} {ticket}".encode()]:
+    if not status and (markers != [f"STAGE verified {key} {ticket}"] or last_typed != markers[0]):
         raise ValueError("Missing check family ticket")
     timing = verified_timing(metrics, outcomes)
     if "timing" in job and type(job["timing"]) is not bool:
@@ -3893,7 +3997,7 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
             raise ValueError(f"Unbound denial continuation histories for {key}")
     if not status and (key == "DRILL.Managed" or key in DRILL_LINK_CASES):
         verify_drill_recordings(part.parent, observations, ((key, key in DRILL_LINK_CASES),))
-    report = dict(log=expected, pass_lines=len(assertions), recorded=recorded, **timing)
+    report = dict(log=observed, pass_lines=len(assertions), recorded=recorded, **timing)
     claim = claims.get(key)
     if not status and isinstance(claim, dict) and "children" in claim:
         report["verifiedChildren"] = claim["children"]
@@ -4037,7 +4141,9 @@ def restore_part(folder, archived, job, row, proof, parent):
 
 
 class UnfinishedFamily(ValueError):
-    pass
+    def __init__(self, message, *, rejected_direct=()):
+        super().__init__(message)
+        self.rejected_direct = rejected_direct
 
 
 @contextmanager
@@ -4082,7 +4188,8 @@ def drain_case_evidence(completed, cases):
         if type(index) is int:
             seen.add(index)
     if rejected:
-        raise UnfinishedFamily("Unsealed case evidence: " + "; ".join(rejected.values()))
+        direct = tuple(expected[i][1]["key"] for i in rejected if len(expected[i]) == 7)
+        raise UnfinishedFamily("Unsealed case evidence: " + "; ".join(rejected.values()), rejected_direct=direct)
 
 
 def run_families(cases, schedule, *, restore=None, checkpoint=None):
@@ -4715,7 +4822,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         status["prior"] = dict(path=str(source.resolve()), sha256=parent, mode=mode)
     if HOST in runtime:
         status["host"] = pinned[HOST]
-    recovery = purpose == "local" and bool(families) and not opts.opening_pair
+    recovery = purpose == "local" and not opts.opening_pair
     if recovery:
         status.update(familyPlan=rows, familyProgress={})
     atomic(receipt, status)
@@ -4803,9 +4910,12 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         case_update(dict(batch_row, seconds=time.monotonic()-start), "interrupted", Path(receipt.name),
                     coverage=dict(required=len(rows), settled=len(status["results"])),
                     first_failure=status.get("firstFailure"))
-        if recovery and (schedule is None or status["familyProgress"]):
+        rejected_direct = error.rejected_direct if isinstance(error, UnfinishedFamily) else ()
+        if recovery and (rejected_direct or families and (schedule is None or status["familyProgress"])):
             try:
                 verify_scope()
+                if rejected_direct:
+                    status["rejectedDirect"] = list(rejected_direct)
                 atomic(receipt, status)
                 (out / "retry.sha256").write_text(digest(receipt) + "\n")
                 print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --out NEW_FOLDER", file=sys.stderr)
@@ -4824,6 +4934,8 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     for row in results:
         verify_settled_case(out / row["key"], families.get(row["key"]), row)
     status.pop("familyProgress", None)
+    if not families:
+        status.pop("familyPlan", None)
     status.update(complete=True, seconds=time.monotonic()-start,
                   failures=sum(bool(r["status"]) for r in results))
     atomic(receipt, status)

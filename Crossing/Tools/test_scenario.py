@@ -2948,6 +2948,15 @@ class Batches(unittest.TestCase):
         self.assertEqual(failure.status, 1)
         self.assertTrue(failure.row["hostEvidenceInvalid"])
         self.assertEqual(failure.row["error"], "Missing or unexpected private-host family evidence")
+        (folder / "output.log").write_text(
+            f"FAMILY {lifecycle['key']} passed elapsed_us=1\n"
+            f"STAGE verified {lifecycle['key']} {lifecycle['ticket']}\n")
+        with patch("builtins.print"):
+            rejection = scenario.finish_case(row, folder, row["args"], True, lifecycle, 0,
+                                             time.monotonic(), {}, local=True)
+        self.assertIsInstance(rejection, scenario.CaseEvidenceRejection)
+        self.assertEqual(rejection.reason, "Missing or unexpected private-host family evidence")
+        self.assertFalse(scenario.stop_submissions(rejection))
 
     def test_local_failure_must_match_current_ticket_to_continue(self):
         # Keep a bad case red without starving the rest of its independent
@@ -2990,6 +2999,171 @@ class Batches(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "worker stopped"):
                         list(running)
+
+    def test_direct_typed_failure_drains_other_cases_without_crediting_its_prefix(self):
+        def observation(case, name, **facts):
+            return scenario.OBSERVATION_MARKER + " " + json.dumps(
+                dict(Schema=1, CaseId=case, Name=name, Facts=facts)) + "\n"
+
+        red = "OUTPOST"
+        green = "SPATIAL_RANGES"
+        issue = dict(schema=2, suite=red, family=None, reason="InvalidOperationException",
+                     assertion="Missing yard", failingTick=746, message=None)
+        partial = "PASS earlier diagnostic\n" + observation(
+            red, "defeat/seat-0", Seat=0, Board="51B2E7A5", ReportBytes=5369)
+        failure = scenario.PRIMARY_FAILURE + json.dumps(issue) + "\n"
+        spatial = "".join(observation(green, "spatial-ranges/" + kind + "-ammunition",
+                                      Ammunition=active, SeatCount=2, Tick=1)
+                          for kind, active in (("empty", False), ("live", True)))
+        spatial += "".join(observation(green, name + "/" + mode, Shared=shared, SeatCount=4, Tick=tick)
+                           for mode, shared in (("private", False), ("shared", True))
+                           for name, tick in (("threat-authorization", 1), ("engineering-eyes", 14)))
+        complete = observation(green, "case-complete", Owner="SpatialRangeChecks.Run", Passed=True)
+        output = {red: (2, partial + failure), green: (0, spatial + complete), "M": (0, "PASS remaining\n")}
+        opts = Namespace(purpose="local", timeout=1, wait=0, jobs=2)
+        names = {key: entry(key) for key in output}
+        rows = [dict(key=key, args=["suite", key], inputs={}) for key in output]
+        cases = list(enumerate((None, row, self.root, opts, names, {}, row["args"]) for row in rows))
+
+        def invoke(_dll, args, _native, *_limits, stdout, **_options):
+            code, log = output[args[1]]
+            stdout.write(log.encode())
+            return code
+
+        def workers(worker, take, width):
+            self.assertEqual(width, 2)
+            first, running = take(), take()
+            yield 0, worker(first)
+            pending = take()
+            self.assertEqual(pending[1]["key"], "M")
+            yield 1, worker(running)
+            yield 2, worker(pending)
+            self.assertIsNone(take())
+
+        with patch.object(scenario, "invoke", invoke), \
+                patch.object(scenario.submissions, "completed", workers), patch("builtins.print"):
+            settled = list(scenario.run_families(cases, lambda due: scenario.direct_cases(due, 2)))
+        self.assertEqual([(index, result.status) for index, result in settled], [(0, 2), (1, 0), (2, 0)])
+        failed = settled[0][1].row
+        self.assertEqual(failed["primaryFailure"], {k: issue[k] for k in
+                         ("reason", "assertion", "failingTick", "message")})
+        self.assertEqual(failed["pass_lines"], 0)
+        self.assertNotIn("simulation", failed)
+        for _, result in settled:
+            scenario.verify_settled_case(self.root / result.row["key"], None, result.row)
+
+        folder = self.root / "adverse"
+        folder.mkdir()
+        path = folder / "output.log"
+        for key, log, reason in ((red, partial + failure, "Missing or substituted direct verdict"),
+                                 (green, spatial, "Missing or substituted direct verdict"),
+                                 (green, spatial + observation(green, "case-complete",
+                                                               Owner="DuelChecks.OutpostChecks", Passed=True),
+                                  "Invalid Owner observation")):
+            with self.subTest(key=key, reason=reason), patch("builtins.print"):
+                path.write_text(log)
+                args = ["suite", key]
+                result = scenario.finish_case(dict(key=key, args=args), folder, args, False, None,
+                                              0, time.monotonic(), {}, local=True)
+                self.assertIsInstance(result, scenario.CaseEvidenceRejection)
+                self.assertIn(reason, result.reason)
+        malformed = scenario.OBSERVATION_MARKER + " {invalid\n"
+        for status, evidence, owned in (
+                (2, malformed + failure, True),
+                (2, malformed + scenario.PRIMARY_FAILURE + json.dumps(dict(issue, suite=green)) + "\n", False),
+                (2, malformed + failure + failure, False),
+                (17, malformed + failure, False)):
+            with self.subTest(status=status, owned=owned), patch("builtins.print"):
+                path.write_text(evidence)
+                parsed = lambda: scenario.finish_case(rows[0], folder, rows[0]["args"], False, None,
+                                                      status, time.monotonic(), {}, local=True)
+                if not owned:
+                    with self.assertRaises(ValueError):
+                        parsed()
+                else:
+                    result = parsed()
+                    self.assertIsInstance(result, scenario.CaseEvidenceRejection)
+                    self.assertFalse(scenario.stop_submissions(result))
+
+    def test_local_incomplete_case_verdicts_remain_unsealed(self):
+        path = self.root / "output.log"
+        fragment = dict(key="M.move", ticket="a"*64, command=["--suite-jobs", "M"])
+        done = "FAMILY M.move passed elapsed_us=1\n"
+        ticket = f"STAGE verified M.move {fragment['ticket']}\n"
+        for args, job, log, reason in (
+                (["suite", "M"], fragment, ticket,
+                 "Missing or duplicate executable case result"),
+                (["suite", "M"], fragment, done, "Missing check family ticket"),
+                (["suite", "M"], fragment, done + ticket + ticket, "Missing check family ticket"),
+                (["suite", "M"], fragment, done + ticket + ticket.replace("verified", "started"),
+                 "Missing check family ticket"),
+                (["suite", "M"], fragment, done + ticket + "RECORDED M.move 0 verified, 0 staged\n",
+                 "Missing check family ticket"),
+                (["suite", "M"], fragment, done + ticket + "FAILED after verification\n",
+                 "Failure marker in passing family output"),
+                (["suite", "M"], fragment, self.timing_marker("M.foreign") + done + ticket,
+                 "Scenario timing does not match its executable case result"),
+                (["suite", "M"], dict(fragment, timing=True), done + ticket, "Missing check family timing evidence"),
+                (["record"], None, "recording summary\n", "Missing case evidence file: history.rcm"),
+                (["fork"], None, "fork summary\n", "Missing case evidence file: history.rcm"),
+                (["verify"], None, "", "Empty, linked or substituted case evidence file: output.log")):
+            with self.subTest(args=args), patch("builtins.print"):
+                path.write_text(log)
+                row = dict(key="M", args=args)
+                result = scenario.finish_case(row, self.root, args, False, job, 0, time.monotonic(), {}, local=True)
+                self.assertIsInstance(result, scenario.CaseEvidenceRejection)
+                self.assertEqual(result.key, job["key"] if job else "M")
+                self.assertEqual(result.reason, reason)
+                self.assertFalse(scenario.stop_submissions(result))
+        malformed = scenario.OBSERVATION_MARKER + " {invalid\n"
+        failed = f"FAILED local case {fragment['key']} {fragment['ticket']}\n"
+        args = ["suite", "M"]
+        row = dict(key="M", args=args)
+        for code, wall_timeout, terminal, owned in (
+                (1, False, failed, True),
+                (1, False, failed.replace("M.move", "M.other"), False),
+                (1, False, failed + "Controls changed during checks.\n", False),
+                (2, False, "Controls changed during checks.\n", False),
+                (17, False, failed, False),
+                (124, True, "", True),
+                (124, False, "", False),
+                (-9, False, "", False)):
+            with self.subTest(code=code, wall_timeout=wall_timeout, terminal=terminal), patch("builtins.print"):
+                path.write_text(malformed + terminal)
+                parsed = lambda: scenario.finish_case(row, self.root, args, False, fragment, code,
+                                                      time.monotonic(), {}, local=True, wall_timeout=wall_timeout)
+                if not owned:
+                    with self.assertRaises(ValueError):
+                        parsed()
+                else:
+                    result = parsed()
+                    self.assertIsInstance(result, scenario.CaseEvidenceRejection)
+                    self.assertFalse(scenario.stop_submissions(result))
+        for kind, name in (("simulator", "empty.rcm"), ("drill", "empty.drill")):
+            with self.subTest(kind=kind), patch("builtins.print"):
+                records = self.root / "records" / kind / "completed"
+                records.mkdir(parents=True)
+                archive = records / name
+                archive.touch()
+                path.write_text("RECORDED M.move 1 verified, 1 staged\n" + done + ticket)
+                result = scenario.finish_case(row, self.root, args, False, fragment,
+                                              0, time.monotonic(), {}, local=True)
+                self.assertIsInstance(result, scenario.CaseEvidenceRejection)
+                self.assertIn(name, result.reason)
+                self.assertFalse(scenario.stop_submissions(result))
+                archive.unlink()
+        for kind in ("simulator", "drill"):
+            (self.root / "records" / kind / "completed").rmdir()
+            (self.root / "records" / kind).rmdir()
+        (self.root / "records").rmdir()
+        other = self.root / "outside-records"
+        other.mkdir()
+        (self.root / "records").symlink_to(other, target_is_directory=True)
+        path.write_text("PASS stage\n" + done + ticket)
+        args = ["suite", "M"]
+        with self.assertRaisesRegex(scenario.CaseEvidenceOwnershipError, "linked native recording root"):
+            scenario.finish_case(dict(key="M", args=args), self.root, args, False, fragment,
+                                 0, time.monotonic(), {}, local=True)
 
     def test_local_owned_timeout_preserves_independent_family_results(self):
         row = dict(key="M", args=["suite", "M"], inputs={})
@@ -3418,6 +3592,14 @@ class Batches(unittest.TestCase):
                 invoked.append("regress")
                 stdout.write(b"PASS managed regression\n")
                 return 0
+            if fragment is None:
+                invoked.append(args[1])
+                if args[1] == "N" and not mode.startswith("direct-"):
+                    stdout.write(b'SCENARIO_OBSERVATION {"Schema":1,"CaseId":"N","Name":"case-complete",'
+                                 b'"Facts":{"Owner":"Direct.Run","Passed":true}}\n')
+                else:
+                    stdout.write(b"PASS direct diagnostic without verdict\n")
+                return 0
             key = fragment["key"]
             invoked.append(key)
             fixtures = project / "Tests/Fixtures/Situations"
@@ -3460,7 +3642,10 @@ class Batches(unittest.TestCase):
             folder = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
             folder.mkdir(parents=True)
             (folder / "history.rcm").write_bytes(key.encode())
-            stdout.write((f"PASS {key} outcome\nRECORDED {key} 1 verified, 0 staged\n"
+            declared = 2 if mode == "recording-rejected" and key == "M.B" else 1
+            if mode == "extra-ticket" and key == "M.B":
+                stdout.write(f"STAGE verified {key} {fragment['ticket']}\n".encode())
+            stdout.write((f"PASS {key} outcome\nRECORDED {key} {declared} verified, 0 staged\n"
                           + self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=12\n"
                           f"STAGE verified {key} {fragment['ticket']}\n").encode())
             return 0
@@ -3475,6 +3660,8 @@ class Batches(unittest.TestCase):
                     yield i, result
                     if mode == "duplicate":
                         yield i, result
+                    if (pending := take()) is not None:
+                        jobs.append(pending)
                 # Alter source files after the workers used their frozen
                 # copies. The catalogue and their results stay identical.
                 if mode == "live-author-extra":
@@ -3507,7 +3694,8 @@ class Batches(unittest.TestCase):
             build = dict(source=source, outputs=outputs, builds=0)
             with patch.object(scenario, "PROJECT", project), patch.object(scenario, "invoke", run), \
                     patch.object(scenario, "HOST", host), patch.object(scenario.managed, "require_host"), \
-                    patch.object(scenario, "suite_jobs", return_value={"M": jobs}), \
+                    patch.object(scenario, "suite_jobs", side_effect=lambda rows, *_:
+                                 {"M": jobs} if any(row["key"] == "M" for row in rows) else {}), \
                     patch.object(scenario, "prepare", return_value=nullcontext((dll, build))), \
                     patch.object(scenario, "inputs", return_value=source), \
                     patch.object(scenario, "siblings", return_value=outputs), \
@@ -3517,7 +3705,9 @@ class Batches(unittest.TestCase):
                     patch.object(scenario.isolation, "producer", return_value=nullcontext({})) as pin_prior, \
                     patch.object(scenario.isolation, "require_counter_access"), \
                     patch.object(scenario.submissions, "width", return_value=3), \
-                    patch.object(scenario.submissions, "completed", workers), patch("builtins.print"):
+                    patch.object(scenario.submissions, "completed", workers), \
+                    patch.object(scenario, "current_direct_owners", return_value={"N": ("Direct.Run",)}), \
+                    patch("builtins.print"):
                 status = scenario.batch(args, registry=lambda _: (names, None))
                 if retry:
                     pin_prior.assert_called_once_with("scenario-family-retry", retry.parent)
@@ -3534,7 +3724,9 @@ class Batches(unittest.TestCase):
                                          ("failed-author-removed", "resume-author-removed", ["M.A", "M.B"]),
                                          ("failed-author-unrelated", "resume-author-unrelated", ["M.B"]),
                                          ("lost", "resume-lost", ["M.B", "M.C"]),
-                                         ("evidence-rejected", "resume-evidence-rejected", ["M.B"])):
+                                         ("evidence-rejected", "resume-evidence-rejected", ["M.B"]),
+                                         ("recording-rejected", "resume-recording-rejected", ["M.B"]),
+                                         ("extra-ticket", "resume-extra-ticket", ["M.B"])):
             with self.subTest(initial=initial):
                 receipt = self.root / initial / "receipt.json"
                 if initial == "lost":
@@ -3546,8 +3738,11 @@ class Batches(unittest.TestCase):
                     self.assertFalse((receipt.parent / "receipt.sha256").exists())
                     with self.assertRaisesRegex(ValueError, "Incomplete"):
                         scenario.reference(receipt, target)
-                elif initial == "evidence-rejected":
-                    with self.assertRaisesRegex(scenario.UnfinishedFamily, "M.B: Invalid scenario observation"):
+                elif initial in ("evidence-rejected", "recording-rejected", "extra-ticket"):
+                    reasons = {"evidence-rejected": "Invalid scenario observation",
+                               "recording-rejected": "Expected 2 verified histories, retained 1",
+                               "extra-ticket": "Missing check family ticket"}
+                    with self.assertRaisesRegex(scenario.UnfinishedFamily, f"M.B: {reasons[initial]}"):
                         batch(initial)
                     self.assertEqual(invoked, ["M.A", "M.B", "M.C"])
                     pending = runner.read(receipt)
@@ -3711,6 +3906,26 @@ class Batches(unittest.TestCase):
                 self.assertTrue(result["native"])
                 self.assertEqual([ticket["ticket"] for ticket in result["tickets"] if "reused" in ticket],
                                  [job["ticket"] for job in jobs if job["key"] not in retry_due])
+
+        private = False
+        names.update(M=dict(entry("M"), localFamilies=True, recording="Managed"), N=entry("N"), P=entry("P"))
+        for job in jobs:
+            job.pop("privateHost", None)
+            job.pop("hostEvidence", None)
+        for label, providers in (("only", ["N", "P"]), ("mixed", ["N", "M", "P"])):
+            with self.subTest(rejected_direct=label):
+                plan = self.root / f"direct-{label}-plan.json"
+                plan.write_text(json.dumps([dict(key=key, args=["suite", key]) for key in providers]))
+                with self.assertRaisesRegex(scenario.UnfinishedFamily, "N: Missing returned suite assertion"):
+                    batch(f"direct-{label}", plan=plan)
+                receipt = self.root / f"direct-{label}" / "receipt.json"
+                saved = runner.read(receipt)
+                self.assertEqual(saved["rejectedDirect"], ["N"])
+                self.assertTrue((receipt.parent / "retry.sha256").is_file())
+                self.assertEqual([row["key"] for row in saved["results"]], providers[1:])
+                self.assertEqual(providers[1:], [row["key"] for row in saved["results"] if row["status"] == 0])
+                self.assertEqual(batch(f"resume-direct-{label}", receipt)[0], 0)
+                self.assertEqual(invoked, ["N"])
 
     def test_only_the_paired_scale_process_uses_the_shared_entry(self):
         # Exercise the launcher's ticket and opening-owner choices without
@@ -5225,6 +5440,39 @@ class Batches(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scenario.reference(path, dll)
             file.write_bytes(original)
+
+    def test_record_and_fork_references_bind_produced_archive_and_roster_companion(self):
+        target = "Tests/bin/Checks.dll"
+        source = dict(profile=dict(TargetPath=str(self.root / target)))
+        build = self.root / "build.json"
+        receipt = self.root / "receipt.json"
+        runner.save(build, dict(source=source, outputs={target: "assembly"}))
+        for key, args, leaves in (
+                ("record", ["record"], ("history.rcm",)),
+                ("fork", ["fork", "original.rcm"], ("history.rcm",)),
+                ("roster", ["record", "--active-roster", "100"], ("history.rcm", "history.rcm.json"))):
+            with self.subTest(key=key):
+                folder = self.root / key
+                folder.mkdir()
+                (folder / "output.log").write_text('{"EndTick":1}\n')
+                for leaf in leaves:
+                    (folder / leaf).write_text("current " + leaf)
+                row = dict(key=key, args=args, inputs={})
+                done = scenario.finish_case(row, folder, args, False, None, 0, time.monotonic(), {}, local=True)
+                self.assertEqual(set(done.row["recordingOutputs"]), set(leaves))
+                manifest = dict(schema=scenario.BATCH_SCHEMA, complete=True, requested=1, results=[done.row],
+                                failures=0, target=target, workload=scenario.workload([done.row]),
+                                source=scenario.fingerprint(source), build=scenario.digest(build), assembly="assembly")
+                runner.save(receipt, manifest)
+                (receipt.parent / "receipt.sha256").write_text(scenario.digest(receipt))
+                scenario.reference(receipt, target)
+                for leaf in leaves:
+                    file = folder / leaf
+                    original = file.read_bytes()
+                    file.write_bytes(b"substituted nonempty bytes")
+                    with self.assertRaisesRegex(ValueError, "Missing or changed recording output"):
+                        scenario.reference(receipt, target)
+                    file.write_bytes(original)
 
 
 if __name__ == "__main__":
