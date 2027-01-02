@@ -239,10 +239,13 @@ class Batches(unittest.TestCase):
     def test_timed_case_results_ignore_prose_and_bind_the_exact_observed_case(self):
         key = "ROLE_SURVEY.OccupiedWorkshopApproach"
         job = dict(key=key, ticket="A" * 64, timing=True)
-        marker = self.timing_marker(key) + f"FAMILY {key} passed elapsed_us=7\n"
+        timing = self.timing_marker(key, HeldSteps=0, RejectedOrders=0, SpanCount=1)
+        span = dict(Schema=1, CaseId=key, Name="occupied-workshop-approach", LiveTicks=2, LiveUs=6,
+                    HeldSteps=0, ActorRows=6, AcceptedOrders=2, RejectedOrders=0)
+        marker = timing + "SCENARIO_SPAN " + json.dumps(span) + f"\nFAMILY {key} passed elapsed_us=7\n"
         end = marker + f"STAGE verified {key} {job['ticket']}\n"
         path = self.root / "output.log"
-        fact = dict(Schema=1, CaseId=key, Name="occupied-workshop-approach", Facts=dict(Patrol=5, Paid=93, Tick=41))
+        fact = dict(Schema=1, CaseId=key, Name="occupied-workshop-approach", Facts=dict(Patrol=5, Paid=93, Started=39, Tick=41))
         def observation(**fields):
             return "SCENARIO_OBSERVATION " + json.dumps(dict(fact, **fields)) + "\n"
 
@@ -282,9 +285,9 @@ class Batches(unittest.TestCase):
         self.assertEqual(failed["recorded"], [failure])
         with self.assertRaisesRegex(ValueError, "Missing"):
             outcome(end)
-        self.assertNotEqual(outcome(observation(Facts=dict(Patrol=5, Paid=93, Tick=40)) + end)[0], original)
+        self.assertNotEqual(outcome(observation(Facts=dict(Patrol=5, Paid=93, Started=38, Tick=40)) + end)[0], original)
         with self.assertRaisesRegex(ValueError, "Invalid Paid"):
-            outcome("PASS correct\n" + observation(Facts=dict(Patrol=5, Paid=0, Tick=41)) + end)
+            outcome("PASS correct\n" + observation(Facts=dict(Patrol=5, Paid=0, Started=39, Tick=41)) + end)
         with self.assertRaisesRegex(ValueError, "Invalid Paid"):
             scenario.family_log(path, job, 0, scenario.digest(path))
         other = "SIEGE.First"
@@ -302,7 +305,7 @@ class Batches(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 outcome("PASS previous wording\n" + bad + end)
         with self.assertRaisesRegex(ValueError, "Missing check family timing"):
-            outcome("PASS previous wording\n" + end.removeprefix(self.timing_marker(key)))
+            outcome("PASS previous wording\n" + end[end.index("FAMILY "):])
 
     def test_recovery_family_requires_its_own_one_staged_history_even_if_declaration_is_missing(self):
         for suite in ("RETAKE", "DUEL_MANAGED", "RIDGE_MANAGED", "RIDGE_SCENARIOS"):

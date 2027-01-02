@@ -122,7 +122,7 @@ class Dispatch(unittest.TestCase):
         return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
 
     def write_probe(self, log, selector, rows, prose="", *, source=None, live_ticks=0, passed=True, metrics=True,
-                    span_name=None):
+                    span_name=None, actor_rows=0, accepted=0, rejected=0):
         markers = [
             "SCENARIO_OBSERVATION " + json.dumps(dict(
                 Schema=1, CaseId=source or selector, Name=name, Facts=facts))
@@ -130,7 +130,7 @@ class Dispatch(unittest.TestCase):
         ]
         if metrics:
             span = dict(LiveTicks=live_ticks, LiveUs=live_ticks * 100, HeldSteps=0,
-                        ActorRows=0, AcceptedOrders=0, RejectedOrders=0)
+                        ActorRows=actor_rows, AcceptedOrders=accepted, RejectedOrders=rejected)
             timing = dict(Schema=2, CaseId=selector, Passed=passed, Complete=bool(live_ticks),
                           Reason=None if live_ticks else ("no-gameplay-boundary" if passed else "case-failed"),
                           SpanCount=int(bool(live_ticks)), SetupTicks=0, SetupUs=0,
@@ -1430,6 +1430,13 @@ class Dispatch(unittest.TestCase):
             if selector.startswith(("ROLE_SURVEY.Fog.", "ROLE_SURVEY.Open.")):
                 kwargs.setdefault("live_ticks", 300)
                 kwargs.setdefault("span_name", "paired-role-survey")
+            elif selector in ("ROLE_SURVEY.OccupiedWorkshopApproach", "ROLE_SURVEY.RotatedRamp"):
+                workshop_case = selector == "ROLE_SURVEY.OccupiedWorkshopApproach"
+                kwargs.setdefault("live_ticks", 301 if workshop_case else 31)
+                kwargs.setdefault("span_name", "occupied-workshop-approach" if workshop_case else "rotated-ramp")
+                kwargs.setdefault("actor_rows", 1600)
+                kwargs.setdefault("accepted", 2 if workshop_case else 1)
+                kwargs.setdefault("rejected", 0 if workshop_case else 2)
             self.write_probe(log, selector, rows, **kwargs)
             return checkout.require_case_result(log, selector)
 
@@ -1440,9 +1447,9 @@ class Dispatch(unittest.TestCase):
         draw = "paired-role-survey", dict(Board=board, Survey=survey, Draw=239, DrawCount=240,
                                          West="FarShore", Fog=True, Tick=300)
         open_draw = changed(draw, West="Custodians", Fog=False)
-        workshop = "occupied-workshop-approach", dict(Patrol=7, Paid=200, Tick=591)
+        workshop = "occupied-workshop-approach", dict(Patrol=7, Paid=200, Started=290, Tick=591)
         ramp = "rotated-ramp", dict(Reach=4200, NearDistance=4000.5, FarDistance=4201,
-                                   Fitted=True, FarFitted=False)
+                                   Fitted=True, FarFitted=False, Started=0, Tick=31)
         channel = tuple(
             (f"channel-choice-{'visible' if sight else 'hidden'}-{'spare' if spare else 'single'}",
              dict(Seat=1, Sight=sight, Spare=spare, First=40, Second=41 if spare else 0,
@@ -1483,6 +1490,10 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify(selector, rows, passed=False)
 
+        with self.assertRaises(ValueError):
+            verify("ROLE_SURVEY.RotatedRamp", (ramp,), rejected=1)
+        with self.assertRaises(ValueError):
+            verify("ROLE_SURVEY.OccupiedWorkshopApproach", (workshop,), span_name="rotated-ramp")
         for selector, bad in (
             ("ROLE_SURVEY.Fog.239", (open_draw,)),
             ("ROLE_SURVEY.Fog.239", (changed(draw, Draw=238),)),
@@ -1493,6 +1504,8 @@ class Dispatch(unittest.TestCase):
             ("ROLE_SURVEY.OccupiedWorkshopApproach", (changed(workshop, Paid=0),)),
             ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarDistance=4200),)),
             ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarFitted=True),)),
+            ("ROLE_SURVEY.OccupiedWorkshopApproach", (changed(workshop, Started=289),)),
+            ("ROLE_SURVEY.RotatedRamp", (changed(ramp, Tick=30),)),
             ("OPPOSED_COAST.ChannelChoice.1", channel[::-1]),
             ("OPPOSED_COAST.ChannelChoice.1", (changed(channel[0], Seat=0), *channel[1:])),
             ("OPPOSED_COAST.ChannelChoice.1", (*channel[:3], changed(channel[-1], TrainingDock=40))),

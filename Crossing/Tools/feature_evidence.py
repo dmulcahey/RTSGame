@@ -3573,14 +3573,16 @@ def verify_role_coast_outcome(observations, selector, result):
     if provider == "ROLE_SURVEY":
         if method == "OccupiedWorkshopApproach":
             facts, = probe_observations(observations, selector, "occupied-workshop-approach")
-            verify_probe_facts(facts, selector, Patrol=positive, Paid=positive, Tick=positive)
+            verify_probe_facts(facts, selector, Patrol=positive, Paid=positive, Started=nonnegative, Tick=positive)
+            accepted, rejected = 2, 0
         elif method == "RotatedRamp":
             facts, = probe_observations(observations, selector, "rotated-ramp")
             def distance(value):
                 return type(value) in (int, float) and value >= 0
 
             verify_probe_facts(facts, selector, Reach=positive, NearDistance=distance, FarDistance=distance,
-                               Fitted=True, FarFitted=False)
+                               Fitted=True, FarFitted=False, Started=nonnegative, Tick=positive)
+            accepted, rejected = 1, 2
             require(facts["NearDistance"] <= facts["Reach"] and facts["FarDistance"] == facts["Reach"] + 1,
                               error)
         else:
@@ -3598,6 +3600,14 @@ def verify_role_coast_outcome(observations, selector, result):
                     and [span["Name"] for span in result.get("Spans", ())] == ["paired-role-survey"],
                     f"Missing or changed live Role Survey timing for {selector}")
             return survey_identity(facts, selector)
+        ticks = facts["Tick"] - facts["Started"]
+        require(ticks > 0 and result is not None and result.get("CaseId") == selector
+                and result.get("Passed") is True and result.get("Complete") is True
+                and result.get("LiveTicks") == ticks and result.get("SpanCount") == 1
+                and len(result.get("Spans", ())) == 1, f"Missing or changed live Role Survey timing for {selector}")
+        verify_probe_facts(result["Spans"][0], selector, Name=observations[0][0], LiveTicks=ticks,
+                           HeldSteps=0, ActorRows=positive_int, LiveUs=positive_int,
+                           AcceptedOrders=accepted, RejectedOrders=rejected)
         return None
 
     require(provider == "OPPOSED_COAST", error)

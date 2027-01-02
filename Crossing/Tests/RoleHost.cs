@@ -451,29 +451,36 @@ internal static partial class NetworkChecks
         var before=RoundTrip(game.View(0));
         var blocking=Actor(before,guard.Id);
         int gap=before.Layout.Scale.Gap(Hull.Worker,blocking.Kind);
-        Require(game.Tick==control.Tick && blocking.Kind==Hull.Patrol && blocking.Seat==0 &&
-            RidgeFleet.Obstructs(blocking.X,blocking.Y,preferred.TargetX,preferred.TargetY,preferred.TargetX,preferred.TargetY,gap) &&
-            game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,opponent,hall.X,hall.Y,hall.Heading)),
-            "Occupied workshop approach was not reproduced");
-        var paid=RoundTrip(game.View(0),previous:before);
-        var redirected=Actor(paid,builder);
-        Require(redirected.Placement && !redirected.RouteHeld &&
-            !RidgeFleet.Obstructs(blocking.X,blocking.Y,redirected.TargetX,redirected.TargetY,redirected.TargetX,redirected.TargetY,gap) &&
-            paid.Stock==before.Stock-rules.Price(Hull.Workshop),"Missing alternate approach or workshop payment");
-        int paidTick=game.Tick;
-        Scenario.Until(game,600+walk,()=>game.View(0).Units.Exists(u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
-        var after=RoundTrip(game.View(0),previous:paid);
-        var site=after.Units.Find(u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
-        var parked=Actor(after,guard.Id);
-        Require(site.X==build.X && site.Y==build.Y && after.Stock==paid.Stock &&
-            (parked.X,parked.Y)==(blocking.X,blocking.Y),"Moved the site or parked patrol, or charged twice");
+        int began=game.Tick;
+        DuelView paid;
+        Contact parked;
+        int paidTick;
+        using(Scenario.TimedGameplay(game,"occupied-workshop-approach",casePrefix:"ROLE_SURVEY.OccupiedWorkshopApproach"))
+        {
+            Require(game.Tick==control.Tick && blocking.Kind==Hull.Patrol && blocking.Seat==0 &&
+                RidgeFleet.Obstructs(blocking.X,blocking.Y,preferred.TargetX,preferred.TargetY,preferred.TargetX,preferred.TargetY,gap) &&
+                game.Apply(0,build) && game.Apply(1,new Directive(Maneuver.PlaceHall,opponent,hall.X,hall.Y,hall.Heading)),
+                "Occupied workshop approach was not reproduced");
+            paid=RoundTrip(game.View(0),previous:before);
+            var redirected=Actor(paid,builder);
+            Require(redirected.Placement && !redirected.RouteHeld &&
+                !RidgeFleet.Obstructs(blocking.X,blocking.Y,redirected.TargetX,redirected.TargetY,redirected.TargetX,redirected.TargetY,gap) &&
+                paid.Stock==before.Stock-rules.Price(Hull.Workshop),"Missing alternate approach or workshop payment");
+            paidTick=game.Tick;
+            Scenario.Until(game,600+walk,()=>game.View(0).Units.Exists(u=>u.Seat==0 && u.Kind==Hull.Workshop && u.BuildTicks==0),"Workshop with an occupied approach");
+            var after=RoundTrip(game.View(0),previous:paid);
+            var site=after.Units.Find(u=>u.Seat==0 && u.Kind==Hull.Workshop)!;
+            parked=Actor(after,guard.Id);
+            Require(site.X==build.X && site.Y==build.Y && after.Stock==paid.Stock &&
+                (parked.X,parked.Y)==(blocking.X,blocking.Y),"Moved the site or parked patrol, or charged twice");
+        }
         var recorded=RecordedMatch.Decode(history.Capture().Encode());
         recorded.Verify();
         var resume=recorded.Fork(paidTick);
         Scenario.Advance(resume,game.Tick-paidTick);
         Require(game.SaveState().AsSpan().SequenceEqual(resume.SaveState()),"Workshop restore drift");
         Scenario.ObserveOutcome("occupied-workshop-approach",new { Patrol=parked.Id, Paid=before.Stock-paid.Stock,
-            Tick=game.Tick });
+            Started=began, Tick=game.Tick });
         Console.WriteLine($"PASS {WireLabel} occupied workshop approach, parked patrol #{guard.Id} and payment, tick {game.Tick}");
     }
 
@@ -515,6 +522,8 @@ internal static partial class NetworkChecks
             int target=game.StageScaleActor(0,Hull.Hall,(site.X,site.Y),site.Heading);
             int at=game.StageScaleActor(0,Hull.Cradle,door);
             int outOfRange=game.StageScaleActor(0,Hull.Cradle,beyond);
+            int began=game.Tick;
+            using var gameplay=Scenario.TimedGameplay(game,"rotated-ramp",casePrefix:"ROLE_SURVEY.RotatedRamp");
             game.Step();
             var own=RoundTrip(game.View(0));
             var rival=RoundTrip(game.View(1));
@@ -540,7 +549,7 @@ internal static partial class NetworkChecks
             Require(fitted && !farFitted,
                 "rotated ramp order and completion disagree");
             Scenario.ObserveOutcome("rotated-ramp",new { Reach=limit, NearDistance=nearDistance, FarDistance=farDistance,
-                Fitted=fitted, FarFitted=farFitted });
+                Fitted=fitted, FarFitted=farFitted, Started=began, Tick=game.Tick });
             Console.WriteLine($"PASS {WireLabel} rotated Hall, registered door, hidden target and one mm beyond reach");
             return;
         }
