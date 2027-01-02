@@ -424,6 +424,9 @@ namespace Crossing
             ChangeCode(pool[0],1);
             ChangeCode(pool[1],ushort.MaxValue);
             RejectRecording(()=>Duel.RestoreState(stale,live.Scale),"private yield with stale amounts");
+            Scenario.ObserveDirectOutcome("SURVEY_STORAGE","PrivateDepositHistory/occupied-sibling",
+                new { Board=host.Code,Draw=live.StartDraw,OriginalTick=live.Tick,SiblingTick=sibling.Tick,
+                    Sites=host.SiteTotal });
             Duel.CheckpointIdentity identity=default;
             Duel.InspectCheckpoint(opening,live.Scale,null,ref identity);
             using var journal=live.Record(1,1,watch:true);
@@ -453,6 +456,8 @@ namespace Crossing
             }
             Require(!held.Layout.HasPrivateDeposits && !held.Layout.Survey.HasPrivateDeposits,
                 "Held seat received private deposits after replay");
+            Scenario.ObserveDirectOutcome("SURVEY_STORAGE","PrivateDepositHistory/watch-recorded-seek",
+                new { Start=match.StartTick,End=match.EndTick,Applied=match.InputCount,RestoredTick=cursor.Game.Tick });
             var folder=Directory.CreateTempSubdirectory("crossing-private-save-");
             try
             {
@@ -472,6 +477,8 @@ namespace Crossing
                 Require(resumed.SaveState().SequenceEqual(solo.SaveState()) &&
                     packet.SequenceEqual(SeatPacket(solo.View(0))),
                     "Stored match changed private host or Solo seat");
+                Scenario.ObserveDirectOutcome("SURVEY_STORAGE","PrivateDepositHistory/solo-library-restore",
+                    new { resumed.Solo,resumed.Tick,resumedView.Seat,Draw=resumed.StartDraw });
             }
             finally { folder.Delete(true); }
             var roster=MatchFixtures.Create(3);

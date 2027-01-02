@@ -2287,8 +2287,11 @@ BROKEN_SUPPLY = "TACTICS.DuelChecks.BrokenSupply"
 OUTPOST_CASE = "OUTPOST.DuelChecks.OutpostChecks"
 SPATIAL_CASE = "SPATIAL_RANGES.SpatialRangeChecks.Run"
 FRONTIER_ROUTES = "FRONTIER.DuelChecks.FrontierRoutes"
+UNTIMED_DIRECT = (SPATIAL_CASE, "ROSTER_SITES.DuelChecks.DeploymentLimits",
+                  "RULE_SITING.DuelChecks.RuleSitingChecks", "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks")
 DIRECT_CONTROLS = {name.partition(".")[0]: name for name in
-                   (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE, SPATIAL_CASE)}
+                   (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE,
+                    "ROSTER_AVAILABILITY.DuelChecks.DeploymentAvailability", *UNTIMED_DIRECT)}
 
 
 def outpost_samples(rows):
@@ -2465,7 +2468,57 @@ def role_arguments():
     } | {FREIGHT_TICKET: landmark, LIFT_TICKET: lift}
 
 
+def siting_arguments():
+    return {
+        "ROSTER_AVAILABILITY.DuelChecks.DeploymentAvailability": {
+            "OpeningFireSeparation": dict(Board=str, SightBoundary=positive_int, Range=positive_int),
+            "CrewStandClearance": dict(Seat=nonnegative_int, Guard=positive_int, Worker=positive_int,
+                                       RequiredGap=positive_int, BlockedBy=positive_int),
+            "CrewCommitClearance": dict(Worker=positive_int, RivalHQ=positive_int, SeatCount=2),
+            "OpeningTravelClearance": dict(Seats=positive_int, Workers=positive_int, Tick=nonnegative_int),
+            "rotated-host-loaded-return": dict(Seat=nonnegative_int, Heading=nonnegative_int, Worker=positive_int,
+                                               Deposit=nonnegative_int, Receiver=positive_int, Delivered=positive_int,
+                                               Started=nonnegative_int, Ended=positive_int),
+            "constrained-roster-ready-and-restore": dict(SeatCount=positive_int, Capacity=positive_int,
+                                                         Tick=nonnegative_int, RestoredTick=nonnegative_int),
+        },
+        "ROSTER_SITES.DuelChecks.DeploymentLimits": {
+            "ProposalPrivacy/paired-rival": dict(Viewer=0, Rival=1, SeatCount=2, Heading=nonnegative_int),
+            "ProposalPrivacy/shared-sight-ally": dict(Viewer=0, Ally=1, SeatCount=4, Heading=nonnegative_int),
+            "DeploymentLimits/live-ffa-audiences": dict(SeatCount=positive_int, Tick=2, ActiveMask=nonnegative_int,
+                                                         Capacity=positive_int),
+        },
+        "RULE_SITING.DuelChecks.RuleSitingChecks": {
+            "paired-foundation-and-field-bridge": dict(Slot=nonnegative_int, Builder=positive_int, SeatCount=2,
+                                                        Tick=nonnegative_int),
+            "lot-cancel-and-private-works": dict(Worker=positive_int, Claims=nonnegative_int, Tick=nonnegative_int),
+            "RuleSitingInvestment": dict(Node=28, Survey=nonnegative_int, Tick=nonnegative_int),
+        },
+        "SITING.DuelChecks.WatchParity": {
+            "OrdinaryRecording/default": dict(FromLobby=False, Faction="FarShore", Board=str, Requested=0,
+                                               Assigned=nonnegative_int, Started=nonnegative_int, Ended=positive_int,
+                                               Decisions=positive_int),
+            "OrdinaryRecording/from-lobby": dict(FromLobby=True, Faction="Custodians", Board=str, Requested=positive_int,
+                                                  Assigned=nonnegative_int, Started=nonnegative_int, Ended=positive_int,
+                                                  Decisions=positive_int),
+            "observer-parity/FarShore-wide": dict(Faction="FarShore", Compact=False, Board=str, WatchTick=positive_int,
+                                                   ReferenceTick=positive_int, PairedReports=positive_int),
+            "observer-parity/Custodians-compact": dict(Faction="Custodians", Compact=True, Board=str, WatchTick=positive_int,
+                                                       ReferenceTick=positive_int, PairedReports=positive_int),
+        },
+        "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks": {
+            "PrivateDepositHistory/occupied-sibling": dict(Board=str, Draw=nonnegative_int, OriginalTick=nonnegative_int,
+                                                            SiblingTick=positive_int, Sites=positive_int),
+            "PrivateDepositHistory/watch-recorded-seek": dict(Start=nonnegative_int, End=positive_int,
+                                                               Applied=nonnegative_int, RestoredTick=positive_int),
+            "PrivateDepositHistory/solo-library-restore": dict(Solo=True, Tick=positive_int, Seat=0, Draw=nonnegative_int),
+        },
+    }
+
+
 def control_intervals(selector, name):
+    if name == "rotated-host-loaded-return" or name.startswith("OrdinaryRecording/"):
+        return (name,)
     if selector == ADMIN_TICKET:
         return () if name in ("RidgeOuterEdits/paired-vs-local", "BuildingLimits", "EstuarySettings") else (name,)
     if selector in (CARE_TICKET, BLOCKADE_TICKET):
@@ -2525,7 +2578,7 @@ def control_members():
             impacts[branch + "/indexed"] = dict(actors, Indexed=True)
     impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
     return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls(),
-            **role_arguments(), **admin_arguments()}
+            **role_arguments(), **admin_arguments(), **siting_arguments()}
 
 
 CONTROL_MEMBERS = control_members()
@@ -2554,7 +2607,7 @@ def verify_control_members(selector, observations, metric):
         name for group in intervals.values() for name in group]
     case = selector.partition(".")[0] if selector in DIRECT_CONTROLS.values() else selector
     reason = f"Missing or substituted control timing for {selector}"
-    if selector == SPATIAL_CASE:
+    if selector in UNTIMED_DIRECT:
         require(metric is None, reason)
     else:
         require(metric and metric.get("Passed") is True and metric.get("CaseId") == case and

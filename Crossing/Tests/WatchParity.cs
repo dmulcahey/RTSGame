@@ -79,6 +79,10 @@ namespace Crossing
                     for (int n = 0; n < 50; n++) Check(speed, 20000);
                 for (int speed = 10; speed <= 80; speed++) Check(speed, 13789);
                 Check(10, 0);
+                string predicate=compact?"observer-parity/Custodians-compact":"observer-parity/FarShore-wide";
+                Scenario.ObserveOutcome(predicate,new { Faction=west.ToString(),Compact=compact,Board=board.Code,
+                    WatchTick=watch.Tick,ReferenceTick=reference.Tick,PairedReports=pairs },
+                    casePrefix:"SITING.DuelChecks.WatchParity");
                 Console.WriteLine($"PASS Observer parity {west} board={board.Code} ticks={watch.Tick} pairedReports={pairs} rates=71");
             }
         }
@@ -232,33 +236,40 @@ namespace Crossing
                 const int rate=RidgeWatch.Minimum*Duel.Rate;
                 long total=(firstMicros+RidgeWatch.MaxGap)*rate;
                 int target=(int)(total/cost);
-                Require(live.Advance(firstMicros)==1 && live.PollLive(RidgeWatch.MaxGap)==0,
-                    "Expected a pending Watch publication.");
-                while(live.Tick<target)
+                const string ticket="SITING.DuelChecks.WatchParity";
+                string predicate=lobby?"OrdinaryRecording/from-lobby":"OrdinaryRecording/default";
+                int began=live.Tick;
+                DuelView displayed;
+                using(Scenario.TimedGameplay(live.WatchFixture,predicate,casePrefix:ticket))
                 {
-                    int before=live.Tick;
-                    int expected=Math.Min(lobby ? 2 : 1,target-before);
-                    live.DrainLive();
-                    total+=rate; // One microsecond for each nonzero publication poll.
-                    Require(live.PollLive(1)==expected && live.Tick==before+expected &&
-                        live.LiveBacklog==(total-live.Tick*cost,live.Tick<target),
-                        "Wrong publication boundary or outstanding Watch credit.");
+                    Require(live.Advance(firstMicros)==1 && live.PollLive(RidgeWatch.MaxGap)==0,
+                        "Expected a pending Watch publication.");
+                    while(live.Tick<target)
+                    {
+                        int before=live.Tick;
+                        int expected=Math.Min(lobby ? 2 : 1,target-before);
+                        live.DrainLive();
+                        total+=rate; // One microsecond for each nonzero publication poll.
+                        Require(live.PollLive(1)==expected && live.Tick==before+expected &&
+                            live.LiveBacklog==(total-live.Tick*cost,live.Tick<target),
+                            "Wrong publication boundary or outstanding Watch credit.");
+                    }
+                    displayed=live.Display(RidgeWatch.All,out var left,out var right);
+                    CheckLedger(displayed,left);
+                    var work=live.DisplayedWorld.Workload;
+                    listening+=work.Projection.ListeningRows;
+                    Require(right.HasValue && displayed.ForestCues.Length==0 &&
+                        work.Surveys==1 && work.Lenses==1 && work.Reports==1 && work.Deferred==0 &&
+                        work.ObserverCandidates==0 && work.ObserverProbes==0 &&
+                        work.ActorVisits>=work.Projection.ListeningRows,
+                        $"Unexpected full ledger lobby={lobby} tick={live.Tick} second={right.HasValue} "+
+                        $"cues={displayed.ForestCues.Length} surveys={work.Surveys} lenses={work.Lenses} "+
+                        $"reports={work.Reports} deferred={work.Deferred} candidates={work.ObserverCandidates} "+
+                        $"probes={work.ObserverProbes} listening={work.Projection.ListeningRows} visits={work.ActorVisits}");
+                    CheckLedger(live.Observe(1),right.GetValueOrDefault());
+                    Require(live.DisplayedWorld.Workload.Deferred==1 && live.DisplayedWorld.Materialized==2,
+                        "First private observer was not prepared on demand");
                 }
-                var displayed=live.Display(RidgeWatch.All,out var left,out var right);
-                CheckLedger(displayed,left);
-                var work=live.DisplayedWorld.Workload;
-                listening+=work.Projection.ListeningRows;
-                Require(right.HasValue && displayed.ForestCues.Length==0 &&
-                    work.Surveys==1 && work.Lenses==1 && work.Reports==1 && work.Deferred==0 &&
-                    work.ObserverCandidates==0 && work.ObserverProbes==0 &&
-                    work.ActorVisits>=work.Projection.ListeningRows,
-                    $"Unexpected full ledger lobby={lobby} tick={live.Tick} second={right.HasValue} "+
-                    $"cues={displayed.ForestCues.Length} surveys={work.Surveys} lenses={work.Lenses} "+
-                    $"reports={work.Reports} deferred={work.Deferred} candidates={work.ObserverCandidates} "+
-                    $"probes={work.ObserverProbes} listening={work.Projection.ListeningRows} visits={work.ActorVisits}");
-                CheckLedger(live.Observe(1),right.GetValueOrDefault());
-                Require(live.DisplayedWorld.Workload.Deferred==1 && live.DisplayedWorld.Materialized==2,
-                    "First private observer was not prepared on demand");
                 var bytes=live.CaptureAfterBatch(owner).Encode();
                 var saved=RecordedMatch.Decode(bytes);
                 var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);
@@ -309,6 +320,9 @@ namespace Crossing
                 var again=live.VerifyOrdinary(saved,board,west,starts,out _,out string retained);
                 Require(retained==full && again.WatchPopulation.Row()==population.Row(),
                     "A rejected edit changed the Watch publication or its measured activity.");
+                Scenario.ObserveOutcome(predicate,new { FromLobby=lobby,Faction=west.ToString(),Board=board.Code,
+                    Requested=requested,Assigned=starts,Started=began,Ended=live.Tick,Decisions=decisions },
+                    casePrefix:ticket);
             }
             Require(listening>0,"Ordinary Watch never exercised the sound ledger alongside Full.");
         }

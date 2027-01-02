@@ -53,6 +53,8 @@ namespace Crossing
                     "Bridge work or its private reservation changed");
             }
             Require(!SubmitSiting(game,RidgeBridgePermit.Place(map,builder,slot,near+1,far+1)),"Reassigned a paid bridge");
+            Scenario.ObserveDirectOutcome("RULE_SITING","paired-foundation-and-field-bridge",
+                new { Slot=slot,Builder=builder,game.SeatCount,game.Tick });
             var lots=LotGame(0,false,3);
             var before=lots.View(0);
             // TravelOrBuild needs a known, reachable premium berth. Keep
@@ -92,6 +94,8 @@ namespace Crossing
             Require(SubmitSiting(lots,new Directive(Maneuver.Stop,id)) &&
                 RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
                 "Cancelled site still reserved");
+            Scenario.ObserveDirectOutcome("RULE_SITING","lot-cancel-and-private-works",
+                new { Worker=id,Claims=claims,lots.Tick });
 
             RuleSitingInvestment();
             Console.WriteLine("PASS direct siting, ordered reservations, private bridge work and campus destinations");
@@ -148,6 +152,8 @@ namespace Crossing
             var works=shop.View(0).HomeWorks;
             Require(works.Phase==SitePhase.Moving && (works.TargetX,works.TargetY)==(x,y),
                 "Campus moved to a different lot");
+            Scenario.ObserveDirectOutcome("RULE_SITING","RuleSitingInvestment",
+                new { Node=node,Survey=report.SurveyTick(node),shop.Tick });
             Console.WriteLine("PASS prime shop siting: absent, occupied and retained survey controls");
         }
     }

@@ -5610,7 +5610,10 @@
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", "FactionCare/Custodians/seat-1", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionCare"],
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", "FactionCare/FarShore/seat-1", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionCare"],
       ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", "FactionBlockade/seat-0", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionBlockade"],
-      ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", "FactionBlockade/seat-1", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionBlockade"]
+      ["case:public/RIDGE_OPENINGS/DuelChecks.FactionOpponent", "FactionBlockade/seat-1", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.FactionBlockade"],
+      ["case:public/ROSTER_AVAILABILITY/DuelChecks.DeploymentAvailability", "rotated-host-loaded-return", "ROSTER_AVAILABILITY.DuelChecks.DeploymentAvailability"],
+      ["case:public/SITING/DuelChecks.WatchParity", "OrdinaryRecording/default", "SITING.DuelChecks.WatchParity"],
+      ["case:public/SITING/DuelChecks.WatchParity", "OrdinaryRecording/from-lobby", "SITING.DuelChecks.WatchParity"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [

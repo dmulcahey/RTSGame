@@ -221,6 +221,7 @@ namespace Crossing
                 }
             }
             Require(accepted==count*deployment.Config.StartingWorkers,"Missing initial workers");
+            Scenario.ObserveOutcome("OpeningTravelClearance",new { Seats=count, Workers=accepted, game.Tick });
         }
 
         // A Watch opening rejected a staged body inside a worker's
@@ -260,6 +261,8 @@ namespace Crossing
                         game.View(seat).Units.Any(c=>c.Id==guard.Id && c.X==x && c.Y==y) &&
                         game.Apply(seat,Ready) && game.Apply(1-seat,Ready) && game.AllActiveSeatsReady,
                         "An exactly clear crew position could not deploy");
+                    Scenario.ObserveOutcome("CrewStandClearance",new { Seat=seat,Guard=guard.Id,Worker=worker.Id,
+                        RequiredGap=gap,BlockedBy=blocker });
                     return;
                 }
             }
@@ -294,6 +297,7 @@ namespace Crossing
                 "A joint clearance conflict leaked early or accepted trapped crew");
             Require(game.Apply(0,Place(worker.X,worker.Y)) && game.Apply(1,Ready) && game.Apply(0,Ready) && game.AllActiveSeatsReady,
                 "Restored crew position failed to commit");
+            Scenario.ObserveOutcome("CrewCommitClearance",new { Worker=worker.Id,RivalHQ=hq.Id,game.SeatCount });
         }
 
         // Verify the measured arrangement rather than the order in which
@@ -419,6 +423,7 @@ namespace Crossing
                     !RidgeDeployment.InOpeningRange(rules,Hull.Base,body,Hull.Worker,outside),
                     "The hostile opening test missed the configured edge of a rotated HQ");
             }
+            Scenario.ObserveOutcome("OpeningFireSeparation",new { Board=map.Code,SightBoundary=edgeMm,Range=distance });
         }
 
         // Exercise the production reservation walk independently of terrain.
@@ -460,6 +465,7 @@ namespace Crossing
 
         internal static void DeploymentAvailability()
         {
+            using var timing=Scenario.MeasureTiming("ROSTER_AVAILABILITY");
             OpeningReservations();
             OpeningFireSeparation();
             CrewStandClearance();
@@ -656,27 +662,34 @@ namespace Crossing
             // A rehearsal alone cannot establish a return. Use the last
             // participant's live orders from the rotated host through credit.
             var run=new Duel(host);
-            CommitRoster(run);
-            var opening=run.View(last);
-            Require(opening.HomeWorks.Phase==SitePhase.None,"A paired campus leaked into the roster");
-            var hand=opening.Units.Single(c=>c.Seat==last && c.Kind==Hull.Worker &&
-                (c.X,c.Y)==facing.Crew[facing.Hauler]);
-            Require(run.Apply(last,new Directive(Maneuver.Gather,hand.Id,deposit)),"Rotated opening refused freight");
-            int Journey()
+            const string predicate="rotated-host-loaded-return";
+            int began=run.Tick;
+            using(Scenario.TimedGameplay(run,predicate))
             {
-                var worker=Actor(run,last,hand.Id);
-                return OrderedTravelTicks(run,last,hand.Id,(worker.TargetX,worker.TargetY));
+                CommitRoster(run);
+                var opening=run.View(last);
+                Require(opening.HomeWorks.Phase==SitePhase.None,"A paired campus leaked into the roster");
+                var hand=opening.Units.Single(c=>c.Seat==last && c.Kind==Hull.Worker &&
+                    (c.X,c.Y)==facing.Crew[facing.Hauler]);
+                Require(run.Apply(last,new Directive(Maneuver.Gather,hand.Id,deposit)),"Rotated opening refused freight");
+                int Journey()
+                {
+                    var worker=Actor(run,last,hand.Id);
+                    return OrderedTravelTicks(run,last,hand.Id,(worker.TargetX,worker.TargetY));
+                }
+                Until(run,Journey()+10*Duel.Rate,()=>run.HarvestSample(hand.Id).Cargo>0,"Rotated opening failed to load");
+                var load=run.HarvestSample(hand.Id);
+                Require(load.Source==deposit && load.Receiver==facing.Site.Id,"Wrong seam or receiving HQ");
+                Until(run,Journey()+10*Duel.Rate,()=>run.HarvestSample(hand.Id).Cargo==0,"Rotated opening did not return");
+                var credited=run.View(last);
+                var paid=Actor(run,last,hand.Id);
+                Require(credited.Delivered>opening.Delivered && credited.Remaining[deposit]==opening.Remaining[deposit]-load.Cargo &&
+                    facing.Site.Distance(paid.X,paid.Y)<=RidgeSite.Access+1 &&
+                    credited.Layout.Visible(paid.X,paid.Y,facing.Site.X,facing.Site.Y),"No physical return at the rotated HQ");
+                Console.WriteLine($"PASS rotated HQ seat {last} heading {facing.Site.Heading} delivered {credited.Delivered} at tick {run.Tick}, blocked pickup refused");
+                Scenario.ObserveOutcome(predicate,new { Seat=last,facing.Site.Heading,Worker=hand.Id,Deposit=deposit,
+                    Receiver=facing.Site.Id,Delivered=credited.Delivered-opening.Delivered,Started=began,Ended=run.Tick });
             }
-            Until(run,Journey()+10*Duel.Rate,()=>run.HarvestSample(hand.Id).Cargo>0,"Rotated opening failed to load");
-            var load=run.HarvestSample(hand.Id);
-            Require(load.Source==deposit && load.Receiver==facing.Site.Id,"Wrong seam or receiving HQ");
-            Until(run,Journey()+10*Duel.Rate,()=>run.HarvestSample(hand.Id).Cargo==0,"Rotated opening did not return");
-            var credited=run.View(last);
-            var paid=Actor(run,last,hand.Id);
-            Require(credited.Delivered>opening.Delivered && credited.Remaining[deposit]==opening.Remaining[deposit]-load.Cargo &&
-                facing.Site.Distance(paid.X,paid.Y)<=RidgeSite.Access+1 &&
-                credited.Layout.Visible(paid.X,paid.Y,facing.Site.X,facing.Site.Y),"No physical return at the rotated HQ");
-            Console.WriteLine($"PASS rotated HQ seat {last} heading {facing.Site.Heading} delivered {credited.Delivered} at tick {run.Tick}, blocked pickup refused");
             var game=new Duel(admitted);
             for(int i=0;i<count;i++)
             {
@@ -708,6 +721,9 @@ namespace Crossing
                     bytes.SequenceEqual(SeatPacket(restored.View(i))),$"Wrong disclosed sites for {i}");
             }
             Console.WriteLine($"PASS {count} legal starts, all viewers, repeated checkpoint and unavailable final start");
+            Scenario.ObserveOutcome("constrained-roster-ready-and-restore",new { game.SeatCount,full.Capacity,
+                game.Tick,RestoredTick=restored.Tick });
+            timing.Report(true);
         }
     }
 }

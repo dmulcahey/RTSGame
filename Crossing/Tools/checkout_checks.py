@@ -867,7 +867,7 @@ def reviewed_gameplay(catalogue, admissions):
             workspace.require(identity not in observed, f"Duplicate original control for {selector}")
             live = (identity in CONTROL_SPANS[selector] or
                     name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-", "HomePatrol/")) or
-                    name in ("ConcurrentLiftRestoreCheck", "PatrolWatch") or name.startswith("FreightProfiles/"))
+                    name in ("ConcurrentLiftRestoreCheck", "PatrolWatch") or name.startswith(("FreightProfiles/", "observer-parity/")))
             observed[identity] = eligible if live else short
         expected.extend((root, name, selector) for _, name in CONTROL_SPANS[selector])
     original = {(root, name): kind for root, name, kind in additional if (root, name) in observed}

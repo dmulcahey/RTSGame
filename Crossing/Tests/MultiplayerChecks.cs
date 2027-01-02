@@ -338,6 +338,8 @@ namespace Crossing
                 RidgeHomestead.FoundingHQ(pair.View(other),other)?.Heading==rotated &&
                 RidgeHomestead.FoundingHQ(pair.View(viewer),other)==null,
                 "Private rival choice leaked or failed to commit");
+            Scenario.ObserveDirectOutcome("ROSTER_SITES","ProposalPrivacy/paired-rival",
+                new { Viewer=viewer,Rival=other,pair.SeatCount,Heading=rotated });
 
             // In multiplayer compare two legal recorded arrangements
             // differing only in an ally's private HQ and accompanying crew.
@@ -374,6 +376,8 @@ namespace Crossing
             Require(RidgeHomestead.FoundingHQ(distant.View(viewer),other)?.Heading==prior.Heading &&
                 RidgeHomestead.FoundingHQ(adjacent.View(viewer),other)?.Heading==starts[other].Heading,
                 "Shared sight did not activate on commitment");
+            Scenario.ObserveDirectOutcome("ROSTER_SITES","ProposalPrivacy/shared-sight-ally",
+                new { Viewer=viewer,Ally=other,adjacent.SeatCount,Heading=starts[other].Heading });
         }
 
         internal static void DeploymentLimits()
@@ -469,6 +473,8 @@ namespace Crossing
             Duel.CheckOriginTransfer(MatchFixtures.Create(count));
             Duel.CheckOriginTransfer(MatchFixtures.Create(count,teamSize:count/2,sight:true));
             Console.WriteLine($"PASS {count} simultaneous deployment sites, all viewers, rejected invalid roster and 3->5 origin transfer");
+            Scenario.ObserveDirectOutcome("ROSTER_SITES","DeploymentLimits/live-ffa-audiences",
+                new { game.SeatCount,game.Tick,game.ActiveMask,Capacity=exact.Capacity });
         }
 
         internal sealed record DelegatedOrderInputs(int Source,int Target);
