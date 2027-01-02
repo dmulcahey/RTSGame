@@ -4,7 +4,11 @@ Stay on Revision 1. Film work is stopped.
 
 ## Current authority
 
-Before resuming coordinated work, read **Current authority** in the integrator’s verified private Ridge Foundry waves index at `design/review/ridge-foundry/waves/README.md`. During the reset, use the candidate copy identified by the live handoff. The original checkout can still point to earlier instructions. In an isolated copy, use the integrator’s verified instructions for that assignment. Match the scope, source revision, plan and checkpoint to the handoff. If a required input is missing or conflicts, hold the affected action and resolve it with the integrator. Archived boards, interviews and past approvals grant no fresh permission, even under a “Current” or “Active” heading.
+**Reset review hold.** Only assigned review and scoped corrections may proceed. R5.5 is deferred. Keep adoption, dispatch and post-reset gameplay work paused. For code ownership and adverse tests, see [Trace a game rule](README.md#trace-a-game-rule).
+
+Use the integrator’s private handoff root. Check `evidence/resume.json` against the branch, HEAD and SHA-256 of `evidence/entry.json`. Follow the latest hold and the matching `authorityCandidate` in both records. Verify its manifest digest relative to the handoff root. Resolve the index row’s `file` under the declared root and verify its `after` digest before reading **Current authority** there. Follow links by repository path. For each listed destination use the verified manifest copy. Resolve other source links in the pinned checkout. The original `design/review/ridge-foundry/waves/README.md` and ledger can still describe earlier work.
+
+In an isolated copy, use the integrator’s verified scope and instructions for that assignment. If a required input is missing or conflicts, hold the affected action and resolve it with the integrator. Archived boards, interviews and past approvals grant no fresh permission, even under a “Current” or “Active” heading.
 
 Keep real player history, protected originals, rights records, credentials and private QA evidence out of Git and publications. Leave user files and sessions untouched.
 

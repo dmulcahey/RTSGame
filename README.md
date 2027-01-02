@@ -17,6 +17,13 @@ Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. **HQ a
 
 In the current 1v1 rules, losing your last completed HQ, depot or tower eliminates you. A dock or unfinished foundation cannot keep you in play. There is no time limit. For private play, use the same build on both Macs on a trusted local network. See the [player guide](Crossing/README.md) for detailed orders, invitations and controls.
 
+## Trace a game rule
+
+Check the [current scope and review hold](AGENTS.md#current-authority) before coordinated work.
+
+* **Gather and deliver.** In [RidgeStanding.cs](Crossing/Assets/Core/RidgeStanding.cs), `Duel.SupplyKnown` checks what the seat knows and calls `RidgeStanding.WorkerGatherEligibility` for a worker. In [RidgeRules](Crossing/Assets/Core/RidgeRules.cs), `RidgeGather` tries actual pickup approaches. On return the simulation checks the receiving face and [receiver eligibility](Crossing/Assets/Core/RidgeCoastEconomy.cs) before `DeliverSeam` credits stock. [Knowledge tests](Crossing/Tests/ResourceKnowledgeChecks.cs) distinguish hidden from exhausted deposits. [Access tests](Crossing/Tests/DepositAccessChecks.cs) check reversible frontage and reject off-chart placement.
+* **Replay and retry.** [MatchChainPlayback](Crossing/Assets/Core/MatchChain.cs) resolves the segment and local cursor from the tick and applied input count. [ReviewReader and MatchCursor](Crossing/Assets/Core/MatchPlayback.cs) seek and advance the replay. A failed advance invalidates the position even if both counters match on retry. [Chain tests](Crossing/Tests/RecordingChainChecks.cs) reject a foreign segment and an invalid cursor. [Watch tests](Crossing/Tests/ReplayWatchChecks.cs) reject a foreign cursor. [Host tests](Crossing/Tests/SaveHostChecks.cs) check the restored game and a refused settings change.
+
 ## Build on macOS
 
 For coordinated development, check the [project rules and scope](AGENTS.md#current-authority) before using these workflows. A build request alone grants no permission to install tools or replace the game.
