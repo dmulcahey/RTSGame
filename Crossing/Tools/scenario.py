@@ -1554,7 +1554,7 @@ def comparison_inputs(args):
         raise ValueError("Unknown saved situation case")
     selected = {key: catalogue[key]}
     return {source: seal, **{file: digest(file) for file in situation_files(selected)},
-            **{file: digest(file) for file in scenario_sources(catalogue[key])}}
+            **{file: digest(file) for file in scenario_sources((key, *catalogue[key]))}}
 
 
 def capture_destination(output, *, resume=False):
@@ -1587,7 +1587,7 @@ def capture_case_inputs(key):
         (existing if fixture.exists() else missing).append(recipe)
     if not missing:
         raise ValueError("A capture must not replace or redraw an existing fixture")
-    runtime = {source: seal, **{file: digest(file) for file in scenario_sources(recipes)},
+    runtime = {source: seal, **{file: digest(file) for file in scenario_sources((key, *recipes))},
                **{file: digest(file) for file in situation_files({key: existing})}}
     return tuple(missing), runtime
 
@@ -2213,7 +2213,7 @@ def observed_qualification_inputs(args):
             check_observed_cut(marker,world,meta,data,declared,earlier)
         if not recipes or set(recipes)!=set(catalogue[key]):raise ValueError("Incomplete exact restored marker owner binding")
         runtime={source:digest(source),**{p:digest(p) for p in situation_files({key:recipes})},
-                 **{p:digest(p) for p in scenario_sources(catalogue[key])}}
+                 **{p:digest(p) for p in scenario_sources((key, *catalogue[key]))}}
         rows.append((key,runtime,recipes,cuts,original,False))
     return rows,output,witnesses,projections_by_case
 
@@ -2257,7 +2257,7 @@ def qualification_rows(original,keys,catalogue):
         if not set(recipes)<=set(available) or not red and len(available)!=len(catalogue[key]):
             raise ValueError("Original and retired preparation membership differs")
         runtime={source:digest(source),**{p:digest(p) for p in situation_files({key:available})},
-                 **{p:digest(p) for p in scenario_sources(catalogue[key])}}
+                 **{p:digest(p) for p in scenario_sources((key, *catalogue[key]))}}
         for id in recipes:
             source_cut=cuts/id
             require_case_directory(source_cut)

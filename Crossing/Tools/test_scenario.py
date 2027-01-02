@@ -675,6 +675,26 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "replace or redraw"):
                 scenario.capture_case_inputs("M.B")
 
+    def test_capture_and_compare_include_exact_case_owned_inputs(self):
+        catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"]})
+        self.scenario_sources({"M.A": {"owned": ["deposits.json"]}, "M.B": {"other": ["deposits.json"]}})
+        owned = self.root / "Tests/Fixtures/Scenarios/owned"
+        owned.mkdir(parents=True)
+        deposit_file = owned / "deposits.json"
+        with patch.object(scenario, "PROJECT", self.root):
+            with self.assertRaisesRegex(ValueError, "author source"):
+                scenario.capture_case_inputs("M.A")
+            deposit_file.write_bytes(b"occupied deposit rows")
+            ids, runtime = scenario.capture_case_inputs("M.A")
+            self.assertEqual(ids, ("alpha",))
+            self.assertEqual(set(runtime), {deposit_file, catalogue})
+            recipe = self.situation_bundle(catalogue, "alpha")
+            compare = scenario.comparison_inputs(["fixture", "compare", "M.A"])
+            self.assertEqual(set(compare), {deposit_file, catalogue, *recipe.iterdir()})
+            deposit_file.unlink()
+            with self.assertRaisesRegex(ValueError, "author source"):
+                scenario.comparison_inputs(["fixture", "compare", "M.A"])
+
     def test_saved_capture_group_exact_membership_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["beta"], "M.Alias": ["alpha"]})
         self.scenario_sources({})
