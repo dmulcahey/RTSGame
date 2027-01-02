@@ -604,13 +604,33 @@ namespace Crossing
                     throw new InvalidDataException("Lost recording retained live capture access.");
                 // The native player and the managed host use the same archive
                 // format. Exercise the menu writer independently of a capture.
-                var solo=new Duel(Arena.Ridge,side,player.Observe(0).FactionOf(1),RidgeConfig.Standard,
-                    solo:true,survey:board,deployments:starts);
-                using var history=solo.Record(watch:true);
-                var ready=new Directive(Maneuver.Commit,1);
-                if(!solo.Apply(0,ready) || !solo.Apply(1,ready)) throw new InvalidDataException("Solo deployment failed.");
-                solo.Step();
-                var saved=history.Capture();
+                // Field pressure replaces the menu solo with a host-equivalent
+                // control on the verified recording's own opening. Verify that
+                // one source and its control before the library changes.
+                RecordedMatch? pressure=null;
+                string digest="";
+                if (Setting("VERIFY_FIELD_ORDERS")=="1" &&
+                    Environment.GetEnvironmentVariable("CROSSING_WATCH_FIELD_PRESSURE") is string pressurePath)
+                {
+                    var bytes=File.ReadAllBytes(pressurePath);
+                    digest=WatchDigest(bytes);
+                    if (digest!=Setting("FIELD_PRESSURE_SHA256")) throw new InvalidDataException("Changed pressure recording.");
+                    pressure=RecordedMatch.Decode(bytes);
+                    pressure.Verify();
+                }
+                RecordedMatch saved;
+                if (pressure!=null)
+                    saved=pressure.PressureControl(board,side,RidgeConfig.Standard,starts);
+                else
+                {
+                    var solo=new Duel(Arena.Ridge,side,player.Observe(0).FactionOf(1),RidgeConfig.Standard,
+                        solo:true,survey:board,deployments:starts);
+                    using var history=solo.Record(watch:true);
+                    var ready=new Directive(Maneuver.Commit,1);
+                    if(!solo.Apply(0,ready) || !solo.Apply(1,ready)) throw new InvalidDataException("Solo deployment failed.");
+                    solo.Step();
+                    saved=history.Capture();
+                }
                 var entry=library.Store("Ridge · private save",saved);
                 var loaded=library.Read(entry.Id);
                 loaded.Verify();
@@ -618,9 +638,11 @@ namespace Crossing
                 if(!row.CanResume || row.Id!=entry.Id || row.Title!=entry.Title ||
                     loaded.FinalFingerprint!=saved.FinalFingerprint)
                     throw new InvalidDataException("Private library round trip changed the solo position.");
+                if (pressure!=null && !loaded.Encode().AsSpan().SequenceEqual(saved.Encode()))
+                    throw new InvalidDataException("Private library round trip changed the pressure control.");
                 Debug.Log($"Private solo save verified id={entry.Id} tick={loaded.EndTick}");
                 Leave();
-                foreach (var frame in VerifyFieldOrder(entry,loaded,render)) yield return frame;
+                foreach (var frame in VerifyFieldOrder(entry,loaded,render,pressure,digest)) yield return frame;
             }
             finally
             {
@@ -633,7 +655,8 @@ namespace Crossing
 
         // The host resumes the IL2CPP save over the normal private pipe. Only
         // the mouse is virtual. The player has to read the resulting host save.
-        private IEnumerable VerifyFieldOrder(MatchEntry opening,RecordedMatch prior,Action render)
+        private IEnumerable VerifyFieldOrder(MatchEntry opening,RecordedMatch prior,Action render,
+            RecordedMatch? archive,string digest)
         {
             var project=new FileInfo(Environment.GetCommandLineArgs()[0]).Directory!.Parent!.Parent!.Parent!.Parent!;
             var helper=Path.Combine(project.FullName,"Host","CrossingServer");
@@ -643,13 +666,8 @@ namespace Crossing
             foreach (var frame in FieldTrial(opening,prior,render,helper,binary,measure,false)) yield return frame;
             if (measure)
                 foreach (var frame in FieldTrial(opening,prior,render,helper,binary,true,true)) yield return frame;
-            if (measure && Environment.GetEnvironmentVariable("CROSSING_WATCH_FIELD_PRESSURE") is string path)
+            if (measure && archive!=null)
             {
-                var bytes=File.ReadAllBytes(path);
-                string digest=WatchDigest(bytes);
-                if (digest!=Setting("FIELD_PRESSURE_SHA256")) throw new InvalidDataException("Changed pressure recording.");
-                var archive=RecordedMatch.Decode(bytes);
-                archive.Verify();
                 var pressure=library!.Store("Field pressure",archive);
                 if (!pressure.CanResume || pressure.Board!=opening.Board || pressure.West!=opening.West ||
                     pressure.EndTick<=opening.EndTick || pressure.SeatCount!=opening.SeatCount)

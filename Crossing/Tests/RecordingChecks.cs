@@ -808,6 +808,7 @@ namespace Crossing
             mid.Verify();
             Require(mid.Input(0).Order.Action == Maneuver.Step &&
                 mid.FinalFingerprint == continued.Window(127, 127).FinalFingerprint, "Held step cut out of clip");
+            PressureOpening();
             var a = continued.Fork(122);
             try { a.Continue(saved); throw new Exception("Accepted an unrelated recording"); }
             catch (InvalidDataException) { }
@@ -825,6 +826,8 @@ namespace Crossing
             watch.Staged();
             var staged = RecordedMatch.Read(watch.Capture().Encode());
             staged.Verify();
+            RejectRecording(() => staged.PressureControl(RidgeMap.Reference, Side.Custodians, RidgeConfig.Standard, 0),
+                "staged field pressure source");
             var fork = staged.Fork(71);
             using var replay = fork.Record();
             var copy = replay.Capture();
@@ -834,6 +837,111 @@ namespace Crossing
             try { staged.Practice(70); throw new Exception("Accepted fixture as practice"); }
             catch (InvalidDataException) { }
             Console.WriteLine("PASS save continuation, pending step, recorded window, sealed prefix, practice and fixture isolation");
+        }
+
+        // A fresh menu solo on the same public seed redraws private deposits.
+        // Field pressure reproduces the production host opening on the played
+        // deposits: no Watch audience, West player commit, East controller.
+        private static void PressureOpening()
+        {
+            var rules = RidgeConfig.Standard;
+            int seed = ScenarioRules.DefaultSeed;
+            var survey = RidgeMap.Generate(seed, coverCount:rules.CoverCount);
+            var played = RecordedMatch.Decode(ScenarioRules.Capture(rules, seed, 0, 2, true).Encode());
+            played.Verify();
+            var evidence = played.Encode();
+            Require(played.InputCount > 2 && played.Inputs[0].Origin == InputOrigin.Player &&
+                played.Inputs[1].Origin == InputOrigin.Controller, "Host opening lost its controller role or later input");
+            static RecordedMatch Stored(RecordedMatch r) => RecordedMatch.Decode(r.Encode());
+            var control = played.PressureControl(survey, Side.Custodians, rules, 0);
+            Require(control.Seed == seed && control.EndTick == 1 && control.InputCount == 2 &&
+                control.Marks[^1].Applied == 2, "Pressure control lost its applied cursor");
+            Require(played.Encode().SequenceEqual(evidence), "Pressure check changed the host recording");
+
+            // Independent oracle: the host capture itself, one tick, on the
+            // played opening's rows bound to the same seeded survey.
+            var identity = default(Duel.CheckpointIdentity);
+            played.Marks[0].Inspect(played.Scale, rules, ref identity);
+            var terrain = identity.Terrain!.RestoreOpening(survey);
+            RecordedMatch Host(RidgeMap map, Side west = Side.Custodians, int starts = 0, int ticks = 1) =>
+                Stored(ScenarioRules.Capture(new Duel(Arena.Ridge, west, RidgeSeats.OtherFaction(west), rules, true, map, starts), ticks));
+            Require(terrain.SourceSeed == seed && Host(terrain).Encode().SequenceEqual(control.Encode()),
+                "Pressure control differs from the host capture");
+            played.RequirePressureControl(Stored(control));
+
+            // Each control states its deliberate difference independently,
+            // then the typed refusal must follow.
+            void Declined(RecordedMatch variant, bool sameOpening, string label)
+            {
+                Require(variant.Marks[0].Hash.AsSpan().SequenceEqual(played.Marks[0].Hash) == sameOpening,
+                    "Pressure control precondition: " + label);
+                RejectRecording(() => played.RequirePressureControl(variant), label);
+            }
+            Declined(Host(terrain, west:Side.FarShore), false, "the other West faction");
+            Declined(Host(terrain, starts:1), false, "another start draw");
+            Declined(Host(terrain, ticks:2), true, "a later cursor");
+            // Distinct fixed private rows on the same seeded survey.
+            var rows = new (int Id, int X, int Y)[terrain.SiteTotal];
+            var yields = new ushort[terrain.SiteTotal];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var p = terrain.Site(i);
+                rows[i] = (i, p.X, p.Y);
+                yields[i] = terrain.DepositYield(i);
+            }
+            Require(terrain.SameDeposits(survey.WithDeposits(rows, true, yields)), "Reconstructed pressure deposits");
+            int other = Array.FindIndex(yields, y => y != yields[0]);
+            Require(other > 0, "Pressure deposits need two distinct yields");
+            (yields[0], yields[other]) = (yields[other], yields[0]);
+            var moved = survey.WithDeposits(rows, true, yields);
+            Require(moved.SameSurvey(survey) && !moved.SameDeposits(terrain) && moved.SourceSeed == seed,
+                "Fixed pressure deposits are not distinct on the same survey");
+            Declined(Host(moved), false, "other fixed private deposits");
+            // The former menu writer on the same realized deposits: East as a
+            // direct player commit, with and without the Watch audience.
+            RecordedMatch Menu(bool watch)
+            {
+                var menu = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, solo:true, survey:terrain);
+                using var writer = menu.Record(played.SnapshotEvery, played.FingerprintEvery, watch);
+                var commit = new Directive(Maneuver.Commit, 1);
+                Require(menu.Apply(0, commit) && menu.Apply(1, commit), "Menu opening commits");
+                menu.Step();
+                return Stored(writer.Capture());
+            }
+            var direct = Menu(false);
+            Require(direct.Inputs[1].Origin == InputOrigin.Player, "Menu East commit origin");
+            Declined(direct, true, "an East player commit");
+            Declined(Menu(true), false, "the menu Watch audience");
+            // Deliberately adversarial copies of the valid control.
+            static RecordedMatch Tamper(RecordedMatch r, Func<MatchInput, MatchInput> change)
+            {
+                var copy = Stored(r);
+                copy.Inputs.SetForTest(1, change(copy.Inputs[1]));
+                return copy;
+            }
+            Declined(Tamper(control, e => new MatchInput(e.Tick, 0, e.Order, e.Origin, e.Accepted, e.Data)), true,
+                "the wrong seat");
+            Declined(Tamper(control, e => new MatchInput(e.Tick, e.Seat, e.Order, InputOrigin.Player, e.Accepted, e.Data)), true,
+                "a player in the controller seat");
+            Declined(Tamper(control, e => new MatchInput(e.Tick, e.Seat, e.Order, e.Origin, e.Accepted,
+                e.Data is { Length: > 0 } d ? d.Select((b, k) => k == 0 ? (byte)(b ^ 1) : b).ToArray() : new byte[] { 1 })), true,
+                "altered controller bytes");
+            var end = control.Marks[^1];
+            Declined(new RecordedMatch(control.Inputs, new[] { control.Marks[0],
+                new MatchMark(end.Tick, end.Applied, control.Marks[0].Hash, null) },
+                control.SnapshotEvery, control.FingerprintEvery, control.Seed, scale:control.Scale), true,
+                "a wrong state at the applied cursor");
+            // Factory preconditions, each declined before any control exists.
+            var elsewhere = RidgeMap.Generate(seed + 1, coverCount:rules.CoverCount);
+            Require(elsewhere.SourceSeed != seed, "Other survey control");
+            RejectRecording(() => played.PressureControl(elsewhere, Side.Custodians, rules, 0), "another seeded survey");
+            RejectRecording(() => played.PressureControl(survey, Side.Custodians, Preset((GridField("worksEnabled"), 0)), 0),
+                "other rules");
+            RejectRecording(() => played.PressureControl(survey, Side.FarShore, rules, 0), "another roster");
+            var clip = played.Window(1, played.EndTick);
+            Require(clip.StartTick == 1, "Rebased pressure control");
+            RejectRecording(() => clip.PressureControl(survey, Side.Custodians, rules, 0), "a rebased nonzero start");
+            Console.WriteLine("PASS field pressure host control on realized deposits with seat, origin, deposit and cursor controls");
         }
 
         // Watch compares just this link's commands. The same player may have

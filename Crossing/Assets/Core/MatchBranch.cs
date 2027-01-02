@@ -55,6 +55,71 @@ namespace Crossing
             if (n!=expected.Count) throw new InvalidDataException($"Missing post-restore input {n+1}.");
             return result;
         }
+
+        // Field pressure reopens this host recording's private opening on the
+        // caller's exact seeded public survey, as the production host started
+        // it: no Watch audience, a West player commit, then the computer seat
+        // thinks before the first step. The control is checked before return,
+        // so a mismatch is declined before the caller stores anything.
+        public RecordedMatch PressureControl(RidgeMap survey,Side west,RidgeConfig rules,int starts)
+        {
+            if (Staged || Marks[0].Tick!=0 || Marks[0].Applied!=0 || Seed is not int seed ||
+                survey.SourceSeed!=seed || !ReferenceEquals(survey.Scale,Scale))
+                throw new InvalidDataException("Field pressure needs an unstaged recording from tick 0 on its seeded survey.");
+            var roster=RidgeRoster.Pair(west,RidgeSeats.OtherFaction(west),true);
+            var identity=default(Duel.CheckpointIdentity);
+            Marks[0].Inspect(Scale,rules,ref identity);
+            if (!identity.Roster!.SameAs(roster)) throw new InvalidDataException("Field pressure uses another roster.");
+            // The production origin codec binds the recorded rows to this
+            // survey's own ground, so the live recording keeps its seed.
+            var terrain=identity.Terrain!.RestoreOpening(survey.ForRoster(roster));
+            var solo=new Duel(Arena.Ridge,west,RidgeSeats.OtherFaction(west),rules,solo:true,survey:terrain,deployments:starts);
+            RecordedMatch control;
+            using (var host=solo.Record(SnapshotEvery,FingerprintEvery))
+            {
+                if (!solo.Apply(0,new Directive(Maneuver.Commit,1)))
+                    throw new InvalidDataException("Field pressure West commit was rejected.");
+                solo.ThinkControllers();
+                if (!solo.AllActiveSeatsReady) throw new InvalidDataException("Field pressure controller did not commit.");
+                solo.Step();
+                control=host.Capture();
+            }
+            RequirePressureControl(control);
+            return control;
+        }
+
+        // The control must be exactly this recording's host opening: the same
+        // initial state, the West player and East controller commits at tick 0,
+        // and the same state at the tick 1 cursor after both commits.
+        internal void RequirePressureControl(RecordedMatch control)
+        {
+            var first=control.Marks[0];
+            var recorded=Marks[0];
+            var end=control.Marks[control.Marks.Length-1];
+            if (Seed==null || control.Seed!=Seed || control.Staged || Staged || !ReferenceEquals(control.Scale,Scale) ||
+                control.SnapshotEvery!=SnapshotEvery || control.FingerprintEvery!=FingerprintEvery ||
+                first.Tick!=0 || first.Applied!=0 || recorded.Tick!=0 || recorded.Applied!=0)
+                throw new InvalidDataException("Field pressure must compare seeded played openings from tick 0.");
+            if (first.StateBytes!=recorded.StateBytes || !first.Hash.AsSpan().SequenceEqual(recorded.Hash))
+                throw new InvalidDataException("Field pressure opening state differs from the recording.");
+            if (control.EndTick!=1 || control.InputCount!=2 || end.Tick!=1 || end.Applied!=2 ||
+                EndTick<1 || InputCount<2)
+                throw new InvalidDataException("Field pressure control is not at the tick 1 opening cursor.");
+            for (int i=0;i<2;i++)
+            {
+                var a=control.Inputs[i];
+                var b=Inputs[i];
+                var origin=i==0 ? InputOrigin.Player : InputOrigin.Controller;
+                if (a.Tick!=0 || a.Seat!=i || a.Origin!=origin || !a.Accepted || a.Order.Action!=Maneuver.Commit ||
+                    b.Tick!=a.Tick || b.Seat!=a.Seat || b.Origin!=a.Origin || !b.Accepted || !b.Order.Equals(a.Order) ||
+                    (a.Data==null)!=(b.Data==null) || !a.Data.AsSpan().SequenceEqual(b.Data))
+                    throw new InvalidDataException($"Field pressure opening input {i} differs: control " +
+                        $"{a.Tick}/{a.Seat}/{a.Order.Action}/{a.Origin}/{a.Accepted}, recorded " +
+                        $"{b.Tick}/{b.Seat}/{b.Order.Action}/{b.Origin}/{b.Accepted}.");
+            }
+            if (!MatchRecording.Fingerprint(Open(1,2).Game).AsSpan().SequenceEqual(end.Hash))
+                throw new InvalidDataException("Field pressure state differs at 1/2.");
+        }
 #endif
 
         // Inclusive endpoints. An operation ordinal disambiguates multiple
