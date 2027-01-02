@@ -766,36 +766,55 @@ namespace Crossing
 
         internal static void DestroyedLiftRestoreCheck()
         {
-            var (d,values)=Scenario.Situation.LoadTimeline<DestroyedLiftRestoreCheckOutputs>("landmark-destroyed-lift-restore-check");
+            var (d,values)=Scenario.Situation.LoadTimeline<DestroyedLiftRestoreCheckOutputs>("landmark-destroyed-lift-restore-check",startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions("landmark-destroyed-lift-restore-check");
             var id=values.Id;
             var lot=values.Lot;
-            ProjectOp(d, 0, id, FieldOp.MoveShop, lot);
-            Advance(d, 6);
-            var lifting = Actor(d, 0, id).Detail;
-            Require(lifting.Mode == FieldOp.Pack && lifting.Load == 0 && lifting.Left < lifting.Total &&
-                Actor(d, 0, lot).Detail.Offline, "No unpacked yard under active lift");
+            FieldDetail lifting;
+            Duel terminal;
+            using(Scenario.TimedGameplay(d,"DestroyedLiftRestoreCheck/ordinary"))
+            {
+                ProjectOp(d, 0, id, FieldOp.MoveShop, lot);
+                Advance(d, 6);
+                lifting = Actor(d, 0, id).Detail;
+                Require(lifting.Mode == FieldOp.Pack && lifting.Load == 0 && lifting.Left < lifting.Total &&
+                    Actor(d, 0, lot).Detail.Offline, "No unpacked yard under active lift");
 
-            var terminal = Duel.RestoreState(d.SaveState(), d.Scale);
-            d.StageFatalHit(lot);
-            d.Step();
-            Require(d.Winner == RidgeOutcome.Playing && Actor(d, 0, id).Detail.Mode == FieldOp.None &&
-                !d.View(0).Units.Any(c => c.Id == lot), "Ordinary settlement retained a destroyed yard lift");
+                using(Scenario.TimingVerification())
+                    terminal = Duel.RestoreState(d.SaveState(), d.Scale);
+                d.StageFatalHit(lot);
+                d.Step();
+                Require(d.Winner == RidgeOutcome.Playing && Actor(d, 0, id).Detail.Mode == FieldOp.None &&
+                    !d.View(0).Units.Any(c => c.Id == lot), "Ordinary settlement retained a destroyed yard lift");
+            }
 
             // Casualties retire both sites before victory can stop Economy.
             // The remaining lift owns a dead, unpacked yard at this cut.
-            terminal.StageFatalHit(lot);
-            terminal.StageFatalHit(Own(terminal, 1, Hull.Base).Id);
-            terminal.Step();
-            Require(terminal.Winner == 0 && !terminal.View(0).Units.Any(c => c.Id == lot) &&
-                !terminal.View(0).Layout.Structures.Any(site => site.Id == lot) &&
-                Actor(terminal, 0, id).Detail.Equals(lifting), "Victory did not freeze the destroyed unpacked lift");
-            var state = terminal.SaveState();
-            var restored = Duel.RestoreState(state, terminal.Scale);
-            restored.Step();
-            Require(restored.Winner == 0 && restored.Tick == terminal.Tick &&
-                Actor(restored, 0, id).Detail.Equals(lifting) && !restored.View(0).Units.Any(c => c.Id == lot) &&
-                state.SequenceEqual(restored.SaveState()), "Restore lost or revived the terminal destroyed yard");
+            using(Scenario.TimedGameplay(terminal,"DestroyedLiftRestoreCheck/terminal"))
+            {
+                terminal.StageFatalHit(lot);
+                terminal.StageFatalHit(Own(terminal, 1, Hull.Base).Id);
+                terminal.Step();
+                Require(terminal.Winner == 0 && !terminal.View(0).Units.Any(c => c.Id == lot) &&
+                    !terminal.View(0).Layout.Structures.Any(site => site.Id == lot) &&
+                    Actor(terminal, 0, id).Detail.Equals(lifting), "Victory did not freeze the destroyed unpacked lift");
+            }
+
+            byte[] state;
+            Duel restored;
+            using(Scenario.TimingVerification())
+            {
+                state = terminal.SaveState();
+                restored = Duel.RestoreState(state, terminal.Scale);
+            }
+            using(Scenario.TimedGameplay(restored,"DestroyedLiftRestoreCheck/held-after-restore"))
+            {
+                restored.Step();
+                Require(restored.Winner == 0 && restored.Tick == terminal.Tick &&
+                    Actor(restored, 0, id).Detail.Equals(lifting) && !restored.View(0).Units.Any(c => c.Id == lot) &&
+                    state.SequenceEqual(restored.SaveState()), "Restore lost or revived the terminal destroyed yard");
+            }
+
             Console.WriteLine("PASS destroyed yard clears during ordinary play and restores at the terminal cut");
         }
 
