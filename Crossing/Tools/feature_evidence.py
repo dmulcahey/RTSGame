@@ -627,7 +627,32 @@ FOCUS_COLLAPSE_ARMS = ("warning", "private-cut", "intact-fork", "independent-rep
 FOCUS_OPPONENT_PLANS = {9: (3, 1, 8), 12: (4, 2, 6)}
 FOCUS_PASSAGE = FOCUS_ENGINEERING_PREFIX + "PassageChecks"
 FOCUS_OPPONENT = FOCUS_ENGINEERING_PREFIX + "OpponentDecisions"
+# Frozen original survey inputs and independent physical inventory. An
+# ineligible field slot is outside the original loop's tested denominator.
+PASSAGE_SURVEYS = (
+    (3, False, "067E32AD4FCDE774", 24, 19, 23, 20),
+    (3, True, "E9BCB9FF56CCB134", 16, 10, 16, 30),
+    (11, False, "C1AD51FE0408E113", 19, 12, 19, 36),
+    (11, True, "2655356ABF284FC9", 18, 17, 18, 30),
+)
+PASSAGE_GEOMETRY = {
+    f"{FOCUS_PASSAGE}.Geometry.{seed}.{'Compact' if compact else 'Wide'}.{first}":
+    (seed, compact, stamp, first, min(total, first + 8))
+    for seed, compact, stamp, total, _, _, _ in PASSAGE_SURVEYS
+    for first in range(0, total, 8)
+}
+PASSAGE_COVERAGE = FOCUS_PASSAGE + ".Coverage"
+PASSAGE_GAMEPLAY = {
+    FOCUS_PASSAGE + ".Threat": tuple(f"PassageChecks/threat-alternate/seat-{seat}" for seat in (0, 1)),
+    FOCUS_PASSAGE + ".Hidden": tuple(f"PassageChecks/hidden-closure/seat-{seat}" for seat in (0, 1)),
+    **{f"{FOCUS_PASSAGE}.Recovery.{seat}":
+       tuple(f"PassageChecks/paid-return-{mode}/seat-{seat}" for mode in ("false", "true"))
+       for seat in (0, 1)},
+}
+PASSAGE_TICKETS = set(PASSAGE_GEOMETRY) | {PASSAGE_COVERAGE} | set(PASSAGE_GAMEPLAY)
+
 FOCUS_ENGINEERING_OUTCOMES = {
+    **PASSAGE_GAMEPLAY,
     FOCUS_OPPONENT: tuple(f"OpponentDecisions/{name}/seat-{seat}" for seat in (0, 1)
                           for name in (*(f"force-{force}-style-{style}" for force in FOCUS_OPPONENT_PLANS
                                          for style in range(3)), "hidden-start-twin", "same-vs-distinct-observers",
@@ -636,16 +661,13 @@ FOCUS_ENGINEERING_OUTCOMES = {
     FOCUS_ENGINEERING_PREFIX + "EngineeringChecks": (
         "EngineeringChecks/CommissionReach-true", "EngineeringChecks/CommissionReach-false",
         "EngineeringChecks/SurveyedDeckWork", FOCUS_COLLAPSE),
-    FOCUS_PASSAGE: tuple(f"PassageChecks/{name}/seat-{seat}"
-                         for name in ("threat-alternate", "hidden-closure") for seat in (0, 1))
-                   + tuple(f"PassageChecks/paid-return-{mode}/seat-{seat}" for seat in (0, 1)
-                           for mode in ("false", "true")),
     FOCUS_ENGINEERING_PREFIX + "MixedPassage": tuple(f"MixedPassage/fog-{mode}/seat-{seat}"
                                                     for seat in (0, 1) for mode in ("off", "on")),
 }
 FOCUS_ENGINEERING_COUPLED = {
     FOCUS_OPPONENT: FOCUS_ENGINEERING_OUTCOMES[FOCUS_OPPONENT],
-    FOCUS_PASSAGE: tuple(name for name in FOCUS_ENGINEERING_OUTCOMES[FOCUS_PASSAGE] if "/paid-return-true/" not in name),
+    **{selector: tuple(name for name in names if "/paid-return-true/" not in name)
+       for selector, names in PASSAGE_GAMEPLAY.items()},
 }
 FOCUS_ENGINEERING_SPANS = {
     selector: {(FOCUS_GAMEPLAY_ROOT, name): tuple(f"{name}/{arm}" for arm in FOCUS_COLLAPSE_ARMS)
@@ -839,6 +861,8 @@ def verify_estuary_outcomes(selector, observations, result):
 
 
 def observed_case(selector):
+    if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
+        return True
     if selector in CONTROL_MEMBERS and selector not in DIRECT_CONTROLS.values():
         return True
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
@@ -859,6 +883,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
+        return verify_passage_geometry(selector, observations, result)
     if selector in CONTROL_MEMBERS:
         return verify_control_members(selector, observations, result)
     if selector in TACTICAL_DETAIL_OUTCOMES:
@@ -2179,14 +2205,55 @@ def verify_opponent_plan(row, name, arm, seat):
         verify_probe_facts(row, name, Seat=seat, Home=4, Yard=0)
 
 
+def verify_passage_geometry(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True
+            and result.get("Complete") is False and result.get("Reason") == "no-gameplay-boundary"
+            and all(type(result.get(key)) is int and result[key] == 0 for key in ("SpanCount", "LiveTicks", "LiveUs"))
+            and not result.get("Spans"), f"Missing or incorrectly timed original check for {selector}")
+    if selector == PASSAGE_COVERAGE:
+        probe_observations(observations, selector)
+        return {}
+    row, = probe_observations(observations, selector, "PassageGeometry")
+    seed, compact, stamp, first, end = PASSAGE_GEOMETRY[selector]
+    verify_probe_facts(row, selector, Seed=seed, Compact=compact, Survey=stamp,
+                       First=first, End=end, Spans=list, Tested=nonnegative_int, SkewArms=nonnegative_int,
+                       Footing=seed == 3 and not compact and first <= 19 < end, Incomplete=list)
+    for field in ("Spans", "Incomplete"):
+        values = row[field]
+        require(all(type(i) is int and first <= i < end for i in values)
+                and values == sorted(set(values)), f"Missing, repeated or foreign {field} for {selector}")
+    require(row["Tested"] == len(row["Spans"]) and set(row["Incomplete"]) <= set(row["Spans"])
+            and row["SkewArms"] <= 2 * row["Tested"] and row["SkewArms"] % 2 == 0,
+            f"Missing or substituted geometry predicates for {selector}")
+    # The executable checks local closure for every tested index. A bounded
+    # whole-route search can stay incomplete even with a proven local closure.
+    return dict(passageGeometry=row)
+
+
+def verify_passage_corpus(jobs, geometry):
+    owner = FOCUS_PASSAGE.split(".", 1)[1]
+    prefix = FOCUS_PASSAGE + "."
+    selected = [job for job in jobs if job["key"].startswith(prefix) or job.get("owner") == owner]
+    require(len(selected) == len(PASSAGE_TICKETS) and {job["key"] for job in selected} == PASSAGE_TICKETS
+            and all(job.get("owner") == owner for job in selected)
+            and geometry.keys() == PASSAGE_GEOMETRY.keys(),
+            "Missing, repeated or substituted original passage case")
+    for seed, compact, stamp, total, public, tested, skew in PASSAGE_SURVEYS:
+        rows = [row for row in geometry.values() if row["Survey"] == stamp]
+        included = [i for row in rows for i in row["Spans"]]
+        require(len(included) == len(set(included)) == tested
+                and set(range(public)) <= set(included) <= set(range(total))
+                and sum(row["SkewArms"] for row in rows) == skew
+                and sum(row["Footing"] for row in rows) == (seed == 3 and not compact),
+                f"Missing, repeated or substituted physical passage assertions on {stamp}")
+
+
 def verify_focus_passage(row, name, arm, seat):
     if arm == "hidden-closure":
         verify_probe_facts(row, name, Seat=seat, Span=nonnegative_int, Physical=False, Advertised=True,
                            SamePath=True, Scout=positive_int, OwnerOpen=False, PeerOpen=True)
     elif arm == "threat-alternate":
-        verify_probe_facts(row, name, Seat=seat, Entry=nonnegative_int, Backup=nonnegative_int, Hazard=nonnegative_int,
-                           Held=True, Resumed=True)
-        require(len({row["Entry"], row["Backup"], row["Hazard"]}) == 3, f"Substituted passage for {name}")
+        verify_probe_facts(row, name, Seat=seat, Entry=28, Backup=27, Hazard=10, Held=True, Resumed=True)
     elif arm == "paid-return-false":
         verify_probe_facts(row, name, Seat=seat, Span=nonnegative_int, Cargo=7, Held=True, Reason="Unsafe", Unpaid=True)
     else:

@@ -137,62 +137,51 @@ namespace Crossing
             return false;
         }
 
-        internal (int Entry,int Backup,int Hazard)? PassageThreatSites(int seat)
+        internal bool PassageThreatOpportunity(int seat,int entry,int backup,int hazard)
         {
             const Hull hull=Hull.Patrol;
             var ground=TravelFor(seat);
+            bool Eligible(int i)=>i>=0 && i<ground.SpanCount &&
+                (ground.PublicSpan(i) || ground.CanBridge(i,ground.SpanNearY(i),ground.SpanFarY(i)));
+            bool Independent(int a,int b)=>a!=b &&
+                !ground.DecksOverlap(a,ground.SpanNearY(a),ground.SpanFarY(a),
+                    b,ground.SpanNearY(b),ground.SpanFarY(b));
+            if(!Eligible(entry) || !Eligible(backup) || !Eligible(hazard) ||
+                !Independent(entry,backup) || !Independent(entry,hazard) || !Independent(backup,hazard))
+                return false;
+
             var closed=ground.WithPassages(default);
-            int reach=Config.Reach(hull)+RidgeBody.Bound(hull,Scale);
-            var eligible=Enumerable.Range(0,ground.SpanCount).Where(i=>ground.PublicSpan(i) ||
-                ground.CanBridge(i,ground.SpanNearY(i),ground.SpanFarY(i))).ToArray();
             RidgeMap Only(int i)=>ground.PublicSpan(i) ? closed.WithPassages(PassageSet.Only(i)) :
                 closed.WithGround(PassageSet.Only(i),i,closed.SpanNearY(i),closed.ClearedMask,
                     farY:closed.SpanFarY(i));
-            bool Compatible(int a,int b)=>!ground.DecksOverlap(a,ground.SpanNearY(a),ground.SpanFarY(a),
-                b,ground.SpanNearY(b),ground.SpanFarY(b));
-            int entries=0,dry=0,incomplete=0,isolated=0,backups=0,threats=0;
-            foreach(int entry in eligible)
+            var from=ground.Approach(entry,seat);
+            var to=ground.Approach(entry,1-seat);
+            if(!OpenProjectStand(hull,from.X,from.Y) || !OpenProjectStand(hull,to.X,to.Y) ||
+                !RidgeConvoy.Clear(Only(entry),hull,from.X,from.Y,to.X,to.Y) ||
+                RidgeConvoy.PlanLeg(this,closed,hull,from.X,from.Y,to.X,to.Y).Resolution!=
+                    Battlefield.RouteResolution.Unreachable)
+                return false;
+
+            var threatened=Only(hazard);
+            var gun=(X:threatened.SpanX(hazard),Y:threatened.SpanY(hazard));
+            if(!RidgeConvoy.Fits(threatened,hull,gun.X,gun.Y) ||
+                FieldRoute(from.X,from.Y,to.X,to.Y,threatened,hull,this) is not { } exposed ||
+                !CrossesDeck(threatened,hazard,from.X,from.Y,exposed))
+                return false;
+
+            var safe=Only(backup);
+            if(FieldRoute(from.X,from.Y,to.X,to.Y,safe,hull,this) is not { } route ||
+                !CrossesDeck(safe,backup,from.X,from.Y,route))
+                return false;
+            int reach=Config.Reach(hull)+RidgeBody.Bound(hull,Scale);
+            var start=from;
+            foreach(var end in route)
             {
-                var from=ground.Approach(entry,seat);
-                var to=ground.Approach(entry,1-seat);
-                if(!OpenProjectStand(hull,from.X,from.Y) || !OpenProjectStand(hull,to.X,to.Y) ||
-                    !RidgeConvoy.Clear(Only(entry),hull,from.X,from.Y,to.X,to.Y)) continue;
-                entries++;
-                var without=RidgeConvoy.PlanLeg(this,closed,hull,from.X,from.Y,to.X,to.Y).Resolution;
-                if(without==Battlefield.RouteResolution.Found) { dry++;continue; }
-                if(without==Battlefield.RouteResolution.Incomplete) { incomplete++;continue; }
-                isolated++;
-                var alternatives=new List<(int Span,(int X,int Y) Centre,bool CanStand,Stack<(int X,int Y)> Route)>();
-                foreach(int i in eligible.Where(i=>i!=entry && Compatible(entry,i)).OrderBy(i=>
-                    Battlefield.Length(ground.SpanX(i)-ground.SpanX(entry),ground.SpanY(i)-ground.SpanY(entry))))
-                {
-                    var map=Only(i);
-                    var path=FieldRoute(from.X,from.Y,to.X,to.Y,map,hull,this);
-                    if(path==null || !CrossesDeck(map,i,from.X,from.Y,path)) continue;
-                    var p=(X:map.SpanX(i),Y:map.SpanY(i));
-                    alternatives.Add((i,p,RidgeConvoy.Fits(map,hull,p.X,p.Y),path));
-                }
-                backups+=alternatives.Count;
-                threats+=alternatives.Count(row=>row.CanStand);
-                foreach(var backup in alternatives)
-                foreach(var hazard in alternatives)
-                {
-                    if(backup.Span==hazard.Span || !hazard.CanStand || !Compatible(backup.Span,hazard.Span)) continue;
-                    var start=from;
-                    bool Separate((int X,int Y) end)
-                    {
-                        bool clear=RidgeFleet.SegmentDistanceSquared(hazard.Centre.X,hazard.Centre.Y,
-                            start.X,start.Y,end.X,end.Y)>(long)reach*reach;
-                        start=end;
-                        return clear;
-                    }
-                    if(backup.Route.All(Separate)) return (entry,backup.Span,hazard.Span);
-                }
+                if(RidgeFleet.SegmentDistanceSquared(gun.X,gun.Y,start.X,start.Y,end.X,end.Y)<=
+                    (long)reach*reach) return false;
+                start=end;
             }
-            Console.WriteLine($"No isolated passage triplet seat={seat} survey={ground.Code} " +
-                $"eligible={eligible.Length} fitted={entries} dry={dry} incomplete={incomplete} " +
-                $"isolated={isolated} alternatives={backups} hostileStands={threats}");
-            return null;
+            return true;
         }
 
         internal void PassageThreat(int seat,int entry,int backup,int hazard)
@@ -482,149 +471,244 @@ namespace Crossing
                 $"span={hidden} openings={opened} unseen={unseen} incomplete={incomplete}");
         }
 
-        private static void PassageChecks()
+        // These are the exact original seed/width domains, in order. Slices
+        // partition all span indices; each worker uses the original field-fit
+        // filter against its private production survey.
+        private static class PassageGeometryPlan
+        {
+            internal const int Width=8;
+            internal static readonly (int Seed,bool Compact,ulong Stamp,int Spans,int FirstField)[] Surveys=
+            {
+                (3,false,0x067E32AD4FCDE774UL,24,19),
+                (3,true,0xE9BCB9FF56CCB134UL,16,10),
+                (11,false,0xC1AD51FE0408E113UL,19,12),
+                (11,true,0x2655356ABF284FC9UL,18,17)
+            };
+            internal static readonly (int Domain,int First,int End)[] Slices=Surveys
+                .SelectMany((survey,domain)=>Enumerable.Range(0,(survey.Spans+Width-1)/Width)
+                    .Select(slice=>(domain,slice*Width,Math.Min(survey.Spans,(slice+1)*Width)))).ToArray();
+
+            internal static bool Covers(IEnumerable<(int Domain,int First,int End)> slices)
+            {
+                var next=new int[Surveys.Length];
+                foreach(var (domain,first,end) in slices)
+                {
+                    if((uint)domain>=Surveys.Length || first!=next[domain] || end<=first ||
+                        end>Surveys[domain].Spans) return false;
+                    next[domain]=end;
+                }
+                return next.Select((count,domain)=>count==Surveys[domain].Spans).All(complete=>complete);
+            }
+        }
+
+        internal static IEnumerable<Checks.Family> PassageFamilies()
+        {
+            const string prefix="DuelChecks.PassageChecks.";
+            yield return Checks.Family.Probe(PassageThreatPair,prefix+"Threat");
+            yield return Checks.Family.Probe(PassageHiddenPair,prefix+"Hidden");
+            yield return Checks.Family.Probe(PassageGeometryCoverage,prefix+"Coverage");
+            foreach(var slice in PassageGeometryPlan.Slices)
+            {
+                var (domain,first,end)=slice;
+                var plan=PassageGeometryPlan.Surveys[domain];
+                yield return Checks.Family.Probe(()=>PassageGeometry(domain,first,end),
+                    prefix+$"Geometry.{plan.Seed}.{(plan.Compact?"Compact":"Wide")}.{first}");
+            }
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                int owner=seat;
+                yield return Checks.Family.Probe(()=>PassageRecovery(owner),prefix+$"Recovery.{owner}");
+            }
+        }
+
+        private static void PassageThreatPair()
         {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++) PassageThreatChecks(seat);
+        }
+
+        private static void PassageHiddenPair()
+        {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++) HiddenPassage(seat);
+        }
+
+        private static void PassageGeometryCoverage()
+        {
             foreach(int i in new[]{-1,0,RidgeMap.MaxPassages-1,RidgeMap.MaxPassages})
                 Require(RidgeStanding.Valid(Maneuver.SiteBridge,1,i,0)==(i>=0 && i<RidgeMap.MaxPassages),
                     "Site command index bounds");
+            var shards=PassageGeometryPlan.Slices;
+            Require(PassageGeometryPlan.Covers(shards) &&
+                !PassageGeometryPlan.Covers(shards.Skip(1)) &&
+                !PassageGeometryPlan.Covers(shards.Prepend(shards[0])),
+                "Missing or overlapping original passage geometry");
+        }
+
+        internal static void PassageChecks()
+        {
+            PassageThreatPair();
+            PassageHiddenPair();
+            PassageGeometryCoverage();
             int tested=0,skewArms=0;
             bool testedFootings=false;
-            foreach(int seed in new[]{3,11})
-            foreach(bool compact in new[]{false,true})
+            foreach(var (domain,first,end) in PassageGeometryPlan.Slices)
             {
-                var survey=RidgeMap.Generate(seed,compact,RidgeConfig.Standard.CoverCount).ForDeployment();
-                if(seed==3 && !compact) BreachGeometry(survey);
-                Require(survey.OpenMask==survey.PublicMask && survey.BuiltMask==survey.PublicMask &&
-                    survey.Spans.Length==survey.PublicCount+survey.FieldCount,"Invented starting crossing");
-                Require(!RidgeBridgePermit.Shape(survey,new Directive(Maneuver.Engineer,1,survey.SpanCount)),
-                    "Permit accepted a missing span");
-                for(int i=0;i<survey.SpanCount;i++)
-                {
-                    bool field=survey.IsField(i);
-                    var s=survey.Spans[i];
-                    if(field && !survey.CanBridge(i,s.Y,s.TY)) continue;
-                    if(field && !testedFootings)
-                    {
-                        var obstacle=new RidgeSite(73,0,Hull.Tower,survey.SpanX(i),survey.SpanY(i),100,100,0);
-                        Require(survey.BridgeCoordinate(i,s.Y,s.TY) &&
-                            !survey.BridgeCoordinate(i,s.Y,int.MaxValue) &&
-                            !survey.WithSites(new[]{obstacle}).CanBridge(i,s.Y,s.TY),
-                            "A long enough reach ignored an unsupported or occupied position");
-                        testedFootings=true;
-                    }
-                    var fitted=field ? survey.WithGround(survey.OpenMask.With(i),i,s.Y,survey.ClearedMask,farY:s.TY) :
-                        survey;
-                    int cx=s.X+(s.TX-s.X)/2;
-                    int half=field ? Math.Max(RidgeMap.BreakHalf,(s.TX-s.X)/2-Math.Max(s.HalfWidth,RidgeMap.BridgeHalfWidth)) :
-                        RidgeMap.BreakHalf;
-                    foreach(bool open in new[]{true,false})
-                    {
-                        var map=fitted.WithPassages(open ? fitted.OpenMask : fitted.OpenMask.Without(i));
-                        Require(survey.OpenMask==survey.PublicMask && map.Fingerprint==survey.Fingerprint &&
-                            map.Open(i)==open && map.SpanX(i)==cx && map.BridgeAnchor(i,0)==(s.X,s.Y) &&
-                            map.BridgeAnchor(i,1)==(s.TX,s.TY),"Changing one reach mutated the survey");
-                        var centre=(X:cx,Y:map.SpanY(i));
-                        var a=(X:s.X,Y:s.Y);var b=(X:s.TX,Y:s.TY);
-                        Require(Duel.CrossesDeck(map,i,a.X,a.Y,new[]{centre,b}) &&
-                            !Duel.CrossesDeck(map,i,a.X,a.Y,new[]{centre,a}),"Partial crossing counted as a trip");
-                        if(open)
-                        {
-                            var wrongWidth=new RidgeMap.TidalSpan(map,s.X,s.Y,s.TX,s.TY,s.HalfWidth+1);
-                            Require(map.DeckSection(wrongWidth)<0,"Different steel inherited a surveyed slot");
-                        }
-                        else
-                        {
-                            int arms=0;
-                            foreach(var arm in map.TidalSpans)
-                            {
-                                if(map.DeckSection(arm)!=i) continue;
-                                arms++;
-                                if(s.Y==s.TY) continue;
-                                // For a skew deck a transverse step changes
-                                // X without changing progress down the deck.
-                                bool left=arm.X==s.X;
-                                int tx=left ? arm.TX : arm.X,ty=left ? arm.TY : arm.Y;
-                                foreach(int side in new[]{-1,1})
-                                {
-                                    double lateral=side*arm.HalfWidth/2.0,inward=left ? -100 : 100;
-                                    int x=tx+(int)Math.Round(arm.Cos*inward-arm.Sin*lateral);
-                                    int y=ty+(int)Math.Round(arm.Sin*inward+arm.Cos*lateral);
-                                    Require(arm.Contains(x,y) && !map.OnFailedSection(i,x,y) &&
-                                        map.TidalSupport(x,y,out _),"Surviving angled ramp was counted as a casualty");
-                                }
-                                skewArms++;
-                            }
-                            Require(arms==2,"Broken slot did not resolve to two real arms");
-                        }
-                        foreach(int sign in new[]{-1,1})
-                        {
-                            int edge=cx+sign*half,lip=edge+sign;
-                            int Height(int x)=>s.Y+(int)Math.Round((s.TY-(double)s.Y)*(x-s.X)/(s.TX-s.X));
-                            Require(map.OnFailedSection(i,edge,Height(edge)) &&
-                                !map.OnFailedSection(i,lip,Height(lip)) &&
-                                map.TidalSupport(edge,Height(edge),out _)==open &&
-                                map.TidalSupport(lip,Height(lip),out _),
-                                $"Wrong collapse edge {map.Code} #{i} at {edge}");
-                        }
-                        var route=map.Route(a.X,a.Y,b.X,b.Y);
-                        if(route==null) { Require(!open,"Unsupported open crossing"); continue; }
-                        Require(open || !Duel.CrossesDeck(map,i,a.X,a.Y,route),"Route crossed a missing deck");
-                        var p=a;
-                        foreach(var next in route)
-                        {
-                            Require(map.Clear(p.X,p.Y,next.X,next.Y),"Route crossed closed geometry");
-                            p=next;
-                        }
-                        Require(p==b,"Route stopped short of its landing");
-                    }
-                    tested++;
-                }
+                var checkedSlice=PassageGeometry(domain,first,end);
+                tested+=checkedSlice.Tested;
+                skewArms+=checkedSlice.SkewArms;
+                testedFootings|=checkedSlice.Footing;
             }
             Require(tested>0 && skewArms>0 && testedFootings,"Missing skew passage or footing controls");
-            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
-            {
-                var survey=PassageBoard(m=>m.PublicCount>=2 && FieldSlot(m)>=0,"denial and recovery");
-                // The opposing-lane policy belongs only to fixed pads.
-                int field=FieldSlot(survey);
-                var only=survey.WithGround(PassageSet.Only(field),field,survey.SpanNearY(field),survey.ClearedMask,
-                    farY:survey.SpanFarY(field));
-                var from=only.Approach(field,seat);
-                var to=only.Approach(field,1-seat);
-                var path=Duel.FieldRoute(from.X,from.Y,to.X,to.Y,only);
-                Require(path!=null && path.Any(p=>Math.Abs(p.X-only.SpanX(field))==only.GapHalf(field) &&
-                    Math.Sign(p.Y-only.SpanYAt(field,p.X))==Math.Sign(to.X-from.X)),
-                    $"Fixed receiving convoy lost directional lane for seat {seat}");
-                PaidReturn(seat,false);
-                PaidReturn(seat,true);
-            }
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++) PassageRecovery(seat);
             Console.WriteLine($"PASS {tested} actual passage geometries, private scouting, loaded hold and return");
+        }
+
+        private static (int Tested,int SkewArms,bool Footing) PassageGeometry(int domain,int first,int end)
+        {
+            var plan=PassageGeometryPlan.Surveys[domain];
+            var survey=RidgeMap.Generate(plan.Seed,plan.Compact,RidgeConfig.Standard.CoverCount).ForDeployment();
+            Require(survey.SurveyStamp==plan.Stamp && survey.SpanCount==plan.Spans,
+                $"Passage geometry input changed for {plan.Seed}, compact={plan.Compact}");
+            if(domain==0 && first==0) BreachGeometry(survey);
+            Require(survey.OpenMask==survey.PublicMask && survey.BuiltMask==survey.PublicMask &&
+                survey.Spans.Length==survey.PublicCount+survey.FieldCount,"Invented starting crossing");
+            Require(!RidgeBridgePermit.Shape(survey,new Directive(Maneuver.Engineer,1,survey.SpanCount)),
+                "Permit accepted a missing span");
+            int tested=0,skewArms=0;
+            var included=new List<int>();
+            var incomplete=new List<int>();
+            bool testedFootings=false;
+            for(int i=first;i<end;i++)
+            {
+                bool field=survey.IsField(i);
+                var s=survey.Spans[i];
+                if(field && !survey.CanBridge(i,s.Y,s.TY)) continue;
+                if(domain==0 && i==plan.FirstField)
+                {
+                    var obstacle=new RidgeSite(73,0,Hull.Tower,survey.SpanX(i),survey.SpanY(i),100,100,0);
+                    Require(survey.BridgeCoordinate(i,s.Y,s.TY) &&
+                        !survey.BridgeCoordinate(i,s.Y,int.MaxValue) &&
+                        !survey.WithSites(new[]{obstacle}).CanBridge(i,s.Y,s.TY),
+                        "A long enough reach ignored an unsupported or occupied position");
+                    testedFootings=true;
+                }
+                var fitted=field ? survey.WithGround(survey.OpenMask.With(i),i,s.Y,survey.ClearedMask,farY:s.TY) :
+                    survey;
+                int cx=s.X+(s.TX-s.X)/2;
+                int half=field ? Math.Max(RidgeMap.BreakHalf,(s.TX-s.X)/2-Math.Max(s.HalfWidth,RidgeMap.BridgeHalfWidth)) :
+                    RidgeMap.BreakHalf;
+                foreach(bool open in new[]{true,false})
+                {
+                    var map=fitted.WithPassages(open ? fitted.OpenMask : fitted.OpenMask.Without(i));
+                    Require(survey.OpenMask==survey.PublicMask && map.Fingerprint==survey.Fingerprint &&
+                        map.Open(i)==open && map.SpanX(i)==cx && map.BridgeAnchor(i,0)==(s.X,s.Y) &&
+                        map.BridgeAnchor(i,1)==(s.TX,s.TY),"Changing one reach mutated the survey");
+                    var centre=(X:cx,Y:map.SpanY(i));
+                    var a=(X:s.X,Y:s.Y);var b=(X:s.TX,Y:s.TY);
+                    Require(Duel.CrossesDeck(map,i,a.X,a.Y,new[]{centre,b}) &&
+                        !Duel.CrossesDeck(map,i,a.X,a.Y,new[]{centre,a}),"Partial crossing counted as a trip");
+                    if(open)
+                    {
+                        var wrongWidth=new RidgeMap.TidalSpan(map,s.X,s.Y,s.TX,s.TY,s.HalfWidth+1);
+                        Require(map.DeckSection(wrongWidth)<0,"Different steel inherited a surveyed slot");
+                    }
+                    else
+                    {
+                        int arms=0;
+                        foreach(var arm in map.TidalSpans)
+                        {
+                            if(map.DeckSection(arm)!=i) continue;
+                            arms++;
+                            if(s.Y==s.TY) continue;
+                            // For a skew deck a transverse step changes
+                            // X without changing progress down the deck.
+                            bool left=arm.X==s.X;
+                            int tx=left ? arm.TX : arm.X,ty=left ? arm.TY : arm.Y;
+                            foreach(int side in new[]{-1,1})
+                            {
+                                double lateral=side*arm.HalfWidth/2.0,inward=left ? -100 : 100;
+                                int x=tx+(int)Math.Round(arm.Cos*inward-arm.Sin*lateral);
+                                int y=ty+(int)Math.Round(arm.Sin*inward+arm.Cos*lateral);
+                                Require(arm.Contains(x,y) && !map.OnFailedSection(i,x,y) &&
+                                    map.TidalSupport(x,y,out _),"Surviving angled ramp was counted as a casualty");
+                            }
+                            skewArms++;
+                        }
+                        Require(arms==2,"Broken slot did not resolve to two real arms");
+                    }
+                    foreach(int sign in new[]{-1,1})
+                    {
+                        int edge=cx+sign*half,lip=edge+sign;
+                        int Height(int x)=>s.Y+(int)Math.Round((s.TY-(double)s.Y)*(x-s.X)/(s.TX-s.X));
+                        Require(map.OnFailedSection(i,edge,Height(edge)) &&
+                            !map.OnFailedSection(i,lip,Height(lip)) &&
+                            map.TidalSupport(edge,Height(edge),out _)==open &&
+                            map.TidalSupport(lip,Height(lip),out _),
+                            $"Wrong collapse edge {map.Code} #{i} at {edge}");
+                    }
+                    if(!open)
+                        Require(!map.Clear(a.X,a.Y,b.X,b.Y),"A broken deck admitted a direct local crossing");
+                    var leg=map.RouteLeg(a.X,a.Y,b.X,b.Y);
+                    if(leg.Resolution!=Battlefield.RouteResolution.Found)
+                    {
+                        Require(!open,$"Unsupported open crossing ({leg.Resolution})");
+                        if(leg.Resolution==Battlefield.RouteResolution.Incomplete) incomplete.Add(i);
+                        continue;
+                    }
+                    var route=leg.AsStack() ?? throw new InvalidOperationException("A found passage has no path.");
+                    Require(open || !Duel.CrossesDeck(map,i,a.X,a.Y,route),"Route crossed a missing deck");
+                    var p=a;
+                    foreach(var next in route)
+                    {
+                        Require(map.Clear(p.X,p.Y,next.X,next.Y),"Route crossed closed geometry");
+                        p=next;
+                    }
+                    Require(p==b,"Route stopped short of its landing");
+                }
+                tested++;
+                included.Add(i);
+            }
+            Scenario.ObserveOutcome("PassageGeometry",new {
+                plan.Seed, plan.Compact, Survey=survey.SurveyStamp.ToString("X16"), First=first, End=end,
+                Spans=included, Tested=tested, SkewArms=skewArms, Footing=testedFootings, Incomplete=incomplete
+            },"RIDGE_SCENARIOS.DuelChecks.PassageChecks");
+            return (tested,skewArms,testedFootings);
+        }
+
+        private static void PassageRecovery(int seat)
+        {
+            var survey=PassageBoard(m=>m.PublicCount>=2 && FieldSlot(m)>=0,"denial and recovery");
+            // The opposing-lane policy belongs only to fixed pads.
+            int field=FieldSlot(survey);
+            var only=survey.WithGround(PassageSet.Only(field),field,survey.SpanNearY(field),survey.ClearedMask,
+                farY:survey.SpanFarY(field));
+            var from=only.Approach(field,seat);
+            var to=only.Approach(field,1-seat);
+            var path=Duel.FieldRoute(from.X,from.Y,to.X,to.Y,only);
+            Require(path!=null && path.Any(p=>Math.Abs(p.X-only.SpanX(field))==only.GapHalf(field) &&
+                Math.Sign(p.Y-only.SpanYAt(field,p.X))==Math.Sign(to.X-from.X)),
+                $"Fixed receiving convoy lost directional lane for seat {seat}");
+            PaidReturn(seat,false);
+            PaidReturn(seat,true);
         }
 
         private static void PassageThreatChecks(int seat)
         {
+            // Both directions of this exact production survey supplied the
+            // original threat and safe-detour controls, before any test edit.
+            const int seed=68231,entry=28,backup=27,hazard=10;
+            Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out var survey) &&
+                survey.SurveyStamp==0xC707320596B5D5A0UL,
+                "The retained passage opportunity survey changed");
             var clear=Preset((GridField("fog"),0),(GridField("alloyRecovery"),100));
-            Duel? selected=null;
-            (int Entry,int Backup,int Hazard) sites=default;
-            bool Prepare(RidgeMap survey)
-            {
-                if(survey.SpanCount<3) return false;
-                var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,clear,survey:survey);
-                CapacityStart(game);
-                if(game.PassageThreatSites(seat) is not { } candidate)
-                {
-                    Console.WriteLine($"No independently connected passage alternatives on {survey.Code} for seat {seat}");
-                    return false;
-                }
-                (selected,sites)=(game,candidate);
-                return true;
-            }
-            _=PassageBoard(Prepare,$"safe and threatened passage alternatives for seat {seat}");
-            var threat=selected ?? throw new InvalidOperationException("Selected detour has no prepared game.");
-            threat.PassageThreat(seat,sites.Entry,sites.Backup,sites.Hazard);
+            var threat=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,clear,survey:survey);
+            CapacityStart(threat);
+            Require(!threat.PassageThreatOpportunity(seat,entry,backup,backup),
+                "One deck cannot be both the safe and threatened alternative");
+            Require(threat.PassageThreatOpportunity(seat,entry,backup,hazard),
+                $"Retained passage opportunity no longer fits on {survey.Code}, seat {seat}");
+            threat.PassageThreat(seat,entry,backup,hazard);
             Console.WriteLine($"PASS safe detour and threatened hold seat={seat} survey={threat.View(seat).Layout.Code} " +
-                $"entry={sites.Entry} backup={sites.Backup} hazard={sites.Hazard}");
+                $"entry={entry} backup={backup} hazard={hazard}");
         }
     }
 }

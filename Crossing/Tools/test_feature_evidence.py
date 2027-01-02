@@ -1137,29 +1137,78 @@ class FocusEngineeringEvidence(unittest.TestCase):
             evidence.verify_observations(selector, rows, self.metric(selector, [(rows[0][0], 900, 0, 2, 0)]))
 
     def test_focus_passage_requires_the_loaded_return_without_credit_for_closed_controls(self):
-        selector = "RIDGE_SCENARIOS.DuelChecks.PassageChecks"
-        parts, rows = [], []
-        for owner, facts in (("threat-alternate", dict(Entry=2, Backup=3, Hazard=5, Held=True, Resumed=True)),
-                             ("hidden-closure", dict(Span=1, Physical=False, Advertised=True, SamePath=True,
-                                                     Scout=23, OwnerOpen=False, PeerOpen=True))):
-            rows.extend((f"PassageChecks/{owner}/seat-{seat}", dict(facts, Seat=seat)) for seat in (0, 1))
-        for seat, draw in ((0, 0), (1, 4)):
-            rows.append((f"PassageChecks/paid-return-false/seat-{seat}", dict(
-                Seat=seat, Span=5, Cargo=7, Held=True, Reason="Unsafe", Unpaid=True)))
-            name = f"PassageChecks/paid-return-true/seat-{seat}"
-            rows.append((name, dict(Seat=seat, Span=5, Receiver=322, Cargo=0, Load=7, Draw=draw, Released=draw,
-                                    Credited=7+draw, Delivered=7+draw, Crossed=True, Started=100, Ended=680)))
-            parts.append((name, 580, 0, 0, 0))
-        valid = self.metric(selector, parts)
-        self.assertEqual(len(evidence.verify_observations(selector, rows, valid)["children"]), 6)
-        for index, field, value in ((0, "Backup", 2), (2, "OwnerOpen", True), (4, "Unpaid", False),
-                                   (7, "Delivered", 7), (7, "Crossed", False)):
-            name, facts = rows[index]
-            bad = [*rows[:index], (name, dict(facts, **{field: value})), *rows[index+1:]]
+        for arm, facts in (
+                ("Threat", dict(Entry=28, Backup=27, Hazard=10, Held=True, Resumed=True)),
+                ("Hidden", dict(Span=1, Physical=False, Advertised=True, SamePath=True,
+                                Scout=23, OwnerOpen=False, PeerOpen=True))):
+            selector = evidence.FOCUS_PASSAGE + "." + arm
+            names = evidence.PASSAGE_GAMEPLAY[selector]
+            rows = [(name, dict(facts, Seat=seat)) for seat, name in enumerate(names)]
+            metric = self.metric(selector)
+            self.assertEqual(evidence.verify_observations(selector, rows, metric)["children"], list(names))
+            for malformed in (rows[1:], [rows[0], rows[0]], [(rows[0][0], dict(rows[0][1], Seat=1)), rows[1]]):
+                with self.assertRaises(ValueError):
+                    evidence.verify_observations(selector, malformed, metric)
+            mutated = dict(rows[0][1], **({"Backup": 28} if arm == "Threat" else {"OwnerOpen": True}))
             with self.assertRaises(ValueError):
-                evidence.verify_observations(selector, bad, valid)
-        with self.assertRaisesRegex(ValueError, "RidgeFocus span"):
-            evidence.verify_observations(selector, rows, self.metric(selector, [parts[0], parts[0]]))
+                evidence.verify_observations(selector, [(rows[0][0], mutated), rows[1]], metric)
+        for seat, draw in ((0, 0), (1, 4)):
+            selector = f"{evidence.FOCUS_PASSAGE}.Recovery.{seat}"
+            hold, paid = evidence.PASSAGE_GAMEPLAY[selector]
+            rows = [(hold, dict(Seat=seat, Span=5, Cargo=7, Held=True, Reason="Unsafe", Unpaid=True)),
+                    (paid, dict(Seat=seat, Span=5, Receiver=322, Cargo=0, Load=7, Draw=draw, Released=draw,
+                                Credited=7+draw, Delivered=7+draw, Crossed=True, Started=100, Ended=680))]
+            parts = [(paid, 580, 0, 0, 0)]
+            metric = self.metric(selector, parts)
+            self.assertEqual(evidence.verify_observations(selector, rows, metric)["children"], [hold])
+            for index, field, value in ((0, "Unpaid", False), (1, "Delivered", 8), (1, "Crossed", False)):
+                name, facts = rows[index]
+                bad = [*rows[:index], (name, dict(facts, **{field: value})), *rows[index+1:]]
+                with self.assertRaises(ValueError):
+                    evidence.verify_observations(selector, bad, metric)
+            with self.assertRaisesRegex(ValueError, "RidgeFocus span"):
+                evidence.verify_observations(selector, rows, self.metric(selector, parts * 2))
+
+    def test_passage_geometry_preserves_physical_denial_without_certifying_incomplete_search(self):
+        selector = evidence.FOCUS_PASSAGE + ".Geometry.3.Wide.0"
+        metric = dict(self.metric(selector), Reason="no-gameplay-boundary", LiveUs=0)
+        row = dict(Seed=3, Compact=False, Survey="067E32AD4FCDE774", First=0, End=8,
+                   Spans=list(range(8)), Tested=8, SkewArms=2, Footing=False, Incomplete=[0, 1, 5])
+        self.assertEqual(evidence.verify_observations(selector, [("PassageGeometry", row)], metric),
+                         {"passageGeometry": row})
+        for changed in (dict(row, Incomplete=[8]), dict(row, Incomplete=[0, 0]),
+                        dict(row, Survey="067E32AD4FCDE775"), dict(row, Tested=7)):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [("PassageGeometry", changed)], metric)
+        with self.assertRaises(ValueError):
+            evidence.verify_observations(selector, [("PassageGeometry", row)] * 2, metric)
+
+    def test_passage_join_rejects_missing_duplicate_or_substituted_original_coverage(self):
+        jobs = [dict(key=key, owner="DuelChecks.PassageChecks") for key in sorted(evidence.PASSAGE_TICKETS)]
+        rows = {}
+        for index, (seed, compact, stamp, total, _, tested, skew) in enumerate(evidence.PASSAGE_SURVEYS):
+            remaining_skew = skew
+            for key, (_, _, chart, first, end) in evidence.PASSAGE_GEOMETRY.items():
+                if chart != stamp:
+                    continue
+                # Synthetic packet controls exercise the reader, not game
+                # fit or reachability. Only the frozen checked count matters.
+                spans = list(range(first, min(end, tested)))
+                arms = min(remaining_skew, 2 * len(spans))
+                remaining_skew -= arms
+                rows[key] = dict(Seed=seed, Compact=compact, Survey=stamp, First=first, End=end,
+                                 Spans=spans, Tested=len(spans), SkewArms=arms,
+                                 Footing=index == 0 and first <= 19 < end, Incomplete=[])
+        evidence.verify_passage_corpus(jobs, rows)
+        for changed in ([], jobs[1:], jobs[1:] + [jobs[1]],
+                        [dict(jobs[0], owner="DuelChecks.RidgeFocus"), *jobs[1:]]):
+            with self.assertRaisesRegex(ValueError, "original passage case"):
+                evidence.verify_passage_corpus(changed, rows)
+        key = next(iter(rows))
+        with self.assertRaisesRegex(ValueError, "original passage case"):
+            evidence.verify_passage_corpus(jobs, {name: row for name, row in rows.items() if name != key})
+        with self.assertRaisesRegex(ValueError, "physical passage assertions"):
+            evidence.verify_passage_corpus(jobs, dict(rows, **{key: dict(rows[key], Spans=rows[key]["Spans"][1:])}))
 
     def test_focus_bridge_keeps_the_intact_fork_and_paused_clock(self):
         selector = "RIDGE_SCENARIOS.DuelChecks.EngineeringChecks"

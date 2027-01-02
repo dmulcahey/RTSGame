@@ -335,7 +335,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
                            "DuelChecks.Endings")
         pattern = re.escape(owner) + r"(?:\.[A-Za-z0-9_]+)+" if scoped else child_pattern
         if owner == "DuelChecks.RidgeFocus":
-            pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?)"
+            pattern = rf"(?:{child_pattern}|DuelChecks\.CheckAllDoctrines\.Seat[01]\.Doctrine[12]|DuelChecks\.StandingChecks\.[A-Za-z]+(?:\.[A-Za-z]+)?(?:\.[01])?|DuelChecks\.PassageChecks\.(?:Threat|Hidden|Coverage|Recovery\.[01]|Geometry\.(?:3|11)\.(?:Wide|Compact)\.(?:0|8|16)))"
         if owner == "DuelChecks.TacticalIntegration":
             pattern = rf"(?:{child_pattern}|DuelChecks\.TacticalTargets\.(?:Broadside\.[01]|Sweep\.[01]\.(?:Procession|Hall)))"
         if owner == "DuelChecks.CoastExpedition":
@@ -3912,7 +3912,8 @@ def joined_family(item, jobs, completed):
     return CaseCompletion(merged["status"], merged["native"], merged)
 
 
-def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None, allow_partial=True):
+def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None,
+               passage_geometry=None, allow_partial=True):
     from feature_evidence import DENIAL_OBSERVATIONS, DRILL_LINK_CASES, LAND_ADMISSION
 
     key, ticket = job["key"], job["ticket"]
@@ -3975,6 +3976,10 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
                                    failed_family=key if status and allow_partial else None)
     if not status:
         verify_survey_histories(part.parent, key, recorded, claims.get(key))
+        if passage_geometry is not None and "passageGeometry" in (claims.get(key) or {}):
+            if key in passage_geometry:
+                raise ValueError(f"Duplicate physical passage result for {key}")
+            passage_geometry[key] = claims[key]["passageGeometry"]
         if reach_samples is not None:
             from feature_evidence import ACCESS_CHECKS, CLEARANCE_CHECKS
             if key in ACCESS_CHECKS or key in CLEARANCE_CHECKS:
@@ -4024,6 +4029,7 @@ def verify_families(folder, jobs, result):
     # completed. Those cases still have their original joined proof.
     independently_failed = any(ticket["status"] for ticket in receipts) or "simulation" not in result
     reach = {} if result["args"] == ["suite", "REACH"] and not result["status"] else None
+    passage = {} if result["args"] == ["suite", "RIDGE_SCENARIOS"] and not result["status"] else None
     combined = hashlib.sha256()
     metrics, recorded = [], []
     pass_lines = 0
@@ -4041,7 +4047,8 @@ def verify_families(folder, jobs, result):
         part = folder / "parts" / key / "output.log"
         hosts = []
         report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts,
-                                        reach_samples=reach, allow_partial="slotWaitExpired" not in row)
+                                        reach_samples=reach, passage_geometry=passage,
+                                        allow_partial="slotWaitExpired" not in row)
         if "slotWaitExpired" in row and (report["pass_lines"] or report["recorded"] or "caseMetrics" in report):
             raise ValueError("Unexpected execution evidence for check family slot wait expiry")
         metrics.extend(report.get("caseMetrics", ()))
@@ -4074,6 +4081,9 @@ def verify_families(folder, jobs, result):
     if reach is not None:
         from feature_evidence import verify_reach_corpus
         verify_reach_corpus(reach)
+    if passage is not None:
+        from feature_evidence import verify_passage_corpus
+        verify_passage_corpus(jobs, passage)
     if combined.hexdigest() != result["log"]:
         raise ValueError("Changed check family order or evidence")
     if not same_timing(result, {"caseMetrics": metrics} if metrics else {}):

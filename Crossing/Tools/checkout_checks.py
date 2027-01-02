@@ -761,7 +761,7 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
     engineering_coupled = {(FOCUS_GAMEPLAY_ROOT, name): short if name.startswith("OpponentDecisions/") else eligible
                             for names in FOCUS_ENGINEERING_COUPLED.values() for name in names}
-    engineering_methods = {key.rsplit(".", 1)[1]
+    engineering_methods = {key.split(".")[2]
                            for key in FOCUS_ENGINEERING_SPANS.keys() | FOCUS_ENGINEERING_COUPLED.keys()}
     engineering = {(root, name): kind for root, name, kind in additional
                    if root == FOCUS_GAMEPLAY_ROOT and name.partition("/")[0] in engineering_methods}

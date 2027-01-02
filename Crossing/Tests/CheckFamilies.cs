@@ -203,6 +203,12 @@ internal static partial class Checks
         }
     }
 
+    private static readonly Lazy<Family[]> PassageCases =
+        new(() => FromProbe(DuelChecks.PassageChecks, DuelChecks.PassageFamilies()).ToArray());
+
+    private static Family[]? ProbePartition(Action probe) =>
+        probe == DuelChecks.PassageChecks ? PassageCases.Value : DuelChecks.CompilerPartition(probe);
+
     private static Family[] Discover(string suite)
     {
         var entry = Resolve(suite);
@@ -289,12 +295,12 @@ internal static partial class Checks
         };
         if (probes!=null)
         {
-            var regular=probes.Where(p=>DuelChecks.CompilerPartition(p)==null && p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks && p!=DuelChecks.SiteTrial).ToArray();
+            var regular=probes.Where(p=>ProbePartition(p)==null && p!=DuelChecks.RetakeChecks && p!=DuelChecks.StandingChecks && p!=DuelChecks.SiteTrial).ToArray();
             int recovery=suite is "RIDGE_SCENARIOS" or "RIDGE_MANAGED" ? DuelChecks.RetakeFamilies().Count() : 0;
             var branches = ParameterizedCases(suite)
                 .Concat(probes.Contains((Action)DuelChecks.SiteTrial) ? SiteCases : Array.Empty<Family>())
                 .Concat(probes.Contains((Action)DuelChecks.StandingChecks) ? StandingCases : Array.Empty<Family>())
-                .Concat(probes.SelectMany(p=>DuelChecks.CompilerPartition(p) ?? Array.Empty<Family>())).ToArray();
+                .Concat(probes.SelectMany(p=>ProbePartition(p) ?? Array.Empty<Family>())).ToArray();
             if (branches.Any(expected => !families.Contains(expected)))
                 throw new InvalidDataException("A case lost or exchanged its seat, source or transition.");
             if (families.Length!=regular.Length+recovery+branches.Length || regular.Any(probe=>families.Count(f=>

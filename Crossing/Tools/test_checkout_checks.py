@@ -585,6 +585,9 @@ class Dispatch(unittest.TestCase):
         due = catalogue["reviewedGameplayDue"]
         ticket_owners = {suffix: parent for rows in ("compilerPartitions", "compilerPartitionLive")
                          for _, _, suffix, parent in due.get(rows, ())}
+        passage = "DuelChecks.PassageChecks"
+        ticket_owners.update((child, passage) for child in catalogue["managedProbeChildren"]["DuelChecks.RidgeFocus"]
+                             if child.startswith(passage + "."))
         for provider, samples in {
             "RIDGE_SCENARIOS": ("NetworkChecks.DeadPosition", "DuelChecks.CrewChecks", "RetakeChecks.RETAKE_PRESSURE"),
             "RIDGE_MANAGED": ("DuelChecks.WatchParity", "DuelChecks.MagazineChecks", "RetakeChecks.RETAKE_PRESSURE"),
@@ -633,8 +636,9 @@ class Dispatch(unittest.TestCase):
                                                      ("RIDGE_MANAGED", "DuelChecks.FrontierArea"),
                                                      ("ESTUARY", "DuelChecks.RidgeAdminV2")}
                      else catalogue["managedProbeChildren"].get(owner, [owner]))]
-            # Ten Focus leaves replace two aggregates. Twenty-two landmark calls replace one.
-            counts = {"RIDGE_SCENARIOS": (84, 92), "RIDGE_MANAGED": (116, 124), "RIDGE_ROLES": (107, 128)}
+            # Sixteen Passage tickets replace one shared probe. Compiler partitions
+            # add eight more Focus calls and twenty-one Landmark calls.
+            counts = {"RIDGE_SCENARIOS": (99, 107), "RIDGE_MANAGED": (131, 139), "RIDGE_ROLES": (107, 128)}
             if provider in counts:
                 self.assertEqual(len(jobs), counts[provider][partitioned])
                 parent = "DuelChecks.TacticalIntegration" if provider == "RIDGE_ROLES" else "DuelChecks.RidgeFocus"
