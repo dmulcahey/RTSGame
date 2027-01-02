@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -791,9 +792,12 @@ def reference_stamp(path, target, *, interrupted=False):
     return parent, data, build
 
 
-def reference(path, target):
+def reference(path, target, *, opening_coverage=None):
     """Only a completed, unmodified batch can authorize a comparison or replay verdict."""
     parent, data, _ = reference_stamp(path, target)
+    if opening_coverage is not None and data.get("purpose") != "official":
+        raise ValueError("Expected official opening membership evidence")
+    openings = deepcopy(opening_coverage)
     rows = data["results"]
     if (not isinstance(rows, list) or not rows or data["requested"] != len(rows)
             or data["failures"] != sum(bool(row["status"]) for row in rows)):
@@ -816,15 +820,17 @@ def reference(path, target):
         if "openings" in row and (not pair or key != pair[1] or row["status"]):
             raise ValueError("Unexpected opening dependency")
         if not pair:
-            independent_openings(row, path.parent, families.get(key))
+            independent_openings(row, path.parent, families.get(key), coverage=openings)
     if pair:
         by_key = {row["key"]: dict(row) for row in rows}
         original = by_key[pair[1]].copy()
-        joined_openings(by_key, path.parent, pair, families)
+        joined_openings(by_key, path.parent, pair, families, coverage=openings)
         if original != by_key[pair[1]]:
             raise ValueError("Changed opening dependency")
     if parent != digest(path):
         raise ValueError("Reference changed during validation")
+    if openings is not None:
+        opening_coverage.update(openings)
     return parent, rows
 
 
@@ -1158,7 +1164,7 @@ def checked_opening_pair(rows, data):
     return pair
 
 
-def opening_witness(row, root, role, jobs=None):
+def opening_witness(row, root, role, jobs=None, *, coverage=None):
     folder = root / row["key"]
     log = folder / "output.log"
     require_case_log(log)
@@ -1177,18 +1183,24 @@ def opening_witness(row, root, role, jobs=None):
         from checkout_checks import attach_opening_profiles, opening_inventory, opening_profile_authority, record
         profile_jobs = [job for job in jobs or () if job["key"].startswith("SCALE.OpeningProfile.")]
         if profile_jobs:
-            catalogue = record(PROJECT / "Tools/checkout_inventory.json")
-            coverage = opening_inventory(catalogue, OPENING_SUITES | {"STANDARD"})
+            profiles_coverage = coverage if coverage is not None else opening_inventory(
+                record(PROJECT / "Tools/checkout_inventory.json"), OPENING_SUITES | {"STANDARD"})
             profiles = dict(opening_profile_authority(folder / "parts" / job["key"] / "output.log", job["key"])
                             for job in profile_jobs)
             if len(profiles) != len(profile_jobs):
                 raise ValueError("Duplicate compiled opening profile")
-            attach_opening_profiles(coverage, profiles)
+            attach_opening_profiles(profiles_coverage, profiles)
     opening_jobs = [job for job in jobs or () if job["openings"]]
     if jobs is not None and role != "shared":
         if (not opening_jobs or role == "verified" and len(opening_jobs) != len(jobs)
                 or role == "standalone" and (probes.count("ScaleOpenings") != 1 or "OpeningDeliveries" in probes)):
             raise ValueError(f"Missing or invalid {role} opening cases")
+        if coverage is not None:
+            from checkout_checks import verify_opening_partition
+            if any(job["suite"] != row["args"][1] for job in opening_jobs):
+                raise ValueError("Wrong opening case owner")
+            proof = verify_opening_partition(None, opening_jobs, folder / "parts", coverage=coverage, combined=marks)
+            return proof["executedPartition"]["controlIdentity"]
         return partitioned_opening_controls(folder, opening_jobs, marks, row["args"][1])
     match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
     required = {"verified": ["SCALE_OPENING"], "shared": ["ScaleOpenings"],
@@ -1212,31 +1224,32 @@ def partitioned_opening_controls(folder, jobs, combined, suite):
     return controls[0].split()[-1]
 
 
-def independent_openings(row, root, jobs=None):
+def independent_openings(row, root, jobs=None, *, coverage=None):
     if row["status"]:
         return
     if row["args"] == ["suite", "SCALE"]:
-        opening_witness(row, root, "standalone", jobs)
+        opening_witness(row, root, "standalone", jobs, coverage=coverage)
     elif row["args"] == ["suite", "SCALE_OPENING"]:
-        opening_witness(row, root, "verified", jobs)
+        opening_witness(row, root, "verified", jobs, coverage=coverage)
     elif row["args"] == ["suite", "STANDARD"]:
         from checkout_checks import attach_standard_openings, opening_inventory, record
-        catalogue = record(PROJECT / "Tools/checkout_inventory.json")
-        coverage = opening_inventory(catalogue, OPENING_SUITES | {"STANDARD"})
+        if coverage is None:
+            coverage = opening_inventory(record(PROJECT / "Tools/checkout_inventory.json"), OPENING_SUITES | {"STANDARD"})
         attach_standard_openings(coverage, root / row["key"] / "output.log")
 
 
-def joined_openings(results, root, pair, families=None):
+def joined_openings(results, root, pair, families=None, *, coverage=None):
     """A passing remainder alone never qualifies SCALE, even if it finished first."""
     owner, scale = (results[k] for k in pair)
     families = families or {}
-    identity = None if owner["status"] else opening_witness(owner, root, "verified", families.get(pair[0]))
+    identity = None if owner["status"] else opening_witness(
+        owner, root, "verified", families.get(pair[0]), coverage=coverage)
     if scale["status"]:
         return
     if owner["status"]:
         scale.update(status=1, error=f"Opening prerequisite failed: {owner['key']}")
         return
-    if identity != opening_witness(scale, root, "shared", families.get(pair[1])):
+    if identity != opening_witness(scale, root, "shared", families.get(pair[1]), coverage=coverage):
         raise ValueError("SCALE opening controls differ")
     scale["openings"] = dict(owner=owner["key"], log=owner["log"], controls=identity)
 
@@ -1335,12 +1348,14 @@ def stage_openings(receipt, dll, source):
     due = stage_opening_jobs(dll, case_environment())
     if supplied != due:
         raise ValueError("Opening batch differs from the current compiled Stage case partition")
-    if reference(receipt, target) != (before, rows):
-        raise ValueError("Opening receipt changed during validation")
-    folder = receipt.parent / owner["key"] / "parts"
-    from checkout_checks import record, verify_opening_partition
+    from checkout_checks import opening_inventory, record
     catalogue = record(PROJECT / "Tools/checkout_inventory.json")
-    proof = verify_opening_partition(catalogue, due, folder)["executedPartition"]
+    coverage = opening_inventory(catalogue, OPENING_SUITES | {"STANDARD"})
+    if reference(receipt, target, opening_coverage=coverage) != (before, rows):
+        raise ValueError("Opening receipt changed during validation")
+    proof = coverage["executedPartition"]
+    if proof is None:
+        raise ValueError("Missing verified Stage opening case membership")
     if (before != digest(receipt) or digest(receipt.parent / "build.json") != scope["build"]
             or siblings(dll) != outputs):
         raise ValueError("Opening receipt or Checks outputs changed during validation")

@@ -4770,6 +4770,19 @@ class Batches(unittest.TestCase):
                                          self.root, "verified", due)
             seal(complete, families={complete["key"]: due})
             self.assertEqual(scenario.stage_openings(receipt, dll, current), (control, outputs))
+            import checkout_checks as checkout
+            catalogue = checkout.record(scenario.PROJECT / "Tools/checkout_inventory.json")
+            selected = checkout.opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
+            self.assertEqual(scenario.reference(receipt, target, opening_coverage=selected)[1], [complete])
+            self.assertEqual(selected["executedPartition"]["controlIdentity"], control)
+            self.assertEqual(len(selected["membership"]["instances"]), len(due) + 8)
+            self.assertFalse(selected["allDueResolved"])
+            bad = checkout.opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
+            seal(complete, families={complete["key"]: due}, purpose="local")
+            with self.assertRaisesRegex(ValueError, "Expected official opening membership evidence"):
+                scenario.reference(receipt, target, opening_coverage=bad)
+            self.assertIsNone(bad["executedPartition"])
+            seal(complete, families={complete["key"]: due})
             with self.assertRaisesRegex(ValueError, "does not match"):
                 scenario.stage_openings(receipt, dll, dict(current, files={"Tests/a.cs":"edited"}))
             compiler.return_value = {target:"other"}

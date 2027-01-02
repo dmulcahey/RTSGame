@@ -555,6 +555,7 @@ BOARD_LIBRARY_SUPPLEMENTAL = ("deposit-access", "occupied-crew")
 NORTH_REPORT_ROOT = f"case:public/NORTH_REPORT/{NORTH_REPORT_OWNER}"
 NORTH_REPORT_DIRECT = {f"NORTH_REPORT.{name}" for name in NORTH_REPORT_CASES} - {NORTH_REPORT_ORDERS}
 OPENING_SITING = ("case:public/SITING/DuelChecks.SiteTrial", "CompactCrossing")
+STANDARD_LIVE_ECONOMY = ("case:public/STANDARD/DuelChecks.StandardChecks", "LiveEconomy")
 DIRECT_GAMEPLAY_BINDINGS = {
     **{(BOARD_LIBRARY_ROOT, name): name for name in (*BOARD_LIBRARY_SHORT, BOARD_LIBRARY_LIVE)},
     **{(NORTH_REPORT_ROOT, name): name for name in NORTH_REPORT_CASES},
@@ -1348,6 +1349,7 @@ def bind_original_roots(coverage, catalogue):
                 row.update(gameplayScope="replay-and-source-reconciliation",
                            sourceCounterpart=[ACTIVE_ROSTER_ROOT, "packed-eight-seat-crossfire"],
                            originalSourceIdentity="independently-generated-unproved",
+                           originalDrawPolicy="fresh-private-deposits",
                            currentSourceIdentity="unproved")
             elif name not in ROOT_CLOCK_CASES:
                 row["gameplayScope"] = "technical-control"
@@ -1540,10 +1542,16 @@ def opening_inventory(catalogue, official):
     workspace.require(fixed.keys() <= templates.keys() and headers, "Missing original opening membership")
     instances = {name: dict(template=name, classification=kind) for name, kind in fixed.items()}
     instances[siting]["managedCase"] = managed[siting]
+    # Standard opens one separate live economy world before its survey.
+    # The deposit/rate loops and repeated returns are assertions on that case.
+    economy_root, predicate = STANDARD_LIVE_ECONOMY
+    workspace.require("STANDARD" in official and economy_root in catalogue["originalManagedAdmissions"]["official-aggregate-held"],
+                      "Missing held Standard live economy")
+    economy = dict(root=economy_root, predicate=predicate, state="official-held")
     return dict(templateCount=len(templates), assertionGroupCount=len(assertions), templates=templates,
                 membership=dict(instances=instances, surveyQueries=sorted(headers | {survey_query}),
                                 pendingTemplates=sorted(templates.keys() - fixed.keys() - headers - {survey_query})),
-                executedPartition=None, allDueResolved=False)
+                executedPartition=None, standardEconomy=economy, allDueResolved=False)
 
 
 OPENING_AUTHORITY = (r"survey=(?P<survey>[A-F0-9]{16}) scale=(?P<scale>[A-F0-9]{64}) "
@@ -1557,9 +1565,10 @@ OPENING_INSTANCE = re.compile(
     r"cursor=0/(?P<cursor>0|[1-9][0-9]*))")
 
 
-def verify_opening_partition(catalogue, jobs, parts):
+def verify_opening_partition(catalogue, jobs, parts, *, coverage=None, combined=None):
     """Reconcile the current compiled ticket set and its independent per-survey authority."""
-    coverage = opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
+    if coverage is None:
+        coverage = opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
     partition = {key for key in coverage["templates"] if key.startswith(("case:r55/delivery/", "case:r55/opportunity/"))}
     suites = {job["suite"] for job in jobs}
     workspace.require(len(suites) == 1 and suites <= scenario.OPENING_SUITES,
@@ -1599,7 +1608,10 @@ def verify_opening_partition(catalogue, jobs, parts):
         instances[identity] = dict(template=template, board=board, **authority,
                                    requested=None if is_header else int(match["draw"]),
                                    assigned=None if is_header else int(match["assigned"]),
-                                   source=None if is_header or not match["source"] else match["source"])
+                                   source=None if is_header else match["source"],
+                                   opening=None if is_header else match["opening"],
+                                   homes=None if is_header else [int(match["home"]), int(match["opponent"])],
+                                   applied=None if is_header or match["cursor"] is None else int(match["cursor"]))
     required = {}
     for template in partition:
         board = template.split("/")[2]
@@ -1616,9 +1628,17 @@ def verify_opening_partition(catalogue, jobs, parts):
         workspace.require(all(row[key] == expected[key] for key in authority_keys)
                           and (row["assigned"] is None or row["assigned"] < expected["draws"]),
                           f"Changed survey, rules or assigned draw for {identity}")
+    control = controls.pop()
+    workspace.require(combined is None or combined == [f"OPENINGS verified {control}"] * len(jobs),
+                      "Opening case controls or recordings differ")
+    proof = dict(boards=boards, instances=instances, controlIdentity=control)
+    prior = coverage["executedPartition"]
+    workspace.require(prior is None or prior == proof, "Changed or duplicate authoritative opening partition")
+    if prior is not None:
+        return coverage
     for row in instances.values():
         coverage["templates"][row["template"]]["state"] = "partition-executed"
-    coverage["executedPartition"] = dict(boards=boards, instances=instances, controlIdentity=controls.pop())
+    coverage["executedPartition"] = proof
     membership = coverage["membership"]
     for identity, template in required.items():
         if template != identity:
@@ -1673,7 +1693,13 @@ def attach_opening_profiles(coverage, boards):
 def attach_standard_openings(coverage, log):
     """Expand one verified Standard run at the original independent case boundaries."""
     records = {"seeds": [], "returns": [], "privacy": [], "travel": []}
-    for line in log.read_text().splitlines():
+    lines = log.read_text().splitlines()
+    economy_records = [re.fullmatch(r"RECORDED LiveEconomy ([1-9][0-9]*) verified, ([0-9]+) staged", line)
+                       for line in lines if line.startswith("RECORDED LiveEconomy ")]
+    workspace.require(len(economy_records) == 1 and economy_records[0] is not None
+                      and int(economy_records[0][2]) <= int(economy_records[0][1]),
+                      "Missing or invalid Standard live economy history")
+    for line in lines:
         if line.startswith("OPENING STANDARD "):
             name, _, body = line.removeprefix("OPENING STANDARD ").partition(" ")
             workspace.require(name in records, "Unknown Standard opening membership")
@@ -1763,6 +1789,7 @@ def attach_standard_openings(coverage, log):
     workspace.require(instances.keys().isdisjoint(expected["instances"]), "Duplicate Standard opening case")
     expected["instances"].update(instances)
     expected["pendingTemplates"] = sorted(set(expected["pendingTemplates"]) - set(templates))
+    coverage["standardEconomy"]["state"] = "recorded"
     coverage["allDueResolved"] = not expected["pendingTemplates"]
     return coverage
 
@@ -2430,6 +2457,38 @@ def account_gameplay_timing(reviewed, managed_execution):
         # Native service cases remain due independently of their root's
         # execution. None supplies an eligible accelerated gameplay interval.
         totals["nativeClock"] = dict(due=len(native_clock), atOrAboveThreshold=0)
+    opening_due = 0
+    opening = reviewed.get("openingCoverage")
+    if opening and opening["templates"]:
+        membership = opening["membership"]
+        opening_cases = membership["instances"]
+        queries = set(membership["surveyQueries"])
+        pending = set(membership["pendingTemplates"])
+        workspace.require(queries.isdisjoint(opening_cases) and all(
+            row["template"] in opening["templates"].keys() - queries - pending for row in opening_cases.values()),
+            "Changed or substituted opening gameplay membership")
+        overlap = [(identity, tuple(row["managedCase"])) for identity, row in opening_cases.items() if "managedCase" in row]
+        managed = {(case["root"], case["predicate"]) for case in cases}
+        workspace.require(overlap == [("case:r55/siting/615C/selected-crossing", OPENING_SITING)]
+                          and OPENING_SITING in managed, "Missing canonical managed opening gameplay member")
+        economy = opening["standardEconomy"]
+        workspace.require((economy["root"], economy["predicate"]) == STANDARD_LIVE_ECONOMY
+                          and STANDARD_LIVE_ECONOMY not in managed
+                          and economy["state"] in ("official-held", "recorded"),
+                          "Missing or duplicated Standard live economy member")
+        opening_due = len(opening_cases) - len(overlap) + 1
+        opening_classes = Counter(row["classification"] for row in opening_cases.values() if "managedCase" not in row)
+        opening_classes["eligible-candidate"] += 1
+        workspace.require(opening_classes.keys() <= {"eligible-candidate", "short-direct"},
+                          "Unknown opening gameplay timing class")
+        # Membership requests and receipts never supply fresh assertion-bearing timing.
+        counts = dict(eligibleCases=opening_classes["eligible-candidate"], shortDirectCases=opening_classes["short-direct"])
+        totals["opening"] = dict(knownDue=opening_due, managedAlias=len(overlap), pendingTemplates=len(pending),
+                                 standardEconomy=economy["state"], atOrAboveThreshold=0, **counts)
+        for field, count in counts.items():
+            totals[field] += count
+    else:
+        opening = None
     totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
     earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
     # The reviewed subset and its timing rows cannot establish the denominator.
@@ -2437,7 +2496,12 @@ def account_gameplay_timing(reviewed, managed_execution):
     if reviewed["allDueResolved"]:
         workspace.require(not reviewed.get("dispatchCoverage", {}).get("unresolvedGameplayProvenance"),
                           "Unresolved original gameplay provenance")
-        workspace.require(type(all_due) is int and all_due == len(cases) + len(non_suite_due) + len(native_clock)
+        workspace.require(opening is None
+                          or opening["allDueResolved"] and not pending and opening["executedPartition"] is not None
+                          and economy["state"] == "recorded",
+                          "Original opening gameplay membership is unresolved")
+        workspace.require(type(all_due) is int
+                          and all_due == len(cases) + len(non_suite_due) + len(native_clock) + opening_due
                           and all_due > 0,
                           "Missing independently resolved gameplay denominator")
     totals.update(allAtOrAboveThreshold=earned, allDue=all_due,

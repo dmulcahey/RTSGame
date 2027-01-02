@@ -2478,6 +2478,29 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(proof["templates"]["case:r55/siting/615C/selected-crossing"]["state"],
                          "instance-coverage-unknown")
         self.assertFalse(proof["allDueResolved"])
+        root, predicate = checkout.OPENING_SITING
+        report = dict(caseBindings=[dict(root=root, predicate=predicate, selector=None,
+                                         classification="eligible-candidate")],
+                      allDueResolved=False, openingCoverage=static)
+        checkout.account_gameplay_timing(report, {})
+        self.assertEqual(report["timingCoverage"]["opening"], dict(
+            knownDue=4, managedAlias=1, pendingTemplates=28, standardEconomy="official-held",
+            atOrAboveThreshold=0, eligibleCases=3, shortDirectCases=1))
+        report["openingCoverage"] = proof
+        checkout.account_gameplay_timing(report, {})
+        self.assertEqual(report["timingCoverage"]["opening"], dict(
+            knownDue=38, managedAlias=1, pendingTemplates=11, standardEconomy="official-held",
+            atOrAboveThreshold=0, eligibleCases=29, shortDirectCases=9))
+        self.assertIsNone(report["timingCoverage"]["allDue"])
+        # Even if the remaining root provenance is later resolved, the old
+        # denominator of just the aliased managed case cannot pass.
+        for opening in (static, proof):
+            with self.assertRaisesRegex(ValueError, "Original opening gameplay membership is unresolved"):
+                checkout.account_gameplay_timing(dict(report, allDueResolved=True, allDue=1,
+                                                     openingCoverage=opening), {})
+        without_siting = dict(report, caseBindings=[])
+        with self.assertRaisesRegex(ValueError, "Missing canonical managed opening gameplay member"):
+            checkout.account_gameplay_timing(without_siting, {})
         with self.assertRaisesRegex(ValueError, "realized opening cases"):
             verify(jobs[:-1])
         with self.assertRaisesRegex(ValueError, "Duplicate realized opening"):
@@ -2496,6 +2519,14 @@ class Dispatch(unittest.TestCase):
 
         header = parts / jobs[0]["key"] / "output.log"
         occupied = parts / jobs[1]["key"] / "output.log"
+        raw = occupied.read_text()
+        self.assertIn("opening=" + "D" * 64, raw)
+        occupied.write_text(raw.replace("opening=" + "D" * 64, "opening=" + "F" * 64, 1))
+        try:
+            with self.assertRaisesRegex(ValueError, "Changed or duplicate authoritative opening partition"):
+                checkout.verify_opening_partition(catalogue, jobs, parts, coverage=deepcopy(proof))
+        finally:
+            occupied.write_text(raw)
         for path, old, new, reason in (
             (header, "draws=2", "draws=6", "realized opening cases"),
             (header, "draws=2", "draws=3", "Invalid opening draw count"),
@@ -2553,11 +2584,20 @@ class Dispatch(unittest.TestCase):
         ]
         standard = self.folder / "standard.log"
 
-        def attach(rows):
-            standard.write_text("".join(f"OPENING STANDARD {name} {json.dumps(facts)}\n" for name, facts in rows))
+        economy = "RECORDED LiveEconomy 3 verified, 2 staged\n"
+
+        def attach(rows, economy_line=economy):
+            standard.write_text(economy_line + "".join(f"OPENING STANDARD {name} {json.dumps(facts)}\n"
+                                                       for name, facts in rows))
             return checkout.attach_standard_openings(deepcopy(staged), standard)
 
         good = attach(report)
+        self.assertEqual(good["standardEconomy"], dict(root=checkout.STANDARD_LIVE_ECONOMY[0],
+                                                      predicate="LiveEconomy", state="recorded"))
+        for wrong_record in ("", economy + economy, economy.replace("2 staged", "4 staged")):
+            with self.subTest(wrong_record=wrong_record):
+                with self.assertRaisesRegex(ValueError, "invalid Standard live economy history"):
+                    attach(report, wrong_record)
         names = good["membership"]["instances"].keys() - staged["membership"]["instances"].keys()
         self.assertEqual(names, {
             "case:r55/standard/0/first-return/request-0", "case:r55/standard/0/first-return/request-2",
@@ -2567,6 +2607,19 @@ class Dispatch(unittest.TestCase):
         })
         self.assertEqual(good["templates"], staged["templates"])
         self.assertFalse(good["allDueResolved"])
+        remaining_profiles = {name.split("/")[2]: dict(row) for name in good["membership"]["pendingTemplates"]
+                              if name.startswith("case:r55/profile/")}
+        closed = checkout.attach_opening_profiles(deepcopy(good), remaining_profiles)
+        self.assertTrue(closed["allDueResolved"])
+        root, predicate = checkout.OPENING_SITING
+        denominator = dict(caseBindings=[dict(root=root, predicate=predicate, selector=None,
+                                         classification="eligible-candidate")],
+                      openingCoverage=closed, allDueResolved=True)
+        exact = len(closed["membership"]["instances"]) + 1
+        for wrong in (1, exact - 1, exact + 1):
+            with self.assertRaisesRegex(ValueError, "independently resolved gameplay denominator"):
+                checkout.account_gameplay_timing(dict(denominator, allDue=wrong), {})
+        checkout.account_gameplay_timing(dict(denominator, allDue=exact), {})
         for index, key, value in ((1, "Games", [[0, 1, 3, 24], [1, 1, 3, 24]]),
                                   (1, "Games", [[0, 1, 3, 11], [2, 2, 11, 3]]),
                                   (2, "Compared", 6), (5, "Board", "613C"),
