@@ -493,6 +493,76 @@ namespace Crossing
 
         internal void CheckGroupPicks() => RidgeOpponent.CheckGroupPicks(this,View(0));
 
+        internal void CheckRecruitmentSettlement()
+        {
+            const int seat=0;
+            using var log=Scenario.Record(this,watch:true);
+            var view=View(seat);
+            var home=view.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Base);
+            var proposal=new Directive(Maneuver.Train,home.Id,(int)Hull.Patrol);
+            var denied=new Directive(Maneuver.Train,home.Id,(int)Hull.Base);
+            var before=SaveState();
+            var opening=RidgeRecruitment.From(view);
+            var scratch=controllerScratch.Single;
+            scratch.Begin(this,new ControllerInput(view,false,view.Units.Count(c=>c.Seat!=seat)));
+            int ticketId;
+            int price=view.Config.Price(Hull.Patrol);
+            try
+            {
+                using var plan=new RidgeOpponent.Decision(view,null,scratch);
+                plan.Prepare();
+                var offer=plan.Quote(view.ResearchSite);
+                if(!AllActiveSeatsReady || price<=0 || opening.Queued!=0 || opening.Live<=0 ||
+                    offer.Check(home,Hull.Patrol)!=Standby.Ready || offer.Queued!=0 ||
+                    offer.Occupied!=opening.Occupied || log.InputCount!=0 || !before.SequenceEqual(SaveState()))
+                    throw new Exception("Preparing a legal purchase changed claims or the command cursor.");
+
+                plan.Bind(BotOrder);
+                if(plan.Issue(seat,denied) || log.InputCount!=1 || log.Input(0).Accepted ||
+                    !plan.Priced || plan.Alloy!=view.Stock || plan.Roster.Queued!=0 ||
+                    plan.Roster.Occupied!=opening.Occupied || !before.SequenceEqual(SaveState()))
+                    throw new Exception("A refused purchase changed claims, money or the quote.");
+
+                if(!plan.Issue(seat,proposal) || log.InputCount!=2 || !log.Input(1).Accepted)
+                    throw new Exception("The legal purchase reached the writer without acceptance.");
+                var current=View(seat);
+                var report=RidgeRecruitment.From(current);
+                var live=Recruitment(seat);
+                var decision=plan.Quote(current.ResearchSite);
+                var ticket=current.ReportedContact(home.Id)!.Jobs.Single();
+                ticketId=ticket.Id;
+                if(ticketId<=0 || ticket.Kind!=Hull.Patrol || ticket.Alloy!=price ||
+                    view.Stock-current.Stock!=price || plan.Alloy!=current.Stock ||
+                    current.Rare!=view.Rare-ticket.Rare || plan.Rare!=current.Rare)
+                    throw new Exception("The actual ticket or charge did not match the accepted purchase.");
+                foreach(var claims in new[]{report,live,decision})
+                    if(claims.Queued!=1 || claims.Mobile!=opening.Mobile || claims.Housed!=opening.Housed ||
+                        claims.Live!=opening.Live || claims.Occupied!=opening.Occupied+1 ||
+                        claims.Strength(Hull.Patrol)!=opening.Strength(Hull.Patrol)+1)
+                        throw new Exception("A paid ticket did not reserve exactly one matching roster place.");
+            }
+            finally { scratch.End(); }
+
+            var ally=Recruitment(1);
+            if(!Apply(seat,new Directive(Maneuver.Concede)) || InPlay(seat) || !InPlay(1) || Winner>=0)
+                throw new Exception("The withdrawal control did not leave a continuing match.");
+            foreach(var retired in new[]{Recruitment(seat),RidgeRecruitment.From(View(seat))})
+                if(retired.Mobile!=0 || retired.Housed!=0 || retired.Queued!=0 || retired.Occupied!=0 ||
+                    retired.SiteClaims!=0)
+                    throw new Exception("An inactive seat retained a live, housed, paid or site claim.");
+            var retained=Recruitment(1);
+            if(retained.Occupied!=ally.Occupied || retained.SiteClaims!=ally.SiteClaims)
+                throw new Exception("Withdrawal changed another seat's claims.");
+
+            var history=log.Capture();
+            history.Verify();
+            var replay=history.Fork(history.EndTick,history.InputCount);
+            if(history.InputCount!=3 || !replay.SaveState().SequenceEqual(SaveState()))
+                throw new Exception("Recruitment and withdrawal replay changed the settlement.");
+            Console.WriteLine($"PASS recruitment settlement seat={seat} ticket={ticketId} price={price} "+
+                $"opening={opening.Occupied} inputs={history.InputCount}");
+        }
+
         // A guard can be reassigned to the offensive wave after the economy
         // settles. Its old home-only choice must never suppress the attack.
         internal void CheckChangedRole()
@@ -1159,6 +1229,7 @@ namespace Crossing
                 CheckGrantedStations(true);
                 CommitRoster(allies);
                 CheckGrantedStations(false);
+                allies.CaptureCheckpoint().Restore().CheckRecruitmentSettlement();
                 grants.Capture().Verify();
                 allies.CheckGroupPicks();
                 allies.CheckControllerJoin();
