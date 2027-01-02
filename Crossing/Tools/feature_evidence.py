@@ -2354,7 +2354,7 @@ BROKEN_SUPPLY = "TACTICS.DuelChecks.BrokenSupply"
 OUTPOST_CASE = "OUTPOST.DuelChecks.OutpostChecks"
 SPATIAL_CASE = "SPATIAL_RANGES.SpatialRangeChecks.Run"
 FRONTIER_ROUTES = "FRONTIER.DuelChecks.FrontierRoutes"
-UNTIMED_DIRECT = (SPATIAL_CASE, "ROSTER_SITES.DuelChecks.DeploymentLimits",
+UNTIMED_DIRECT = (SPATIAL_CASE, "EVENT_BATCH.EventBatchChecks.Run", "ROSTER_SITES.DuelChecks.DeploymentLimits",
                   "RULE_SITING.DuelChecks.RuleSitingChecks", "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks")
 DIRECT_CONTROLS = {name.partition(".")[0]: name for name in
                    (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE,
@@ -2583,7 +2583,121 @@ def siting_arguments():
     }
 
 
+def recording_arguments():
+    scenario = "SCENARIOS.DuelChecks."
+    replay = dict(StartTick=nonnegative_int, EndTick=nonnegative_int, InputCount=nonnegative_int)
+    blocked = dict(Turn=nonnegative_int, RestoredTick=nonnegative_int, Live=nonnegative_int, Replay=nonnegative_int)
+    completed = dict(EndTick=nonnegative_int, Winner=int, CanResume=bool, CanWatch=bool)
+    controller = dict(Speed=positive_int, Initial=nonnegative_int, Final=nonnegative_int,
+                      Decisions=positive_int, ChangedWithoutOrders=positive_int, Canonical=positive_int,
+                      Retained=positive_int, Blocks=positive_int, Fingerprint=str)
+    pair = dict(Board=str, StartTick=0, FinalTick=positive_int, RecordedTick=positive_int,
+                CheckpointCount=positive_int, InputCount=7, Fingerprint=str)
+    return {
+        scenario + "RecordingChecks": {
+            "RecordingChecks": dict(CheckpointCount=positive_int, ControllerOrders=positive_int,
+                                    ControllerDecisions=positive_int, ArchiveFingerprint=str,
+                                    ForkWinner=int, LiveWinner=int, **replay)},
+        scenario + "BlockedTurnWithoutWorks": {"BlockedTurnWithoutWorks": dict(WorksEnabled=False, **blocked)},
+        scenario + "BlockedTurnStandard": {"BlockedTurnStandard": dict(WorksEnabled=True, **blocked)},
+        scenario + "ControllerHistory": {f"ControllerHistory/{mode}": dict(controller, Speed=speed)
+                                           for mode, speed in (("normal", 120000), ("wide-base", 120000),
+                                                               ("slow-guard", 60000))},
+        scenario + "BranchChecks": {
+            "BranchChecks/solo-pending-step-continuation": dict(Original=nonnegative_int, Final=nonnegative_int,
+                LastValid=nonnegative_int, Held=nonnegative_int, SealedInputs=nonnegative_int,
+                FinalFingerprint=str),
+            "BranchChecks/watch-practice-isolation": dict(Solo=True, Tick=nonnegative_int, Staged=bool,
+                InputCount=nonnegative_int, Source=nonnegative_int)},
+        scenario + "PausedRecording": {
+            "PausedRecording/pause-tune-one-step-and-terminal": dict(Held=nonnegative_int,
+                Pending=nonnegative_int, ConfigRevision=nonnegative_int, Stepped=nonnegative_int,
+                Winner=int, EndTick=nonnegative_int, InputCount=nonnegative_int)},
+        scenario + "MatchLibraryChecks": {
+            "SurveySaves/wide-and-compact": dict(Seed=68231, Boards=list, EndTicks=list, Continued=list),
+            "solo-pending-step-and-concede": dict(Saved=71, Continued=72,
+                Winner=1, CanResume=False, CanWatch=True),
+            "paired-finish": dict(completed, Solo=False, Winner=0, CanResume=False, CanWatch=True),
+            "seat-only-finish": dict(completed, CanWatchAll=False, CanResume=False, CanWatch=True),
+            "early-departure": dict(EndTick=nonnegative_int, InputCount=nonnegative_int,
+                                   Winner=int, AllActiveSeatsReady=bool)},
+        scenario + "MatchProfileChecks": {
+            "ProfileGangway": dict(Ramp=int, Walked=int, Speed=positive_int, Live=nonnegative_int,
+                                   Restored=nonnegative_int, Work=0),
+            "profile-ai-branch": dict(FinalFingerprint=str, Physical=str, **replay),
+            "rotated-founding-paid-queue-pending-step": dict(Heading=int, Ticket=positive_int,
+                Held=nonnegative_int, Total=nonnegative_int, BeforePending=False,
+                AfterTick=2, Paused=True, Physical=str, Profile=str)},
+        scenario + "ReplayWatchChecks": {
+            "seat-only-clip-and-pending-terminal": dict(ClipStart=nonnegative_int, ClipEnd=nonnegative_int,
+                CanWatchAll=False, Held=nonnegative_int, Prior=nonnegative_int, TerminalTick=14, Winner=1, Applied=1),
+            "ReplayWatchCues": dict(Launch=nonnegative_int, Perspectives=[-1, 0, 1], LaunchSerials=list,
+                                   EndSerials=list, **replay)},
+        scenario + "OpponentStateChecks": {
+            "two-seat-controller-restore": dict(SeatCount=2, Live=nonnegative_int, Restored=nonnegative_int,
+                Compared=positive_int, InputCount=nonnegative_int, RestoredInputs=nonnegative_int)},
+        scenario + "MatchStorageChecks": {
+            "unavailable-library-terminal-retention": dict(Attempted=True, Winner=1, TerminalTick=nonnegative_int,
+                RecoveredSaveTick=nonnegative_int, LiveTick=nonnegative_int, FailedWrites=positive_int)},
+        scenario + "CapacityDecisions": {
+            "CapacityDecisions/watch-one-minute-and-resume": dict(Live=1800, Resumed=1800,
+                Offset=960, RestoredTick=900, InputCount=positive_int,
+                TailInputs=nonnegative_int, ArchiveBytes=positive_int, Quiet=positive_int,
+                Issued=positive_int, FinalFingerprint=str)},
+        scenario + "ScenarioScriptChecks": {
+            "NestedSurveyCuts": dict(Board=str, Cuts=[dict(Tick=0, Applied=0), dict(Tick=0, Applied=1),
+                                                       dict(Tick=1, Applied=2), dict(Tick=2, Applied=2)],
+                                     StandardSpeed=positive_int,
+                                     VariedSpeed=positive_int, InputCount=nonnegative_int),
+            "RecordedAdmin": dict(Seat=nonnegative_int, Tick=2, SourceFog=True, EditedFog=False, Rejected=True),
+            "paused-resume-and-intervention": dict(ResumedTick=5, InterruptedTick=2, PauseTick=2,
+                                                  ResumeInputs=1, InterventionInputs=2),
+            "production-paid-release": dict(ReleaseTick=positive_int, RepeatTick=positive_int,
+                TrainTick=nonnegative_int, TrainAccepted=True, RefundTick=2, RefundAccepted=True),
+            "selected-ai-fresh-replay-disabled": dict(FreshTick=181, RecordedTick=181, DisabledTick=181,
+                FreshInputs=positive_int, RecordedInputs=positive_int, DisabledInputs=0,
+                LastFreshDecisionTick=nonnegative_int)},
+        scenario + "ScenarioCaseChecks": {
+            "recorded-fresh-held-ai-341": dict(SourceTick=341, SourceSeed=890, RecordedTick=278,
+                FreshTick=278, HeldTick=278, Recorded=str, Fresh=str, Held=str)},
+        "RECORDED_PAIR.RecordedRounds": {
+            "RecordedRounds/paired-default": dict(Seed=int, Winner=0, Loser=1, AlternativeWinner=1, **pair),
+            "RecordedRounds/paired-rematch": dict(Seed=lambda value: value is None or type(value) is int,
+                                                 Winner=1, Loser=0, AlternativeWinner=0, **pair)},
+        "EVENT_BATCH.EventBatchChecks.Run": {
+            "evacuation-events": dict(Host=positive_int, Tick=nonnegative_int, PendingDeadline=positive_int,
+                                     ExpiredDeadline=nonnegative_int, RetainedBeforeDeadline=True, EmptyAtDeadline=True)},
+    }
+
+
+def recording_intervals():
+    scenario = "SCENARIOS.DuelChecks."
+    return {
+        scenario + "RecordingChecks": {
+            "RecordingChecks": ("recording-watch-suffix", "recording-first-fork", "recording-second-fork",
+                                "recording-fork-withdrawal", "recording-live-continuation")},
+        scenario + "ControllerHistory": {
+            f"ControllerHistory/{mode}": tuple(
+                branch for tick in range(900)
+                for branch in (f"controller-{mode}-source-{tick}", f"controller-{mode}-continued-{tick}")
+            ) + (f"controller-{mode}-unsealed",) for mode in ("normal", "wide-base", "slow-guard")},
+        scenario + "MatchProfileChecks": {
+            "ProfileGangway": ("profile-gangway-board", "profile-gangway-live", "profile-gangway-restored"),
+            "profile-ai-branch": ("profile-ai-branch",)},
+        scenario + "CapacityDecisions": {
+            "CapacityDecisions/watch-one-minute-and-resume": ("capacity-decisions-live", "capacity-decisions-resumed")},
+        scenario + "ScenarioScriptChecks": {
+            "production-paid-release": ("script-paid-release", "script-paid-repeat"),
+            "selected-ai-fresh-replay-disabled": ("script-fresh-selected-ai", "script-explicitly-disabled-ai")},
+    }
+
+
+RECORDING_INTERVALS = recording_intervals()
+
+
 def control_intervals(selector, name):
+    if selector in RECORDING_INTERVALS:
+        return RECORDING_INTERVALS[selector].get(name, ())
     if name == "rotated-host-loaded-return" or name.startswith("OrdinaryRecording/"):
         return (name,)
     if selector == ADMIN_TICKET:
@@ -2604,6 +2718,62 @@ def control_intervals(selector, name):
                                                  "recorded-pose-changes", "recorded-paid-scout-publication"}):
         return (name,)
     return ()
+
+
+def focus_arguments():
+    def pair_of_crossing_counts(values):
+        return type(values) is list and len(values) == 2 and all(
+            positive_int(value) and value >= 2 for value in values)
+
+    def multiple(values):
+        return positive_int(values) and values > 1
+
+    def admissions(rows):
+        return type(rows) is list and len(rows) == 6 and all(
+            type(row) is list and len(row) == 7
+            and all(type(value) is int for value in row)
+            and row[:2] == list(divmod(index, 3))
+            and row[2] > 0 and row[3] > 0 and row[4] > 0
+            and row[5] == row[4] + 1 and row[6] == 1
+            for index, row in enumerate(rows))
+
+    return {
+        "RIDGE_SCENARIOS.DuelChecks.ShelterChecks": {
+            "ShelterChecks/admission-and-reclaim": dict(
+                Id=positive_int, Host=positive_int, Veteran=1, PairedResidents=1, RivalResidents=0,
+                Cargo=3, Health=positive_int, PreviousHealth=positive_int, Evacuated=1, Delivered=0),
+            "ShelterChecks/collapse": dict(
+                BlockedResidents=2, HiddenBlockedExit=False, Evacuated=1, LostCrew=1, RivalLostCrew=0, Remaining=0),
+            "ShelterChecks/ShelterFireChecks": dict(
+                Impacts=[10, 8, 9, 10], Cargo=3, Evacuated=2, Delivered=0),
+            "ShelterChecks/OpeningShelterChecks": dict(
+                Code=str, StartingGuards=3, Admissions=admissions),
+        },
+        "RIDGE_SCENARIOS.DuelChecks.GridChecks": {
+            "GridChecks/power-priority-and-pause": dict(
+                Stock=810, Rare=80, PowerSupply=5, PowerDemand=4, ComputeDemand=3,
+                PowerAfterLoss=3, StudyAfterLoss=0, QueueProgress=3),
+            "GridChecks/wreck-recovery-and-salvage": dict(
+                Wreck=35, RivalMovementWreck=False, Scrap=8, RawRemaining=27, Salvaged=0, StockGain=0),
+            "GridChecks/reroute-to-receiving-yard": dict(
+                StockGain=8, Salvaged=8, Delivered=0, AlloyFraction=0, Cargo=0),
+        },
+        "RIDGE_SCENARIOS.DuelChecks.EscortChecks": {
+            f"EscortChecks/seat-{seat}": dict(
+                Seat=seat, Direction=direction, Cargo=7, Interruption="EscortEnded",
+                RivalInterruption="Unavailable", EscortId=0, AttackId=positive_int, Raider=positive_int)
+            for seat, direction in enumerate((-1, 1))
+        },
+        "RIDGE_SCENARIOS.DuelChecks.SpacingChecks": {
+            f"SpacingChecks/occupied-{width}": dict(
+                Compact=compact, Stations=[-12000, 12000], PublicCounts=pair_of_crossing_counts,
+                Participants=[2, 2], UpstreamPositions=multiple, DeckLengths=multiple)
+            for width, compact in (("wide", False), ("compact", True))
+        },
+    }
+
+
+FOCUS_ARGUMENTS = focus_arguments()
 
 
 def control_members():
@@ -2645,13 +2815,19 @@ def control_members():
             impacts[branch + "/indexed"] = dict(actors, Indexed=True)
     impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
     return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls(),
-            **role_arguments(), **admin_arguments(), **siting_arguments()}
+            **role_arguments(), **FOCUS_ARGUMENTS, **admin_arguments(), **siting_arguments(), **recording_arguments()}
 
 
 CONTROL_MEMBERS = control_members()
 # A ticket can be one live child of an original compiler-partitioned probe.
-CONTROL_PARENTS = {FREIGHT_TICKET: LANDMARK, LIFT_TICKET: LANDMARK,
-                   CARE_TICKET: OPPONENT, BLOCKADE_TICKET: OPPONENT}
+CONTROL_PARENTS = {**dict.fromkeys(FOCUS_ARGUMENTS, "RIDGE_SCENARIOS.DuelChecks.RidgeFocus"),
+                   FREIGHT_TICKET: LANDMARK, LIFT_TICKET: LANDMARK,
+                   CARE_TICKET: OPPONENT, BLOCKADE_TICKET: OPPONENT,
+                   **{f"SCENARIOS.DuelChecks.{name}": "SCENARIOS.DuelChecks.RecordingChecks"
+                      for name in ("ControllerHistory", "BlockedTurnWithoutWorks", "BlockedTurnStandard",
+                                   "PausedRecording", "BranchChecks")},
+                   "SCENARIOS.DuelChecks.CapacityDecisions": "SCENARIOS.DuelChecks.MatchCapacityChecks",
+                   "RECORDED_PAIR.RecordedRounds": "RECORDED_PAIR.RecordedPair.Run"}
 CONTROL_ROOTS = {ticket: "case:public/" + CONTROL_PARENTS.get(ticket, ticket).replace(".", "/", 1)
                  for ticket in CONTROL_MEMBERS}
 CONTROL_SPANS = {
@@ -2672,6 +2848,10 @@ def verify_control_members(selector, observations, metric):
     # observations and spans are required, but none is an independent ticket.
     names = list(members) if selector == FREIGHT_TICKET else [
         name for group in intervals.values() for name in group]
+    # Only the original 341-step recording is timed. Its three resumed
+    # branches are required observations without independent rate credit.
+    if selector == "SCENARIOS.DuelChecks.ScenarioCaseChecks":
+        names = ["recorded-ai-source-341"]
     case = selector.partition(".")[0] if selector in DIRECT_CONTROLS.values() else selector
     reason = f"Missing or substituted control timing for {selector}"
     if selector in UNTIMED_DIRECT:
@@ -2683,6 +2863,15 @@ def verify_control_members(selector, observations, metric):
     rows = probe_observations(observations, selector, *members)
     for row, fields in zip(rows, members.values(), strict=True):
         verify_probe_facts(row, selector, **fields)
+    if selector == "SCENARIOS.DuelChecks.MatchProfileChecks":
+        require(rows[2]["Total"] == rows[2]["Held"] + 1, "Wrong pending step cursor")
+    elif selector == "RIDGE_SCENARIOS.DuelChecks.ShelterChecks":
+        require(rows[0]["Health"] == 2 * rows[0]["PreviousHealth"], "Incorrect health after reclaim")
+    elif selector == "RIDGE_SCENARIOS.DuelChecks.EscortChecks":
+        require(all(row["AttackId"] == row["Raider"] for row in rows), "Escort attacked a different unit")
+    elif selector == "RIDGE_SCENARIOS.DuelChecks.SpacingChecks":
+        require(all(rows[0][key] == rows[1][key] for key in ("UpstreamPositions", "DeckLengths")),
+                "Spacing surveys reported different aggregate geometry")
     return dict(children=list(CONTROL_COUPLED[selector]))
 
 

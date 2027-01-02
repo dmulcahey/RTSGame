@@ -614,7 +614,8 @@ namespace Crossing
                 MatchRecording.DefaultFingerprintEvery);
             long opening = recording.CapturedBytes;
             const int minute = 60 * Duel.Rate;
-            for (int i = 0; i < minute; ++i) game.WatchTick();
+            using (Scenario.TimedGameplay(game,"capacity-decisions-live"))
+                for (int i = 0; i < minute; ++i) game.WatchTick();
             Require(game.Tick == minute, "AI capacity case failed to advance");
             byte[] file = recording.Capture().Encode();
             var match = RecordedMatch.Decode(file);
@@ -660,7 +661,8 @@ namespace Crossing
             var cursor = rebuilt.Open(resume);
             Require(cursor.RestoredTick == match.SnapshotEvery, "Skipped midpoint checkpoint");
             using var continuation = cursor.Game.Record();
-            for (int tick = resume; tick < minute; ++tick) cursor.Game.WatchTick();
+            using (Scenario.TimedGameplay(cursor.Game,"capacity-decisions-resumed"))
+                for (int tick = resume; tick < minute; ++tick) cursor.Game.WatchTick();
             var tail = continuation.Capture();
             Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()) &&
                 tail.InputCount == match.InputCount - cursor.Applied, "Resumed controller state or count changed");
@@ -671,6 +673,11 @@ namespace Crossing
                 Require(a.Tick == b.Tick && a.Seat == b.Seat && a.Order.Equals(b.Order) && a.Origin == b.Origin &&
                     a.Accepted == b.Accepted && a.Data.AsSpan().SequenceEqual(b.Data), "Resumed AI decision differs");
             }
+            Scenario.ObserveOutcome("CapacityDecisions/watch-one-minute-and-resume",new {
+                Live = game.Tick, Resumed = cursor.Game.Tick, Offset = resume, cursor.RestoredTick,
+                match.InputCount, TailInputs = tail.InputCount, ArchiveBytes = file.Length,
+                Quiet = totals[0].Count, Issued = totals[1].Count, match.FinalFingerprint
+            });
             Console.WriteLine($"PASS one minute, opening {opening}, growth {recording.CapturedBytes - opening}, " +
                 $"file {file.Length}, {match.InputCount} inputs, {match.FingerprintCount} marks, " +
                 $"AI decisions (count, changed, full, splice) idle {totals[0]}, issued {totals[1]}, " +

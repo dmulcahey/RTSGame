@@ -19,6 +19,27 @@ INCOMPATIBLE = ("Crossing HDR target=CG-9 capability=unsupported environment=una
 
 
 class ServiceOutcomeEvidence(unittest.TestCase):
+    def test_profile_restore_reports_the_completed_step_and_paid_cursor(self):
+        case = "SCENARIOS.DuelChecks.MatchProfileChecks"
+        facts = dict(Heading=3599, Ticket=1, Held=7, Total=8, BeforePending=False,
+                     AfterTick=2, Paused=True, Physical="physical", Profile="profile")
+        observations = [
+            ("ProfileGangway", dict(Ramp=14332, Walked=16, Speed=480, Live=187, Restored=187, Work=0)),
+            ("profile-ai-branch", dict(StartTick=0, EndTick=90, InputCount=29,
+                                       FinalFingerprint="branch", Physical="physical")),
+            ("rotated-founding-paid-queue-pending-step", facts),
+        ]
+        timing = dict(CaseId=case, Passed=True, Complete=True, Spans=[
+            dict(Name=name) for name in ("profile-gangway-board", "profile-gangway-live",
+                                         "profile-gangway-restored", "profile-ai-branch")])
+        evidence.verify_control_members(case, observations, timing)
+        facts["AfterTick"] = 1
+        with self.assertRaisesRegex(ValueError, "AfterTick"):
+            evidence.verify_control_members(case, observations, timing)
+        facts.update(AfterTick=2, Total=7)
+        with self.assertRaisesRegex(ValueError, "pending step cursor"):
+            evidence.verify_control_members(case, observations, timing)
+
     @staticmethod
     def civic():
         rows = []

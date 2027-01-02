@@ -50,6 +50,7 @@ namespace Crossing
             var agreements=new HashSet<int>();
             var offsets=new HashSet<(int X,int Y)>();
             var lengths=new HashSet<int>();
+            var widths=new List<(bool Compact,int Station,int PublicCount,int Participants)>();
             foreach(bool compact in new[]{false,true})
             foreach(int station in new[]{-RidgeMap.MaxStation,RidgeMap.MaxStation})
             {
@@ -162,8 +163,15 @@ namespace Crossing
                     }
                     Require(crossed && p==goal,$"Wrong crossing or destination {one.Code} span {id}");
                 }
+                widths.Add((compact,station,map.PublicCount,duel.SeatCount));
             }
             Require(offsets.Count>1 && lengths.Count>1,"A fixed crossing replaced the surveyed channel");
+            foreach(var width in widths.GroupBy(row=>row.Compact))
+                Scenario.ObserveOutcome(width.Key ? "SpacingChecks/occupied-compact" : "SpacingChecks/occupied-wide",new {
+                    Compact=width.Key, Stations=width.Select(r=>r.Station).ToArray(),
+                    PublicCounts=width.Select(r=>r.PublicCount).ToArray(),
+                    Participants=width.Select(r=>r.Participants).ToArray(),
+                    UpstreamPositions=offsets.Count, DeckLengths=lengths.Count });
             Console.WriteLine($"PASS both widths and station extremes, {offsets.Count} upstream positions, " +
                 $"{lengths.Count} lengths, seat packets, exact lane edges and isolated spans");
         }

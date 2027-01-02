@@ -626,6 +626,20 @@ internal static partial class NetworkChecks
             Headquarters(alternative.View(1 - loser)).Queued == 1 &&
             alternative.Apply(1 - loser, new Directive(Maneuver.Concede)) && alternative.Winner == loser &&
             match.Fork(match.EndTick).SaveState().SequenceEqual(result.SaveState()), "recorded branch leaked");
+        Scenario.ObserveOutcome(rematch ? "RecordedRounds/paired-rematch" : "RecordedRounds/paired-default", new
+        {
+            Board = start.BoardCode,
+            match.Seed,
+            StartTick = opening[0].Tick,
+            FinalTick = final[0].Tick,
+            RecordedTick = match.EndTick,
+            match.CheckpointCount,
+            match.InputCount,
+            Winner = result.Winner,
+            Loser = loser,
+            AlternativeWinner = alternative.Winner,
+            Fingerprint = match.FinalFingerprint
+        }, casePrefix:"RECORDED_PAIR.RecordedRounds");
         Console.WriteLine($"PASS recorded {(rematch ? "rematch" : "match")} board={start.BoardCode} seed={match.Seed} " +
             $"draw={start.StartDraw} ticks={match.EndTick} checkpoints={match.CheckpointCount} winner={result.Winner} " +
             $"bytes={new FileInfo(path).Length} hash={match.FinalFingerprint}");

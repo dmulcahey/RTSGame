@@ -344,6 +344,11 @@ namespace Crossing
             match.Inputs.SetForTest(0,new MatchInput(first.Tick, first.Seat, first.Order, first.Origin, !first.Accepted));
             try { match.Verify(); throw new Exception("Missed divergent acceptance"); }
             catch (InvalidDataException e) { Require(e.Message.Contains("tick 0, operation 0"), "Incorrect first divergence"); }
+            Scenario.ObserveOutcome("RecordingChecks",new {
+                original.StartTick, original.EndTick, original.CheckpointCount, original.InputCount,
+                ControllerOrders = orders, ControllerDecisions = plans,
+                ArchiveFingerprint = original.FinalFingerprint, ForkWinner = alternative.Winner, LiveWinner = game.Winner
+            });
             Console.WriteLine($"PASS Watch {game.BoardCode}, seed {RecordingWatchSeed}, {orders} controller inputs, {plans} decisions, " +
                 $"{match.CheckpointCount} checkpoints, {match.FingerprintCount} fingerprints, {bytes.Length} bytes");
         }
@@ -462,6 +467,8 @@ namespace Crossing
                 game.Step(); path.Step();
                 Require(game.SaveState().SequenceEqual(path.SaveState()), $"Worker avoidance changed at {game.Tick}");
             }
+            Scenario.ObserveOutcome(rules.WorksEnabled ? nameof(BlockedTurnStandard) : nameof(BlockedTurnWithoutWorks),
+                new { rules.WorksEnabled, Turn = turn, cursor.RestoredTick, Live = game.Tick, Replay = path.Tick });
             Console.WriteLine($"PASS verified blocked worker continuation, works={rules.WorksEnabled}, ticks {turn}–{game.Tick}");
         }
 
@@ -662,6 +669,11 @@ namespace Crossing
                 RejectControllerChanges(recording, end.InputCount, decisions, file);
                 recording.Dispose();
                 Require(recording.LastValid().Encode().SequenceEqual(file), "Aborted capture changed its sealed prefix");
+                Scenario.ObserveOutcome($"ControllerHistory/{mode}",new {
+                    Speed = history.GuardSpeedMmPerSecond, Initial = history.InputCount, Final = end.InputCount,
+                    Decisions = decisions.Length, progress.ChangedWithoutOrders, Canonical = full,
+                    Retained = retained, Blocks = blocks.Length, Fingerprint = end.FinalFingerprint
+                });
             }
         }
 
@@ -817,6 +829,11 @@ namespace Crossing
             sealedPart.Verify();
             Require(sealedPart.EndTick == 120 && sealedPart.InputCount == held + 1, "Wrong last good operation");
 
+            Scenario.ObserveOutcome("BranchChecks/solo-pending-step-continuation",new {
+                Original = saved.EndTick, Final = continued.EndTick, LastValid = sealedPart.EndTick,
+                Held = held, SealedInputs = sealedPart.InputCount, continued.FinalFingerprint
+            });
+
             var watched = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
             using var watch = watched.Record(watch:true);
             for (int n=0; n<71; n++) watched.WatchTick();
@@ -837,6 +854,10 @@ namespace Crossing
             catch (InvalidDataException) { }
             try { staged.Practice(70); throw new Exception("Accepted fixture as practice"); }
             catch (InvalidDataException) { }
+            Scenario.ObserveOutcome("BranchChecks/watch-practice-isolation",new {
+                practice.Solo, practice.Tick, Staged = copy.Staged,
+                copy.InputCount, Source = position.EndTick
+            });
             Console.WriteLine("PASS save continuation, pending step, recorded window, sealed prefix, practice and fixture isolation");
         }
 
@@ -1096,6 +1117,10 @@ namespace Crossing
                 archive.Fork(2, archive.Position(2, true)).SaveState()), "Step not consumed exactly once");
             Require(archive.Fork(game.Tick).Winner == 1 && archive.Fork(game.Tick, archive.Position(game.Tick,true)).Winner == -1,
                 "Terminal branch ordering");
+            Scenario.ObserveOutcome("PausedRecording/pause-tune-one-step-and-terminal",new {
+                Held = held, Pending = pending, first.ConfigRevision, Stepped = last.Tick,
+                Winner = game.Winner, archive.EndTick, archive.InputCount
+            });
             Console.WriteLine($"PASS pause, tune, refused edit, pending step, concession, {archive.InputCount} ordered operations");
         }
     }

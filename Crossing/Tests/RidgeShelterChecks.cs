@@ -349,6 +349,7 @@ namespace Crossing
                 "Protection cap");
             int shooter = d.StageSiege(depot);
             Order(d,1,Maneuver.Attack,shooter,depot);
+            var impacts=new System.Collections.Generic.List<int>();
             void Shot(int expected)
             {
                 int hp = Actor(d,0,depot).Health;
@@ -357,6 +358,7 @@ namespace Crossing
                 var hit = v.Events.Single(e=>e.Tick==v.Tick && e.Target==depot);
                 Require(hit.Source==shooter && hit.Damage==expected && hp-Actor(d,0,depot).Health==expected &&
                     v.Events.All(e=>e.Source!=guard && e.Source!=worker), "Shot and protected HP mismatch or resident fired");
+                impacts.Add(hit.Damage);
             }
             Shot(10);
             Order(d,0,Maneuver.HoldPost,depot,1);
@@ -372,6 +374,8 @@ namespace Crossing
             Order(d,0,Maneuver.Evacuate,depot,0);
             d.Step();
             Require(Actor(d,0,worker).Cargo==3 && d.View(0).Evacuated==2, "Sheltered cargo changed under fire");
+            Scenario.ObserveOutcome("ShelterChecks/ShelterFireChecks",new {
+                Impacts=impacts.ToArray(),Actor(d,0,worker).Cargo,d.View(0).Evacuated,d.View(0).Delivered });
         }
 
         // Reproduce the actual paused opening from the HUD without drawing
@@ -379,6 +383,7 @@ namespace Crossing
         private static void OpeningShelterChecks()
         {
             var map = RidgeMap.Generate(615,true);
+            var admissions=new System.Collections.Generic.List<int[]>();
             for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             for (int index=0;index<RidgeConfig.Standard.StartingGuards;index++)
             {
@@ -410,8 +415,11 @@ namespace Crossing
                 Require(released.Residents.Length==0 && released.Evacuated==1 &&
                     released.Units.Count(c=>c.Id==guard.Id && c.Kind==Hull.Patrol && c.Seat==seat)==1,
                     "Opening patrol failed to leave under its own identity");
+                admissions.Add(new[]{seat,index,guard.Id,baseId,arrived.Tick,released.Tick,released.Evacuated});
                 Console.WriteLine($"Ridge shelter seat={seat} guard={guard.Id} host={baseId} march={march} elapsed={arrived.Tick-start} boarded={arrived.Tick} released={released.Tick}");
             }
+            Scenario.ObserveOutcome("ShelterChecks/OpeningShelterChecks",new {
+                map.Code, StartingGuards=RidgeConfig.Standard.StartingGuards,Admissions=admissions.ToArray() });
         }
 
         private static void TrappedResident()
@@ -469,6 +477,10 @@ namespace Crossing
             Require(d.View(1).LostCrew==1 && d.View(1).Residents.Length==0 &&
                 d.View(1).Units.All(c=>c.Id!=a) && d.View(0).LostCrew==0 &&
                 d.Winner<0 && !d.Apply(1,new Directive(Maneuver.Evacuate,depot,0,0)), "Collapse leaked or revived a trapped crew");
+            Scenario.ObserveOutcome("ShelterChecks/collapse",new {
+                BlockedResidents=alarm.Residents.Length, HiddenBlockedExit=unseen.BlockedExit,
+                d.View(1).Evacuated, d.View(1).LostCrew, RivalLostCrew=d.View(0).LostCrew,
+                Remaining=d.View(1).Residents.Length });
         }
 
         internal sealed record ShelterChecksOutputs();
@@ -550,6 +562,11 @@ namespace Crossing
                     RidgeConvoy.Door(new RidgeSite(Actor(d,0,hq)),returned.Kind,i))),
                 "Manual evacuation failed to override hold or changed cargo, rank, health or location");
 
+            Scenario.ObserveOutcome("ShelterChecks/admission-and-reclaim",new {
+                guest.Id, guest.Host, guest.Veteran, PairedResidents=inside.Residents.Length,
+                RivalResidents=opponent.Residents.Length, returned.Cargo,
+                Health=returned.Health, PreviousHealth=before.Health,
+                d.View(0).Evacuated, d.View(0).Delivered });
             TrappedResident();
 
             d = DeployedMatch(Preset((ShelterKey("startAlloy"),0),(ShelterKey("startingWorkers"),1)));

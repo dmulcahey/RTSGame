@@ -444,6 +444,10 @@ namespace Crossing
             d.Step();
             Require(d.View(0).PowerSupply == 3 && d.View(0).Research == 0 && Actor(d, 0, hq).QueueTicks == job - 3,
                 "destroyed depot still supplied the grid");
+            Scenario.ObserveOutcome("GridChecks/power-priority-and-pause",new {
+                paid.Stock, paid.Rare, paid.PowerSupply, paid.PowerDemand, paid.ComputeDemand,
+                PowerAfterLoss=d.View(0).PowerSupply, StudyAfterLoss=d.View(0).Research,
+                QueueProgress=job-Actor(d,0,hq).QueueTicks });
 
             d = DeployedMatch(solo: true);
             hq = Own(d, 0, Hull.Base).Id;
@@ -510,12 +514,19 @@ namespace Crossing
             Order(d, 0, Maneuver.Stop, collector);
             Require(!d.Apply(0, new Directive(Maneuver.Recover, collector, victim)) &&
                 Actor(d, 0, collector).Scrap == 8, "loaded crew abandoned or stacked scrap");
+            Scenario.ObserveOutcome("GridChecks/wreck-recovery-and-salvage",new {
+                Wreck=kill.Wrecks.Single().Amount, RivalMovementWreck=restored.View(1).Layout.HasWrecks,
+                Scrap=Actor(d,0,collector).Scrap, RawRemaining=d.View(0).Wrecks.Single().Amount,
+                d.View(0).Salvaged, StockGain=d.View(0).Stock-yard.Stock });
             Order(d, 0, Maneuver.Gather, collector, RidgeLayout.HomeNode(yard.HomePad));
             Until(d, 5 * Duel.Rate, () => d.View(0).Salvaged > 0, "salvage failed to reach receiver");
             var returned = d.View(0);
             Require(returned.Stock == yard.Stock + 8 && returned.Salvaged == 8 && returned.Delivered == 0 &&
                 returned.AlloyFraction == 0 && Actor(d, 0, collector).Cargo == 0,
                 "salvage refined twice, paid into research or retained");
+            Scenario.ObserveOutcome("GridChecks/reroute-to-receiving-yard",new {
+                StockGain=returned.Stock-yard.Stock,returned.Salvaged,returned.Delivered,
+                returned.AlloyFraction,Actor(d,0,collector).Cargo });
 
             d = AdminEconomy(RidgeConfig.Standard);
             var start = d.View(0);

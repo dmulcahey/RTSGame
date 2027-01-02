@@ -711,6 +711,10 @@ namespace Crossing
                 "Lost command-only clip");
             record.Staged();
             Refuse<InvalidDataException>(() => new RidgeWatch(record.Capture()));
+            Scenario.ObserveOutcome("seat-only-clip-and-pending-terminal",new {
+                ClipStart = quiet.StartTick, ClipEnd = quiet.EndTick, quiet.CanWatchAll,
+                Held = held, Prior = prior, TerminalTick = terminal.Tick, terminal.Winner, terminal.Applied
+            });
             Console.WriteLine("PASS Watch v2 AI clock, controls, live isolation, bank-only clips, terminal rewind and fixture rejection");
             ReplayWatchCues();
             LivePublicationChecks();
@@ -1100,6 +1104,7 @@ namespace Crossing
             var (tape,first,game)=RecordedGuardVolley(live=>atLaunch=perspectives.Select(live.WatchReport).ToArray());
             Require(atLaunch!=null && game.Tick==tape.EndTick && game.Tick-first<=Duel.Rate,
                 "Guard cues missing from the live recorded window");
+            var endSerials=new long[perspectives.Length];
             var watch = new RidgeWatch(tape);
             for(int i=0;i<perspectives.Length;i++)
             {
@@ -1128,7 +1133,13 @@ namespace Crossing
                 var end = watch.Display(pov);
                 Require(watch.Finished && end.EffectsThrough==cut && end.EventSerial==finished.EventSerial &&
                     end.Events.SequenceEqual(finished.Events), $"Subsequent replay cue lost for {pov}");
+                endSerials[i]=finished.EventSerial;
             }
+            Scenario.ObserveOutcome("ReplayWatchCues",new {
+                Launch = first, tape.StartTick, tape.EndTick, tape.InputCount,
+                Perspectives = perspectives, LaunchSerials = atLaunch!.Select(view=>view.EventSerial).ToArray(),
+                EndSerials = endSerials
+            });
             Console.WriteLine($"PASS Watch launch at {first} and later cues through {game.Tick} across all three perspectives");
         }
     }

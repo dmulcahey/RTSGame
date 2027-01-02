@@ -178,9 +178,20 @@ namespace Crossing
             room.Departed(Tick-RidgeShelter.EvacuationTicks+1);
             ShelterStep();
             Expect(host.Room==room,"Evacuation ended before its gameplay deadline");
+            bool retainedBeforeDeadline = host.Room == room;
+            int pendingDeadline = room.NoticeUntil;
             room.Departed(Tick-RidgeShelter.EvacuationTicks);
             ShelterStep();
             Expect(host.Room==null,"An empty shelter survived the evacuation deadline");
+            Scenario.ObserveDirectOutcome("EVENT_BATCH", "evacuation-events", new
+            {
+                Host = host.Id,
+                Tick,
+                PendingDeadline = pendingDeadline,
+                ExpiredDeadline = room.NoticeUntil,
+                RetainedBeforeDeadline = retainedBeforeDeadline,
+                EmptyAtDeadline = host.Room == null
+            });
         }
     }
 

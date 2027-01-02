@@ -103,7 +103,8 @@ namespace Crossing
                 false, survey.WithScale(physical), 7);
             using (var trace = ai.Record(12,5,true))
             {
-                for (int i=0;i<90;i++) ai.WatchTick();
+                using (Scenario.TimedGameplay(ai,"profile-ai-branch"))
+                    for (int i=0;i<90;i++) ai.WatchTick();
                 var played = RecordedMatch.Decode(trace.Capture().Encode(),physical);
                 var replay = new RidgeWatch(played);
                 replay.Seek(played.EndTick);
@@ -116,6 +117,10 @@ namespace Crossing
                     Require(fork.FinalFingerprint == played.FinalFingerprint &&
                         fork.Scale == physical && fork.InputCount > 0, "Profile branch " + mode);
                 }
+                Scenario.ObserveOutcome("profile-ai-branch",new {
+                    played.StartTick, played.EndTick, played.InputCount, played.FinalFingerprint,
+                    Physical = played.Scale.PhysicalRevision
+                });
             }
             var temp = Directory.CreateTempSubdirectory("crossing-profile-");
             try
@@ -210,6 +215,11 @@ namespace Crossing
                 fault.Marks[index] = new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(bad),bad);
                 RejectRecording(() => RecordedMatch.Decode(fault.Encode(),physical), "incompatible later checkpoint at " + offset);
             }
+            Scenario.ObserveOutcome("rotated-founding-paid-queue-pending-step",new {
+                site.Heading, paid.Ticket, Held = held, Total = match.InputCount,
+                BeforePending = before.StepPending, AfterTick = after.Tick, after.Paused,
+                Physical = physical.PhysicalRevision, Profile = profile.Identity
+            });
             Console.WriteLine($"PASS current match profile {physical.PhysicalRevision}, {profile.Identity}, " +
                 $"rules {game.Config.Digest}, tick 1/{held}–{held+1}, ticket {paid.Ticket}, physical and format rejection");
         }
@@ -354,8 +364,11 @@ namespace Crossing
             int actor = Own(game,0,Hull.Lead).Id;
             game.StageReach(actor,beach.At(-5000));
             int speed=game.View(0).Units.Single(c=>c.Id==actor).Speed;
-            Order(game,0,Maneuver.Shelter,actor,ship);
-            Until(game,350,()=>game.View(0).Residents.Any(r=>r.Id==actor && r.Ramp>0),"Long profile ramp");
+            using (Scenario.TimedGameplay(game,"profile-gangway-board"))
+            {
+                Order(game,0,Maneuver.Shelter,actor,ship);
+                Until(game,350,()=>game.View(0).Residents.Any(r=>r.Id==actor && r.Ramp>0),"Long profile ramp");
+            }
             Require(game.EmbarkedWorkTicks(actor)==0,"Ramp distance entered the crew work timer.");
             var bytes = game.SaveState();
             var copy = Duel.RestoreState(bytes,scale);
@@ -363,13 +376,17 @@ namespace Crossing
             int ramp = restored.Residents.Single(r=>r.Id==actor).Ramp;
             Require(ramp > RidgeGangway.Length(restored.Own,0) && ramp == RidgeGangway.Length(restored.Own,0,scale) &&
                 restored.HomeWorks.Scale == scale && bytes.SequenceEqual(copy.SaveState()), "Saved berth, ramp or campus changed");
-            game.Step();
-            copy.Step();
+            using(Scenario.TimedGameplay(game,"profile-gangway-live")) game.Step();
+            using(Scenario.TimedGameplay(copy,"profile-gangway-restored")) copy.Step();
             int walked=ramp-copy.View(0).Residents.Single(r=>r.Id==actor).Ramp;
             Require(copy.EmbarkedWorkTicks(actor)==0 && walked>=speed/Duel.Rate &&
                 walked<=(speed+Duel.Rate-1)/Duel.Rate && walked>0,
                 "Restored crossing consumed the wrong distance or a job tick.");
             Require(copy.SaveState().SequenceEqual(game.SaveState()), "Profile boarding diverged");
+            Scenario.ObserveOutcome("ProfileGangway",new {
+                Ramp = ramp, Walked = walked, Speed = speed, Live = game.Tick, Restored = copy.Tick,
+                Work = copy.EmbarkedWorkTicks(actor)
+            });
         }
 
         private static string PhysicalFolder(DirectoryInfo folder) => folder.LinkTarget != null ?

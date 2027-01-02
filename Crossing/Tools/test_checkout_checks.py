@@ -492,13 +492,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1276, 85), (emitted, 1306, 50)):
+        for state, exact, unbound in ((original, 1284, 44), (emitted, 1314, 9)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1723, 1142, 581))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 367 if state is emitted else 362)
+            self.assertEqual(report["coupledAssertionBindings"], 400 if state is emitted else 395)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -519,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1276 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1284 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -537,7 +537,7 @@ class Dispatch(unittest.TestCase):
             ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "DuelChecks.CrewChecks", "RIDGE_SCENARIOS.DuelChecks.CrewChecks"),
             ("SCENARIOS/DuelChecks.RecordingChecks", "RecordingChecks", "SCENARIOS.DuelChecks.RecordingChecks"),
             ("RIDGE_OPENINGS/DuelChecks.FactionOpponent", "Guided/FarShore", "RIDGE_OPENINGS.DuelChecks.FactionOpponent.Guided.FarShore"),
-            ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", None),
+            ("SCENARIOS/DuelChecks.RecordingChecks", "ControllerHistory/normal", "SCENARIOS.DuelChecks.ControllerHistory"),
         ):
             self.assertEqual(leaves["case:public/" + root, name]["selector"], ticket)
         continuation = "case:public/SCENARIOS/DuelChecks.MatchStateChecks"
@@ -714,7 +714,18 @@ class Dispatch(unittest.TestCase):
         review = emitted["reviewedGameplayDue"]
         self.assertEqual(checkout.reviewed_probe_owners(review, route_owners), {
             **{selector: route_owners[root] for root, _, selector in review["childSelectors"][30:]},
-            **{bound[root, name]: parent for root, parent, names in PARTITIONS for name in names}})
+            **{bound[root, name]: parent for root, parent, names in PARTITIONS for name in names},
+            "SCENARIOS.DuelChecks.ControllerHistory": "DuelChecks.ControllerHistory",
+            "SCENARIOS.DuelChecks.CapacityDecisions": "DuelChecks.CapacityDecisions"})
+        # A frozen predicate may run as its own registered method, but the
+        # method must still be in the same reviewed source and admission.
+        for owner in ("DuelChecks.ControllerHistory", "DuelChecks.CapacityDecisions"):
+            other = deepcopy(emitted)
+            row, = (r for r in other["managedRoutes"] if r[1:3] == ["SCENARIOS", owner])
+            row[3] = "Crossing/Tests/FactionOpponent.cs"
+            with self.assertRaisesRegex(ValueError, "Unregistered reviewed gameplay selector"):
+                checkout.reviewed_gameplay(other, {r[0]: r[4] for r in other["managedRoutes"]})
+                checkout.managed_dispatch_coverage(other, other["inventory"], after["reviewedRoots"])
 
         # The checkout reads the generated calls before it accepts this inventory.
         plans = []

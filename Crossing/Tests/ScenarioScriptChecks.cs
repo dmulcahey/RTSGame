@@ -95,6 +95,14 @@ namespace Crossing
                 denied.Verify();
                 Require(!denied.Input(denied.InputCount-1).Accepted && denied.Fork(1).Config.Fog,
                     "Refusal failed to replay or altered the rules");
+                Scenario.ObserveOutcome("RecordedAdmin", new
+                {
+                    Seat = played.Inputs.Single(i => i.Order.Action == Maneuver.Tune).Seat,
+                    Tick = result.Tick,
+                    SourceFog = source.Fork(2).Config.Fog,
+                    EditedFog = result.Config.Fog,
+                    Rejected = !denied.Input(denied.InputCount - 1).Accepted
+                }, casePrefix:"SCENARIOS.DuelChecks.ScenarioScriptChecks");
             }
         }
 
@@ -177,6 +185,14 @@ namespace Crossing
             var bad=RecordedMatch.Read(bytes);
             bad.Marks[1].Hash[0]^=1;
             RejectRecording(bad.Verify,"changed in-tick branch fingerprint with a valid final state");
+            Scenario.ObserveOutcome("NestedSurveyCuts", new
+            {
+                Board = board.Code,
+                Cuts = source.Marks.Select(mark => new { mark.Tick, mark.Applied }).ToArray(),
+                StandardSpeed = standard.GuardSpeedMmPerSecond,
+                VariedSpeed = varied.GuardSpeedMmPerSecond,
+                source.InputCount
+            }, casePrefix:"SCENARIOS.DuelChecks.ScenarioScriptChecks");
         }
 
         internal static void ScenarioScriptChecks()
@@ -192,6 +208,25 @@ namespace Crossing
             Advance(game, 4);
             var source = recorder.Capture();
             byte[] archive = source.Encode();
+
+            RecordedMatch RunLive(string script, RecordedMatch history, string branch, Action<Duel>? observe = null)
+            {
+                Scenario.TimingSegment timing = default;
+                bool started = false;
+                try
+                {
+                    return ScenarioScript.Run(script, history, live =>
+                    {
+                        observe?.Invoke(live);
+                        if (!started)
+                        {
+                            timing = Scenario.TimedGameplay(live, branch);
+                            started = true;
+                        }
+                    });
+                }
+                finally { timing.Dispose(); }
+            }
 
             // Playback must drain the remaining pause input and its receipt.
             const string resume = @"{""version"":3,""tick"":1,""applied"":1,""steps"":[
@@ -218,6 +253,14 @@ namespace Crossing
             alternate.Verify();
             Require(alternate.InputCount == 2 && alternate.Input(0).Tick == 1 && alternate.Input(1).Tick == 2 &&
                 alternate.EndTick == 2 && alternate.Fork(2).Paused, "Intervention discarded its verified prefix");
+            Scenario.ObserveOutcome("paused-resume-and-intervention", new
+            {
+                ResumedTick = resumed.EndTick,
+                InterruptedTick = alternate.EndTick,
+                PauseTick = alternate.Input(1).Tick,
+                ResumeInputs = resumed.InputCount,
+                InterventionInputs = alternate.InputCount
+            }, casePrefix:"SCENARIOS.DuelChecks.ScenarioScriptChecks");
 
             // Restore between two inputs in the same tick, pay once, and
             // track both the original ticket and the resulting head count.
@@ -241,7 +284,7 @@ namespace Crossing
                     {""advance"":15},{""expect"":{""base.Queued"":0,""view.Stock"":""$stock"",""count.0.Worker"":{""delta"":""$workers"",""eq"":1}}}
                 ]}";
             int forks = 0;
-            var paid = ScenarioScript.Run(production, source, branch =>
+            var paid = RunLive(production, source, "script-paid-release", branch =>
             {
                 ++forks;
                 Require(branch.Tick == 1 && branch.Paused && branch.CanWatch && branch.Recording == null, "Script observer timing");
@@ -249,7 +292,8 @@ namespace Crossing
             Require(forks == 1 && ScenarioScript.Assertions(production) == 20 && paid.InputCount == 3 &&
                 paid.Input(2).Order.Action == Maneuver.Train && !paid.Staged, "Script conditions, order count or provenance");
             RecordedMatch.Decode(paid.Encode()).Verify();
-            Require(ScenarioScript.Run(production, source).FinalFingerprint == paid.FinalFingerprint, "Repeated fork diverged");
+            var repeated = RunLive(production, source, "script-paid-repeat");
+            Require(repeated.FinalFingerprint == paid.FinalFingerprint, "Repeated fork diverged");
 
             // An alternative from the just-paid frame uses the saved ticket as
             // a real order argument. It must leave the successful run untouched.
@@ -264,11 +308,20 @@ namespace Crossing
             refund.Verify();
             Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == home).Jobs.Length == 1,
                 "Immediate refund changed paid history or consumed an extra tick");
+            Scenario.ObserveOutcome("production-paid-release", new
+            {
+                ReleaseTick = paid.EndTick,
+                RepeatTick = repeated.EndTick,
+                TrainTick = paid.Input(2).Tick,
+                TrainAccepted = paid.Input(2).Accepted,
+                RefundTick = refund.EndTick,
+                RefundAccepted = refund.Input(0).Accepted
+            }, casePrefix:"SCENARIOS.DuelChecks.ScenarioScriptChecks");
 
             const string ai = @"{""version"":3,""tick"":1,""ai"":[1],""steps"":[
                 {""expect"":{""view.Paused"":false}},{""advance"":90},{""ai"":[]},{""advance"":90},
                 {""expect"":{""view.Tick"":181}}]}";
-            var fresh = ScenarioScript.Run(ai, source);
+            var fresh = RunLive(ai, source, "script-fresh-selected-ai");
             fresh.Verify();
             Require(fresh.Inputs.Any(i => i.Origin == InputOrigin.Decision) &&
                 fresh.Inputs.All(i => i.Seat == 1 && i.Tick < 91), "Fresh AI selection or stop");
@@ -280,10 +333,20 @@ namespace Crossing
             copy.Verify();
             Require(copy.FinalFingerprint == fresh.FinalFingerprint && copy.InputCount == fresh.InputCount &&
                 copy.Inputs.Zip(fresh.Inputs,(a,b)=>SameReceipt(a,b)).All(equal=>equal), "Recorded decisions or timing changed");
-            var inactive = ScenarioScript.Run(replay.Replace(@"""steps""", @"""ai"":[],""steps"""),fresh);
+            var inactive = RunLive(replay.Replace(@"""steps""", @"""ai"":[],""steps"""), fresh, "script-explicitly-disabled-ai");
             inactive.Verify();
             Require(inactive.InputCount == 0 && inactive.FinalFingerprint != fresh.FinalFingerprint,
                 "Explicitly disabling controllers reused recorded decisions");
+            Scenario.ObserveOutcome("selected-ai-fresh-replay-disabled", new
+            {
+                FreshTick = fresh.EndTick,
+                RecordedTick = copy.EndTick,
+                DisabledTick = inactive.EndTick,
+                FreshInputs = fresh.InputCount,
+                RecordedInputs = copy.InputCount,
+                DisabledInputs = inactive.InputCount,
+                LastFreshDecisionTick = fresh.Inputs.Where(i => i.Origin == InputOrigin.Decision).Max(i => i.Tick)
+            }, casePrefix:"SCENARIOS.DuelChecks.ScenarioScriptChecks");
             ScriptFailures(source);
             ExplainTravelChecks(source, archive, home);
             CheckTravelClaim();

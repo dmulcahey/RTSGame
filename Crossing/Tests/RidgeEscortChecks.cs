@@ -189,6 +189,11 @@ namespace Crossing
                 Require(Actor(d, seat, guard).EscortId == 0 && Actor(d, seat, guard).AttackId == raider,
                     "Manual attack did not replace the escort");
                 Require(RidgeStanding.Support(d.View(seat),Actor(d,seat,guard)).Hint=="","Stale escort recovery after attack");
+                var attacking=Actor(d,seat,guard);
+                Scenario.ObserveOutcome($"EscortChecks/seat-{seat}",new {
+                    Seat=seat,Direction=sign,Cargo=Actor(d,seat,worker).Cargo,
+                    Interruption=result.Reason.ToString(), RivalInterruption=RidgeOrderResult.Current(rivalView,guard).Reason.ToString(),
+                    attacking.EscortId,attacking.AttackId,Raider=raider });
             }
 
             var match=EscortGround(out int lane);

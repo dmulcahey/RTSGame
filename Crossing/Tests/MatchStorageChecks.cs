@@ -794,6 +794,10 @@ namespace Crossing
                 var saved = library.Read(slot.Id);
                 Require(reply.ToString().Trim()=="SAVED" && saved.EndTick==1 && saved.Fork(1).Paused &&
                     prior.SequenceEqual(File.ReadAllBytes(original)), "Pending write lost or used a later clock");
+                Scenario.ObserveOutcome("unavailable-library-terminal-retention",new {
+                    Attempted = attempted, completed.Winner, TerminalTick = outcome.EndTick,
+                    RecoveredSaveTick = saved.EndTick, LiveTick = game.Tick, FailedWrites = failed.Length
+                });
                 Console.WriteLine("PASS storage refusal, interrupted and short writes, preserved prior and failed attempts, " +
                     "216000 held polls, failed library with independent completion, delayed save and teardown");
             }

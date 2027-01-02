@@ -587,6 +587,17 @@ SITUATION_CONTROL_CASES = ("paid-worker-fork-cancel-and-step", "authored-gather-
                            "three-seat-grant-and-step")
 
 
+def registered_control(selector, root, routes):
+    # Some original predicates have since been registered directly. The
+    # invocation remains owned by its own method in the same source file.
+    current = "case:public/" + selector.replace(".", "/", 1)
+    if selector not in CONTROL_ROOTS or CONTROL_ROOTS[selector] != root or current == root:
+        return False
+    return (current in routes and routes[current][1] == routes[root][1]
+            and routes[current][3:5] == routes[root][3:5] and routes[current][4] == "ordinary"
+            and not routes[current][5])
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -860,21 +871,23 @@ def reviewed_gameplay(catalogue, admissions):
                           == dict.fromkeys(names, short), f"Changed original coupled scenario predicates for {selector}")
     # Validate the precise original leaf, including split and still-live
     # siblings. A successfully observed shared prefix is never a timing arm.
-    observed = {}
+    control_classes = {}
     for selector, members in CONTROL_MEMBERS.items():
         root = CONTROL_ROOTS[selector]
         for name in members:
             identity = root, name
-            workspace.require(identity not in observed, f"Duplicate original control for {selector}")
+            workspace.require(identity not in control_classes, f"Duplicate original control for {selector}")
             live = (identity in CONTROL_SPANS[selector] or
-                    name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-", "HomePatrol/")) or
-                    name in ("ConcurrentLiftRestoreCheck", "PatrolWatch") or name.startswith(("FreightProfiles/", "observer-parity/")))
-            observed[identity] = eligible if live else short
+                    name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-", "HomePatrol/",
+                                     "ShelterChecks/", "EscortChecks/", "GridChecks/", "SpacingChecks/")) or
+                    name in ("ConcurrentLiftRestoreCheck", "PatrolWatch", "two-seat-controller-restore",
+                             "ReplayWatchCues", "recorded-fresh-held-ai-341") or name.startswith(("FreightProfiles/", "observer-parity/")))
+            control_classes[identity] = eligible if live else short
         expected.extend((root, name, selector) for _, name in CONTROL_SPANS[selector])
-    original = {(root, name): kind for root, name, kind in additional if (root, name) in observed}
-    workspace.require(original == observed, "Missing or reclassified original control predicate")
+    original = {(root, name): kind for root, name, kind in additional if (root, name) in control_classes}
+    workspace.require(original == control_classes, "Missing or reclassified original control predicate")
     for root, name, kind in additional + roster_fixed:
-        if (root, name) in observed:
+        if (root, name) in control_classes:
             continue
         if f"SCENARIOS.{root.rsplit('/', 1)[-1]}" in MIXED_SCENARIO_CONTROLS and root.startswith("case:public/SCENARIOS/"):
             # These predicates belong to the existing unsplit authored ticket.
@@ -1078,7 +1091,10 @@ def reviewed_gameplay(catalogue, admissions):
                 continue
             unsplit = (ticket in MIXED_SCENARIO_CONTROLS or ticket in CONTROL_MEMBERS) and suffix == parent and (
                 not expansion or provider not in scenario.OWNER_BOUND_CASE_SUITES and parent not in scenario.grouped_probes(provider))
-            workspace.require(suite == provider and (unsplit or expansion.count(suffix) == 1) and expected
+            direct = registered_control(ticket, owner, routes)
+            lifecycle = catalogue["privateHostFamilies"].get(owner, {}).get("lifecycle") == suffix
+            workspace.require(suite == provider and (unsplit or direct or lifecycle or expansion.count(suffix) == 1)
+                              and expected
                               and len(children) == len(expected) and children <= identities
                               and children.isdisjoint(coupled) and children.isdisjoint(bindings)
                               and children.isdisjoint(multiple),
@@ -1149,7 +1165,10 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
             for (root, _), selector in migrated_case_bindings(catalogue, provider).items():
                 bindings.setdefault(root, []).append(selector)
     review = catalogue["reviewedGameplayDue"]
+    routes = {row[0]: row for row in catalogue["managedRoutes"]}
     for root, _, selector in review["childSelectors"]:
+        if registered_control(selector, root, routes):
+            root = "case:public/" + selector.replace(".", "/", 1)
         bindings.setdefault(root, []).append(selector)
     partition_roots = {row[0] for row in review.get("compilerPartitions", [])}
 
@@ -2584,7 +2603,12 @@ def verify_coast_expedition_tickets(provider, jobs):
 
 def reviewed_probe_owners(review, owner_by_root):
     """A generated leaf reports the aggregate that owns its assertion, not the group that lists it."""
-    owners = {selector: owner_by_root[root] for root, _, selector in review["childSelectors"]}
+    owners = {}
+    for root, _, selector in review["childSelectors"]:
+        current = "case:public/" + selector.replace(".", "/", 1)
+        if selector in CONTROL_ROOTS and CONTROL_ROOTS[selector] == root and current in owner_by_root:
+            root = current
+        owners[selector] = owner_by_root[root]
     owners.update((f"{root.split('/')[1]}.{suffix}", parent)
                   for root, _, suffix, parent in review.get("compilerPartitions", []))
     return owners

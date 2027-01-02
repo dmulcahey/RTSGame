@@ -155,6 +155,7 @@ namespace Crossing
                 .Select(_=>(Live:new SeatReceiver(),Restored:new SeatReceiver())).ToArray();
             // Both worlds use only ordinary AI decisions and legal host input.
             // Replace both controllers on the branch before each new plan.
+            int comparisons=0;
             for (int tick = 0; tick <= 361; tick++)
             {
                 for (int seat = 0; seat < readers.Length; seat++)
@@ -168,15 +169,22 @@ namespace Crossing
                     uninterrupted.Think(seat);
                     branch.Think(seat);
                     if (rules.PlanDue(tick))
+                    {
                         Require(uninterrupted.OpponentBytes(seat).SequenceEqual(branch.OpponentBytes(seat)) &&
                             readers[seat].Live.ReadSnapshot(uninterrupted.View(seat)).SequenceEqual(
                                 readers[seat].Restored.ReadSnapshot(branch.View(seat))),
                             $"Restored opponent diverged at {tick}, seat {seat}");
+                        comparisons++;
+                    }
                 }
                 uninterrupted.Step();
                 branch.Step();
             }
             Require(uninterrupted.Tick == 362 && branch.Tick == 362, "Opponent test failed to advance");
+            Scenario.ObserveOutcome("two-seat-controller-restore",new {
+                uninterrupted.SeatCount, Live = uninterrupted.Tick, Restored = branch.Tick,
+                Compared = comparisons, live.InputCount, RestoredInputs = restored.InputCount
+            });
         }
     }
 }

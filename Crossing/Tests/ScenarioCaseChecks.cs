@@ -305,7 +305,8 @@ namespace Crossing
             const int branchSeed = 890;
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(branchSeed));
             using var recording = game.Record(75, 31, true, seed: branchSeed);
-            for (int t = 0; t < 341; t++) game.WatchTick();
+            using (Scenario.TimedGameplay(game, "recorded-ai-source-341"))
+                for (int t = 0; t < 341; t++) game.WatchTick();
             var match = recording.Capture();
             var recorded = ScenarioCommand.Branch(match, 89, -1, 189, "recorded");
             var fresh = ScenarioCommand.Branch(match, 89, -1, 189, "both");
@@ -314,6 +315,17 @@ namespace Crossing
             Require(recorded.EndTick == 278 && recorded.FinalFingerprint == fresh.FinalFingerprint &&
                 recorded.FinalFingerprint != held.FinalFingerprint && match.Seed == branchSeed && fresh.Seed == branchSeed,
                 "Recorded and fresh controllers or inactive alternative");
+            Scenario.ObserveOutcome("recorded-fresh-held-ai-341", new
+            {
+                SourceTick = match.EndTick,
+                SourceSeed = match.Seed,
+                RecordedTick = recorded.EndTick,
+                FreshTick = fresh.EndTick,
+                HeldTick = held.EndTick,
+                Recorded = recorded.FinalFingerprint,
+                Fresh = fresh.FinalFingerprint,
+                Held = held.FinalFingerprint
+            }, casePrefix:"SCENARIOS.DuelChecks.ScenarioCaseChecks");
             var area = Directory.CreateTempSubdirectory("crossing-regression-");
             string root = area.FullName;
             string source = Path.Combine(root, "source.rcm");

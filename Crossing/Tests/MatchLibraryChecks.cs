@@ -288,6 +288,11 @@ namespace Crossing
                     ObservationBytes(resumed.View(1)).SequenceEqual(ObservationBytes(game.View(1))),
                     "Restored survey changed the next tick, player packet or bot observation");
             }
+            Scenario.ObserveOutcome("SurveySaves/wide-and-compact",new {
+                Seed = seed, Boards = games.Select(row=>row.entry.Board).ToArray(),
+                EndTicks = games.Select(row=>row.match.EndTick).ToArray(),
+                Continued = games.Select(row=>row.game.Tick).ToArray()
+            },"SCENARIOS.DuelChecks.MatchLibraryChecks");
             Console.WriteLine($"PASS shared seed {seed}, isolated solo saves {string.Join(", ",games.Select(row=>row.map.Code))}");
         }
 
@@ -1548,6 +1553,9 @@ namespace Crossing
                 var soloEnd = reopened.Store("Complete", next.Capture());
                 Require(!soloEnd.CanResume && soloEnd.CanWatch && soloEnd.Solo && soloEnd.Winner == 1,
                     "Finished solo allowed resume");
+                Scenario.ObserveOutcome("solo-pending-step-and-concede",new {
+                    Saved = saved.EndTick, Continued = resumed.Tick, soloEnd.Winner, soloEnd.CanResume, soloEnd.CanWatch
+                });
                 var clip = reopened.Store("Clip", saved.Window(38, 70));
                 Require(clip.StartTick == 38 && clip.EndTick == 70 && clip.CanResume, "Clip boundaries lost");
 
@@ -1560,6 +1568,9 @@ namespace Crossing
                 var completed = reopened.Store("Paired", both.Capture());
                 Require(!completed.CanResume && !completed.Solo && completed.Winner == 0 && completed.CanWatch,
                     "Incorrect completed multiplayer permissions");
+                Scenario.ObserveOutcome("paired-finish",new {
+                    completed.EndTick, completed.Winner, completed.CanResume, completed.CanWatch, completed.Solo
+                });
                 var solo = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, solo:true);
                 using var blind = solo.Record();
                 Require(solo.Apply(0, Ready) && solo.Apply(1, Ready), "Solo only");
@@ -1569,6 +1580,8 @@ namespace Crossing
                 Order(solo, 1, Maneuver.Concede, 0);
                 var seats = library.Store("Finished seat reports", blind.Capture());
                 Require(seats.CanWatch && !seats.CanWatchAll && !seats.CanResume, "Finished seat reports inaccessible");
+                Scenario.ObserveOutcome("seat-only-finish",new { seats.EndTick, seats.Winner, seats.CanWatch,
+                    seats.CanWatchAll, seats.CanResume });
                 blind.Staged();
                 var fixture = blind.Capture();
                 using var inherited = fixture.Fork(3).Record();
@@ -1630,13 +1643,17 @@ namespace Crossing
                 }
                 var divergent = RecordedMatch.Decode(saved.Encode());
                 divergent.Marks[^1].Hash[0] ^= 1;
-                foreach (var denied in new[]{waiting, unfinished, dropped.Capture(), fixture, inherited.Capture(),
+                var departure = dropped.Capture();
+                foreach (var denied in new[]{waiting, unfinished, departure, fixture, inherited.Capture(),
                     foreign, divergent})
                 {
                     Reject<InvalidDataException>(() => library.Store("Invalid", denied), "ineligible match");
                     Replace(denied);
                     Reject<InvalidDataException>(() => library.Read(again.Id), "repackaged ineligible match");
                 }
+                Scenario.ObserveOutcome("early-departure",new {
+                    departure.EndTick, departure.InputCount, early.Winner, early.AllActiveSeatsReady
+                });
                 Replace(both.Capture());
                 Reject<InvalidDataException>(() => library.Read(again.Id), "valid body with inconsistent summary");
                 byte[] altered = bytes.ToArray();
