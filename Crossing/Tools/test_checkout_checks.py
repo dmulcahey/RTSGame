@@ -3272,11 +3272,22 @@ class Dispatch(unittest.TestCase):
                                       "LiveCrossings", "CoastHost", "RoleHost", "Ridge", "RidgeRematch",
                                       "FirstAdmission", "StalledReader"})
         self.assertEqual(leaves["Ridge"]["identity"], "distinct-mode")
-        self.assertEqual(leaves["Transport"]["heldOriginalAssertions"], ["OpeningDeadline"])
+        self.assertEqual(leaves["Transport"]["openingAssertion"], "OpeningDeadline")
+        self.assertEqual(leaves["RidgeAdmission"]["openingAssertion"], "OpeningAvailability")
         self.assertEqual(leaves["Transport"]["hostSessions"], 0)
         self.assertEqual(leaves["RidgeAdmission"]["identity"], "admission-only")
         held_admission = "case:public/NETWORK/OpeningAvailability"
-        self.assertEqual(mixed["heldOriginalAdmission"], held_admission)
+        self.assertEqual(mixed["officialAdmission"], held_admission)
+        focus = deepcopy(coverage)
+        results = {leaf["selector"]: dict(status="passed") for leaf in leaves.values()}
+        focus["execution"]["RIDGE_FOCUS"] = dict(cases=results)
+        for leaf in ("Transport", "RidgeAdmission"):
+            token = leaves[leaf]["selector"]
+            with self.assertRaisesRegex(ValueError, "ordinary opening assertion"):
+                checkout.settle_original_roots(focus, catalogue)
+            results[token]["verifiedChildren"] = [leaves[leaf]["openingAssertion"]]
+        checkout.settle_original_roots(focus, catalogue)
+        self.assertEqual(focus["originalRootDispositions"][checkout.FOCUS_NETWORK_ROOT]["execution"], "passed")
         for field, wrong in (("owner", "NetworkChecks.RidgeAdmission"), ("admission", "ordinary")):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "held focused opening admission"):
                 damaged = deepcopy(coverage)

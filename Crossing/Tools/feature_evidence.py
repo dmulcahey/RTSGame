@@ -910,10 +910,16 @@ def verify_estuary_outcomes(selector, observations, result):
     return dict(children=list(names))
 
 
+FOCUS_OPENING_ASSERTIONS = {
+    "RIDGE_FOCUS.NetworkChecks.Run.Transport": "OpeningDeadline",
+    "RIDGE_FOCUS.NetworkChecks.Run.RidgeAdmission": "OpeningAvailability",
+}
+
+
 def observed_case(selector):
     if selector == SELECTED_CROSSING:
         return True
-    if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
+    if selector in FOCUS_OPENING_ASSERTIONS or selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
         return True
     if selector in CONTROL_MEMBERS and selector not in DIRECT_CONTROLS.values():
         return True
@@ -937,6 +943,8 @@ def observed_case(selector):
 def verify_observations(selector, observations, result):
     if selector == SELECTED_CROSSING:
         return verify_compact_crossing(selector, observations, result)
+    if selector in FOCUS_OPENING_ASSERTIONS:
+        return verify_focus_opening(selector, observations, result)
     if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
         return verify_passage_geometry(selector, observations, result)
     if selector in CONTROL_MEMBERS:
@@ -2139,6 +2147,36 @@ def verify_coast_opening_outcome(observations, selector, error):
         require(False, error)
 
     require(position == len(observations), error)
+
+
+def verify_focus_opening(selector, observations, result):
+    name = FOCUS_OPENING_ASSERTIONS[selector]
+    require(result and result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or substituted opening assertion owner for {selector}")
+    row, = probe_observations(observations, selector, name)
+    if name == "OpeningDeadline":
+        verify_probe_facts(row, selector, FrameMs=positive_int, StartupMs=positive_int,
+                           Admissions=lambda values: type(values) is list and len(values) == 5
+                           and all(got is wanted for got, wanted in zip(values, (True, False, True, False, False))),
+                           FirstSurveyMs=positive_int, PreparationMs=29000, GuestSurveyMs=positive_int,
+                           SplitElapsedMs=positive_int, SplitAccepted=True, SplitOverrun=False, Rejected=8)
+        require(row["StartupMs"] > row["FrameMs"] and row["FirstSurveyMs"] == row["FrameMs"] + 1
+                and row["GuestSurveyMs"] == row["StartupMs"] - 1
+                and row["SplitElapsedMs"] == 2 * row["FrameMs"] - 2,
+                "Opening deadlines no longer preserve independent budgets")
+    else:
+        verify_probe_facts(row, selector, WrongInvite="Invite rejected",
+                           Unavailable="Could not find a playable opening. Choose another map or setup.",
+                           Tag=8, Tail=-1, InvalidLobbies=3, Survey=positive_int, Seats=list,
+                           LateRefused=True, LateStatus="Match disconnected. Invalid data or missing combat events.",
+                           ReportRetained=True)
+        require(row["Survey"] < 1 << 64 and len(row["Seats"]) == 2, "Changed opening survey or seat count")
+        for seat, (view, own, rival) in enumerate(zip(row["Seats"], ("FarShore", "Custodians"),
+                                                       ("Custodians", "FarShore"), strict=True)):
+            require(type(view) is dict, "Invalid opening seat evidence")
+            verify_probe_facts(view, selector, Seat=seat, Tick=0, Own=own, Rival=rival, Survey=row["Survey"],
+                               WorksEnabled=False, OwnHome=nonnegative_int, RivalHome=-1)
+    return {"children": [name]}
 
 
 def probe_observations(observations, selector, *names):

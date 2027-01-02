@@ -16,7 +16,7 @@ import time
 
 import affected
 import checks
-from feature_evidence import (SELECTED_CROSSING, CROSSING_RESULTS, FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
+from feature_evidence import (FOCUS_OPENING_ASSERTIONS, SELECTED_CROSSING, CROSSING_RESULTS, FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED, PLAY_ORDERS_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
@@ -1355,12 +1355,11 @@ def bind_original_roots(coverage, catalogue):
                 # The focused case adds the Guard path. The held Ridge can
                 # also select siege, so sharing the method cannot establish parity.
                 leaves["Ridge"]["identity"] = "distinct-mode"
-                # Focus no longer executes the original packet deadline
-                # assertion. The preserved official Transport branch still does.
-                leaves["Transport"]["heldOriginalAssertions"] = ["OpeningDeadline"]
-                # Both frozen entries included OpeningAvailability. Its
-                # authenticated positive view stays at tick zero, so the held
-                # owner owes the control without adding a gameplay case.
+                # The original Focus invocation included both tick-zero checks.
+                # Keep their ordinary observations separate from official NETWORK.
+                for name in ("Transport", "RidgeAdmission"):
+                    leaf = leaves[name]
+                    leaf["openingAssertion"] = FOCUS_OPENING_ASSERTIONS[leaf["selector"]]
                 admission = f"{prefix}NETWORK/OpeningAvailability"
                 held_route = routes.get(admission, {})
                 workspace.require(admission in catalogue["originalManagedAdmissions"]["official-aggregate-held"]
@@ -1371,7 +1370,7 @@ def bind_original_roots(coverage, catalogue):
                 workspace.require(leaves["RidgeAdmission"]["hostSessions"] == 0,
                                   "Changed focused Ridge admission control")
                 leaves["RidgeAdmission"]["identity"] = "admission-only"
-                row["heldOriginalAdmission"] = admission
+                row["officialAdmission"] = admission
                 # Both original LiveCrossings branches retain the raised
                 # funding, including the fog-off branch without permit work.
                 leaves["LiveCrossings"]["counterpartCases"] = list(
@@ -1424,6 +1423,11 @@ def settle_original_roots(coverage, catalogue):
         keys = root_selectors(coverage, root)
         cases = execution.get(provider, {}).get("cases", {})
         missing = [key for key in keys if cases.get(key, {}).get("status") != "passed"]
+        if root == FOCUS_NETWORK_ROOT:
+            for selector, assertion in FOCUS_OPENING_ASSERTIONS.items():
+                if selector not in missing:
+                    workspace.require(cases[selector].get("verifiedChildren") == [assertion],
+                                      f"Missing ordinary opening assertion for {selector}")
         row["execution"] = "unsupported" if not keys else "incomplete" if missing else "passed"
         row["selectors"] = keys
         row["unresolvedSelectors"] = missing

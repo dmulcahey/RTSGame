@@ -153,19 +153,21 @@ internal static partial class NetworkChecks
         long now=0;
         const int frame=DuelLink.FrameTimeoutMs;
         const int local=DuelSession.StartupTimeoutMs-1;
-        Require(OpeningInTime(frame-1,-1) && !OpeningInTime(frame,-1) &&
-            OpeningInTime(frame+local-1,local) && !OpeningInTime(frame+local,local) &&
-            !OpeningInTime(frame,local+1),"Opening wait renewed wire time or accepted an overrun");
+        bool[] admissions={OpeningInTime(frame-1,-1),OpeningInTime(frame,-1),
+            OpeningInTime(frame+local-1,local),OpeningInTime(frame+local,local),OpeningInTime(frame,local+1)};
+        Require(admissions.SequenceEqual(new[]{true,false,true,false,false}),
+            "Opening wait renewed wire time or accepted an overrun");
         using var budget=new DuelLink.FrameDeadline(()=>{},()=>now);
         now=frame/2;
         budget.BeginSurvey();
         now+=frame+1;
         budget.EndSurvey();
         Require(budget.SurveyMs==frame+1,"Guest reconstruction used the network budget");
+        int rejected=0;
         void Reject(Action action,string detail)
         {
             try { action(); }
-            catch(Exception e) when(e is IOException or InvalidDataException) { return; }
+            catch(Exception e) when(e is IOException or InvalidDataException) { rejected++; return; }
             throw new InvalidOperationException(detail);
         }
         Reject(budget.BeginSurvey,"Guest requested a second startup window");
@@ -224,9 +226,17 @@ internal static partial class NetworkChecks
         split.BeginOpeningReport();
         now+=frame-2;
         split.NextFrame();
-        Require(OpeningInTime(now-start,-1,split.PreparationMs) &&
-            !OpeningInTime(2L*frame+split.PreparationMs,-1,split.PreparationMs),
+        bool splitAccepted=OpeningInTime(now-start,-1,split.PreparationMs);
+        bool splitOverrun=OpeningInTime(2L*frame+split.PreparationMs,-1,split.PreparationMs);
+        Require(splitAccepted && !splitOverrun,
             "Opening helper combined the prelude and the final report into one frame or lost its deadline");
+        Scenario.ObserveOutcome(nameof(OpeningDeadline),new
+        {
+            FrameMs=frame,StartupMs=DuelSession.StartupTimeoutMs,Admissions=admissions,
+            FirstSurveyMs=budget.SurveyMs,PreparationMs=separate.PreparationMs,
+            GuestSurveyMs=separate.SurveyMs,SplitElapsedMs=now-start,
+            SplitAccepted=splitAccepted,SplitOverrun=splitOverrun,Rejected=rejected
+        },casePrefix:"RIDGE_FOCUS."+nameof(NetworkChecks)+"."+nameof(Run)+".Transport");
         Console.WriteLine("PASS guest survey, partial frame, waiting heartbeat and independent local deadline");
     }
 
@@ -3057,7 +3067,7 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS prepared opening heartbeats, live reports, disconnect, refusal and absolute expiry");
     }
 
-    private static void VerifyOpeningRefusal(OpeningLobby lobby, RidgeMap survey,
+    private static (int Tag,int Tail,string Status) VerifyOpeningRefusal(OpeningLobby lobby, RidgeMap survey,
         Action<DuelHost.Peer,DuelHost.Peer,ManualResetEventSlim> refuse)
     {
         const string unavailable = "Could not find a playable opening. Choose another map or setup.";
@@ -3099,11 +3109,14 @@ internal static partial class NetworkChecks
             var preparation = Task.Run(() => refuse(first, second, preparing));
             ReadOpening(Task.WhenAll(preparation, terminal), hello);
             second.Dispose();
-            Require(terminal.Result == refusal && ReadOpeningTag() == -1,
+            int tag=terminal.Result;
+            int tail=tag==refusal ? ReadOpeningTag() : -2;
+            Require(tag==refusal && tail==-1,
                 "opening refusal did not end after its one-byte response");
             Wait(() => rejected.Closed, "unavailable opening did not close the authenticated link");
             Require(rejected.Status == unavailable && rejected.Latest == null,
                 "unavailable opening was hidden by another terminal status or published a report");
+            return (tag,tail,rejected.Status);
         }
     }
 
@@ -3128,6 +3141,7 @@ internal static partial class NetworkChecks
         using var lobby = new OpeningLobby();
         DuelLink Join(string key, Side side) => lobby.Join(side, survey, key);
         var token = lobby.Token;
+        string wrongInvite;
 
         string wrongToken = token[..^1] + (token[^1] == '0' ? '1' : '0');
         using (var wrong = Join(wrongToken, Side.FarShore))
@@ -3140,11 +3154,12 @@ internal static partial class NetworkChecks
             Require(unauthorized && denied.Disconnect.Length != 0, "uninvited peer entered a fresh opening");
             Require(wrong.Status == "Invite rejected" && wrong.Latest == null,
                 "wrong invitation obtained an opening response or a report");
+            wrongInvite=wrong.Status;
         }
 
         // This is the actual post-lobby authority with a fixed draw, reached
         // only after both protocol hellos have been accepted.
-        VerifyOpeningRefusal(lobby, survey, (first, second, _) =>
+        var unavailable=VerifyOpeningRefusal(lobby, survey, (first, second, _) =>
             Require(DuelHost.FreshOpening(authority, rules, false, new[] { first, second }, 0) == null,
                 "the unserved occupied opening was admitted"));
 
@@ -3153,6 +3168,7 @@ internal static partial class NetworkChecks
         using var ownerPeer = acceptedOwner.Peer;
         using var guest = Join(token, Side.FarShore);
         using var guestPeer = lobby.Admit(true).Peer;
+        int invalidLobbies=0;
         void ExpectInvalidLobby(bool solo, params DuelHost.Peer[] peers)
         {
             bool refused = false;
@@ -3160,6 +3176,7 @@ internal static partial class NetworkChecks
             catch (ArgumentException error) when (error.ParamName == "players") { refused = true; }
             Require(refused && ownerPeer.AwaitingOpening && guestPeer.AwaitingOpening &&
                 owner.Latest == null && guest.Latest == null, "invalid lobby changed authenticated peers");
+            invalidLobbies++;
         }
         ExpectInvalidLobby(false, ownerPeer);
         ExpectInvalidLobby(true, ownerPeer, guestPeer);
@@ -3174,9 +3191,9 @@ internal static partial class NetworkChecks
         Require(owner.Latest!.Own == Side.FarShore && guest.Latest!.Own == Side.Custodians &&
             owner.Latest.FactionOf(1) == Side.Custodians && guest.Latest.FactionOf(0) == Side.FarShore,
             "paired game failed to resolve equal faction requests");
-        foreach (var (link, seat) in new[] { (owner, 0), (guest, 1) })
+        var reports=new[]{owner.Latest!,guest.Latest!};
+        foreach (var (view, seat) in new[] { (reports[0], 0), (reports[1], 1) })
         {
-            var view = link.Latest!;
             Require(view.Seat == seat && view.Tick == 0 && view.Layout.SameSurvey(survey) &&
                 view.Config.Equals(noWorks) && view.Units.Single(u => u.Kind == Hull.Base).Seat == seat &&
                 view.HomeFor(1 - seat) == -1, "supported opening lost its own HQ or disclosed a rival start");
@@ -3192,8 +3209,21 @@ internal static partial class NetworkChecks
             "a bound host peer accepted an opening refusal");
         acceptedOwner.Socket.GetStream().WriteByte(refusal);
         Wait(() => owner.Closed, "late opening terminal left the link running");
+        bool reportRetained=ReferenceEquals(owner.Latest, opening);
         Require(owner.Status == "Match disconnected. Invalid data or missing combat events." &&
-            ReferenceEquals(owner.Latest, opening), "late refusal replaced the live opening or its status");
+            reportRetained, "late refusal replaced the live opening or its status");
+        Scenario.ObserveOutcome(nameof(OpeningAvailability),new
+        {
+            WrongInvite=wrongInvite,Unavailable=unavailable.Status,unavailable.Tag,unavailable.Tail,
+            InvalidLobbies=invalidLobbies,Survey=survey.SurveyStamp,
+            Seats=reports.Select(view=>new
+            {
+                view.Seat,view.Tick,Own=view.Own.ToString(),Rival=view.FactionOf(1-view.Seat).ToString(),
+                Survey=view.Layout.SurveyStamp,view.Config.WorksEnabled,OwnHome=view.HomeFor(view.Seat),
+                RivalHome=view.HomeFor(1-view.Seat)
+            }).ToArray(),
+            LateRefused=refusedAfterBind,LateStatus=owner.Status,ReportRetained=reportRetained
+        },casePrefix:"RIDGE_FOCUS."+nameof(NetworkChecks)+"."+nameof(Run)+".RidgeAdmission");
         Console.WriteLine("PASS public admission, authenticated unavailable opening, invalid invite, private supported opening and late terminal refusal");
     }
 
@@ -3354,7 +3384,7 @@ internal static partial class NetworkChecks
         {
             CheckWireLabel();
             DeadPosition();
-            if (officialOpenings) OpeningDeadline();
+            OpeningDeadline();
             ImmediateOrders();
             TransportChecks();
             ReportChangeChecks();
@@ -3369,7 +3399,11 @@ internal static partial class NetworkChecks
                 VolleyConnection(Duel.RidgeVolleyFixture(), (game, link, stream) => EventOverflow(game, link, stream, server));
         });
         if (officialOpenings) yield return new(nameof(OpeningAvailability), OpeningAvailability);
-        yield return new(nameof(RidgeAdmission), () => RidgeAdmission(exe));
+        yield return new(nameof(RidgeAdmission), () =>
+        {
+            if (!officialOpenings) OpeningAvailability();
+            RidgeAdmission(exe);
+        });
         yield return new(nameof(PresetLimits), () => PresetLimits(exe));
         yield return new(nameof(Frontier), () => Frontier(exe));
         yield return new(nameof(LiveCrossings), () => LiveCrossings(exe));
