@@ -794,6 +794,14 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("construction-muster-arm-1", DefineTimeline<global::Crossing.DuelChecks.ConstructionMusterArmOutputs>("construction-muster-arm-1",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("tactical-scout-report-0", DefineTimeline<global::Crossing.DuelChecks.ScoutReportOutputs>("tactical-scout-report-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("tactical-scout-report-1", DefineTimeline<global::Crossing.DuelChecks.ScoutReportOutputs>("tactical-scout-report-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("tactical-walking-crest-0", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("tactical-walking-crest-1", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 

@@ -1025,11 +1025,19 @@ namespace Crossing
             Console.WriteLine($"PASS tactical signal bank {bank}, hidden control, active scan loss and guard response.");
         }
 
+        internal sealed record ScoutReportOutputs();
+
         private static void ScoutReport(int bank)
         {
-            var cfg=Preset((GridField("Scout.sightMm"),10000),(GridField("opticsPercent"),30),
-                (GridField("weatherTicks"),300),(GridField("rainSight"),50));
-            var d=DeployedMatch(cfg);
+            string __preparedRecipe=bank switch
+            {
+                0 => "tactical-scout-report-0",
+                1 => "tactical-scout-report-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<ScoutReportOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var cfg=d.Config;
             int other=1-bank;
             var map=d.OccupiedFixtureGround;
             var lane=(from here in TacticalStands(d,bank)
@@ -1205,11 +1213,19 @@ namespace Crossing
 
         // Keep both units inside their nominal sight and firing range. Only
         // the moving line across the crest can open and close this contact.
+        internal sealed record WalkingCrestOutputs();
+
         private static void WalkingCrest(int bank)
         {
-            var cfg=Preset((GridField("sightPercent"),150),(GridField("rangePercent"),200),
-                (GridField("Patrol.rangeMm"),12500));
-            var d=DeployedMatch(cfg);
+            string __preparedRecipe=bank switch
+            {
+                0 => "tactical-walking-crest-0",
+                1 => "tactical-walking-crest-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<WalkingCrestOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var cfg=d.Config;
             var lane=TacticalCrest(d,bank,Hull.Patrol,24000,4000);
             int other=1-bank;
             int guard=d.StageCrossingActor(bank,Hull.Patrol,lane.Watch.X,lane.Watch.Y);
