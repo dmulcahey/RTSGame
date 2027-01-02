@@ -123,6 +123,64 @@ class CompilerTimelinePreparation(unittest.TestCase):
         self.assertIn('LoadTimeline<CheckOutputs>(__preparedRecipe, startGameplay:false)', retired)
         self.assertTrue(retired.endswith(suffix))
 
+        bound = {**inherited,
+                 "outputs":[*inherited["outputs"], {"name":"Seat","type":"int","expression":"seat"}],
+                 "bindings":[*inherited["bindings"], {"local":"seat","expression":"values.Seat"}]}
+        with_identity, registered, cases = transform(caller+prefix+suffix, self.registry, self.catalogue, bound)
+        guard = 'if (seat!=values.Seat) throw new System.IO.InvalidDataException("Changed saved preparation arguments.");'
+        self.assertIn(guard, with_identity)
+        self.assertNotIn("seat=values.Seat", with_identity)
+        retired, _, _ = transform(with_identity, registered, cases, bound, retire=True)
+        self.assertIn(guard, retired)
+        self.assertTrue(retired.endswith(suffix))
+        malformed = {**bound, "bindings":[*inherited["bindings"],
+                     {"local":"seat","expression":"new { Seat=values.Seat }"}]}
+        with self.assertRaisesRegex(ValueError, "identity requires a direct captured field"):
+            transform(caller+prefix+suffix, self.registry, self.catalogue, malformed)
+
+    def test_inherited_inline_civic_validation_stays_eager(self):
+        from convert_inherited_preparation import transform
+
+        calls, variants = [], []
+        for branch in (1, 2):
+            eager = f'Field("power-{branch}")'
+            opening = f"Start({eager})"
+            anchor = f"CivicPower({opening}, seat, {branch})"
+            calls.append(anchor + ";")
+            site = dict(anchor=anchor, anchorSha256=hashlib.sha256(anchor.encode()).hexdigest(),
+                        eagerOpening=eager, loops=[dict(variable="seat")],
+                        arguments=[dict(expression=opening), dict(expression="seat", symbol="int seat"),
+                                   dict(expression=str(branch), symbol="")])
+            variants.extend(dict(args=[str(seat), str(branch)], recipe=f"power-{seat}-{branch}",
+                                 cases=["RIDGE_ROLES.DuelChecks.CustodianServices"],
+                                 callSite=site, openingArgument=opening) for seat in (0, 1))
+        header = "        private static void CivicPower(Duel d, int seat, int branch)\n        {\n"
+        prefix = header + "            int actor=Own(d,seat);\n"
+        suffix = "            Require(actor>0 && branch>0);\n        }\n"
+        original = "\n".join(calls) + "\n" + prefix + suffix
+        plan = dict(self.plan, method="CivicPower", exactOriginal=prefix, exactHeader=header,
+                    prefixSha256=hashlib.sha256(prefix.encode()).hexdigest(),
+                    parameters=[dict(name="d", type="Duel"), dict(name="seat", type="int"),
+                                dict(name="branch", type="int")], variants=variants)
+
+        prepared, registry, catalogue = transform(original, self.registry, self.catalogue, plan)
+        retired, _, _ = transform(prepared, registry, catalogue, plan, retire=True)
+        recovered, _, _ = transform(prepared, registry, catalogue, {**plan, "qualified":[]}, retire=True)
+        self.assertEqual(original, recovered)
+        for branch in (1, 2):
+            eager = f'Field("power-{branch}")'
+            self.assertEqual(prepared.count(eager), 1)
+            self.assertEqual(retired.count(eager), 1)
+            self.assertIn(f'var __preparedOpening = {eager}; CivicPower(() => Start(__preparedOpening), seat, {branch});', prepared)
+            self.assertIn(f'_ = {eager}; CivicPower(seat, {branch});', retired)
+        self.assertTrue(prepared.endswith(suffix))
+        self.assertTrue(retired.endswith(suffix))
+
+        wrong = [*variants]
+        wrong[0] = {**wrong[0], "callSite":{**wrong[0]["callSite"], "eagerOpening":'Field("other")'}}
+        with self.assertRaisesRegex(ValueError, "Changed eager inherited opening argument"):
+            transform(original, self.registry, self.catalogue, {**plan, "variants":wrong})
+
     def test_partial_compiler_retirement_keeps_unexecuted_original(self):
         source, registry, catalogue = compiler_timeline(self.source,self.registry,self.catalogue,self.plan)
         retired, changed, actual = compiler_timeline(source,registry,catalogue,
@@ -168,6 +226,32 @@ class CompilerTimelinePreparation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"Existing preparation recipe: test-check-0"):
                     batch(project,[plan])
                 self.assertEqual(source.read_text(),self.source)
+
+    def test_inherited_cut_requires_the_complete_current_compilation(self):
+        from convert_inherited_preparation import verify_source_authority
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            files = ["Crossing/Tests/Caller.cs", "Crossing/Core/World.cs", "Crossing/Tests/CheckSources.props",
+                     "Crossing/Tools/preparation_operations.json"]
+            hashes = {}
+            for name in files:
+                path = root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(name)
+                hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            facts = {"sourceAuthority": {"patterns": ["Crossing/Tests/*.cs", files[1]],
+                                        "sources": {name: hashes[name] for name in files[:2]},
+                                        "configuration": {name: hashes[name] for name in files[2:]}}}
+            verify_source_authority(facts, root)
+            for name in files:
+                (root / name).write_text("changed")
+                with self.assertRaisesRegex(ValueError, "Changed inherited compiler input"):
+                    verify_source_authority(facts, root)
+                (root / name).write_text(name)
+            (root / "Crossing/Tests/Additional.cs").touch()
+            with self.assertRaisesRegex(ValueError, "input set"):
+                verify_source_authority(facts, root)
 
     def test_requests_derive_plans_from_full_facts_and_reviewed_owners(self):
         header = "        private static void Build()\n        {\n"

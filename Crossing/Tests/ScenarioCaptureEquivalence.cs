@@ -121,8 +121,11 @@ namespace Crossing
                 // captured archive with the production reader. Each full
                 // journal needs one forward traversal, not separate opening,
                 // cut and terminal replays. Every intervening mark is checked.
-                var oldEnd = original.Timeline.Open(original.Timeline.At(original.StartTick,0));
-                var newEnd = restored.Timeline.Open(restored.Timeline.At(restored.StartTick,0));
+                var ground = saved.CheckpointTerrain.DepositGround();
+                var oldEnd = original.Timeline.Open(original.Timeline.At(original.StartTick,0),
+                    ReferenceEquals(original.Scale, ground.Scale) ? ground : null);
+                var newEnd = restored.Timeline.Open(restored.Timeline.At(restored.StartTick,0),
+                    ReferenceEquals(restored.Scale, ground.Scale) ? ground : null);
                 VerifyEquivalent(id, oldEnd.VerifiedGame, newEnd.VerifiedGame);
                 oldEnd.Advance(cut.EndTick,cut.InputCount);
                 newEnd.Advance(cut.EndTick,cut.InputCount);

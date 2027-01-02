@@ -253,9 +253,13 @@ def valid_request(request):
     if restored:
         if set(request) != fields or not isinstance(request["restoreArchive"], str) or not re.fullmatch(r"[0-9A-F]{64}", request["restoreArchive"]):
             return False
-    elif (not REQUEST <= set(request) <= REQUEST | {"assertionTrace", "retire"}
+    elif (not REQUEST <= set(request) <= REQUEST | {"assertionTrace", "retire", "inheritedCut"}
           or not text(request["boundary"])
           or any(type(request.get(key, False)) is not bool for key in ("assertionTrace", "retire"))):
+        return False
+    if "inheritedCut" in request and (
+            not isinstance(request["inheritedCut"], str) or
+            not re.fullmatch(r"[0-9a-f]{64}", request["inheritedCut"]) or request.get("retire")):
         return False
     return (text(request["method"])
             and isinstance(request["variants"], list) and bool(request["variants"])
@@ -461,21 +465,29 @@ def direct_case(row, selector, inventory, facts, graph):
             len(leaves) != 1 or (leaves[0]["path"], leaves[0]["line"]) != (row["path"], row.get("line")) or
             row.get("callers") != []):
         raise ValueError(f"Expected one undivided direct case: {selector}")
+    registration = direct_registration(facts, graph, provider, leaf, leaves[0]["id"])
+    if row.get("references") != registration["references"]:
+        raise ValueError(f"Direct case has another possible dispatch: {selector}")
+    return True
+
+
+def direct_registration(facts, graph, provider, leaf, target):
+    selector = f"{provider}.{leaf}"
     # Matched by name or by delegate, so neither a second name nor a second suite is missed.
     registered = [r for r in facts.get("probeRegistrations", ())
-                  if (r["suite"], r["name"]) == (provider, leaf) or r["method"] == leaves[0]["id"]]
+                  if (r["suite"], r["name"]) == (provider, leaf) or r["method"] == target]
     if (len(registered) != 1 or registered[0]["list"] not in graph.nodes or
-            (registered[0]["suite"], registered[0]["name"], registered[0]["method"]) != (provider, leaf, leaves[0]["id"])):
+            (registered[0]["suite"], registered[0]["name"], registered[0]["method"]) != (provider, leaf, target)):
         raise ValueError(f"Expected one typed direct registration: {selector}")
     case, = registered
     # Alone, this mention is an escape. Only its place in the proved list resolves it.
     listed = [{"path": graph.nodes[case["list"]]["path"], "line": case["line"], "use": "escape"}]
-    edges = [(edge["from"], edge["kind"]) for edge in graph.incoming.get(leaves[0]["id"], ())]
-    if (row.get("references") != listed or case["references"] != listed or
+    edges = [(edge["from"], edge["kind"]) for edge in graph.incoming.get(target, ())]
+    if (case["references"] != listed or
             edges != [(case["list"], "method-group-reference")] or case["dispatches"] != 1 or
             sorted(case["listUses"]) not in (["registration"], ["registration", "validation"])):
         raise ValueError(f"Direct case has another possible dispatch: {selector}")
-    return True
+    return case
 
 
 def family_case(row, selector, inventory, facts, graph):
@@ -916,6 +928,13 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         raise ValueError("Expected nonempty conversion requests")
     if not all(valid_request(request) for request in requests):
         raise ValueError("Invalid conversion request field")
+    if any("inheritedCut" in request for request in requests):
+        if any("inheritedCut" not in request for request in requests):
+            raise ValueError("Mixed inherited and independent preparation requests")
+        from convert_inherited_preparation import compiler_plan, verify_source_authority
+        verify_source_authority(facts, Path(__file__).resolve().parents[2])
+        graph = compiler_graph(facts)
+        return [compiler_plan(facts, inventory, request, graph) for request in requests]
     conversions = [request for request in requests if "restoreArchive" not in request]
     candidates = [compiler_candidate(facts, request["method"]) for request in conversions]
     restored = {}
