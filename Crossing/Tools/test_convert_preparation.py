@@ -700,6 +700,225 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaises(ValueError):
                 derive(**change)
 
+    def test_registered_case_binds_its_own_parameterless_method(self):
+        from scenario import grouped_probes as partition
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        inventory = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        parent = "DuelChecks.RidgeFocus"
+        due, children, routes = (inventory[k] for k in ("reviewedGameplayDue", "managedProbeChildren", "managedRoutes"))
+
+        def node(name, line=1):
+            return {"id":name, "name":name, "declaringType":"Crossing.DuelChecks", "line":line,
+                    "path":"Crossing/Tests/" + ("RidgeChecks.cs" if name in ("RidgeFocus", "Probes") else "Cases.cs")}
+
+        def edge(source, target, kind="invocation"):
+            return {"from":source, "to":target, "kind":kind, "line":5}
+
+        # Discovery's typed mentions of the method, wherever they are written.
+        def mention(use="yield", line=5, path="Crossing/Tests/RidgeChecks.cs"):
+            return {"path":path, "line":line, "use":use}
+
+        def derive(method="MagazineChecks", key=None, rows=inventory, nodes=None, edges=None, count=1,
+                   args=(), captured=("opening",), retire=False, **change):
+            row = {**self.candidate(method, ()), "callers":[], "line":7, "references":[mention()], **change}
+            # The parent calls an iterator that yields the method group.
+            facts = {"schema":1, "compilerErrors":0, "candidates":[row],
+                     "graphNodes":[node("RidgeFocus"), node("Probes"), node("Elsewhere"), node(method, 7)]
+                     if nodes is None else nodes,
+                     "graphEdges":[edge("RidgeFocus", "Probes"), edge("Probes", method, "method-group-reference")]
+                     if edges is None else edges}
+            variant = {"selector":key or "RIDGE_SCENARIOS.DuelChecks." + method, "recipe":"opening", "args":list(args)}
+            plan, = convert_preparation.compiler_plans(facts, rows, [{
+                "method":"DuelChecks." + method, "boundary":"After the opening", "variants":[variant] * count,
+                "retire":retire}], partition, lambda keys: {k: captured for k in keys})
+            return plan
+
+        suffix = "            Require(actor>0);\n        }\n"
+        for method in ("MagazineChecks", "ShelterChecks"):
+            with self.subTest(method):
+                plan = derive(method)
+                variant, = plan["variants"]
+                self.assertEqual((variant["originalRoot"], variant["originalPredicate"]),
+                                 (self.NESTED, "DuelChecks." + method))
+                cases = {"RIDGE_SCENARIOS.DuelChecks." + method, "RIDGE_MANAGED.DuelChecks." + method,
+                         "RIDGE_FOCUS.DuelChecks.RidgeFocus", "DUEL_MANAGED." + method}
+                self.assertEqual(set(variant["cases"]), cases)
+                self.assertIs(plan["completeVariants"], True)
+                source, registry, catalogue = compiler_timeline(
+                    plan["exactOriginal"] + suffix, "                return recipes;\n", {"version":1,"cases":{}}, plan)
+                self.assertEqual(catalogue["cases"], {case: ["opening"] for case in cases})
+                retired, changed, same = compiler_timeline(source, registry, catalogue, derive(method, retire=True), retire=True)
+                self.assertTrue(retired.endswith(suffix))
+                self.assertNotIn("Author" + method, retired + changed)
+                self.assertEqual(same, catalogue)
+        for captured in ((), ("other",), ("opening", "other"), ("opening", "opening")):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(retire=True, captured=captured)
+
+        leaf, call = "DuelChecks.MagazineChecks", self.candidate()["callers"][0]
+        key = "RIDGE_SCENARIOS." + leaf
+        nodes = [node("RidgeFocus"), node("Probes"), node("MagazineChecks", 7)]
+        calls, yields = edge("RidgeFocus", "Probes"), edge("Probes", "MagazineChecks", "method-group-reference")
+        registered = lambda **change: {**inventory, "managedProbeChildren":{**children, **change}}
+        reviewed = lambda *added: {**inventory, "reviewedGameplayDue":{
+            **due, "childSelectors":[*due["childSelectors"], *added]}}
+        routed = lambda rows: {**inventory, "managedRoutes":rows}
+        for label, message, change in (
+                ("other registered case", "one reviewed predicate", dict(key="RIDGE_SCENARIOS.DuelChecks.ShelterChecks")),
+                ("unregistered case", "one reviewed predicate", dict(key="RIDGE_SCENARIOS.DuelChecks.Unknown")),
+                ("child of the case", "one reviewed predicate", dict(key=key + ".0")),
+                ("other declaring type", "compiler candidate", dict(declaringType="Crossing.OtherChecks")),
+                ("unknown provider", "undivided aggregate", dict(key="UNKNOWN." + leaf)),
+                ("ungrouped provider", "undivided aggregate", dict(key="RIDGE_FOCUS." + leaf)),
+                ("missing registration", "registered compiler case",
+                 dict(rows=registered(**{parent:[c for c in children[parent] if c != leaf]}))),
+                ("repeated registration", "registered compiler case", dict(rows=registered(**{parent:[*children[parent], leaf]}))),
+                ("second parent", "registered compiler case", dict(rows=registered(**{"DuelChecks.Elsewhere":[leaf]}))),
+                ("divided case", "undivided aggregate", dict(rows=reviewed([self.NESTED, "MagazineChecks/seat-0", key + ".0"]))),
+                ("repeated review", "one reviewed predicate", dict(rows=reviewed(*[[self.NESTED, leaf, key]] * 2))),
+                ("substituted review", "Selector does not run", dict(rows=reviewed([self.NESTED, "DuelChecks.Other", key]))),
+                ("missing route", "undivided aggregate", dict(rows=routed([r for r in routes if r[0] != self.NESTED]))),
+                ("repeated route", "undivided aggregate",
+                 dict(rows=routed([*routes, *(r for r in routes if r[0] == self.NESTED)]))),
+                ("call site", "registered compiler case", dict(callers=[call])),
+                ("missing call facts", "registered compiler case", dict(callers=None)),
+                ("moved declaration", "registered compiler case", dict(line=8)),
+                ("missing graph", "registered compiler case", dict(nodes=[], edges=[])),
+                ("overload", "registered compiler case", dict(nodes=[*nodes, {**nodes[2], "id":"other", "line":90}])),
+                ("repeated identity", "Repeated compiler method identity", dict(nodes=[*nodes, nodes[2]])),
+                ("missing parent", "registered compiler case", dict(nodes=nodes[1:], edges=[yields])),
+                ("missing edge owner", "Missing compiler call owner", dict(nodes=nodes[1:])),
+                ("never referenced", "parent does not run", dict(edges=[calls])),
+                ("referenced twice", "parent does not run", dict(edges=[calls, yields, yields])),
+                ("referenced elsewhere too", "parent does not run",
+                 dict(edges=[calls, yields, edge("Elsewhere", "MagazineChecks", "method-group-reference")])),
+                ("referenced only elsewhere", "parent does not run",
+                 dict(edges=[calls, edge("Elsewhere", "MagazineChecks", "method-group-reference")])),
+                ("iterator never called", "parent does not run", dict(edges=[yields])),
+                # The method graph is valid in each of these. Only the typed mentions differ.
+                ("field alias", "another possible dispatch", dict(references=[mention(), mention("escape", 90)])),
+                ("field lambda", "another possible dispatch", dict(references=[mention(), mention("invocation", 90)])),
+                ("field family", "another possible dispatch", dict(references=[mention(), mention("family", 90)])),
+                ("unresolved mention", "another possible dispatch", dict(references=[mention(), mention("unresolved", 90)])),
+                ("second yield", "another possible dispatch", dict(references=[mention(), mention()])),
+                ("escape in the parent", "another possible dispatch", dict(references=[mention("escape")])),
+                ("yield on another line", "another possible dispatch", dict(references=[mention(line=6)])),
+                ("yield in another file", "another possible dispatch", dict(references=[mention(path="Crossing/Tests/Other.cs")])),
+                ("no mentions", "another possible dispatch", dict(references=[])),
+                ("missing mention facts", "another possible dispatch", dict(references=None)),
+                ("parent registered elsewhere", "registered compiler case", dict(rows=routed(
+                    [[*r[:3], "Crossing/Tests/Other.cs", *r[4:]] if r[2] == parent else r for r in routes]))),
+                ("repeated alias route", "owning case", dict(rows=routed(
+                    [*routes, *(r for r in routes if r[1:3] == ["RIDGE_FOCUS", parent])]))),
+                ("repeated variant", "aggregate|Repeated selector", dict(count=2)),
+                ("argument", "Unsupported literal arguments", dict(args=("0",)))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, message):
+                derive(**change)
+        with self.subTest("parameterized method"), self.assertRaises(ValueError):
+            derive(parameters=[{"type":"int","name":"seat"}], args=("0",))
+
+    def test_compiler_graph_never_rescans_edges_per_method(self):
+        class Edges(list):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        # A call chain with a cycle and a fan-out back to its start.
+        edges = Edges({"from":f"n{n}", "to":f"n{target}", "kind":"invocation"}
+                      for n in range(500) for target in (n + 1, 0))
+        edges.append({"from":"n500", "to":"leaf", "kind":"method-group-reference"})
+        graph = convert_preparation.compiler_graph({"schema":1, "compilerErrors":0, "graphEdges":edges, "graphNodes":[
+            {"id":f"n{n}", "name":f"n{n}", "declaringType":"Crossing.DuelChecks"} for n in range(501)]})
+        self.assertEqual(convert_preparation.called_from(graph, "n0"), {f"n{n}" for n in range(501)})
+        self.assertEqual(convert_preparation.called_from(graph, "n499"), {f"n{n}" for n in range(501)})
+        # The shared owner check and the index, however many methods are reached.
+        self.assertEqual(edges.passes, 2)
+        self.assertEqual([edge["from"] for edge in graph.incoming["leaf"]], ["n500"])
+
+    def test_reviewed_family_case_binds_its_yielded_method(self):
+        owner, root = "DuelChecks.LaneChecks", "case:public/LANES/DuelChecks.LaneChecks"
+        path, key = "Crossing/Tests/Cases.cs", "LANES.Contest"
+        row = {**self.candidate("Rivals", ()), "callers":[], "line":7}
+        inventory = {"reviewedGameplayDue":{"childSelectors":[[root, "Traffic", "LANES.Traffic"], [root, "Contest", key]]},
+                     "managedProbeChildren":{owner:["Traffic", "Wide", "Contest"]},
+                     "managedRoutes":[[root, "LANES", owner, path, "ordinary", None],
+                                      ["case:public/OTHER/DuelChecks.Else", "OTHER", "DuelChecks.Else", "x.cs", "ordinary", None]]}
+        nodes = [{"id":name, "name":name, "declaringType":"Crossing.DuelChecks", "path":path, "line":line}
+                 for name, line in (("LaneChecks", 3), ("LaneFamilies", 4), ("Rivals", 7), ("Traffic", 9))]
+        uses = lambda *kinds: [{"path":path, "line":n, "use":kind} for n, kind in enumerate(kinds)]
+        # Discovery's typed row. Its coverage list only compares the delegate.
+        contest = {"suite":"LANES", "owner":"LaneChecks", "list":"LaneFamilies", "name":"Contest", "method":"Rivals",
+                   "line":5, "dispatches":1, "ownerReferences":2, "listReferences":1,
+                   "references":uses("family", "comparison")}
+        traffic = {**contest, "name":"Traffic", "method":"Traffic"}
+
+        def derive(typed=(traffic, contest), rows=inventory, nodes=nodes, selector=key, recipes=("lanes",),
+                   captured=("lanes",), retire=False, **change):
+            facts = {"schema":1, "compilerErrors":0, "candidates":[{**row, **change}], "graphEdges":[], "graphNodes":nodes}
+            if typed is not None:
+                facts["familyRegistrations"] = list(typed)
+            plan, = convert_preparation.compiler_plans(facts, rows, [{
+                "method":"DuelChecks.Rivals", "boundary":"After the opening", "retire":retire,
+                "variants":[{"selector":selector, "recipe":r, "args":[]} for r in recipes]}],
+                self.grouped, lambda keys: {k: captured for k in keys})
+            return plan
+
+        plan = derive()
+        variant, = plan["variants"]
+        self.assertEqual((variant["originalRoot"], variant["originalPredicate"], variant["cases"]), (root, "Contest", [key]))
+        self.assertIs(plan["completeVariants"], True)
+        self.assertTrue(derive(retire=True)["retireGenericTimeline"])
+        for captured in ((), ("other",), ("lanes", "other"), ("lanes", "lanes")):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(retire=True, captured=captured)
+
+        # The same suite without a coverage list needs no comparison.
+        self.assertEqual(derive([{**contest, "references":uses("family")}])["variants"], plan["variants"])
+        typed = lambda **change: dict(typed=[traffic, {**contest, **change}])
+        routed = lambda *added: dict(rows={**inventory, "managedRoutes":[*inventory["managedRoutes"], *added]})
+        children = lambda *names: dict(rows={**inventory, "managedProbeChildren":{owner:list(names)}})
+        reviewed = lambda *rows: dict(rows={**inventory, "reviewedGameplayDue":{"childSelectors":list(rows)}})
+        proof, registration, another = "reviewed family owner", "typed family registration", "another possible dispatch"
+        for label, message, change in (
+                ("alias route", proof, routed(["case:public/ALIAS/" + owner, "ALIAS", owner, path, "ordinary", root])),
+                ("unreferenced alias", proof, routed(["case:public/ALIAS/" + owner, "ALIAS", owner, path, "ordinary", None])),
+                ("repeated route", proof, routed(inventory["managedRoutes"][0])),
+                ("missing route", proof, dict(rows={**inventory, "managedRoutes":inventory["managedRoutes"][1:]})),
+                ("missing child", proof, children("Traffic", "Wide")),
+                ("repeated child", proof, children("Traffic", "Contest", "Contest")),
+                ("missing review", "one reviewed predicate", reviewed()),
+                ("repeated review", "one reviewed predicate", reviewed(*[[root, "Contest", key]] * 2)),
+                ("other predicate", "Selector does not run|owning case", reviewed([root, "Traffic", key])),
+                ("call site", proof, dict(callers=self.candidate()["callers"])),
+                ("moved declaration", proof, dict(line=8)),
+                ("overload", proof, dict(nodes=[*nodes, {**nodes[2], "id":"other", "line":90}])),
+                ("missing owner", proof, dict(nodes=nodes[1:])),
+                ("sibling selector", registration, dict(selector="LANES.Traffic")),
+                ("missing typed facts", registration, dict(typed=None)),
+                ("missing registration", registration, dict(typed=[traffic])),
+                ("repeated registration", registration, dict(typed=[contest, contest])),
+                ("same delegate, second name", registration, dict(typed=[contest, {**contest, "name":"Renamed"}])),
+                ("same delegate, earlier name", registration, dict(typed=[{**contest, "name":"Renamed"}, contest])),
+                ("same delegate, second suite", registration, dict(typed=[contest, {**contest, "suite":"OTHER"}])),
+                ("other suite", registration, typed(suite="OTHER")),
+                ("other name", registration, typed(name="Rivals")),
+                ("other owner", registration, typed(owner="Traffic")),
+                ("substituted method", registration, typed(method="Traffic")),
+                ("unknown list", registration, typed(list="Missing")),
+                ("coverage reference only", another, typed(references=uses("comparison"))),
+                ("registered twice", another, typed(references=uses("family", "family"))),
+                ("invoked elsewhere", another, typed(references=uses("family", "comparison", "invocation"))),
+                ("escaping delegate", another, typed(references=uses("family", "escape"))),
+                ("unresolved mention", another, typed(references=uses("family", "unresolved"))),
+                ("owner run elsewhere", another, typed(ownerReferences=3)),
+                ("list read elsewhere", another, typed(listReferences=2)),
+                ("suite dispatched elsewhere", another, typed(dispatches=2)),
+                ("repeated recipes", "Repeated selector", dict(recipes=("lanes", "second")))):
+            with self.subTest(label), self.assertRaisesRegex(ValueError, message):
+                derive(**change)
+
     def test_aggregate_unbraced_loop_runs_only_its_exact_call(self):
         from scenario import grouped_probes as partition
         project = Path(convert_preparation.__file__).resolve().parent.parent

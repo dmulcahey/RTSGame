@@ -4,6 +4,7 @@ After applying a retirement candidate in an owned checkout, qualify the edited
 source with scenario.sh fixture qualify-retired before integrating it.
 """
 import argparse
+from collections import defaultdict
 import difflib
 import hashlib
 from itertools import product
@@ -11,6 +12,7 @@ import json
 from math import prod
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 RECIPE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -317,8 +319,10 @@ def aggregate_root(inventory, selector, grouped):
     return roots[0]
 
 
-def owning_cases(inventory, selector, grouped, aggregate=False):
-    """Bind the original predicate and every admitted case that runs its body."""
+def owning_cases(inventory, selector, grouped, aggregate=False, family=False):
+    """Bind the original predicate and every admitted case that runs its body.
+
+    A proved family case is its reviewed row, run only by its own root."""
     leaf = selector.partition(".")[2]
     reviewed = ([(aggregate_root(inventory, selector, grouped), leaf)] if aggregate else
                 [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"]
@@ -333,7 +337,7 @@ def owning_cases(inventory, selector, grouped, aggregate=False):
         # A registered partition child runs as its own job under its
         # canonical root, which then has no separate aggregate case. An
         # aggregate's root can omit its reference, since it names itself.
-        canonical = (partitioned or aggregate) and key == root
+        canonical = (partitioned or aggregate or family) and key == root
         if owner != leaf and reference != root and not canonical:
             continue
         if owner in grouped(provider) or canonical:
@@ -345,6 +349,104 @@ def owning_cases(inventory, selector, grouped, aggregate=False):
     if selector not in cases or len(set(cases)) != len(cases):
         raise ValueError(f"Missing or repeated owning case: {selector}")
     return root, predicate, cases
+
+
+def compiler_graph(facts):
+    """Check and index the compiler's whole method graph once for every request.
+
+    Its edges omit references made outside any method, as in a field initializer."""
+    from generate_preparation_markers import graph_nodes
+    graph = SimpleNamespace(nodes=graph_nodes(facts) if "graphNodes" in facts else {}, named=defaultdict(list),
+                            incoming=defaultdict(list), outgoing=defaultdict(list))
+    for node in graph.nodes.values():
+        graph.named[f"{node['declaringType']}.{node['name']}"].append(node)
+    for edge in facts.get("graphEdges", ()):
+        graph.incoming[edge["to"]].append(edge)
+        graph.outgoing[edge["from"]].append(edge)
+    return graph
+
+
+def called_from(graph, start):
+    """Every method that the start reaches by calls, each expanded once."""
+    reached, pending = set(), [start]
+    while pending:
+        current = pending.pop()
+        if current not in reached:
+            reached.add(current)
+            pending += [edge["to"] for edge in graph.outgoing.get(current, ()) if edge["kind"] == "invocation"]
+    return reached
+
+
+def registered_case(row, selector, inventory, graph):
+    """Whether this parameterless method is itself the selected grouped case.
+
+    Such a case has no reviewed selector row and no call site: its parent runs
+    it as a method group. Registration alone proves no run, so the compiler's
+    graph must hold one reference to the method in code that the registered
+    parent calls. That yield must also be the whole compilation's only mention
+    of it, field initializers included. Returns False when the selector names
+    anything else."""
+    leaf = row["declaringType"].rpartition(".")[2] + "." + row["method"]
+    if (row["parameters"] or selector.partition(".")[2] != leaf or
+            any(key == selector for _, _, key in inventory["reviewedGameplayDue"]["childSelectors"])):
+        return False
+    parents = [owner for owner, children in inventory["managedProbeChildren"].items()
+               for child in children if child == leaf]
+    declared = lambda name: graph.named.get("Crossing." + name, [])
+    leaves, owners = declared(leaf), [node for parent in parents for node in declared(parent)]
+    if (len(parents) != 1 or len(owners) != 1 or len(leaves) != 1 or row.get("callers") != [] or
+            (leaves[0]["path"], leaves[0]["line"]) != (row["path"], row.get("line")) or
+            any(route[3] != owners[0]["path"] for route in inventory["managedRoutes"] if route[2] == parents[0])):
+        raise ValueError(f"Expected one registered compiler case: {selector}")
+    references = graph.incoming.get(leaves[0]["id"], [])
+    if (len(references) != 1 or references[0]["kind"] != "method-group-reference" or
+            references[0]["from"] not in called_from(graph, owners[0]["id"])):
+        raise ValueError(f"Registered parent does not run {selector}")
+    yielded = {"path": graph.nodes[references[0]["from"]]["path"], "line": references[0]["line"], "use": "yield"}
+    if row.get("references") != [yielded]:
+        raise ValueError(f"Registered case has another possible dispatch: {selector}")
+    return True
+
+
+def family_case(row, selector, inventory, facts, graph):
+    """Whether this parameterless method is one reviewed case of a whole family suite.
+
+    The compiler's typed registration binds the suite, its owner, the case name
+    and the exact delegate. Every other mention of the method must only compare
+    it, and no other route, list, owner or dispatch may reach it. Anything else
+    stays unresolved. Returns False when the selector is not such a reviewed row."""
+    method, provider = row["method"], selector.partition(".")[0]
+    reviewed = [(root, name) for root, name, key in inventory["reviewedGameplayDue"]["childSelectors"] if key == selector]
+    if row["parameters"] or len(reviewed) != 1 or compiler_partition(inventory, selector) is not None:
+        return False
+    root, name = reviewed[0]
+    declared = row["declaringType"] + "." + method
+    if selector != provider + "." + name or declared == "Crossing." + name:
+        return False
+    owner = root.rpartition("/")[2]
+    routes = [r for r in inventory["managedRoutes"] if r[0] == root or r[2] == owner or r[5] == root]
+    owners, leaves = graph.named.get("Crossing." + owner, []), graph.named.get(declared, [])
+    if (len(routes) != 1 or routes[0][:3] != [root, provider, owner] or routes[0][4] != "ordinary" or
+            root != f"case:public/{provider}/{owner}" or
+            inventory["managedProbeChildren"].get(owner, []).count(name) != 1 or
+            len(owners) != 1 or owners[0]["path"] != routes[0][3] or
+            len(leaves) != 1 or (leaves[0]["path"], leaves[0]["line"]) != (row["path"], row.get("line")) or
+            row.get("callers") != []):
+        raise ValueError(f"Expected one reviewed family owner: {selector}")
+    # Matched by name or by delegate, so neither a second name nor a second suite is missed.
+    registered = [r for r in facts.get("familyRegistrations", ())
+                  if (r["suite"], r["name"]) == (provider, name) or r["method"] == leaves[0]["id"]]
+    if (len(registered) != 1 or (registered[0]["suite"], registered[0]["name"]) != (provider, name) or
+            registered[0]["owner"] != owners[0]["id"] or
+            registered[0]["method"] != leaves[0]["id"] or registered[0]["list"] not in graph.nodes):
+        raise ValueError(f"Expected one typed family registration: {selector}")
+    case, = registered
+    uses = sorted(reference["use"] for reference in case["references"])
+    # The suite's entry and its FromProbe wrapper are the owner's only mentions.
+    if (uses.count("family") != 1 or uses.count("comparison") != len(uses) - 1 or
+            (case["ownerReferences"], case["listReferences"], case["dispatches"]) != (2, 1, 1)):
+        raise ValueError(f"Family case has another possible dispatch: {selector}")
+    return True
 
 
 def variant_domain(row, variants, inventory):
@@ -595,6 +697,7 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
     runs = {}
     for variant in (v for request in requests for v in request["variants"]):
         runs.setdefault(variant["selector"], []).append(variant["recipe"])
+    graph = compiler_graph(facts)
     plans = []
     for request in requests:
         method = request["method"]
@@ -607,11 +710,14 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             raise ValueError(f"Mixed aggregate selectors for {method}")
         anchors, complete = (aggregate_domain(row, request["variants"], facts) if aggregate else
                              variant_domain(row, request["variants"], inventory))
+        # A method that is itself the whole undivided case binds as that case.
+        undivided = aggregate or len(selectors) == 1 and registered_case(row, selectors[0], inventory, graph)
+        family = not undivided and len(selectors) == 1 and family_case(row, selectors[0], inventory, facts, graph)
         variants = []
         for variant in request["variants"]:
-            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, aggregate)
-            # The domain check has already bound an aggregate or a partitioned leaf to this method.
-            if not aggregate and not row["parameters"] and predicate != method and partition_segments(
+            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, undivided, family)
+            # An aggregate, a proved family case or a partitioned leaf is already bound to this method.
+            if not aggregate and not family and not row["parameters"] and predicate != method and partition_segments(
                     row, variant["selector"], inventory) is None:
                 raise ValueError(f"Selector does not run {method}")
             variants.append({"args": variant["args"], "recipe": variant["recipe"], "cases": cases,

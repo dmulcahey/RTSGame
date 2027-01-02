@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using System.Xml.Linq;
 using System.Text.Json;
 using System.Security.Cryptography;
@@ -219,6 +220,113 @@ foreach(var sourceTree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==test
             if(!testTarget && !dynamic && !opening)continue;
             graphEdges.Add(new{from=ownerId,to=SymbolId(target),kind=opening?"fresh-world-factory":kind,anchor=child.ToString(),line=Line(child),
                 targetType=target.ContainingType.ToDisplayString(),dynamicDispatch=dynamic});
+        }
+    }
+}
+// Typed family registrations. The suite table is a static field, so the method
+// graph above cannot show them. A row is emitted only for a static method group
+// in a straight-line family list, wrapped by FromProbe for the entry's own owner.
+// Checks.Resolve, Suite, RunFamilies and FromProbe were reviewed: they run the
+// selected Family's Test and keep its Name. This binds their identities, not
+// their bodies: review them again if any changes.
+INamedTypeSymbol checksType=compilation.GetTypeByMetadataName("Checks") ?? throw new InvalidDataException("Missing suite owner.");
+var entryType=compilation.GetTypeByMetadataName("Checks+Entry");
+var familyType=compilation.GetTypeByMetadataName("Checks+Family");
+var identifiers=trees.SelectMany(t=>CompilerFacts.Tree(t).Identifiers).ToLookup(n=>n.Identifier.ValueText,StringComparer.Ordinal);
+IOperation? Typed(SyntaxNode? node) => node==null?null:CompilerFacts.Operation(CompilerFacts.Model(compilation,node.SyntaxTree),node);
+IOperation? Unconverted(IOperation? value)
+{
+    while(value is IConversionOperation { OperatorMethod:null } conversion)value=conversion.Operand;
+    return value;
+}
+IOperation? Argument(IEnumerable<IArgumentOperation> given,string name) => given.SingleOrDefault(a=>a.Parameter?.Name==name)?.Value;
+string? Literal(IOperation? value) => Unconverted(value) is { } constant && constant.ConstantValue.HasValue ? constant.ConstantValue.Value as string : null;
+IMethodSymbol? Delegated(IOperation? value) =>
+    Unconverted(value) is IDelegateCreationOperation { Target:IMethodReferenceOperation { Instance:null } target } &&
+    target.Method.IsStatic && target.Method.Parameters.Length==0 ? target.Method : null;
+// Every mention in the compilation, including field initializers and unresolved ones.
+IEnumerable<IdentifierNameSyntax> References(ISymbol symbol) => identifiers[symbol.Name].Where(n=>
+{
+    var found=CompilerFacts.Symbol(CompilerFacts.Model(compilation,n.SyntaxTree),n);
+    return Same(found.Symbol,symbol) || found.CandidateSymbols.Any(c=>Same(c,symbol));
+});
+ExpressionSyntax Whole(IdentifierNameSyntax name)
+{
+    ExpressionSyntax value=name;
+    while(value.Parent is MemberAccessExpressionSyntax access && access.Name==value)value=access;
+    return value;
+}
+IOperation? Consumer(IOperation? value)
+{
+    var parent=value?.Parent;
+    while(parent is IDelegateCreationOperation or IConversionOperation { OperatorMethod:null })parent=parent.Parent;
+    return parent;
+}
+bool Equality(IOperation? use) => use is IBinaryOperation { OperatorKind:BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } comparison &&
+    (comparison.OperatorMethod==null || comparison.OperatorMethod.ContainingType.SpecialType is SpecialType.System_Delegate or SpecialType.System_MulticastDelegate);
+// A local list or its loop variable whose delegates are only compared or named.
+bool ComparedOnly(ILocalSymbol local)
+{
+    var uses=References(local).Select(n=>Typed(n)).ToArray();
+    return uses.Length!=0 && uses.All(use=>use is ILocalReferenceOperation && Consumer(use) is { } consumer && (Equality(consumer) ||
+        consumer is IPropertyReferenceOperation { Property:{ Name:"Method",ContainingType.SpecialType:SpecialType.System_Delegate },
+            Parent:IPropertyReferenceOperation { Property:{ Name:"Name",Type.SpecialType:SpecialType.System_String } } } ||
+        consumer is IForEachLoopOperation { LoopControlVariable:IVariableDeclaratorOperation each } && ComparedOnly(each.Symbol)));
+}
+string DelegateUse(IdentifierNameSyntax name)
+{
+    var whole=Whole(name);
+    if(whole.Parent is InvocationExpressionSyntax call && call.Expression==whole)return "invocation";
+    var typed=Typed(whole);
+    if((typed is IDelegateCreationOperation made?made.Target:typed) is not IMethodReferenceOperation reference)return "unresolved";
+    var consumer=Consumer(reference);
+    if(Equality(consumer))return "comparison";
+    if(consumer is IArgumentOperation { Parameter.Name:"Test",Parent:IObjectCreationOperation creation } && Same(creation.Type,familyType))return "family";
+    if(consumer is IArrayInitializerOperation { Parent:IArrayCreationOperation { Parent:IVariableInitializerOperation {
+           Parent:IVariableDeclaratorOperation list } } } && ComparedOnly(list.Symbol))return "comparison";
+    return consumer is IReturnOperation { Kind:OperationKind.YieldReturn }?"yield":"escape";
+}
+object[] Mentions(IMethodSymbol method) => References(method).Select(n=>(object)new{
+    path=Path.GetRelativePath(root,n.SyntaxTree.FilePath),line=Line(n),use=DelegateUse(n)}).ToArray();
+IOperation? SoleCall(IMethodSymbol method)
+{
+    if(method.DeclaringSyntaxReferences.Length!=1 || method.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax declared)return null;
+    if(declared.ExpressionBody!=null)return Typed(declared.ExpressionBody.Expression);
+    return declared.Body is { Statements.Count:1 } body && body.Statements[0] is ExpressionStatementSyntax only?Typed(only.Expression):null;
+}
+IEnumerable<object> FamilyRegistrations()
+{
+    var runner=checksType.GetMembers("RunFamilies").OfType<IMethodSymbol>().Single();
+    var wrapper=checksType.GetMembers("FromProbe").OfType<IMethodSymbol>().Single();
+    var table=checksType.GetMembers("Suites").OfType<IFieldSymbol>().Single(f=>f.IsStatic && f.IsReadOnly).DeclaringSyntaxReferences.Single().GetSyntax();
+    if(table is not VariableDeclaratorSyntax { Initializer.Value:InitializerExpressionSyntax suites })yield break;
+    foreach(var expression in suites.Expressions)
+    {
+        if(Unconverted(Typed(expression)) is not IObjectCreationOperation entry || !Same(entry.Type,entryType) ||
+           Literal(Argument(entry.Arguments,"Key")) is not { } suite || Delegated(Argument(entry.Arguments,"Test")) is not { } owner ||
+           Unconverted(Argument(entry.Arguments,"Families")) is not IDelegateCreationOperation { Target:IAnonymousFunctionOperation lambda } ||
+           lambda.Body.Operations.Length!=1 || lambda.Body.Operations[0] is not IReturnOperation returned ||
+           Unconverted(returned.ReturnedValue) is not IInvocationOperation wrapped || !Same(wrapped.TargetMethod,wrapper) ||
+           !Same(Delegated(Argument(wrapped.Arguments,"original")),owner) ||
+           Unconverted(Argument(wrapped.Arguments,"cases")) is not IInvocationOperation { Instance:null,Arguments.Length:0 } listing ||
+           SoleCall(owner) is not IInvocationOperation dispatch || !Same(dispatch.TargetMethod,runner) ||
+           Literal(Argument(dispatch.Arguments,"suite"))!=suite)continue;
+        var list=listing.TargetMethod;
+        if(list.DeclaringSyntaxReferences.Length!=1 ||
+           list.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax { Body:{ } block })continue;
+        // Any branch, loop, other statement or computed name leaves the whole list out.
+        var cases=block.Statements.Select(s=>s is YieldStatementSyntax { Expression:{ } item }?Unconverted(Typed(item)) as IObjectCreationOperation:null).ToArray();
+        if(cases.Any(c=>c==null || !Same(c.Type,familyType) || c.Initializer!=null || Literal(Argument(c.Arguments,"Name"))==null))continue;
+        foreach(var family in cases.OfType<IObjectCreationOperation>())
+        {
+            if(Delegated(Argument(family.Arguments,"Test")) is not { } test ||
+               family.Arguments.Any(a=>a.ArgumentKind!=ArgumentKind.DefaultValue && a.Parameter?.Name is not ("Name" or "Test")))continue;
+            yield return new{suite,owner=SymbolId(owner),list=SymbolId(list),name=Literal(Argument(family.Arguments,"Name")),method=SymbolId(test),line=Line(family.Syntax),
+                // A nonconstant or escaping dispatch could also select this suite.
+                dispatches=References(runner).Count(n=>Whole(n).Parent is not InvocationExpressionSyntax call || Typed(call) is not IInvocationOperation run ||
+                    Literal(Argument(run.Arguments,"suite")) is not { } other || other==suite),
+                ownerReferences=References(owner).Count(),listReferences=References(list).Count(),
+                references=Mentions(test)};
         }
     }
 }
@@ -640,11 +748,11 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             }
             string prefix=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,st.FullSpan.End));
             string header=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,body.OpenBraceToken.FullSpan.End));
-            all.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,parameters=method.ParameterList.Parameters.Select(p=>new{name=p.Identifier.ValueText,type=p.Type?.ToString()}),line=Line(method),cutLine=Line(st),game=opened[0].Name,inherited,openingFactory,factoryCut,callers=methodSymbol!=null && callers.TryGetValue(methodSymbol,out var sites)?sites:new List<object>(),fixtures,live,invalid,outputs,bindings,header,declaringType=model.GetDeclaredSymbol(method)?.ContainingType.ToDisplayString(),sourceSha256=Hash(text.ToString()),prefixSha256=Hash(prefix),prefix,qualification=invalid.Count==0?"typed-liveout-candidate":"unsupported-liveouts"});
+            all.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,parameters=method.ParameterList.Parameters.Select(p=>new{name=p.Identifier.ValueText,type=p.Type?.ToString()}),line=Line(method),cutLine=Line(st),game=opened[0].Name,inherited,openingFactory,factoryCut,callers=methodSymbol!=null && callers.TryGetValue(methodSymbol,out var sites)?sites:new List<object>(),references=methodSymbol is { IsStatic:true,Parameters.Length:0 }?Mentions(methodSymbol):null,fixtures,live,invalid,outputs,bindings,header,declaringType=model.GetDeclaredSymbol(method)?.ContainingType.ToDisplayString(),sourceSha256=Hash(text.ToString()),prefixSha256=Hash(prefix),prefix,qualification=invalid.Count==0?"typed-liveout-candidate":"unsupported-liveouts"});
         }
     }
 }
-Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
+Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,familyRegistrations=FamilyRegistrations().ToArray(),phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
 
 
 // The entire analysis uses one compilation and one syntax index per tree.
