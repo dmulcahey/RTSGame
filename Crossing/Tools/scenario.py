@@ -1606,6 +1606,25 @@ def capture_result(folder, key, *, original):
     return result, assertion_results(metrics, observations, assertions, boundaries)
 
 
+def original_opening_index(folder, key):
+    """Return same-invocation opening order sealed by the original worker."""
+    path = folder / "records/simulator/openings.json"
+    declared = []
+    log_path = folder / "output.log"
+    require_case_log(log_path)
+    with log_path.open(errors="replace") as log:
+        for line in log:
+            if line.startswith("SCENARIO_OPENINGS "):
+                declared.append(line.rstrip("\r\n"))
+    if not declared and not path.exists() and not path.is_symlink():
+        return None
+    require_case_directory(path.parent)
+    require_case_file(path)
+    if declared != [f"SCENARIO_OPENINGS {key} {digest(path).upper()}"]:
+        raise ValueError("Changed, repeated or substituted original opening index")
+    return path
+
+
 def preserve_capture(key, recipes, destination, evidence):
     from workspace import SITUATION_FILES, unique
 
@@ -1638,6 +1657,9 @@ def preserve_capture(key, recipes, destination, evidence):
         if path.suffix != ".json" or not situation_id(path.stem):
             raise ValueError("Invalid actual preparation assertion trace")
         require_case_file(path)
+    openings = original_opening_index(evidence, key)
+    if openings is not None:
+        histories.append(openings)
     for path in [evidence / "output.log", *histories, *assertions]:
         freeze(path, retained / path.relative_to(evidence), digest(path))
     if capture_result(retained, key, original=True) != result:
@@ -1662,6 +1684,7 @@ def capture_worker(item):
     # Each child owns its own private project, recorder and native reservation.
     with case_process(records, runtime, frozen_root=frozen) as (project, env):
         env["CROSSING_PREPARATION_ASSERTIONS"] = "1"
+        env["CROSSING_INDEX_PREPARATION_OPENINGS"] = "1"
         with isolation.slot("native", submissions.DEFAULT_WAIT, project=project) as lease:
             if not lease or isolation.owned("native", project) != "native":
                 raise ValueError("Saved capture worker requires a fresh native reservation")
@@ -1873,6 +1896,7 @@ def capture_marker_worker(item):
     records=evidence/"records";records.mkdir(mode=0o700)
     log=evidence/"output.log"
     with case_process(records,runtime,frozen_root=frozen) as (project,env):
+        env["CROSSING_INDEX_PREPARATION_OPENINGS"] = "1"
         with isolation.slot("native",submissions.DEFAULT_WAIT,project=project) as lease:
             if not lease or isolation.owned("native",project)!="native" or (lease.get("pressure") or {}).get("degraded") is not False:
                 raise ValueError("Marker capture requires fresh full-counter native reservation")
@@ -2080,6 +2104,8 @@ def observed_qualification_inputs(args):
         keys.add(key);original=directory(row["original"]);cuts=directory(row["cuts"])
         capture_result(original,key,original=False)
         log=pin(original/"output.log")
+        openings=original_opening_index(original,key)
+        if openings is not None:pin(openings)
         trace=pin(original/"records/preparation-assertions/marker-observation-sequence.json")
         assertions=json.loads(trace.read_bytes(),object_pairs_hook=unique)
         actual,drills=case_histories(original)
@@ -2357,9 +2383,12 @@ def qualification_worker(item):
                 args=["suite",job["suite"]]
                 try:
                     execution=env
-                    if relocation and len(recipes)==1 and len(case_histories(original)[0])>1:
-                        # Unconverted siblings reuse the private draws in these
-                        # sealed recordings. The comparator never receives this.
+                    if not red and len(case_histories(original)[0]) > len(recipes):
+                        opening_index = original_opening_index(original, key)
+                        # The only older evidence with a supported fallback
+                        # is a retired singleton with a unique public match.
+                        if opening_index is None and not (relocation and len(recipes) == 1):
+                            raise ValueError("Missing ordered original openings for partial qualification")
                         execution=dict(env,CROSSING_ORIGINAL_OPENINGS=str(original/"records/simulator/completed"))
                     with log.open("xb") as stream:
                         status=invoke(assembly,args,False,project=project,fragment=job,env=execution,stdout=stream,stderr=subprocess.STDOUT)
@@ -2660,6 +2689,7 @@ def compare_situation(dll, args, runtime):
             log = evidence / "output.log"
             with log.open("xb") as output, case_process(records, runtime) as (project, env):
                 env["CROSSING_PREPARATION_ASSERTIONS"] = "1"
+                env["CROSSING_INDEX_PREPARATION_OPENINGS"] = "1"
                 status = invoke(dll, args, False, project=project, env=env, stdout=output, stderr=subprocess.STDOUT)
             with log.open(errors="replace") as stream:
                 for line in stream:

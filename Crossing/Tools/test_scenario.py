@@ -862,6 +862,11 @@ class Batches(unittest.TestCase):
                 ScaleRevision="revision",RequestedDraw=0,Operations=[],Markers=[point])]))
             sequence=original/"records/preparation-assertions/marker-observation-sequence.json"
             text=text.rstrip()+f" index={scenario.digest(index).upper()} assertions={scenario.digest(sequence).upper()}\n"
+            openings=original/"records/simulator/openings.json"
+            openings_data=json.dumps(dict(Case="M.A",Worlds=[dict(Archive=history.name,
+                ArchiveSha256=scenario.digest(history).upper(),Caller="A.cs/Open")]))
+            openings.write_text(openings_data)
+            text+=f"SCENARIO_OPENINGS M.A {scenario.digest(openings).upper()}\n"
             log.write_text(text)
             cut=self.situation_bundle(cuts/"catalogue.json","alpha")
             archive=scenario.digest(cut/"original.rcm").upper()
@@ -879,7 +884,12 @@ class Batches(unittest.TestCase):
             args=["fixture","qualify-observed",str(manifest),"--output",str(root/"result")]
             rows,output,witnesses,bounds=scenario.observed_qualification_inputs(args)
             self.assertEqual([row[0] for row in rows],["M.A"]);self.assertIn(index,witnesses)
+            self.assertEqual(witnesses[openings],scenario.digest(openings))
             self.assertEqual(rows[0][4],original)
+            openings.write_text(openings_data.replace("A.cs/Open","A.cs/Another"))
+            with self.assertRaisesRegex(ValueError,"original opening index"):
+                scenario.observed_qualification_inputs(args)
+            openings.write_text(openings_data)
             self.assertNotIn("CAPTURED",text)
             # Operation 3 can be in the very same tick and have the very
             # same assertion cursor as 2. It is still a different cut.
@@ -983,39 +993,97 @@ class Batches(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Changed retained ordinary"):
                 scenario.qualification_worker(item)
 
-    def test_only_a_retired_multiworld_singleton_receives_original_openings(self):
-        setting="CROSSING_ORIGINAL_OPENINGS"
-        relocation=self.root/"relocation-map.json";relocation.write_text("{}")
-        for name,recipes,count,mapping,expected in (
-                ("siblings",("alpha",),2,relocation,True),("single",("alpha",),1,relocation,False),
-                ("aggregate",("alpha","beta"),2,relocation,False),("initial",("alpha",),2,None,False)):
+    def test_original_opening_index_requires_one_exact_sealed_declaration(self):
+        key = "M.A"
+        log = self.root / "output.log"
+        log.write_text("")
+        self.assertIsNone(scenario.original_opening_index(self.root, key))
+        index = self.root / "records/simulator/openings.json"
+        index.parent.mkdir(parents=True)
+        # Invocation order is deliberately different from basename order.
+        original = b'{"Case":"M.A","Worlds":[{"Archive":"z.rcm"},{"Archive":"a.rcm"}]}'
+        index.write_bytes(original)
+        declaration = f"SCENARIO_OPENINGS {key} {scenario.digest(index).upper()}\n"
+        log.write_text(declaration)
+        self.assertEqual(scenario.original_opening_index(self.root, key), index)
+        self.assertEqual(index.read_bytes(), original)
+        for name, evidence in (
+                ("missing declaration", ""), ("duplicate declaration", declaration * 2),
+                ("wrong case", declaration.replace(" M.A ", " M.B "))):
             with self.subTest(name=name):
-                root=self.root/name;root.mkdir()
-                folder=root/"restored";old=root/"old";index=root/"qualification-state.json"
-                scenario.atomic(index,dict(format=1,identity="exact",cases={"M.A":{}}))
+                log.write_text(evidence)
+                with self.assertRaisesRegex(ValueError, "original opening index"):
+                    scenario.original_opening_index(self.root, key)
+        log.write_text(declaration)
+        index.write_bytes(original.replace(b'z.rcm', b'b.rcm'))
+        with self.assertRaisesRegex(ValueError, "original opening index"):
+            scenario.original_opening_index(self.root, key)
+        index.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing case evidence file"):
+            scenario.original_opening_index(self.root, key)
+
+    def test_partial_qualification_binds_original_openings_before_execution(self):
+        setting = "CROSSING_ORIGINAL_OPENINGS"
+        relocation = self.root / "relocation-map.json"
+        relocation.write_text("{}")
+        for name, recipes, count, mapping, indexed, expected in (
+                ("legacy-retired-singleton", ("alpha",), 2, relocation, False, "bound"),
+                ("complete-singleton", ("alpha",), 1, relocation, False, "ordinary"),
+                ("complete-aggregate", ("alpha", "beta"), 2, relocation, False, "ordinary"),
+                ("indexed-initial", ("alpha",), 2, None, True, "bound"),
+                ("indexed-retired-aggregate", ("alpha", "beta"), 4, relocation, True, "bound"),
+                ("unindexed-initial", ("alpha",), 2, None, False, "blocked"),
+                ("unindexed-retired-aggregate", ("alpha", "beta"), 4, relocation, False, "blocked")):
+            with self.subTest(name=name):
+                root = self.root / name
+                root.mkdir()
+                folder, old, index = (root / path for path in ("restored", "old", "qualification-state.json"))
+                scenario.atomic(index, dict(format=1, identity="exact", cases={"M.A": {}}))
+
                 def histories(target):
-                    complete=target/"records/simulator/completed";complete.mkdir(parents=True)
-                    for number in range(count):(complete/f"{number}.rcm").write_bytes(b"history %d"%number)
+                    complete = target / "records/simulator/completed"
+                    complete.mkdir(parents=True)
+                    for number in range(count):
+                        (complete / f"{number}.rcm").write_bytes(b"history %d" % number)
+
                 histories(old)
-                result=f"RECORDED A {count} verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
-                (old/"output.log").write_text(result+"CAPTURED M.A branches=1 commands=1\n")
-                job=dict(key="M.A",suite="M",ticket="F"*64);seen=[]
-                def invoke(assembly,args,native,**kwargs):
-                    seen.append((args[:2],kwargs["env"].get(setting)))
-                    if args[0]=="suite":
+                result = f"RECORDED A {count} verified, 0 staged\nFAMILY M.A passed elapsed_us=10\n"
+                original = result + "CAPTURED M.A branches=1 commands=1\n"
+                if indexed:
+                    path = old / "records/simulator/openings.json"
+                    path.write_text('{"Case":"M.A","Worlds":[]}')
+                    original += f"SCENARIO_OPENINGS M.A {scenario.digest(path).upper()}\n"
+                (old / "output.log").write_text(original)
+                job = dict(key="M.A", suite="M", ticket="F" * 64)
+                seen = []
+
+                def invoke(assembly, args, native, **kwargs):
+                    seen.append((args[:2], kwargs["env"].get(setting)))
+                    if args[0] == "suite":
                         histories(folder)
-                        kwargs["stdout"].write((result+"STAGE verified M.A "+job["ticket"]+"\n").encode())
+                        kwargs["stdout"].write((result + "STAGE verified M.A " + job["ticket"] + "\n").encode())
                     return 0
-                item=(self.root/"Checks.dll",self.root,"M.A",job,{}, {},recipes,root/"cuts",old,False,folder,mapping,index,"exact")
-                with (patch.object(scenario,"case_process",side_effect=lambda *a,**kw:nullcontext((self.root,{}))),
-                      patch.object(scenario.isolation,"slot",return_value=nullcontext({"result":0})),
-                      patch.object(scenario.isolation,"owned",return_value="native"),patch.object(scenario,"invoke",invoke)):
-                    row=scenario.qualification_worker(item)
-                self.assertEqual((row["ordinary"],row["proof"]),(0,0),row["reason"])
-                self.assertEqual(seen,[(["suite","M"],str(old/"records/simulator/completed") if expected else None),
-                    (["fixture","compare-retired" if mapping else "compare-captured"],None)])
-        with patch.dict(os.environ,{setting:"/user/supplied"}):
-            self.assertNotIn(setting,scenario.case_environment())
+
+                item = (self.root / "Checks.dll", self.root, "M.A", job, {}, {}, recipes, root / "cuts",
+                        old, False, folder, mapping, index, "exact")
+                with (patch.object(scenario, "case_process", return_value=nullcontext((self.root, {}))),
+                      patch.object(scenario.isolation, "slot", return_value=nullcontext({"result": 0})),
+                      patch.object(scenario.isolation, "owned", return_value="native"),
+                      patch.object(scenario, "invoke", invoke)):
+                    row = scenario.qualification_worker(item)
+                if expected == "blocked":
+                    self.assertEqual(row["outcome"], "unsupported-transport")
+                    self.assertIn("Missing ordered original openings", row["reason"])
+                    self.assertEqual(seen, [])
+                else:
+                    self.assertEqual((row["ordinary"], row["proof"]), (0, 0), row["reason"])
+                    openings = str(old / "records/simulator/completed") if expected == "bound" else None
+                    self.assertEqual(seen, [(["suite", "M"], openings),
+                        (["fixture", "compare-retired" if mapping else "compare-captured"], None)])
+        with patch.dict(os.environ, {setting: "/user/supplied", "CROSSING_INDEX_PREPARATION_OPENINGS": "1"}):
+            env = scenario.case_environment()
+            self.assertNotIn(setting, env)
+            self.assertNotIn("CROSSING_INDEX_PREPARATION_OPENINGS", env)
 
         # The ordinary C# control loads original openings itself. Its worker
         # needs the catalogue and its own member, never a neighbour's.
@@ -1087,6 +1155,7 @@ class Batches(unittest.TestCase):
             def invoke(dll, command, native, *, project, env, stdout, stderr):
                 self.assertEqual(command,args)
                 self.assertEqual(env["CROSSING_PREPARATION_ASSERTIONS"],"1")
+                self.assertEqual(env["CROSSING_INDEX_PREPARATION_OPENINGS"],"1")
                 self.assertFalse(destination.exists())
                 destination.mkdir()
                 for recipe in ("alpha", "beta"):
@@ -1097,11 +1166,16 @@ class Batches(unittest.TestCase):
                         expectedSha256=scenario.digest(bundle / "expected.json").upper())))
                 completed = Path(env["CROSSING_CASE_RECORD_DIR"]) / "simulator/completed"
                 completed.mkdir(parents=True)
-                (completed / "full.rcm").write_bytes(b"actual original recording")
+                history = completed / "full.rcm"
+                history.write_bytes(b"actual original recording")
+                openings = completed.parent / "openings.json"
+                openings.write_text(json.dumps(dict(Case="M.A",Worlds=[dict(Archive=history.name,
+                    ArchiveSha256=scenario.digest(history).upper(),Caller="A.cs/Open")])))
                 traces=Path(env["CROSSING_CASE_RECORD_DIR"])/"preparation-assertions"
                 traces.mkdir()
                 (traces/"alpha.json").write_bytes(b'actual assertion observations')
                 stdout.write(b"RECORDED A 1 verified, 0 staged\nFAMILY M.A passed elapsed_us=10\nCAPTURED M.A branches=1 commands=1\n")
+                stdout.write(f"SCENARIO_OPENINGS M.A {scenario.digest(openings).upper()}\n".encode())
                 return 0
             with patch.object(scenario, "invoke", invoke), patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(scenario.compare_situation(self.root / "Checks.dll",args,runtime),0)
@@ -1109,6 +1183,9 @@ class Batches(unittest.TestCase):
             self.assertEqual((destination/"evidence/records/simulator/completed/full.rcm").read_bytes(), b"actual original recording")
             self.assertEqual(scenario.capture_result(destination/"evidence","M.A",original=True)[0]["count"],1)
             self.assertEqual((destination/"evidence/records/preparation-assertions/alpha.json").read_bytes(),b"actual assertion observations")
+            opening_index = scenario.original_opening_index(destination / "evidence", "M.A")
+            self.assertEqual(opening_index, destination / "evidence/records/simulator/openings.json")
+            self.assertEqual(json.loads(opening_index.read_bytes())["Worlds"][0]["Archive"],"full.rcm")
 
     def test_saved_comparison_group_exact_union_and_refusals(self):
         catalogue = self.situation_catalogue(self.root, {"M.A": ["alpha"], "M.B": ["alpha", "beta"], "N.C": ["unused"]})

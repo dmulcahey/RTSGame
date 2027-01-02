@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using static Crossing.ScenarioFiles;
@@ -26,6 +27,7 @@ namespace Crossing
             internal RecordedMatch? Sealed;
             internal RecordedMatch? VerifiedSetup;
             internal RidgeMap? VerifiedTerrain;
+            internal string? OpeningCaller;
             // Only this recorder may reuse its replay. Compare all encoded
             // inputs, marks and knowledge again at the last consumer.
             internal byte[]? ReplayedDigest;
@@ -59,7 +61,7 @@ namespace Crossing
         private string? family;
         private static readonly AsyncLocal<Action<string, string>?> completed = new();
         private NativeCapture? native;
-        private bool manualSources;
+        private bool manualSources, indexOpenings;
         private Situation.OriginalOpenings? originals;
         private readonly List<Trace> matches = new();
         private readonly List<Trace> explicitRecordings = new();
@@ -159,7 +161,9 @@ namespace Crossing
                 // never inherits another case's.
                 originals = originals ?? (ownedCase == null ? outer?.originals : null),
                 manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
-                    test == DuelChecks.MatchLibraryChecks
+                    test == DuelChecks.MatchLibraryChecks,
+                indexOpenings = ownedCase != null &&
+                    Environment.GetEnvironmentVariable(Situation.IndexPreparationOpenings) == "1"
             };
             var ownedRecent = outer == null && key != null ? ScenarioRecent.Open() : null;
             scope.recent = outer?.recent ?? ownedRecent;
@@ -174,6 +178,7 @@ namespace Crossing
                 if (key != null && Checks.Resolve(key).Families == null &&
                     !Checks.OfficialSuites.Split(' ').Contains(key)) scope.direct = new();
                 test();
+                if (ownedCase != null || originals != null) scope.originals?.RequireConsumed();
                 using var timing = TimingVerification();
                 scope.Finish();
                 if (key != null)
@@ -487,7 +492,7 @@ namespace Crossing
         }
 
         private static Duel Track(Duel game, string origin, int? snapshotEvery = null, int? fingerprintEvery = null,
-            RidgeMap? openingTerrain = null)
+            RidgeMap? openingTerrain = null, string? openingCaller = null)
         {
             if (current.Value is Scenario active && !active.manualSources)
             {
@@ -496,7 +501,7 @@ namespace Crossing
                 // Keep only immutable survey and deposit inputs for its final
                 // replay, without pinning occupied terrain or seat knowledge.
                 active.matches.Add(new Trace(game, capture, origin, game.CheckpointTerrain.DepositGround())
-                    { VerifiedTerrain = openingTerrain });
+                    { VerifiedTerrain = openingTerrain, OpeningCaller = openingCaller });
                 if (active.recent != null) capture.ObserveRecent(active.recent);
             }
             return game;
@@ -531,10 +536,16 @@ namespace Crossing
         // already has private deposits keeps them.
         internal static Duel Open(Arena map, Side first, Side second, RidgeConfig? config = null, bool solo = false,
             RidgeMap? survey = null, int deployments = 0, bool freePlacement = true,
-            [CallerMemberName] string origin = "") =>
-            Track(current.Value is { originals: { } recorded, manualSources: false } && survey?.HasPrivateDeposits != true
-                ? recorded.Open(map, first, second, config, solo, survey, deployments, freePlacement)
-                : new Duel(map, first, second, config, solo, survey, deployments, freePlacement), origin);
+            [CallerMemberName] string origin = "", [CallerFilePath] string source = "")
+        {
+            var scope = current.Value;
+            string? caller = (scope?.indexOpenings == true || scope?.originals != null) &&
+                survey?.HasPrivateDeposits != true ? Path.GetFileName(source) + "/" + origin : null;
+            var game = scope is { originals: { } recorded, manualSources: false } && caller != null
+                ? recorded.Open(map, first, second, config, solo, survey, deployments, freePlacement, caller)
+                : new Duel(map, first, second, config, solo, survey, deployments, freePlacement);
+            return Track(game, origin, openingCaller:caller);
+        }
 
         internal static Duel Staged(Duel game, [CallerMemberName] string origin = "")
         {
@@ -730,6 +741,7 @@ namespace Crossing
             string root = output ?? native?.Original ?? Home;
             string directory = Path.Combine(root, "simulator");
             bool required = OwnsRecordingRoot(root);
+            var openings = indexOpenings && required && publish ? new List<Situation.OpeningWorld>(matches.Count) : null;
             int staged = 0;
             foreach (var trace in matches)
             {
@@ -748,10 +760,24 @@ namespace Crossing
                     {
                         string path=HostRecordings.StoreRequired(directory, history);
                         Situation.BindMarkerHistory(trace.Game,trace.Capture,history,path);
+                        if (openings != null)
+                        {
+                            using var archive = File.OpenRead(path);
+                            openings.Add(new Situation.OpeningWorld(Path.GetFileName(path),
+                                Convert.ToHexString(SHA256.HashData(archive)),trace.OpeningCaller));
+                        }
                     }
                     else HostRecordings.Store(directory, history, false);
                 }
                 catch (Exception error) { error.Data["Match"] = trace.Game; throw; }
+            }
+            if (openings != null)
+            {
+                string key = suite + "." + family;
+                string index = Path.Combine(directory,Situation.OpeningIndexName);
+                var bytes = Encoding.UTF8.GetBytes(Json(new Situation.OpeningIndex(key,openings.ToArray())));
+                Save(index,bytes);
+                Console.WriteLine($"SCENARIO_OPENINGS {key} {Hash(bytes)}");
             }
             // The worker reconciles every declaration with its case-owned files.
             if (!quiet)

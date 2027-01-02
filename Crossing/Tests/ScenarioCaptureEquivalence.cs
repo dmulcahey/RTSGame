@@ -3,6 +3,8 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using static Crossing.ScenarioFiles;
 
 namespace Crossing
@@ -235,15 +237,39 @@ namespace Crossing
             // VerifySiblings still compares the complete results.
             internal sealed class OriginalOpenings
             {
-                private readonly List<RecordedMatch> openings;
+                private readonly List<(RecordedMatch History,string? Caller)> openings;
+                private readonly bool ordered;
+                private int next;
 
                 internal OriginalOpenings(string id, RecordedMatch cut, RecordedMatch[] original)
                 {
                     var siblings = original.Where(history => !ContainsCut(history,cut)).ToArray();
                     if (siblings.Length != original.Length-1)
                         throw new InvalidDataException($"Missing or ambiguous original member {id}.");
-                    // A staged or later start never came from Scenario.Open.
-                    openings = siblings.Where(history => !history.StagedAtStart && history.StartTick == 0).ToList();
+                    openings = siblings.Where(history => !history.StagedAtStart && history.StartTick == 0)
+                        .Select(history => (history,(string?)null)).ToList();
+                }
+
+                internal OriginalOpenings((RecordedMatch History,string? Caller)[] original,
+                    (string Id,RecordedMatch Cut)[] members)
+                {
+                    var selected = new HashSet<RecordedMatch>();
+                    foreach (var (id,cut) in members)
+                    {
+                        var matching = original.Where(row => ContainsCut(row.History,cut)).ToArray();
+                        if (matching.Length != 1 || !selected.Add(matching[0].History))
+                            throw new InvalidDataException($"Missing, ambiguous or reused original member {id}.");
+                    }
+                    openings = original.Where(row => row.Caller != null && !selected.Contains(row.History)).ToList();
+                    if (openings.Any(row => row.History.StagedAtStart || row.History.StartTick != 0))
+                        throw new InvalidDataException("Indexed original is not a fresh opening.");
+                    ordered = true;
+                }
+
+                internal void RequireConsumed()
+                {
+                    if (ordered && next != openings.Count)
+                        throw new InvalidDataException("Missing invocation for an indexed original opening.");
                 }
 
                 // Every recording was validated when read. A failure here
@@ -260,32 +286,58 @@ namespace Crossing
                     catch (InvalidDataException) { return null; }
                 }
 
-                // Match the caller's public inputs before creating any game.
-                // Recordings do not identify their caller, so two equal
-                // openings cannot be told apart and neither is used.
+                // Indexed histories retain invocation order from production case
+                // capture. Legacy singleton evidence can only prove a unique
+                // public match. Neither route draws another private world.
                 internal Duel Open(Arena map, Side first, Side second, RidgeConfig? config, bool solo,
-                    RidgeMap? survey, int deployments, bool freePlacement)
+                    RidgeMap? survey, int deployments, bool freePlacement, string caller)
                 {
-                    if (config == null || survey == null || !ReferenceEquals(survey,survey.Survey))
+                    if (!ordered && (config == null || survey == null || !ReferenceEquals(survey,survey.Survey)))
                         throw new InvalidDataException("Unsupported original opening: expected an explicit public survey and rules.");
                     if ((byte)second > (byte)Side.FarShore)
                         throw new ArgumentOutOfRangeException(nameof(second));
                     var roster = RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
-                    var rows = openings.Select(history => (History:history,Terrain:Ground(history,survey,roster,config)))
-                        .Where(row => row.Terrain != null).ToArray();
-                    if (rows.Length != 1)
-                        throw new InvalidDataException($"Missing, ambiguous or reused original opening: {rows.Length} recordings match.");
-                    var (original,terrain) = rows[0];
-                    openings.Remove(original);
-                    // Inspection exposes neither the placement mode nor the
-                    // requested draw, only the assigned one. The fingerprint
-                    // rejects a different result of either.
+                    // Use the same implicit survey and rules as the paired Duel.
+                    var rules = config ?? RidgeConfig.Standard;
+                    var proposal = survey ?? (config != null && config.CoverCount != RidgeMap.Breaks ?
+                        RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
+                    if (!proposal.DepositProposal)
+                        throw new InvalidDataException("Original openings require authoritative survey inputs.");
+                    RecordedMatch original;
+                    RidgeMap terrain;
+                    if (ordered)
+                    {
+                        if (next == openings.Count || openings[next].Caller != caller)
+                            throw new InvalidDataException("Changed or extra indexed original opening invocation.");
+                        original = openings[next].History;
+                        terrain = Ground(original,proposal,roster,rules)
+                            ?? throw new InvalidDataException("Changed indexed original opening authority.");
+                    }
+                    else
+                    {
+                        var rows = openings.Select(row => (row.History,Terrain:Ground(row.History,proposal,roster,rules)))
+                            .Where(row => row.Terrain != null).ToArray();
+                        if (rows.Length != 1)
+                            throw new InvalidDataException($"Missing, ambiguous or reused original opening: {rows.Length} recordings match.");
+                        original = rows[0].History;
+                        terrain = rows[0].Terrain!;
+                    }
+                    // The opening fingerprint also binds deployment and placement.
                     var game = new Duel(map,first,second,config,solo,terrain,deployments,freePlacement);
                     if (!MatchRecording.Fingerprint(game).SequenceEqual(original.Marks[0].Hash))
                         throw new InvalidDataException("Changed original opening state.");
+                    if (ordered) ++next;
+                    else openings.Remove((original,null));
                     return game;
                 }
             }
+
+            [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+            internal sealed record OpeningWorld(string Archive,string ArchiveSha256,string? Caller);
+            [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+            internal sealed record OpeningIndex(string Case,OpeningWorld[] Worlds);
+            internal const string IndexPreparationOpenings = "CROSSING_INDEX_PREPARATION_OPENINGS";
+            internal const string OpeningIndexName = "openings.json";
 
             // Set by the qualification worker for its sealed original run.
             // The launcher removes inherited CROSSING_ settings.
@@ -295,17 +347,46 @@ namespace Crossing
             internal static OriginalOpenings? LoadOriginals(string suite, string family)
             {
                 if (Environment.GetEnvironmentVariable(OriginalOpeningDirectory) is not string directory) return null;
-                var ids = CatalogueMembers(suite + "." + family);
-                if (ids.Count != 1 || !RetiredDirectTimeline(ResolveRecipe(ids.Single()))) return null;
-                if (!OwnsRecordingRoot(Home))
-                    throw new InvalidDataException("Original openings require a case-owned qualification run.");
-                string id = ids.Single();
-                var cut = RecordedMatch.Read(Read(Path.Combine("Tests","Fixtures","Situations",id,"original.rcm"),
-                    RecordedMatch.FileLimit));
-                return new OriginalOpenings(id,cut,ReadCompleted(directory));
+                string key = suite + "." + family;
+                var ids = CatalogueMembers(key);
+                if (ids.Count == 1 && UsesInheritedCapture(ids.Single())) return null;
+                if (ids.Count == 0 || !OwnsRecordingRoot(Home))
+                    throw new InvalidDataException("Original openings require a registered case-owned qualification run.");
+                var members = ids.Select(id => (Id:id,Cut:RecordedMatch.Read(Read(Path.Combine(
+                    "Tests","Fixtures","Situations",id,"original.rcm"),RecordedMatch.FileLimit)))).ToArray();
+                string path = Path.Combine(Path.GetDirectoryName(directory)!,OpeningIndexName);
+                if (File.Exists(path) || new FileInfo(path).LinkTarget != null)
+                    return ReadOriginalOpenings(key,directory,path,members);
+                if (members.Length == 1 && RetiredDirectTimeline(ResolveRecipe(members[0].Id)))
+                    return new OriginalOpenings(members[0].Id,members[0].Cut,ReadCompleted(directory));
+                throw new InvalidDataException("Missing ordered original openings for partial qualification.");
             }
 
-            private static RecordedMatch[] ReadCompleted(string directory)
+            internal static OriginalOpenings ReadOriginalOpenings(string key,string directory,string path,
+                (string Id,RecordedMatch Cut)[] members)
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new InvalidDataException("Linked original opening index.");
+                var index = JsonSerializer.Deserialize<OpeningIndex>(Read(path,1<<20),
+                    new JsonSerializerOptions {AllowDuplicateProperties=false});
+                var files = CompletedFiles(directory).ToDictionary(file => file.Name,StringComparer.Ordinal);
+                if (index == null || index.Case != key || index.Worlds == null || index.Worlds.Length != files.Count)
+                    throw new InvalidDataException("Changed original opening index membership.");
+                var histories = new List<(RecordedMatch History,string? Caller)>(files.Count);
+                foreach (var row in index.Worlds)
+                {
+                    if (row == null || row.Archive == null || !files.Remove(row.Archive,out var file) ||
+                        row.Caller != null && string.IsNullOrWhiteSpace(row.Caller))
+                        throw new InvalidDataException("Missing, repeated or substituted indexed original history.");
+                    var bytes = Read(file.FullName,RecordedMatch.FileLimit);
+                    if (Hash(bytes) != row.ArchiveSha256)
+                        throw new InvalidDataException("Changed indexed original history bytes.");
+                    histories.Add((RecordedMatch.Read(bytes),row.Caller));
+                }
+                return new OriginalOpenings(histories.ToArray(),members);
+            }
+
+            private static FileSystemInfo[] CompletedFiles(string directory)
             {
                 var folder = new DirectoryInfo(Path.GetFullPath(directory));
                 ScenarioCase.RequireUnlinked(folder);
@@ -314,8 +395,11 @@ namespace Crossing
                     (f.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
                     Path.GetExtension(f.Name) != ".rcm"))
                     throw new InvalidDataException("Missing or unsupported completed member evidence.");
-                return files.Select(f => RecordedMatch.Read(Read(f.FullName,RecordedMatch.FileLimit))).ToArray();
+                return files;
             }
+
+            private static RecordedMatch[] ReadCompleted(string directory) => CompletedFiles(directory)
+                .Select(file => RecordedMatch.Read(Read(file.FullName,RecordedMatch.FileLimit))).ToArray();
 
             // The launcher has already executed the exact owner once in each
             // mode and retained its actual result. Verify every selected member,
@@ -325,8 +409,9 @@ namespace Crossing
             {
                 var original = ReadCompleted(originalDirectory);
                 var restored = ReadCompleted(restoredDirectory);
-                var (direct,siblings) = relocation==null ? (false,0) :
-                    AdmitRetiredRecordings(ids,CatalogueMembers(key),original.Length,restored.Length);
+                var (direct,siblings) = relocation == null
+                    ? (false,original.Length == restored.Length ? original.Length-ids.Length : 0)
+                    : AdmitRetiredRecordings(ids,CatalogueMembers(key),original.Length,restored.Length);
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))

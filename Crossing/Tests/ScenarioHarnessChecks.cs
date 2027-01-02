@@ -1008,6 +1008,59 @@ namespace Crossing
                 RefuseOpen(new[]{cut,recording.Capture()},Survey(),"Changed original opening");
             Refuse(()=>Openings(sibling),"original member");
             Refuse(()=>Openings(cut,RecordedMatch.Read(cutBytes),sibling),"original member");
+
+            // The original run indexes its branches in runner order. Reuse
+            // the matching bytes even when public criteria and callers repeat.
+            const string caller="ordered-control.cs/branch";
+            string ordered=DirectoryFor(Path.Combine(DuelChecks.PhysicalRoot(root),"ordered-openings"));
+            string archives=DirectoryFor(Path.Combine(ordered,"completed"));
+            Scenario.Situation.OpeningWorld Archive(string name,byte[] bytes,string? site)
+            {
+                Save(Path.Combine(archives,name),bytes);
+                return new Scenario.Situation.OpeningWorld(name,Hash(bytes),site);
+            }
+            var selected=Archive("selected.rcm",cutBytes,caller);
+            var first=Archive("z-first.rcm",sibling.Encode(),caller);
+            var second=Archive("a-second.rcm",another.Encode(),caller);
+            var members=new[]{(Id:recipe,Cut:cut)};
+            var indexed=new[]{selected,first,second};
+            const string owner="SCENARIOS.ScenarioHarnessChecks.PreparationFramework";
+            string index=Path.Combine(ordered,"openings.json");
+            Write(ordered,"openings.json",new Scenario.Situation.OpeningIndex(owner,indexed));
+            Scenario.Situation.OriginalOpenings Indexed() =>
+                Scenario.Situation.ReadOriginalOpenings(owner,archives,index,members);
+            Duel OrderedBattle(RidgeMap survey,string origin="branch") =>
+                Scenario.Open(Arena.Ridge,Side.Custodians,Side.Custodians,rules,false,survey,
+                    origin:origin,source:"ordered-control.cs");
+
+            Case(Indexed(),()=>
+            {
+                var originalSurvey=Survey();
+                var firstRestored=Play(OrderedBattle(originalSurvey));
+                var secondRestored=Play(OrderedBattle(originalSurvey));
+                Require(!Drew(originalSurvey) && firstRestored.Encode().SequenceEqual(sibling.Encode()) &&
+                    secondRestored.Encode().SequenceEqual(another.Encode()),
+                    "Repeated public openings lost their exact captured order.");
+                Refuse(()=>OrderedBattle(Survey()),"extra indexed original opening invocation");
+            });
+            Refuse(()=>Case(Indexed(),()=>Play(OrderedBattle(Survey()))),"Missing invocation");
+            Case(Indexed(),()=>
+            {
+                var wrong=Survey();
+                Refuse(()=>OrderedBattle(wrong,"another-branch"),"indexed original opening invocation");
+                Refuse(()=>OrderedBattle(RidgeMap.Generate(68231,true)),"indexed original opening authority");
+                Require(!Drew(wrong),"Changed indexed caller drew a private world.");
+                Play(OrderedBattle(wrong));
+                Play(OrderedBattle(wrong));
+            });
+            Refuse(()=>Scenario.Situation.ReadOriginalOpenings("SCENARIOS.Other",archives,index,members),"index membership");
+            Write(ordered,"duplicate.json",new Scenario.Situation.OpeningIndex(owner,new[]{selected,first,first}));
+            Refuse(()=>Scenario.Situation.ReadOriginalOpenings(owner,archives,Path.Combine(ordered,"duplicate.json"),members),
+                "repeated or substituted");
+            Write(ordered,"changed.json",new Scenario.Situation.OpeningIndex(owner,new[]{
+                selected,first with {ArchiveSha256=second.ArchiveSha256},second}));
+            Refuse(()=>Scenario.Situation.ReadOriginalOpenings(owner,archives,Path.Combine(ordered,"changed.json"),members),
+                "Changed indexed original history bytes");
         }
 
         internal static void ArchiveControls()
