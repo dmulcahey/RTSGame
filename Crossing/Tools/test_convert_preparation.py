@@ -1071,6 +1071,81 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(ValueError, "aggregate loops|argument domain"):
                 derive(text, **change)
 
+    def test_proved_callback_requires_exact_frozen_members_and_unique_reference(self):
+        path = "Crossing/Tests/Cases.cs"
+        source = 'Collect("a world", Check);'
+        root = self.NESTED
+        selector = "RIDGE_SCENARIOS.DuelChecks.Batch"
+        node = lambda id, name, line: dict(id=id, name=name, declaringType="Crossing.DuelChecks", path=path, line=line)
+        edge = {"from":"owner","to":"leaf","kind":"method-group-reference","line":8,"dynamicDispatch":False}
+        proof = dict(owner="owner", method="leaf", path=path, line=8, anchor=source,
+                     sourceSha256=hashlib.sha256(source.encode()).hexdigest())
+        facts = {"schema":1, "compilerErrors":0, "graphNodes":[node("owner","Batch",1), node("leaf","Check",9)],
+                 "graphEdges":[edge], "localCallbackBindings":[proof]}
+        row = {**self.candidate("Check", ()), "line":9, "callers":[]}
+        inventory = {"managedRoutes":[[root,"RIDGE_SCENARIOS","DuelChecks.RidgeFocus",path,"ordinary",root]],
+                     "managedProbeChildren":{"DuelChecks.RidgeFocus":["DuelChecks.Batch"]},
+                     "reviewedGameplayDue":{"childSelectors":[], "unbound":[[root,["Batch/Check"],[]]]}}
+        variants = [{"selector":selector,"args":[]}]
+
+        def bind(new_facts=facts, new_inventory=inventory, text=source, requested=("DuelChecks.Check",)):
+            with patch.object(convert_preparation, "compiler_source", return_value=text):
+                return convert_preparation.proved_aggregate(row,variants,new_facts,new_inventory,self.grouped,
+                                                           convert_preparation.compiler_graph(new_facts),requested)
+
+        self.assertEqual(bind(),([source],root,["Batch/Check"],[selector]))
+        with self.assertRaisesRegex(ValueError,"Unproved compiler callback"):
+            bind({**facts,"localCallbackBindings":[proof,proof]})
+        with self.assertRaisesRegex(ValueError,"Missing, repeated or changed"):
+            bind({**facts,"graphEdges":[edge,{**edge,"kind":"invocation"}]})
+        with self.assertRaisesRegex(ValueError,"Incomplete frozen compiler callback"):
+            changed = {**inventory,"reviewedGameplayDue":{"childSelectors":[],
+                       "unbound":[[root,["Batch/Check","Batch/Missing"],[]]]}}
+            bind(new_inventory=changed)
+        with self.assertRaisesRegex(ValueError,"Changed compiler aggregate source"):
+            bind(text=source.replace("Check", "Other"))
+        for requested in ((), ("DuelChecks.Other",), ("DuelChecks.Check", "DuelChecks.Check")):
+            with self.assertRaisesRegex(ValueError,"Missing, repeated or substituted compiler callback request"):
+                bind(requested=requested)
+        self.assertIsNone(bind({**facts,"localCallbackBindings":[]}))
+
+    def test_proved_nested_loop_requires_exact_family_and_ordered_frozen_bounds(self):
+        path = "Crossing/Tests/Cases.cs"
+        source = "Check(seat);"
+        root = "case:public/OTHER/DuelChecks.Outer"
+        selector = "OTHER.DuelChecks.Outer.Batch"
+        node = lambda id, name, line: dict(id=id, name=name, declaringType="Crossing.DuelChecks", path=path, line=line)
+        edge = {"from":"batch","to":"leaf","kind":"invocation","line":8,"dynamicDispatch":False}
+        sha = hashlib.sha256(source.encode()).hexdigest()
+        family = {"suite":"OTHER","owner":"outer","method":"batch","name":"DuelChecks.Outer.Batch","sources":{path:sha}}
+        loop = {"owner":"batch","method":"leaf","path":path,"line":8,"anchor":"Check(seat)",
+                "sourceSha256":sha,"values":[0,1]}
+        facts = {"schema":1, "compilerErrors":0,
+                 "graphNodes":[node("outer","Outer",1),node("batch","Batch",3),node("leaf","Check",9)],
+                 "graphEdges":[edge],"nestedProbeBindings":[family],"literalLoopBindings":[loop]}
+        row = {**self.candidate(),"line":9}
+        inventory = {"managedRoutes":[[root,"OTHER","DuelChecks.Outer",path,"ordinary",None]],
+                     "managedProbeChildren":{"DuelChecks.Outer":["DuelChecks.Outer.Batch"]},
+                     "reviewedGameplayDue":{"childSelectors":[], "unbound":[[root,["Batch/Check/0","Batch/Check/1"],[]]]}}
+        variants = [{"selector":selector,"args":[value]} for value in ("0","1")]
+
+        def bind(new_facts=facts, arms=variants):
+            with patch.object(convert_preparation, "compiler_source", return_value=source):
+                return convert_preparation.proved_aggregate(row,arms,new_facts,inventory,self.grouped,
+                                                           convert_preparation.compiler_graph(new_facts),("DuelChecks.Check",)*2)
+
+        self.assertEqual(bind(),(["Check(seat)"],root,["Batch/Check/0","Batch/Check/1"],[selector]))
+        with self.assertRaisesRegex(ValueError,"Changed compiler nested loop bounds"):
+            bind(arms=list(reversed(variants)))
+        with self.assertRaisesRegex(ValueError,"Changed compiler nested loop bounds"):
+            bind({**facts,"literalLoopBindings":[{**loop,"values":[0,2]}]})
+        with self.assertRaisesRegex(ValueError,"Unproved compiler nested"):
+            bind({**facts,"nestedProbeBindings":[{**family,"method":"outer"}]})
+        with self.assertRaisesRegex(ValueError,"Ambiguous compiler nested"):
+            bind({**facts,"nestedProbeBindings":[family,{**family,"suite":"OTHER_ALIAS"}]})
+        with self.assertRaisesRegex(ValueError,"Repeated compiler nested"):
+            bind({**facts,"nestedProbeBindings":[family,family]})
+
     def test_aggregate_repeated_enum_call_sites(self):
         from scenario import grouped_probes as partition
         digest = lambda text: hashlib.sha256(text.encode()).hexdigest()

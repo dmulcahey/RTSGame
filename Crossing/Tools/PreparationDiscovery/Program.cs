@@ -387,6 +387,157 @@ IEnumerable<object> FamilyRegistrations()
         }
     }
 }
+bool StraightPrefix(BlockSyntax body,StatementSyntax target) => body.Statements.TakeWhile(s=>s!=target)
+    .All(s=>s is LocalDeclarationStatementSyntax or LocalFunctionStatementSyntax or ExpressionStatementSyntax);
+
+// Resolve a statically assembled suite's named child list through the same
+// FromProbe and Family.Probe symbols used by the dispatcher.
+IEnumerable<object> NestedProbeBindings()
+{
+    var wrapper=checksType.GetMembers("FromProbe").OfType<IMethodSymbol>().Single();
+    var enumerable=compilation.GetTypeByMetadataName("System.Linq.Enumerable");
+    IInvocationOperation[]? Wrappers(IOperation? operation,HashSet<IFieldSymbol> initializers,HashSet<SyntaxTree> inputs)
+    {
+        if(Unconverted(operation) is IFieldReferenceOperation { Field:{ IsStatic:true,IsReadOnly:true } field } &&
+            field.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value:{ } value } &&
+            !References(field).Any(use=>Whole(use).Parent is AssignmentExpressionSyntax assign && assign.Left==Whole(use)))
+        {
+            if(!initializers.Add(field))return null;
+            inputs.Add(value.SyntaxTree);
+            try { return Wrappers(Typed(value),initializers,inputs); }
+            finally { initializers.Remove(field); }
+        }
+        if(Unconverted(operation) is not IInvocationOperation call)return null;
+        if(Same(call.TargetMethod,wrapper))return new[]{call};
+        if(!Same(call.TargetMethod.ContainingType,enumerable))return null;
+        if(call.TargetMethod.Name=="ToArray" && call.Arguments.Length==1)return Wrappers(call.Arguments[0].Value,initializers,inputs);
+        if(call.TargetMethod.Name!="Concat" || call.Arguments.Length!=2)return null;
+        var first=Wrappers(call.Arguments[0].Value,initializers,inputs);
+        var second=Wrappers(call.Arguments[1].Value,initializers,inputs);
+        return first!=null && second!=null?first.Concat(second).ToArray():null;
+    }
+    foreach(var (suite,entry) in SuiteEntries())
+    {
+        var inputs=new HashSet<SyntaxTree>{entry.Syntax.SyntaxTree};
+        if(SoleResult(Argument(entry.Arguments,"Test")) is not IInvocationOperation route || !Same(route.TargetMethod,runner) ||
+            Literal(Argument(route.Arguments,"suite"))!=suite || Dispatches(suite)!=1 ||
+            Wrappers(SoleResult(Argument(entry.Arguments,"Families")),new(SymbolEqualityComparer.Default),inputs) is not {} wrappers)continue;
+        foreach(var wrap in wrappers)
+        {
+            if(Delegated(Argument(wrap.Arguments,"original")) is not {} owner ||
+                Unconverted(Argument(wrap.Arguments,"cases")) is not IInvocationOperation { Instance:null,Arguments.Length:0 } listing ||
+                listing.TargetMethod.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not MethodDeclarationSyntax { Body:{ } body })continue;
+            var model=CompilerFacts.Model(compilation,body.SyntaxTree);
+            foreach(var loop in body.Statements.OfType<ForEachStatementSyntax>())
+            {
+                var statement=loop.Statement is BlockSyntax { Statements.Count:1 } group?group.Statements[0]:loop.Statement;
+                if(!StraightPrefix(body,loop) || statement is not YieldStatementSyntax { Expression:WithExpressionSyntax with } ||
+                    model.GetDeclaredSymbol(loop) is not {} variable ||
+                    Unconverted(Typed(loop.Expression)) is not IArrayCreationOperation { Initializer:{ } init } ||
+                    Typed(with.Expression) is not IInvocationOperation probe || !Same(probe.TargetMethod.ContainingType,familyType) ||
+                    probe.TargetMethod.Name!="Probe" || Unconverted(Argument(probe.Arguments,"test")) is not ILocalReferenceOperation test ||
+                    !Same(test.Local,variable) || Argument(probe.Arguments,"name")?.Syntax is not InterpolatedStringExpressionSyntax name ||
+                    name.Contents.Count!=2 || name.Contents[0] is not InterpolatedStringTextSyntax title ||
+                    name.Contents[1] is not InterpolationSyntax { AlignmentClause:null,FormatClause:null } part ||
+                    with.Initializer.Expressions.Count!=1 ||
+                    with.Initializer.Expressions[0] is not AssignmentExpressionSyntax assignment ||
+                    CompilerFacts.Symbol(model,assignment.Left).Symbol is not IPropertySymbol property ||
+                    property.Name!="ProbeTitle" || !Same(property.ContainingType,familyType))continue;
+                bool ProbeName(ExpressionSyntax expression) => Typed(expression) is IPropertyReferenceOperation
+                {
+                    Property:{ Name:"Name" },
+                    Instance:IPropertyReferenceOperation { Property:{ Name:"Method",ContainingType.SpecialType:SpecialType.System_Delegate },
+                        Instance:ILocalReferenceOperation local }
+                } && Same(local.Local,variable);
+                string prefix=owner.ContainingType.Name+"."+owner.Name+".";
+                if(title.TextToken.ValueText!=prefix || !ProbeName(part.Expression) || !ProbeName(assignment.Right))continue;
+                var leaves=init.ElementValues.Select(Delegated).ToArray();
+                if(leaves.Any(leaf=>leaf==null || !leaf.ReturnsVoid) ||
+                    leaves.OfType<IMethodSymbol>().Distinct(SymbolEqualityComparer.Default).Count()!=leaves.Length)continue;
+                foreach(var leaf in leaves.OfType<IMethodSymbol>())
+                {
+                    var uses=References(leaf).ToArray();
+                    if(uses.Length!=1 || uses[0].SyntaxTree!=body.SyntaxTree || !init.Syntax.Span.Contains(uses[0].Span))continue;
+                    var sources=inputs.Append(wrap.Syntax.SyntaxTree).Append(body.SyntaxTree).Distinct()
+                        .ToDictionary(tree=>Path.GetRelativePath(root,tree.FilePath),tree=>Hash(tree.GetText().ToString()));
+                    yield return new{suite,owner=SymbolId(owner),method=SymbolId(leaf),name=prefix+leaf.Name,sources};
+                }
+            }
+        }
+    }
+}
+// A method-group argument owns a preparation only if a local function
+// executes that Action once, directly, and neither symbol escapes.
+IEnumerable<object> LocalCallbackBindings()
+{
+    var action=compilation.GetTypeByMetadataName("System.Action");
+    foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
+    {
+        var model=CompilerFacts.Model(compilation,tree);
+        foreach(var outer in CompilerFacts.Tree(tree).Methods)
+        {
+            if(outer.Body is not {} body || model.GetDeclaredSymbol(outer) is not { IsStatic:true,Parameters.Length:0 } owner)continue;
+            foreach(var statement in body.Statements.OfType<ExpressionStatementSyntax>())
+            {
+                if(statement.Expression is not InvocationExpressionSyntax call || Typed(call) is not IInvocationOperation invocation ||
+                    invocation.TargetMethod is not { MethodKind:MethodKind.LocalFunction } wrapper ||
+                    wrapper.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not LocalFunctionStatementSyntax { Body:{ } local } ||
+                    local.Parent?.Parent!=body || References(wrapper).Any(use=>Whole(use).Parent is not InvocationExpressionSyntax invoke ||
+                        invoke.Expression!=Whole(use) || invoke.Parent is not ExpressionStatementSyntax direct || direct.Parent!=body))continue;
+                if(!StraightPrefix(body,statement))continue;
+                var parameters=wrapper.Parameters.Where(p=>Same(p.Type,action)).ToArray();
+                if(parameters.Length!=1 || parameters[0].RefKind!=RefKind.None)continue;
+                var parameter=parameters[0];
+                var first=local.Statements.FirstOrDefault();
+                if(first is TryStatementSyntax { Finally:null } handled)first=handled.Block.Statements.FirstOrDefault();
+                if(first is not ExpressionStatementSyntax { Expression:InvocationExpressionSyntax execute } ||
+                    Typed(execute) is not IInvocationOperation { Instance:IParameterReferenceOperation reference } dispatch ||
+                    dispatch.TargetMethod.MethodKind!=MethodKind.DelegateInvoke || !Same(reference.Parameter,parameter) ||
+                    !References(parameter).SequenceEqual(execute.DescendantNodes().OfType<IdentifierNameSyntax>().Where(n=>Same(CompilerFacts.Symbol(model,n).Symbol,parameter))))continue;
+                var argument=Argument(invocation.Arguments,parameter.Name);
+                if(Delegated(argument) is not { ReturnsVoid:true } leaf || !Same(leaf.ContainingType,owner.ContainingType))continue;
+                var uses=References(leaf).ToArray();
+                if(uses.Length!=1 || !argument!.Syntax.Span.Contains(uses[0].Span) || uses[0].SyntaxTree!=tree)continue;
+                yield return new{owner=SymbolId(owner),method=SymbolId(leaf),anchor=call.ToString(),line=Line(call),
+                    path=Path.GetRelativePath(root,tree.FilePath),sourceSha256=Hash(tree.GetText().ToString())};
+            }
+        }
+    }
+}
+
+// A directly dispatched, fixed int foreach owns one exact member per
+// literal value. Other statements cannot skip, repeat or mutate that call.
+IEnumerable<object> LiteralLoopBindings()
+{
+    foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
+    {
+        var model=CompilerFacts.Model(compilation,tree);
+        foreach(var outer in CompilerFacts.Tree(tree).Methods)
+        {
+            if(outer.Body is not {} body || model.GetDeclaredSymbol(outer) is not { IsStatic:true,Parameters.Length:0 } owner)continue;
+            foreach(var loop in body.Statements.OfType<ForEachStatementSyntax>())
+            {
+                if(loop.Statement is not BlockSyntax group || model.GetDeclaredSymbol(loop) is not { Type.SpecialType:SpecialType.System_Int32 } variable ||
+                    Unconverted(Typed(loop.Expression)) is not IArrayCreationOperation { Initializer:{ } init } ||
+                    !StraightPrefix(body,loop))continue;
+                var values=init.ElementValues.Where(v=>v.ConstantValue.HasValue).Select(v=>v.ConstantValue.Value).OfType<int>().ToArray();
+                if(values.Length==0 || values.Length!=init.ElementValues.Length || values.Distinct().Count()!=values.Length)continue;
+                var calls=group.Statements.Select(s=>(s as ExpressionStatementSyntax)?.Expression).Select(Typed).OfType<IInvocationOperation>().ToArray();
+                if(calls.Length!=group.Statements.Count || calls.Any(c=>!Same(c.TargetMethod.ContainingType,owner.ContainingType) ||
+                    c.TargetMethod is not { IsStatic:true,ReturnsVoid:true,Parameters.Length:1 } || c.Arguments.Length!=1 ||
+                    c.Arguments[0].Parameter?.RefKind!=RefKind.None || Unconverted(c.Arguments[0].Value) is not ILocalReferenceOperation r ||
+                    !Same(r.Local,variable)))continue;
+                foreach(var call in calls)
+                {
+                    var uses=References(call.TargetMethod).ToArray();
+                    if(uses.Length!=1 || uses[0].SyntaxTree!=tree || !call.Syntax.Span.Contains(uses[0].Span))continue;
+                    yield return new{owner=SymbolId(owner),method=SymbolId(call.TargetMethod),anchor=call.Syntax.ToString(),line=Line(call.Syntax),
+                        values,path=Path.GetRelativePath(root,tree.FilePath),sourceSha256=Hash(tree.GetText().ToString())};
+                }
+            }
+        }
+    }
+}
 foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
 {
     var model=CompilerFacts.Model(compilation,tree); var text=tree.GetText();
@@ -806,7 +957,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
         }
     }
 }
-Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,familyRegistrations=FamilyRegistrations().ToArray(),probeRegistrations=ProbeRegistrations().ToArray(),phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
+Console.WriteLine(JsonSerializer.Serialize(new{schema=1,parsedSources=trees.Length,compilerErrors=0,candidates=all,helpers=semanticHelpers,methods=methodInventory,markers,loopDomains,graphNodes=graphNodes.Values,graphEdges,familyRegistrations=FamilyRegistrations().ToArray(),probeRegistrations=ProbeRegistrations().ToArray(),localCallbackBindings=LocalCallbackBindings().ToArray(),literalLoopBindings=LiteralLoopBindings().ToArray(),nestedProbeBindings=NestedProbeBindings().ToArray(),phaseMarkers,earlyFrontiers},new JsonSerializerOptions{WriteIndented=true}));
 
 
 // The entire analysis uses one compilation and one syntax index per tree.

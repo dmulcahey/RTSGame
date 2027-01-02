@@ -701,6 +701,93 @@ def aggregate_domain(row, variants, facts):
     return [call["anchor"] if types else row["header"]], True
 
 
+def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested):
+    """Bind the compiler's exact callback or finite-loop proof to frozen members."""
+    from preparation_source import digest
+
+    selector = variants[0]["selector"]
+    provider, _, case = selector.partition(".")
+    name = row["method"]
+    targets = [node for node in graph.named.get(row["declaringType"] + "." + name, ())
+               if (node["path"], node["line"]) == (row["path"], row["line"])]
+    registrations = [proof for proof in facts.get("nestedProbeBindings", ())
+                     if (proof["suite"], proof["name"]) == (provider, case)]
+    owners = {node["id"] for node in graph.named.get("Crossing." + case, ())}
+    callbacks = [proof for proof in facts.get("localCallbackBindings", ()) if proof["owner"] in owners]
+    if not registrations and not callbacks:
+        return None
+    if len(targets) != 1 or registrations and callbacks:
+        raise ValueError(f"Ambiguous compiler aggregate delegate: {selector}")
+
+    def exact_sources(sources):
+        if not sources or any(Path(path).parent != Path("Crossing/Tests")
+                              or digest(compiler_source(path)) != expected
+                              for path, expected in sources.items()):
+            raise ValueError(f"Changed compiler aggregate source: {selector}")
+
+    def frozen_members(root):
+        groups = [eligible for key, eligible, _ in inventory["reviewedGameplayDue"]["unbound"] if key == root]
+        if len(groups) != 1 or len(set(groups[0])) != len(groups[0]):
+            raise ValueError(f"Missing frozen aggregate predicates: {selector}")
+        return groups[0]
+
+    target = targets[0]["id"]
+    if registrations:
+        if len(registrations) != 1:
+            raise ValueError(f"Repeated compiler nested case: {selector}")
+        registration = registrations[0]
+        group = graph.nodes[registration["owner"]]
+        owner = group["declaringType"].removeprefix("Crossing.") + "." + group["name"]
+        root = f"case:public/{provider}/{owner}"
+        entries = [entry for entry in inventory["managedRoutes"]
+                   if entry[0] == root or entry[2] == owner or entry[5] == root]
+        loops = [proof for proof in facts.get("literalLoopBindings", ())
+                 if proof["owner"] == registration["method"] and proof["method"] == target]
+        if (len(loops) != 1 or len(entries) != 1 or entries[0][:5] != [root, provider, owner, group["path"], "ordinary"]
+                or inventory["managedProbeChildren"].get(owner, []).count(case) != 1
+                or len(row["parameters"]) != 1 or row["parameters"][0]["type"] != "int"):
+            raise ValueError(f"Unproved compiler nested seat loop: {selector}")
+        proof, = loops
+        if [p for p in facts["nestedProbeBindings"] if p["method"] == registration["method"]] != registrations:
+            raise ValueError(f"Ambiguous compiler nested case delegate: {selector}")
+        exact_sources(registration["sources"])
+        values = proof["values"]
+        expected = [[str(value)] for value in values]
+        if (not values or any(type(value) is not int or value < 0 for value in values)
+                or len(set(values)) != len(values) or [v["args"] for v in variants] != expected):
+            raise ValueError(f"Changed compiler nested loop bounds: {selector}")
+        prefix = graph.nodes[proof["owner"]]["name"] + "/" + name + "/"
+        predicates = [prefix + args[0] for args in expected]
+        if {p for p in frozen_members(root) if p.startswith(prefix)} != set(predicates):
+            raise ValueError(f"Incomplete frozen compiler nested domain: {selector}")
+        origin, cases, kind = registration["method"], [selector], "invocation"
+    else:
+        selected = [proof for proof in callbacks if proof["method"] == target]
+        if (len(selected) != 1 or len({proof["owner"] for proof in callbacks}) != 1
+                or row["parameters"] or row["callers"] or len(variants) != 1 or variants[0]["args"]):
+            raise ValueError(f"Unproved compiler callback: {selector}")
+        proof, = selected
+        root, _, cases = owning_cases(inventory, selector, grouped, aggregate=True)
+        origin, kind = proof["owner"], "method-group-reference"
+        prefix = graph.nodes[origin]["name"] + "/"
+        predicates = [prefix + name]
+        callback_nodes = [graph.nodes[value["method"]] for value in callbacks]
+        members = [prefix + node["name"] for node in callback_nodes]
+        methods = [node["declaringType"].removeprefix("Crossing.") + "." + node["name"] for node in callback_nodes]
+        if sorted(requested) != sorted(methods):
+            raise ValueError(f"Missing, repeated or substituted compiler callback request: {selector}")
+        if len(set(members)) != len(members) or set(members) != {p for p in frozen_members(root) if p.startswith(prefix)}:
+            raise ValueError(f"Incomplete frozen compiler callback membership: {selector}")
+
+    exact_sources({proof["path"]: proof["sourceSha256"]})
+    edges = graph.incoming.get(target, [])
+    if ([(edge["from"], edge["kind"], edge["line"], edge["dynamicDispatch"]) for edge in edges]
+            != [(origin, kind, proof["line"], False)]
+            or compiler_source(proof["path"]).count(proof["anchor"]) != 1):
+        raise ValueError(f"Missing, repeated or changed compiler aggregate call: {selector}")
+    return [proof["anchor"]], root, predicates, cases
+
+
 def compiler_candidate(facts, method):
     """The one declaration's cut: its only frontier, or its opening factory.
 
@@ -735,9 +822,12 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         raise ValueError("Expected nonempty conversion requests")
     if not all(valid_request(request) for request in requests):
         raise ValueError("Invalid conversion request field")
-    runs = {}
-    for variant in (v for request in requests for v in request["variants"]):
-        runs.setdefault(variant["selector"], []).append(variant["recipe"])
+    runs, requested = {}, {}
+    for request in requests:
+        for variant in request["variants"]:
+            selector = variant["selector"]
+            runs.setdefault(selector, []).append(variant["recipe"])
+            requested.setdefault(selector, []).append(request["method"])
     graph = compiler_graph(facts)
     plans = []
     for request in requests:
@@ -749,7 +839,11 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         aggregate = any(len(runs[key]) > 1 for key in selectors)
         if aggregate and len(selectors) != 1:
             raise ValueError(f"Mixed aggregate selectors for {method}")
-        anchors, complete = (aggregate_domain(row, request["variants"], facts) if aggregate else
+        binding = (proved_aggregate(row, request["variants"], facts, inventory, grouped, graph, requested[selectors[0]])
+                   if len(selectors) == 1 else None)
+        aggregate = aggregate or binding is not None
+        anchors, complete = ((binding[0], True) if binding else
+                             aggregate_domain(row, request["variants"], facts) if aggregate else
                              variant_domain(row, request["variants"], inventory))
         # A method that is itself the whole undivided case binds as that case.
         single = not aggregate and len(selectors) == 1
@@ -757,8 +851,9 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         undivided = aggregate or single and not direct and registered_case(row, selectors[0], inventory, graph)
         family = single and not direct and not undivided and family_case(row, selectors[0], inventory, facts, graph)
         variants = []
-        for variant in request["variants"]:
-            root, predicate, cases = owning_cases(inventory, variant["selector"], grouped, undivided, family, direct)
+        for index, variant in enumerate(request["variants"]):
+            root, predicate, cases = ((binding[1], binding[2][index], binding[3]) if binding else
+                                      owning_cases(inventory, variant["selector"], grouped, undivided, family, direct))
             # An aggregate, a proved family case or a partitioned leaf is already bound to this method.
             if not aggregate and not family and not row["parameters"] and predicate != method and partition_segments(
                     row, variant["selector"], inventory) is None:
