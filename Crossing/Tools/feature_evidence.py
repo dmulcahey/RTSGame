@@ -289,6 +289,8 @@ SITING_BANK_OUTCOMES = tuple(predicate for seat in (0, 1) for predicate in (
     f"FreeBankChecks/FacilityLanding/{seat}",
 ))
 SITING_COUPLED = tuple(predicate for predicate in SITING_BANK_OUTCOMES if "/FieldAndExtras/" not in predicate)
+SELECTED_CROSSING = SITING_PREFIX + "CompactCrossing"
+CROSSING_RESULTS = ("original-first-fit-refused", "tower-escrow", "opening-journey/seat-0", "opening-journey/seat-1")
 SITING_OUTCOMES = {
     SITING_PREFIX + "PaidDeploymentLots": tuple(
         f"FreeSites/PaidDeploymentLots/{width}/{seed}"
@@ -909,6 +911,8 @@ def verify_estuary_outcomes(selector, observations, result):
 
 
 def observed_case(selector):
+    if selector == SELECTED_CROSSING:
+        return True
     if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
         return True
     if selector in CONTROL_MEMBERS and selector not in DIRECT_CONTROLS.values():
@@ -931,6 +935,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector == SELECTED_CROSSING:
+        return verify_compact_crossing(selector, observations, result)
     if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
         return verify_passage_geometry(selector, observations, result)
     if selector in CONTROL_MEMBERS:
@@ -2139,6 +2145,30 @@ def probe_observations(observations, selector, *names):
     require([name for name, _ in observations] == list(names) and len(set(names)) == len(names),
                       f"Missing, repeated or substituted observations for {selector}")
     return [facts for _, facts in observations]
+
+
+def verify_compact_crossing(selector, observations, result):
+    # The first fit and the retained playable crossing have distinct assignments.
+    # Keep the original selection failure visible even when both paid journeys pass.
+    first, escrow, west, east = probe_observations(observations, selector, *CROSSING_RESULTS)
+    verify_probe_facts(first, selector, Requested=0, Assigned=0, Retained=32, Accepted=True,
+                       PriorLanes=[2, 2], Prospects=[-1, -1], Valid=False)
+    verify_probe_facts(escrow, selector, Draw=first["Retained"], Patrol=positive_int, Held=positive_int,
+                       Resumed=positive_int, Tick=positive_int, TowerX=int, TowerY=int)
+    reason = "Changed selected crossing or unproved paid journey"
+    end = escrow["Tick"]
+    require(result.get("Passed") is True and result.get("CaseId") == selector and
+            (not result["Complete"] or end == result["LiveTicks"]), reason)
+    for seat, row in enumerate((west, east)):
+        verify_probe_facts(row, selector, Seat=seat, Loaded=positive_int, Paid=positive_int, Credit=positive_int,
+                           Delivered=positive_int, Seated=positive_int, Built=positive_int, Alloy=(50, 36)[seat],
+                           Downhill=positive_int, Bonus=positive_int, Arrivals=list)
+        require(row["Loaded"] < row["Paid"] <= row["Seated"] < row["Built"] <= end
+                and row["Credit"] < row["Delivered"] and row["Downhill"] <= end
+                and len(row["Arrivals"]) == 3 and all(positive_int(tick) and tick <= end for tick in row["Arrivals"]),
+                reason)
+    require(east["Paid"] <= escrow["Held"] < escrow["Resumed"] == east["Seated"], reason)
+    return dict(children=list(CROSSING_RESULTS))
 
 
 def verify_probe_facts(facts, selector, **expected):

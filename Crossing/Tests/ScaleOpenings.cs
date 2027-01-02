@@ -1381,6 +1381,25 @@ namespace Crossing
             Require(!crossing || resumed>held && held>0,$"Missing patrol crossing witness: held={held}, resumed={resumed}");
             Require(!travel || grades.All(h=>h>=RidgeMap.ShelfRise) && bonus.All(mm=>mm>0),
                 "Missing high alloy or actual downhill observation");
+            if(crossing)
+            {
+                ObserveSiting(nameof(CompactCrossing),"tower-escrow",new
+                {
+                    Draw=game.StartDraw,Patrol=passing,Held=held,Resumed=resumed,Tick=game.Tick,
+                    TowerX=sites[1].X,TowerY=sites[1].Y
+                });
+                for(int seat=0;seat<initial.Length;seat++)
+                {
+                    var arrivals=lanes.Select((lane,index)=>(lane,index)).Where(pair=>pair.lane.seat==seat)
+                        .Select(pair=>arrived[pair.index]).ToArray();
+                    ObserveSiting(nameof(CompactCrossing),$"opening-journey/seat-{seat}",new
+                    {
+                        Seat=seat,Loaded=loaded[seat],Paid=paid[seat],Credit=credit[seat],
+                        Delivered=game.View(seat).Delivered,Seated=seated[seat],Built=built[seat],
+                        Alloy=prospects[seat],Downhill=seen[seat],Bonus=bonus[seat],Arrivals=arrivals
+                    });
+                }
+            }
         }
 
         // An untouched recommendation should work from any starting slot.

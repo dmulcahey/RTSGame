@@ -506,6 +506,29 @@ class SitingEvidence(unittest.TestCase):
                 coupled.update(result["children"])
         self.assertEqual((len(timed), len(coupled)), (16, 4))
 
+    def test_compact_crossing_preserves_first_fit_refusal_and_separate_paid_journeys(self):
+        case = evidence.SELECTED_CROSSING
+        metric = dict(CaseId=case, Passed=True, Complete=True, LiveTicks=62890)
+        first = dict(Requested=0, Assigned=0, Retained=32, Accepted=True,
+                     PriorLanes=[2, 2], Prospects=[-1, -1], Valid=False)
+        held = dict(Draw=32, Patrol=22, Held=624, Resumed=1367, Tick=62890, TowerX=-450, TowerY=311)
+        west = dict(Seat=0, Loaded=165, Paid=377, Credit=10, Delivered=1230, Seated=708, Built=1067,
+                    Alloy=50, Downhill=36713, Bonus=2850, Arrivals=[4100, 6323, 62890])
+        east = dict(Seat=1, Loaded=285, Paid=588, Credit=8, Delivered=620, Seated=1367, Built=1726,
+                    Alloy=36, Downhill=23581, Bonus=2850, Arrivals=[11256, 16160, 43557])
+
+        def verify(*items):
+            rows = list(zip(evidence.CROSSING_RESULTS, items))
+            return evidence.verify_observations(case, rows, metric)["children"]
+
+        self.assertEqual(verify(first, held, west, east), list(evidence.CROSSING_RESULTS))
+        for rows in [(first, held, west), (first, held, east, west),
+                     (dict(first, Valid=True), held, west, east), (first, dict(held, Draw=0), west, east),
+                     (first, dict(held, Held=1367), west, east), (first, held, dict(west, Credit=1230), east),
+                     (first, held, west, dict(east, Arrivals=[1, 2, 0]))]:
+            with self.subTest(facts=rows), self.assertRaises(ValueError):
+                verify(*rows)
+
     def test_siting_refuses_missing_repeated_or_wrong_typed_results(self):
         for owner, rows, field, invalid in self.controls():
             selector = evidence.SITING_PREFIX + owner

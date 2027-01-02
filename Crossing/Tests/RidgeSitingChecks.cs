@@ -106,13 +106,74 @@ namespace Crossing
             yield return (nameof(TerrainOccupancy),TerrainOccupancy);
         }
 
+        // The retained draw demonstrates the tower journey, but is not
+        // the original first fit on these private deposits. Keep that prefix
+        // as a separate adverse check without advancing either simulation.
+        private static void VerifyCompactFirstFitRefusal(Duel retained)
+        {
+            const int requested=0;
+            var survey=retained.CheckpointTerrain.DepositGround();
+            var trial=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                survey:survey,deployments:requested);
+            var deployment=trial.Deployment!;
+            Require(trial.Config.Digest==retained.Config.Digest &&
+                trial.CheckpointTerrain.SameSurvey(survey) && trial.CheckpointTerrain.SameDeposits(survey) &&
+                deployment.RequestedDraw==requested && deployment.AssignedDraw==requested &&
+                trial.StartDraw!=retained.StartDraw,"Compact first-fit control changed the opening authority");
+
+            var initial=new[]{trial.View(0),trial.View(1)};
+            var rival=initial[1];
+            var patrol=rival.Units.Where(c=>c.Seat==1 && c.Kind==Hull.Patrol).OrderBy(c=>c.Id).First();
+            var tower=OpportunityTower(rival,RidgeHomestead.FoundingHQ(rival,1)!,
+                RidgeHomestead.OpeningId(1,SlotCount),patrol,out var stand);
+            Require(tower.HasValue,"The first requested compact draw must fit the original tower and Patrol");
+            bool accepted=trial.Apply(1,new Directive(Maneuver.FoundHome,patrol.Id,stand.X,stand.Y,flags:OrderFlags.Exact));
+            Require(accepted && At(Actor(trial,1,patrol.Id),stand),"Inexact first-fit Patrol deployment");
+            initial[1]=trial.View(1);
+
+            for(int seat=0;seat<initial.Length;seat++)
+            {
+                var view=initial[seat];
+                CheckOpeningCrew(view,"compact first fit");
+                int home=HomeNode(view.HomePad),other=HomeNode(initial[1-seat].HomePad);
+                Require(view.Remaining[home]>0 && (home==other || view.Remaining[other]==-1) &&
+                    view.SightMask==(1<<seat) && view.ControlMask==(1<<seat) && trial.Apply(seat,Ready),
+                    $"Compact first-fit control could not found seat {seat}");
+            }
+            Require(trial.AllActiveSeatsReady,"Compact first-fit control failed paired readiness");
+            for(int seat=0;seat<initial.Length;seat++)
+                Require(trial.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission)),
+                    $"Compact first-fit control could not commission seat {seat}");
+
+            var admitted=new bool[initial.Length];
+            var priorLanes=new int[initial.Length];
+            var prospects=new int[initial.Length];
+            for(int seat=0;seat<initial.Length;seat++)
+            {
+                var view=initial[seat];
+                Require(trial.Apply(seat,new Directive(Maneuver.Gather,RidgeHomestead.OpeningId(seat,1),
+                    HomeNode(view.HomePad))),$"Compact first-fit control could not gather for seat {seat}");
+                var lanes=new List<(int seat,int id,string name,(int X,int Y) target)>();
+                admitted[seat]=TryOpportunityLanes(view,lanes,out prospects[seat],out _);
+                Require(!admitted[seat] && lanes.Count==2 && prospects[seat]==-1,
+                    $"Compact first-fit control did not reach the unseen-alloy prerequisite for seat {seat}");
+                priorLanes[seat]=lanes.Count;
+            }
+            ObserveSiting("CompactCrossing","original-first-fit-refused",new {
+                Requested=requested,Assigned=deployment.AssignedDraw,Retained=retained.StartDraw,
+                Accepted=accepted,PriorLanes=priorLanes,Prospects=prospects,Valid=admitted.All(ok=>ok)
+            });
+        }
+
         private static void CompactCrossing()
         {
-            var (journey,inputs)=Scenario.Situation.Load<SiteTrialCrossingInputs>(SiteTrialCrossingRecipe);
+            var (journey,inputs)=Scenario.Situation.Load<SiteTrialCrossingInputs>(SiteTrialCrossingRecipe,startGameplay:false);
             using(var record=journey.Recording!)
             {
                 Require(record.InputCount==0 && AtSiteTrialCrossingCut(journey,inputs),
                     "The compact crossing must begin before the Patrol order");
+                VerifyCompactFirstFitRefusal(journey);
+                Scenario.StartTimedGameplay(journey);
                 var patrolOrder=new Directive(Maneuver.FoundHome,inputs.Patrol,inputs.StandX,inputs.StandY,flags:OrderFlags.Exact);
                 Scenario.Order(journey,1,patrolOrder);
                 Require(record.InputCount==1 && record.Input(0) is { Tick:0, Seat:1, Accepted:true, Origin:InputOrigin.Player } input &&

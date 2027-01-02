@@ -2357,6 +2357,25 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(checkout.portable_gameplay_outcomes(gameplay, portable, required=required),
                          dict.fromkeys(required, "passed"))
 
+        crossing = deepcopy(gameplay)
+        root, predicate = checkout.OPENING_SITING
+        identity = "case:r55/siting/615C/selected-crossing"
+        crossing["openingCoverage"]["templates"][identity] = dict(state="instance-coverage-unknown",
+                                                                  assertions=["assert:r55/escrow/witness"])
+        crossing["openingCoverage"]["membership"] = dict(instances={identity: dict(managedCase=[root, predicate])})
+        crossing["dispatchCoverage"]["routes"][root] = dict(original=False, admission=next(iter(portable)))
+        binding = dict(root=root, predicate=predicate, execution="not-selected", selector=checkout.SELECTED_CROSSING)
+        crossing["caseBindings"].append(binding)
+        key = (identity, "assert:r55/escrow/witness")
+        self.assertEqual(checkout.portable_gameplay_outcomes(crossing, portable)[key], "not-selected")
+        binding["execution"] = "passed"
+        ticket = dict(status="passed", verifiedChildren=list(checkout.CROSSING_RESULTS))
+        crossing["dispatchCoverage"]["execution"]["SITING"] = dict(cases={checkout.SELECTED_CROSSING: ticket})
+        self.assertEqual(checkout.portable_gameplay_outcomes(crossing, portable)[key], "passed")
+        ticket["verifiedChildren"].pop(0)
+        with self.assertRaisesRegex(ValueError, "first-fit"):
+            checkout.portable_gameplay_outcomes(crossing, portable)
+
         no_reader = deepcopy(gameplay)
         del no_reader["dispatchCoverage"]["directReaders"]
         self.assertEqual(checkout.portable_gameplay_outcomes(no_reader, portable)[exact_root, ""], "unsupported")

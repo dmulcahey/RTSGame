@@ -16,7 +16,7 @@ import time
 
 import affected
 import checks
-from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
+from feature_evidence import (SELECTED_CROSSING, CROSSING_RESULTS, FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS, TACTICAL_ROOT, TACTICAL_GROUP, TACTICAL_TARGETS, TACTICAL_SPANS,
                               TACTICAL_DETAIL_SPANS, TACTICAL_DETAIL_COUPLED, PLAY_ORDERS_SPANS,
                               RETAKE_OWNERS, ACTIVE_ROSTER_FRESH, DRILL_MANAGED_CHILDREN, observed_target_case,
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
@@ -1577,6 +1577,9 @@ def opening_inventory(catalogue, official):
     workspace.require(fixed.keys() <= templates.keys() and headers, "Missing original opening membership")
     instances = {name: dict(template=name, classification=kind) for name, kind in fixed.items()}
     instances[siting]["managedCase"] = managed[siting]
+    # First-fit selection and the retained journey have different assignments.
+    templates[siting]["proof"] = dict(firstFit=CROSSING_RESULTS[0], retainedJourney=list(CROSSING_RESULTS[1:]),
+                                      sameDraw=False)
     # Standard opens one separate live economy world before its survey.
     # The deposit/rate loops and repeated returns are assertions on that case.
     economy_root, predicate = STANDARD_LIVE_ECONOMY
@@ -3143,7 +3146,18 @@ def portable_gameplay_outcomes(gameplay, portable_scope, *, required=None):
     for identity, opening in gameplay["openingCoverage"]["templates"].items():
         if opening["state"] != "official-held":
             workspace.require(opening["assertions"], f"Missing portable opening assertions for {identity}")
-            state = "passed" if opening["state"] == "partition-executed" else "unsupported"
+            if identity == "case:r55/siting/615C/selected-crossing":
+                member = gameplay["openingCoverage"]["membership"]["instances"][identity]
+                workspace.require(member["managedCase"] == list(OPENING_SITING) and OPENING_SITING in outcomes,
+                                  "Missing selected crossing binding")
+                state = outcomes[OPENING_SITING]
+                ticket = coverage["execution"].get("SITING", {}).get("cases", {}).get(SELECTED_CROSSING, {})
+                if state == "passed":
+                    workspace.require(ticket.get("status") == "passed" and
+                                      ticket.get("verifiedChildren") == list(CROSSING_RESULTS),
+                                      "Missing compact first-fit refusal or retained crossing journey")
+            else:
+                state = "passed" if opening["state"] == "partition-executed" else "unsupported"
             for assertion in opening["assertions"]:
                 key = (identity, assertion)
                 workspace.require(key not in outcomes, f"Duplicate portable opening assertion {key}")
