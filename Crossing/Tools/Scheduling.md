@@ -6,7 +6,7 @@ Start in the Git root with the [pinned tools](dependencies/README.md). The proje
 
 Choose the [purpose](../README.md#project-checks) before queuing. Local builds and authorized installations use bounded checks and never launch or wait for official jobs. Full regression, long benchmarks, whole-match certification and sustained scale runs require an explicit official release commission and sealed inputs. Never queue these in the background for local delivery. The launcher reserves capacity only during the relevant phase. Preparation, verification of a previous receipt and report analysis can run separately.
 
-Use bounded diagnosis and safety checks until independent functional acceptance on the joined signed default (Step 6). R4 includes bounded scheduler checks for admission, backoff, mixed work and identical completed results. Defer game performance experiments, engine worker tuning and population ramps until that decision. Then address measured ordinary costs before scaling. Stop the affected work for regressions, repair and repeat invalidated checks.
+Use the current commission to select bounded diagnosis, admission/backoff checks or measured optimization. Joined functional acceptance remains the prerequisite for commissioned game performance experiments, engine worker tuning and population ramps. Then address measured ordinary costs before scaling. Stop the affected work for regressions, repair and repeat invalidated checks.
 
 | Work | Entry point |
 | --- | --- |
@@ -50,7 +50,7 @@ Batch and pipeline runs check for remaining Editor processes before releasing th
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Keep the Editor licence and offline package cache available.
 
-Use the normal worker profile for [diagnostic builds](Watch.md#build-the-diagnostic-player). For a worker trial after Step 6, `Crossing/Tools/editor.sh diagnostics 6` requests six Editor job workers for that build only. A trial requires a fresh admission and charges the requested CPUs against the shared budget. Verify `workers` and `editor_workers_active` in the `MERIDIAN_JOB` receipt. Compare equivalent load, shader variants compiled and reused, queue time, execution and other jobs delayed through the first useful view. Editor worker count alone cannot establish compiler concurrency or a speedup. Keep measurements isolated.
+Use the normal worker profile for [diagnostic builds](Watch.md#build-the-diagnostic-player). For a commissioned worker trial, `Crossing/Tools/editor.sh diagnostics 6` requests six Editor job workers for that build only. A trial requires a fresh admission and charges the requested CPUs against the shared budget. Verify `workers` and `editor_workers_active` in the `MERIDIAN_JOB` receipt. Compare equivalent load, shader variants compiled and reused, queue time, execution and other jobs delayed through the first useful view. Editor worker count alone cannot establish compiler concurrency or a speedup. Keep measurements isolated.
 
 ### Player memory safety
 
@@ -118,7 +118,7 @@ Scope each job to the project it uses. A checkout-wide reservation also covers n
 
 ## Compare a complete runner
 
-Keep the comparison and profile calibration below for authorized tuning after Step 6. R4 can verify the admission calculations without installing a profile. Reading existing receipts for diagnosis requires no trial.
+Keep the comparison and profile calibration below for commissioned tuning. Scoped admission checks can verify the calculations without installing a profile. Reading existing receipts for diagnosis requires no trial.
 
 [Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. The dispatcher caps submissions at the same host ceiling, with lower limits for the selected classes, available resources and inherited job count. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
 

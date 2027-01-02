@@ -2,7 +2,7 @@
 
 ## Prepare a diagnostic worker
 
-Use this workflow for hangs, crashes, timing, detector experiments or cases without recordings. Start at the **root of the disposable copy**. Resolve only the [required operation](../../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Let [the scheduler](../../../../Crossing/Tools/Scheduling.md) admit each phase. Leave unrelated jobs and the desktop alone. Use the benchmark wrapper for exclusive timing. Never launch the game interactively or install a diagnostic build.
+Use this workflow for hangs, crashes, timing, detector experiments or cases without recordings. Start at the **root of the complete owned development checkout** (or the sealed copy for the applicable qualification). Resolve only the [required operation](../../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Let [the scheduler](../../../../Crossing/Tools/Scheduling.md) admit each phase. Leave unrelated jobs and the desktop alone. Use the benchmark wrapper for exclusive timing. Never launch the game interactively or install a diagnostic build.
 
 ```sh
 root="$(pwd -P)"
@@ -49,7 +49,7 @@ done
 
 These runs feed virtual elapsed intervals. The matrix requests an intermediate audience read after each advance at every speed. Without `--observe 1`, only checkpoint projections run. Speed 0 advances up to 75 ticks per group. For actual pacing use fresh cases with `--pace 1` and nonzero speeds. Check `achieved` against completed ticks divided by the product of `case.json`’s `rate` and elapsed seconds, including checkpoint overhead. Keep per-tick work separate. Match all other inputs, including starts, rules, interval, observation, audit and tracing. Compare both final winner and tick only for terminal results. The comparator also checks hidden state, both seat packets and cumulative command and event history. Require each scheduled checkpoint and the exact terminal or budget tick once, even when both traces look alike. Compare uncompressed traces. For compact archives decompress a copy of the trace into a separate analysis directory with its case and result. Preserve the original evidence. To localize hidden state changes add `--fields 1` to both worker commands after the separator. This records per-field hashes and can substantially enlarge traces. Use short windows. A reported field is the first differing path in sorted order at the first differing checkpoint. Other differences may precede its cause.
 
-Narrow a disagreement by rerunning both sides with smaller checkpoint spacing around the first mismatch. Each rerun starts at zero.
+Use retained exact checkpoints, field hashes and explain queries to localize the first mismatch. Rerun both sides with smaller checkpoint spacing only if needed; the live case launcher starts at zero.
 
 ## Run the verification suite
 

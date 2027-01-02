@@ -37,7 +37,7 @@ benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/after
 
 ## Run N ordinary simulations
 
-Use the long survey below only for an explicitly commissioned official release. Run from the unmodified sealed release copy. An interrupted long survey needs a fresh explicit request with the same sealed inputs. A completed resume checks retained results without launching a worker. For a local fault use the [smallest matching case](cases.md#reproduce-a-symptom) and its control.
+Use the long survey below only for an explicitly commissioned official release. Run from the unmodified sealed release copy. Resume an authorized interrupted long survey with the same sealed inputs when its scope and permission remain current. A completed resume checks retained results without launching a worker. For a local fault use the [smallest matching case](cases.md#reproduce-a-symptom) and its control.
 
 ```sh
 batch="$cases/search"

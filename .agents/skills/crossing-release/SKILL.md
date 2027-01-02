@@ -1,6 +1,6 @@
 ---
 name: crossing-release
-description: Build or verify The Crossing’s signed Revision 1 Mac player, perform a separately authorized local installation, or qualify a commissioned official release. Use mesh intake for private visual previews.
+description: Build or verify the game’s signed Mac player, perform a separately authorized local installation, or qualify a commissioned official release. Use mesh intake for private visual previews.
 ---
 
 # Build and verify the Mac player
@@ -21,7 +21,7 @@ Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD`, th
 | Authorized local installation | Use the same checked signed copy. Verify [target, recovery and installed parity](#install-only-when-authorized). |
 | Explicit official release commission | Follow [release qualification](references/qualification.md). Installation, rollback and publication each require separate authority. |
 
-Local delivery never starts or waits for official work, even in the background. Independent whole-game functional acceptance (Step 6) gates tuning and population increases. Neither that decision nor later qualification gates local delivery. Hold an unsafe candidate and investigate uncertain impact with bounded checks.
+Local delivery never starts or waits for official work, even in the background. Commissioned joined functional acceptance gates tuning and population increases. Neither that decision nor later qualification gates local delivery. Hold an unsafe candidate and investigate uncertain impact with bounded checks.
 
 ## Build Stage
 

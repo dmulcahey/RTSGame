@@ -1,4 +1,4 @@
-"""Find private match positions by key or purpose. Never publish the index or output.
+"""Find recorded match positions by key or purpose. Preserve the original and retain required game inputs.
 
 Use a v1 JSON object with a positions array. Each row has a unique key, purpose,
 workload, nonempty string lists requires and assertions, a staged boolean, a replay
@@ -474,7 +474,7 @@ def main(argv):
     mode.add_argument('--watch-plan', action='store_true', help='Print a Watch batch of complete selected sequences')
     mode.add_argument('--extract', type=Path, metavar='NEW_FOLDER', help='Extract one exact simulator workload')
     parser.add_argument('--lead', type=int, metavar='N', help='Number of preceding ticks to include, zero for same-tick')
-    mode.add_argument('--import-issue', type=Path, metavar='NEW_FOLDER', help='Import a private player issue')
+    mode.add_argument('--import-issue', type=Path, metavar='NEW_FOLDER', help='Import a recorded player issue')
     opts = parser.parse_args(argv)
     if opts.import_issue:
         if opts.keys or opts.find or opts.lead is not None:

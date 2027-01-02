@@ -37,7 +37,7 @@ Compare the actual staged reader and outgoing archive against the approved publi
 
 If game dimensions or their sources changed, flag dependent captions. For a commissioned update, regenerate the affected measurements from the [compiled catalogue](../../../Crossing/Tools/Scale.md#fit-inputs-and-game-authority) using the private `studio/factions/guide-r1/scale/README.md` and [scheduled project commands](../../../Crossing/Tools/Scheduling.md). Run strict generation first with `ATLAS_FIELD_REFERENCE` unset. A changed socket, stale caption or changed pose source holds the affected page pending fresh evidence. Rebuild from the owning fit and regenerate captions. The opt-in reference comparison checks migration against previously verified poses only. A receipt with `priorFit` true and `currentGeometry` false preserves the current hold. Keep the historical reader and original measurements intact.
 
-Check a tower height, a local gun offset and a shared entrance width independently. Verify that a stale projection and an altered caption each fail. Restore the exact source and recheck links, illustrations, excluded figures and offline layouts without publishing. A new package still needs [release verification](../crossing-release/SKILL.md).
+Check a tower height, a local gun offset and a shared entrance width independently. Verify that a stale projection and an altered caption each fail. Restore the exact source and recheck links, illustrations, excluded figures and offline layouts without publishing. A changed reader package needs the reader checks above. A separate game package needs [release verification](../crossing-release/SKILL.md).
 
 ## Authorized reader changes
 

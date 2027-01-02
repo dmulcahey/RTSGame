@@ -338,7 +338,7 @@ Crossing/Tools/host.sh
 benchmark/run-comparison.sh --watch --lobby --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --verify-live-issues --output "$evidence/live-controls"
 ```
 
-The preceding check exercises the controls during development. Count warmup plus all live cycles, including each staged workload’s actual duration. Above 12,600 ticks, run only for an explicitly commissioned official release. Use the launcher from the unmodified sealed release copy. Preserve reviewed Editor import writes. An offline replay check can still inspect existing evidence. Complete Step 6 before tuning or raising population. For the paired command below, first create the commissioned lobby worker case in [Diagnostics](../Diagnostics/README.md#investigate-a-case) and keep its recording root.
+The preceding check exercises the controls during development. Count warmup plus all live cycles, including each staged workload’s actual duration. Above 12,600 ticks, run only for an explicitly commissioned official release. Use the launcher from the unmodified sealed release copy. Preserve reviewed Editor import writes. An offline replay check can still inspect existing evidence. Follow the current commission for joined functional qualification before tuning or raising population. For the paired command below, first create the commissioned lobby worker case in [Diagnostics](../Diagnostics/README.md#investigate-a-case) and keep its recording root.
 
 ```sh
 benchmark/run-comparison.sh --watch --purpose official --lobby --seed 68231 --starts 0 --same-opening "$cases/lobby" --speed 8 --warmup-ticks 300 --cycles 1 --ticks 27000 --timeout 1200 --output "$evidence/live-8x"
@@ -394,7 +394,7 @@ Start with a [solo recording](../Tests/SCENARIOS.md#track-test-inputs) for West 
 
 For a scripted approach set `"ai": []` and issue legal East orders. Restore an unpaused, unstaged save after tick 1 with the opening West crew in the same positions and headings. Verify the recording and check West’s report independently. Choose a position that permits fresh, disclosed damage near the crew at selection and again after the drag. Earlier recorded March and pause commands belong to the verified history. Only the new West player orders count toward the gesture check.
 
-Track the simulator fixture and required companions for a regression. Use an owner-only working copy of the `.rcm` (0600) in an owner-only directory (0700) for the run. Keep actual player captures and run output private. From the sealed root with the matching diagnostic player and native helper, set `pressure` to the copy’s absolute path and choose a fresh output path.
+Track required game or simulator fixtures and companions for a regression. Use a separate working copy of the `.rcm` for the run; preserve the original. Retain ordinary game captures as project evidence when needed and retire unused run output. From the sealed root with the matching diagnostic player and native helper, set `pressure` to the copy’s absolute path and choose a fresh output path.
 
 ```sh
 benchmark/run-comparison.sh --watch --verify-field-orders --field-pressure "$pressure" --west Custodians --seed 68231 --starts 0 --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --output "$evidence/crew-pressure"

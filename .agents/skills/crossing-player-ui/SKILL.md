@@ -28,7 +28,7 @@ Show who may act, how to cancel and what happens when context changes. Distingui
 
 ## Check The Crossing’s HUD
 
-Check save and reload for the [local presets](../../../Crossing/Assets/Client/RidgeHudSettings.cs) Balanced (default), Immersive, Command, High contrast and Custom. Exercise temporary Cinematic separately. Check how an attempt to load it from disk is handled and report any gap against the persistence requirement. Verify that leaving Cinematic restores the prior preset and preserves selection, perspective, orders and seat knowledge.
+When changing preset persistence or semantics, check save and reload for the [local presets](../../../Crossing/Assets/Client/RidgeHudSettings.cs) Balanced (default), Immersive, Command, High contrast and Custom. Exercise temporary Cinematic separately. Check how an attempt to load it from disk is handled and report any gap against the persistence requirement. Verify that leaving Cinematic restores the prior preset and preserves selection, perspective, orders and seat knowledge.
 
 [Measure painted coverage and blocked battlefield input separately](references/verification.md#reader-and-visual-evidence) in matched moving views. Aim for 8–12% visible coverage when idle, 12–18% with normal selection, 18–25% expanded tactical and 0% in optional Cinematic. Derive drawing and hit regions from one layout. Preserve essential cues and test both gaps and controls.
 
@@ -38,4 +38,4 @@ For design, let a new reader attempt the task without explanation. Show just the
 
 Ground a substantial visual pass in a named world reference or label a proposed motif. Carry it from expressive launch art through functional menus to quiet field cues. Show what reads first and second, what protects type and what yields under pressure. For visual finish show a styled frame at intended size over representative play, with crops where useful. Leave unobserved contrast and motion unverified.
 
-For implementation or review, verify the actual seat, visible subject, displayed frame, click and outcome through [ordinary controls](../crossing-playtest/SKILL.md#check-orders-with-labels-on). Check [mixed Gather and partial outcomes](references/verification.md#interaction-checks), refusal and recovery. Record what was observed and what remains untested. A direct command cannot establish desk input.
+For affected interaction implementation or review, verify the actual seat, visible subject, displayed frame, click and outcome through [ordinary controls](../crossing-playtest/SKILL.md#check-orders-with-labels-on). Check [mixed Gather and partial outcomes](references/verification.md#interaction-checks), refusal and recovery. Record what was observed and what remains untested. A direct command cannot establish desk input.

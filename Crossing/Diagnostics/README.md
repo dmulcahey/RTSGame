@@ -1,12 +1,12 @@
 # Watch AI vs AI diagnostics
 
-Private development tools for macOS. The ordinary player keeps its 1×–8× slider and original rules. No server, editor or rendering is required for the first two modes. Use the [project Python environment](../Tools/dependencies/README.md), .NET 11 and a [sealed disposable copy](../Tools/dependencies/README.md#use-a-disposable-workspace). Run from the copy’s root with fresh absolute output directories. The benchmark wrapper runs commands from the benchmark folder.
+Private development tools for macOS. The ordinary player keeps its 1×–8× slider and original rules. No server, editor or rendering is required for the first two modes. Use the [project Python environment](../Tools/dependencies/README.md), .NET 11 and an owned [development checkout](../Tools/dependencies/README.md#use-a-disposable-workspace). Run from the checkout root with fresh absolute output directories; use a sealed copy for the specifically commissioned release proof. The benchmark wrapper runs commands from the benchmark folder.
 
 ## First run
 
 [Prepare a diagnostic worker](../../.agents/skills/crossing-simulation/references/cases.md#prepare-a-diagnostic-worker) with the shared preflight. For an existing case reuse its trusted original worker, adjacent files and recording intervals. Keep `root`, `worker`, `cases` and the private `CROSSING_RECORD_DIR` in the same shell. Follow each live case’s `recording.json` to the separate archive or failure folder.
 
-For local diagnosis, start with a [focused case](../../.agents/skills/crossing-simulation/references/cases.md#reproduce-a-symptom). The launcher accepts up to 12,600 ticks of requested work, counting all cases and potential automatic replays. Longer work and the complete verification matrix below require an explicit official release commission. Run the launcher from the unmodified sealed release copy with the matching worker. Supply `--purpose official` again for any long replay or interrupted run. A saved plan grants no authority. Keep performance tuning and population increases on hold until Step 6 passes.
+For local diagnosis, start with a [focused case](../../.agents/skills/crossing-simulation/references/cases.md#reproduce-a-symptom). The launcher accepts up to 12,600 ticks of requested work, counting all cases and potential automatic replays. Longer work and the complete verification matrix below require an explicit official release commission. Run the launcher from the unmodified sealed release copy with the matching worker. Supply `--purpose official` again for any long replay or interrupted run. A saved plan grants no authority. Follow the current commission for joined functional qualification and later measured tuning or population increases.
 
 ```sh
 benchmark/run-comparison.sh --verify-diagnostics --purpose official --worker "$worker" --out "$cases/checks"
@@ -51,7 +51,7 @@ The scorecard includes `discovery/proof.json`. It separately runs bounded `--fau
 
 ## Investigate a case
 
-The public board identifies terrain. Each new match also draws private deposit locations and yields. For a clock comparison, use `--same-opening` with the same worker and case inputs. Set `CROSSING_RECORD_DIR` to the same absolute private directory for the worker and player. `--replay` repeats the recorded arguments and checks the outcome. Keep the private scenario store available through both runs. `opening.json` references the validated production origin in `probe/openings` under the recording root. A missing or changed origin invalidates the comparison. Treat these files and references as private. Release them after the last dependent case.
+The public board identifies terrain. Each new match also draws private deposit locations and yields. For a clock comparison, use `--same-opening` with the same worker and case inputs. Set `CROSSING_RECORD_DIR` to the same absolute private directory for the worker and player. `--replay` repeats the recorded arguments and checks the outcome. Keep the private scenario store available through both runs. `opening.json` references the validated production origin in `probe/openings` under the recording root. A missing or changed origin invalidates the comparison. Retain the recording and runnable comparison artifacts through the last dependent case and independent review.
 
 ```sh
 benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/fast" -- --ticks 150 --speed 10

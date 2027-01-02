@@ -140,7 +140,7 @@ The eight listed totals are presets. Supply any population within the checked ca
 
 Read `qualification.json` by `kind` and `requested`. The combined targets count units and buildings together, including one deployed HQ per seat in this fixture. Exercise 4,000 across two seats, 16,000 across eight and 50,000 across either. At 50,000 the balanced opening has 24,999 or 6,249 mobiles per seat plus each HQ. The separate `active-roster` stress control retains all 50,000 mobiles with HQs in addition. Each stress row appears only when its mobile count fits independently. The capacity verifier also checks the presentation readers. These are staged workload targets. Normal play has no prescribed unit-to-building ratio.
 
-From the verified copy’s `Crossing` directory, use fresh filenames in an existing private directory. Keep each recording beside its `.rcm.json` reference. [Commit both and the setup recipe](../Tests/SCENARIOS.md#track-test-inputs) for every required simulator fixture. Keep actual player data and routine outputs private. Recreate superseded pairs under new names.
+From the verified copy’s `Crossing` directory, use fresh filenames in an existing private directory. Keep each recording beside its `.rcm.json` reference. [Commit both and the setup recipe](../Tests/SCENARIOS.md#track-test-inputs) for every required game or simulator fixture. Retain necessary actual game data; keep unused run outputs outside Git. Recreate superseded pairs under new names.
 
 ```sh
 Tools/scenario.sh record --combined-roster 100 --participants 8 --ticks 2 --output "$cases/eight.rcm"

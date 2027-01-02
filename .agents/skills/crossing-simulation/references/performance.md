@@ -1,6 +1,6 @@
 # Performance investigation
 
-Diagnose missing work promptly. Defer tuning and population increases until [Step 6 passes](../../crossing-playtest/SKILL.md#interpret-the-result). Use the root and fresh case directories from [diagnostic worker setup](cases.md#prepare-a-diagnostic-worker). Use separate runs for Core, the native host and Unity. Do not run compilers, editors, profilers or other heavy workloads alongside timed comparisons. Check that owned processes exit afterward and preserve unrelated sessions.
+Diagnose missing work promptly. Follow the current commission for [joined functional qualification](../../crossing-playtest/SKILL.md#interpret-the-result) before tuning or population increases. Use the root and fresh case directories from [diagnostic worker setup](cases.md#prepare-a-diagnostic-worker). Use separate runs for Core, the native host and Unity. Do not run compilers, editors, profilers or other heavy workloads alongside timed comparisons. Check that owned processes exit afterward and preserve unrelated sessions.
 
 ## Measure a rendered problem
 
