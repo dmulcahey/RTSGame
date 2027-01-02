@@ -1107,6 +1107,8 @@ namespace Crossing
                     if(view.Passages[i].Warning>0) open=open.Without(i);
                     if(view.Passages[i].LastSeen<0 || view.Passages[i].Open) lost=lost.Without(i);
                 }
+                // Restoring a known crossing when no serviceable deck
+                // remains does not rely on a route search.
                 if(lost.IsEmpty || open.IsEmpty) return lost;
                 var key=(open,lost,view.HomePad,producer?.Id??0,producer?.X??0,producer?.Y??0,producer?.Heading??0);
                 if(key==repairKey && repairSurvey!=null && repairSurvey.TryGetTarget(out var prior) && prior==map)
@@ -1119,21 +1121,29 @@ namespace Crossing
                     int bank=RidgeBridgePermit.EndOf(map,i,home.X,home.Y);
                     var near=map.Approach(i,bank);
                     var far=map.Approach(i,1-bank);
-                    bool Through((int X,int Y) from)=>FieldRoute(from.X,from.Y,far.X,far.Y,travel,Hull.Patrol)!=null;
-                    if(!Through(near)) { cut=cut.With(i); continue; }
-                    // A clear shore-to-shore trip alone says nothing about the
-                    // garrison. A single blocked exit does not strand every patrol.
+                    Battlefield.RouteResolution Through((int X,int Y) from) =>
+                        RidgeConvoy.PlanLeg(null,travel,Hull.Patrol,from.X,from.Y,far.X,far.Y).Resolution;
+                    if(Through(near)==Battlefield.RouteResolution.Unreachable)
+                    {
+                        cut=cut.With(i);
+                        continue;
+                    }
+                    // The reported static exits can prove a blockade. A
+                    // bounded search on a fitted exit cannot establish one.
                     if(producer==null || !map.FreePlacement) continue;
                     var lot=ReportedSite(view,producer);
-                    bool connected=false;
+                    bool blocked=true;
                     for(int face=0;face<RidgeSite.ExitCount;face++)
                     {
                         var exit=RidgeConvoy.Door(lot,Hull.Patrol,face);
-                        if(!RidgeConvoy.Fits(travel,Hull.Patrol,exit.X,exit.Y) || !Through(exit)) continue;
-                        connected=true;
+                        if(!RidgeConvoy.Fits(travel,Hull.Patrol,exit.X,exit.Y)) continue;
+                        // Neither an available exit nor an incomplete query
+                        // allows this known closure to count as isolation.
+                        if(Through(exit)==Battlefield.RouteResolution.Unreachable) continue;
+                        blocked=false;
                         break;
                     }
-                    if(!connected) cut=cut.With(i);
+                    if(blocked) cut=cut.With(i);
                 }
                 if(repairSurvey==null) repairSurvey=new WeakReference<RidgeMap>(map);
                 else repairSurvey.SetTarget(map);

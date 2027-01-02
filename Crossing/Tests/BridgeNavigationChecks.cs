@@ -57,7 +57,10 @@ namespace Crossing
         internal const string BridgeNavigationPaidSecond="bridge-navigation-paid-1";
         internal const string BridgeNavigationDetour="bridge-navigation-detached-detour";
 
-        internal sealed record BridgePaidNavigationInputs(int Seat,int Span,int EndTick,int Applied);
+        internal sealed record BridgePaidNavigationInputs(int Seat,int Span,int EndTick,int Applied)
+        {
+            internal int EngineerCursor => Seat==0 ? 8 : 7;
+        }
         internal sealed record BridgeDetachedNavigationInputs(int Seat,int Patrol,int X,int Y);
 
         private static BridgePaidNavigationInputs BridgePaidInputs(int seat) => seat switch
@@ -91,7 +94,7 @@ namespace Crossing
             int gun=21+inputs.Seat,worker=23+inputs.Seat;
             var breach=history.Input(3);
             var withdraw=history.Input(4);
-            var engineer=history.Input(inputs.Seat==0 ? 8 : 7);
+            var engineer=history.Input(inputs.EngineerCursor);
             Require(Ordered(breach,1,new Directive(Maneuver.Breach,gun,inputs.Span)) &&
                 Ordered(withdraw,56,new Directive(Maneuver.March,gun,inputs.Seat==0 ? 13150 : -47150,-684000)) &&
                 Ordered(engineer,853,new Directive(Maneuver.Engineer,worker,inputs.Span)),
@@ -161,6 +164,25 @@ namespace Crossing
             var blocked=(RouteResolution.Unreachable,RouteResolution.Unreachable);
             Require(first==found && loss==blocked && repaired==found,
                 $"Seat {inputs.Seat} span {inputs.Span}: opening {first}, collapse {loss}, restored {repaired}");
+            int cursor=inputs.EngineerCursor;
+            var recorded=history.Input(cursor);
+            var decision=history.Timeline.Open(history.Timeline.At(recorded.Tick,cursor),terrain).VerifiedGame;
+            var report=PermitView(decision,inputs.Seat);
+            Require(RidgeBridgePermit.Allows(report,recorded.Order),"Independent paid control lacked a legal bid");
+            int repairs=0;
+            Duel.TrialOpponent()(report,(seat,order)=>
+            {
+                if(order.Action is not (Maneuver.Engineer or Maneuver.SiteBridge))
+                    return decision.Apply(seat,order);
+                int balance=decision.View(seat).Stock;
+                Require(seat==inputs.Seat && order.Same(recorded.Order) && decision.Apply(seat,order) &&
+                    decision.View(seat).Stock==balance-report.Config.BridgePrice(report.Own,false),
+                    "Blocked bridge AI did not issue the same legal paid repair");
+                repairs++;
+                return true;
+            });
+            Require(repairs==1 && Actor(decision,inputs.Seat,recorded.Order.Unit).State==Work.Engineer,
+                "Blocked bridge AI did not start the paid repair");
             Scenario.ObserveOutcome("bridge-navigation-paid",new
             {
                 inputs.Seat,inputs.Span,Opening=first.Physical.ToString(),Collapsed=loss.Physical.ToString(),
@@ -198,6 +220,33 @@ namespace Crossing
             var egress=BridgeNavigationLeg(cut,(inputs.ExitX,inputs.ExitY),far);
             Require(approach==RouteResolution.Found && egress==RouteResolution.Incomplete,
                 $"Retained bridge evidence changed: approach {approach}, egress {egress}");
+            // Continue the original opening through a real observed loss.
+            // An available worker and legal quote make no repair an AI
+            // decision, even when it cannot resolve the producer's egress.
+            var hq=Own(game,inputs.Seat,Hull.Base);
+            int end=RidgeBridgePermit.EndOf(map,inputs.Span,hq.X,hq.Y);
+            game.CutObservedSpans(inputs.Span);
+            int eye=ReportLoss(game,map,inputs.Seat,inputs.Span,end);
+            game.StageBeyondBridge(eye,inputs.Span,end);
+            var stand=CrewStand(map,inputs.Span,end);
+            int worker=TerrainStand(game,map,inputs.Seat,Hull.Worker,stand.X,stand.Y);
+            var observed=PermitView(game,inputs.Seat);
+            Require(observed.Layout.OpenMask==cut.OpenMask && !observed.Layout.OpenMask.IsEmpty &&
+                !observed.Passages[inputs.Span].Open && observed.Passages[inputs.Span].LastSeen>=0 &&
+                RidgeBridgePermit.Allows(observed,new Directive(Maneuver.Engineer,worker,inputs.Span)),
+                "Incomplete-bridge control lacked a known legal repair");
+            int attempts=0,accepted=0;
+            Duel.TrialOpponent()(observed,(seat,order)=>
+            {
+                if(order.Action is not (Maneuver.Engineer or Maneuver.SiteBridge)) return false;
+                attempts++;
+                bool issued=game.Apply(seat,order);
+                if(issued) accepted++;
+                return issued;
+            });
+            Require(attempts==0 && game.View(inputs.Seat).Stock==observed.Stock &&
+                Actor(game,inputs.Seat,worker).State!=Work.Engineer,
+                $"AI attempted {attempts} repairs for an incomplete producer route, {accepted} accepted");
             Scenario.ObserveOutcome("bridge-navigation-incomplete",new
                 {inputs.Seat,inputs.Span,Approach=approach.ToString(),Egress=egress.ToString()});
         }
