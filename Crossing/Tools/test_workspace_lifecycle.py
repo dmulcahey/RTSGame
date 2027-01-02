@@ -1267,6 +1267,11 @@ class Ownership(unittest.TestCase):
                     'Library/Bee/CachedNodeOutput/'+32*'a'+'_notes', 'Library/ShaderCache/vfx/Foo/00/custom.bin',
                     'Library/PackageManager/Cache/index-v5/00/00/notes', 'Library/BurstCache/local.hash',
                     compile_dir+'local.rsp', 'Library/Bee/MyProject.rsp', nuget+'other.dat',
+                    compile_dir+'local.dll.mvfrm', compile_dir+'Unity.Collections.UnityAdditionalFile.txt.bak',
+                    'Library/Bee/artifacts/mvdfrm/UnityEngine.dll_NOTAHASH.mvfrm',
+                    'Library/Bee/artifacts/csharpactions/UnityEngine-FeaturesChecked.txt_aaaa.info.bak',
+                    'Library/Bee/backend1.traceevents', bee+'Features/local-FeaturesChecked.txt',
+                    bee+'il2cppOutput/cpp/__Generated.notes.cpp',
                     'Library/PackageManager/projectResolution.json', 'Library/PackageManager/ProjectCache.bak')
         products = ('Library/ArtifactDB', 'Library/DataStore/UDSData_0.bin',
                     database+'Editor/TypeDb-All.json', database+'Player/TypeDb-All.json',
@@ -1293,6 +1298,14 @@ class Ownership(unittest.TestCase):
                     'Library/PackageManager/Cache/index-v5/00/00/'+60*'c',
                     'Library/PackageManager/Cache/content-v2/sha512/00/00/'+124*'d',
                     compile_dir+'Assembly-CSharp-Editor.rsp2', compile_dir+'Unity.Collections.dll.mvfrm.rsp',
+                    compile_dir+'Assembly-CSharp-Editor.dll.mvfrm', compile_dir+'Crossing.Core.UnityAdditionalFile.txt',
+                    'Library/Bee/artifacts/StandaloneOSX_CodeGen/Crossing.Core.UnityAdditionalFile.txt',
+                    'Library/Bee/artifacts/mvdfrm/UnityEngine.dll_0123456789ABCDEF.mvfrm',
+                    'Library/Bee/artifacts/csharpactions/UnityEngine-FeaturesChecked.txt_aaaa.info',
+                    'Library/Bee/artifacts/csharpactions/GameAssembly.dylib_h9g4.info',
+                    bee+'Features/UnityEngine-FeaturesChecked.txt', bee+'69lv9/il2cpp.objectfiles',
+                    bee+'AsyncPluginsFromLinker/lib_burst_generated.bundle', bee+'69lv9/_dummy_for_header_discovery',
+                    bee+'il2cppOutput/cpp/__Generated_CodeGen.c',
                     'Library/PackageManager/ProjectCache', 'Library/PackageManager/ProjectCache.md5',
                     nuget+'repository_signatures_5.0.0.dat', nuget+'service_index.dat')
         for name in retained + products:
@@ -1307,6 +1320,23 @@ class Ownership(unittest.TestCase):
             self.assertEqual((restored/'Crossing'/name).read_text(), name)
         for name in products:
             self.assertFalse((restored/'Crossing'/name).exists())
+
+    def test_bee_cache_names_preserve_sealed_and_reviewed_bytes(self):
+        sealed = 'Crossing/Library/Bee/artifacts/200b0aE.dag/Assembly-CSharp-Editor.dll.mvfrm'
+        self.create('held')
+        path = self.dest/sealed
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'original')
+        seal = json.loads((self.dest/ws.SEAL).read_bytes())
+        seal['files'][sealed] = ws.sha(path)
+        kept = life._selection(self.dest, seal, life._inventory(self.dest)[0], {})
+        self.assertEqual(kept[sealed], ws.sha(path))
+        path.write_bytes(b'edited input')
+        entries = life._inventory(self.dest)[0]
+        with self.assertRaisesRegex(ValueError, 'Unreviewed inputs'):
+            life._selection(self.dest, seal, entries, {})
+        approved = {sealed: ws.sha(path)}
+        self.assertEqual(life._selection(self.dest, seal, entries, approved)[sealed], approved[sealed])
 
     def test_package_cache_requires_original_bytes_and_unsealed_input(self):
         self.create()

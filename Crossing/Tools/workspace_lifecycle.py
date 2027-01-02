@@ -956,13 +956,20 @@ _IL2CPP = (r'(?:Assembly-CSharp|Crossing\.(?:Core|Link|PlantCommands)|GenericMet
            r'|Il2Cpp[A-Za-z0-9]+|mscorlib|(?:Mono|System|Unity|UnityEngine)(?:\.[A-Za-z0-9]+)*)'
            r'(?:__\d+|_CodeGen)?\.(?:cpp|c)')
 _RELOCATIONS = r'GameAssembly\.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly\.dylib\.yml'
+_BEE_ASSEMBLY = (r'(?:Assembly-CSharp(?:-Editor)?|mscorlib|System|UnityEditor|UnityEngine'
+                 r'|(?:Crossing|Mono|System|Unity(?:Editor|Engine|Pipeline)?)\.[A-Za-z0-9_.-]+)')
 # Bee and the exported player can share an object. Both generated references
 # have to be omitted before the content-addressed archive can save space.
 _BEE_PLAYER = re.compile(
     r'Crossing/Library/Bee/artifacts/MacStandalonePlayerBuildProgram/(?:'
     r'il2cppOutput/cpp/' + _IL2CPP +
     r'|HashCache/The Crossing\.app-[0-9a-f]{8}\.json'
-    r'|il2cppOutput/data/Metadata/global-metadata\.dat'
+    r'|il2cppOutput/cpp/__Generated(?:\.cpp|_CodeGen\.c)'
+    r'|il2cppOutput/data/(?:Metadata/global-metadata\.dat|Resources/mscorlib\.dll-resources\.dat)'
+    r'|[a-z0-9]{5}/(?:il2cpp\.objectfiles|_dummy_for_header_discovery'
+    r'|Data/Resources/mscorlib\.dll-resources\.dat|GameAssembly\.dSYM/Contents/Info\.plist)'
+    r'|AsyncPluginsFromLinker/lib_burst_generated\.bundle|AsyncPluginsFromLinkerSymbols/lib_burst_generated\.txt'
+    r'|Data/app\.info|boot\.config'
     r'|[a-z0-9]+/(?:Data/Metadata/global-metadata\.dat|GameAssembly\.dylib\.unsigned|' + _RELOCATIONS + '))')
 _CACHE = re.compile(
     r'Crossing/Library/(?:'
@@ -984,8 +991,15 @@ _CACHE = re.compile(
     r'|Bee/(?:[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
     r'|CachedNodeOutput/[a-f0-9]{32}_out'
     r'|(?:[0-9a-f]{6}[EP](?:SkipCompile)?|Player[0-9a-f]{8})\.dag(?:_derived|_fsmtime|\.outputdata)'
-    r'|artifacts/(?:[0-9a-f]{6}[EP]\.dag|StandaloneOSX_CodeGen)/'
+    r'|artifacts/(?:[0-9a-f]{6}[EP]\.dag|StandaloneOSX_CodeGen)/(?:'
     r'(?:Assembly-CSharp(?:-Editor)?|(?:Unity(?:Editor|Engine)?|Crossing)\.[A-Za-z0-9_.-]+)(?:\.dll\.mvfrm)?\.rsp2?'
+    r'|' + _BEE_ASSEMBLY + r'(?:\.UnityAdditionalFile\.txt|\.dll\.mvfrm))'
+    # Bee compilation intermediates. Keep logs, traces and unrecognized neighbors.
+    r'|artifacts/mvdfrm/' + _BEE_ASSEMBLY + r'(?:\.ref)?\.dll_[0-9A-F]{16}\.mvfrm'
+    r'|artifacts/MacStandalonePlayerBuildProgram/Features/' + _BEE_ASSEMBLY + r'-FeaturesChecked\.txt'
+    r'|artifacts/csharpactions/(?:' + _BEE_ASSEMBLY + r'-FeaturesChecked\.txt'
+    r'|CrossingWindow\.bundle|GameAssembly\.dylib|PrivacyInfo\.xcprivacy|The Crossing'
+    r'|UnityPlayer\.dylib|boot\.config|lib_burst_generated\.bundle)_[a-z0-9]{4}\.info'
     r'|tundra\.(?:digestcache|scancache)|TundraBuildState\.state(?:\.map)?))')
 _NUGET_HTTP = re.compile(
     r'Crossing/Builds/Tools/\.local/share/NuGet/http-cache/[a-f0-9]{40}\$ps:_api\.nuget\.org_v3_index\.json/'
