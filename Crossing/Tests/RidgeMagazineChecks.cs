@@ -125,11 +125,13 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal sealed record MagazineChecksOutputs(int Span);
+
         internal static void MagazineChecks()
         {
-            var (d,span) = DeployedFieldDeck("mutual Heavy fire and retreat", new[]
-                { (Hull.Heavy,-4000,0), (Hull.Heavy,4000,0), (Hull.Heavy,-5000,0) },
-                Preset((GridField("magazine"), 2)));
+            var (d,values)=Scenario.Situation.LoadTimeline<MagazineChecksOutputs>("magazine-mutual-fire-opening");
+            using var __assertions=Scenario.Situation.PreparationAssertions("magazine-mutual-fire-opening");
+            var span=values.Span;
             int west = FieldDeckActor(d, 0, Hull.Heavy, span, -4000);
             int east = FieldDeckActor(d, 1, Hull.Heavy, span, 4000);
             d.Step();

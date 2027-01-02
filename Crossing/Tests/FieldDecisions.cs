@@ -19,11 +19,27 @@ namespace Crossing
             Console.WriteLine("PASS both banks: travelling repair duty, no remote charge, revised terms, departure and resumption");
         }
 
-        private static void ScoutApproach(int seat)
+        internal sealed record ScoutApproachOutputs();
+
+        internal static (Duel Game,ScoutApproachOutputs Outputs) AuthorScoutApproach(int seat)
         {
             // The round trip can span several weather phases. Compare the two
             // observers at the same daylight level with ordinary fog of war.
             var d=DeployedMatch(Preset((GridField("weatherTicks"),0)));
+            return (d,new ScoutApproachOutputs());
+        }
+
+        private static void ScoutApproach(int seat)
+        {
+            string? __preparedRecipe=seat switch
+            {
+                1 => "field-decision-scout-opening-1",
+                _ => null
+            };
+            var (d,values)=__preparedRecipe is string prepared
+                ? Scenario.Situation.LoadTimeline<ScoutApproachOutputs>(prepared)
+                : AuthorScoutApproach(seat);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var opening=d.View(seat);
             var m=opening.Layout;
             var cfg=opening.Config;

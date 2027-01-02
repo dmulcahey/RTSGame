@@ -857,6 +857,26 @@ namespace Crossing
                     "After original opening", assertionTrace:true));
                 recipes.Add("play-orders-march-policies", DefineTimeline<global::Crossing.DuelChecks.PlayMarchPoliciesOutputs>("play-orders-march-policies",
                     "After original opening", assertionTrace:true));
+                recipes.Add("beach-convoy-wide-0", DefineTimeline<DuelChecks.BeachConvoyInputs>("beach-convoy-wide-0",
+                    "After seven original convoy stage operations, before Stance or either paid order",
+                    (game, values) => DuelChecks.AtBeachConvoySetup(game, values, false, 0),
+                    assertionTrace:true));
+                recipes.Add("beach-convoy-wide-1", DefineTimeline<DuelChecks.BeachConvoyInputs>("beach-convoy-wide-1",
+                    "After seven original convoy stage operations, before Stance or either paid order",
+                    (game, values) => DuelChecks.AtBeachConvoySetup(game, values, false, 1),
+                    assertionTrace:true));
+                recipes.Add("beach-convoy-compact-0", DefineTimeline<DuelChecks.BeachConvoyInputs>("beach-convoy-compact-0",
+                    "After seven original convoy stage operations, before Stance or either paid order",
+                    (game, values) => DuelChecks.AtBeachConvoySetup(game, values, true, 0),
+                    assertionTrace:true));
+                recipes.Add("beach-convoy-compact-1", DefineTimeline<DuelChecks.BeachConvoyInputs>("beach-convoy-compact-1",
+                    "After seven original convoy stage operations, before Stance or either paid order",
+                    (game, values) => DuelChecks.AtBeachConvoySetup(game, values, true, 1),
+                    assertionTrace:true));
+                recipes.Add("magazine-mutual-fire-opening", DefineTimeline<global::Crossing.DuelChecks.MagazineChecksOutputs>("magazine-mutual-fire-opening",
+                    "Original mutually visible field deck opening before either Heavy fires", assertionTrace:true));
+                recipes.Add("field-decision-scout-opening-1", DefineTimeline<global::Crossing.DuelChecks.ScoutApproachOutputs>("field-decision-scout-opening-1",
+                    "Original occupied weather-stable deployment before selecting scout approach and sight controls", assertionTrace:true));
                 return recipes;
             }
 

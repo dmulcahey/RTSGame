@@ -129,6 +129,9 @@
     "DUEL_MANAGED.LiveCommitments": [
       "live-commitments-opening"
     ],
+    "DUEL_MANAGED.MagazineChecks": [
+      "magazine-mutual-fire-opening"
+    ],
     "DUEL_MANAGED.PlayOrders": [
       "detector-service-arm-0",
       "play-orders-staffing",
@@ -234,6 +237,12 @@
     ],
     "ENGAGEMENT.VolleyRanks": [
       "engagement-ready-roster"
+    ],
+    "ESTUARY.DuelChecks.BeachConvoy": [
+      "beach-convoy-wide-0",
+      "beach-convoy-wide-1",
+      "beach-convoy-compact-0",
+      "beach-convoy-compact-1"
     ],
     "FLIGHT_CONTACTS.brace.native": [
       "flight-posture-brace-native"
@@ -391,6 +400,12 @@
     "RETAKE.RetakeChecks.RETAKE_RACE": [
       "retake-strip-race"
     ],
+    "RIDGE_FOCUS.Checks.Estuary": [
+      "beach-convoy-wide-0",
+      "beach-convoy-wide-1",
+      "beach-convoy-compact-0",
+      "beach-convoy-compact-1"
+    ],
     "RIDGE_FOCUS.DuelChecks.ReachChecks": [
       "live-opening-0-far",
       "live-opening-0-custodians",
@@ -465,7 +480,9 @@
       "live-commitments-opening",
       "shelter-crew-opening",
       "play-orders-staffing",
-      "play-orders-march-policies"
+      "play-orders-march-policies",
+      "magazine-mutual-fire-opening",
+      "field-decision-scout-opening-1"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -512,6 +529,9 @@
     "RIDGE_MANAGED.DuelChecks.FieldDecisions.Original.314bc801255067f0aa80": [
       "field-mobile-service-0"
     ],
+    "RIDGE_MANAGED.DuelChecks.FieldDecisions.Original.a0c2dc5780c1abf81285": [
+      "field-decision-scout-opening-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.FieldDecisions.Original.e0ad1c79a0c86fcc088d": [
       "field-mobile-service-1"
     ],
@@ -527,6 +547,9 @@
     ],
     "RIDGE_MANAGED.DuelChecks.LiveCommitments": [
       "live-commitments-opening"
+    ],
+    "RIDGE_MANAGED.DuelChecks.MagazineChecks": [
+      "magazine-mutual-fire-opening"
     ],
     "RIDGE_MANAGED.DuelChecks.PlayOrders": [
       "detector-service-arm-0",
@@ -1047,6 +1070,9 @@
     "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.Original.314bc801255067f0aa80": [
       "field-mobile-service-0"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.Original.a0c2dc5780c1abf81285": [
+      "field-decision-scout-opening-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.Original.e0ad1c79a0c86fcc088d": [
       "field-mobile-service-1"
     ],
@@ -1062,6 +1088,9 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.LiveCommitments": [
       "live-commitments-opening"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.MagazineChecks": [
+      "magazine-mutual-fire-opening"
     ],
     "RIDGE_SCENARIOS.DuelChecks.PlayOrders": [
       "detector-service-arm-0",

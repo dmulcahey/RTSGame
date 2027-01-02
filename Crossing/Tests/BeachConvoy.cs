@@ -14,125 +14,84 @@ namespace Crossing
         {
             foreach (bool compact in new[] { false, true })
             {
-                var chart = RidgeMap.Generate(68231,compact);
-                foreach (int seat in new[] { 0, 1 }) BeachConvoy(chart,seat);
+                foreach (int seat in new[] { 0, 1 })
+                {
+                    string recipe=$"beach-convoy-{(compact ? "compact" : "wide")}-{seat}";
+                    var (game,inputs)=Scenario.Situation.LoadTimeline<BeachConvoyInputs>(recipe,startGameplay:false);
+                    using var assertions=Scenario.Situation.PreparationAssertions(recipe);
+                    BeachConvoy(game,inputs);
+                }
             }
         }
 
-        private static void BeachConvoy(RidgeMap chart,int seat)
+        internal sealed record BeachShore(int X,int Y,int DX,int DY,int Region,int Heading)
         {
-            var cfg = Preset((GridField("startAlloy"),500));
-            var d = Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,freePlacement:true);
+            internal BeachShore(ShoreSite p) : this(p.X,p.Y,p.DX,p.DY,p.Region,p.Heading) { }
+            internal bool Resolve(RidgeMap map,out ShoreSite p) =>
+                RidgeFleet.TryLanding(map,X,Y,out p) && (DX!=0 || DY!=0) && new BeachShore(p)==this;
+        }
+
+        internal sealed record BeachConvoyInputs(int Seat,ulong SurveyStamp,BeachShore Away,BeachShore Blocked,BeachShore Safe,
+            int LotX,int LotY,int StandX,int StandY,int Allowance,int Builder,int Observer,int Gun,int Blocker,int Ferry,int Worker,int Guard,
+            int ObserverX,int ObserverY,int GunX,int GunY);
+
+        internal static bool AtBeachConvoySetup(Duel d,BeachConvoyInputs p,bool compact,int seat)
+        {
+            if (p.Seat!=seat || d.Tick!=0 || !d.AllActiveSeatsReady || !d.Config.Fog ||
+                !d.Config.Equals(Preset((GridField("startAlloy"),500))))
+                return false;
+            var own=d.View(seat);
+            var rival=d.View(1-seat);
+            var map=own.Layout;
+            if (map.SurveyStamp!=p.SurveyStamp || (map.Span==RidgeMap.CompactInset)!=compact ||
+                own.Stock!=d.Config.StartAlloy || own.Delivered!=0 || own.Residents.Length!=0 ||
+                p.Away==null || p.Blocked==null || p.Safe==null ||
+                !p.Away.Resolve(map,out var away) || !p.Blocked.Resolve(map,out var blocked) || !p.Safe.Resolve(map,out var safe))
+                return false;
+            static bool ContactAt(DuelView view,int id,Hull kind,(int X,int Y) point) =>
+                view.ReportedContact(id) is { } c && c.Seat==view.Seat && c.Kind==kind && At(c,point);
+            if (new[]{p.Builder,p.Observer,p.Gun,p.Blocker,p.Ferry,p.Worker,p.Guard}.Distinct().Count()!=7 ||
+                !ContactAt(own,p.Builder,Hull.Worker,(p.StandX,p.StandY)) ||
+                !ContactAt(rival,p.Observer,Hull.Worker,(p.ObserverX,p.ObserverY)) ||
+                !ContactAt(rival,p.Gun,Hull.Patrol,(p.GunX,p.GunY)) ||
+                !ContactAt(own,p.Blocker,Hull.Worker,blocked.Landing) || !ContactAt(own,p.Ferry,Hull.Ferry,away.Exit) ||
+                !ContactAt(own,p.Worker,Hull.Worker,away.At(-5300)) || !ContactAt(own,p.Guard,Hull.Patrol,away.At(-8100)))
+                return false;
+            // The recorded placement must still satisfy the original fixture
+            // admission rules. Ignore only the actor already at that stand.
+            var physical=d.OccupiedFixtureGround;
+            var occupants=own.Units.Where(c=>c.Seat==seat).Concat(rival.Units.Where(c=>c.Seat!=seat));
+            bool StandOpen(int id,Hull kind,(int X,int Y) point) =>
+                RidgeConvoy.Fits(physical,kind,point.X,point.Y) &&
+                occupants.All(c=>c.Id==id || !Duel.TargetOverlap(kind,point.X,point.Y,c.Kind,c.X,c.Y,physical.Scale));
+            if (!RidgeFleet.Navigable(physical,away.Exit.X,away.Exit.Y,seat) ||
+                !StandOpen(p.Blocker,Hull.Worker,blocked.Landing) ||
+                !StandOpen(p.Worker,Hull.Worker,away.At(-5300)) || !StandOpen(p.Guard,Hull.Patrol,away.At(-8100)))
+                return false;
+            var lot=RidgeSiting.Site(map,0,seat,Hull.Depot,p.LotX,p.LotY);
+            if (!map.Fits(lot) || RidgeSiting.Probe(own,p.Builder,Hull.Depot,p.LotX,p.LotY).Length!=0)
+                return false;
+            var faces=RidgeSiting.WorkFaces(map,lot).OrderBy(q=>Battlefield.Length(q.X-safe.Landing.X,q.Y-safe.Landing.Y)).ToArray();
+            if (faces.Length<2 || faces[^1]!=(p.StandX,p.StandY)) return false;
+            var q=faces[0];
+            var route=Duel.FieldRoute(safe.Landing.X,safe.Landing.Y,q.X,q.Y,map,Hull.Worker);
+            return route!=null && p.Allowance==(int)Math.Ceiling(
+                RidgeStanding.RouteLength(safe.Landing.X,safe.Landing.Y,route)*Duel.Rate/d.Config.Speed(Hull.Worker,own.Own))+route.Count;
+        }
+
+        private static void BeachConvoy(Duel d,BeachConvoyInputs p)
+        {
+            int seat=p.Seat,rival=1-seat,builder=p.Builder,gun=p.Gun,blocker=p.Blocker,ferry=p.Ferry,worker=p.Worker,guard=p.Guard;
+            var lot=(X:p.LotX,Y:p.LotY);
+            int allowance=p.Allowance;
+            var cfg=d.Config;
             var start=d.View(seat);
             var map=start.Layout;
-            var coast = map.Coast ?? throw new InvalidOperationException("Missing coastal survey");
-            int rival=1-seat;
-            int builder=Own(d,seat,Hull.Worker).Id;
-            int gun=Own(d,rival,Hull.Patrol).Id;
-
-            // The expanded coastline need not have cardinal landings.
-            // Construct these three witnesses once per seat, off the real
-            // survey. Recheck when vessel, sight or crew geometry changes.
-            // Keep the troop spacing, threat and receiver relationships
-            // in shore coordinates, regardless of the normal at the lip.
-            bool Foot(Hull kind,(int X,int Y) q)=>RidgeConvoy.Fits(map,kind,q.X,q.Y);
-            bool Walk(Hull kind,(int X,int Y) a,(int X,int Y) b)=>
-                RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y);
-            bool SailDirect((int X,int Y) a,(int X,int Y) b)=>RidgeFleet.Clear(map,seat,a.X,a.Y,b.X,b.Y);
-            bool Ramp(ShoreSite p)=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
-                (p.Landing.X<map.MainCourse(p.Landing.Y))==(p.Region==0) && Foot(Hull.Worker,p.Landing);
-            // A guessed inland offset can put an observer behind a cliff.
-            // Use the nearest hull surface, as an ordinary sight query does.
-            (int X,int Y)? Observer(ShoreSite p,Hull kind)
-            {
-                var berth=p.LandingBerth;
-                var vessel=RidgeBody.From(Hull.Ferry,berth.X,berth.Y,0,-p.DX,-p.DY,start.Own,map.Scale);
-                int reach=cfg.Sight(kind)*Math.Min(cfg.NightSight,cfg.RainSight)/100;
-                int gap=Math.Max(map.Scale.Gap(kind,Hull.Patrol),map.Scale.Gap(kind,Hull.Worker));
-                int step=RidgeMap.AccessPitch/2;
-                for(int distance=p.Step;distance<=reach-p.Marine.FerryDistance;distance+=step)
-                for(int across=gap+step;across<=cfg.Reach(Hull.Patrol)-step;across+=step)
-                for(int side=-1;side<=1;side+=2)
-                {
-                    var point=p.At(-distance,across*side);
-                    var cargo=p.At(-5300);
-                    var edge=vessel.Nearest(point.X,point.Y);
-                    if(!Foot(kind,point) || Span(point,edge)>reach ||
-                        !map.FireLine(point.X,point.Y,edge.X,edge.Y)) continue;
-                    if(kind==Hull.Patrol && (Span(point,cargo)>cfg.Reach(kind) ||
-                        !map.FireLine(point.X,point.Y,cargo.X,cargo.Y))) continue;
-                    return point;
-                }
-                return null;
-            }
-            bool Pickup(ShoreSite p)=>Foot(Hull.Patrol,p.Landing) &&
-                Walk(Hull.Worker,p.At(-5300),p.Landing) && Walk(Hull.Patrol,p.At(-8100),p.Landing) &&
-                SailDirect(p.Exit,p.LandingBerth) && Observer(p,Hull.Patrol).HasValue;
-            bool Block(ShoreSite p)=>Observer(p,Hull.Worker).HasValue;
-            double Span((int X,int Y) a,(int X,int Y) b)=>Battlefield.Length(a.X-b.X,a.Y-b.Y);
-            var across=coast.Beaches(rival,OriginX,map.ShelfTop,false).Where(Ramp).Where(Pickup).ToArray();
-            var local=coast.Beaches(seat,OriginX,map.ShelfTop,false).Where(Ramp).ToArray();
-            var occupied=local.Where(Block).ToArray();
-            var departures=from a in across from b in occupied orderby Span(a.LandingBerth,b.LandingBerth) select (a,b);
-            bool Sails(ShoreSite a,ShoreSite b)=>RidgeFleet.Route(map,a.LandingBerth.X,a.LandingBerth.Y,
-                b.LandingBerth.X,b.LandingBerth.Y,seat)!=null;
-            var (away,blocked)=departures.FirstOrDefault(pair=>Sails(pair.a,pair.b));
-            Require(away.DX!=0 || away.DY!=0,$"No witnessed crossing on {chart.Code} bank {seat}");
-            int separation=cfg.Sight(Hull.Worker)+cfg.Sight(Hull.Patrol);
-            var clear=local.Where(c=>Span(blocked.Landing,c.Landing)>=separation &&
-                Span(away.Landing,c.Landing)>=separation && Foot(Hull.Patrol,c.Landing) &&
-                Walk(Hull.Worker,c.Landing,c.At(-c.Step-RidgeMap.AccessPitch)))
-                .OrderBy(c=>Span(blocked.LandingBerth,c.LandingBerth));
-            (ShoreSite,RidgeSite,(int X,int Y),int) Receive()
-            {
-                int trials=0;
-                foreach(var p in clear)
-                {
-                    if(!Sails(blocked,p)) continue;
-                    // Price the nearest work face per ramp. Later faces
-                    // must have a straight approach to justify another bid.
-                    bool surveyed=false;
-                    for(int r=3*RidgeMap.AccessPitch;r<=cfg.Sight(Hull.Worker)*3;r+=RidgeMap.AccessPitch)
-                    for(int side=-2;side<=2;side++)
-                    {
-                        var site=p.At(-r,side*r/2);
-                        var yard=RidgeSiting.Site(map,0,seat,Hull.Depot,site.X,site.Y);
-                        if(!map.Fits(yard) || RidgeSiting.Probe(start,builder,Hull.Depot,site.X,site.Y).Length!=0) continue;
-                        var faces=RidgeSiting.WorkFaces(map,yard).OrderBy(q=>Span(q,p.Landing)).ToArray();
-                        if(faces.Length<2) continue;
-                        var q=faces[0];
-                        if(surveyed && !Walk(Hull.Worker,p.Landing,q)) continue;
-                        surveyed=true;
-                        trials++;
-                        var route=Duel.FieldRoute(p.Landing.X,p.Landing.Y,q.X,q.Y,map,Hull.Worker);
-                        if(route==null) continue;
-                        double mm=RidgeStanding.RouteLength(p.Landing.X,p.Landing.Y,route);
-                        int allowance=(int)Math.Ceiling(mm*Duel.Rate/cfg.Speed(Hull.Worker,start.Own))+route.Count;
-                        return (p,yard,faces[^1],allowance);
-                    }
-                }
-                throw new InvalidOperationException($"No receiving depot on {chart.Code} bank {seat}, tried {trials}");
-            }
-            var (safe,receiver,stand,allowance)=Receive();
-            var lot=(receiver.X,receiver.Y);
-            int Stage(Hull kind,(int X,int Y) p,bool load=false)
-            {
-                bool open=kind==Hull.Ferry ? RidgeFleet.Navigable(d.OccupiedFixtureGround,p.X,p.Y,seat)
-                    : d.OpenProjectStand(kind,p.X,p.Y);
-                Require(open,$"Blocked {kind} convoy stand at {p}");
-                int id=d.StageCrossingActor(seat,kind,p.X,p.Y,load);
-                Require(At(Actor(d,seat,id),p),$"Displaced {kind} convoy at {p}");
-                return id;
-            }
-            // Commit the founding crews before staging a hostile firing lane.
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady && cfg.Fog,"Beach convoy readiness");
-            d.StageReach(builder,stand);
-            d.StageReach(Own(d,rival,Hull.Worker).Id,Observer(blocked,Hull.Worker)!.Value);
-            d.StageReach(gun,Observer(away,Hull.Patrol)!.Value);
-            int blocker = Stage(Hull.Worker,blocked.Landing);
-            int ferry = Stage(Hull.Ferry,away.Exit);
-            int worker = Stage(Hull.Worker,away.At(-5300),true);
-            int guard = Stage(Hull.Patrol,away.At(-8100));
+            var chart=map;
+            var coast=map.Coast;
+            bool pickup=p.Away.Resolve(map,out var away), obstructed=p.Blocked.Resolve(map,out var blocked),
+                clear=p.Safe.Resolve(map,out var safe);
+            Require(pickup && obstructed && clear,"Changed the pre-Stance convoy beaches");
             var initial = Actor(d,seat,worker);
             var patrol = Actor(d,seat,guard);
             Require(initial.Cargo==7 && initial.Health==initial.Maximum && initial.Crew.Lineage>0 &&
