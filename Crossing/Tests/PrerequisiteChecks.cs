@@ -122,6 +122,10 @@ namespace Crossing
                     : lab.Equals(site.Lab) && after.ResearchSite==before.ResearchSite),"Study reservation changed the wrong state");
             }
             CheckStudy(RidgeAdvance.Network,false);
+            Require(opening.Own==Side.FarShore && opening.Doctrine==0 &&
+                RidgeAdvance.Need(opening,opening.Units.Single(c=>c.Id==depot),3)=="Choose a doctrine",
+                "An unfitted Far Shore depot omitted the doctrine requirement");
+            CheckStudy(3,false);
             CheckStudy(1,true);
             CheckStudy(2,false);
             Order(study,seat,Maneuver.CancelResearch,depot);
@@ -184,6 +188,22 @@ namespace Crossing
             var (d,inputs)=Scenario.Situation.Load<PrerequisiteAssemblyInputs>("prerequisite-assembly-bay");
             int host=inputs.Host,home=inputs.Home;
             var cfg=d.Config;
+            void CheckSetup(RidgeConfig rules,bool procession,bool mover)
+            {
+                string exclusions=RidgeAdvance.SetupExclusions(rules,paired:true);
+                Require(exclusions.Contains("Procession",StringComparison.Ordinal)==!procession &&
+                    exclusions.Contains("House mover",StringComparison.Ordinal)==!mover,
+                    $"Wrong setup forecast for {rules.SiteLimit} sites: {exclusions}");
+            }
+            CheckSetup(CapacityRules(("siteLimit",2)),false,false);
+            CheckSetup(CapacityRules(("siteLimit",3)),false,false);
+            var cap=CapacityRules(("siteLimit",4),("Substation.limit",2),("Crane.limit",1));
+            CheckSetup(cap,true,false);
+            CheckSetup(CapacityRules(("siteLimit",4),("Substation.limit",1),("Crane.limit",2)),false,true);
+            Require(cap.TrySet(GridField("Crane.limit"),0,out var shared) && shared.BuildingLimit(Hull.Crane)==4,
+                "Removing the crane cap did not restore its use of the shared site pool");
+            CheckSetup(shared,true,true);
+
             int tick=d.Tick;
             var buy=new Directive(Maneuver.Train,host,(int)kind);
             void CheckBay(bool powered,bool allowed)
@@ -196,12 +216,27 @@ namespace Crossing
                 var reason=RidgeDesigns.Prerequisite(query,query.Contact(host)!,kind,out byte bay);
                 Require(count==d.ReportConstructions && report.Tick==tick && (clinic.GridHeld==0)==powered &&
                     reason==RidgeDesigns.Prerequisite(report,builder,kind) &&
-                    (reason=="")==allowed && (bay!=0)==allowed &&
+                    reason==(allowed ? "" : "Power a clinic first.") && (bay!=0)==allowed &&
                     (RidgeDesigns.Eligible(report,builder,kind)=="")==allowed,
                     $"Assembly quote mismatch at tick {tick}, power {powered}, reason {reason}");
             }
             CheckBay(true,true);
             var opening=d.View(seat);
+            Require(opening.Own==Side.Custodians && opening.Doctrine==1 &&
+                opening.Units.Count(c=>c.Seat==seat && c.Kind==Hull.Substation && c.BuildTicks==0)==2 &&
+                RidgeDesigns.Need(opening,Hull.Mover)=="Choose a design from your faction." &&
+                RidgeDesigns.Need(d.View(1),kind)=="Choose a design from your faction.",
+                "The completed Procession sites or opposite-faction refusals changed");
+            Require(RidgeFabrication.Product(Hull.Substation)==Hull.Procession &&
+                RidgeFabrication.Product(Hull.Crane)==Hull.Mover && RidgeFabrication.Product(Hull.Base)==default &&
+                RidgeDesigns.Landmark(Hull.Procession) && RidgeDesigns.Landmark(Hull.Mover) &&
+                !RidgeDesigns.Landmark(Hull.Substation) && !RidgeDesigns.Landmark(Hull.Crane) &&
+                cfg.CanTrain(Hull.Substation,Hull.Procession) && cfg.CanTrain(Hull.Crane,Hull.Mover) &&
+                !cfg.CanTrain(Hull.Substation,Hull.Mover) && !cfg.CanTrain(Hull.Crane,Hull.Procession),
+                "Landmark membership or producer compatibility changed");
+            Require(RidgeDesigns.Prerequisite(opening,opening.Units.Single(c=>c.Id==home),kind)=="Choose a compatible producer." &&
+                !SubmitPrerequisite(d,seat,new Directive(Maneuver.Train,home,(int)kind)) && d.View(seat).Stock==opening.Stock,
+                "An incompatible producer allowed or charged for an assembly");
             Order(d,seat,Maneuver.Train,home,(int)Hull.Worker);
             var worker=Actor(d,seat,home).Jobs.Single();
             var held=d.View(seat);

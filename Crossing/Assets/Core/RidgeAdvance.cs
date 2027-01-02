@@ -141,22 +141,19 @@ namespace Crossing
             return ceiling<c.StudyCompute ? $"Research needs {c.StudyCompute} compute · rules allow {ceiling}" : "";
         }
 
-        private static bool LandmarkPossible(RidgeConfig c,Hull kind,bool paired)
+        private static bool LandmarkPossible(RidgeConfig c,RidgeDesigns.LandmarkSupport required,bool paired)
         {
             // A support plant and both assembly stations must coexist with
             // a surviving HQ, tower or depot. An HQ or depot can sustain the
             // seat and supply the recruit's compute in every legal preset.
-            bool civic=kind==Hull.Procession;
-            Hull support=civic ? Hull.Clinic : Hull.Radiator;
-            Hull station=civic ? Hull.Substation : Hull.Crane;
-            int remaining=c.SiteLimit-1-RidgeDesigns.LandmarkProducers;
-            if(remaining<1 || c.BuildingLimit(support)<1 ||
-                c.BuildingLimit(station)<RidgeDesigns.LandmarkProducers) return false;
+            int remaining=c.SiteLimit-RidgeDesigns.LandmarkSupport.Sites;
+            if(remaining<1 || c.BuildingLimit(required.Plant)<RidgeDesigns.LandmarkSupport.Plants ||
+                c.BuildingLimit(required.Station)<RidgeDesigns.LandmarkProducers) return false;
             int power=SupplyCeiling(c,remaining,c.BasePower,c.DepotPower,0,0,0);
             // An isolated commissioned works can supply its full output.
             // Do not assume siting, current outages or competing loads persist.
             if(CampusReport.Enabled(paired,c)) power=checked(power+c.WorksPower);
-            if(!civic) return power>=c.TrainPower;
+            if(required.Plant!=Hull.Clinic) return power>=c.TrainPower;
             // Local reserve can charge while production is paused. It still
             // requires surplus above the clinic's own draw to store any power.
             return power>=c.TrainPower+c.ClinicPower ||
@@ -173,7 +170,8 @@ namespace Crossing
             else if (issue.Length!=0) Add(issue);
             else if (StudyCeiling(config,link:true)<config.StudyCompute) Add("Depot links");
             foreach (var design in RidgeDesigns.All)
-                if (RidgeDesigns.Landmark(design.Kind) && (issue.Length!=0 || !LandmarkPossible(config,design.Kind,paired)))
+                if (RidgeDesigns.SupportForLandmark(design.Kind) is { } required &&
+                    (issue.Length!=0 || !LandmarkPossible(config,required,paired)))
                     Add(design.Name);
             return text;
         }

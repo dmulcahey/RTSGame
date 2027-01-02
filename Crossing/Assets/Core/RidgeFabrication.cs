@@ -10,12 +10,7 @@ namespace Crossing
         // are local to Choose and are never serialized with a training job.
         public const byte Assembly = 1;
 
-        public static Hull Product(Hull producer) => producer switch
-        {
-            Hull.Substation => Hull.Procession,
-            Hull.Crane => Hull.Mover,
-            _ => default
-        };
+        public static Hull Product(Hull producer) => RidgeDesigns.LandmarkProduct(producer);
 
         // Zero denotes no visible work. An active job owns a precise,
         // immutable working position.

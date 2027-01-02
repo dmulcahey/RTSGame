@@ -117,7 +117,37 @@ namespace Crossing
         public static bool Qualifies(Hull k) => k is Hull.Base or Hull.Depot or Hull.Tower;
         public static bool Building(Hull k) => Qualifies(k) || k == Hull.Dock || Added(k) && Get(k).Class==RidgeDesignClass.Building;
         public static bool Supports(Side side, Hull k) => k <= Hull.Ferry || Added(k) && Get(k).Side == side;
-        public static bool Landmark(Hull k) => k is Hull.Procession or Hull.Mover;
+        // A single station builds the landmark. Both assembly stations must
+        // remain operational while the paid job is in progress.
+        public const int LandmarkProducers=2;
+        private const string MissingClinic="Power a clinic first.", MissingRadiator="Restore a radiator yard first.";
+
+        internal readonly struct LandmarkSupport
+        {
+            internal const int Plants=1, Sites=Plants+LandmarkProducers;
+            internal readonly Hull Product, Plant, Station;
+            internal readonly string PlantReason, StationReason;
+
+            internal LandmarkSupport(Hull product,Hull plant,Hull station,string plantReason,string stationReason)
+            {
+                Product=product;
+                Plant=plant;
+                Station=station;
+                PlantReason=plantReason;
+                StationReason=stationReason;
+            }
+        }
+
+        private static readonly LandmarkSupport procession=
+            new(Hull.Procession,Hull.Clinic,Hull.Substation,MissingClinic,"Complete both substations first.");
+        private static readonly LandmarkSupport mover=
+            new(Hull.Mover,Hull.Radiator,Hull.Crane,MissingRadiator,"Complete both cranes first.");
+
+        internal static LandmarkSupport? SupportForLandmark(Hull kind) =>
+            kind==procession.Product ? procession : kind==mover.Product ? mover : null;
+        internal static Hull LandmarkProduct(Hull station) =>
+            station==procession.Station ? procession.Product : station==mover.Station ? mover.Product : default;
+        public static bool Landmark(Hull k) => SupportForLandmark(k).HasValue;
         public static bool Industrial(Hull k) => k is Hull.Sluice or Hull.Sifter or Hull.Thimble;
 
         // Specialist menus are a strict subset of the economy's training rights.
@@ -129,8 +159,7 @@ namespace Crossing
             Hull.Cradle or Hull.Ward or Hull.Bailiff => producer == Hull.Hall,
             Hull.Thimble => producer is Hull.Base or Hull.Depot or Hull.Workshop,
             Hull.Sifter or Hull.Parasol or Hull.Shuttle or Hull.Eccentric => producer is Hull.Workshop or Hull.Depot,
-            Hull.Procession or Hull.Mover => RidgeFabrication.Product(producer) == product,
-            _ => false
+            _ => SupportForLandmark(product) is { } landmark && landmark.Station==producer
         };
 
         [Flags]

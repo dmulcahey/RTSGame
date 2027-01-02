@@ -6,9 +6,6 @@ namespace Crossing
 {
     public static partial class RidgeDesigns
     {
-        // A single station builds the landmark. Its paired station must
-        // remain operational, including while a paid job is in progress.
-        public const int LandmarkProducers=2;
         // Both production ticks and player previews use this same count and
         // dependency test. A loss pauses a paid job without replacing its quote.
         internal struct Support
@@ -27,21 +24,30 @@ namespace Crossing
                 }
             }
 
+            private readonly int Count(Hull kind) => kind switch
+            {
+                Hull.Clinic => clinics, Hull.Substation => substations,
+                Hull.Radiator => radiators, Hull.Crane => cranes,
+                _ => 0
+            };
+
             internal readonly string Reason(Hull k,CampusReport works,bool doctrine)
             {
                 if(k!=Hull.Thimble && works.Phase!=SitePhase.None && !works.Online)
                     return "Commission or restore your home works.";
                 if(k==Hull.Eccentric && (workshops==0 || radiators==0))
                     return "Complete a workshop and radiator yard.";
-                if(k==Hull.Ward && clinics==0) return "Power a clinic first.";
-                if(k is Hull.Substation or Hull.Crane or Hull.Procession or Hull.Mover)
+                if(k==Hull.Ward && clinics==0) return MissingClinic;
+                var landmark=SupportForLandmark(k);
+                if(k is not (Hull.Substation or Hull.Crane) && !landmark.HasValue) return "";
+                if(!doctrine) return "Choose a doctrine first.";
+                if(landmark is { } required)
                 {
-                    if(!doctrine) return "Choose a doctrine first.";
-                    if(k is Hull.Substation or Hull.Procession && clinics==0) return "Power a clinic first.";
-                    if(k is Hull.Crane or Hull.Mover && radiators==0) return "Restore a radiator yard first.";
-                    if(k==Hull.Procession && substations<LandmarkProducers) return "Complete both substations first.";
-                    if(k==Hull.Mover && cranes<LandmarkProducers) return "Complete both cranes first.";
+                    if(Count(required.Plant)<LandmarkSupport.Plants) return required.PlantReason;
+                    return Count(required.Station)<LandmarkProducers ? required.StationReason : "";
                 }
+                if(k==Hull.Substation && clinics==0) return MissingClinic;
+                if(k==Hull.Crane && radiators==0) return MissingRadiator;
                 return "";
             }
         }
