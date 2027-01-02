@@ -1155,9 +1155,18 @@ namespace Crossing
             Console.WriteLine($"PASS tactical bearing bank {bank}, armour and edge versus open incoming fire.");
         }
 
+        internal sealed record HiddenBearingOutputs();
+
         private static void HiddenBearing(int bank)
         {
-            var d=DeployedMatch(Preset((GridField("Scout.sightMm"),10000),(GridField("Patrol.rangeMm"),12500)));
+            string __preparedRecipe=bank switch
+            {
+                0 => "hidden-bearing-0",
+                1 => "hidden-bearing-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<HiddenBearingOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             var map=d.OccupiedFixtureGround;
             int other=1-bank;
             // Keep a detectable downhill target outside the return sight

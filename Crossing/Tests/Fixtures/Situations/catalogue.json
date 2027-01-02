@@ -771,6 +771,9 @@
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.46c1ab5eb7c3495b2ee7": [
       "landmark-local-recovery-check-1"
     ],
+    "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.4fd8b1e62fae6153e52e": [
+      "unsafe-freight-check"
+    ],
     "RIDGE_ROLES.DuelChecks.LandmarkChecks.Original.5abe635754b6c9023277": [
       "landmark-relocated-survey-check-1"
     ],
@@ -863,6 +866,10 @@
     ],
     "RIDGE_ROLES.DuelChecks.ScoutOrders.Remembered.1": [
       "scout-1"
+    ],
+    "RIDGE_ROLES.DuelChecks.TacticalBearings": [
+      "hidden-bearing-0",
+      "hidden-bearing-1"
     ],
     "RIDGE_ROLES.DuelChecks.TacticalCrests": [
       "tactical-walking-crest-0",

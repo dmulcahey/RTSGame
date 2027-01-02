@@ -533,9 +533,16 @@ namespace Crossing
 
         // Select an independently checked inaccessible receiver, then keep
         // the packed cargo recoverable by a deliberate local return.
+        internal sealed record UnsafeFreightCheckOutputs(int Id, int Near, int Far, int Lot);
+
         private static void UnsafeFreightCheck()
         {
-            var (d,id,near,far,lot)=ProjectRoad(0,Hull.Mover,disconnected:true);
+            var (d,values)=Scenario.Situation.LoadTimeline<UnsafeFreightCheckOutputs>("unsafe-freight-check");
+            using var __assertions=Scenario.Situation.PreparationAssertions("unsafe-freight-check");
+            var id=values.Id;
+            var near=values.Near;
+            var far=values.Far;
+            var lot=values.Lot;
             var shop=Actor(d,0,lot);
             var start=Actor(d,0,id);
             DispatchShop(d,0,id,lot);

@@ -810,6 +810,12 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("run-screen-1-armedonly", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-1-armedonly",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("unsafe-freight-check", DefineTimeline<global::Crossing.DuelChecks.UnsafeFreightCheckOutputs>("unsafe-freight-check",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("hidden-bearing-0", DefineTimeline<global::Crossing.DuelChecks.HiddenBearingOutputs>("hidden-bearing-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("hidden-bearing-1", DefineTimeline<global::Crossing.DuelChecks.HiddenBearingOutputs>("hidden-bearing-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 
