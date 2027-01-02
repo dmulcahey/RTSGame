@@ -692,12 +692,14 @@ namespace Crossing
             var source = Environment.GetEnvironmentVariable("CROSSING_WATCH_WORKLOAD");
             bool lobby = replay == null && Setting("LOBBY") == "1";
             var board = RidgeMap.Reference;
+            var landscape=Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE");
             var freshRequest=Environment.GetEnvironmentVariable("CROSSING_WATCH_FRESH_MENU");
             freshMenu=freshRequest=="1";
             var originKey = Environment.GetEnvironmentVariable("CROSSING_WATCH_SAME_OPENING_SHA256");
             var initialState = Environment.GetEnvironmentVariable("CROSSING_WATCH_INITIAL_STATE");
             if ((originKey == null) != (initialState == null) ||
-                originKey != null && (freshMenu || replay != null || source != null || Setting("VERIFY_LIVE_ISSUES") != "0"))
+                originKey != null && (freshMenu || replay != null || source != null ||
+                    landscape != null || Setting("VERIFY_LIVE_ISSUES") != "0"))
                 throw new InvalidDataException("A worker opening requires a dedicated live comparison.");
             if(freshRequest!=null && (!freshMenu || !lobby || source!=null ||
                 Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK")!="1" ||
@@ -742,7 +744,8 @@ namespace Crossing
                     if(replay==null && (uint)starts>=board.PairedDrawCount)
                         throw new InvalidDataException($"Opening {starts} is outside this survey's {board.PairedDrawCount} paired choices.");
                     side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
-                    if (replay == null)
+                    // LandscapeOnly needs the public survey, before either seat deploys.
+                    if (replay == null && landscape == null)
                         board = originKey == null ? RidgeWatch.LiveOpening(board, side) :
                             RidgeWatch.ReadOpening(board, side, Path.Combine(folder, "origin.bin"), originKey);
                 }
@@ -754,7 +757,6 @@ namespace Crossing
                 !(GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline) ||
                 !pipeline.supportsHDR || pipeline.hdrColorBufferPrecision != HDRColorBufferPrecision._64Bits)
                 throw new InvalidOperationException("Watch requires the ordinary linear FP16 scene pipeline.");
-            string? landscape=Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE");
             if(landscape==null && (Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256")!=null ||
                Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_STUDY")!=null ||
                Environment.GetEnvironmentVariable("CROSSING_WATCH_STUDY_SHA256")!=null ||

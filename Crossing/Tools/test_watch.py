@@ -389,6 +389,8 @@ class ReplayTests(unittest.TestCase):
             with patch.dict(os.environ, CROSSING_RECORD_DIR=str(root)):
                 args = watch.parse_case(command)
                 self.assertEqual((args.same_opening_sha256,args.initial_state), (key,state))
+                with self.assertRaises(SystemExit):
+                    watch.parse_case([*command, "--landscape", str(destination/"lens.json")])
                 args.starts = 11
                 with self.assertRaisesRegex(ValueError, "inputs differ"):
                     watch.bind_opening(args, destination)

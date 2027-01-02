@@ -446,6 +446,11 @@ namespace Crossing
                 SwitchReport(RidgeWatch.All);
                 SetWatchSpeed(speed);
                 if (player.SpeedTenths!=speed) throw new InvalidDataException("Live control speed changed.");
+                // Complete the first heavy rendering/setup frame before timing interactive Watch progress.
+                render();
+                yield return null;
+                lastFrame=0;
+                sampledAt=achieved=0;
                 Paint();
                 WatchUpdate(OpenPoint(true));
                 if (issueDraft!=null || player.PlaybackPaused)
@@ -457,14 +462,25 @@ namespace Crossing
                     // pause and resume while the requested rate is in effect.
                     if (viewer==RidgeWatch.All)
                     {
-                        double limit=Time.realtimeSinceStartupAsDouble+10;
+                        int startTick=player.Tick, frames=0;
+                        double start=Time.realtimeSinceStartupAsDouble, limit=start+10;
                         while (achieved<=0)
                         {
-                            if (Time.realtimeSinceStartupAsDouble>limit)
-                                throw new TimeoutException("Watch reported no live rate.");
-                            WatchUpdate();
                             render();
                             yield return null;
+                            frames++;
+                            if (Time.realtimeSinceStartupAsDouble>limit)
+                                throw new TimeoutException(
+                                    $"Watch reported no live rate after {Time.realtimeSinceStartupAsDouble-start:F2}s "+
+                                    $"(frames={frames}, tick={startTick}->{player.Tick}, applied={player.Applied}, "+
+                                    $"speed={player.SpeedTenths}, paused={player.PlaybackPaused}, finished={player.Finished}, "+
+                                    $"achieved={achieved:R}).");
+                            WatchUpdate();
+                            if (watch!=player || player.PlaybackPaused || player.Finished)
+                                throw new InvalidDataException(
+                                    $"Live Watch stopped while measuring rate (frames={frames}, tick={startTick}->{player.Tick}, "+
+                                    $"applied={player.Applied}, speed={player.SpeedTenths}, paused={player.PlaybackPaused}, "+
+                                    $"finished={player.Finished}, attached={watch==player}).");
                         }
                     }
                     render();

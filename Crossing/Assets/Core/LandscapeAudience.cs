@@ -27,7 +27,8 @@ namespace Crossing
         }
 
         internal static bool CurrentLandscapeDraw(RidgeMap board, int draw, bool compact) =>
-            ReferenceEquals(board, board.Survey) && board.SourceSeed == (draw & int.MaxValue) &&
+            ReferenceEquals(board, board.Survey) && !board.HasPrivateDeposits &&
+            board.SourceSeed == (draw & int.MaxValue) &&
             !ReferenceEquals(board, RidgeMap.Reference) && ReferenceEquals(board.Scale, RidgeScale.Default) &&
             (board.Width, board.Height) == RidgeMap.SurveyDimensions(compact) &&
             board.MatchesDraw(draw, compact, RidgeConfig.Standard.CoverCount);

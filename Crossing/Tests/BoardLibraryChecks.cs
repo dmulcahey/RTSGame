@@ -569,6 +569,7 @@ namespace Crossing
                 "Current compact still or historical wide witness drifted");
             Require(!DuelView.CurrentLandscapeDraw(compactControl,68231,false) &&
                 !DuelView.CurrentLandscapeDraw(compactControl,615,true) &&
+                !DuelView.CurrentLandscapeDraw(compactControl.WithPrivateDeposits(),68231,true) &&
                 !DuelView.CurrentLandscapeDraw(compactControl.ForDeployment(),68231,true) &&
                 !DuelView.CurrentLandscapeDraw(RidgeMap.Reference,0,false),
                 "Landscape admitted wrong geometry, altered audience or fallback");
