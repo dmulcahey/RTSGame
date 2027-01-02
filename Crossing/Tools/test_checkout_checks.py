@@ -2549,6 +2549,40 @@ class Dispatch(unittest.TestCase):
                     for slot in range(1, 6):
                         played(board, "delivery", draw, f"slot-{slot}", saved=draw == 1 and slot == 5)
 
+        # Public discovery supplies membership only. Two ordered requests
+        # per survey, the two widths' scouts and the configured privacy arms.
+        from feature_evidence import verify_direct_outcomes
+        owner = "Checks.CheckOpeningPartition"
+        standard = ("opening-census/standard", dict(Seeds=8))
+        rows = [("opening-census/ticket/" + job["key"].split(".", 1)[1],
+                 dict(Selector=job["key"], Board=job["survey"])) for job in jobs]
+        for seed in (68231, 615, 890, 0, 1, 7721, 613):
+            for width, compact in (("C", True), ("W", False)):
+                board = str(seed) + width
+                profile = f"SCALE.OpeningProfile.{seed}.{'compact' if compact else 'wide'}"
+                rows.append(("opening-census/survey/" + board, dict(
+                    Board=board, Seed=seed, Compact=compact, Draws=2, Homes=[0, 30],
+                    Survey="A" * 16, Scale="B" * 64, Capacity="capacity/1/128/64/128/64",
+                    Rules="1A87CBB6", Profile=None if seed == 613 else profile)))
+
+        def census(records):
+            end = ("case-complete", dict(Owner=owner, Passed=True))
+            result = verify_direct_outcomes("CHECK_PARTITION", [owner], [*records, standard, end])
+            self.assertEqual(result["owners"], (owner,))
+            return result["openingCoverage"]
+
+        queried = census(reversed(rows))
+        self.assertEqual(len(queried["membership"]["instances"]), 4 + 26 + 24 + 16 + 4)
+        self.assertEqual(queried["membership"]["pendingTemplates"], ["case:r55/standard/0/first-return"])
+        self.assertIsNone(queried["executedPartition"])
+        self.assertFalse(queried["allDueResolved"])
+        self.assertNotIn("freshTimings", queried)
+        for invalid in (rows[1:], rows + [rows[-1]], rows[:-1],
+                        [(rows[0][0], dict(rows[0][1], Board="615W")), *rows[1:]],
+                        [*rows[:-1], (rows[-1][0], dict(rows[-1][1], Draws=6))]):
+            with self.assertRaisesRegex(ValueError, "opening census"):
+                census(invalid)
+
         def verify(selection=jobs):
             return checkout.verify_opening_partition(catalogue, selection, parts)
 
@@ -2634,6 +2668,58 @@ class Dispatch(unittest.TestCase):
                         verify()
                 finally:
                     path.write_text(raw)
+        current = {job["key"] for job in jobs}
+        def timed(job, branch, elapsed=None, *, actors=20, held=0, accepted=1):
+            path = parts / job["key"] / "output.log"
+            original = path.read_text()
+            payload = f"FAMILY {job['key']} passed"
+            start = original.index(payload)
+            complete = elapsed is not None
+            fields = dict(LiveUs=elapsed or 0, LiveTicks=24 if complete else 0,
+                          HeldSteps=held, ActorRows=actors if complete else 0,
+                          AcceptedOrders=accepted if complete else 0, RejectedOrders=0)
+            metric = dict(Schema=2, CaseId=job["key"], Passed=True, Complete=complete,
+                          Reason=None if complete else "unattributed-live-step", SpanCount=int(complete),
+                          SetupTicks=3, SetupUs=1, VerifyUs=0, WallUs=1 + fields["LiveUs"], **fields)
+            evidence = "SCENARIO_TIMING " + json.dumps(metric) + "\n"
+            if complete:
+                evidence += "SCENARIO_SPAN " + json.dumps(dict(Schema=1, CaseId=job["key"], Name=branch, **fields)) + "\n"
+            path.write_text(original[:start] + evidence + original[start:])
+            return path, original
+
+        for job, branch, elapsed, extra in (
+                (jobs[0], "walk", 100_000, {}), (jobs[1], "delivery", 100_000, {}),
+                (jobs[1], "walk", 100_000, dict(actors=0)), (jobs[1], "walk", 100_000, dict(held=1)),
+                (jobs[1], "walk", 100_000, dict(accepted=0))):
+            with self.subTest(branch=branch, evidence=extra):
+                path, prior_log = timed(job, branch, elapsed, **extra)
+                try:
+                    with self.assertRaisesRegex(ValueError, "occupied opening span"):
+                        checkout.verify_opening_partition(catalogue, jobs, parts, fresh_keys=current)
+                finally:
+                    path.write_text(prior_log)
+        walk, journey = jobs[1:3]
+        delivery = next(job for job in jobs if job["key"].endswith("request-1.slot-5"))
+        timed(walk, "walk", 100_000)
+        timed(journey, "journey")
+        timed(delivery, "delivery", 100_001)
+        fresh = checkout.verify_opening_partition(catalogue, jobs, parts, fresh_keys=current)
+        self.assertEqual(fresh["membership"], proof["membership"])
+        self.assertEqual(fresh["freshTimings"], {
+            "case:r55/opportunity/68231W/request-0/walk": dict(setupTicks=3, liveTicks=24, liveUs=100_000),
+            "case:r55/delivery/68231W/request-1/slot-5": dict(setupTicks=3, liveTicks=24, liveUs=100_001),
+        })
+        self.assertEqual(checkout.verify_opening_partition(catalogue, jobs[::-1], parts,
+                                                           coverage=fresh, fresh_keys=current), fresh)
+        report["openingCoverage"] = fresh
+        checkout.account_gameplay_timing(report, {})
+        timing = report["timingCoverage"]
+        self.assertEqual((timing["allAtOrAboveThreshold"], timing["covered"], timing["setupTicks"]), (1, 2, 6))
+        self.assertEqual((timing["opening"]["measured"], timing["opening"]["knownDue"]), (2, 38))
+        report["openingCoverage"] = checkout.verify_opening_partition(catalogue, jobs, parts)
+        self.assertNotIn("freshTimings", report["openingCoverage"])
+        checkout.account_gameplay_timing(report, {})
+        self.assertEqual(report["timingCoverage"]["allAtOrAboveThreshold"], 0)
         self.check_opening_profile_and_standard_membership(proof, authority)
         damaged = deepcopy(catalogue)
         damaged["openingAssertions"].pop()

@@ -1420,6 +1420,9 @@ namespace Crossing
         private static void ReportStandardOpening(string group,object membership) =>
             Console.WriteLine($"OPENING STANDARD {group} {System.Text.Json.JsonSerializer.Serialize(membership)}");
 
+        internal static int StandardSurveyCount =>
+            int.Parse(Environment.GetEnvironmentVariable("RIDGE_SEEDS")??"512");
+
         internal static void StandardChecks()
         {
             Scenario.Probe(LiveEconomy);
@@ -1430,7 +1433,7 @@ namespace Crossing
                 Enumerable.Range(1,RidgeMap.Fields-1).Any(i=>compact[i]!=0),"mismatched scale survey");
             Console.WriteLine($"SCALE matched public survey seed={scaleSeed} except offset");
             Scenario.Probe(CheckAllDoctrines);
-            Survey(int.Parse(Environment.GetEnvironmentVariable("RIDGE_SEEDS")??"512"));
+            Survey(StandardSurveyCount);
             foreach(var map in new[]{compact,full})
             {
                 var covered=new HashSet<int>();

@@ -703,6 +703,35 @@ internal static partial class Checks
         RefusesBatch(false, swapped);
         Console.WriteLine($"PASS discovery and packet refusal. Witnesses {names.Count}, pairs {paired.Length}, catalogue {elapsed} ms");
         DuelChecks.CheckOpeningReplay();
+
+        foreach (var job in scoped)
+            Scenario.ObserveDirectOutcome("CHECK_PARTITION", "opening-census/ticket/" + job.Case.Name,
+                new { Selector = job.Key, Board = job.OpeningSurvey });
+
+        static void Survey(int seed, bool compact, string? profile)
+        {
+            var map = RidgeMap.Generate(seed, compact);
+            string board = seed.ToString(System.Globalization.CultureInfo.InvariantCulture) + (compact ? "C" : "W");
+            Scenario.ObserveDirectOutcome("CHECK_PARTITION", "opening-census/survey/" + board,
+                new { Board = board, Seed = seed, Compact = compact, Draws = map.PairedDrawCount,
+                    Homes = map.Homelands.ToArray(), Survey = map.SurveyStamp.ToString("X16"),
+                    Scale = map.Scale.PhysicalRevision, Capacity = map.Scale.Profile.Identity,
+                    Rules = RidgeConfig.Standard.Digest, Profile = profile });
+        }
+
+        foreach (var job in paired.Where(job => job.Case.Name.StartsWith("OpeningProfile.", StringComparison.Ordinal)))
+        {
+            var columns = job.Case.Name.Split('.');
+            Must(columns.Length == 3 && columns[2] is ("compact" or "wide"), "Invalid compiled opening profile.");
+            int seed = int.Parse(columns[1], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture);
+            Survey(seed, columns[2] == "compact", job.Key);
+        }
+        // Standard scout membership depends only on the public ordered homes.
+        Survey(613, compact: true, profile: null);
+        Survey(613, compact: false, profile: null);
+        Scenario.ObserveDirectOutcome("CHECK_PARTITION", "opening-census/standard",
+            new { Seeds = DuelChecks.StandardSurveyCount });
     }
     private const int OpeningBatchLimit = 8;
 

@@ -578,6 +578,8 @@ namespace Crossing
                 Scenario.Order(game,seat,new Directive(Maneuver.March,id,p.X,p.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
                 OrderedTravelTicks(game,seat,id,p);
             }
+            using var timing=Scenario.TimedGameplay(game,"walk",casePrefix:"SCALE_OPENING.OpeningDeliveries.");
+            using var scaleTiming=Scenario.TimedGameplay(game,"walk",casePrefix:"SCALE.OpeningDeliveries.");
             int budget=0;
             var step=new int[seats.Length];
             foreach(int seat in seats)
@@ -1069,6 +1071,8 @@ namespace Crossing
                 latestSurveyArrival[lane.seat]=checked(game.Tick+travel);
                 budget=Math.Max(budget,latestSurveyArrival[lane.seat]);
             }
+            using var timing=Scenario.TimedGameplay(game,"journey",casePrefix:"SCALE_OPENING.OpeningDeliveries.");
+            using var scaleTiming=Scenario.TimedGameplay(game,"journey",casePrefix:"SCALE.OpeningDeliveries.");
             foreach(var lane in lanes)
                 if(!crossing || lane.id!=passing) March(lane);
             while(game.Tick<budget)
@@ -1385,6 +1389,13 @@ namespace Crossing
         private static void OpeningDelivery(Duel game,int slot,string label)
         {
             ReadyDeliveryOpening(game);
+            CheckSelectedOpeningLoads(game,slot,label);
+        }
+
+        private static void CheckSelectedOpeningLoads(Duel game,int slot,string label)
+        {
+            using var timing=Scenario.TimedGameplay(game,"delivery",casePrefix:"SCALE_OPENING.OpeningDeliveries.");
+            using var scaleTiming=Scenario.TimedGameplay(game,"delivery",casePrefix:"SCALE.OpeningDeliveries.");
             CheckFirstLoads(game,slot,label);
         }
 
@@ -1694,7 +1705,7 @@ namespace Crossing
                 $"homes={game.View(0).HomePad},{game.View(1).HomePad} survey={map.SurveyStamp:X16} " +
                 $"scale={map.Scale.PhysicalRevision} capacity={map.Scale.Profile.Identity} rules={game.Config.Digest} " +
                 $"source={digest} cursor=0/{readyCursor}");
-            CheckFirstLoads(game,slot,$"{map.Code} draw {draw} worker {slot}");
+            CheckSelectedOpeningLoads(game,slot,$"{map.Code} draw {draw} worker {slot}");
             return game;
         }
 

@@ -4302,6 +4302,11 @@ def verify_direct_outcomes(provider, owners, observations, metric=None):
         selector = DIRECT_CONTROLS[provider]
         require(tuple(owners) == (selector.partition(".")[2],), reason)
         verify_control_members(selector, outcomes, metric)
+    elif provider == "CHECK_PARTITION":
+        # This is a public membership query, never credit for the held games.
+        from checkout_checks import opening_census
+        require(tuple(owners) == ("Checks.CheckOpeningPartition",), reason)
+        return dict(owners=tuple(owners), openingCoverage=opening_census(outcomes))
     elif provider == "DRILL_MANAGED":
         verify_drill_managed(provider, outcomes)
     elif provider == WATCH_PRESSURE:

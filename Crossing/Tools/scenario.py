@@ -1164,7 +1164,7 @@ def checked_opening_pair(rows, data):
     return pair
 
 
-def opening_witness(row, root, role, jobs=None, *, coverage=None):
+def opening_witness(row, root, role, jobs=None, *, coverage=None, fresh=False):
     folder = root / row["key"]
     log = folder / "output.log"
     require_case_log(log)
@@ -1199,7 +1199,11 @@ def opening_witness(row, root, role, jobs=None, *, coverage=None):
             from checkout_checks import verify_opening_partition
             if any(job["suite"] != row["args"][1] for job in opening_jobs):
                 raise ValueError("Wrong opening case owner")
-            proof = verify_opening_partition(None, opening_jobs, folder / "parts", coverage=coverage, combined=marks)
+            # A resumed batch can mix fresh measurements and previously verified tickets.
+            fresh_keys = {job["key"] for job, ticket in zip(jobs, row["tickets"], strict=True)
+                          if job["openings"] and ticket["ticket"] == job["ticket"] and "reused" not in ticket} if fresh else set()
+            proof = verify_opening_partition(None, opening_jobs, folder / "parts", coverage=coverage,
+                                             combined=marks, fresh_keys=fresh_keys)
             return proof["executedPartition"]["controlIdentity"]
         return partitioned_opening_controls(folder, opening_jobs, marks, row["args"][1])
     match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
@@ -1224,13 +1228,13 @@ def partitioned_opening_controls(folder, jobs, combined, suite):
     return controls[0].split()[-1]
 
 
-def independent_openings(row, root, jobs=None, *, coverage=None):
+def independent_openings(row, root, jobs=None, *, coverage=None, fresh=False):
     if row["status"]:
         return
     if row["args"] == ["suite", "SCALE"]:
-        opening_witness(row, root, "standalone", jobs, coverage=coverage)
+        opening_witness(row, root, "standalone", jobs, coverage=coverage, fresh=fresh)
     elif row["args"] == ["suite", "SCALE_OPENING"]:
-        opening_witness(row, root, "verified", jobs, coverage=coverage)
+        opening_witness(row, root, "verified", jobs, coverage=coverage, fresh=fresh)
     elif row["args"] == ["suite", "STANDARD"]:
         from checkout_checks import attach_standard_openings, opening_inventory, record
         if coverage is None:
@@ -1238,12 +1242,12 @@ def independent_openings(row, root, jobs=None, *, coverage=None):
         attach_standard_openings(coverage, root / row["key"] / "output.log")
 
 
-def joined_openings(results, root, pair, families=None, *, coverage=None):
+def joined_openings(results, root, pair, families=None, *, coverage=None, fresh=False):
     """A passing remainder alone never qualifies SCALE, even if it finished first."""
     owner, scale = (results[k] for k in pair)
     families = families or {}
     identity = None if owner["status"] else opening_witness(
-        owner, root, "verified", families.get(pair[0]), coverage=coverage)
+        owner, root, "verified", families.get(pair[0]), coverage=coverage, fresh=fresh)
     if scale["status"]:
         return
     if owner["status"]:
@@ -4575,6 +4579,13 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
     results = {}
     pair = checked_opening_pair(rows, status)
     families = status.get("families", {})
+    opening_coverage = None
+    if status.get("purpose") == "official" and any(
+            job.get("openings") is True and ".OpeningDeliveries." in job["key"]
+            for jobs in families.values() for job in jobs):
+        from checkout_checks import opening_inventory, record
+        opening_coverage = opening_inventory(record(PROJECT / "Tools/checkout_inventory.json"),
+                                             OPENING_SUITES | {"STANDARD"})
     prefix = 0
     reported = set()
 
@@ -4624,11 +4635,12 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
                         if field == "inputs":
                             result["changedDependency"] = changed_case_input(prior[i][field], result[field])
             if not pair:
-                independent_openings(result, receipt.parent, families.get(result["key"]))
+                independent_openings(result, receipt.parent, families.get(result["key"]),
+                                     coverage=opening_coverage, fresh=True)
             if pair and result["key"] in pair:
                 available = {row["key"]: row for row in (*results.values(), result) if row["key"] in pair}
                 if len(available) == 2:
-                    joined_openings(available, receipt.parent, pair, families)
+                    joined_openings(available, receipt.parent, pair, families, coverage=opening_coverage, fresh=True)
                 elif result["key"] == pair[0] and not result["status"]:
                     opening_witness(result, receipt.parent, "verified", families.get(pair[0]))
             results[i] = result
@@ -4663,6 +4675,8 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
                 case_update(result, "awaiting-opening", Path(result["key"]) / "output.log", coverage=coverage)
     if prefix != len(rows) or workload(status["results"]) != status["workload"]:
         raise ValueError("Incomplete batch workload")
+    if opening_coverage is not None and opening_coverage["executedPartition"] is not None:
+        status["openingCoverage"] = opening_coverage
     return status["results"]
 
 

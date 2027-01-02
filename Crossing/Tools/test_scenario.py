@@ -4470,6 +4470,19 @@ class Batches(unittest.TestCase):
                         self.assertEqual(list(parts.iterdir()), [])
         self.assertEqual(observations["serial"], observations["packet"])
 
+    @staticmethod
+    def opening_spec():
+        boards = ("68231W", "68231C", "615W", "615C")
+        # Two distinct homelands give two directed assignments. Keep the
+        # original one-draw fixture below as an impossible survey control.
+        spec = [("68231W", f"delivery.68231W.request-{draw}.slot-{slot}")
+                for draw in range(2) for slot in range(1, 6)]
+        for board in boards:
+            spec.append((board, f"opportunity.{board}.header"))
+            spec.extend((board, f"opportunity.{board}.request-{draw}.{kind}")
+                        for draw in range(2) for kind in ("walk", "journey"))
+        return boards, spec
+
     def test_sharded_opening_witness_matches_each_case_and_the_paired_alias(self):
         names = {key: entry(key) for key in ("SCALE_OPENING", "SCALE")}
         control = "A" * 64
@@ -4480,7 +4493,8 @@ class Batches(unittest.TestCase):
         def run(dll, args, native, *other, env, stdout, fragment, **kwargs):
             key = fragment["key"]
             name = key.split(".", 1)[1]
-            second = name.endswith(".slot-2")
+            second = name.endswith(".request-0.slot-2")
+            header = name.endswith(".header")
             if not fragment["openings"]:
                 stdout.write(f"PASS {name}\n".encode())
             elif mode == "paired-reverse":
@@ -4489,10 +4503,18 @@ class Batches(unittest.TestCase):
                 stdout.write(b"FAILED original opening case\n")
                 return 3
             if fragment["openings"]:
-                slot = 2 if second else 1
-                stdout.write((f"OPENING CASE case:r55/delivery/68231W/request-0/slot-{slot} "
-                              "requested=0 assigned=0\n").encode())
-            if not fragment["openings"] or mode != "no-opening-history" and not (mode.startswith("lost-one") and second):
+                board = fragment["survey"]
+                authority = f'survey={"A" * 16} scale={"B" * 64} capacity=capacity/1/128/64/128/64 rules=1A87CBB6'
+                if header:
+                    stdout.write(f"OPENING SURVEY board={board} draws=2 {authority}\n".encode())
+                else:
+                    predicate = name.removeprefix("OpeningDeliveries.")
+                    draw = predicate.split(".")[2].removeprefix("request-")
+                    identity = "case:r55/" + predicate.replace(".", "/")
+                    stdout.write((f"OPENING CASE {identity} requested={draw} assigned=0 homes=0,30 "
+                                  f'{authority} source={"E" * 64} cursor=0/0\n').encode())
+            if not header and (not fragment["openings"] or mode != "no-opening-history"
+                               and not (mode.startswith("lost-one") and second)):
                 path = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
                 path.mkdir(parents=True)
                 (path / "actual.rcm").write_bytes(key.encode())
@@ -4501,7 +4523,12 @@ class Batches(unittest.TestCase):
                 if mode != "missing-marker" or not second:
                     identity = "B" * 64 if mode == "changed-control" and second else control
                     stdout.write(f"OPENINGS verified {identity}\n".encode())
-                stdout.write(self.timing_marker(key).encode())
+                if not header:
+                    branch = "delivery" if ".delivery." in name else name.rsplit(".", 1)[1]
+                    span = dict(LiveUs=6, LiveTicks=2, HeldSteps=0, ActorRows=6, AcceptedOrders=2, RejectedOrders=1)
+                    marker = dict(Schema=1, CaseId=key, Name=branch, **span)
+                    stdout.write(self.timing_marker(key, SpanCount=1, **span).encode())
+                    stdout.write(("SCENARIO_SPAN " + json.dumps(marker) + "\n").encode())
             elif mode == "borrowed-marker":
                 stdout.write(f"OPENINGS verified {control}\n".encode())
             elif not mode.endswith("standalone"):
@@ -4527,14 +4554,13 @@ class Batches(unittest.TestCase):
                     rows, families, items = [], {}, []
                     for suite in selectors:
                         row = dict(key=suite, args=["suite", suite], inputs={})
-                        cases = [("ScaleOpenings", False, "D")] if suite == "SCALE" else []
+                        cases = [(None, "ScaleOpenings")] if suite == "SCALE" else []
                         if suite == "SCALE_OPENING" or not paired:
-                            cases += [(f"OpeningDeliveries.delivery.68231W.request-0.slot-{i}", True, letter)
-                                      for i, letter in enumerate("AB", 1)]
-                        jobs = [dict(key=f"{suite}.{key}", suite=suite, openings=opening, resource="managed",
-                                     survey="68231W" if opening else None,
-                                     ticket=letter * 64, command=["--suite-jobs", suite], timing=opening)
-                                for key, opening, letter in cases]
+                            cases.extend((board, "OpeningDeliveries." + name) for board, name in self.opening_spec()[1])
+                        jobs = [dict(key=f"{suite}.{key}", suite=suite, openings=board is not None,
+                                     resource="managed", survey=board, ticket=f"{index:064X}",
+                                     command=["--suite-jobs", suite], timing=board is not None and not key.endswith(".header"))
+                                for index, (board, key) in enumerate(cases, 1)]
                         families[suite] = jobs
                         rows.append(row)
                         items.append((None, row, out, opts, names, {}, row["args"], jobs))
@@ -4560,6 +4586,7 @@ class Batches(unittest.TestCase):
                         self.assertNotIn("openings", results[0])
                     else:
                         self.assertEqual([row["status"] for row in results], [0] * len(rows))
+                        self.assertEqual(len(state["openingCoverage"]["freshTimings"]), 26)
                         if paired:
                             self.assertEqual(results[0]["openings"]["controls"], control)
 
@@ -4716,16 +4743,7 @@ class Batches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "opening pair"):
             scenario.reference(receipt, target)
         suite = "SCALE_OPENING"
-        boards = ("68231W", "68231C", "615W", "615C")
-        # Two distinct homelands give two directed assignments. Keep the
-        # original one-draw fixture below as an impossible survey control.
-        spec = [("68231W", f"delivery.68231W.request-{draw}.slot-{slot}")
-                for draw in range(2) for slot in range(1, 6)]
-        for board in boards:
-            spec.append((board, f"opportunity.{board}.header"))
-            spec.extend((board, f"opportunity.{board}.request-{draw}.{kind}")
-                        for draw in range(2) for kind in ("walk", "journey"))
-
+        boards, spec = self.opening_spec()
         def ticket(board, name, ordinal):
             return dict(key=f"{suite}.OpeningDeliveries.{name}", suite=suite, openings=True,
                         resource="managed", survey=board, ticket=f"{ordinal:064X}", command=["--suite-jobs", suite])
@@ -4734,7 +4752,7 @@ class Batches(unittest.TestCase):
         self.assertEqual(len(due), 30)
         authority = f'survey={"A" * 16} scale={"B" * 64} capacity=capacity/1/128/64/128/64 rules=1A87CBB6'
 
-        def assembled(jobs, missing=None, additional_draw_board=None, base_draws=2):
+        def assembled(jobs, missing=None, additional_draw_board=None, base_draws=2, *, with_timing=False):
             # Reseal internally consistent receipt evidence. Losing a case,
             # or both its declaration and history, must still refuse reuse.
             partition = Path(tempfile.mkdtemp(prefix="partitioned-", dir=self.root))
@@ -4762,6 +4780,13 @@ class Batches(unittest.TestCase):
                     if key != missing:
                         history.write_bytes(identity.encode())
                         payload += f"RECORDED {name} 1 verified, 0 staged\n"
+                if with_timing and key.endswith(".68231W.request-0.walk"):
+                    span = dict(LiveUs=100_000, LiveTicks=24, HeldSteps=0, ActorRows=480,
+                                AcceptedOrders=2, RejectedOrders=0)
+                    timing = dict(Schema=2, CaseId=key, Passed=True, Complete=True, Reason=None,
+                                  SpanCount=1, SetupTicks=0, WallUs=100_000, SetupUs=0, VerifyUs=0, **span)
+                    payload += "SCENARIO_TIMING " + json.dumps(timing) + "\n"
+                    payload += "SCENARIO_SPAN " + json.dumps(dict(Schema=1, CaseId=key, Name="walk", **span)) + "\n"
                 log.write_text(payload + f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {case_ticket}\n")
                 evidence, _, _ = scenario.case_log(log)
                 completed[case_ticket] = dict(row, **evidence, native=False, status=0,
@@ -4784,7 +4809,29 @@ class Batches(unittest.TestCase):
             seal(*paired, openingPair=list(pair))
             with self.assertRaisesRegex(ValueError, "missing the compiled Stage case partition"):
                 scenario.stage_openings(receipt, dll, current)
-            complete = assembled(due)
+            complete = assembled(due, with_timing=True)
+            row = {field: complete[field] for field in ("key", "args", "inputs")}
+            status = dict(purpose="official", jobs=1, families={row["key"]: due}, workload=scenario.workload([row]))
+
+            def return_current(items, width):
+                self.assertEqual(list(items), [(row["key"], None)])
+                self.assertEqual(width, 1)
+                yield 0, scenario.CaseCompletion(0, False, complete)
+
+            scenario.execute([None], [row], status, self.root / "current-opening.json", None,
+                             time.monotonic(), native_cases=set(), schedule=return_current)
+            self.assertEqual(status["openingCoverage"]["freshTimings"], {
+                "case:r55/opportunity/68231W/request-0/walk": dict(setupTicks=0, liveTicks=24, liveUs=100_000)})
+            # Retaining the same completed ticket is legitimate; it earns no fresh speed credit.
+            reused = next(ticket for job, ticket in zip(due, complete["tickets"], strict=True)
+                          if job["key"].endswith(".68231W.request-0.walk"))
+            reused["reused"] = "prior"
+            try:
+                scenario.execute([None], [row], status, self.root / "resumed-opening.json", None,
+                                 time.monotonic(), native_cases=set(), schedule=return_current)
+                self.assertNotIn("freshTimings", status["openingCoverage"])
+            finally:
+                del reused["reused"]
             with self.assertRaisesRegex(ValueError, "Missing or invalid verified opening evidence"):
                 scenario.opening_witness(dict(complete, pass_lines=complete["pass_lines"] + 1),
                                          self.root, "verified", due)
@@ -4795,6 +4842,7 @@ class Batches(unittest.TestCase):
             selected = checkout.opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
             self.assertEqual(scenario.reference(receipt, target, opening_coverage=selected)[1], [complete])
             self.assertEqual(selected["executedPartition"]["controlIdentity"], control)
+            self.assertNotIn("freshTimings", selected)
             self.assertEqual(len(selected["membership"]["instances"]), len(due) + 8)
             self.assertFalse(selected["allDueResolved"])
             bad = checkout.opening_inventory(catalogue, scenario.OPENING_SUITES | {"STANDARD"})
