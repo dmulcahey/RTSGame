@@ -3237,6 +3237,11 @@ class CaseCompletion(NamedTuple):
     row: dict
 
 
+class CaseEvidenceRejection(NamedTuple):
+    key: str
+    reason: str
+
+
 class OpeningCompletion(NamedTuple):
     status: int
     cases: tuple
@@ -3303,7 +3308,7 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
     if first_failure is not None:
         data["firstFailure"] = first_failure
     for key in ("changedDependency", "lastKnown", "primaryFailure", "diagnosticCase", "hostEvidenceInvalid",
-                "slotWaitExpired"):
+                "slotWaitExpired", "caseEvidenceRejection"):
         if key in row:
             data[key] = row[key]
     if (data.get("lastKnown") is not None and evidence is not None and Path(evidence).name == "output.log"
@@ -3413,10 +3418,11 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
             code = 1
             stream.write(f"\nERROR {exc}\n".encode())
     return finish_case(row, folder, args, native, fragment, code, started, timing,
-                       wall_timeout=wall_timeout, wait_expired=wait_expired)
+                       wall_timeout=wall_timeout, wait_expired=wait_expired, local=purpose == "local")
 
 
-def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False, wait_expired=None):
+def finish_case(row, folder, args, native, fragment, code, started, timing, *, wall_timeout=False,
+                wait_expired=None, local=False):
     if wait_expired is not None:
         expected_resource = fragment.get("resource") if isinstance(fragment, dict) else "native" if fragment is None else None
         if (expected_resource is None
@@ -3427,7 +3433,21 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     hosts = []
     claims = {}
     suite = args[1] if not code and not fragment and args[0] == "suite" else None
-    evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code)
+    try:
+        evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code)
+    except ValueError as error:
+        if not local or type(code) is not int or code or wall_timeout or wait_expired is not None:
+            raise
+        require_case_log(log)
+        # The process returned normally, but its output did not qualify.
+        # Leave the raw evidence intact, without creating a case verdict.
+        key = fragment["key"] if fragment else row["key"]
+        reason = str(error)[:320] or "Invalid case log evidence"
+        diagnostic = dict(row, status=1, seconds=time.monotonic()-started,
+                          caseEvidenceRejection=dict(source="case-log", reason=reason),
+                          lastKnown=last_case_state(folder / "records"))
+        case_update(diagnostic, "evidence-rejected", case_folder(Path(), row, fragment) / "output.log", case=key)
+        return CaseEvidenceRejection(key, reason)
     if wait_expired is not None and (evidence["pass_lines"] or evidence["recorded"] or "caseMetrics" in evidence):
         raise ValueError("Unexpected execution evidence for slot wait expiry")
     if not code and not fragment:
@@ -3621,7 +3641,8 @@ def submit(item):
     folder = case_folder(out, row, *parts)
     folder.mkdir(mode=0o700)
     completion = run_case(dll, row, folder, opts, names, runtime, command, *parts)
-    completion.row["output"] = str(folder / "output.log")
+    if isinstance(completion, CaseCompletion):
+        completion.row["output"] = str(folder / "output.log")
     return completion
 
 
@@ -3984,10 +4005,33 @@ def opening_packets(jobs, opts):
             yield dict(packet[0], members=packet) if len(packet) > 1 else packet[0]
 
 
+def drain_case_evidence(completed, cases):
+    """Keep unverifiable logs out of receipts while their siblings finish."""
+    expected, seen, rejected = dict(cases), set(), {}
+    for index, completion in completed:
+        if isinstance(completion, CaseEvidenceRejection):
+            if type(index) is not int or index not in expected or index in seen:
+                raise ValueError("Duplicate or substituted case evidence rejection")
+            item = expected[index]
+            key = item[-1]["key"] if len(item) == 8 else item[1]["key"]
+            if completion.key != key:
+                raise ValueError("Substituted case evidence rejection")
+            rejected[index] = f"{key}: {completion.reason}"
+        else:
+            if type(index) is int and index in rejected:
+                raise ValueError("Unexpected completion after case evidence rejection")
+            yield index, completion
+        if type(index) is int:
+            seen.add(index)
+    if rejected:
+        raise UnfinishedFamily("Unsealed case evidence: " + "; ".join(rejected.values()))
+
+
 def run_families(cases, schedule, *, restore=None, checkpoint=None):
     """Use one submission budget across suites, without a nested process pool."""
     if not any(isinstance(item, tuple) and len(item) == 8 for _, item in cases):
-        yield from schedule(cases)
+        with completion_stream(schedule(cases)) as completed:
+            yield from drain_case_evidence(completed, cases)
         return
     pending, owners, seen, restored = [], {}, set(), []
     serial = False
@@ -4022,8 +4066,9 @@ def run_families(cases, schedule, *, restore=None, checkpoint=None):
     if not serial:
         pending = interleave(pending, lambda p: p[1][-1] if p[0] in owners else {"suite": None})
     failed = []
-    with completion_stream(schedule([(i, item) for i, (_, item) in enumerate(pending)])) as completed:
-        yield from settle_families(completed, pending, owners, seen, failed, checkpoint)
+    ready = [(i, item) for i, (_, item) in enumerate(pending)]
+    with completion_stream(schedule(ready)) as completed:
+        yield from settle_families(drain_case_evidence(completed, ready), pending, owners, seen, failed, checkpoint)
     unfinished = sum(len(jobs) - len(done) for _, jobs, done, _ in owners.values())
     unfinished += sum(i not in seen and position not in owners for i, (position, _) in enumerate(pending))
     if unfinished:
@@ -4096,6 +4141,10 @@ def stop_submissions(result, *, official=False):
         if not official or type(result.status) is not int:
             raise ValueError("Unexpected opening packet completion")
         return result.status != 0  # Settle the proved prefix before reporting an interruption.
+    if isinstance(result, CaseEvidenceRejection):
+        if official:
+            raise ValueError("Unexpected official case evidence rejection")
+        return False
     if type(result) is int:  # Independent check provider exit.
         code = result if official else 0
     else:

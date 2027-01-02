@@ -3024,6 +3024,65 @@ class Batches(unittest.TestCase):
         self.assertEqual(completed, ["M.running", "M.pending"])
         self.assertIn("exceeded 1s wall bound", (self.root / "M/parts/M.slow/output.log").read_text())
 
+    def test_local_rejected_evidence_drains_and_keeps_only_verified_siblings(self):
+        suite = "RIDGE_ROLES"
+        invalid = suite + ".DuelChecks.BridgeNavigationPaid0"
+        row = dict(key=suite, args=["suite", suite], inputs={})
+        names = {suite: entry(suite)}
+        opts = Namespace(purpose="local", wait=0, timeout=1, jobs=2)
+        jobs = [dict(key=key, ticket=f"{i:064X}", suite=suite,
+                     command=["--suite-jobs", suite], resource="native", openings=False)
+                for i, key in enumerate((invalid, suite + ".Running", suite + ".Pending"), 1)]
+        item = (None, row, self.root, opts, names, {}, row["args"], jobs)
+        accepted = []
+
+        def command(_dll, _args, _native, *_limits, stdout, fragment, **_kwargs):
+            key, ticket = fragment["key"], fragment["ticket"]
+            if key == invalid:
+                observation = dict(Schema=1, CaseId=key, Name="bridge-navigation-paid",
+                                   Facts=dict(Seat=0, Span=6, Opening="Found", Collapsed="Incomplete",
+                                              Restored="Found", AuthorizedOpening="Found",
+                                              AuthorizedCollapsed="Unreachable", AuthorizedRestored="Found"))
+                stdout.write(("SCENARIO_OBSERVATION " + json.dumps(observation) + "\n").encode())
+                stdout.write(self.timing_marker(key).encode())
+            stdout.write(f"PASS {key}\nFAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {ticket}\n".encode())
+            return 0
+
+        def workers(worker, take, width):
+            self.assertEqual(width, 2)
+            rejected, running = take(), take()
+            yield 0, worker(rejected)
+            self.assertEqual(running[-1], jobs[1])
+            pending = take()
+            self.assertEqual(pending[-1], jobs[2])
+            yield 1, worker(running)
+            yield 2, worker(pending)
+            self.assertIsNone(take())
+
+        def checkpoint(_base, job, result):
+            scenario.family_log(Path(result["output"]), job, 0, result["log"])
+            accepted.append(job["key"])
+
+        with patch.object(scenario, "invoke", command), \
+                patch.object(scenario.submissions, "completed", workers), patch("builtins.print") as printed:
+            with self.assertRaisesRegex(scenario.UnfinishedFamily, f"Unsealed case evidence: {invalid}"):
+                list(scenario.run_families([(0, item)], lambda due: scenario.direct_cases(due, 2),
+                                           checkpoint=checkpoint))
+        event, = [e for e in status_events(printed) if e["state"] == "evidence-rejected"]
+        self.assertEqual((event["case"], event["status"], event["caseEvidenceRejection"]["source"]),
+                         (invalid, 1, "case-log"))
+        self.assertIn("Invalid Collapsed observation", event["caseEvidenceRejection"]["reason"])
+        self.assertNotIn("assertionsObserved", event)
+        self.assertEqual(accepted, [j["key"] for j in jobs[1:]])
+        self.assertFalse((self.root / suite / "output.log").exists())
+        path = self.root / suite / "parts" / invalid / "output.log"
+        self.assertIn(f"STAGE verified {invalid}", path.read_text())
+        with self.assertRaisesRegex(ValueError, "Invalid Collapsed observation"):
+            scenario.family_log(path, jobs[0], 0, scenario.digest(path))
+        for status, local in ((0, False), (-9, True)):
+            with self.assertRaisesRegex(ValueError, "Invalid Collapsed observation"):
+                scenario.finish_case(row, path.parent, row["args"], False, jobs[0], status, 0, {}, local=local)
+
     def test_local_sensor_timeout_cannot_settle_an_owned_case(self):
         row = dict(key="M", args=["suite", "M"])
         job = dict(key="M.move", suite="M", ticket="A" * 64, command=["--suite-jobs", "M"],
@@ -3314,6 +3373,8 @@ class Batches(unittest.TestCase):
             if key == "M.A" and mode in ("live-author-removed", "live-author-unrelated"):
                 write_author_routes(include_a=mode != "live-author-removed",
                                     unrelated=mode == "live-author-unrelated")
+            if mode == "evidence-rejected" and key == "M.B":
+                stdout.write(b"SCENARIO_OBSERVATION {}\n")
             if mode.startswith("failed") and key == "M.B":
                 stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
                 return 3
@@ -3417,7 +3478,8 @@ class Batches(unittest.TestCase):
                                          ("failed-input", "resume-input", ["M.A", "M.B"]),
                                          ("failed-author-removed", "resume-author-removed", ["M.A", "M.B"]),
                                          ("failed-author-unrelated", "resume-author-unrelated", ["M.B"]),
-                                         ("lost", "resume-lost", ["M.B", "M.C"])):
+                                         ("lost", "resume-lost", ["M.B", "M.C"]),
+                                         ("evidence-rejected", "resume-evidence-rejected", ["M.B"])):
             with self.subTest(initial=initial):
                 receipt = self.root / initial / "receipt.json"
                 if initial == "lost":
@@ -3425,6 +3487,18 @@ class Batches(unittest.TestCase):
                         batch(initial)
                     self.assertEqual(cleaned[-1], "lost")
                     self.assertEqual(runner.read(receipt)["results"], [])
+                    self.assertTrue((receipt.parent / "retry.sha256").is_file())
+                    self.assertFalse((receipt.parent / "receipt.sha256").exists())
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        scenario.reference(receipt, target)
+                elif initial == "evidence-rejected":
+                    with self.assertRaisesRegex(scenario.UnfinishedFamily, "M.B: Invalid scenario observation"):
+                        batch(initial)
+                    self.assertEqual(invoked, ["M.A", "M.B", "M.C"])
+                    pending = runner.read(receipt)
+                    self.assertFalse(pending["complete"])
+                    self.assertEqual(pending["results"], [])
+                    self.assertEqual(set(pending["familyProgress"]["M"]), {jobs[0]["ticket"], jobs[2]["ticket"]})
                     self.assertTrue((receipt.parent / "retry.sha256").is_file())
                     self.assertFalse((receipt.parent / "receipt.sha256").exists())
                     with self.assertRaisesRegex(ValueError, "Incomplete"):
