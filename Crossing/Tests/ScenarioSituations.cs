@@ -316,6 +316,7 @@ namespace Crossing
             // constructions, never regenerated from its public seed.
             internal static void Check()
             {
+                const string caseId = "SCENARIOS.Scenario.SituationChecks";
                 static void Require(bool ok, string failure)
                 {
                     if (!ok) throw Assertion(failure, null);
@@ -542,6 +543,12 @@ namespace Crossing
                     replacement.View(0).Stock == revised.StartAlloy - paid.Alloy &&
                     first.Stock != replacement.View(0).Stock && state.SequenceEqual(original.Restore(original.Key).SaveState()),
                     "A rule edit must rebuild from the recipe without mutating the earlier cut.");
+                ObserveOutcome("paid-worker-fork-cancel-and-step", new
+                {
+                    CutTick = restoredLive.Tick, CutCursor = capturedInput.Applied, ContinuedTick = continued.EndTick,
+                    ContinuedCursor = continuedEnd.Applied, CancelledQueue = Home(a).QueueTicks,
+                    AdvancedQueue = Home(b).QueueTicks, RecipeBuilds = builds
+                }, caseId);
 
                 // A legal Admin sight change leaves both seats a remembered
                 // building. No fake contacts, job bytes or reservation writes.
@@ -616,6 +623,11 @@ namespace Crossing
                 natural.Step();
                 Require(Home(advance).QueueTicks == ticket.Duration - 1 && advance.Tick == refund.Tick + 1 &&
                     advance.SaveState().SequenceEqual(natural.SaveState()), "Authored work diverged on the next tick.");
+                ObserveOutcome("authored-gather-commission-and-refund", new
+                {
+                    Tick = advance.Tick, RefundTick = refund.Tick, NaturalStaged = natural.StagedSource,
+                    AuthoredStaged = advance.StagedSource, PaidTicket = ticket.Id, RebookedTicket = Home(refund).Jobs.Single().Id
+                }, caseId);
                 // One simultaneous host drawing. Its two allied seats can
                 // see and direct one another, never the hostile third seat.
                 var trio = MatchFixtures.Create(3, teamSize:2, sight:true, control:true);
@@ -701,6 +713,11 @@ namespace Crossing
                 Require(authoredCount == 1 && warm.Tick == 1 && branch.Tick == 2 &&
                     branch.SaveState().SequenceEqual(trio.SaveState()) && warm.View(1).ControlMask == 3,
                     "Warm roster reuse rebuilt the prefix or retained mutable branch state.");
+                ObserveOutcome("three-seat-grant-and-step", new
+                {
+                    Seats = branch.SeatCount, Tick = branch.Tick, ForkTick = warm.Tick, Builds = authoredCount,
+                    AllyControl = warm.View(1).ControlMask, ThirdControl = third.ControlMask
+                }, caseId);
                 Console.WriteLine("PASS situation exact private host, roster, ordered permissions and warm three-seat isolation");
                 Console.WriteLine("PASS situation paid timer, reservation, owner, knowledge, isolated cancellation, stale refusal, regeneration and origin");
             }

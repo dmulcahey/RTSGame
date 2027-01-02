@@ -2509,8 +2509,16 @@ def observed_controls():
                                                 Emitter=int, Guard=int, Target=int, **ticks)
     supply = {f"depot-loss/seat-{seat}": dict(Seat=seat, Depot=int, Receiver=int, Worker=int, Heavy=int, **ticks)
               for seat in (0, 1)}
+    situations = {
+        "paid-worker-fork-cancel-and-step": dict(CutTick=1, CutCursor=3, ContinuedTick=2, ContinuedCursor=5,
+                                                CancelledQueue=0, AdvancedQueue=positive_int, RecipeBuilds=2),
+        "authored-gather-commission-and-refund": dict(Tick=2, RefundTick=1, NaturalStaged=False, AuthoredStaged=True,
+                                                    PaidTicket=positive_int, RebookedTicket=positive_int),
+        "three-seat-grant-and-step": dict(Seats=3, Tick=2, ForkTick=1, Builds=1, AllyControl=3, ThirdControl=4),
+    }
     return {CONTROLLER: crew, PUBLICATION: publication, WOODLAND: woodland, DETECTOR: detector, BROKEN_SUPPLY: supply,
-            FRONTIER_ROUTES: frontier, SPATIAL_CASE: spatial, OUTPOST_CASE: outpost}
+            FRONTIER_ROUTES: frontier, SPATIAL_CASE: spatial, OUTPOST_CASE: outpost,
+            "SCENARIOS.Scenario.SituationChecks": situations}
 
 
 ADMIN_TICKET = "ESTUARY.DuelChecks.RidgeAdminV2"
@@ -3030,6 +3038,9 @@ def verify_control_members(selector, observations, metric):
         require(row["SealedTick"] + 1 == row["BeforeTick"]
                 and row["BeforeTick"] + 1 == row["EndTick"] == row["SavedTick"],
                 "Wrong post-detach progression or position save")
+    elif selector == "SCENARIOS.Scenario.SituationChecks":
+        authored = rows[1]
+        require(authored["PaidTicket"] != authored["RebookedTicket"], "Rebooked the cancelled situation ticket")
     elif selector == "SCENARIOS.DuelChecks.MatchProfileChecks":
         require(rows[2]["Total"] == rows[2]["Held"] + 1, "Wrong pending step cursor")
     elif selector == "RIDGE_SCENARIOS.DuelChecks.ShelterChecks":

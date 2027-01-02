@@ -1574,7 +1574,7 @@ class Dispatch(unittest.TestCase):
         focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
         supplemental = reviewed["supplemental"]
         self.assertEqual((supplemental["reviewed"], supplemental["exactSelectorAndPredicates"],
-                          supplemental["unboundChildren"]), (17, 14, 3))
+                          supplemental["unboundChildren"]), (17, 14, 0))
         self.assertTrue(supplemental["executionOnly"])
         self.assertNotIn("timingCoverage", supplemental)
         canonical = {row["predicate"]: row for row in reviewed["caseBindings"]
@@ -2215,7 +2215,6 @@ class Dispatch(unittest.TestCase):
         routes = coverage["routes"]
         portable = set(catalogue["scope"]["portable"])
         admission = checkout.portable_gameplay_outcomes(review, portable)
-        self.assertTrue(any(state == "unsupported" for state in admission.values()))
         self.check_portable_gameplay_outcomes(portable)
         original = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
         self.assertEqual({root for root, row in routes.items() if row["original"]}, original)
@@ -2227,7 +2226,28 @@ class Dispatch(unittest.TestCase):
         self.assertEqual({row["predicate"] for row in review["supplemental"]["caseBindings"] if row["root"] == situation},
                          set(checkout.SITUATION_CONTROL_CASES))
         self.assertEqual({name: admission[situation, name] for name in checkout.SITUATION_CONTROL_CASES},
-                         dict.fromkeys(checkout.SITUATION_CONTROL_CASES, "unsupported"))
+                         dict.fromkeys(checkout.SITUATION_CONTROL_CASES, "not-selected"))
+        selector = "SCENARIOS.Scenario.SituationChecks"
+        names = checkout.SITUATION_CONTROL_CASES
+        observations = list(zip(names, (
+            dict(CutTick=1, CutCursor=3, ContinuedTick=2, ContinuedCursor=5,
+                 CancelledQueue=0, AdvancedQueue=149, RecipeBuilds=2),
+            dict(Tick=2, RefundTick=1, NaturalStaged=False, AuthoredStaged=True, PaidTicket=101, RebookedTicket=102),
+            dict(Seats=3, Tick=2, ForkTick=1, Builds=1, AllyControl=3, ThirdControl=4),
+        ), strict=True))
+        log = self.folder / "situations.log"
+        claims = {}
+        self.write_probe(log, selector, observations)
+        checkout.scenario.case_log(log, claims=claims)
+        self.assertEqual(claims, {selector: dict(children=list(names))})
+        self.write_probe(log, selector, observations, prose="Changed diagnostic wording\n")
+        checkout.scenario.case_log(log, claims=claims)
+        self.assertEqual(claims, {selector: dict(children=list(names))})
+        swapped = [(names[0], observations[1][1]), (names[1], observations[0][1]), observations[2]]
+        for bad in (observations[1:], observations[::-1], swapped):
+            self.write_probe(log, selector, bad, prose="PASS generic prose\n")
+            with self.assertRaises(ValueError):
+                checkout.scenario.case_log(log, claims={})
         substitute = deepcopy(catalogue)
         _, _, controls = next(row for row in substitute["reviewedGameplayDue"]["unbound"] if row[0] == situation)
         controls[0] = "substituted-original"
