@@ -825,6 +825,9 @@ def interval_orders(selector, name):
         return (8 if name.endswith("/return") else 5), 3
     if selector == DOCK_ORDERS and name not in DOCK_AT_READY:
         return (8, 1) if name.startswith("dock/occupied-") else (15, 8)
+    if selector == REACH_COMMAND_SERVICE:
+        # The planner may issue additional orders while responding to the gun.
+        return positive_int, nonnegative_int
     if selector == GUARD_SCREEN_CASE:
         # Two escort/stance pairs and the attack. ArmedOnly also retargets.
         # The two volleys include the live changes to the rules.
@@ -1259,6 +1262,11 @@ def verify_reach_command(selector, observations, result):
             verify_reach_service_courier(name, seat, row)
         else:
             verify_reach_service_recovery(name, seat, mode, row)
+    if selector == REACH_COMMAND_SERVICE:
+        # Found, take one hit, then rebuild. The courier takes two physical trips.
+        verify_branch_intervals(selector, result, [
+            (name, row["Tick"] if name.endswith("/commissioned-courier-8-and-2") else 30 + 1 + 30)
+            for name, row in observations])
     return {"children": list(children)}
 
 
@@ -1310,9 +1318,9 @@ def verify_reach_service_recovery(name, seat, faction, row):
 
 
 def verify_reach_service_courier(name, seat, row):
-    verify_probe_facts(row, name, Seat=seat, Worker=positive_int, InitialRack=10, Trips=list,
+    verify_probe_facts(row, name, Seat=seat, Worker=positive_int, InitialRack=10, Trips=list, Tick=positive_int,
                        Stock=10, Delivered=10, Rack=0, Builder=0)
-    require(len(row["Trips"]) == 2, f"Missing or repeated courier trip for {name}")
+    require(row["Tick"] > 30 and len(row["Trips"]) == 2, f"Missing or repeated courier trip for {name}")
     for trip, cargo, before in zip(row["Trips"], (8, 2), (0, 8), strict=True):
         verify_probe_facts(trip, name, Cargo=cargo, Stock=before, Delivered=before, Builder=row["Worker"],
                            Rack=10-before-cargo, AfterStock=before+cargo, AfterDelivered=before+cargo)

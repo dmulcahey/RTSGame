@@ -471,12 +471,12 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(len(omitted), 11)
             self.assertTrue(omitted <= clocks)
             clocks -= omitted
-            self.assertEqual(len(clocks), 971)
+            self.assertEqual(len(clocks), 977)
             totals = reviewed["timingCoverage"]
             self.assertEqual(totals["executionScope"], "ordinary")
             self.assertEqual(totals["opening"]["standardEconomy"], "official-held")
             self.assertEqual(totals["nonSuite"]["held"], 10)
-            self.assertEqual(totals["timingRoutes"], dict(individual=696, ownedSpans=273, bundles=2))
+            self.assertEqual(totals["timingRoutes"], dict(individual=696, ownedSpans=279, bundles=2))
             self.assertEqual((totals["allDue"], totals["strictMajorityRequired"],
                               totals["independentlyAttributable"]), (1788, 895, len(clocks)))
             self.assertEqual(earned(), clocks)
@@ -497,7 +497,8 @@ class Dispatch(unittest.TestCase):
             self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 895)
             self.assertIs(reviewed["timingCoverage"]["strictMajorityVerified"], True)
 
-            for selector in (checkout.BEACH_CONVOY, checkout.FREIGHT_TICKET, checkout.GUARD_SCREEN_CASE):
+            for selector in (checkout.BEACH_CONVOY, checkout.FREIGHT_TICKET, checkout.GUARD_SCREEN_CASE,
+                             checkout.REACH_COMMAND_SERVICE):
                 live = dispatch[selector.split(".", 1)[0]]["cases"][selector]
                 names = live["verifiedChildren"]
                 live["verifiedChildren"] = names[:-1]
@@ -750,13 +751,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1303, 35), (emitted, 1337, 0)):
+        for state, exact, unbound in ((original, 1309, 35), (emitted, 1343, 0)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1724, 1142, 582))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 387 if state is emitted else 386)
+            self.assertEqual(report["coupledAssertionBindings"], 381 if state is emitted else 380)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -777,7 +778,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1303 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1309 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -825,14 +826,20 @@ class Dispatch(unittest.TestCase):
             run = dict(status="passed", verifiedChildren=children)
             sample = deepcopy(reviewed)
             execution = {provider: dict(cases={ticket: run})}
+            selected = [c for c in sample["caseBindings"] if c["selector"] == ticket]
+            checkout.bind_case_execution(selected, set(), execution)
             checkout.account_gameplay_timing(sample, execution)
             passed = [r for r in sample["caseBindings"] if r["execution"] == "passed"]
             self.assertEqual({r["predicate"] for r in passed}, set(children))
-            self.assertTrue(all(r["timing"] == dict(disposition="coupled-assertion", selector=ticket)
-                                for r in passed))
+            if ticket in checkout.WORLD_INTERVALS:
+                self.assertTrue(all(r["selector"] == ticket and r["timing"]["disposition"] == "missing-timing"
+                                    for r in passed))
+            else:
+                self.assertTrue(all(r["timing"] == dict(disposition="coupled-assertion", selector=ticket)
+                                    for r in passed))
             for invalid in (None, children[:-1], children + children[:1], children[:-1] + ["Unknown"]):
                 run["verifiedChildren"] = invalid
-                with self.assertRaisesRegex(ValueError, "verified child observations"):
+                with self.assertRaisesRegex(ValueError, "verified (child|world) observations"):
                     checkout.account_gameplay_timing(deepcopy(reviewed), execution)
         case = leaves["case:public/RIDGE_ROLES/DuelChecks.RaidRecovery", "RaidBank/FarShore/seat-0"]
         self.assertEqual(case["selector"], "RIDGE_ROLES.DuelChecks.RaidRecovery")

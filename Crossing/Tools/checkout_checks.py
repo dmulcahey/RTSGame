@@ -35,7 +35,7 @@ from feature_evidence import (FOCUS_OPENING_ASSERTIONS, SELECTED_CROSSING, CROSS
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, BEACH_CONVOY, FREIGHT_TICKET, CARRYING_ROOT,
-                              DOCK_ORDERS, DOCK_AT_READY, GUARD_SCREEN_CASE, interval_orders,
+                              DOCK_ORDERS, DOCK_AT_READY, GUARD_SCREEN_CASE, REACH_COMMAND_SERVICE, interval_orders,
                               FOCUS_SUPPLY_SPANS, FOCUS_SUPPLY_COUPLED, FOCUS_SUPPLY_SHORT,
                               FOCUS_ENGINEERING_SPANS, FOCUS_ENGINEERING_COUPLED, FOCUS_COLLAPSE,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
@@ -432,7 +432,7 @@ for _selector, _names in CONTROL_COUPLED.items():
 WORLD_INTERVALS = {
     selector: {(root, name): (name,) for name in names if name not in DOCK_AT_READY}
     for root, probes in COUPLED_PROBES.items() for selector, names in probes.items()
-    if selector in (BEACH_CONVOY, FREIGHT_TICKET, DOCK_ORDERS, GUARD_SCREEN_CASE)
+    if selector in (BEACH_CONVOY, FREIGHT_TICKET, DOCK_ORDERS, GUARD_SCREEN_CASE, REACH_COMMAND_SERVICE)
 }
 
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
@@ -2221,6 +2221,12 @@ def verify_partition_transitions(selector, owners, by_name):
     if selector in WORLD_INTERVALS:
         workspace.require(owners == WORLD_INTERVALS[selector], f"Changed world interval ownership for {selector}")
         for name, span in by_name.items():
+            if selector == REACH_COMMAND_SERVICE:
+                courier = name.endswith("/commissioned-courier-8-and-2")
+                require_span(span, minimum=31, ticks=None if courier else 61)
+                workspace.require(span["ActorRows"] > 0 and span["AcceptedOrders"] > 0,
+                                  f"Missing live service work for {name}")
+                continue
             accepted, rejected = interval_orders(selector, name)
             minimum = {BEACH_CONVOY: 31, FREIGHT_TICKET: 60}.get(selector, 1)
             require_span(span, minimum=minimum, accepted=accepted, rejected=rejected)

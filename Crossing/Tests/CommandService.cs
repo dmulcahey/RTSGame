@@ -34,6 +34,8 @@ namespace Crossing
                         (GridField("startAlloy"),100),(GridField("startingWorkers"),1),
                         (GridField("Worker.alloy"),30),(GridField("worksRecovery"),65));
                     var d=Fresh(faction,cfg);
+                    string outcome=$"CommandService/seat-{seat}/{faction}";
+                    using var gameplay=Scenario.TimedGameplay(d,outcome,casePrefix:"REACH.DuelChecks.CommandService");
                     int actor=Own(d,seat,Hull.Worker).Id;
                     Order(d,seat,Maneuver.Found,0,1);
                     Advance(d,30);
@@ -110,7 +112,7 @@ namespace Crossing
                     var after=ShelterPacket(d,seat);
                     Require(after.HomeWorks.Online && after.HomeWorks.Rack==site.Rack && after.Stock==5 &&
                         after.HomeWorks.Health==50 && after.HomeWorks.Builder==0,"Recovery did not settle once");
-                    Scenario.ObserveOutcome($"CommandService/seat-{seat}/{faction}",new
+                    Scenario.ObserveOutcome(outcome,new
                     {
                         Seat=seat, Faction=faction.ToString(), DefaultPhase=defaultWorks.Phase.ToString(),
                         DefaultIndependent=defaultWorks.Independent, DefaultQuote=defaultWorks.Quote,
@@ -132,6 +134,8 @@ namespace Crossing
                     (GridField("alloyLoad"),8),
                     (GridField("startAlloy"),0),(GridField("startingWorkers"),1));
                 var ore=Fresh(Side.FarShore,empty);
+                string courierOutcome=$"CommandService/seat-{seat}/commissioned-courier-8-and-2";
+                using var courierGameplay=Scenario.TimedGameplay(ore,courierOutcome,casePrefix:"REACH.DuelChecks.CommandService");
                 int worker=Own(ore,seat,Hull.Worker).Id;
                 Order(ore,seat,Maneuver.Found,0,1);Advance(ore,30);
                 var commissioned=ore.View(seat).HomeWorks;
@@ -164,9 +168,9 @@ namespace Crossing
                 var end=ore.View(seat);
                 Require(end.Stock==reserve && end.Delivered==reserve && end.HomeWorks.Rack==0 && end.HomeWorks.Builder==0,
                     "Exhausted northern work was repeated");
-                Scenario.ObserveOutcome($"CommandService/seat-{seat}/commissioned-courier-8-and-2",new
+                Scenario.ObserveOutcome(courierOutcome,new
                 {
-                    Seat=seat, Worker=worker, InitialRack=commissioned.Rack, Trips=trips, end.Stock, end.Delivered,
+                    Seat=seat, Worker=worker, InitialRack=commissioned.Rack, Trips=trips, end.Stock, end.Delivered, end.Tick,
                     end.HomeWorks.Rack, end.HomeWorks.Builder
                 },casePrefix:"REACH.DuelChecks.CommandService");
                 Console.WriteLine($"PASS seat {seat} commissioned courier 8 + 2 at door, no remote credit, no refill");

@@ -222,11 +222,20 @@ class ReachCommandEvidence(unittest.TestCase):
                     ReleaseBuilder=0, RecoveryOnline=True, RecoveryStock=5, RecoveryHealth=50, RecoveryBuilder=0,
                     OriginalRack=10, RecoveryRack=10)))
             outcomes.append((f"CommandService/seat-{seat}/commissioned-courier-8-and-2", dict(
-                Seat=seat, Worker=19, InitialRack=10, Stock=10, Delivered=10, Rack=0, Builder=0,
+                Seat=seat, Worker=19, InitialRack=10, Stock=10, Delivered=10, Tick=429+seat, Rack=0, Builder=0,
                 Trips=[dict(Cargo=8, Stock=0, Delivered=0, Builder=19, Rack=2, AfterStock=8, AfterDelivered=8),
                        dict(Cargo=2, Stock=8, Delivered=8, Builder=19, Rack=0, AfterStock=10, AfterDelivered=10)])))
+        spans = [dict(Name=name, LiveTicks=ticks, LiveUs=120, HeldSteps=0, ActorRows=30*ticks,
+                      AcceptedOrders=3, RejectedOrders=0)
+                 for (name, _), ticks in zip(outcomes, (61, 61, 429, 61, 61, 430), strict=True)]
+        result.update(Complete=True, SpanCount=6, LiveTicks=1103, Spans=spans)
         self.assertEqual(evidence.verify_observations(selector, outcomes, result),
                          {"children": [name for name, _ in outcomes]})
+        for wrong in (spans[:-1], [*spans[:-1], spans[2]],
+                      [dict(spans[0], AcceptedOrders=0), *spans[1:]],
+                      [*spans[:2], dict(spans[2], LiveTicks=430), *spans[3:-1], dict(spans[-1], LiveTicks=429)]):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, outcomes, dict(result, Spans=wrong))
         name, courier = outcomes[-1]
         first, last = courier["Trips"]
         for trips in ([first], [first, first], [last, first], [dict(first, Delivered=8), last]):
