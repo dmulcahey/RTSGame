@@ -868,6 +868,10 @@ namespace Crossing
                     $"{record.RemainingBytes} spare after terminal reserve, sealed {prefix.EndTick}/{prefix.InputCount}, " +
                     $"current {current.StartTick}/0, pressure save and recovered position");
                 StorageLimitContinuation(Path.Combine(folder,"continuation"));
+                Scenario.ObserveOutcome("play-continues-after-detach",new {
+                    Limit="byte",SealedInput=prefix.InputCount,SealedTick=prefix.EndTick,
+                    BeforeTick=after,EndTick=game.Tick,SavedTick=current.EndTick,SavedInputs=current.InputCount,
+                    Detached=game.Recording==null }, "SCENARIO_LIMITS.DuelChecks.MatchStorageLimits");
             }
             finally { temp.Delete(true); }
         }

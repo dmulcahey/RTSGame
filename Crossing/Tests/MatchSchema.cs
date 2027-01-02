@@ -165,8 +165,14 @@ namespace Crossing
             // report before it reads it, including after a cold restore.
             // Bridge reachability is memoized from a survey and an observed rig pose.
             if(owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent")
+            {
+                // Whether reconnaissance has a separate supply scout is
+                // recomputed from the current authorized decision's scouts.
+                if(field=="separateProspector")
+                    return owner.GetField(field,BindingFlags.NonPublic|BindingFlags.Instance)?.FieldType==typeof(bool);
                 return field is "waitingCarriers" or "bridgeAccess" or "districts" or
                     "prospector" or "prospectTiles" or "inspections";
+            }
             return owner.Name=="Observation" && owner.DeclaringType is { Name:"RidgeOpponent" } ai &&
                 ai.DeclaringType==typeof(Duel) && field=="Prospect";
         }

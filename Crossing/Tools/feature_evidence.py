@@ -2354,10 +2354,11 @@ BROKEN_SUPPLY = "TACTICS.DuelChecks.BrokenSupply"
 OUTPOST_CASE = "OUTPOST.DuelChecks.OutpostChecks"
 SPATIAL_CASE = "SPATIAL_RANGES.SpatialRangeChecks.Run"
 FRONTIER_ROUTES = "FRONTIER.DuelChecks.FrontierRoutes"
-UNTIMED_DIRECT = (SPATIAL_CASE, "EVENT_BATCH.EventBatchChecks.Run", "ROSTER_SITES.DuelChecks.DeploymentLimits",
+UNTIMED_DIRECT = ("AUDIENCE_PROJECTION.DuelChecks.AudienceProjection", "REPORT_DEMAND.NetworkChecks.ReportDemandChecks",
+                  SPATIAL_CASE, "EVENT_BATCH.EventBatchChecks.Run", "ROSTER_SITES.DuelChecks.DeploymentLimits",
                   "RULE_SITING.DuelChecks.RuleSitingChecks", "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks")
 DIRECT_CONTROLS = {name.partition(".")[0]: name for name in
-                   (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE,
+                   (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE, "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks",
                     "ROSTER_AVAILABILITY.DuelChecks.DeploymentAvailability", *UNTIMED_DIRECT)}
 
 
@@ -2696,6 +2697,8 @@ RECORDING_INTERVALS = recording_intervals()
 
 
 def control_intervals(selector, name):
+    if selector == "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks":
+        return tuple(f"{name}/{part}-window" for part in ("first", "second", "restored"))
     if selector in RECORDING_INTERVALS:
         return RECORDING_INTERVALS[selector].get(name, ())
     if name == "rotated-host-loaded-return" or name.startswith("OrdinaryRecording/"):
@@ -2718,6 +2721,39 @@ def control_intervals(selector, name):
                                                  "recorded-pose-changes", "recorded-paid-scout-publication"}):
         return (name,)
     return ()
+
+
+def storage_and_report_arguments():
+    return {
+        "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks": {
+            "full-ordered-movement-and-resume": dict(
+                PerSeat=positive_int, Seats=2, Moving=positive_int, AcceptedMarches=positive_int,
+                StartTick=nonnegative_int, Window=4, EndTick=positive_int, RestoredTick=positive_int,
+                InputCount=positive_int, Staged=True),
+        },
+        "AUDIENCE_PROJECTION.DuelChecks.AudienceProjection": {
+            "four-commit-ally-concede": dict(
+                Seats=4, BeforeTick=1, AfterTick=1, BeforeCursor=positive_int, AfterCursor=positive_int,
+                BeforeSight=3, AfterSight=1, AfterControl=1, HiddenAlly=True, HiddenRival=True),
+        },
+        "REPORT_DEMAND.NetworkChecks.ReportDemandChecks": {
+            "ReceiptPublicationCut": dict(
+                Seat=0, OpeningTick=nonnegative_int, TerminalTick=nonnegative_int,
+                Winner=1, OpeningStock=positive_int, PaidStock=nonnegative_int, RefundStock=positive_int,
+                Price=positive_int, Ticket=positive_int, PaidSequence=positive_int,
+                CancelSequence=positive_int, TerminalSequence=positive_int, RemainingReceipts=0),
+        },
+        "SCENARIO_LIMITS.DuelChecks.ScenarioLimits": {
+            "play-continues-after-detach": dict(
+                Limit="entry", HeldInputs=21 * 49_878 + 1, SealedInput=0, SealedTick=0,
+                EndTick=1, Detached=True),
+        },
+        "SCENARIO_LIMITS.DuelChecks.MatchStorageLimits": {
+            "play-continues-after-detach": dict(
+                Limit="byte", SealedInput=nonnegative_int, SealedTick=nonnegative_int,
+                BeforeTick=positive_int, EndTick=positive_int, SavedTick=positive_int, SavedInputs=0, Detached=True),
+        },
+    }
 
 
 def focus_arguments():
@@ -2815,6 +2851,7 @@ def control_members():
             impacts[branch + "/indexed"] = dict(actors, Indexed=True)
     impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
     return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls(),
+            **storage_and_report_arguments(),
             **role_arguments(), **FOCUS_ARGUMENTS, **admin_arguments(), **siting_arguments(), **recording_arguments()}
 
 
@@ -2863,7 +2900,27 @@ def verify_control_members(selector, observations, metric):
     rows = probe_observations(observations, selector, *members)
     for row, fields in zip(rows, members.values(), strict=True):
         verify_probe_facts(row, selector, **fields)
-    if selector == "SCENARIOS.DuelChecks.MatchProfileChecks":
+    if selector == "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks":
+        row, = rows
+        require(row["Moving"] == row["PerSeat"] * row["Seats"]
+                and row["AcceptedMarches"] == 2 * row["Moving"] <= row["InputCount"]
+                and row["RestoredTick"] == row["EndTick"] == row["StartTick"] + 2 * row["Window"],
+                "Wrong active roster, march count or checkpoint tick")
+    elif selector == "AUDIENCE_PROJECTION.DuelChecks.AudienceProjection":
+        require(rows[0]["AfterCursor"] > rows[0]["BeforeCursor"], "Missing same-tick audience change")
+    elif selector == "REPORT_DEMAND.NetworkChecks.ReportDemandChecks":
+        row, = rows
+        require(row["TerminalTick"] == row["OpeningTick"]
+                and row["PaidStock"] == row["OpeningStock"] - row["Price"]
+                and row["RefundStock"] == row["OpeningStock"]
+                and row["PaidSequence"] < row["CancelSequence"] < row["TerminalSequence"],
+                "Wrong balance, tick or order of receipt publication")
+    elif selector == "SCENARIO_LIMITS.DuelChecks.MatchStorageLimits":
+        row, = rows
+        require(row["SealedTick"] + 1 == row["BeforeTick"]
+                and row["BeforeTick"] + 1 == row["EndTick"] == row["SavedTick"],
+                "Wrong post-detach progression or position save")
+    elif selector == "SCENARIOS.DuelChecks.MatchProfileChecks":
         require(rows[2]["Total"] == rows[2]["Held"] + 1, "Wrong pending step cursor")
     elif selector == "RIDGE_SCENARIOS.DuelChecks.ShelterChecks":
         require(rows[0]["Health"] == 2 * rows[0]["PreviousHealth"], "Incorrect health after reclaim")

@@ -65,6 +65,10 @@ internal static partial class Checks
         .SelectMany(suite => Discover(suite).Select(family => new Job(suite, family)))
         .Where(job => reuseOpenings || !job.Openings).ToArray();
 
+    private static Family[] ScenarioLimitFamilies() =>
+        new Action[] { DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits }
+            .SelectMany(probe => FromProbe(probe, ProbeFamilies(new[] { probe }, originalTitle: true))).ToArray();
+
     private static IEnumerable<Family> LayoutFamilies()
     {
         yield return new(nameof(LayoutChecks), LayoutChecks.Run);
@@ -270,6 +274,7 @@ internal static partial class Checks
             "RIDGE_OPENINGS" => ParameterizedCases(suite).ToArray(),
             "OPPOSED_COAST" => OpposedCases,
             "ACTIVE_ROSTER" => ActiveCases,
+            "SCENARIO_LIMITS" => ScenarioLimitFamilies(),
             "FLIGHT_CONTACTS" => FlightContactCases,
             "TRAIL" => TrailCases,
             _ => null
@@ -332,6 +337,12 @@ internal static partial class Checks
                 Reject(suite, cases.Select(f => f == cases[0] ? f with { Owner = null } : f).ToArray());
             }
             Reject(suite, cases.Append(cases[0]).ToArray());
+            if (suite == "SCENARIO_LIMITS")
+            {
+                Reject(suite, cases.Skip(1).ToArray());
+                Reject(suite, cases.Select((item, index) => item with { Owner = cases[1 - index].Owner }).ToArray());
+                Reject(suite, cases.Select((item, index) => item with { Test = cases[1 - index].Test }).ToArray());
+            }
             if (suite == "RIDGE_FOCUS")
             {
                 foreach (var item in cases)

@@ -215,13 +215,17 @@ namespace Crossing
                 return packets;
             }
 
-            Scenario.Advance(game, Duel.ActiveWindow);
+            const string predicate="full-ordered-movement-and-resume";
+            using(Scenario.TimedGameplay(game,predicate+"/first-window"))
+                Scenario.Advance(game, Duel.ActiveWindow);
             Reports(game,Duel.ActiveWindow);
             var state = game.SaveState();
             var restored = Duel.RestoreState(state);
             Require(state.SequenceEqual(restored.SaveState()), "Active checkpoint round trip");
-            Scenario.Advance(game, Duel.ActiveWindow);
-            Scenario.Advance(restored, Duel.ActiveWindow);
+            using(Scenario.TimedGameplay(game,predicate+"/second-window"))
+                Scenario.Advance(game, Duel.ActiveWindow);
+            using(Scenario.TimedGameplay(restored,predicate+"/restored-window"))
+                Scenario.Advance(restored, Duel.ActiveWindow);
             var live = Reports(game,2*Duel.ActiveWindow);
             byte[] archive = recording.Capture().Encode();
             var history = RecordedMatch.Read(archive);
@@ -235,6 +239,10 @@ namespace Crossing
                     replayed.Select((p,seat) => p.SequenceEqual(live[seat])).All(same => same),
                     "Checkpoint or playback changed state or seat reports");
             }
+            Scenario.ObserveOutcome(predicate,new {
+                PerSeat=count,Seats=RidgeCapacity.PairedSeats,Moving=halfway.Count,AcceptedMarches=accepted,
+                StartTick=tick,Window=Duel.ActiveWindow,EndTick=game.Tick,RestoredTick=restored.Tick,
+                history.InputCount,history.Staged });
             Console.WriteLine($"PASS staged {count} per seat, {count*RidgeCapacity.PairedSeats} moving, {accepted} accepted marches, " +
                 $"seed {game.SourceSeed}, board {game.BoardAgreement:X8} {map.Width}x{map.Height} m, original lane bound {bound}, " +
                 $"tick {tick} to {game.Tick}, {travel} mm lanes, checkpoint {state.Length}, recording {archive.Length}, " +

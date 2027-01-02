@@ -65,6 +65,10 @@ namespace Crossing
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Recording failure stopped play");
             game.Step();
             Require(game.Tick == 1, "A full archive stopped the simulation");
+            Scenario.ObserveOutcome("play-continues-after-detach",new {
+                Limit="entry",HeldInputs=last.InputCount,SealedInput=prefix.InputCount,
+                SealedTick=prefix.EndTick,EndTick=game.Tick,Detached=game.Recording==null },
+                "SCENARIO_LIMITS.DuelChecks.ScenarioLimits");
             Console.WriteLine($"PASS {last.InputCount} held operations, entry boundary {RecordedMatch.MaximumEntries}, sealed prefix and continuation");
         }
 

@@ -385,7 +385,7 @@ internal static partial class Checks
         new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunFamilies("SCENARIOS"), () =>
             ProbeFamilies(ScenarioProbes(), originalTitle:false).Concat(ParameterizedCases("SCENARIOS"))),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
-            () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
+            () => RunFamilies("SCENARIO_LIMITS"), ScenarioLimitFamilies),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => Scenario.InvokeOwner(DuelChecks.HistoryHost, Host)),
         new("CHAIN_HOST", Policy.PrivateHost, "network", () => Scenario.InvokeOwner(DuelChecks.PublishedHostChain, Host)),
         new("RECORDED_PAIR", Policy.PrivateHost, "network", () => RunFamilies("RECORDED_PAIR"),

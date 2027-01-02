@@ -229,6 +229,11 @@ internal static partial class NetworkChecks
                 receipts[0].Result.Stage==RidgeOrderStage.Accepted && receipts[0].Result.Tick==tick &&
                 link.Consume(receipts)==null && receipts.Count==0 && !link.TryReadReceipt(out _),
                 "terminal cut was lost or replayed");
+            Scenario.ObserveOutcome(nameof(ReceiptPublicationCut),new {
+                Seat=seat,OpeningTick=opening.Tick,TerminalTick=terminal.Tick,Winner=terminal.Winner,
+                OpeningStock=opening.Stock,PaidStock=paid.Stock,RefundStock=refund.Stock,Price=price,
+                Ticket=ticket,PaidSequence=paidSequence,CancelSequence=cancel,TerminalSequence=final,
+                RemainingReceipts=receipts.Count });
             Console.WriteLine("PASS receipt publication cut: held opening, paid retry, refund and terminal on one paused tick");
         }
         finally { game.OrderChanged-=peer.Notify; }

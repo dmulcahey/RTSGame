@@ -76,8 +76,7 @@ def suite_completion(folder, key, timing, *, failed=False):
     # direct-case declarations expected from successful guarded delegates.
     owners = {"ROSTER_SCHEMA": "MatchSchema.Check", "SCRATCH": "DuelChecks.ScratchChecks",
               "ACTOR_COLUMNS": "DuelChecks.ActorColumnsChecks", "WATCH_READBACK": "WatchReadbackChecks.Run",
-              "ACTIVE_SCALE": "DuelChecks.ActiveScaleChecks",
-              "SCENARIO_LIMITS": ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]}
+              "ACTIVE_SCALE": "DuelChecks.ActiveScaleChecks"}
     text = "PASS fixture\n"
     observations = []
     if key == "ACTOR_COLUMNS":
@@ -89,10 +88,24 @@ def suite_completion(folder, key, timing, *, failed=False):
             ("pose-writes-managed", dict(Bound=False, Live=0, Actors=65)),
             ("pose-writes-bound", dict(Bound=True, Live=0, Actors=65)),
         ))
+    metrics = []
+    if key == "ACTIVE_SCALE":
+        name = "full-ordered-movement-and-resume"
+        observations.append((name, dict(PerSeat=3, Seats=2, Moving=6, AcceptedMarches=12,
+                                        StartTick=1, Window=4, EndTick=9, RestoredTick=9,
+                                        InputCount=12, Staged=True)))
+        metric = dict(family_fixture_timing(key), Complete=True, Reason=None, SpanCount=3,
+                      WallUs=13, LiveUs=12, LiveTicks=12, ActorRows=72)
+        text += "SCENARIO_TIMING " + json.dumps(metric) + "\n"
+        spans = []
+        for part in ("first", "second", "restored"):
+            span = dict(Name=f"{name}/{part}-window", LiveUs=4, LiveTicks=4, ActorRows=24,
+                        HeldSteps=0, AcceptedOrders=0, RejectedOrders=0)
+            spans.append(span)
+            text += "SCENARIO_SPAN " + json.dumps(dict(span, Schema=1, CaseId=key)) + "\n"
+        metrics.append(dict(metric, Spans=spans))
     if key in owners:
-        owner = owners[key]
-        facts = {"Passed": True, "Owners" if isinstance(owner, list) else "Owner": owner}
-        observations.append(("case-complete", facts))
+        observations.append(("case-complete", dict(Owner=owners[key], Passed=True)))
     for name, facts in observations:
         text += "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=key, Name=name, Facts=facts)) + "\n"
     log.write_text("FAIL deliberate fault\n" if failed else text)
@@ -101,6 +114,8 @@ def suite_completion(folder, key, timing, *, failed=False):
     if failed:
         row["error"] = "deliberate fault"
     else:
+        if metrics:
+            row["caseMetrics"] = metrics
         row["simulation"] = checks.scenario.simulation(log.parent, False, [])
     return checks.scenario.CaseCompletion(row["status"], row["native"], row)
 
@@ -2434,7 +2449,7 @@ while not (Path(root) / other).is_file():
         for fault, kept, error in (
                 (None, selected, None),
                 ("caught-refusal", selected, None),
-                ("fatal-output", ["sibling.sh"], ValueError),
+                ("fatal-output", ["first.sh", "sibling.sh", "queued.sh"], checks.scenario.UnfinishedFamily),
                 ("exit-after-pass", selected, None),
                 ("forged-exit", [suite_key, "sibling.sh"], ValueError),
                 ("forged-suite-exit", ["sibling.sh"], ValueError),
@@ -2555,7 +2570,8 @@ while not (Path(root) / other).is_file():
                     if fault == "forged-suite-native":
                         self.assertIn("native", str(failure.exception))
                     if fault == "fatal-output":
-                        self.assertIn(f"Failure marker in passing case output for {suite_key}", str(failure.exception))
+                        self.assertEqual(failure.exception.rejected_direct, (suite_key,))
+                        self.assertIn(f"{suite_key}: Failure marker in passing case output", str(failure.exception))
                     if fault == "changed-history-before-seal":
                         self.assertIn(f"Changed simulated histories for {suite_key}", str(failure.exception))
                         self.assertFalse(checks.runner.read(folder / "receipt.json")["complete"])

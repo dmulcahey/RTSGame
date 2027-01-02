@@ -338,6 +338,57 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             report()
 
+    def test_registered_control_spans_earn_only_their_own_verified_time(self):
+        selector = "TACTICS.DuelChecks.BrokenSupply"
+        owners = checkout.CONTROL_SPANS[selector]
+        self.assertEqual(tuple(owners.values()), (("depot-loss/seat-0",), ("depot-loss/seat-1",)))
+
+        def span(name, ticks, seconds_us, *, held=0):
+            return dict(Name=name, LiveTicks=ticks, LiveUs=seconds_us, HeldSteps=held,
+                        ActorRows=ticks * 20, AcceptedOrders=1, RejectedOrders=0)
+
+        def metric(case, spans):
+            return dict(CaseId=case, Passed=True, Complete=True, SetupTicks=13, SpanCount=len(spans), Spans=spans,
+                        **{field: sum(s[field] for s in spans) for field in checkout.scenario.SPAN_TOTALS})
+
+        live = [span("depot-loss/seat-0", 24, 100_000), span("depot-loss/seat-1", 24, 100_001)]
+        cases = [dict(root=root, predicate=name, selector=selector, classification="eligible-candidate")
+                 for root, name in owners]
+        review = dict(caseBindings=cases, allDueResolved=False)
+        outcomes = {"TACTICS": dict(cases={selector: dict(status="passed", timing=metric(selector, live))})}
+        checkout.account_gameplay_timing(review, outcomes)
+        self.assertEqual([row["timing"]["disposition"] for row in cases],
+                         ["at-or-above-threshold", "below-threshold"])
+        self.assertEqual([row["timing"]["setupTicks"] for row in cases], [13, 0])
+        self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 1)
+        outcomes["TACTICS"]["cases"][selector]["timing"]["Complete"] = False
+        checkout.account_gameplay_timing(review, outcomes)
+        self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 0)
+        self.assertEqual({row["timing"]["disposition"] for row in cases}, {"incomplete-timing"})
+
+        for invalid in (live[:1], live[::-1], live[:1] * 2):
+            with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                checkout.partition_gameplay_timing(selector, owners, metric(selector, invalid))
+        swapped = dict(zip(owners, reversed(tuple(owners.values())), strict=True))
+        with self.assertRaisesRegex(ValueError, "gameplay span owners"):
+            checkout.partition_gameplay_timing(selector, swapped, metric(selector, live[::-1]))
+        doubled = dict.fromkeys(owners, ("depot-loss/seat-0",))
+        with self.assertRaisesRegex(ValueError, "gameplay spans"):
+            checkout.partition_gameplay_timing(selector, doubled, metric(selector, live[:1] * 2))
+
+        active = "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks"
+        predicate = "full-ordered-movement-and-resume"
+        names = tuple(f"{predicate}/{phase}-window" for phase in ("first", "second", "restored"))
+        active_owners = {("case:public/ACTIVE_SCALE/DuelChecks.ActiveScaleChecks", predicate): names}
+        active_live = [span(name, 4, 4000) for name in names]
+        with patch.dict(checkout.CONTROL_SPANS, {active: active_owners}):
+            self.assertEqual(checkout.partition_gameplay_timing(active, active_owners, metric(active, active_live)),
+                             {next(iter(active_owners)): dict(SetupTicks=13, LiveTicks=12, LiveUs=12_000)})
+            for invalid in (span(names[0], 3, 4000), span(names[0], 4, 4000, held=1),
+                            dict(active_live[0], ActorRows=0)):
+                with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+                    checkout.partition_gameplay_timing(active, active_owners, metric(active, [invalid, *active_live[1:]]))
+
     def test_carrying_preserves_hulls_and_direct_boundaries(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         root = "case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"
@@ -492,13 +543,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1284, 44), (emitted, 1314, 9)):
+        for state, exact, unbound in ((original, 1285, 39), (emitted, 1315, 4)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1723, 1142, 581))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 400 if state is emitted else 395)
+            self.assertEqual(report["coupledAssertionBindings"], 404 if state is emitted else 399)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -519,7 +570,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1284 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1285 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -3264,25 +3315,51 @@ class Dispatch(unittest.TestCase):
                 deliver(witness + bad)
         self.assertTrue(checkout.scenario.suite_policy("OfficialSuites").isdisjoint(
             checkout.scenario.direct_owners(catalogue)))
-        owners = ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]
-        def bundle(values):
-            return observation("case-complete", dict(Owners=values, Passed=True), "SCENARIO_LIMITS")
-        deliver(bundle(owners), "SCENARIO_LIMITS")
-        for missing in (owners[:-1], owners + owners[:1], owners[::-1]):
-            with self.assertRaises(ValueError):
-                deliver(bundle(missing), "SCENARIO_LIMITS")
-        self.assertNotIn("TACTICS", checkout.scenario.direct_owners(catalogue))
-        # A legacy aggregate completion cannot replace the three family tickets.
+        self.assertTrue({"SCENARIO_LIMITS", "TACTICS"}.isdisjoint(checkout.scenario.direct_owners(catalogue)))
+        # A legacy aggregate completion cannot replace independently admitted family tickets.
         path = self.folder / "suites" / "receipt.json"
         path.parent.mkdir()
         path.write_text(json.dumps(dict(complete=True, purpose="local", families={})))
         (self.folder / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(path))))
-        owners = ["DuelChecks.DetectorService", "DuelChecks.Woodland", "DuelChecks.BrokenSupply"]
-        with self.assertRaisesRegex(ValueError, "suite dispatch"):
-            deliver(observation("case-complete", dict(Owners=owners, Passed=True), "TACTICS"), "TACTICS")
+        for provider, owners in (
+                ("SCENARIO_LIMITS", ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]),
+                ("TACTICS", ["DuelChecks.DetectorService", "DuelChecks.Woodland", "DuelChecks.BrokenSupply"])):
+            with self.subTest(provider=provider), self.assertRaisesRegex(ValueError, "suite dispatch"):
+                deliver(observation("case-complete", dict(Owners=owners, Passed=True), provider), provider)
         offered["evidence"] = str(self.root / "old" / self.log.name)
         with self.assertRaisesRegex(ValueError, "Foreign scenario"):
             joined("scenario-examples")
+
+    def test_scenario_limits_admits_exact_recording_owners_as_independent_tickets(self):
+        scenario = checkout.scenario
+        suite = "SCENARIO_LIMITS"
+        owners = ("DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits")
+        command = ["--suite-jobs", suite]
+        jobs = [dict(key=f"{suite}.{owner}", suite=suite, owner=owner, resource="native",
+                     ticket=f"{index:064X}", openings=False, timing=True, hostEvidence=False)
+                for index, owner in enumerate(owners, 1)]
+        row = dict(key=suite, args=["suite", suite])
+        names = {suite: dict(execution="managed", host=False, recording="ExplicitRecorder", localFamilies=True)}
+        opts = SimpleNamespace(purpose="local", opening_pair=False, wait=0)
+        dll = self.root / "Checks.dll"
+
+        def plan(listing):
+            response = SimpleNamespace(stdout=json.dumps(listing).encode())
+            with patch.object(scenario.isolation, "command", return_value=response) as compile_list, \
+                    patch.object(scenario.isolation, "slot", return_value=nullcontext()):
+                planned = scenario.suite_jobs([row], dll, names, opts)
+                self.assertEqual(compile_list.call_args.args[0], ["dotnet", dll, *command])
+                return planned[suite]
+
+        self.assertEqual(plan(jobs), [dict(job, command=command) for job in jobs])
+        self.assertEqual(plan(jobs[::-1]), [dict(job, command=command) for job in jobs[::-1]])
+        reversed_owners = [dict(job, owner=owner) for job, owner in zip(jobs, owners[::-1], strict=True)]
+        for invalid in (jobs[:1], [*jobs, jobs[0]], reversed_owners,
+                        [dict(jobs[0], owner=None), jobs[1]], [dict(jobs[0], hostEvidence=True), jobs[1]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                plan(invalid)
+        with self.assertRaisesRegex(ValueError, "Missing compiled local family registration"):
+            scenario.suite_jobs([row], dll, {suite: dict(names[suite], localFamilies=False)}, opts)
 
     def test_exact_current_python_result(self):
         self.outcomes()

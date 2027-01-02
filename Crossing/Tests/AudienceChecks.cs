@@ -171,6 +171,12 @@ namespace Crossing
             Require(!lost.IsAllSeatsObserver && lost.ControlMask==1 && lost.SightMask==1 &&
                 lost.ReportedContact(friend.Id)==null && lost.ReportedContact(unseen.Id)==null &&
                 replay.Observe(-1).ReportedContact(friend.Id)==null,"Revoked or hidden rows returned on seek");
+            Scenario.ObserveOutcome("four-commit-ally-concede",new {
+                Seats=opening.Participants.Length,BeforeTick=seat.Tick,AfterTick=after.Tick,
+                BeforeCursor=before,AfterCursor=record.InputCount,BeforeSight=seat.SightMask,
+                AfterSight=lost.SightMask,AfterControl=lost.ControlMask,
+                HiddenAlly=lost.ReportedContact(friend.Id)==null,
+                HiddenRival=lost.ReportedContact(unseen.Id)==null });
             Console.WriteLine("PASS public roster, private sight, Full, command and same-tick grant revocation");
         }
 

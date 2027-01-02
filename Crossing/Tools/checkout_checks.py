@@ -2181,7 +2181,17 @@ def verify_partition_transitions(selector, owners, by_name):
                 workspace.require(span["AcceptedOrders"] >= 1, f"Missing attack for {selector}/{name}")
         return
 
+    if selector in CONTROL_SPANS:
+        # The typed control reader already checks the original outcome and
+        # the ordered intervals. Reuse that exact assignment when apportioning time.
+        workspace.require(owners == CONTROL_SPANS[selector], f"Changed gameplay span owners for {selector}")
+        if selector == "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks":
+            for span in by_name.values():
+                require_span(span, ticks=4, stable_rows=True)
+        return
+
     power = POWER_CUT.fullmatch(selector)
+    workspace.require(power is not None, f"Unknown gameplay span owner for {selector}")
     clinic = power[1] == "Clinic"
     durations = set()
     for primary, control in owners.values():
@@ -2205,8 +2215,10 @@ def partition_gameplay_timing(selector, owners, row):
     spans = row.get("Spans", ())
     # The delivery loading span belongs to the retained-dock leaf, with
     # the lost-dock control executed between those two stages.
-    expected = ENDINGS_SPANS.get(selector, [name for names in owners.values() for name in names])
-    workspace.require(row.get("SpanCount") == len(expected) and [s["Name"] for s in spans] == expected
+    assigned = [name for names in owners.values() for name in names]
+    expected = ENDINGS_SPANS.get(selector, assigned)
+    workspace.require(len(assigned) == len(expected) == len(set(assigned)) and set(assigned) == set(expected)
+                      and row.get("SpanCount") == len(expected) and [s["Name"] for s in spans] == expected
                       and all(sum(s[k] for s in spans) == row[k] for k in scenario.SPAN_TOTALS),
                       f"Missing, reordered or inconsistent gameplay spans for {selector}")
     by_name = {span["Name"]: span for span in spans}

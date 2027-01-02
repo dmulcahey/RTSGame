@@ -217,10 +217,12 @@ namespace Crossing
     {
         internal static void ActiveScaleChecks()
         {
+            using var timing=Scenario.MeasureTiming("ACTIVE_SCALE");
             var preset = CapacityRules(("fog", 1), ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue));
             Require(RidgeConfig.TryParse(preset.Encode(), out var host) && host.Equals(preset),
                 "Host could not parse the full-scale preset");
             ActiveScale(CapacityGame(host, solo:false));
+            timing.Report(true);
         }
 
         public static void ScaledCapacityChecks()

@@ -175,6 +175,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "NORTH_REP
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
+    "SCENARIO_LIMITS": (),
     "TACTICS": (),
     "FRONTIER": ("DuelChecks.FrontierArea",),
     "RIDGE_FOCUS": ("NetworkChecks.Run", "DuelChecks.SiteTrial"),
@@ -287,6 +288,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
     """The compiled list and its delegate validation share a producer. Use tracked case IDs as the independent set."""
     prefix = f"case:public/{provider}/"
     owners_required = provider in OWNER_BOUND_CASE_SUITES
+    exact_owners = owners_required or provider == "SCENARIO_LIMITS"
     all_routes = {}
     for key, suite, owner, *rest in catalogue["managedRoutes"]:
         counterpart = rest[2] if len(rest) >= 3 else None
@@ -295,15 +297,13 @@ def verify_recorded_cases(jobs, catalogue, provider):
         all_routes[key] = (suite, owner, counterpart)
     routes = [(key, owner) for key, (suite, owner, _) in all_routes.items() if suite == provider]
     expected = dict(routes)
-    if owners_required:
+    if exact_owners:
         # Every frozen owner must contribute its own fully enumerated family.
         frozen = {key for key in catalogue["originalManagedAdmissions"]["ordinary"] if key.startswith(prefix)}
         if (not frozen or len(routes) != len(expected) or not frozen <= expected.keys()
                 or any(key != prefix + owner for key, owner in routes)):
             raise ValueError("Recorded scenario cases have an invalid original owner")
-        parents = list(routes)
-    else:
-        parents = [(prefix + owner, owner) for owner in grouped_probes(provider)]
+    parents = list(routes) if owners_required else [(prefix + owner, owner) for owner in grouped_probes(provider)]
 
     base_parents = {parent for parent, _ in parents}
     compiler_by_root = compiler_partitions_by_root(catalogue, all_routes)
@@ -389,7 +389,7 @@ def verify_recorded_cases(jobs, catalogue, provider):
     if (not expected or len(observed) != len(expected) or set(observed) != expected.keys()
             or len({key.casefold() for key in expected}) != len(expected)
             or any(row["suite"] != provider or not row["key"].startswith(provider + ".") for row in jobs)
-            or (owners_required or provider in ("FRONTIER", "RIDGE_FOCUS")) and any(
+            or (exact_owners or provider in ("FRONTIER", "RIDGE_FOCUS")) and any(
                 job.get("owner") != expected[key] for job, key in zip(jobs, observed, strict=True))):
         raise ValueError("Recorded scenario cases differ from the checkout inventory")
 
