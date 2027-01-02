@@ -139,8 +139,8 @@ namespace Crossing
                 recipe.AssertionTrace && !recipe.InheritedCapture && !recipe.CaptureTimeline &&
                 recipe.CaptureOriginal==null && !recipe.MarkerCapture && recipe.MarkerLocals==null;
 
-            // Admit one relocated, retired member, or the complete registered
-            // membership of one direct aggregate, by recipe and history count.
+            // Admit one retired inherited member or the complete registered
+            // membership of an aggregate, by recipe and history count.
             // Returns true for direct timelines, false for an inherited capture.
             internal static bool AdmitRetiredMembers(string[] ids, IReadOnlyCollection<string> registered,
                 int originalHistories, int restoredHistories)
@@ -155,38 +155,40 @@ namespace Crossing
                     else if (!recipe.InheritedCapture || recipe.CaptureTimeline)
                         throw new InvalidDataException($"Unsupported retired recipe {id}: expected a direct traced timeline or an inherited capture.");
                 }
-                if (direct != 0 && !registered.ToHashSet(StringComparer.Ordinal).SetEquals(ids))
+                bool completeGroup = direct != 0 || ids.Length > 1;
+                if (completeGroup
+                    ? registered.Count != ids.Length || !registered.ToHashSet(StringComparer.Ordinal).SetEquals(ids)
+                    : !registered.Contains(ids[0],StringComparer.Ordinal))
                     throw new InvalidDataException($"Partial or unregistered retired membership: expected {registered.Count}, found {ids.Length}.");
                 return AdmitRetiredHistories(direct,ids.Length-direct,originalHistories,restoredHistories);
             }
 
-            // An inherited capture drops its auxiliary reference games on
-            // retirement, and only ever stands alone. A direct timeline never
-            // had one, so counts alone admit a singleton with exactly one history
-            // in each run. AdmitRetiredRecordings handles its other worlds. A
-            // direct aggregate can also run unconverted siblings. Both runs then
-            // keep the same count, with at least one history for each member.
+            // A retired inherited singleton may drop its auxiliary reference
+            // games. Aggregates keep equal counts for the selected members and
+            // any siblings. AdmitRetiredRecordings tracks the sibling proof owed.
             internal static bool AdmitRetiredHistories(int direct, int inherited, int original, int restored)
             {
-                if (direct < 0 || inherited < 0 || inherited != 0 && direct + inherited != 1 || direct + inherited == 0)
+                if (direct < 0 || inherited < 0 || (direct == 0) == (inherited == 0))
                     throw new InvalidDataException($"Unsupported retired group: {direct} direct and {inherited} inherited members.");
-                bool fits = inherited != 0 ? original > 1 && restored == 1 :
-                    direct == 1 ? original == 1 && restored == 1 : original >= direct && restored == original;
+                int members = direct + inherited;
+                bool fits = inherited == 1 ? original > 1 && restored == 1 :
+                    members == 1 ? original == 1 && restored == 1 : original >= members && restored == original;
                 if (!fits)
                     throw new InvalidDataException($"Wrong retired history count for {direct} direct and {inherited} inherited members: " +
                         $"found {original} original and {restored} restored.");
                 return inherited == 0;
             }
 
-            // Equal counts never admit a singleton's extra histories. Apply the
-            // count rule to its own pair and return how many siblings still
-            // need VerifySiblings. Every other group keeps its count rule.
+            // Equal-count groups owe content and replay proof for every
+            // history left after their selected member histories are claimed.
             internal static (bool Direct,int Siblings) AdmitRetiredRecordings(string[] ids,
                 IReadOnlyCollection<string> registered, int original, int restored)
             {
-                int siblings = ids.Length == 1 && original == restored && original > 1 &&
-                    RetiredDirectTimeline(ResolveRecipe(ids[0])) ? original - 1 : 0;
-                return (AdmitRetiredMembers(ids,registered,original-siblings,restored-siblings),siblings);
+                if (ids.Length == 1 && original == restored && original > 1 &&
+                    RetiredDirectTimeline(ResolveRecipe(ids[0])))
+                    return (AdmitRetiredMembers(ids,registered,1,1),original-1);
+                bool direct = AdmitRetiredMembers(ids,registered,original,restored);
+                return (direct,original == restored ? original-ids.Length : 0);
             }
 
             // Match every unclaimed history by the SHA-256 digest of its complete
@@ -266,7 +268,9 @@ namespace Crossing
                 {
                     if (config == null || survey == null || !ReferenceEquals(survey,survey.Survey))
                         throw new InvalidDataException("Unsupported original opening: expected an explicit public survey and rules.");
-                    var roster = RidgeRoster.Pair(first,second,solo);
+                    if ((byte)second > (byte)Side.FarShore)
+                        throw new ArgumentOutOfRangeException(nameof(second));
+                    var roster = RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
                     var rows = openings.Select(history => (History:history,Terrain:Ground(history,survey,roster,config)))
                         .Where(row => row.Terrain != null).ToArray();
                     if (rows.Length != 1)
@@ -314,9 +318,8 @@ namespace Crossing
             }
 
             // The launcher has already executed the exact owner once in each
-            // mode and retained its actual result. This verifies selected
-            // members' recordings. A retired direct singleton also proves its
-            // siblings. Other groups do not compare a sibling's random data.
+            // mode and retained its actual result. Verify every selected member,
+            // then prove the siblings owed by the retired group's accounting.
             internal static void CompareCapturedMembers(string key, string originalDirectory,
                 string restoredDirectory, string originalCuts, string[] ids, string? relocation = null)
             {
@@ -332,6 +335,7 @@ namespace Crossing
                 }
                 var usedOld = new HashSet<RecordedMatch>();
                 var usedNew = new HashSet<RecordedMatch>();
+                var equivalent = new List<string>(ids.Length);
                 foreach (string id in ids)
                 {
                     if (ResolveRecipe(id).MarkerCapture)
@@ -339,13 +343,6 @@ namespace Crossing
                     string path = Path.GetFullPath(Path.Combine("Tests","Fixtures","Situations",id));
                     var (cut,saved) = ReadCapturedCut(id,Path.Combine(originalCuts,id),path);
                     var (oldRow,newRow) = ClaimMember(id,cut,original,restored,usedOld,usedNew);
-                    if (siblings != 0)
-                    {
-                        int matched = VerifySiblings(id,original,restored,usedOld,usedNew);
-                        if (matched != siblings)
-                            throw new InvalidDataException($"Expected {siblings} sibling histories beside {id}, matched {matched}.");
-                        Console.WriteLine($"CAPTURE_SIBLINGS {key}/{id} matched={matched}");
-                    }
                     int extra = CompareCapturedHistory(id,cut,saved,oldRow,newRow);
                     string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
                     VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory),relocation:relocation);
@@ -355,8 +352,16 @@ namespace Crossing
                     // A retired direct timeline can still regenerate its own
                     // prefix from data, so it is proved again.
                     if (relocation==null || direct) VerifySaved(path);
-                    Console.WriteLine($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRow.EndTick} operation={oldRow.InputCount} extraCutFingerprints={extra}");
+                    equivalent.Add($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRow.EndTick} operation={oldRow.InputCount} extraCutFingerprints={extra}");
                 }
+                if (siblings != 0)
+                {
+                    int matched = VerifySiblings(key,original,restored,usedOld,usedNew);
+                    if (matched != siblings)
+                        throw new InvalidDataException($"Expected {siblings} sibling histories in {key}, matched {matched}.");
+                    Console.WriteLine($"CAPTURE_SIBLINGS {key} matched={matched}");
+                }
+                foreach (string result in equivalent) Console.WriteLine(result);
             }
         }
     }

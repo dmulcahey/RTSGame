@@ -621,17 +621,17 @@ namespace Crossing
             Refuse(single, pair, 6, 6, "Partial or unregistered");
             Refuse(pair, single, 2, 2, "Partial or unregistered");
             Refuse(pair, new[] { recipe, "another-member" }, 2, 2, "Partial or unregistered");
+            Refuse(pair, new[] { recipe, second, second }, 2, 2, "Partial or unregistered");
             Refuse(new[] { recipe, recipe }, pair, 2, 2, "distinct");
             Refuse(Array.Empty<string>(), pair, 2, 2, "distinct");
             Refuse(pair, pair, 1, 1, "history count");
             Refuse(pair, pair, 6, 5, "history count");
             Refuse(pair, pair, 5, 6, "history count");
 
-            // A singleton's equal extra histories are returned as owed proof.
-            // Unequal counts, partial membership and aggregates gain nothing.
+            // Every extra history in an admitted equal-count group owes proof.
             Require(Scenario.Situation.AdmitRetiredRecordings(single, single, 1, 1) == (true, 0) &&
                 Scenario.Situation.AdmitRetiredRecordings(single, single, 6, 6) == (true, 5) &&
-                Scenario.Situation.AdmitRetiredRecordings(pair, pair, 6, 6) == (true, 0),
+                Scenario.Situation.AdmitRetiredRecordings(pair, pair, 6, 6) == (true, 4),
                 "Retired recordings lost their owed sibling proof.");
             foreach (var (ids, registered, before, after, reason) in new[] {
                 (single, single, 6, 5, "history count"), (single, single, 5, 6, "history count"),
@@ -643,10 +643,14 @@ namespace Crossing
                 Refuse(new[] { recipe, other }, new[] { recipe, other }, 2, 2, "Unsupported retired recipe");
             Refuse(new[] { recipe, "unknown-member" }, new[] { recipe, "unknown-member" }, 2, 2, "Unknown saved situation");
 
-            // Inherited captures keep their own singleton rule and never join a group.
-            Require(!Scenario.Situation.AdmitRetiredHistories(0, 1, 2, 1), "An inherited capture was not recognized.");
+            // An inherited singleton may retire auxiliary histories. An
+            // inherited aggregate owes every sibling in both runs.
+            Require(!Scenario.Situation.AdmitRetiredHistories(0, 1, 2, 1) &&
+                !Scenario.Situation.AdmitRetiredHistories(0, 2, 2, 2) &&
+                !Scenario.Situation.AdmitRetiredHistories(0, 2, 6, 6), "An inherited capture was not recognized.");
             foreach (var (direct, inherited, before, after, reason) in new[] {
-                (0, 1, 1, 1, "history count"), (0, 1, 2, 2, "history count"), (0, 2, 4, 2, "Unsupported retired group"),
+                (0, 1, 1, 1, "history count"), (0, 1, 2, 2, "history count"), (0, 2, 4, 2, "history count"),
+                (0, 2, 2, 4, "history count"), (0, 2, 1, 1, "history count"),
                 (1, 1, 2, 2, "Unsupported retired group"), (2, 1, 6, 6, "Unsupported retired group"),
                 (0, 0, 1, 1, "Unsupported retired group") })
                 Rejected(() => Scenario.Situation.AdmitRetiredHistories(direct, inherited, before, after), reason);
@@ -789,6 +793,33 @@ namespace Crossing
             var changed=Play(Side.FarShore,Side.Custodians,1).Full;
             // Each new game draws its own private deposits, even on one survey.
             var redrawn=Play(Side.FarShore,Side.Custodians,0).Full;
+            // Two selected members in a six-history group leave four siblings.
+            // Match their full identities and multiplicities after both claims.
+            var group=new[]{first.Full,second.Full,sibling,Copy(sibling),changed,Copy(changed)};
+            int AggregateSiblings(RecordedMatch[] after)
+            {
+                var claimedOld=new HashSet<RecordedMatch>();
+                var claimedNew=new HashSet<RecordedMatch>();
+                Scenario.Situation.ClaimMember("first",first.Cut,group,after,claimedOld,claimedNew);
+                Scenario.Situation.ClaimMember("second",second.Cut,group,after,claimedOld,claimedNew);
+                return Scenario.Situation.VerifySiblings("aggregate",group,after,claimedOld,claimedNew);
+            }
+            Require(AggregateSiblings(group.Reverse().Select(Copy).ToArray())==4,"Aggregate left sibling histories unproved.");
+            var replaced=group.Select(Copy).ToArray();
+            replaced[^1]=Copy(sibling);
+            try
+            {
+                AggregateSiblings(replaced);
+                throw new InvalidOperationException("Aggregate admitted a replaced sibling at the same total history count.");
+            }
+            catch (InvalidDataException error) when (error.Message.Contains(unmatched,StringComparison.Ordinal)) { }
+            replaced[^1]=Copy(second.Full);
+            try
+            {
+                AggregateSiblings(replaced);
+                throw new InvalidOperationException("Aggregate admitted two witnesses of one selected member.");
+            }
+            catch (InvalidDataException error) when (error.Message.Contains("ambiguous",StringComparison.Ordinal)) { }
             foreach (var after in new[] {
                 new[]{Copy(first.Full),Copy(sibling)}, // Missing.
                 new[]{Copy(first.Full),Copy(sibling),Copy(changed)}, // Different operations.
@@ -931,6 +962,15 @@ namespace Crossing
                 Require(Drew(survey),"An ordinary case inherited an original opening");
                 Refuse(()=>Siblings(Play(game)),unmatched);
             });
+            // A duplicate second request resolves to the same effective
+            // roster as an ordinary paired game.
+            Case(Openings(original),()=>
+            {
+                var survey=Survey();
+                var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.Custodians,rules,false,survey);
+                Require(game.Participants[1].Faction==Side.FarShore && !Drew(survey) && Siblings(Play(game))==1,
+                    "The original opening matched requested factions instead of the effective pair.");
+            });
             // A correct draw never excuses different execution.
             Case(Openings(original),()=>
             {
@@ -958,7 +998,8 @@ namespace Crossing
             RefuseOpen(original,Survey(),unsupported,ground=>
                 Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:ground));
             RefuseOpen(new[]{cut},Survey(),unavailable);
-            RefuseOpen(new[]{cut,sibling,another},Survey(),unavailable);
+            RefuseOpen(new[]{cut,sibling,another},Survey(),unavailable,ground=>
+                Scenario.Open(Arena.Ridge,Side.Custodians,Side.Custodians,rules,false,ground));
 
             // Equal public inputs can still hide a different initial state.
             Require(Duel.GuardProjectileSpeed.Min!=Duel.GuardProjectileSpeed.Initial,"Missing alternate opening state");
