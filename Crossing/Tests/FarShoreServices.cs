@@ -220,8 +220,9 @@ namespace Crossing
                 int pad=board.PairedHome(0,seat);
                 Require(board.AcceptsHome(pad),"Missing valid district on the fixed survey");
                 var fixedOpening=RidgeHomestead.Opening(board,seat,pad,cfg);
-                var fixedView=new DuelView { Seat=seat, Own=opening.Own, Layout=board,
-                    Config=cfg, HomeWorks=opening.HomeWorks, Units=opening.Units };
+                var fixedView=new DuelView { Seat=seat, HomePad=opening.HomePad, Layout=board,
+                    Config=cfg, HomeWorks=opening.HomeWorks, Units=opening.Units }
+                    .WithRoster(cold.Participants,cold.ActiveMask);
                 var reserveOrder=Action(hq.Id,FieldOp.Recover);
                 bool fixedEligible=RidgeActions.Need(fixedView,hq,reserveOrder)=="";
                 bool liveEligible=RidgeActions.Need(opening,hq,reserveOrder)=="";
@@ -235,9 +236,10 @@ namespace Crossing
                 var coldGameplay=Scenario.TimedGameplay(cold,coldCase);
                 // Keep the capacity guard valid if a later carrier can house
                 // a Thimble. Today's transports cannot accept this chassis.
-                var occupied=new DuelView { Seat=seat, Own=opening.Own, Layout=opening.Layout,
+                var occupied=new DuelView { Seat=seat, HomePad=opening.HomePad, Layout=opening.Layout,
                     Config=cfg, HomeWorks=opening.HomeWorks, Units=opening.Units,
-                    Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }} };
+                    Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }} }
+                    .WithRoster(cold.Participants,cold.ActiveMask);
                 Require(RidgeActions.FarNeed(occupied,hq,FieldOp.Recover,0)!="","A housed surveyor was ignored");
                 var eyePoint=opening.HomeWorks.Door(board,seat);
                 int eye=cold.CivicFixture(rival,Hull.Worker,eyePoint.X,eyePoint.Y);
