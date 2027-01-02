@@ -414,6 +414,90 @@ def variant_domain(row, variants, inventory):
     return [call["anchor"]], bound[0] is not None
 
 
+def compiler_source(path):
+    """Checkout text, used only where a compiler hash authenticates it."""
+    return (Path(__file__).resolve().parents[2] / path).read_text()
+
+
+def enum_constant(argument, parameter, kind, text):
+    """The literal member a call site passes, proved by its compiler types."""
+    expression, symbol, value = (argument.get(key) for key in ("expression", "symbol", "constantValue"))
+    qualified = parameter["type"]
+    member = str(expression).rpartition(".")[2]
+    if (argument.get("constant") is not True or type(value) is not int or kind != "Enum" or
+            not SCALAR_TYPE.fullmatch(text) or not IDENTIFIER.fullmatch(member) or
+            not qualified.startswith("global::") or not qualified.endswith("." + text) or
+            argument.get("type") != qualified or expression != f"{text}.{member}" or
+            symbol != f"{qualified.removeprefix('global::')}.{member}"):
+        raise ValueError("Unproved constant aggregate argument")
+    return value
+
+
+def aggregate_call_sites(row, variants, owner, facts):
+    """The finite union of several direct calls in an aggregate's one loop.
+
+    Call facts do not say whether a call is conditional. The compiler's hash
+    of the whole parent authenticates its text, and the partition generator's
+    existing check proves that the text only makes direct calls in one finite
+    loop. Sibling methods stay live and are not covered by this domain."""
+    from generate_preparation_partitions import aggregate_calls, source_body
+    from preparation_source import digest
+    method, calls, limit = row["method"], row["callers"], len(variants)
+    leaves = [m for m in facts["methods"] if (m["declaringType"], m["name"]) == (row["declaringType"], method)]
+    if (len(leaves) != 1 or leaves[0]["path"] != row["path"] or leaves[0].get("line") != row.get("line") or
+            leaves[0].get("callers") != calls or
+            [p["name"] for p in leaves[0]["parameters"]] != [p["name"] for p in row["parameters"]] or
+            len(leaves[0].get("parameterKinds", ())) != len(row["parameters"]) or
+            Path(row["path"]).parent != Path("Crossing/Tests")):
+        raise ValueError(f"Missing exact compiler method facts for {method}")
+    leaf = leaves[0]
+    try:
+        source = compiler_source(row["path"])
+    except OSError as error:
+        raise ValueError(f"Missing compiler source for {method}") from error
+    body, offset = source_body(source, owner)
+    # Bounded by the request and the parent's own text before any expansion.
+    straight, variable, domain, looped = aggregate_calls(body, limit * body.count(";"))
+    runs = lambda statement: re.match(re.escape(method) + r"\s*\(", statement) is not None
+    sites = {(statement, source.count("\n", 0, offset + position) + 1)
+             for position, statement in looped if runs(statement)}
+    if (any(runs(statement) for _, statement in straight) or
+            len({statement for statement, _ in sites}) != len(calls) or len(sites) != len(calls) or
+            sum(runs(statement) for _, statement in looped) != len(calls) or
+            {(call["anchor"], call.get("line")) for call in calls} != sites):
+        raise ValueError(f"Missing or repeated aggregate call site for {method}")
+    args, values = [], set()
+    for call in calls:
+        arguments = call["arguments"]
+        names = [argument["expression"] for argument in arguments]
+        if (digest(call["anchor"]) != call.get("anchorSha256") or len(names) != len(row["parameters"]) or
+                len(call["loops"]) + len(call["forLoops"]) != 1 or
+                any(loop["variable"] != variable for loop in call["loops"]) or
+                re.sub(r"\s+", "", call["anchor"]) != f"{method}({','.join(names)})"):
+            raise ValueError(f"Changed aggregate call site for {method}")
+        for value in domain:
+            literals, numbers = [], []
+            for argument, parameter, kind, declared in zip(
+                    arguments, leaf["parameters"], leaf["parameterKinds"], row["parameters"], strict=True):
+                if argument["expression"] == variable:
+                    text = declared["type"]
+                    if (argument["constant"] is not False or text not in ARGUMENT or parameter["type"] != text or
+                            argument.get("type") != text or not ARGUMENT[text].fullmatch(value)):
+                        raise ValueError(f"Unsupported aggregate loops for {method}")
+                    literals.append(value)
+                    numbers.append(value)
+                else:
+                    numbers.append(enum_constant(argument, parameter, kind, declared["type"]))
+                    literals.append(argument["expression"])
+            args.append(tuple(literals))
+            values.add(tuple(numbers))
+    # Distinct enum values too: two names of one value are not two variants.
+    requested = {tuple(v["args"]) for v in variants}
+    if len(args) != limit or len(values) != limit or len(requested) != limit or set(args) != requested:
+        raise ValueError(f"Incomplete argument domain for {method}")
+    return [call["anchor"] for call in calls], True
+
+
 def aggregate_domain(row, variants, facts):
     """Every argument of the one call an aggregate case makes to this method.
 
@@ -425,13 +509,15 @@ def aggregate_domain(row, variants, facts):
         raise ValueError(f"Repeated selector for parameterless {method}")
     owners = [m for m in facts.get("methods", ())
               if f"{m['declaringType']}.{m['name']}" == "Crossing." + selector.partition(".")[2]]
-    if len(row["callers"]) != 1 or len(owners) != 1:
+    if not row["callers"] or len(owners) != 1:
         raise ValueError(f"Expected one aggregate call site for {method}")
     call, owner = row["callers"][0], owners[0]
-    if (owner["parameters"] or not owner["path"] == call["path"] == row["path"] or
-            owner["declaringType"] != row["declaringType"] or
-            call["owner"] != owner["name"] or call["ownerSha256"] != owner["anchorSha256"]):
+    if (owner["parameters"] or owner["declaringType"] != row["declaringType"] or
+            any(not owner["path"] == site["path"] == row["path"] or site["owner"] != owner["name"] or
+                site["ownerSha256"] != owner["anchorSha256"] for site in row["callers"])):
         raise ValueError(f"Selector does not run {method}")
+    if len(row["callers"]) != 1 or any(argument["constant"] for argument in call["arguments"]):
+        return aggregate_call_sites(row, variants, owner, facts)
     limit, loops = len(variants), []
     for loop in call["loops"]:
         values = re.fullmatch(r"new\s*\[\]\s*\{([^{}]*)\}", loop["domain"])

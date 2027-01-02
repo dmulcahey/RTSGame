@@ -755,6 +755,160 @@ class CompilerPartitionCases(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(ValueError, "aggregate loops|argument domain"):
                 derive(text, **change)
 
+    def test_aggregate_repeated_enum_call_sites(self):
+        from scenario import grouped_probes as partition
+        digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        project = Path(convert_preparation.__file__).resolve().parent.parent
+        inventory = json.loads((project/"Tools/checkout_inventory.json").read_text())
+        key = "RIDGE_SCENARIOS.DuelChecks.GuardScreen"
+        fields = ("Hold", "ArmedOnly")
+        # A synthetic parent: two enum arms and two live siblings in one loop.
+        # It never reads the game's own test, which its conversion rewrites.
+        candidate = self.candidate("RunScreen", (("int", "seat"), ("FirePolicy", "stance")))
+        path, prefix = candidate["path"], candidate["prefix"]
+        actual = ("        internal static void GuardScreen()\n        {\n"
+                  "            for (int seat = 0; seat < 2; seat++)\n            {\n"
+                  "                RunScreen(seat, FirePolicy.Hold);\n"
+                  "                RunScreen(seat, FirePolicy.ArmedOnly);\n"
+                  "                FirstSibling(seat);\n                SecondSibling(seat);\n            }\n"
+                  "            Console.WriteLine(\"PASS both arms\");\n        }\n\n" + prefix +
+                  "            Require(actor>0 && stance!=FirePolicy.Free);\n        }\n\n"
+                  "        private static void FirstSibling(int seat)\n        {\n            Require(seat>=0);\n        }\n\n"
+                  "        private static void SecondSibling(int seat)\n        {\n            Require(seat<2);\n        }\n")
+
+        def describe(source):
+            """Compiler-shaped facts for the parent and its calls in this text."""
+            start = source.index("internal static void GuardScreen()")
+            parent = source[start:source.index("\n        }\n", start) + len("\n        }")]
+            line = lambda text, at=0: source.count("\n", 0, source.index(text, at)) + 1
+            loop = parent[parent.index("for ("):].split("{")[0]
+            common = {"path":path, "owner":"GuardScreen", "ownerSha256":digest(parent), "loops":[], "forLoops":[loop]}
+            seat = {"expression":"seat", "type":"int", "symbol":"seat", "constant":False, "constantValue":None}
+            calls = [{**common, "anchor":(anchor := f"RunScreen(seat, FirePolicy.{name})"), "anchorSha256":digest(anchor),
+                      "line":line(anchor, start), "arguments":[seat, {
+                          "expression":"FirePolicy." + name, "type":"global::Crossing.FirePolicy",
+                          "symbol":"Crossing.FirePolicy." + name, "constant":True,
+                          "constantValue":{"ArmedOnly":1, "Hold":2}[name]}]} for name in fields]
+            declared = line("private static void RunScreen(")
+            owner = {"name":"GuardScreen", "declaringType":"Crossing.DuelChecks", "path":path, "line":line("internal static void GuardScreen()"),
+                     "parameters":[], "parameterKinds":[], "anchorSha256":digest(parent), "callers":[]}
+            leaf = {"name":"RunScreen", "declaringType":"Crossing.DuelChecks", "path":path, "line":declared,
+                    "parameters":[{"name":"seat","type":"int"}, {"name":"stance","type":"global::Crossing.FirePolicy"}],
+                    "parameterKinds":["Struct", "Enum"], "callers":calls}
+            row = {**candidate, "line":declared, "callers":calls, "sourceSha256":digest(source)}
+            return {"schema":1, "compilerErrors":0, "methods":[owner, leaf], "candidates":[row]}
+
+        variants = [{"selector":key, "recipe":f"run-screen-{seat}-{name.lower()}", "args":[seat, "FirePolicy." + name]}
+                    for seat in ("0", "1") for name in fields]
+        names = tuple(v["recipe"] for v in variants)
+
+        def derive(facts=None, chosen=variants, source=actual, captured=names, retire=False):
+            request = {"method":"DuelChecks.RunScreen", "boundary":"After the opening", "variants":chosen, "retire":retire}
+            with patch.object(convert_preparation, "compiler_source", return_value=source):
+                plan, = convert_preparation.compiler_plans(facts or describe(source), inventory, [request], partition,
+                                                           lambda keys: {k: captured for k in keys})
+            return plan
+
+        plan = derive()
+        # The default reader resolves a compiler path from its own checkout.
+        with TemporaryDirectory() as temp:
+            checkout = Path(temp)
+            (checkout/path).parent.mkdir(parents=True)
+            (checkout/path).write_text(actual)
+            with patch.object(convert_preparation, "__file__", str(checkout/"Crossing/Tools/convert_preparation.py")):
+                self.assertEqual(convert_preparation.compiler_source(path), actual)
+        self.assertEqual(plan["callerAnchors"], [f"RunScreen(seat, FirePolicy.{name})" for name in fields])
+        for variant in plan["variants"]:
+            self.assertEqual(set(variant["cases"]), {key, "RIDGE_MANAGED.DuelChecks.GuardScreen",
+                                                     "RIDGE_FOCUS.DuelChecks.RidgeFocus", "DUEL_MANAGED.GuardScreen"})
+        source, registry, catalogue = compiler_timeline(
+            actual, "                return recipes;\n", {"version":1,"cases":{}}, plan)
+        self.assertIn('(1,FirePolicy.ArmedOnly) => "run-screen-1-armedonly"', source)
+        self.assertIn("AuthorRunScreen(0,FirePolicy.Hold)", registry)
+        retiring = derive(source=source, facts=describe(actual), retire=True)
+        retired, changed, _ = compiler_timeline(source, registry, catalogue, retiring, retire=True)
+        self.assertNotIn("AuthorRunScreen", retired + changed)
+        # The parent, both live siblings and every later assertion keep their exact text.
+        self.assertEqual(retired[:retired.index("internal sealed record RunScreenOutputs")].rstrip(),
+                         actual[:actual.index("private static void RunScreen(")].rstrip())
+        suffix = actual[actual.index(prefix) + len(prefix):]
+        self.assertTrue("void FirstSibling(" in suffix and "void SecondSibling(" in suffix and retired.endswith(suffix))
+        for captured in (names[:2], names[:-1], (*names, "first-sibling-0"), ()):
+            with self.subTest(captured=captured), self.assertRaisesRegex(ValueError, "captured recipe"):
+                derive(captured=captured, retire=True)
+
+        # Correctly rehashed parents whose real control flow is not the proved one.
+        hold, armed = (f"                RunScreen(seat, FirePolicy.{name});\n" for name in fields)
+        for label, before, after in (
+                ("conditional call", hold, "                if (seat == 0)\n    " + hold),
+                ("conditional block", hold, "                if (seat == 0) {\n" + hold + "                }\n"),
+                ("early continue", armed, "                if (seat == 1) continue;\n" + armed),
+                ("changed variable", hold, "                seat += 0;\n" + hold),
+                ("duplicate call", armed, armed + hold),
+                ("unreported call", armed, armed + "                RunScreen(seat, FirePolicy.Free);\n"),
+                ("call outside the loop", "            for (int seat", "            RunScreen(0, FirePolicy.Free);\n            for (int seat"),
+                ("wider loop", "seat < 2; seat++", "seat < 3; seat++"),
+                ("huge loop", "seat < 2; seat++", "seat < 2000000000; seat++"),
+                ("second loop", hold, "                for (int n = 0; n < 2; n++)\n    " + hold)):
+            self.assertEqual(actual.count(before), 1, label)
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(source=actual.replace(before, after))
+        with self.subTest("unhashed edit"), self.assertRaisesRegex(ValueError, "exact compiler aggregate"):
+            derive(describe(actual), source=actual.replace(hold, armed + hold))
+
+        def altered(edit):
+            # Fresh facts for each control. The candidate and method share one caller list.
+            facts = describe(actual)
+            owner, leaf = facts["methods"]
+            edit(facts, owner, leaf, leaf["callers"], [call["arguments"][1] for call in leaf["callers"]])
+            return facts
+
+        for label, edit in {
+                "missing call": lambda f, o, m, c, e: c.pop(),
+                "repeated call": lambda f, o, m, c, e: c.append(c[0]),
+                "other owner": lambda f, o, m, c, e: c[1].update(owner="Elsewhere"),
+                "other owner body": lambda f, o, m, c, e: c[1].update(ownerSha256="b"*64),
+                "other path": lambda f, o, m, c, e: c[1].update(path="Crossing/Tests/Other.cs"),
+                "changed line": lambda f, o, m, c, e: c[1].update(line=c[0]["line"]),
+                "changed anchor hash": lambda f, o, m, c, e: c[1].update(anchorSha256="b"*64),
+                "changed anchor": lambda f, o, m, c, e: c[1].update(anchor="RunScreen(seat, FirePolicy.Free)"),
+                "missing loop": lambda f, o, m, c, e: c[1].update(forLoops=[]),
+                "swapped arguments": lambda f, o, m, c, e: c[1]["arguments"].reverse(),
+                "missing leaf facts": lambda f, o, m, c, e: f["methods"].pop(),
+                "overloaded leaf": lambda f, o, m, c, e: f["methods"].append(m),
+                "different leaf callers": lambda f, o, m, c, e: m.update(callers=c[:1]),
+                "missing parameter kinds": lambda f, o, m, c, e: m.pop("parameterKinds"),
+                "not an enum": lambda f, o, m, c, e: m.update(parameterKinds=["Struct", "Struct"]),
+                "other enum type": lambda f, o, m, c, e: e[1].update(type="global::Crossing.Standby"),
+                "other enum member": lambda f, o, m, c, e: e[1].update(symbol="Crossing.FirePolicy.Free"),
+                "other enum symbol": lambda f, o, m, c, e: e[1].update(symbol="Crossing.Standby.ArmedOnly"),
+                "computed value": lambda f, o, m, c, e: e[1].update(constant=False),
+                "missing value": lambda f, o, m, c, e: e[1].update(constantValue=None),
+                "boolean value": lambda f, o, m, c, e: e[1].update(constantValue=True),
+                "aliased value": lambda f, o, m, c, e: e[1].update(constantValue=e[0]["constantValue"])}.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(altered(edit))
+
+        last = variants[-1]
+        for label, chosen in {
+                "missing variant": variants[:-1],
+                "one call only": variants[::2],
+                "one seat only": variants[:2],
+                "repeated variant": [*variants[:-1], variants[0]],
+                "extra member": [*variants, {**last, "recipe":"run-screen-1-free", "args":["1", "FirePolicy.Free"]}],
+                "substituted member": [*variants[:-1], {**last, "args":["1", "FirePolicy.Free"]}],
+                "numeric member": [*variants[:-1], {**last, "args":["1", "1"]}],
+                "qualified member": [*variants[:-1], {**last, "args":["1", "Crossing.FirePolicy.ArmedOnly"]}],
+                "request expression": [*variants[:-1], {**last, "args":["1", "Pick(FirePolicy.ArmedOnly)"]}],
+                "short arguments": [*variants[:-1], {**last, "args":["1"]}],
+                "renamed selector": [{**v, "selector":key + ".RunScreen"} for v in variants],
+                "other parent": [{**v, "selector":"RIDGE_SCENARIOS.DuelChecks.MixedPassage"} for v in variants]}.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                derive(chosen=chosen)
+        with patch.object(convert_preparation, "compiler_source", side_effect=FileNotFoundError), \
+                self.assertRaisesRegex(ValueError, "Missing compiler source"):
+            convert_preparation.aggregate_domain(describe(actual)["candidates"][0], variants, describe(actual))
+
     def test_partition_negatives(self):
         for root in (self.NESTED, self.WHOLE):
             inventory, keys = self.layout(root)
