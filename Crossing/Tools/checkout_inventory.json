@@ -4519,7 +4519,8 @@
     "scenario-examples/solo-admin": {"fixture": "solo-admin", "producer": "Crossing/Tests/ScenarioCase.cs", "readers": ["SYNTHETIC_INPUT", "scenario-examples"], "requiredFiles": {"Crossing/Tests/Fixtures/Scenarios/solo-admin/source.json": "113d36e5fe34822f783b6b0fed3b54ad4112bccbb052a38a054d9644144b7069", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.rcm": "5af59cc99f9c452fa694aa342e620ea18aa1637d5408770c8359ceb7755badc2", "Crossing/Tests/Fixtures/Scenarios/solo-admin/original.json": "8f9528684eeb7a9c6f3eeac680a787e312179ded338f2dc7ae7867802661ef58"}}
   },
   "reviewedGameplayDue": {
-    "eligibleCandidates": 637,
+    "eligibleCandidates": 1117,
+    "roleSurveyDrawModes": ["Open", "Fog"],
     "shortDirect": 490,
     "aliases": [
       ["case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "BrokenSupply/seat-0", "case:public/TACTICS/DuelChecks.BrokenSupply", "depot-loss/seat-0"],

@@ -680,7 +680,7 @@ def verify_observations(selector, observations, result):
         return {"trailCases": len(TRAIL_CASES)}
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
         return verify_flight_trail_outcomes(observations, selector, result)
-    return verify_role_coast_outcome(observations, selector)
+    return verify_role_coast_outcome(observations, selector, result)
 
 
 def site_trial_deployment(selector):
@@ -1532,7 +1532,7 @@ def survey_identity(facts, selector):
     return code, stamp
 
 
-def verify_role_coast_outcome(observations, selector):
+def verify_role_coast_outcome(observations, selector, result):
     provider, _, suffix = selector.partition(".")
     error = f"Missing or changed original probe outcomes for {selector}"
     if provider == "COAST_OPENING" or selector == DETACHED_RAMP:
@@ -1562,6 +1562,11 @@ def verify_role_coast_outcome(observations, selector):
             facts, = probe_observations(observations, selector, "paired-role-survey")
             verify_probe_facts(facts, selector, Board=str, Survey=int, Fog=fog, West=west, Draw=draw,
                                DrawCount=ROLE_SURVEY_DRAWS, Tick=positive)
+            require(result is not None and result["CaseId"] == selector and result["Passed"] is True
+                    and result["Complete"] is True and result["SetupTicks"] == 0
+                    and result["LiveTicks"] == facts["Tick"] and result["LiveUs"] > 0
+                    and [span["Name"] for span in result.get("Spans", ())] == ["paired-role-survey"],
+                    f"Missing or changed live Role Survey timing for {selector}")
             return survey_identity(facts, selector)
         return None
 

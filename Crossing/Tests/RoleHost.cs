@@ -579,7 +579,7 @@ internal static partial class NetworkChecks
         Duel d;
         if(fog && RecordedRoleDraws.Contains(start))
         {
-            var (restored,expected)=Scenario.Situation.Load<WorkshopOpening>(WorkshopRecipe(start));
+            var (restored,expected)=Scenario.Situation.Load<WorkshopOpening>(WorkshopRecipe(start),startGameplay:false);
             Require(AtWorkshopOpening(restored,expected,start),"Recorded homes do not select the requested role draw");
             d=restored;
         }
@@ -611,8 +611,14 @@ internal static partial class NetworkChecks
                 if(d.AllActiveSeatsReady && d.Winner<0) d.Step();
             }
         }
-        RoleOrders(map,rules,west,View,Send,WaitFor);
-        var result=previous[0]!;
+        DuelView result;
+        using(Scenario.TimedGameplay(d,"paired-role-survey"))
+        {
+            RoleOrders(map,rules,west,View,Send,WaitFor);
+            result=previous[0]!;
+            Require(result.Tick==d.Tick && previous[1]?.Tick==d.Tick && d.Tick>0,
+                "The role reports did not reach the same final authoritative tick");
+        }
         Scenario.ObserveOutcome("paired-role-survey",new { Board=result.Layout.Code, Survey=result.Layout.SurveyStamp,
             Fog=result.Config.Fog, West=result.Own.ToString(), Draw=start, DrawCount=map.PairedDrawCount, Tick=d.Tick });
         Console.WriteLine($"PASS {WireLabel} paired survey {map.Code}, {west} west, fog {fog}, draw {start}/{map.PairedDrawCount} through tick {d.Tick}");

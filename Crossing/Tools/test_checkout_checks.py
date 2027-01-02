@@ -121,7 +121,8 @@ class Dispatch(unittest.TestCase):
     def verify(self):
         return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
 
-    def write_probe(self, log, selector, rows, prose="", *, source=None, live_ticks=0, passed=True, metrics=True):
+    def write_probe(self, log, selector, rows, prose="", *, source=None, live_ticks=0, passed=True, metrics=True,
+                    span_name=None):
         markers = [
             "SCENARIO_OBSERVATION " + json.dumps(dict(
                 Schema=1, CaseId=source or selector, Name=name, Facts=facts))
@@ -136,7 +137,8 @@ class Dispatch(unittest.TestCase):
                           VerifyUs=0, WallUs=span["LiveUs"], **span)
             markers.append("SCENARIO_TIMING " + json.dumps(timing))
             if live_ticks:
-                markers.append("SCENARIO_SPAN " + json.dumps(dict(Schema=1, CaseId=selector, Name=rows[0][0], **span)))
+                markers.append("SCENARIO_SPAN " + json.dumps(dict(
+                    Schema=1, CaseId=selector, Name=span_name or rows[0][0], **span)))
             markers.append(f"FAMILY {selector} {'passed' if passed else 'failed'} elapsed_us={timing['WallUs']}")
         log.write_text(prose + "\n".join(markers) + "\n")
 
@@ -279,10 +281,10 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 531, 487), (emitted, 561, 457)):
+        for state, exact, unbound in ((original, 1011, 487), (emitted, 1041, 457)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1127, 637, 490))
+                             (1607, 1117, 490))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
             self.assertEqual(report["coupledAssertionBindings"], 109)
@@ -290,6 +292,7 @@ class Dispatch(unittest.TestCase):
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
         self.check_coast_expedition_bindings(catalogue, items, reviewed)
+        self.check_role_survey_review_counts_each_paired_deployment_once(catalogue, reviewed)
         # The canonical name is independently derived from the frozen predicate.
         # Neither paired inventory edits nor two same-owner delegates can swap it.
         root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
@@ -305,7 +308,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 531 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1011 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -962,6 +965,9 @@ class Dispatch(unittest.TestCase):
         board, survey = "A1234567", 0x12345678B317131F
 
         def verify(selector, rows, **kwargs):
+            if selector.startswith(("ROLE_SURVEY.Fog.", "ROLE_SURVEY.Open.")):
+                kwargs.setdefault("live_ticks", 300)
+                kwargs.setdefault("span_name", "paired-role-survey")
             self.write_probe(log, selector, rows, **kwargs)
             return checkout.require_case_result(log, selector)
 
@@ -1021,6 +1027,7 @@ class Dispatch(unittest.TestCase):
             ("ROLE_SURVEY.Fog.239", (changed(draw, DrawCount=241),)),
             ("ROLE_SURVEY.Fog.239", (changed(draw, West="Custodians"),)),
             ("ROLE_SURVEY.Fog.239", (changed(draw, Survey=survey+1),)),
+            ("ROLE_SURVEY.Fog.239", (changed(draw, Tick=301),)),
             ("ROLE_SURVEY.OccupiedWorkshopApproach", (changed(workshop, Paid=0),)),
             ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarDistance=4200),)),
             ("ROLE_SURVEY.RotatedRamp", (changed(ramp, FarFitted=True),)),
@@ -1039,6 +1046,36 @@ class Dispatch(unittest.TestCase):
         ):
             with self.subTest(selector=selector, bad=bad), self.assertRaises(ValueError):
                 verify(selector, bad)
+
+        for live_ticks in (0, 299, 301):
+            with self.subTest(live_ticks=live_ticks), self.assertRaisesRegex(ValueError, "live Role Survey timing"):
+                verify("ROLE_SURVEY.Fog.239", (draw,), live_ticks=live_ticks)
+        with self.assertRaisesRegex(ValueError, "live Role Survey timing"):
+            verify("ROLE_SURVEY.Fog.239", (draw,), span_name="other-gameplay")
+
+    def check_role_survey_review_counts_each_paired_deployment_once(self, catalogue, report):
+        root = "case:public/ROLE_SURVEY/NetworkChecks.RoleSurvey"
+        cases = {(row["predicate"], row["selector"], row["classification"]) for row in report["caseBindings"]
+                 if row["root"] == root}
+        names = {"OccupiedWorkshopApproach", "RotatedRamp"} | {
+            f"{mode}.{draw}" for mode in ("Open", "Fog") for draw in range(240)}
+        self.assertCountEqual(cases, {(name, f"ROLE_SURVEY.{name}", "eligible-candidate") for name in names})
+        self.assertFalse(report["allDueResolved"])
+
+        for modes in (["Open"], ["Fog", "Fog"], ["Open", "Fog", "Other"], None):
+            damaged = deepcopy(catalogue)
+            damaged["reviewedGameplayDue"]["roleSurveyDrawModes"] = modes
+            with self.subTest(modes=modes), self.assertRaisesRegex(ValueError, "Role Survey draw modes"):
+                checkout.inventory(damaged, catalogue["inventory"])
+
+        for replacement in (None, "Open.239", "Fog.240"):
+            damaged = deepcopy(catalogue)
+            children = damaged["managedProbeChildren"]["NetworkChecks.RoleSurvey"]
+            children.remove("Fog.239")
+            if replacement:
+                children.append(replacement)
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, "substituted ticket"):
+                checkout.inventory(damaged, catalogue["inventory"])
 
     def check_reviewed_active_roster(self, catalogue, items, reviewed):
         provider = "ACTIVE_ROSTER"

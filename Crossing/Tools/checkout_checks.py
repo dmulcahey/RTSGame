@@ -479,6 +479,7 @@ COAST_OPENING_BINDINGS = {
 COAST_OPENING_CONTROLS = {"WoodedShelf", "Apron", "CoveredShoal", "ClosedShortLane", "ShortHaulStaged",
                          "ShortHaulHiddenDeparture", "CoveredRegion", "OffChart.Detached615Wide"}
 ROLE_SURVEY_FIXED = ("OccupiedWorkshopApproach", "RotatedRamp")
+ROLE_SURVEY_DRAW_MODES = ("Open", "Fog")
 COAST_JOURNEYS = {"exchange": "Exchange", "channel-choice": "ChannelChoice",
                   "port-recovery": "PortRecovery", "cover-cargo": "CoverCargo"}
 ROLE_COAST_BINDINGS = {
@@ -490,7 +491,7 @@ ROLE_COAST_BINDINGS = {
        for seat in (0, 1) for hull in LANDING_OBSTACLES},
 }
 ROLE_COAST_TICKETS = {
-    ROLE_SURVEY_ROOT: {*ROLE_SURVEY_FIXED, *(f"{mode}.{draw}" for mode in ("Open", "Fog")
+    ROLE_SURVEY_ROOT: {*ROLE_SURVEY_FIXED, *(f"{mode}.{draw}" for mode in ROLE_SURVEY_DRAW_MODES
                                             for draw in range(ROLE_SURVEY_DRAWS))},
     COAST_OPENING_ROOT: set(COAST_OPENING_BINDINGS.values()) | COAST_OPENING_CONTROLS,
     OPPOSED_COAST_ROOT: {"SharedBerth", *(suffix for (root, _), suffix in ROLE_COAST_BINDINGS.items()
@@ -530,7 +531,18 @@ def reviewed_gameplay(catalogue, admissions):
     additional = [(root, name, kind) for root, candidates, direct in review["unbound"]
                   for kind, names in ((eligible, candidates), (short, direct)) for name in names]
     whole = [(root, root.rsplit("/", 1)[-1], short) for root in review["wholeShortDirect"]]
-    cases = mapped + fixed + additional + whole
+    # Each original deployment ticket owns both seats on one authoritative
+    # clock. Its production-discovered name already identifies its mode and draw.
+    draw_modes = review.get("roleSurveyDrawModes")
+    workspace.require(draw_modes == list(ROLE_SURVEY_DRAW_MODES), "Missing or changed Role Survey draw modes")
+    for root, tickets in ROLE_COAST_TICKETS.items():
+        registered = catalogue["managedProbeChildren"].get(root.rsplit("/", 1)[-1], ())
+        workspace.require(len(registered) == len(tickets) and set(registered) == tickets,
+                          f"Missing, duplicate or substituted ticket for {root}")
+    role_members = catalogue["managedProbeChildren"][ROLE_SURVEY_ROOT.rsplit("/", 1)[-1]]
+    role_draws = [(ROLE_SURVEY_ROOT, member, f"ROLE_SURVEY.{member}")
+                  for member in role_members if member.partition(".")[0] in draw_modes]
+    cases = mapped + fixed + additional + whole + [(root, name, eligible) for root, name, _ in role_draws]
     frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
     retake_owners = RETAKE_OWNERS
     retake_roots = {f"case:public/RETAKE/{owner}" for owner in retake_owners}
@@ -683,10 +695,6 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(role_coast == {key: short if key[1].startswith("channel-choice/") else eligible
                                      for key in ROLE_COAST_BINDINGS},
                       "Missing or reclassified original Role Survey, Coast Opening or Opposed Coast case")
-    for root, tickets in ROLE_COAST_TICKETS.items():
-        registered = catalogue["managedProbeChildren"].get(root.rsplit("/", 1)[-1], ())
-        workspace.require(len(registered) == len(tickets) and set(registered) == tickets,
-                          f"Missing, duplicate or substituted ticket for {root}")
     expedition = {name: kind for root, name, kind in additional if root == COAST_EXPEDITION_ROOT}
     registered = catalogue["managedProbeChildren"].get(COAST_EXPEDITION_OWNER, ())
     workspace.require(expedition == {name: short if name == "detached-ramp" else eligible
@@ -820,7 +828,7 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(len(children) == len(expected) and {tuple(row) for row in children} == set(expected),
                       "Missing, duplicate or misbound reviewed gameplay case selector")
     predicates_by_selector, selectors_by_predicate = {}, {}
-    for root, predicate, selector in expected:
+    for root, predicate, selector in expected + role_draws:
         predicates_by_selector.setdefault(selector, []).append((root, predicate))
         selectors_by_predicate.setdefault((root, predicate), []).append(selector)
     tactical = {name: kind for root, name, kind in additional
