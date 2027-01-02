@@ -482,6 +482,23 @@ ROLE_COAST_TICKETS = {
 }
 
 
+# These original predicates each run one existing, independent ticket.
+# Use the delegates' actual seat, survey and width arguments. Other predicates
+# in the same groups can still require shared or separately qualified evidence.
+DIRECT_GAMEPLAY_BINDINGS = {
+    **{("case:public/SCENARIOS/DuelChecks.RecordedCrossings", f"Crossing{arm}"):
+       f"DuelChecks.Crossing{arm}" for arm in ("First", "Second")},
+    **{("case:public/FRONTIER/DuelChecks.FrontierArea", f"FrontierClaims/{seed}/{width.lower()}"):
+       f"DuelChecks.FrontierArea{seed}{width}" for seed in (68231, 615) for width in ("Wide", "Compact")},
+    **{(REACH_ROOT, f"ReachOrders/{seat}"): f"DuelChecks.ReachOrders{arm}"
+       for seat, arm in enumerate(("First", "Second"))},
+    **{("case:public/SITING/DuelChecks.SiteTrial", f"FreeSites/{probe}/{seat}"):
+       f"DuelChecks.SiteTrial.{probe}.{seat}" for probe in ("FreeReservations", "FreeMemory")
+       for seat in (0, 1)},
+    (TACTICAL_ROOT, "TacticalCrew"): "DuelChecks.TacticalCrew",
+}
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -548,6 +565,9 @@ def reviewed_gameplay(catalogue, admissions):
                       "Malformed compiler partitions")
     compiler_rows = {(root, predicate): suffix for root, predicate, suffix, parent in partitions}
     known_originals = {(root, name) for root, name, _ in additional}
+    workspace.require(DIRECT_GAMEPLAY_BINDINGS.keys() <= known_originals
+                      and DIRECT_GAMEPLAY_BINDINGS.keys().isdisjoint(compiler_rows),
+                      "Missing or multiply owned original direct gameplay predicate")
     workspace.require(len(compiler_rows) == len(partitions) and compiler_rows.keys() <= known_originals and
                       all(parent == compiler_partition_parent(root, predicate)
                           and suffix == compiler_partition_suffix(root, predicate)
@@ -676,6 +696,12 @@ def reviewed_gameplay(catalogue, admissions):
             continue
         if (root, name) in live_originals:
             # The original call still runs. It qualifies none of its predicates.
+            continue
+        if (root, name) in DIRECT_GAMEPLAY_BINDINGS:
+            suffix = DIRECT_GAMEPLAY_BINDINGS[root, name]
+            workspace.require(catalogue["managedProbeChildren"].get(owner, ()).count(suffix) == 1,
+                              f"Missing or duplicate direct gameplay selector for {root}/{name}")
+            expected.append((root, name, f"{provider}.{suffix}"))
             continue
         if (root, name) in FLIGHT_TRAIL_BINDINGS:
             selector = FLIGHT_TRAIL_BINDINGS[root, name]

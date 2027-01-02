@@ -185,6 +185,51 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             report()
 
+    def test_existing_direct_selectors_preserve_frozen_predicates(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        _, _, _, review = checkout.inventory(catalogue, catalogue["inventory"])
+        cases = {(row["root"].removeprefix("case:public/"), row["predicate"]): row
+                 for row in review["caseBindings"]}
+        for root, predicate, selector in (
+                ("SCENARIOS/DuelChecks.RecordedCrossings", "CrossingFirst", "SCENARIOS.DuelChecks.CrossingFirst"),
+                ("SCENARIOS/DuelChecks.RecordedCrossings", "CrossingSecond", "SCENARIOS.DuelChecks.CrossingSecond"),
+                ("FRONTIER/DuelChecks.FrontierArea", "FrontierClaims/68231/wide", "FRONTIER.DuelChecks.FrontierArea68231Wide"),
+                ("FRONTIER/DuelChecks.FrontierArea", "FrontierClaims/68231/compact", "FRONTIER.DuelChecks.FrontierArea68231Compact"),
+                ("FRONTIER/DuelChecks.FrontierArea", "FrontierClaims/615/wide", "FRONTIER.DuelChecks.FrontierArea615Wide"),
+                ("FRONTIER/DuelChecks.FrontierArea", "FrontierClaims/615/compact", "FRONTIER.DuelChecks.FrontierArea615Compact"),
+                ("REACH/DuelChecks.ReachChecks", "ReachOrders/0", "REACH.DuelChecks.ReachOrdersFirst"),
+                ("REACH/DuelChecks.ReachChecks", "ReachOrders/1", "REACH.DuelChecks.ReachOrdersSecond"),
+                ("SITING/DuelChecks.SiteTrial", "FreeSites/FreeReservations/0", "SITING.DuelChecks.SiteTrial.FreeReservations.0"),
+                ("SITING/DuelChecks.SiteTrial", "FreeSites/FreeReservations/1", "SITING.DuelChecks.SiteTrial.FreeReservations.1"),
+                ("SITING/DuelChecks.SiteTrial", "FreeSites/FreeMemory/0", "SITING.DuelChecks.SiteTrial.FreeMemory.0"),
+                ("SITING/DuelChecks.SiteTrial", "FreeSites/FreeMemory/1", "SITING.DuelChecks.SiteTrial.FreeMemory.1"),
+                ("RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalCrew", "RIDGE_ROLES.DuelChecks.TacticalCrew"),
+        ):
+            with self.subTest(selector=selector):
+                row = cases[root, predicate]
+                self.assertEqual((row["selector"], row["execution"]), (selector, "not-selected"))
+                self.assertNotIn("assertedWith", row)
+        self.assertEqual(cases["SITING/DuelChecks.SiteTrial", "FreeSupply/0"]["execution"], "unbound")
+        self.assertEqual(cases["RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalVolley/lethal"]["execution"], "unbound")
+
+        bindings = catalogue["reviewedGameplayDue"]["childSelectors"]
+        first, second = [index for index, (root, _, _) in enumerate(bindings)
+                         if root == "case:public/SCENARIOS/DuelChecks.RecordedCrossings"]
+        for operation in ("omit binding", "duplicate binding", "swap two real selectors",
+                          "omit selector from dispatch", "duplicate selector in dispatch"):
+            with self.subTest(operation=operation):
+                bad = deepcopy(catalogue)
+                rows = bad["reviewedGameplayDue"]["childSelectors"]
+                dispatch = bad["managedProbeChildren"]["DuelChecks.RecordedCrossings"]
+                match operation:
+                    case "omit binding": del rows[first]
+                    case "duplicate binding": rows.append(rows[first].copy())
+                    case "swap two real selectors": rows[first][2], rows[second][2] = rows[second][2], rows[first][2]
+                    case "omit selector from dispatch": dispatch.remove("DuelChecks.CrossingFirst")
+                    case "duplicate selector in dispatch": dispatch.append("DuelChecks.CrossingFirst")
+                with self.assertRaisesRegex(ValueError, "reviewed gameplay case selector|direct gameplay selector"):
+                    checkout.inventory(bad, catalogue["inventory"])
+
     def test_managed_case_contract_survives_provider_dispatch(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         seeds = (2084856628, 1408601680, 2134721695, 1801307233)
@@ -209,7 +254,7 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 497, 597), (emitted, 527, 567)):
+        for state, exact, unbound in ((original, 510, 584), (emitted, 540, 554)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1127, 637, 490))
@@ -235,7 +280,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 497 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 510 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
