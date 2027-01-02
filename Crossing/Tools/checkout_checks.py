@@ -33,6 +33,8 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
+                              FOCUS_SUPPLY_SPANS, FOCUS_SUPPLY_COUPLED, FOCUS_SUPPLY_SHORT,
+                              FOCUS_ENGINEERING_SPANS, FOCUS_ENGINEERING_COUPLED, FOCUS_COLLAPSE,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
                               WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
                               LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case,
@@ -269,8 +271,12 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 def shared_span_owners(selector):
     if selector in PLAY_ORDERS_SPANS:
         return PLAY_ORDERS_SPANS[selector]
+    if selector in FOCUS_ENGINEERING_SPANS:
+        return FOCUS_ENGINEERING_SPANS[selector]
     if selector in TACTICAL_DETAIL_SPANS:
         return TACTICAL_DETAIL_SPANS[selector]
+    if selector in FOCUS_SUPPLY_SPANS:
+        return FOCUS_SUPPLY_SPANS[selector]
     if selector in SITING_SPANS:
         return SITING_SPANS[selector]
     if selector in SERVICE_SPANS:
@@ -393,7 +399,7 @@ COUPLED_CHILDREN = {
 # must prove its own ordered predicates without claiming a clock per arm.
 COUPLED_PROBES = {
     TACTICAL_ROOT: TACTICAL_DETAIL_COUPLED,
-    FOCUS_GAMEPLAY_ROOT: RIDGE_FOCUS_COUPLED,
+    FOCUS_GAMEPLAY_ROOT: {**RIDGE_FOCUS_COUPLED, **FOCUS_ENGINEERING_COUPLED},
     REACH_ROOT: REACH_COUPLED,
     **{f"case:public/SCENARIOS/{selector.split('.', 1)[1]}": {selector: names}
        for selector, names in MIXED_SCENARIO_CONTROLS.items()},
@@ -707,13 +713,13 @@ def reviewed_gameplay(catalogue, admissions):
                       if key.endswith((".TacticalFiringAngles", ".TacticalBearings"))}
     short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS, **short_tactical}
     eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS,
-                           **SITING_SPANS, **SERVICE_SPANS, **PLAY_ORDERS_SPANS,
+                           **SITING_SPANS, **SERVICE_SPANS, **PLAY_ORDERS_SPANS, **FOCUS_SUPPLY_SPANS, **FOCUS_ENGINEERING_SPANS,
                            **{k: v for k, v in TACTICAL_DETAIL_SPANS.items() if k not in short_tactical}}
     service_roots = {root for owners in SERVICE_SPANS.values() for root, _ in owners}
     reviewed_partitions = {key: selector for selector, owners in
                            (short_partitions | eligible_partitions).items() for key in owners}
     expected_classes = {key: (short if selector in short_partitions else eligible)
-                        for key, selector in reviewed_partitions.items()}
+                        for key, selector in reviewed_partitions.items() if selector not in FOCUS_SUPPLY_SPANS and selector not in FOCUS_ENGINEERING_SPANS}
     expected_service_children = {(root, name) for root in service_roots
                                  for names in COUPLED_PROBES.get(root, {}).values() for name in names}
     workspace.require({(root, name) for root, name, kind in additional
@@ -730,6 +736,24 @@ def reviewed_gameplay(catalogue, admissions):
                                 "TacticalVolley/", "TacticalBearings/", "TacticalFiringAngles/"))
                             or root in service_roots and (root, name) not in expected_service_children)}
     workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
+    engineering_coupled = {(FOCUS_GAMEPLAY_ROOT, name): short if name.startswith("OpponentDecisions/") else eligible
+                            for names in FOCUS_ENGINEERING_COUPLED.values() for name in names}
+    engineering_methods = {key.rsplit(".", 1)[1]
+                           for key in FOCUS_ENGINEERING_SPANS.keys() | FOCUS_ENGINEERING_COUPLED.keys()}
+    engineering = {(root, name): kind for root, name, kind in additional
+                   if root == FOCUS_GAMEPLAY_ROOT and name.partition("/")[0] in engineering_methods}
+    workspace.require(engineering == (engineering_coupled |
+                      {key: eligible for owners in FOCUS_ENGINEERING_SPANS.values() for key in owners}),
+                      "Missing or reclassified original RidgeFocus engineering predicate")
+    supply_coupled = {(FOCUS_GAMEPLAY_ROOT, name): short if name in FOCUS_SUPPLY_SHORT else eligible
+                      for predicates in FOCUS_SUPPLY_COUPLED.values() for name in predicates}
+    supply_methods = {selector.rsplit(".", 1)[1]
+                      for selector in FOCUS_SUPPLY_SPANS.keys() | FOCUS_SUPPLY_COUPLED.keys()}
+    supply_originals = {(root, name): kind for root, name, kind in additional
+                        if root == FOCUS_GAMEPLAY_ROOT and name.partition("/")[0] in supply_methods}
+    workspace.require(supply_originals == (supply_coupled |
+                      {key: eligible for owners in FOCUS_SUPPLY_SPANS.values() for key in owners}),
+                      "Missing or reclassified original RidgeFocus supply predicate")
     standing = {(root, name): kind for root, name, kind in additional
                 if root == FOCUS_GAMEPLAY_ROOT and name.startswith("StandingChecks/")}
     workspace.require(standing == dict.fromkeys(STANDING_SELECTORS, eligible),
@@ -1078,7 +1102,7 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
 
     rows, selector_owners, unreviewed = {}, {}, {}
     expanded_owners = set()
-    for root, provider, owner, _, admission, counterpart in catalogue["managedRoutes"]:
+    for root, provider, owner, source, admission, counterpart in catalogue["managedRoutes"]:
         selectors = bindings.get(root, [])
         if provider in scenario.RECORDED_CASE_SUITES:
             partitioned_owner = (provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)
@@ -1103,11 +1127,32 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
                           runner=providers[provider]["provider"], original=root in frozen,
                           dynamicInput=dynamic.get(root), reviewedPredicates=root in reviewed,
                           cataloguedSelectors=sorted(selectors))
-        if (not selectors and root == f"case:public/{provider}/{owner}"
-                and not providers[provider].get("localFamilies", provider in scenario.RECORDED_CASE_SUITES)):
-            # An aggregate runs this exact tracked owner without offering a
-            # separately dispatchable child selector.
-            rows[root]["cataloguedAggregateOwner"] = f"{provider}.{owner}"
+        if not selectors and not providers[provider].get("localFamilies", provider in scenario.RECORDED_CASE_SUITES):
+            # Held MatchFamilies uses Family.Probe's short names. These
+            # bindings describe fixture ownership without admitting a run.
+            prefix = f"case:public/{provider}/"
+            if provider == "DUEL_MANAGED" and admission == "official-aggregate-held":
+                family = root.removeprefix(prefix)
+                method = {
+                    "RidgeCapacity": "CheckRidgeCapacity",
+                    "RidgeSiege.finished": "RidgeSiege",
+                    "RidgeSiege.unfinished": "RidgeSiege",
+                }.get(family, family)
+                workspace.require(root.startswith(prefix) and owner == f"DuelChecks.{method}"
+                                  and scenario.COMPILER_OWNER.fullmatch(owner),
+                                  f"Invalid or substituted {provider} route owner for {root}")
+                if family in ("RetakeChecks", "LastRefit"):
+                    # MatchFamilies and RETAKE invoke the same RetakeFamilies
+                    # factory. Its refit controls retain their original owner.
+                    children = [child for key, suite, child, path, *_ in catalogue["managedRoutes"]
+                                if suite == "RETAKE" and path == source and child.startswith("RetakeChecks.")
+                                and key == f"case:public/RETAKE/{child}"]
+                    workspace.require(children, f"Missing held family members for {root}")
+                    rows[root]["cataloguedAggregateFamilies"] = sorted(f"{provider}.{child}" for child in children)
+                else:
+                    rows[root]["cataloguedAggregateOwner"] = f"{provider}.{family}"
+            elif root == prefix + owner:
+                rows[root]["cataloguedAggregateOwner"] = f"{provider}.{owner}"
         if counterpart and counterpart != root:
             rows[root]["counterpart"] = counterpart
         if root in frozen and root not in reviewed:
@@ -1290,7 +1335,7 @@ def counterpart_evidence(job, ticket, outcomes, path, batch):
 def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
     bindings, names = {}, set()
     for route in coverage["routes"].values():
-        keys = route["cataloguedSelectors"]
+        keys = [*route["cataloguedSelectors"], *route.get("cataloguedAggregateFamilies", ())]
         if aggregate := route.get("cataloguedAggregateOwner"):
             keys = [*keys, aggregate]
         for key in keys:
@@ -1800,6 +1845,15 @@ def verify_partition_transitions(selector, owners, by_name):
                               f"Missing occupied service transition for {name}")
             require_span(span)
         return
+    if selector in FOCUS_SUPPLY_SPANS:
+        for name, span in by_name.items():
+            workspace.require(span["ActorRows"] > 0, f"Missing live supply actors for {name}")
+            if name.startswith("ContestedSupply/"):
+                require_span(span, accepted=2, rejected=2)
+            else:
+                workspace.require(span["AcceptedOrders"] > 0, f"Missing live supply orders for {name}")
+                require_span(span)
+        return
     if selector == LAND_ADMISSION:
         require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
         return
@@ -1923,6 +1977,10 @@ def verify_partition_transitions(selector, owners, by_name):
         require_span(by_name["PlayOrders/PlayStaffing"], accepted=8, rejected=0)
         require_span(by_name["PlayOrders/PlayHaul"], accepted=3, rejected=0)
         require_span(by_name["PlayOrders/PlayMarchPolicies"], ticks=31, accepted=9, rejected=0)
+        return
+    if selector in FOCUS_ENGINEERING_SPANS:
+        for name, span in by_name.items():
+            require_span(span, held=int(name == FOCUS_COLLAPSE + "/warning"))
         return
     if selector in TACTICAL_DETAIL_SPANS:
         for name, span in by_name.items():

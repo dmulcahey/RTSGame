@@ -21,14 +21,26 @@ namespace Crossing
     {
         internal static void MixedPassage()
         {
+            var survey=PassageBoard(source=>SurveyedTrip.TryDetour(source,out _,out _),
+                "two-way mixed detour",firstSeed:1);
             for (int seat=0;seat<2;seat++)
             foreach (bool fog in new[]{false,true})
             {
                 var cfg=RiverSettings(fog);
-                var survey=PassageBoard(source=>SurveyedTrip.TryDetour(source,out _,out _),
-                    "two-way mixed detour",firstSeed:1);
-                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,survey:survey);
+                // Both fog arms use this seat's original fog-off deposit draw.
+                var ground=Scenario.Situation.DepositSurvey(survey,$"mixed-passage-seat-{seat}",
+                    $"RIDGE_SCENARIOS.DuelChecks.MixedPassage/seat-{seat}",out var source);
+                Require(ground.Scale.PhysicalRevision==source.GetProperty("PhysicalRevision").GetString(),
+                    "Mixed passage physical profile changed");
+                int requested=source.GetProperty("RequestedDraw").GetInt32();
+                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,survey:ground,deployments:requested);
                 CapacityStart(d);
+                var homePads=source.GetProperty("HomePads").EnumerateArray().Select(value=>value.GetInt32());
+                Require(d.Scale.PhysicalRevision==ground.Scale.PhysicalRevision &&
+                    d.StartDraw==source.GetProperty("AssignedDraw").GetInt32() && d.Deployment?.RequestedDraw==requested &&
+                    homePads.SequenceEqual(Enumerable.Range(0,2).Select(participant=>d.View(participant).HomePad)) &&
+                    d.CheckpointTerrain.SameSurvey(ground) && d.CheckpointTerrain.SameDeposits(ground),
+                    "Mixed passage fog variant changed the realized opening");
                 var m=d.View(seat).Layout;
                 Require(SurveyedTrip.TryDetour(m,out int entry,out int backup),"Occupied mixed detour unavailable");
                 int direction=seat==0 ? 1 : -1;
@@ -41,16 +53,15 @@ namespace Crossing
                 int flank=m.Scale.Gap(Hull.Heavy,Hull.Heavy);
                 var near=m.Approach(entry,seat);
                 var far=m.Approach(entry,1-seat);
-                int start=near.X-direction*2*flank;
-                int[] group={
-                    d.StageCrossingActor(seat,Hull.Scout,start,near.Y+(-flank)),
-                    d.StageCrossingActor(seat,Hull.Patrol,start,near.Y+(0)),
-                    d.StageCrossingActor(seat,Hull.Heavy,start,near.Y+(flank))
-                };
-                foreach(int id in group)
+                var formation=MixedFormation(d,m,near.X-direction*2*flank,near.Y,flank) ??
+                    throw new InvalidOperationException($"No open mixed formation at approach {near} on {m.Code}, seat {seat}");
+                int[] group=formation.Select(p=>d.StageCrossingActor(seat,p.Kind,p.X,p.Y)).ToArray();
+                for(int member=0;member<group.Length;member++)
                 {
+                    int id=group[member];
                     var u=Actor(d,seat,id);
-                    Require(RidgeConvoy.Fits(m,u.Kind,u.X,u.Y) && group.All(other=>
+                    var p=formation[member];
+                    Require(u.Kind==p.Kind && At(u,(p.X,p.Y)) && RidgeConvoy.Fits(m,u.Kind,u.X,u.Y) && group.All(other=>
                     {
                         if(other==id) return true;
                         var v=Actor(d,seat,other);
@@ -61,6 +72,9 @@ namespace Crossing
                 (int X,int Y) Goal(int i) => (far.X+direction*(3-i)*flank,far.Y);
                 // One March per living member is the command stream produced
                 // by the formation panel. Stop detaches the slow specialist.
+                string predicate=$"MixedPassage/fog-{(fog?"on":"off")}/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 for(int i=0;i<group.Length;i++) March(d,seat,group[i],Goal(i));
                 Order(d,seat,Maneuver.Breach,gun,entry);
                 Until(d,Duel.Rate*2,()=>d.View(seat).Passages[entry].Warning>0,"No acknowledged cut");
@@ -131,8 +145,27 @@ namespace Crossing
                     $"Incomplete mixed detour seat={seat}, fog={fog}, positions={d.PassageLocation(group[0])}/{d.PassageLocation(group[1])}, "+
                     $"crossed={crossed[0]}/{crossed[1]} restore={restore} open={arrived.Layout.Open(entry)} "+
                     $"gun={d.PassageLocation(gun)} fitter={d.PassageLocation(fitter)} {Actor(d,seat,fitter).Standby}");
+                ObserveFocusEngineering(nameof(MixedPassage),predicate,new { Seat=seat,Fog=fog,Entry=entry,Backup=backup,
+                    Warned=warning.Units.Count(c=>group.Contains(c.Id) && c.RouteHeld),
+                    Crossed=crossed.Count(c=>c),Detached=d.PassageLocation(group[2])==stop,
+                    Ended=arrived.Tick,Started=began,Arrived=finished,Reopened=arrived.Layout.Open(entry) });
             }
             Console.WriteLine("PASS mixed cut both banks: private warning, safe bypass or held, manual release, detachment and opening during detour");
+        }
+
+        private static (Hull Kind,int X,int Y)[]? MixedFormation(Duel d,RidgeMap known,int x,int y,int flank)
+        {
+            var kinds=new[]{Hull.Scout,Hull.Patrol,Hull.Heavy};
+            // Search just the staging area outside the approach. Keep each
+            // file intact and try the original placement first.
+            foreach(int offset in new[]{0,-1,1,-2,2})
+            foreach(int hand in new[]{1,-1})
+            {
+                var stands=kinds.Select((kind,i)=>(Kind:kind,X:x,Y:y+(offset+hand*(i-1))*flank)).ToArray();
+                if(stands.All(p=>RidgeConvoy.Fits(known,p.Kind,p.X,p.Y) && d.OpenProjectStand(p.Kind,p.X,p.Y)))
+                    return stands;
+            }
+            return null;
         }
     }
 }

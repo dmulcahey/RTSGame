@@ -28,10 +28,10 @@ namespace Crossing
             int a=HomeNode(first.View(1).HomePad),b=HomeNode(second.View(1).HomePad);
             Require(a!=b && first.View(0).HomePad==second.View(0).HomePad &&
                 first.BoardAgreement==second.BoardAgreement,"Need different hidden rivals on one public survey");
-            Same(first,second,0,"private proposals");
+            bool proposalsSame=Same(first,second,0,"private proposals");
             CommitRoster(first);
             CommitRoster(second);
-            Same(first,second,0,"occupied opening");
+            bool openingSame=Same(first,second,0,"occupied opening");
             foreach(int id in new[]{a,b})
             {
                 Require(first.View(0).HomeFor(1)<0 && second.View(0).HomeFor(1)<0,"Rival start disclosed");
@@ -48,8 +48,12 @@ namespace Crossing
                     seen.Observed(a) && seen.KnownSeam(a) && seen.Remaining[a]>0 &&
                     seen.SurveyTick(a)==game.Tick,"Scouting found ore only when a rival chose the district");
             }
-            Require(!SeatPacket(first.View(0)).SequenceEqual(SeatPacket(second.View(0))),
-                "Disclosure control never distinguished visible rival activity");
+            bool visibleDifference=!SeatPacket(first.View(0)).SequenceEqual(SeatPacket(second.View(0)));
+            Require(visibleDifference,"Disclosure control never distinguished visible rival activity");
+            Scenario.ObserveOutcome("ResourceKnowledgeChecks/hidden-rival-twins", new {
+                First = a, Second = b, ProposalsSame = proposalsSame, OpeningSame = openingSame,
+                RevealedDifference = visibleDifference
+            }, "RIDGE_SCENARIOS.DuelChecks.ResourceKnowledgeChecks");
 
             // Same assignments this time. An unchosen inland seam has one
             // remaining unit. Both observers measure it and leave. Only one
@@ -89,7 +93,7 @@ namespace Crossing
             Require(empty.View(rival).Remaining[node]==0 && full.View(rival).Remaining[node]==1 &&
                 empty.HarvestSample(miner).Source==node && full.HarvestSample(miner).Cargo==0,
                 "Hidden worlds did not differ by one real extraction");
-            Same(full,empty,seat,"hidden exhaustion");
+            bool hiddenSame=Same(full,empty,seat,"hidden exhaustion");
             foreach(var game in new[]{full,empty})
             {
                 SeatPacket(game.View(seat),out var view);
@@ -104,7 +108,7 @@ namespace Crossing
                     out var reply) && reply.Stage==RidgeOrderStage.Queued && reply.Pending==1 &&
                     Actor(game,seat,witness.Id).OrderInputs[0].X==node,"Hidden stock changed the queued return");
             }
-            Same(full,empty,seat,"dated rally and queue");
+            bool queuedSame=Same(full,empty,seat,"dated rally and queue");
             var site=map.Site(node);
             var size=map.Scale.DryOre(site.Type);
             var box=new RidgeSite(node,seat,Hull.Worker,site.X,site.Y,size.HalfX,size.HalfY,scale:map.Scale);
@@ -134,12 +138,17 @@ namespace Crossing
                         "Worker or industrial order failed, reserved raw or granted spendable stock");
                 }
             }
+            Scenario.ObserveOutcome("ResourceKnowledgeChecks/hidden-depletion-twins", new {
+                HiddenSame = hiddenSame, QueuedSame = queuedSame, Full = full.View(seat).Remaining[node],
+                Empty = empty.View(seat).Remaining[node], Before = reading, After = empty.View(seat).SurveyTick(node)
+            }, "RIDGE_SCENARIOS.DuelChecks.ResourceKnowledgeChecks");
             Console.WriteLine("PASS hidden deployment and extraction twins, dated rally, queue, resurvey and competing claims");
 
-            static void Same(Duel left,Duel right,int viewer,string why)
+            static bool Same(Duel left,Duel right,int viewer,string why)
             {
-                Require(SeatPacket(left.View(viewer)).SequenceEqual(SeatPacket(right.View(viewer))),
-                    $"Seat {viewer} learned {why} through its report at {left.Tick}");
+                bool equal=SeatPacket(left.View(viewer)).SequenceEqual(SeatPacket(right.View(viewer)));
+                Require(equal,$"Seat {viewer} learned {why} through its report at {left.Tick}");
+                return equal;
             }
 
             static RidgeOrderResult[] Denied(Duel game,int viewer,int id,bool depleted,int rig=-1)

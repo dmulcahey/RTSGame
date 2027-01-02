@@ -110,6 +110,48 @@ class ServiceOutcomeEvidence(unittest.TestCase):
                 evidence.verify_observations(selector, altered, {"CaseId": selector, "Passed": True})
 
 
+class SupplyOutcomeEvidence(unittest.TestCase):
+    def test_contested_supply_requires_both_submission_orders_and_late_controls(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.ContestedSupply"
+        control = dict(Raw=1, OtherRaw=0, Remaining=0, FirstCredit=0, SecondCredit=0, Replay=True)
+        rows = [(f"ContestedSupply/first-{first}-delay-{delay}", dict(control, Winner=first if delay else 2))
+                for delay in (0, 1) for first in (1, 2)]
+        metric = {"CaseId": selector, "Passed": True}
+        self.assertEqual(evidence.verify_observations(selector, rows, metric), {"observations": 4})
+        for index, key, value, cause in ((0, "Winner", 1, "simultaneous"),
+                                          (2, "Winner", 2, "Late worker"),
+                                          (3, "SecondCredit", 1, "SecondCredit"),
+                                          (3, "Replay", False, "Replay")):
+            changed = rows.copy()
+            name, facts = changed[index]
+            changed[index] = name, {**facts, key: value}
+            with self.subTest(index=index, key=key), self.assertRaisesRegex(ValueError, cause):
+                evidence.verify_observations(selector, changed, metric)
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+            evidence.verify_observations(selector, rows[::-1], metric)
+
+    def test_resource_twins_keep_required_private_and_visible_controls_coupled(self):
+        import scenario
+
+        selector = "RIDGE_SCENARIOS.DuelChecks.ResourceKnowledgeChecks"
+        first = "ResourceKnowledgeChecks/hidden-rival-twins"
+        second = "ResourceKnowledgeChecks/hidden-depletion-twins"
+        facts = {(selector, first): dict(First=10, Second=21, ProposalsSame=True, OpeningSame=True,
+                                        RevealedDifference=True),
+                 (selector, second): dict(HiddenSame=True, QueuedSame=True, Full=1, Empty=0, Before=7, After=19)}
+        timing = {selector.casefold(): {"CaseId": selector, "Passed": True}}
+        boundaries = [(selector, True, 1)]
+        claims = {}
+        original = scenario.assertion_results(timing, facts, ["first prose"], boundaries, claims)
+        self.assertEqual(original, scenario.assertion_results(timing, facts, ["changed prose"], boundaries))
+        self.assertEqual(claims[selector], {"children": [first, second]})
+        for key, value, cause in (("HiddenSame", False, "HiddenSame"),
+                                  ("Empty", 1, "Empty"), ("After", 7, "stale resurvey")):
+            invalid = {**facts, (selector, second): dict(facts[(selector, second)], **{key: value})}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, cause):
+                scenario.assertion_results(timing, invalid, ["PASS"], boundaries)
+
+
 class ReachCommandEvidence(unittest.TestCase):
     def test_opening_requires_each_pair_and_the_detached_control(self):
         selector = "REACH.DuelChecks.CommandOpeningFirstCustodians"
@@ -1009,6 +1051,118 @@ class LegalExploreEvidence(unittest.TestCase):
             dict(changed)[name][field] = value
             with self.assertRaises(ValueError):
                 verify(changed)
+
+
+class FocusEngineeringEvidence(unittest.TestCase):
+    @staticmethod
+    def metric(selector, parts=()):
+        spans = [dict(Name=name, LiveTicks=ticks, LiveUs=247, HeldSteps=held, ActorRows=30,
+                      AcceptedOrders=accepted, RejectedOrders=rejected)
+                 for name, ticks, held, accepted, rejected in parts]
+        return dict(CaseId=selector, Passed=True, Complete=bool(spans), SpanCount=len(spans),
+                    LiveTicks=sum(span["LiveTicks"] for span in spans), Spans=spans)
+
+    def test_focus_engineering_routes_each_frozen_claim_once(self):
+        import json
+        from pathlib import Path
+
+        catalogue = json.loads(Path(__file__).with_name("checkout_inventory.json").read_text())
+        root = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
+        _, eligible, direct = next(row for row in catalogue["reviewedGameplayDue"]["unbound"] if row[0] == root)
+        names = {name for name in eligible + direct if name.startswith((
+            "EngineeringChecks/", "AIEngineeringChecks/", "PassageChecks/", "MixedPassage/", "OpponentDecisions/"))}
+        self.assertEqual(set().union(*map(set, evidence.FOCUS_ENGINEERING_OUTCOMES.values())), names)
+        self.assertEqual(len(names), 38)
+        for selector in evidence.FOCUS_ENGINEERING_OUTCOMES:
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+                self.assertTrue(evidence.observed_case(selector))
+                evidence.verify_observations(selector, [], self.metric(selector))
+        self.assertEqual(sum(map(len, evidence.FOCUS_ENGINEERING_SPANS.values())), 12)
+        self.assertEqual(sum(map(len, evidence.FOCUS_ENGINEERING_COUPLED.values())), 26)
+
+    def test_opponent_memory_controls_have_no_simulated_work(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.OpponentDecisions"
+        rows = []
+        for seat in (0, 1):
+            for force, plans in ((9, (3, 1, 8)), (12, (4, 2, 6))):
+                rows.extend((f"OpponentDecisions/force-{force}-style-{style}/seat-{seat}",
+                             dict(Seat=seat, Force=force, Style=style, Home=home, Yard=0, Attacks=0))
+                            for style, home in enumerate(plans))
+            pair = f"/seat-{seat}"
+            rows.extend((("OpponentDecisions/hidden-start-twin" + pair,
+                          dict(Seat=seat, Home=4, Yard=0, SameReports=True, SameOrders=True)),
+                         ("OpponentDecisions/same-vs-distinct-observers" + pair, dict(Seat=seat, SameReports=True,
+                          RepeatHome=4, RepeatYard=0, DistinctHome=6, DistinctYard=6)),
+                         ("OpponentDecisions/expiry" + pair, dict(Seat=seat, Home=4, Yard=0)),
+                         ("OpponentDecisions/memory-reset" + pair, dict(Seat=seat, Home=4, Yard=0))))
+        metric = self.metric(selector)
+        self.assertEqual(evidence.verify_observations(selector, rows, metric)["children"],
+                         [name for name, _ in rows])
+        for index, field, value in ((6, "SameReports", False), (7, "DistinctYard", 0), (9, "Home", 6)):
+            name, facts = rows[index]
+            bad = [*rows[:index], (name, dict(facts, **{field: value})), *rows[index+1:]]
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, metric)
+        with self.assertRaisesRegex(ValueError, "RidgeFocus span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, [(rows[0][0], 900, 0, 2, 0)]))
+
+    def test_focus_passage_requires_the_loaded_return_without_credit_for_closed_controls(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.PassageChecks"
+        parts, rows = [], []
+        for owner, facts in (("threat-alternate", dict(Entry=2, Backup=3, Hazard=5, Held=True, Resumed=True)),
+                             ("hidden-closure", dict(Span=1, Physical=False, Advertised=True, SamePath=True,
+                                                     Scout=23, OwnerOpen=False, PeerOpen=True))):
+            rows.extend((f"PassageChecks/{owner}/seat-{seat}", dict(facts, Seat=seat)) for seat in (0, 1))
+        for seat, draw in ((0, 0), (1, 4)):
+            rows.append((f"PassageChecks/paid-return-false/seat-{seat}", dict(
+                Seat=seat, Span=5, Cargo=7, Held=True, Reason="Unsafe", Unpaid=True)))
+            name = f"PassageChecks/paid-return-true/seat-{seat}"
+            rows.append((name, dict(Seat=seat, Span=5, Receiver=322, Cargo=0, Load=7, Draw=draw, Released=draw,
+                                    Credited=7+draw, Delivered=7+draw, Crossed=True, Started=100, Ended=680)))
+            parts.append((name, 580, 0, 0, 0))
+        valid = self.metric(selector, parts)
+        self.assertEqual(len(evidence.verify_observations(selector, rows, valid)["children"]), 6)
+        for index, field, value in ((0, "Backup", 2), (2, "OwnerOpen", True), (4, "Unpaid", False),
+                                   (7, "Delivered", 7), (7, "Crossed", False)):
+            name, facts = rows[index]
+            bad = [*rows[:index], (name, dict(facts, **{field: value})), *rows[index+1:]]
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, bad, valid)
+        with self.assertRaisesRegex(ValueError, "RidgeFocus span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, [parts[0], parts[0]]))
+
+    def test_focus_bridge_keeps_the_intact_fork_and_paused_clock(self):
+        selector = "RIDGE_SCENARIOS.DuelChecks.EngineeringChecks"
+        rows, parts = [], []
+        for skew, far in ((True, 13), (False, 15)):
+            name = "EngineeringChecks/CommissionReach-" + str(skew).lower()
+            rows.append((name, dict(Span=2, Skew=skew, Near=15, Far=far, PeerFar=far, Paid=120,
+                                    Quote=120, ExtraDebit=0, Concealed=True, Discovered=True, Started=1, Ended=31)))
+            parts.append((name, 30, 0, 2, 5))
+        name = "EngineeringChecks/SurveyedDeckWork"
+        rows.append((name, dict(Span=1, Started=0, Ended=81, OldReportClosed=True, Reopened=True, Casualty=True,
+                                Held=30, Total=30, ExtraDebit=0, Support=800, ExpectedSupport=800)))
+        parts.append((name, 81, 0, 2, 1))
+        name = "EngineeringChecks/live-collapse-and-repair"
+        row = dict(Warning=30, WarningTicks=55, Retired=1, SafeCargo=7, PrivateCut=False, Intact=True,
+                   SamePrivate=True, Scouted=True, BothOpen=True, WestPaid=60, EastPaid=80, RepairTicks=81,
+                   FieldTicks=311, FieldOpen=True, FieldDebit=240)
+        rows.append((name, row))
+        parts.extend((f"{name}/{arm}", *values) for arm, values in (
+            ("warning", (55, 1, 3, 7)), ("private-cut", (55, 0, 1, 0)), ("intact-fork", (55, 0, 0, 0)),
+            ("independent-repairs", (81, 0, 5, 1)), ("field-relay", (311, 0, 4, 1))))
+        valid = self.metric(selector, parts)
+        self.assertEqual(evidence.verify_observations(selector, rows, valid), {"observations": 4})
+        for invalid in (dict(row, SamePrivate=False), dict(row, FieldDebit=0), dict(row, Intact=False)):
+            with self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [*rows[:-1], (name, invalid)], valid)
+        missing_branch = [part for part in parts if not part[0].endswith("/intact-fork")]
+        with self.assertRaisesRegex(ValueError, "RidgeFocus span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, missing_branch))
+        phases = valid["Spans"]
+        phases[3]["HeldSteps"] = 0
+        with self.assertRaisesRegex(ValueError, "Invalid HeldSteps"):
+            evidence.verify_observations(selector, rows, valid)
 
 
 class WatchPressureEvidence(unittest.TestCase):

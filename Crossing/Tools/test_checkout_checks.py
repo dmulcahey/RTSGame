@@ -492,13 +492,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1169, 324), (emitted, 1199, 294)):
+        for state, exact, unbound in ((original, 1193, 264), (emitted, 1223, 234)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1726, 1142, 584))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 233)
+            self.assertEqual(report["coupledAssertionBindings"], 269)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -519,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1169 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1193 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -2332,6 +2332,54 @@ class Dispatch(unittest.TestCase):
         row["cataloguedSelectors"].append(aggregates[0])
         with self.assertRaisesRegex(ValueError, "Ambiguous saved situation binding"):
             checkout.attach_saved_situations(duplicate, saved, sources, {path: "c" * 64})
+
+    def test_held_duel_match_families_bind_actual_saved_cases_without_local_dispatch(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        saved = workspace.situation_catalogue((workspace.ROOT / workspace.SITUATION_CATALOGUE).read_bytes())
+        coverage = checkout.managed_dispatch_coverage(catalogue, catalogue["inventory"], [])
+        routes = coverage["routes"]
+        held = "case:public/DUEL_MANAGED/"
+        crew = ("DUEL_MANAGED.CrewChecks", "RIDGE_MANAGED.DuelChecks.CrewChecks",
+                "RIDGE_SCENARIOS.DuelChecks.CrewChecks")
+        retake = ("DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST", "DUEL_MANAGED.RetakeChecks.RECOVERY_SECOND")
+        substituted = "DUEL_MANAGED.DuelChecks.CrewChecks"
+        selected = {key: saved[key] for key in (*crew, *retake)}
+        selected[substituted] = saved[crew[0]]
+        checkout.attach_saved_situations(coverage, selected, {}, {})
+
+        crew_route = routes[held + "CrewChecks"]
+        self.assertEqual(crew_route["owner"], "DuelChecks.CrewChecks")
+        self.assertEqual(crew_route["cataloguedAggregateOwner"], crew[0])
+        self.assertEqual(crew_route["savedSituations"], {crew[0]: ("crew-veteran-opening",)})
+        for key in crew[1:]:
+            local = [row for row in routes.values() if key in row["cataloguedSelectors"]]
+            self.assertEqual(len(local), 1)
+            self.assertEqual(local[0]["savedSituations"], {key: selected[key]})
+            self.assertNotEqual(local[0]["admission"], "official-aggregate-held")
+        retake_route = routes[held + "RetakeChecks"]
+        refit_route = routes[held + "LastRefit"]
+        self.assertEqual(retake_route["savedSituations"], {key: saved[key] for key in retake})
+        self.assertTrue(set(retake).issubset(retake_route["cataloguedAggregateFamilies"]))
+        self.assertIn("DUEL_MANAGED.RetakeChecks.REFIT_FIRST_INTERRUPTED", refit_route["cataloguedAggregateFamilies"])
+        self.assertNotIn("savedSituations", refit_route)
+        for row in (crew_route, retake_route, refit_route):
+            self.assertEqual(row["cataloguedSelectors"], [])
+            self.assertEqual(row["admission"], "official-aggregate-held")
+        for family in ("RidgeCapacity", "RidgeSiege.finished", "RidgeSiege.unfinished"):
+            self.assertEqual(routes[held + family]["cataloguedAggregateOwner"], "DUEL_MANAGED." + family)
+        self.assertEqual(coverage["savedSituationSelectorsWithoutCataloguedBinding"], [substituted])
+        self.assertNotIn("DUEL_MANAGED", checkout.scenario.direct_owners(catalogue))
+        self.assertEqual(coverage["execution"], {})
+
+        damaged = deepcopy(catalogue)
+        row = next(row for row in damaged["managedRoutes"] if row[0] == held + "CrewChecks")
+        row[2] = "DuelChecks.TrainingChecks"
+        with self.assertRaisesRegex(ValueError, "substituted DUEL_MANAGED route owner"):
+            checkout.managed_dispatch_coverage(damaged, damaged["inventory"], [])
+
+        refit_route["cataloguedAggregateFamilies"].append(retake[0])
+        with self.assertRaisesRegex(ValueError, "Ambiguous saved situation binding"):
+            checkout.attach_saved_situations(coverage, selected, {}, {})
 
     def test_opening_partition_reconciles_realized_draws_with_frozen_templates(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))

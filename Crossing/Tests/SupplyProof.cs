@@ -270,6 +270,17 @@ namespace Crossing
             catch(System.IO.InvalidDataException) { refused=true; }
             Require(refused,"solo bot admission");
             Order(d,0,Maneuver.Gather,west[3],a);
+            Scenario.ObserveOutcome("SupplyProof/direct-and-ordinary", new {
+                Held = parked.RouteHeld, Standby = parked.Standby.ToString(), Preserved = parked.Cargo,
+                DirectPaid = right.Delivered, DirectFraction = right.AlloyFraction,
+                OrdinaryPaid = ordinary.View(1).Delivered
+            }, "RIDGE_SCENARIOS.DuelChecks.SupplyProof");
+            Scenario.ObserveOutcome("SupplyProof/depletion-and-return", new {
+                WestRaw = left.Remaining[a], EastRaw = right.Remaining[b],
+                WestPaid = left.Delivered, WestFraction = left.AlloyFraction,
+                EastPaid = right.Delivered, EastFraction = right.AlloyFraction,
+                Rare = right.DeliveredRare, right.RareFraction, PrivateAdmissionRefused = refused
+            }, "RIDGE_SCENARIOS.DuelChecks.SupplyProof");
             Console.WriteLine($"PASS supply edit tick {edit}, unsafe return held, two lethal hits, west HQ 140.30 alloy at {westPaid}, east depot 52.65 alloy + 7.25 rare at {eastPaid}, raw 139/0");
         }
     }

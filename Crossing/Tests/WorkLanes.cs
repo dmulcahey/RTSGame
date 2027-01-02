@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.IO;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -263,11 +264,14 @@ namespace Crossing
         {
             var people=MatchFixtures.People(3);
             var game=MatchFixtures.Open(new RidgeRoster(people));
+            Scenario.Record(game);
             CommitRoster(game);
             foreach(int seat in new[]{2,0})
             {
                 var start=game.View(seat);
                 int home=HomeNode(start.HomePad);
+                int privateRefusals=0;
+                bool? witnessedWorker=null,witnessedIndustrial=null;
                 // Only the test fixture locates the hidden witnesses.
                 var map=game.ResourceFixtureMap;
                 int worker=Own(game,seat,Hull.Worker).Id,hq=Own(game,seat,Hull.Base).Id;
@@ -279,6 +283,7 @@ namespace Crossing
                 bool Append(int id,int node)=>game.Apply(seat,new Directive(Maneuver.Gather,id,node,flags:OrderFlags.Append));
                 Require(Append(worker,home) && Actor(game,seat,worker).OrderInputs.Length==1,
                     $"Seat {seat} lost its queued supply");
+                int workerQueued=Actor(game,seat,worker).OrderInputs.Length;
                 int other=map.Homelands.ToArray().Where(p=>Enumerable.Range(0,game.SeatCount)
                     .All(s=>game.Deployment![s].Pad!=p)).Select(HomeNode).First(i=>!start.KnownSeam(i));
                 int hidden=Enumerable.Range(0,map.DrySites).First(i=>!map.CoastNode(i) &&
@@ -288,14 +293,16 @@ namespace Crossing
                 var seam=map.Site(home);
                 var size=map.Scale.DryOre(seam.Type);
                 var box=new RidgeSite(home,seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,scale:map.Scale);
+                var ground=game.OccupiedFixtureGround;
                 var stand=Enumerable.Range(0,RidgeSite.Faces).Select(i=>RidgeConvoy.Door(box,Hull.Sluice,i))
-                    .First(p=>RidgeConvoy.Fits(map,Hull.Sluice,p.X,p.Y) && map.Visible(p.X,p.Y,seam.X,seam.Y));
+                    .First(p=>game.OpenProjectStand(Hull.Sluice,p.X,p.Y) && ground.Visible(p.X,p.Y,seam.X,seam.Y));
                 int rig=game.FleetActor(seat,Hull.Sluice,stand);
                 var before=game.View(seat);
                 var collector=Actor(game,seat,rig);
-                Require(RidgeActions.HarvestAccess(before,collector,home) &&
-                    game.Apply(seat,new Directive(Maneuver.Gather,rig,home)) && Append(rig,home),
-                    $"Seat {seat} could not harvest its starter with an industrial order");
+                var collect=new Directive(Maneuver.Gather,rig,home);
+                if(!RidgeActions.HarvestAccess(before,collector,home))
+                    Require(!game.Apply(seat,collect) && SeatPacket(before).SequenceEqual(SeatPacket(game.View(seat))),
+                        $"Seat {seat} collector bypassed a refused starter approach");
                 void Reject(int id)
                 {
                     var view=game.View(seat);
@@ -306,14 +313,29 @@ namespace Crossing
                         !game.Apply(seat,new Directive(Maneuver.Gather,rig,id)) && !Append(rig,id) &&
                         packet.SequenceEqual(SeatPacket(game.View(seat))),
                         $"Seat {seat} probed or changed orders through deposit {id}");
+                    privateRefusals++;
                 }
                 Reject(other); Reject(hidden); Reject(wet);
                 Require(RidgeActions.HarvestReason(before,collector,hidden)=="Bring this deposit into sight.",
                     "Collector quoted an unsighted resource as discovered");
+
+                // The starter's worker and collector can need the same face.
+                // Exercise both order paths without requiring simultaneous use.
+                Order(game,seat,Maneuver.Stop,worker);
+                var released=game.View(seat);
+                string quote=RidgeActions.HarvestReason(released,Actor(game,seat,rig),home);
+                Require(RidgeActions.HarvestAccess(released,Actor(game,seat,rig),home) && quote.Length==0 &&
+                    game.Apply(seat,collect) && Append(rig,home),
+                    $"Seat {seat} collector {rig} at {stand} could not harvest starter {home} (quote: {quote})");
+                int industrialQueued=Actor(game,seat,rig).OrderInputs.Length;
                 // A rival occupied one homeland and another remained empty.
                 // Each deposit becomes actionable only after a lawful sighting.
                 if(seat==2)
                 {
+                    Order(game,seat,Maneuver.Stop,rig);
+                    Order(game,seat,Maneuver.Gather,worker,home);
+                    Require(Append(worker,home) && Actor(game,seat,worker).OrderInputs.Length==workerQueued,
+                        "Starter orders were not restored for the rival-site queue control");
                     int occupied=HomeNode(game.View(1).HomePad);
                     game.SetObserverFixture(Own(game,seat,Hull.Patrol).Id,map.PickupAt(occupied,SlotCount/2));
                     var sight=game.View(seat);
@@ -322,18 +344,26 @@ namespace Crossing
                         game.Apply(seat,new Directive(Maneuver.RallyNode,hq,occupied)) &&
                         Append(worker,occupied),"A surveyed rival starter refused legal worker orders");
                     var freeSite=map.Site(other);
-                    var field=new RidgeSite(other,seat,Hull.Worker,freeSite.X,freeSite.Y,size.HalfX,size.HalfY,
+                    var freeSize=map.Scale.DryOre(freeSite.Type);
+                    var field=new RidgeSite(other,seat,Hull.Worker,freeSite.X,freeSite.Y,freeSize.HalfX,freeSize.HalfY,
                         scale:map.Scale);
+                    ground=game.OccupiedFixtureGround;
                     var approach=Enumerable.Range(0,RidgeSite.Faces).Select(i=>RidgeConvoy.Door(field,Hull.Sluice,i))
-                        .First(p=>RidgeConvoy.Fits(map,Hull.Sluice,p.X,p.Y) && map.Visible(p.X,p.Y,freeSite.X,freeSite.Y));
-                    Order(game,seat,Maneuver.Stop,rig);
+                        .First(p=>game.OpenForStage(rig,p.X,p.Y) && ground.Visible(p.X,p.Y,freeSite.X,freeSite.Y));
                     game.SetObserverFixture(rig,approach);
                     var atFace=game.View(seat);
                     var reason=RidgeActions.HarvestReason(atFace,atFace.ReportedContact(rig)!,other);
                     Require(atFace.Observed(other) && atFace.Remaining[other]>0 &&
                         reason=="" && game.Apply(seat,new Directive(Maneuver.Gather,rig,other)) && Append(rig,other),
                         $"Unchosen industrial field refused after observation {reason} amount {atFace.Remaining[other]}");
+                    witnessedWorker=sight.Observed(occupied);
+                    witnessedIndustrial=atFace.Observed(other);
                 }
+                Scenario.ObserveOutcome($"ResourceOrderParity/worker-industrial-parity/seat-{seat}", new {
+                    Owned = start.KnownSeam(home), Refusals = privateRefusals,
+                    WorkerQueued = workerQueued, IndustrialQueued = industrialQueued,
+                    WitnessedWorker = witnessedWorker, WitnessedIndustrial = witnessedIndustrial
+                }, "RIDGE_SCENARIOS.DuelChecks.ResourceOrderParity");
             }
             Console.WriteLine("PASS assigned and third-seat resource orders, private prospects and industrial parity");
         }
@@ -386,6 +416,8 @@ namespace Crossing
                     Require(At(Actor(game,seat,actor),map.PickupAt(node,game.HarvestSample(actor).Face)),
                         "Collector was assigned a different or unreachable work face");
                 }
+                string predicate=$"ContestedSupply/first-{trial.First}-delay-{trial.Delay}";
+                var gameplay=Scenario.TimedGameplay(game,predicate);
                 Assign(trial.First);
                 if(trial.Delay>0) game.Step();
                 Assign(3-trial.First);
@@ -407,10 +439,17 @@ namespace Crossing
                 if(trial.Delay>0) Require(winner==trial.First,"Late collector took the completed pickup");
                 else if(tied<0) tied=winner;
                 else Require(winner==tied,"Reversing order submission changed a simultaneous pickup");
+                gameplay.Dispose();
                 var cursor=RecordedMatch.Read(history.Capture().Encode()).Open(game.Tick);
                 cursor.Seek(opening);
                 cursor.Seek(game.Tick);
-                Require(game.SaveState().SequenceEqual(cursor.Game.SaveState()),"Contested pickup replay diverged");
+                bool replay=game.SaveState().SequenceEqual(cursor.Game.SaveState());
+                Require(replay,"Contested pickup replay diverged");
+                Scenario.ObserveOutcome(predicate, new {
+                    Winner = winner, Raw = got.Cargo, OtherRaw = game.HarvestSample(ids[3-winner]).Cargo,
+                    Remaining = game.View(1).Remaining[node],
+                    FirstCredit = game.View(1).Delivered, SecondCredit = game.View(2).Delivered, Replay = replay
+                }, "RIDGE_SCENARIOS.DuelChecks.ContestedSupply");
                 Console.WriteLine($"PASS final raw arrival {trial.First}+{trial.Delay} winner {winner} at {game.Tick}");
             }
         }
@@ -463,7 +502,10 @@ namespace Crossing
                 "Missing legal survey or incorrect control grant at occupied home");
             Directive? bid=null;
             int pitch=RidgeMap.ReliefPitch;
-            for(int ring=1;ring<=RidgeHomestead.Radius/pitch && bid==null;ring++)
+            // The occupied home may have a clear pickup but no depot-sized
+            // foundation on its apron. Keep the same seam and search the
+            // existing surveyed approach window before declaring refusal.
+            for(int ring=1;ring<=RidgeHomestead.SearchReach/pitch && bid==null;ring++)
             for(int column=-ring;column<=ring && bid==null;column++)
             foreach(var delta in new[]{(ring,column),(-ring,column),(column,ring),(column,-ring)})
             {
@@ -475,6 +517,8 @@ namespace Crossing
                 bid=new Directive(Maneuver.PlaceDepot,worker,x,y,flags:OrderFlags.Direct);
                 break;
             }
+            string predicate=$"ContestedDelivery/{(allied ? "allied-grant" : "hostile")}";
+            var gameplay=Scenario.TimedGameplay(game,predicate);
             Scenario.Order(game,entrant,bid ?? throw new InvalidOperationException("No lawful forward depot site"));
             Require(game.View(entrant).Stock==view.Stock-cfg.Price(Hull.Depot),"Receiver was not paid for");
             Until(game,game.Config.Duration(Hull.Depot)+60*Duel.Rate,
@@ -512,11 +556,20 @@ namespace Crossing
                 after.Delivered==before.Delivered+credit/100 && after.Stock==before.Stock+credit/100 &&
                 after.AlloyFraction==credit%100 && game.View(owner).Delivered==0 &&
                 !game.Apply(entrant,dispatch),"Invalid or repeated credit on rival-site delivery");
+            gameplay.Dispose();
             var cursor=RecordedMatch.Read(history.Capture().Encode()).Open(game.Tick);
             cursor.Seek(loaded);
             Require(cursor.Game.HarvestSample(worker).Cargo==raw,"Restore lost uncredited load");
             cursor.Seek(game.Tick);
-            Require(game.SaveState().SequenceEqual(cursor.Game.SaveState()),"Settlement replay diverged");
+            bool replay=game.SaveState().SequenceEqual(cursor.Game.SaveState());
+            Require(replay,"Settlement replay diverged");
+            Scenario.ObserveOutcome(predicate, new {
+                Hostile = view.Hostile(owner), Grant = game.View(owner).Controls(entrant),
+                Debit = view.Stock-before.Stock, Quote = cfg.Price(Hull.Depot), Raw = load.Cargo,
+                Rate = cfg.RecoveryRate(false), Paid = after.Delivered-before.Delivered,
+                Stock = after.Stock-before.Stock, Fraction = after.AlloyFraction, RivalPaid = game.View(owner).Delivered,
+                Unloaded = unloaded, Replay = replay
+            }, "RIDGE_SCENARIOS.DuelChecks.ContestedDelivery");
             Console.WriteLine($"PASS occupied home allied={allied} {node} paid depot {receiver} delivery {raw} raw {credit}/100 at tick {game.Tick}");
         }
 
@@ -545,6 +598,8 @@ namespace Crossing
                 var receiver=new RidgeSite(Get(home));
                 var handoff=initial.Layout.PickupAt(node,0);
                 var goal=receiver.Delivery(0,receiver.ToLocal(handoff.X,handoff.Y).Y<0);
+                string predicate=$"WorkLanes/seat-{seat}";
+                var recruitment=Scenario.TimedGameplay(d,predicate+"/recruit-and-reserve");
                 Order(d,seat,Maneuver.Rally,home,goal.X,goal.Y);
                 Order(d,seat,Maneuver.Train,home,(int)Hull.Worker);
                 Until(d,cfg.Duration(Hull.Worker)+Duel.Rate,()=>Get(home).Queued==0,"New hauler blocked");
@@ -576,11 +631,23 @@ namespace Crossing
                 Require(options.Length==2 && options[0].Distance<options[1].Distance,
                     $"Seat {seat} needs two distinct usable alloy circuits");
                 int closer=options[0].Node;
+                recruitment.Dispose();
+                // Solo's bot has a private report. Only its human seat
+                // can round-trip the report through the live channel.
+                byte[] Report(DuelView view)
+                {
+                    if(view.Seat==0) return SeatPacket(view);
+                    using var bytes=new MemoryStream();
+                    using var writer=new BinaryWriter(bytes);
+                    DuelWire.WriteView(writer,view);
+                    return bytes.ToArray();
+                }
                 var unseen=blind.View(seat);
                 Require(!unseen.Observed(closer) && !unseen.KnownSeam(closer) && unseen.Remaining[closer]<0 &&
                     !blind.Apply(seat,new Directive(Maneuver.Gather,left,closer)) &&
-                    SeatPacket(unseen).SequenceEqual(SeatPacket(blind.View(seat))),
+                    Report(unseen).SequenceEqual(Report(blind.View(seat))),
                     "Alternate supply should start undiscovered");
+                using var visibility=Scenario.TimedGameplay(d,predicate+"/visibility-and-stop");
                 d.Step();
                 Require(Get(left).NodeId==closer,$"Seat {seat} ignored shorter haul {closer} in favor of {Get(left).NodeId}");
                 // A dated survey can outlive sight of the deposit. The work
@@ -603,12 +670,20 @@ namespace Crossing
                     "A dated survey must not supply live sight of the pickup");
                 Until(d,Duel.Rate,()=>Get(left).NodeId<0 && Get(left).Standby==Standby.Unsafe,
                     "Lost visibility of a queued trip but kept following it");
+                var unsafeTrip=Get(left);
                 Console.WriteLine($"PASS seat {seat} survey {hidden.SurveyTick(closer)}, pickup sight by day {daySight}, hidden by night, stopped at {d.Tick}");
                 foreach(int id in starters.Append(reserve)) Order(d,seat,Maneuver.Stop,id);
                 Adjust(d,fog,0);
                 Advance(d,2*Duel.Rate);
                 Require(starters.Append(reserve).Select(Get).All(u=>u.Duty==Duty.Off && u.State==Work.Idle && u.NodeId<0) &&
                     d.View(seat).Stock==initial.Stock-cfg.Price(Hull.Worker),"Revealing work restarted a canceled task");
+                Scenario.ObserveOutcome(predicate, new {
+                    Recruit = reserve, Faces = full.Select(u=>(u.TargetX,u.TargetY)).Distinct().Count(),
+                    Capacity = SlotCount, Standby = unsafeTrip.Standby.ToString(),
+                    Survey = hidden.SurveyTick(closer), Observed = hidden.Observed(closer),
+                    Paid = initial.Stock-d.View(seat).Stock, Quote = cfg.Price(Hull.Worker),
+                    Active = starters.Append(reserve).Select(Get).Count(u=>u.Duty!=Duty.Off || u.State!=Work.Idle || u.NodeId>=0)
+                }, "RIDGE_SCENARIOS.DuelChecks.WorkLanes");
             }
             AdjacentPickups();
             DeliveryClearance();

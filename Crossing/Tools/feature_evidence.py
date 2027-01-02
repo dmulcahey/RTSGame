@@ -350,6 +350,36 @@ PLAY_ORDERS_SPANS = {
 }
 
 
+FOCUS_SUPPLY_PREFIX = "RIDGE_SCENARIOS.DuelChecks."
+FOCUS_SUPPLY_PHASES = {
+    "ContestedSupply": {f"first-{first}-delay-{delay}": () for delay in (0, 1) for first in (1, 2)},
+    "JobClaims": {f"seat-{seat}": ("purchase", "paired", "release-and-loss") for seat in (0, 1)},
+    "DelegatedSupply": {f"seat-{seat}": () for seat in (0, 1)},
+    "WorkLanes": {f"seat-{seat}": ("recruit-and-reserve", "visibility-and-stop") for seat in (0, 1)},
+    "ContestedDelivery": {arm: () for arm in ("hostile", "allied-grant")},
+}
+FOCUS_SUPPLY_SPANS = {
+    FOCUS_SUPPLY_PREFIX + method: {
+        (FOCUS_GAMEPLAY_ROOT, f"{method}/{branch}"):
+            tuple(f"{method}/{branch}/{phase}" for phase in phases) or (f"{method}/{branch}",)
+        for branch, phases in branches.items()
+    } for method, branches in FOCUS_SUPPLY_PHASES.items()
+}
+FOCUS_SUPPLY_COUPLED = {
+    FOCUS_SUPPLY_PREFIX + method: tuple(f"{method}/{branch}" for branch in branches)
+    for method, branches in {
+        "SupplyProof": ("direct-and-ordinary", "depletion-and-return"),
+        "HiddenOre": ("seat-0", "seat-1"),
+        "ResourceKnowledgeChecks": ("hidden-rival-twins", "hidden-depletion-twins"),
+        "MagazineChecks": ("seat-0", "seat-1"),
+        "ResourceOrderParity": ("worker-industrial-parity/seat-2", "worker-industrial-parity/seat-0"),
+    }.items()
+}
+FOCUS_SUPPLY_SHORT = frozenset(name for selector, predicates in FOCUS_SUPPLY_COUPLED.items()
+                               if selector.endswith((".MagazineChecks", ".ResourceOrderParity"))
+                               for name in predicates)
+
+
 OBSERVED_SPANS = {
     FIELD_ANGLES: FIELD_ANGLE_SPANS,
     WORKS_RECOVERY: WORKS_RECOVERY_SPANS,
@@ -358,6 +388,7 @@ OBSERVED_SPANS = {
     **SITING_SPANS,
     **SERVICE_SPANS,
     **PLAY_ORDERS_SPANS,
+    **FOCUS_SUPPLY_SPANS,
 }
 
 
@@ -590,12 +621,47 @@ DRILL_MANAGED_CHILDREN = {predicate: (title, histories, settings)
                           for predicate, title, histories, settings in drill_managed_children()}
 
 
+FOCUS_ENGINEERING_PREFIX = "RIDGE_SCENARIOS.DuelChecks."
+FOCUS_COLLAPSE = "EngineeringChecks/live-collapse-and-repair"
+FOCUS_COLLAPSE_ARMS = ("warning", "private-cut", "intact-fork", "independent-repairs", "field-relay")
+FOCUS_OPPONENT_PLANS = {9: (3, 1, 8), 12: (4, 2, 6)}
+FOCUS_PASSAGE = FOCUS_ENGINEERING_PREFIX + "PassageChecks"
+FOCUS_OPPONENT = FOCUS_ENGINEERING_PREFIX + "OpponentDecisions"
+FOCUS_ENGINEERING_OUTCOMES = {
+    FOCUS_OPPONENT: tuple(f"OpponentDecisions/{name}/seat-{seat}" for seat in (0, 1)
+                          for name in (*(f"force-{force}-style-{style}" for force in FOCUS_OPPONENT_PLANS
+                                         for style in range(3)), "hidden-start-twin", "same-vs-distinct-observers",
+                                       "expiry", "memory-reset")),
+    FOCUS_ENGINEERING_PREFIX + "AIEngineeringChecks": tuple(f"AIEngineeringChecks/seat-{seat}" for seat in (0, 1)),
+    FOCUS_ENGINEERING_PREFIX + "EngineeringChecks": (
+        "EngineeringChecks/CommissionReach-true", "EngineeringChecks/CommissionReach-false",
+        "EngineeringChecks/SurveyedDeckWork", FOCUS_COLLAPSE),
+    FOCUS_PASSAGE: tuple(f"PassageChecks/{name}/seat-{seat}"
+                         for name in ("threat-alternate", "hidden-closure") for seat in (0, 1))
+                   + tuple(f"PassageChecks/paid-return-{mode}/seat-{seat}" for seat in (0, 1)
+                           for mode in ("false", "true")),
+    FOCUS_ENGINEERING_PREFIX + "MixedPassage": tuple(f"MixedPassage/fog-{mode}/seat-{seat}"
+                                                    for seat in (0, 1) for mode in ("off", "on")),
+}
+FOCUS_ENGINEERING_COUPLED = {
+    FOCUS_OPPONENT: FOCUS_ENGINEERING_OUTCOMES[FOCUS_OPPONENT],
+    FOCUS_PASSAGE: tuple(name for name in FOCUS_ENGINEERING_OUTCOMES[FOCUS_PASSAGE] if "/paid-return-true/" not in name),
+}
+FOCUS_ENGINEERING_SPANS = {
+    selector: {(FOCUS_GAMEPLAY_ROOT, name): tuple(f"{name}/{arm}" for arm in FOCUS_COLLAPSE_ARMS)
+               if name == FOCUS_COLLAPSE else (name,)
+               for name in names if name not in FOCUS_ENGINEERING_COUPLED.get(selector, ())}
+    for selector, names in FOCUS_ENGINEERING_OUTCOMES.items() if selector != FOCUS_OPPONENT
+}
+
+
 GUARD_SCREEN_CASE = "RIDGE_SCENARIOS.DuelChecks.GuardScreen"
 TRAINING_CASE = "RIDGE_SCENARIOS.DuelChecks.TrainingChecks"
 RIDGE_FOCUS_COUPLED = {
     GUARD_SCREEN_CASE: tuple(f"GuardScreen/{probe}/seat-{seat}" for seat in (0, 1)
                              for probe in ("screen-hold", "screen-armed-only", "CounterVolley", "DepotRaid")),
     TRAINING_CASE: tuple(f"TrainingChecks/seat-{seat}" for seat in (0, 1)),
+    **FOCUS_SUPPLY_COUPLED,
 }
 
 
@@ -775,7 +841,7 @@ def verify_estuary_outcomes(selector, observations, result):
 def observed_case(selector):
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
             selector in TACTICAL_DETAIL_OUTCOMES or
-            selector in MIXED_SCENARIO_CONTROLS or selector in RIDGE_FOCUS_COUPLED or selector in ESTUARY_COUPLED or
+            selector in MIXED_SCENARIO_CONTROLS or selector in FOCUS_ENGINEERING_OUTCOMES or selector in RIDGE_FOCUS_COUPLED or selector in ESTUARY_COUPLED or
             (selector.startswith("NORTH_REPORT.") and selector.removeprefix("NORTH_REPORT.") in NORTH_REPORT_CASES) or selector in SIGHT_ROSTER_DIRECT or
             selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
@@ -795,6 +861,8 @@ def verify_observations(selector, observations, result):
         return verify_tactical_detail(selector, observations, result)
     if selector in ESTUARY_COUPLED:
         return verify_estuary_outcomes(selector, observations, result)
+    if selector in FOCUS_ENGINEERING_OUTCOMES:
+        return verify_focus_engineering(selector, observations, result)
     if carrying_case(selector):
         return verify_carrying(selector, observations, result)
     if selector in SIGHT_ROSTER_DIRECT:
@@ -1417,6 +1485,10 @@ def verify_span_outcomes(selector, observations, result):
         return verify_service_outcomes(selector, observations)
     if selector in PLAY_ORDERS_PROBES:
         return verify_play_orders(selector, observations, result)
+    if selector in FOCUS_SUPPLY_SPANS:
+        names = tuple(predicate for _, predicate in FOCUS_SUPPLY_SPANS[selector])
+        verify_focus_supply(selector, names, observations)
+        return {"observations": len(names)}
     names = tuple(predicate for _, predicate in OBSERVED_SPANS[selector])
     rows = probe_observations(observations, selector, *names)
     for name, row in zip(names, rows, strict=True):
@@ -2014,10 +2086,195 @@ def nonnegative_int(value):
     return type(value) is int and value >= 0
 
 
+def verify_focus_supply(selector, names, observations):
+    rows = probe_observations(observations, selector, *names)
+    for name, row in zip(names, rows, strict=True):
+        method, *arm = name.split("/")
+        match method:
+            case "ContestedSupply":
+                verify_probe_facts(row, name, Winner=lambda x: type(x) is int and x in (1, 2),
+                                   Raw=1, OtherRaw=0, Remaining=0, FirstCredit=0, SecondCredit=0, Replay=True)
+                first, delay = map(int, arm[0].split("-")[1::2])
+                require(not delay or row["Winner"] == first, f"Late worker won {name}")
+            case "JobClaims":
+                verify_probe_facts(row, name, Tickets=list, HeldTicket=positive_int, NewTicket=positive_int,
+                                   PeerTickets=0, Remnant=0, Refund=0, RareSpent=nonnegative_int, Premium=nonnegative_int)
+                ids = row["Tickets"]
+                require(len(ids) == 3 and all(positive_int(x) for x in ids) and len(set(ids)) == 3
+                        and row["HeldTicket"] == ids[-1] and row["NewTicket"] not in ids
+                        and row["RareSpent"] == row["Premium"], f"Changed job identity or payment for {name}")
+            case "DelegatedSupply":
+                verify_probe_facts(row, name, DeliveredRare=positive_int, StockGain=positive_int, Load=positive_int,
+                                   Extracted=positive_int, Duty="Off", Reopened=True)
+                require(row["DeliveredRare"] == row["StockGain"] == row["Load"] == row["Extracted"],
+                        f"Changed post-closure delivery or stock for {name}")
+            case "WorkLanes":
+                verify_probe_facts(row, name, Recruit=positive_int, Faces=positive_int, Capacity=positive_int,
+                                   Standby="Unsafe", Survey=nonnegative_int, Observed=False,
+                                   Paid=positive_int, Quote=positive_int, Active=0)
+                require(row["Paid"] == row["Quote"] and row["Faces"] == row["Capacity"],
+                        f"Changed recruit payment or occupied faces for {name}")
+            case "ContestedDelivery":
+                allied = arm == ["allied-grant"]
+                verify_probe_facts(row, name, Hostile=not allied, Grant=allied, Debit=positive_int, Quote=positive_int,
+                                   Raw=positive_int, Rate=positive_int, Paid=positive_int, Stock=positive_int,
+                                   Fraction=nonnegative_int, RivalPaid=0, Unloaded=True, Replay=True)
+                paid, change = divmod(row["Raw"] * row["Rate"], 100)
+                require(row["Paid"] == row["Stock"] == paid and row["Fraction"] == change
+                        and row["Debit"] == row["Quote"], f"Changed lawful contested delivery for {name}")
+            case "SupplyProof":
+                if arm == ["direct-and-ordinary"]:
+                    verify_probe_facts(row, name, Held=True, Standby="Unsafe", Preserved=39,
+                                       DirectPaid=52, DirectFraction=65, OrdinaryPaid=0)
+                else:
+                    verify_probe_facts(row, name, WestRaw=139, EastRaw=0, WestPaid=140, WestFraction=30,
+                                       EastPaid=52, EastFraction=65, Rare=7, RareFraction=25,
+                                       PrivateAdmissionRefused=True)
+            case "HiddenOre":
+                verify_probe_facts(row, name, SamePacket=True, Stolen=positive_int, Original=positive_int,
+                                   Untouched=positive_int, Resurveyed=nonnegative_int,
+                                   BeforeTick=nonnegative_int, AfterTick=positive_int)
+                require(row["Untouched"] == row["Original"] and row["Resurveyed"] == row["Original"] - row["Stolen"]
+                        and row["AfterTick"] > row["BeforeTick"], f"Changed legally resurveyed reserve for {name}")
+            case "ResourceKnowledgeChecks":
+                if arm == ["hidden-rival-twins"]:
+                    verify_probe_facts(row, name, First=nonnegative_int, Second=nonnegative_int,
+                                       ProposalsSame=True, OpeningSame=True, RevealedDifference=True)
+                    require(row["First"] != row["Second"], "Hidden rival opening control used identical assignments")
+                else:
+                    verify_probe_facts(row, name, HiddenSame=True, QueuedSame=True, Full=1, Empty=0,
+                                       Before=nonnegative_int, After=positive_int)
+                    require(row["Before"] < row["After"], "Hidden depletion control has a stale resurvey")
+            case "MagazineChecks":
+                verify_probe_facts(row, name, Orders=2, First=positive_int, Second=positive_int,
+                                   Loaded=positive_int, Debit=positive_int, Quote=positive_int, Claims=2)
+                require(row["First"] == row["Second"] == row["Loaded"] and row["Debit"] == 2 * row["Quote"],
+                        f"Changed parallel paid ammunition for {name}")
+            case "ResourceOrderParity":
+                seen = True if arm[-1] == "seat-2" else None
+                verify_probe_facts(row, name, Owned=True, Refusals=3, WorkerQueued=1, IndustrialQueued=1,
+                                   WitnessedWorker=seen, WitnessedIndustrial=seen)
+            case _:
+                raise ValueError(f"Unknown supply or knowledge observation {name}")
+    if selector == FOCUS_SUPPLY_PREFIX + "ContestedSupply":
+        require(rows[0]["Winner"] == rows[1]["Winner"], "Order of simultaneous arrival changed the winner")
+
+
+def verify_opponent_plan(row, name, arm, seat):
+    if arm.startswith("force-"):
+        _, force, _, style = arm.split("-")
+        force, style = int(force), int(style)
+        verify_probe_facts(row, name, Seat=seat, Force=force, Style=style,
+                           Home=FOCUS_OPPONENT_PLANS[force][style], Yard=0, Attacks=0)
+    elif arm == "hidden-start-twin":
+        verify_probe_facts(row, name, Seat=seat, SameReports=True, SameOrders=True, Home=nonnegative_int, Yard=nonnegative_int)
+    elif arm == "same-vs-distinct-observers":
+        verify_probe_facts(row, name, Seat=seat, SameReports=True,
+                           RepeatHome=4, RepeatYard=0, DistinctHome=6, DistinctYard=6)
+    else:
+        verify_probe_facts(row, name, Seat=seat, Home=4, Yard=0)
+
+
+def verify_focus_passage(row, name, arm, seat):
+    if arm == "hidden-closure":
+        verify_probe_facts(row, name, Seat=seat, Span=nonnegative_int, Physical=False, Advertised=True,
+                           SamePath=True, Scout=positive_int, OwnerOpen=False, PeerOpen=True)
+    elif arm == "threat-alternate":
+        verify_probe_facts(row, name, Seat=seat, Entry=nonnegative_int, Backup=nonnegative_int, Hazard=nonnegative_int,
+                           Held=True, Resumed=True)
+        require(len({row["Entry"], row["Backup"], row["Hazard"]}) == 3, f"Substituted passage for {name}")
+    elif arm == "paid-return-false":
+        verify_probe_facts(row, name, Seat=seat, Span=nonnegative_int, Cargo=7, Held=True, Reason="Unsafe", Unpaid=True)
+    else:
+        verify_probe_facts(row, name, Seat=seat, Span=nonnegative_int, Receiver=positive_int, Cargo=0, Load=7,
+                           Draw=nonnegative_int if seat else 0, Credited=positive_int, Delivered=positive_int,
+                           Released=nonnegative_int, Crossed=True, Started=nonnegative_int, Ended=positive_int)
+        require(row["Load"] + row["Draw"] == row["Credited"] == row["Delivered"] and row["Released"] == row["Draw"],
+                f"Wrong physical delivery or rack credit for {name}")
+        return [(name, row["Ended"] - row["Started"], 0, 0, 0)]
+    return []
+
+
+def verify_focus_deck_work(row, name, arm):
+    if arm.startswith("CommissionReach-"):
+        skew = arm.endswith("-true")
+        verify_probe_facts(row, name, Span=nonnegative_int, Skew=skew, Near=int, Far=int, PeerFar=int,
+                           Paid=positive_int, Quote=positive_int, ExtraDebit=0, Concealed=True, Discovered=True,
+                           Started=nonnegative_int, Ended=positive_int)
+        require((row["Near"] != row["Far"]) == skew and row["Far"] == row["PeerFar"]
+                and row["Paid"] == row["Quote"] and row["Ended"] - row["Started"] == 30,
+                f"Invalid landing, payment or commission clock for {name}")
+        return [(name, 30, 0, 2, 5)]
+    if arm == "SurveyedDeckWork":
+        verify_probe_facts(row, name, Span=nonnegative_int, Started=nonnegative_int, Ended=positive_int,
+                           OldReportClosed=True, Reopened=True, Casualty=True, Held=positive_int, Total=positive_int,
+                           ExtraDebit=0, Support=int, ExpectedSupport=int)
+        require(row["Held"] == row["Total"] and row["Support"] == row["ExpectedSupport"],
+                f"Held work advanced or altered supported deck for {name}")
+        return [(name, row["Ended"] - row["Started"], 0, 2, 1)]
+    verify_probe_facts(row, name, Warning=30, WarningTicks=55, Retired=1, SafeCargo=7,
+                       PrivateCut=False, Intact=True, SamePrivate=True, Scouted=True, BothOpen=True,
+                       WestPaid=60, EastPaid=80, RepairTicks=positive_int, FieldTicks=positive_int,
+                       FieldOpen=True, FieldDebit=240)
+    require(row["RepairTicks"] > 60 and row["FieldTicks"] > 240, f"Missing completed repair or field relay for {name}")
+    states = ((55, 1, 3, 7), (55, 0, 1, 0), (55, 0, 0, 0),
+              (row["RepairTicks"], 0, 5, 1), (row["FieldTicks"], 0, 4, 1))
+    return [(f"{name}/{arm}", *state) for arm, state in zip(FOCUS_COLLAPSE_ARMS, states, strict=True)]
+
+
+def verify_focus_engineering(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing executable RidgeFocus result for {selector}")
+    names = FOCUS_ENGINEERING_OUTCOMES[selector]
+    rows = probe_observations(observations, selector, *names)
+    expected = []
+    for name, row in zip(names, rows, strict=True):
+        family, branch, *rest = name.split("/")
+        if family == "EngineeringChecks":
+            expected.extend(verify_focus_deck_work(row, name, branch))
+            continue
+        seat = int((rest[0] if rest else branch).removeprefix("seat-"))
+        if family == "OpponentDecisions":
+            verify_opponent_plan(row, name, branch, seat)
+        elif family == "PassageChecks":
+            expected.extend(verify_focus_passage(row, name, branch, seat))
+        elif family == "AIEngineeringChecks":
+            verify_probe_facts(row, name, Seat=seat, Primary=nonnegative_int, HiddenSpan=nonnegative_int,
+                               Hidden=True, Observed=True, SameReports=True, Debit=80 if seat else 60,
+                               Quote=30 if seat else 60, Builder=positive_int, AtApproach=True,
+                               Reopened=True, Started=nonnegative_int, Ended=positive_int)
+            ticks = row["Ended"] - row["Started"]
+            require(ticks > row["Quote"] and row["Primary"] != row["HiddenSpan"], f"Wrong paid approach for {name}")
+            expected.append((name, ticks, 0, None, None))
+        else:
+            fog = branch == "fog-on"
+            verify_probe_facts(row, name, Seat=seat, Fog=fog, Entry=nonnegative_int, Backup=nonnegative_int,
+                               Warned=3 if fog else 0, Crossed=2, Detached=True, Ended=positive_int,
+                               Started=nonnegative_int, Arrived=True, Reopened=True)
+            require(row["Entry"] != row["Backup"], f"Mixed detour used the same deck for {name}")
+            expected.append((name, row["Ended"] - row["Started"], 0, 9 if fog else 7, 0))
+
+    measured = result.get("Spans", ())
+    require(result.get("SpanCount") == len(expected)
+            and [span.get("Name") for span in measured] == [name for name, *_ in expected]
+            and result.get("Complete") is bool(expected) and result.get("LiveTicks") == sum(row[1] for row in expected),
+            f"Missing, repeated or substituted RidgeFocus span for {selector}")
+    for span, (name, ticks, held, accepted, rejected) in zip(measured, expected, strict=True):
+        require(ticks > 0, f"Missing actual transition ticks for {name}")
+        verify_probe_facts(span, name, Name=name, LiveTicks=ticks, HeldSteps=held, ActorRows=positive_int,
+                           LiveUs=positive_int, AcceptedOrders=positive_int if accepted is None else accepted,
+                           RejectedOrders=nonnegative_int if rejected is None else rejected)
+    return {"children": list(FOCUS_ENGINEERING_COUPLED[selector])} if selector in FOCUS_ENGINEERING_COUPLED else {
+        "observations": len(rows)}
+
+
 def verify_ridge_focus_coupled(selector, observations, result):
     require(result.get("CaseId") == selector and result.get("Passed") is True,
             f"Missing or changed executable result for {selector}")
     children = RIDGE_FOCUS_COUPLED[selector]
+    if selector in FOCUS_SUPPLY_COUPLED:
+        verify_focus_supply(selector, children, observations)
+        return {"children": list(children)}
     rows = probe_observations(observations, selector, *children)
     if selector == GUARD_SCREEN_CASE:
         arms = zip(rows[::4], rows[1::4], rows[2::4], rows[3::4], strict=True)

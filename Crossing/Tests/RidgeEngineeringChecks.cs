@@ -147,6 +147,9 @@ namespace Crossing
             int gun=d.StageCrossingActor(0,Hull.Heavy,start,y);
             int lost=d.StageCrossingActor(0,Hull.Worker,x+gap,y);
             int crew=d.StageCrossingActor(1,Hull.Worker,west-RidgeSite.Access,y);
+            const string predicate="EngineeringChecks/SurveyedDeckWork";
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             CheckPermit(d,1,new Directive(Maneuver.Engineer,crew,i),false);
             CheckPermit(d,0,new Directive(Maneuver.Breach,gun,i),true);
             var moving=Actor(d,0,gun);
@@ -181,6 +184,10 @@ namespace Crossing
                 repaired.Layout.Clear(west,y,east,y) && repaired.Stock==held.Stock &&
                 Actor(d,1,crew).PaidAlloy==0 && !cut.Layout.Open(i),
                 "Commissioning lost the original support, charged twice or changed the old report");
+            ObserveFocusEngineering(nameof(EngineeringChecks),predicate,new { Span=i,Started=began,Ended=d.Tick,
+                OldReportClosed=!cut.Layout.Open(i),Reopened=repaired.Layout.Open(i),Casualty=!d.View(0).Units.Any(u=>u.Id==lost),
+                Held=held.Passages[i].Left,Total=ticks,ExtraDebit=held.Stock-repaired.Stock,
+                Support=z,ExpectedSupport=deck.Height(x,y) });
         }
 
         // A displaced far shoe used to survive the frame reader, and a
@@ -207,6 +214,9 @@ namespace Crossing
             int crew=TerrainStand(d,m,0,Hull.Worker,face.X,face.Y);
             var legal=RidgeBridgePermit.Place(m,crew,i,s.Y,s.TY);
             VerifyAnchorOrder(m,crew,i,s.Y,s.TY);
+            string predicate=$"EngineeringChecks/CommissionReach-{(skew?"true":"false")}";
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             CheckPermit(d,0,new Directive(Maneuver.SiteBridge,crew,i,s.Y,flags:OrderFlags.Exact|OrderFlags.Direct,
                 x2:s.TX,y2:s.TY),false);
             CheckPermit(d,0,new Directive(Maneuver.SiteBridge,crew,i,s.Y,flags:OrderFlags.Exact,
@@ -233,6 +243,11 @@ namespace Crossing
             var informed=PermitView(d,1);
             Require(informed.Layout.Open(i) && informed.Passages[i].Seen && informed.Passages[i].FarY==s.TY &&
                 !blind.Layout.Open(i),"Last-seen or fresh deck used the wrong endpoint");
+            ObserveFocusEngineering(nameof(EngineeringChecks),predicate,new { Span=i,Skew=skew,
+                Near=complete.Passages[i].Y,Far=complete.Passages[i].FarY,PeerFar=informed.Passages[i].FarY,
+                Paid=baseline.Stock-pending.Stock,Quote=cost,ExtraDebit=pending.Stock-complete.Stock,
+                Concealed=!blind.Passages[i].Seen,Discovered=informed.Passages[i].Seen,
+                Started=began,Ended=d.Tick });
         }
 
         private static void EngineeringChecks()
@@ -251,6 +266,9 @@ namespace Crossing
             int gun = d.SpanFixture(0, Hull.Heavy, deckId, -6000);
             int lost = d.SpanFixture(0, Hull.Worker, deckId, gap, -1800, true);
             int safe = d.SpanFixture(0, Hull.Worker, deckId, gap+1, 1800, true);
+            const string predicate="EngineeringChecks/live-collapse-and-repair";
+            int initial=d.Tick;
+            var breachClock=Scenario.TimedGameplay(d,predicate+"/warning");
             Require(!d.Apply(1, new Directive(Maneuver.Breach, gun, deckId)) &&
                 !d.Apply(0, new Directive(Maneuver.Breach, gun, -1)) &&
                 !d.Apply(0, new Directive(Maneuver.Breach, gun, deckId, 1)) &&
@@ -293,6 +311,8 @@ namespace Crossing
                 Actor(d, 0, safe).Cargo == 7 && after.Stock == 1000 && after.Delivered == 0,
                 "Collapse casualty boundary, retirement, adjacent span or lost cargo mismatch");
             Require(before.Layout.Open(deckId) && before.Passages[deckId].Warning == 30, "Old survey mutated in place");
+            breachClock.Dispose();
+            int warningTicks=d.Tick-initial, safeCargo=Actor(d,0,safe).Cargo;
 
             // A hidden cut must be byte-identical to an intact world until
             // legitimate observation. A shot never discloses a hidden actor.
@@ -312,9 +332,13 @@ namespace Crossing
                 PermitPacket(d, 0, out _).SequenceEqual(PermitPacket(intact, 0, out _)) &&
                 PermitPacket(d, 1, out _).SequenceEqual(PermitPacket(intact, 1, out _)),
                 "Forked intact control was not physically free or wire-identical before the hidden collapse");
-            Order(d, 0, Maneuver.Breach, hidden, deckId);
-            Advance(d, 55);
-            Advance(intact, 55);
+            using(Scenario.TimedGameplay(d,predicate+"/private-cut"))
+            {
+                Order(d, 0, Maneuver.Breach, hidden, deckId);
+                Advance(d, 55);
+            }
+            using(Scenario.TimedGameplay(intact,predicate+"/intact-fork"))
+                Advance(intact, 55);
             var witness=d.View(0);
             var untouched=intact.View(0);
             var blind=d.View(1);
@@ -324,9 +348,9 @@ namespace Crossing
                 untouched.Passages[deckId].Health == 100 && untouched.Layout.TidalSupport(cx, cy, out _) &&
                 untouched.Passages[deckId].Warning == 0,
                 "A gun watching the surviving surveyed edge missed the collapse or mutated the intact fork");
+            bool samePrivate=PermitPacket(d,1,out _).SequenceEqual(PermitPacket(intact,1,out _));
             Require(blind.Layout.Open(deckId) && !blind.Passages[deckId].Seen &&
-                blind.Units.All(u => u.Id != hidden) &&
-                PermitPacket(d,1,out _).SequenceEqual(PermitPacket(intact,1,out _)),
+                blind.Units.All(u => u.Id != hidden) && samePrivate,
                 "Unknown collapse or lane masks leaked through the server packet");
             d.SpanFixture(1, Hull.Scout, deckId, gap+2*survey.Scale.Wall(Hull.Scout));
             var scouted = PermitView(d, 1);
@@ -349,6 +373,8 @@ namespace Crossing
             int west = d.StageCrossingActor(0,Hull.Worker,stand.X-RidgeSite.Access,stand.Y);
             int east = StageBridgeWorker(d,1,two);
             Require(d.View(0).Layout.OpenMask.IsEmpty, "Fixture expected complete severance");
+            int restoring=d.Tick;
+            var bothRepairs=Scenario.TimedGameplay(d,predicate+"/independent-repairs");
             Order(d, 0, Maneuver.Engineer, west, one);
             Order(d, 0, Maneuver.Engineer, west, one);
             Advance(d, 5);
@@ -379,6 +405,10 @@ namespace Crossing
             Require(d.View(0).Layout.OpenMask == PassageSet.Only(two).With(one) && d.View(0).Passages[one].Health == 100 &&
                 d.View(0).Stock == 940 && !d.Apply(0, new Directive(Maneuver.Engineer, west, one)),
                 "Original deck did not reopen cleanly after a paid repair");
+            bothRepairs.Dispose();
+            int repairTicks=d.Tick-restoring;
+            int westPaid=d.Config.StartAlloy-d.View(0).Stock, eastPaid=d.Config.StartAlloy-d.View(1).Stock;
+            bool bothOpen=d.View(0).Layout.OpenMask==PassageSet.Only(two).With(one);
 
             survey=PassageBoard(m=>FieldSlot(m,k=>m.SpanNearY(k)==m.SpanFarY(k))>=0,"paid installation",true);
             int field=FieldSlot(survey,k=>survey.SpanNearY(k)==survey.SpanFarY(k));
@@ -389,6 +419,8 @@ namespace Crossing
             VerifyAnchorOrder(survey,east,field,first,last);
             Directive Place(int id)=>RidgeBridgePermit.Place(survey,id,field,first,last);
             // An unbuilt crossing needs a site. A broken one keeps its footings.
+            int building=d.Tick;
+            using var fieldClock=Scenario.TimedGameplay(d,predicate+"/field-relay");
             CheckPermit(d,1,new Directive(Maneuver.Engineer,east,field),false);
             CheckPermit(d,1,Place(east),true);
             Advance(d, 59);
@@ -420,6 +452,12 @@ namespace Crossing
             Advance(d, 90);
             Require(d.View(0).Layout.OpenMask == PassageSet.Only(field) && d.View(0).Stock == 760,
                 "Rebuilding the new alignment skipped material cost or stayed sealed");
+            ObserveFocusEngineering(nameof(EngineeringChecks),predicate,new { Warning=before.Passages[deckId].Warning,
+                WarningTicks=warningTicks,Retired=after.HonourRoll.Count(c=>c.Lineage==lost),SafeCargo=safeCargo,
+                PrivateCut=witness.Layout.Open(deckId),Intact=untouched.Layout.Open(deckId),SamePrivate=samePrivate,
+                Scouted=scouted.Passages[deckId].Seen,BothOpen=bothOpen,WestPaid=westPaid,EastPaid=eastPaid,
+                RepairTicks=repairTicks,FieldTicks=d.Tick-building,FieldOpen=d.View(0).Layout.Open(field),
+                FieldDebit=d.Config.StartAlloy-d.View(0).Stock });
             Console.WriteLine("PASS engineering: firing, warning, cut boundary, fog, two repairs, paid field link, interruption and rebuild.");
         }
     }

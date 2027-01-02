@@ -335,6 +335,11 @@ namespace Crossing
                 "A second decision interrupted a paid crew or reserved a magazine twice");
             Until(d,25*Duel.Rate,()=>Actor(d,seat,gun).Rounds==d.Config.Magazine &&
                 Actor(d,seat,second).Rounds==d.Config.Magazine,"Parallel couriers never delivered");
+            Scenario.ObserveOutcome($"MagazineChecks/seat-{seat}", new {
+                Orders = accepted, First = Actor(d,seat,gun).Rounds, Second = Actor(d,seat,second).Rounds,
+                Loaded = d.Config.Magazine, Debit = d.Config.StartAlloy-d.View(seat).Stock,
+                Quote = d.Config.PackCost, Claims = claimed.Select(c=>c.ResupplyId).Distinct().Count()
+            }, "RIDGE_SCENARIOS.DuelChecks.MagazineChecks");
             Console.WriteLine($"PASS seat={seat} parallel paid packs={accepted} delivered tick={d.Tick}");
         }
 

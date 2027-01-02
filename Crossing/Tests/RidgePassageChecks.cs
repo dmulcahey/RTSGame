@@ -41,6 +41,7 @@ namespace Crossing
             const int load=7;
             int before=stock[seat],delivered=study[seat].Delivered,rack=works[seat].Rack;
             int draw=sides[seat]==Side.Custodians ? Math.Min(rack,Config.WorksRelease) : 0;
+            string predicate=$"PassageChecks/paid-return-{(bypass?"true":"false")}/seat-{seat}";
             bool Unpaid()=>stock[seat]==before && study[seat].Delivered==delivered && works[seat].Rack==rack;
             using (new Scenario.Edit(this))
             {
@@ -65,6 +66,9 @@ namespace Crossing
                     if (w.Path?.Count>0 || w.X!=start.X || w.Y!=start.Y ||
                         !w.RouteHeld || w.Standby!=Standby.Unsafe)
                         throw new Exception("Isolated crew kept an impossible path");
+                    Scenario.ObserveOutcome(predicate,new { Seat=seat,Span=slotId,w.Cargo,
+                        Held=w.RouteHeld,Reason=w.Standby.ToString(),Unpaid=Unpaid() },
+                        "RIDGE_SCENARIOS.DuelChecks.PassageChecks");
                     return;
                 }
                 if (w.Receiver!=receiver || w.Path==null ||
@@ -79,6 +83,8 @@ namespace Crossing
                 throw new Exception($"Unassigned receiving face {drop} on {layout.Code}, expected {depot.Delivery(slot,true)} or {depot.Delivery(slot,false)}");
             int budget=(int)Math.Ceiling(Rate*RidgeStanding.RouteLength(w.MapX,w.MapY,new(w.Path!.Reverse()))/w.Speed)+Rate;
             bool crossed=false;
+            int began=Tick;
+            using var gameplay=Scenario.TimedGameplay(this,predicate);
             while (w.Cargo>0 && budget-->0)
             {
                 Step();
@@ -101,6 +107,10 @@ namespace Crossing
                 Distance2(w,drop.X,drop.Y)>1)
                 throw new Exception($"Physical detour failed for seat {seat} at {w.X},{w.Y}, expected {drop}, " +
                     $"crossed {crossed}, cargo {w.Cargo}, credited {stock[seat]-before}, works {works[seat].Phase}");
+            Scenario.ObserveOutcome(predicate,new { Seat=seat,Span=slotId,Receiver=depot.Id,w.Cargo,Load=load,Draw=draw,
+                Credited=stock[seat]-before,Delivered=study[seat].Delivered-delivered,
+                Released=rack-works[seat].Rack,Crossed=crossed,Started=began,Ended=Tick },
+                "RIDGE_SCENARIOS.DuelChecks.PassageChecks");
         }
 
         // A path need not have an explicit turn on the steel. Require
@@ -225,8 +235,12 @@ namespace Crossing
                 ChangeSpan(backup,false);
                 ObservePassages();
             }
-            if (!mover.RouteHeld || mover.Path?.Count>0 || !Apply(seat,order) || mover.RouteHeld)
+            bool held=mover.RouteHeld;
+            if (!held || mover.Path?.Count>0 || !Apply(seat,order) || mover.RouteHeld)
                 throw new Exception("Unsafe detour did not hold or rejected explicit player override");
+            Scenario.ObserveOutcome($"PassageChecks/threat-alternate/seat-{seat}",new { Seat=seat,
+                Entry=entry,Backup=backup,Hazard=hazard,Held=held,Resumed=!mover.RouteHeld },
+                "RIDGE_SCENARIOS.DuelChecks.PassageChecks");
         }
 
         internal void CutWithoutWitness(int seat,int id,int span)
@@ -238,8 +252,9 @@ namespace Crossing
                 ChangeSpan(span,false);
                 ObservePassages();
             }
-            if (CurrentPassages.Open(span) || !TravelFor(seat).Open(span) ||
-                !mover.Path!.SequenceEqual(oldPath) || !Apply(seat,new Directive(Maneuver.March,
+            bool physical=CurrentPassages.Open(span), advertised=TravelFor(seat).Open(span);
+            bool unchanged=!physical && advertised && mover.Path!.SequenceEqual(oldPath);
+            if (physical || !advertised || !unchanged || !Apply(seat,new Directive(Maneuver.March,
                     id,layout.SpanX(span)+1,layout.SpanY(span))))
                 throw new Exception("Hidden damage leaked through route planning");
             Unit scout;
@@ -252,6 +267,10 @@ namespace Crossing
             if (TravelFor(seat).Open(span) || !TravelFor(1-seat).Open(span) ||
                 mover.Path?.Count>0 || Apply(seat,new Directive(Maneuver.March,id,layout.SpanX(span),layout.SpanY(span))))
                 throw new Exception($"Scout {scout.Id} failed to report damage privately");
+            Scenario.ObserveOutcome($"PassageChecks/hidden-closure/seat-{seat}",new { Seat=seat,Span=span,
+                Physical=physical,Advertised=advertised,SamePath=unchanged,Scout=scout.Id,
+                OwnerOpen=TravelFor(seat).Open(span),PeerOpen=TravelFor(1-seat).Open(span) },
+                "RIDGE_SCENARIOS.DuelChecks.PassageChecks");
         }
     }
 

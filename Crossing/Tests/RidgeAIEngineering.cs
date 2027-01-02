@@ -292,10 +292,11 @@ namespace Crossing
                     battle.Think(seat);
                 }
                 var report=both.View(seat);
+                bool sameReports=SeatPacket(report).SequenceEqual(SeatPacket(one.View(seat)));
                 Require(report.Layout.OpenMask==map.PublicMask.Without(primary) && report.Passages[primary].Seen &&
                     !report.Passages[hidden].Seen &&
                     report.Units.All(c=>c.State!=Work.Engineer || c.Span==primary) &&
-                    SeatPacket(report).SequenceEqual(SeatPacket(one.View(seat))),"Bot acted on a hidden closure");
+                    sameReports,"Bot acted on a hidden closure");
 
                 // With complete information this player knows every public
                 // option is lost. Choose the nearby worker and pay exactly once.
@@ -305,6 +306,9 @@ namespace Crossing
                 d.CutPublicSpans();
                 d.Step();
                 Require(d.View(seat).Layout.OpenMask.IsEmpty,"Not all public losses observed");
+                string predicate=$"AIEngineeringChecks/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 d.Think(seat);
                 var pending=d.View(seat);
                 var actor=Actor(d,seat,worker);
@@ -327,10 +331,18 @@ namespace Crossing
                 Require(d.View(seat).Layout.OpenMask==PassageSet.Only(primary) && At(Actor(d,seat,worker),approach) &&
                     Actor(d,seat,worker).State!=Work.Engineer && steps>pending.Passages[primary].Total,
                     "AI did not physically complete restoration");
+                var complete=d.View(seat);
+                ObserveFocusEngineering(nameof(AIEngineeringChecks),predicate,new { Seat=seat,Primary=primary,HiddenSpan=hidden,
+                    Hidden= !report.Passages[hidden].Seen,Observed=report.Passages[primary].Seen,
+                    SameReports=sameReports,
+                    Debit=fee-pending.Stock,Quote=pending.Passages[primary].Total,
+                    Builder=actor.Id,AtApproach=At(Actor(d,seat,worker),approach),
+                    Reopened=complete.Layout.Open(primary),Started=began,Ended=d.Tick });
             }
 
-            // Saturated crews retain five haul orders. A new recruit uses
-            // the normal queue rather than claiming an occupied worker.
+            // Dedicated haulers keep their existing delivery jobs. Empty
+            // discretionary gatherers also bid on clearing a coastal apron
+            // after isolation, which is a separate transport response.
             var busy=CrossingMatch(survey,Preset((GridField("fog"),0),(GridField("thinkTicks"),15),
                 (GridField("startAlloy"),100),(GridField("fs.repairBridge"),60),
                 (GridField("Worker.alloy"),40),(GridField("startingWorkers"),5)),true);
@@ -339,6 +351,14 @@ namespace Crossing
             var workers=busy.View(0).Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
             foreach(var w in workers) Order(busy,0,Maneuver.Gather,w.Id,node);
             busy.Step();
+            foreach(var w in workers) Order(busy,0,Maneuver.Duty,w.Id,(int)Duty.Alloy);
+            var staffed=busy.View(0);
+            var hq=staffed.Units.Single(c=>c.Seat==0 && c.Kind==Hull.Base);
+            Require(staffed.Layout.OpenMask.IsEmpty && workers.Length==RidgeLayout.SlotCount &&
+                workers.All(w=>staffed.ReportedContact(w.Id) is { Duty:Duty.Alloy,State:Work.Gather } hand && hand.NodeId==node) &&
+                RidgeRecruitment.From(staffed).Check(hq,Hull.Worker)==Standby.Ready &&
+                staffed.Stock==staffed.Config.BridgePrice(staffed.Own,false)+staffed.Config.Price(Hull.Worker),
+                "Need committed alloy haulers and a funded recruit after observed crossing loss");
             busy.Think(0);
             Advance(busy,busy.Config.ThinkTicks);
             busy.Think(0);

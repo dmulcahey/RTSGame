@@ -66,6 +66,9 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void ObserveFocusEngineering(string family,string name,object facts) =>
+            Scenario.ObserveOutcome(name,facts,$"RIDGE_SCENARIOS.DuelChecks.{family}");
+
         internal static void OpponentDecisions()
         {
             foreach (int seat in new[] { 0, 1 })
@@ -155,6 +158,9 @@ namespace Crossing
                         var sample = Decision(force, style);
                         Require(sample.Home == expected[style] && sample.Yard == 0,
                             $"Seat {seat}, force {force}, style {style} retained {sample.Home}, inland {sample.Yard}");
+                        ObserveFocusEngineering(nameof(OpponentDecisions),$"OpponentDecisions/force-{force}-style-{style}/seat-{seat}",
+                            new { Seat=seat,Force=force,Style=style,sample.Home,sample.Yard,
+                                Attacks=sample.Orders.Count(o=>o.Action==Maneuver.Attack) });
                     }
                 }
                 const int count = 12;
@@ -164,6 +170,9 @@ namespace Crossing
                 var secret = Decision(count, 0, 61, otherStart: true);
                 Require(control.Input.SequenceEqual(secret.Input) && control.Orders.SequenceEqual(secret.Orders),
                     "Hidden opposing deployment influenced a decision");
+                ObserveFocusEngineering(nameof(OpponentDecisions),$"OpponentDecisions/hidden-start-twin/seat-{seat}",
+                    new { Seat=seat,SameReports=control.Input.SequenceEqual(secret.Input),
+                        SameOrders=control.Orders.SequenceEqual(secret.Orders),secret.Home,secret.Yard });
                 brain = Duel.TrialOpponent();
                 Decision(count, 0, 1, 1);
                 Decision(count, 0, 31, 1);
@@ -175,13 +184,20 @@ namespace Crossing
                 var diversion = Decision(count, 0, 61);
                 Require(diversion.Input.SequenceEqual(repeat.Input) && diversion.Home == 6 && diversion.Yard == 6,
                     $"Repeated observed incursions retained {diversion.Home} with {diversion.Yard} at the yard");
+                ObserveFocusEngineering(nameof(OpponentDecisions),$"OpponentDecisions/same-vs-distinct-observers/seat-{seat}",
+                    new { Seat=seat,SameReports=diversion.Input.SequenceEqual(repeat.Input),
+                        RepeatHome=repeat.Home,RepeatYard=repeat.Yard,DistinctHome=diversion.Home,DistinctYard=diversion.Yard });
                 var expired = Decision(count, 0, 931);
                 Require(expired.Home == 4 && expired.Yard == 0, "Calm observation failed to release the reserve");
+                ObserveFocusEngineering(nameof(OpponentDecisions),$"OpponentDecisions/expiry/seat-{seat}",
+                    new { Seat=seat,expired.Home,expired.Yard });
                 brain = Duel.TrialOpponent();
                 Decision(count, 0, 1, 3);
                 Decision(count, 0, 31, memory: 0);
                 var reset = Decision(count, 0, 61);
                 Require(reset.Yard == 0 && reset.Home == 4, "Disabled memory returned when re-enabled");
+                ObserveFocusEngineering(nameof(OpponentDecisions),$"OpponentDecisions/memory-reset/seat-{seat}",
+                    new { Seat=seat,reset.Home,reset.Yard });
                 Console.WriteLine($"PASS seat {seat}: three solo styles, 9/12 armed, hidden start, repeated observer, two raiders, six to inland yard, expiry and reset");
             }
         }

@@ -201,7 +201,8 @@ namespace Crossing
                 var taken=SeatPacket(raid.View(seat),out var b);
                 Hidden(a);
                 Hidden(b);
-                Require(control.SequenceEqual(taken),"Opponent extraction disclosed outside the observer's sight");
+                bool samePacket=control.SequenceEqual(taken);
+                Require(samePacket,"Opponent extraction disclosed outside the observer's sight");
                 b.SurveyTicks[node]=raid.Tick+1;
                 RejectRecording(()=>SeatPacket(b),"future stock date");
                 b.SurveyTicks[node]=-1;
@@ -232,6 +233,11 @@ namespace Crossing
                         seen.SurveyTick(node)>surveyed && seen.Units.Any(c=>c.Id==raider) &&
                         seen.Remaining[node]==(d==quiet ? before : before-stolen),"Scouting failed to reveal the extraction");
                 }
+                Scenario.ObserveOutcome($"HiddenOre/seat-{seat}", new {
+                    SamePacket = samePacket, Stolen = stolen, Original = before,
+                    Untouched = quiet.View(seat).Remaining[node], Resurveyed = raid.View(seat).Remaining[node],
+                    BeforeTick = surveyed, AfterTick = raid.View(seat).SurveyTick(node)
+                }, "RIDGE_SCENARIOS.DuelChecks.HiddenOre");
             }
             Console.WriteLine("PASS both seats: area, discovery, hidden theft, dated survey, restore, seek and legal rescout");
             ScoutEconomy();

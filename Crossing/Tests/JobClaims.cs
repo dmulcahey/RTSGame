@@ -110,11 +110,15 @@ namespace Crossing
                 int alloy = d.View(seat).Stock, rare = d.View(seat).Rare;
                 int fee = setup.Price(Hull.Heavy), premium = setup.RareCost(Hull.Heavy);
                 var old = d.View(seat).Units.Select(u => u.Id).ToArray();
+                string predicate=$"JobClaims/seat-{seat}";
+                var purchase=Scenario.TimedGameplay(d,predicate+"/purchase");
                 for (int i = 0; i < 3; i++) Order(d, seat, Maneuver.Train, site, (int)Hull.Heavy);
                 Advance(d, 5);
+                purchase.Dispose();
                 // A solo helper cannot serialize seat 1. Read both wire views
                 // from identically issued jobs in a genuine two-seat game.
                 var (peer,peerSite)=TicketPost(seat,solo:false);
+                var peerPurchase=Scenario.TimedGameplay(peer,predicate+"/paired");
                 for(int k=0;k<3;k++) Order(peer,seat,Maneuver.Train,peerSite,(int)Hull.Heavy);
                 Advance(peer,5);
                 Require(peerSite==site && Actor(d,seat,site).Jobs.SequenceEqual(Actor(peer,seat,site).Jobs) &&
@@ -122,12 +126,15 @@ namespace Crossing
                     "Fixture must agree before applying solo tuning");
                 var first = ShelterPacket(peer, seat).Units.Single(u => u.Id == site);
                 var ids = first.Jobs.Select(j => j.Id).ToArray();
+                int peerTickets = ShelterPacket(peer, rival).Units.Single(u => u.Id == site).Jobs.Length;
                 Require(ids.Length == 3 && ids.Distinct().Count() == 3 &&
                     first.Jobs.All(j => j.Kind == Hull.Heavy && j.Alloy == fee && j.Rare == premium &&
                         j.Duration == setup.Duration(j.Kind) && j.DeployTicks == 15) &&
-                    !ShelterPacket(peer, rival).Units.Single(u => u.Id == site).Jobs.Any(),
+                    peerTickets == 0,
                     "Duplicate orders lost identity, quote or privacy");
                 if(seat==0) TicketScope(peer,seat,peerSite);
+                peerPurchase.Dispose();
+                using var final=Scenario.TimedGameplay(d,predicate+"/release-and-loss");
                 Directive Cancel(int i) => new Directive(Maneuver.CancelJob, site, ids[i]);
                 var next = new Directive(Maneuver.Train, site, (int)Hull.Worker);
                 Require(!d.Apply(rival, Cancel(0)) && !d.Apply(seat,
@@ -156,6 +163,7 @@ namespace Crossing
                 var held = Actor(d, seat, site);
                 Require(held.State == Work.Blocked && held.DeployTicks == 0 &&
                     held.Jobs.Single().Id == ids[2], "Blocked dispatch lost its ticket");
+                int heldTicket = held.Jobs.Single().Id;
                 d.StrikeSite(plugs[0]);
                 Until(d, 8, () => Actor(d, seat, site).Queued == 0, "Exit did not release");
                 Advance(d, 20);
@@ -179,6 +187,12 @@ namespace Crossing
                     d.View(seat).Units.Where(u => u.Seat == seat && u.Kind == Hull.Worker)
                         .All(u => old.Contains(u.Id) || plugs.Contains(u.Id)),
                     "Producer death granted cash or an orphan recruit");
+                Scenario.ObserveOutcome(predicate, new {
+                    Tickets = ids, HeldTicket = heldTicket, NewTicket = fresh.Id,
+                    PeerTickets = peerTickets,
+                    Remnant = d.View(seat).Units.Count(u=>u.Id==site),
+                    Refund = d.View(seat).Stock-balance, RareSpent = rare-d.View(seat).Rare, Premium = premium
+                }, "RIDGE_SCENARIOS.DuelChecks.JobClaims");
             }
             Console.WriteLine("PASS both banks: quoted jobs, private IDs, cancel/replay, deployment, blocked release and producer loss");
         }
