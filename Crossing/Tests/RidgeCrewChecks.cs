@@ -149,17 +149,13 @@ namespace Crossing
             return p;
         }
 
+        internal sealed record CrewChecksOutputs();
+
         private static void CrewChecks()
         {
-            var cfg = Preset((GridField("fog"), 0), (GridField("startAlloy"), 10),
-                (GridField("startingWorkers"), 1), (GridField("startingGuards"), 1),
-                (GridField("veteranKills"), 1), (GridField("veteranWork"), 1),
-                (GridField("Patrol.hp"), 120), (GridField("Heavy.damage"), 48),
-                (GridField("heavyVsGuard"), 200), (GridField("repairAmount"), 96),
-                (GridField("repairCost"), 1), (GridField("repairTicks"), 3),
-                (GridField("Worker.hp"), 240), (GridField("Worker.ticks"), 30), (GridField("Patrol.ticks"), 30),
-                (GridField("Patrol.alloy"), 5));
-            var d = DeployedMatch(cfg, true);
+            var (d,values)=Scenario.Situation.LoadTimeline<CrewChecksOutputs>("crew-veteran-opening");
+            using var __assertions=Scenario.Situation.PreparationAssertions("crew-veteran-opening");
+            var cfg=d.Config;
             int guard = Own(d, 0, Hull.Patrol).Id, worker = Own(d, 0, Hull.Worker).Id;
             int hq = Own(d, 0, Hull.Base).Id;
             int repairGap=d.Scale.Gap(Hull.Worker,Hull.Patrol)+1;

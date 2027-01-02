@@ -471,10 +471,12 @@ namespace Crossing
                 d.Winner<0 && !d.Apply(1,new Directive(Maneuver.Evacuate,depot,0,0)), "Collapse leaked or revived a trapped crew");
         }
 
+        internal sealed record ShelterChecksOutputs();
+
         private static void ShelterChecks()
         {
-            var d = DeployedMatch(Preset((ShelterKey("fog"),0), (ShelterKey("bunks"),1),
-                (ShelterKey("capacity"),9)));
+            var (d,values)=Scenario.Situation.LoadTimeline<ShelterChecksOutputs>("shelter-crew-opening");
+            using var __assertions=Scenario.Situation.PreparationAssertions("shelter-crew-opening");
             int hq = Own(d,0,Hull.Base).Id, other = Own(d,1,Hull.Base).Id;
             int crew = Own(d,0,Hull.Worker).Id, lead = Own(d,0,Hull.Lead).Id;
             d.StageDoor(hq,crew,loaded:true);

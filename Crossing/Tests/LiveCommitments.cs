@@ -8,10 +8,13 @@ namespace Crossing
     {
         // Live-admission rules checked against already-paid orders. Use a real
         // opening and ordinary movement so a sheltered crew still costs one slot.
+        internal sealed record LiveCommitmentsOutputs();
+
         internal static void LiveCommitments()
         {
-            var preset = Preset((GridField("Scout.ticks"),30), (GridField("deployTicks"),6));
-            var d = DeployedMatch(preset, solo:true);
+            var (d,values)=Scenario.Situation.LoadTimeline<LiveCommitmentsOutputs>("live-commitments-opening");
+            using var __assertions=Scenario.Situation.PreparationAssertions("live-commitments-opening");
+            var preset=d.Config;
             int capacity = GridField("capacity"), crewLimit = GridField("queueLimit");
             int price = GridField("Scout.alloy"), ticks = GridField("Scout.ticks");
             int delay = GridField("deployTicks");

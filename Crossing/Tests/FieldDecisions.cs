@@ -190,12 +190,20 @@ namespace Crossing
                 Actor(d,rival,target).Health,"Reacquisition did not return the real contact");
         }
 
+        internal sealed record MobileServiceOutputs(int Direction, int Span);
+
         private static void MobileService(int seat)
         {
-            int direction=seat==0?1:-1;
-            var (d,span)=DeployedFieldDeck("mobile repair approach and departure",new[]
-                { (Hull.Worker,-direction*4800,0), (Hull.Patrol,direction*4800,0),
-                    (Hull.Patrol,direction*7800,0) },solo:true);
+            string __preparedRecipe=seat switch
+            {
+                0 => "field-mobile-service-0",
+                1 => "field-mobile-service-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<MobileServiceOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
+            var direction=values.Direction;
+            var span=values.Span;
             int w=Own(d,seat,Hull.Worker).Id, a=Own(d,seat,Hull.Patrol).Id;
             var start=d.View(seat);
             int x=start.Layout.SpanX(span), y=start.Layout.SpanY(span);

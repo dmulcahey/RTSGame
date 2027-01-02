@@ -109,6 +109,9 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "DUEL_MANAGED.CrewChecks": [
+      "crew-veteran-opening"
+    ],
     "DUEL_MANAGED.DetectorService": [
       "detector-service-arm-0",
       "detector-service-arm-1"
@@ -123,6 +126,9 @@
       "run-screen-1-hold",
       "run-screen-1-armedonly"
     ],
+    "DUEL_MANAGED.LiveCommitments": [
+      "live-commitments-opening"
+    ],
     "DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -131,6 +137,9 @@
     ],
     "DUEL_MANAGED.RidgeProduction": [
       "ridge-production"
+    ],
+    "DUEL_MANAGED.ShelterChecks": [
+      "shelter-crew-opening"
     ],
     "DUEL_MANAGED.TrainingChecks": [
       "training-checks-arm-0",
@@ -444,7 +453,12 @@
       "run-screen-0-hold",
       "run-screen-0-armedonly",
       "run-screen-1-hold",
-      "run-screen-1-armedonly"
+      "run-screen-1-armedonly",
+      "field-mobile-service-0",
+      "field-mobile-service-1",
+      "crew-veteran-opening",
+      "live-commitments-opening",
+      "shelter-crew-opening"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -470,6 +484,9 @@
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
     ],
+    "RIDGE_MANAGED.DuelChecks.CrewChecks": [
+      "crew-veteran-opening"
+    ],
     "RIDGE_MANAGED.DuelChecks.DetectorService": [
       "detector-service-arm-0",
       "detector-service-arm-1"
@@ -485,6 +502,12 @@
       "field-angle-crest-1",
       "field-angle-hit-1-west"
     ],
+    "RIDGE_MANAGED.DuelChecks.FieldDecisions.Original.314bc801255067f0aa80": [
+      "field-mobile-service-0"
+    ],
+    "RIDGE_MANAGED.DuelChecks.FieldDecisions.Original.e0ad1c79a0c86fcc088d": [
+      "field-mobile-service-1"
+    ],
     "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
@@ -494,6 +517,9 @@
       "run-screen-0-armedonly",
       "run-screen-1-hold",
       "run-screen-1-armedonly"
+    ],
+    "RIDGE_MANAGED.DuelChecks.LiveCommitments": [
+      "live-commitments-opening"
     ],
     "RIDGE_MANAGED.DuelChecks.ReachChecks": [
       "live-opening-0-far",
@@ -507,6 +533,9 @@
     ],
     "RIDGE_MANAGED.DuelChecks.RidgeProduction": [
       "ridge-production"
+    ],
+    "RIDGE_MANAGED.DuelChecks.ShelterChecks": [
+      "shelter-crew-opening"
     ],
     "RIDGE_MANAGED.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -985,6 +1014,9 @@
     "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.CrewChecks": [
+      "crew-veteran-opening"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.DetectorService": [
       "detector-service-arm-0",
       "detector-service-arm-1"
@@ -1000,6 +1032,12 @@
       "field-angle-crest-1",
       "field-angle-hit-1-west"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.Original.314bc801255067f0aa80": [
+      "field-mobile-service-0"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.FieldDecisions.Original.e0ad1c79a0c86fcc088d": [
+      "field-mobile-service-1"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
@@ -1010,8 +1048,14 @@
       "run-screen-1-hold",
       "run-screen-1-armedonly"
     ],
+    "RIDGE_SCENARIOS.DuelChecks.LiveCommitments": [
+      "live-commitments-opening"
+    ],
     "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
       "ridge-production"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.ShelterChecks": [
+      "shelter-crew-opening"
     ],
     "RIDGE_SCENARIOS.DuelChecks.StandingChecks.PaidRecruitmentReplacement": [
       "standing-yard-paid"

@@ -839,6 +839,16 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("field-reports", DefineTimeline<global::Crossing.DuelChecks.FieldReportsOutputs>("field-reports",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("field-mobile-service-0", DefineTimeline<global::Crossing.DuelChecks.MobileServiceOutputs>("field-mobile-service-0",
+                    "After the original occupied repair-deck opening and before actor lookup", assertionTrace:true));
+                recipes.Add("field-mobile-service-1", DefineTimeline<global::Crossing.DuelChecks.MobileServiceOutputs>("field-mobile-service-1",
+                    "After the original occupied repair-deck opening and before actor lookup", assertionTrace:true));
+                recipes.Add("crew-veteran-opening", DefineTimeline<global::Crossing.DuelChecks.CrewChecksOutputs>("crew-veteran-opening",
+                    "At deployment completion before original actor and service queries", assertionTrace:true));
+                recipes.Add("live-commitments-opening", DefineTimeline<global::Crossing.DuelChecks.LiveCommitmentsOutputs>("live-commitments-opening",
+                    "At deployment completion before original actor and service queries", assertionTrace:true));
+                recipes.Add("shelter-crew-opening", DefineTimeline<global::Crossing.DuelChecks.ShelterChecksOutputs>("shelter-crew-opening",
+                    "At deployment completion before original actor and service queries", assertionTrace:true));
                 return recipes;
             }
 
