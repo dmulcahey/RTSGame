@@ -178,6 +178,8 @@ def inventory(catalogue, providers):
     gameplay["dispatchCoverage"] = managed_dispatch_coverage(
         catalogue, providers, gameplay["reviewedRoots"] + supplemental["reviewedRoots"])
     gameplay["openingCoverage"] = opening_inventory(catalogue, official)
+    gameplay["nonSuiteCases"] = non_suite_gameplay_cases()
+    bind_original_roots(gameplay["dispatchCoverage"], catalogue)
     account_gameplay_timing(gameplay, {})
     return selected, held, blocked, gameplay
 
@@ -1120,6 +1122,144 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
                 serialParallelEquivalence="unmeasured")
 
 
+# These roots retain ordinary execution even when their gameplay identity is
+# shared with a second entrance. Match owner, mode and executed case evidence
+# before joining a counterpart. A provider pass is never a case result.
+ROOT_COUNTERPARTS = (
+    ("DRILL/Managed", "DRILL_MANAGED"),
+    ("SITING/DuelChecks.WatchParity", "FRONTIER RIDGE_MANAGED"),
+    ("WATCH_PRESSURE/DuelChecks.WatchPressure", "FRONTIER RIDGE_MANAGED"),
+    ("ESTUARY/Checks.Estuary", "RIDGE_FOCUS"),
+    ("REACH/DuelChecks.ReachChecks", "RIDGE_FOCUS RIDGE_MANAGED"),
+    ("RIDGE_SCENARIOS/DuelChecks.RidgeFocus", "RIDGE_FOCUS RIDGE_MANAGED"),
+    ("SITING/DuelChecks.SiteTrial", "RIDGE_FOCUS RIDGE_MANAGED"),
+    ("FRONTIER/DuelChecks.FrontierArea", "RIDGE_MANAGED"),
+    ("FRONTIER/DuelChecks.FrontierRoutes", "RIDGE_MANAGED"),
+    ("COAST_EXPEDITION/DuelChecks.CoastExpedition", "RIDGE_OPENINGS"),
+    ("SCENARIOS/DuelChecks.BayTraffic", "RIDGE_ROLES"),
+    ("SCALE_HARVEST/DuelChecks.IndustrialHarvest", "RIDGE_ROLES"),
+    ("SCENARIOS/DuelChecks.PowerCut", "RIDGE_ROLES"),
+    ("ROSTER_SCHEMA/MatchSchema.Check", "SCENARIOS"),
+    ("ESTUARY/DuelChecks.RidgeAdminV2", "SITING TRAIL"),
+)
+ROOT_VERIFIERS = (
+    "FLIGHT_PATH/DuelChecks.FlightPath", "FLIGHT_SWEEP/DuelChecks.FlightSweep",
+    "LAYOUT/LayoutChecks", "READINESS_CODEC/DuelChecks.ReadinessCodec",
+    "ROSTER_SCHEMA/MatchSchema.Check", "SCRATCH/DuelChecks.ScratchChecks",
+    "TERRAIN_REJECTION/TerrainRejectionChecks.Run", "WATCH_READBACK/WatchReadbackChecks.Run",
+)
+ROOT_SERVICES = (
+    "DRILL/CheckLink.Closed", "DRILL/CheckLink.Safe", "DRILL/CheckLink.Unknown",
+    "ESTUARY_HOST/NetworkChecks.CoastHost", "HISTORY_HOST/DuelChecks.HistoryHost",
+    "RIDGE_FOCUS/NetworkChecks.Run", "ROLE_HOST/NetworkChecks.RoleHost", "SAVE_HOST/SaveHostChecks.Run",
+)
+
+
+def bind_original_roots(coverage, catalogue):
+    routes = coverage["routes"]
+    frozen = set(catalogue["originalManagedAdmissions"]["ordinary"])
+    sources = {root: source for root, _, _, source, _, _ in catalogue["managedRoutes"]}
+    prefix = "case:public/"
+    roots = {}
+    for kind, names in (("direct-verifier", ROOT_VERIFIERS), ("real-service", ROOT_SERVICES),
+                        ("pipe-control", ("DRILL/CheckPipeBoundary",))):
+        for name in names:
+            root = prefix + name
+            provider, owner = name.split("/", 1)
+            if provider == "DRILL":
+                owner = "DrillScenarios." + owner.partition(".")[0]
+            elif provider == "LAYOUT":
+                owner = "LayoutChecks.Run"
+            workspace.require(routes.get(root, {}).get("owner") == owner
+                              and (kind == "direct-verifier" or routes[root]["runner"] == "native"),
+                              f"Missing or substituted original root {root}")
+            roots[root] = dict(classification=kind)
+    for target, providers in ROOT_COUNTERPARTS:
+        canonical = prefix + target
+        workspace.require(canonical in frozen, f"Missing canonical original root {canonical}")
+        owner = routes[canonical]["owner"]
+        for provider in providers.split():
+            root = f"{prefix}{provider}/{owner}"
+            route = routes.get(root, {})
+            workspace.require(root not in roots and route.get("counterpart") == canonical
+                              and route["owner"] == owner and sources[root] == sources[canonical],
+                              f"Missing or substituted original counterpart root {root}")
+            roots[root] = dict(classification="counterpart", canonical=canonical)
+
+    workspace.require(roots.keys() <= frozen and all(routes[root]["admission"] == "ordinary" for root in roots),
+                      "Missing or reclassified frozen ordinary roots")
+    coverage["originalRootDispositions"] = roots
+    settle_original_roots(coverage, catalogue)
+
+
+def root_selectors(coverage, root):
+    route = coverage["routes"][root]
+    direct = route.get("cataloguedAggregateOwner")
+    return route["cataloguedSelectors"] or ([direct] if direct in coverage["directReaders"] else [])
+
+
+def settle_original_roots(coverage, catalogue):
+    roots = coverage.get("originalRootDispositions", {})
+    execution = coverage["execution"]
+    for root, row in roots.items():
+        route = coverage["routes"][root]
+        provider = route["provider"]
+        keys = root_selectors(coverage, root)
+        cases = execution.get(provider, {}).get("cases", {})
+        missing = [key for key in keys if cases.get(key, {}).get("status") != "passed"]
+        row["execution"] = "unsupported" if not keys else "incomplete" if missing else "passed"
+        row["selectors"] = keys
+        row["unresolvedSelectors"] = missing
+        if "canonical" not in row:
+            continue
+        canonical = row["canonical"]
+        target = coverage["routes"][canonical]["provider"]
+        target_cases = execution.get(target, {}).get("cases", {})
+        target_keys = root_selectors(coverage, canonical)
+        modes = [(catalogue["inventory"][key]["provider"], catalogue["inventory"][key]["recording"])
+                 for key in (provider, target)]
+        if modes[0] != modes[1]:
+            row["identity"] = "distinct-mode"
+        elif row["execution"] != "passed" or not target_keys or not all(
+                target_cases.get(key, {}).get("status") == "passed" for key in target_keys):
+            row["identity"] = "incomplete"
+        else:
+            def identities(results, selectors):
+                return {key.partition(".")[2]: results[key].get("counterpartEvidence") for key in selectors}
+            original = identities(cases, keys)
+            comparison = identities(target_cases, target_keys)
+            exact = original == comparison and all(
+                proof and proof["owner"] == route["owner"] for proof in original.values())
+            row["identity"] = "same-input-and-outcome" if exact else "unproved-input-or-outcome"
+
+
+def counterpart_evidence(job, ticket, outcomes, path, batch):
+    """Compare exact input histories and typed outcomes after verification of the family."""
+    from feature_evidence import observed_case
+
+    selector = job["key"]
+    simulation = outcomes.get("simulation", {}).get("families", {}).get(selector)
+    if (not simulation or not simulation["count"] or not observed_case(selector) or not job.get("owner")
+            or job.get("privateHost") or job.get("hostEvidence")):
+        return None
+    raw = workspace.input_path(path, "output.log").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ticket["log"]:
+        return None
+    observations = {}
+    for line in raw.splitlines():
+        if line.startswith(b"SCENARIO_OBSERVATION "):
+            scenario.observe_line(line.decode("utf-8"), observations)
+    if not observations or any(owner != selector for owner, _ in observations):
+        return None
+    records, drills = scenario.case_histories(path)
+    hashes = sorted(workspace.sha(record) for record in records)
+    if drills or simulation != dict(count=len(records), sha256=scenario.fingerprint(hashes)):
+        return None
+    return dict(owner=job["owner"], resource=job["resource"], openings=job.get("openings"),
+                survey=job.get("survey"), observations={name: value for (_, name), value in observations.items()},
+                histories=simulation, source=batch["source"], build=batch["build"], purpose=batch["purpose"])
+
+
 def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
     bindings, names = {}, set()
     for route in coverage["routes"].values():
@@ -1655,6 +1795,40 @@ def partition_gameplay_timing(selector, owners, row):
     return parts
 
 
+def non_suite_gameplay_cases(evidence=None):
+    """Original walkthrough cases and the separately commissioned diagnostic matrix."""
+    fork = "tool:public/scenarios/ScenarioCommand/fork"
+    run = "tool:public/scenarios/ScenarioCommand/run"
+    examples = (
+        (fork, "fork-recorded", "replay-control", True),
+        (fork, "fork-both", "eligible-candidate", True),
+        (run, "clock", "short-direct", True),
+        (run, "admin", "short-direct", True),
+        (run, "rally", "short-direct", False),
+    )
+    if evidence is not None:
+        workspace.require(evidence.keys() == {name for _, name, _, _ in examples}
+                          and all(row.keys() == {"first", "last", "history", "final"}
+                                  and all(type(row[key]) is int for key in ("first", "last"))
+                                  and 0 <= row["first"] <= row["last"]
+                                  and all(isinstance(row[key], str) and workspace.is_digest(row[key].lower())
+                                          for key in ("history", "final"))
+                                  for row in evidence.values()),
+                          "Missing or substituted non-suite gameplay evidence")
+    rows = [dict(root=root, predicate=name, classification=kind, original=original,
+                 admission="ordinary", execution="passed" if evidence is not None else "incomplete",
+                 evidence=evidence[name] if evidence is not None else None)
+            for root, name, kind, original in examples]
+    diagnostics = "tool:public/diagnostics/verify/verify-diagnostics"
+    for name in ("blocked-seat0", "blocked-seat1", "detour-seat0", "detour-seat1",
+                 "wide", "compact", "strike", "draw", "lobby-wait", "paced-1/10"):
+        rows.append(dict(root=diagnostics, predicate=name, original=True,
+                         admission="official-aggregate-held", execution="held",
+                         classification="real-clock-exempt" if name == "paced-1/10" else "official-held",
+                         evidence=None))
+    return rows
+
+
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
     cases = reviewed["caseBindings"]
@@ -1831,12 +2005,41 @@ def account_gameplay_timing(reviewed, managed_execution):
                 continue
         case["timing"] = dict(disposition=disposition)
     totals.update(standingDirectAssertions=standing_direct_count, standingDirectAssertionsCovered=standing_direct_covered)
+    non_suite = reviewed.get("nonSuiteCases", ())
+    original_ordinary = [case for case in non_suite if case["original"] and case["admission"] == "ordinary"]
+    for case in non_suite:
+        if case["execution"] != "passed":
+            disposition = case["execution"]
+        elif case["classification"] == "eligible-candidate":
+            # The example records only the scheduled command's wall time, not a measured live span.
+            disposition = "missing-live-timing"
+        else:
+            disposition = case["classification"]
+        case["timing"] = dict(disposition=disposition)
+    if non_suite:
+        totals["nonSuite"] = dict(originalOrdinary=len(original_ordinary),
+                                   replayControls=sum(case["classification"] == "replay-control"
+                                                      for case in original_ordinary),
+                                   eligibleCases=sum(case["classification"] == "eligible-candidate"
+                                                     for case in original_ordinary),
+                                   shortDirectCases=sum(case["classification"] == "short-direct"
+                                                        for case in original_ordinary),
+                                   shortDirectCovered=sum(case["classification"] == "short-direct"
+                                                          and case["execution"] == "passed"
+                                                          for case in original_ordinary),
+                                   supplementary=sum(not case["original"] for case in non_suite),
+                                   held=sum(case["classification"] == "official-held" for case in non_suite),
+                                   realClockExempt=sum(case["classification"] == "real-clock-exempt"
+                                                       for case in non_suite),
+                                   atOrAboveThreshold=0)
+        for field in ("eligibleCases", "shortDirectCases", "shortDirectCovered"):
+            totals[field] += totals["nonSuite"][field]
     totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
     earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
     # The reviewed subset and its timing rows cannot establish the denominator.
     all_due = reviewed.get("allDue") if reviewed["allDueResolved"] else None
     if reviewed["allDueResolved"]:
-        workspace.require(type(all_due) is int and all_due == len(cases) and all_due > 0,
+        workspace.require(type(all_due) is int and all_due == len(cases) + len(original_ordinary) and all_due > 0,
                           "Missing independently resolved gameplay denominator")
     totals.update(allAtOrAboveThreshold=earned, allDue=all_due,
                   strictMajorityRequired=None if all_due is None else all_due // 2 + 1,
@@ -1928,12 +2131,16 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     """Only join routes to providers that completed in this invocation."""
     if managed_execution is not None:
         managed_execution.clear()
+    if reviewed is not None and "nonSuiteCases" in reviewed:
+        reviewed["nonSuiteCases"] = non_suite_gameplay_cases()
     # A passing process and a matching log do not establish that the
     # command outputs attached to this invocation are still complete.
     if "scenario-examples" in results:
         log = Path(results["scenario-examples"]["evidence"])
         workspace.require(log.parent == folder, "Foreign scenario examples invocation")
-        checks.verify_examples(log.with_suffix("") / "examples", complete=True)
+        example_evidence = checks.verify_examples(log.with_suffix("") / "examples", complete=True)
+        if reviewed is not None and "nonSuiteCases" in reviewed:
+            reviewed["nonSuiteCases"] = non_suite_gameplay_cases(example_evidence)
     for provider, owners in scenario.direct_owners(catalogue).items():
         if provider not in results or provider.startswith("CONTENTION_"):
             continue
@@ -1973,6 +2180,15 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
     review = catalogue["reviewedGameplayDue"]
     owner_by_root = {root: owner for root, _, owner, *_ in catalogue["managedRoutes"]}
     reviewed_owners = reviewed_probe_owners(review, owner_by_root)
+    # Read retained inputs only for the exact same-mode counterpart candidates.
+    comparison_keys = set()
+    if reviewed is not None and "dispatchCoverage" in reviewed:
+        coverage = reviewed["dispatchCoverage"]
+        for root, row in coverage.get("originalRootDispositions", {}).items():
+            if row.get("identity") == "distinct-mode" or "canonical" not in row:
+                continue
+            comparison_keys.update(root_selectors(coverage, root))
+            comparison_keys.update(root_selectors(coverage, row["canonical"]))
     if ticket_providers or direct_families:
         path = folder / "suites" / "receipt.json"
         batch = record(path)
@@ -2089,6 +2305,12 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     for job in jobs})
                 for ticket, predicates in (verified or {}).items():
                     managed_execution[provider]["cases"][ticket]["verifiedChildren"] = predicates
+                for job, ticket in zip(jobs, outcome["tickets"], strict=True):
+                    selector = job["key"]
+                    if selector in comparison_keys and selector not in reused:
+                        part = path.parent / provider / "parts" / selector
+                        managed_execution[provider]["cases"][selector]["counterpartEvidence"] = counterpart_evidence(
+                            job, ticket, outcome, part, batch)
     verified_whole = set()
     for root in review["wholeShortDirect"]:
         provider = root.split("/")[1]
@@ -2117,6 +2339,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                                              "reused" if states <= {"passed", "reused"} and "reused" in states else "incomplete")
                     else:
                         case["execution"] = outcomes[selector]["status"]
+        if "dispatchCoverage" in reviewed:
+            settle_original_roots(reviewed["dispatchCoverage"], catalogue)
         account_gameplay_timing(reviewed, managed_execution or {})
     return {route: ("held" if "held" in row else
                     "blocked" if route in blocked else
@@ -2259,6 +2483,15 @@ def portable_gameplay_outcomes(gameplay, portable_scope, *, required=None):
             direct = route.get("cataloguedAggregateOwner")
             outcomes[root, ""] = (cases.get(direct, {}).get("status", "incomplete")
                                   if direct and direct in direct_readers else "unsupported")
+
+    for case in gameplay.get("nonSuiteCases", ()):
+        if case["admission"] in portable_scope:
+            identity = (case["root"], case["predicate"])
+            workspace.require(identity not in outcomes, f"Duplicate non-suite outcome {identity}")
+            outcomes[identity] = case["execution"]
+
+    for root, row in coverage.get("originalRootDispositions", {}).items():
+        outcomes[root, "original-execution"] = row["execution"]
 
     for identity, opening in gameplay["openingCoverage"]["templates"].items():
         if opening["state"] != "official-held":

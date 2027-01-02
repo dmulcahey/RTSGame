@@ -79,11 +79,22 @@ def suite_completion(folder, key, timing, *, failed=False):
               "ACTIVE_SCALE": "DuelChecks.ActiveScaleChecks",
               "SCENARIO_LIMITS": ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]}
     text = "PASS fixture\n"
+    observations = []
+    if key == "ACTOR_COLUMNS":
+        observations.extend((
+            ("actor-identity-packets", dict(Owner=9, Observer=0, Full=9, ObserverLoad=1)),
+            ("packed-roster-origin", dict(ForeignHandle=False, ColdRestore=True, Rows=10)),
+            ("dirty-groups-managed", dict(Bound=False, Live=0)),
+            ("dirty-groups-bound", dict(Bound=True, Live=0)),
+            ("pose-writes-managed", dict(Bound=False, Live=0, Actors=65)),
+            ("pose-writes-bound", dict(Bound=True, Live=0, Actors=65)),
+        ))
     if key in owners:
         owner = owners[key]
         facts = {"Passed": True, "Owners" if isinstance(owner, list) else "Owner": owner}
-        text += "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=key, Name="case-complete",
-                                                         Facts=facts)) + "\n"
+        observations.append(("case-complete", facts))
+    for name, facts in observations:
+        text += "SCENARIO_OBSERVATION " + json.dumps(dict(Schema=1, CaseId=key, Name=name, Facts=facts)) + "\n"
     log.write_text("FAIL deliberate fault\n" if failed else text)
     row = dict(key=key, args=["suite", key], inputs={}, status=int(failed), pass_lines=int(not failed),
                recorded=[], native=False, log=checks.scenario.digest(log), output=str(log), timing=timing)

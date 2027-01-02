@@ -2737,6 +2737,172 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "substituted LAYOUT route owner"):
             deliver(logs, current=wrong_owner)
 
+    def test_walkthrough_forks_require_exact_policy_and_independent_histories(self):
+        examples = self.folder / "examples"
+        examples.mkdir()
+        source = examples / "game.rcm"
+        source.write_bytes(b"parent")
+        branches, children = {}, {}
+        for name, policy in (("control", "recorded"), ("fresh", "both")):
+            branch = examples / "branches" / name
+            child = examples / "children" / name
+            branch.mkdir(parents=True)
+            child.mkdir(parents=True)
+            history = branch / "history.rcm"
+            history.write_bytes(policy.encode())
+            raw = json.dumps(dict(StartTick=89, EndTick=179, Solo=False, Staged=False,
+                                  FinalFingerprint="A"*64)).encode()
+            (child / "output.log").write_bytes(raw)
+            sha = hashlib.sha256(raw).hexdigest()
+            branches[name] = dict(args=["fork", str(source), "--at", "89", "--ticks", "90", "--ai", policy],
+                                  log=sha)
+            children[name] = dict(args=["verify", str(history)], log=sha)
+
+        verified = checks.verify_example_forks(examples, branches, children)
+        self.assertEqual(set(verified), {"fork-recorded", "fork-both"})
+        self.assertEqual(verified["fork-recorded"]["final"], verified["fork-both"]["final"])
+        changes = deepcopy(branches)
+        changes["fresh"]["args"][-1] = "recorded"
+        with self.assertRaisesRegex(ValueError, "changed its policy"):
+            checks.verify_example_forks(examples, changes, children)
+        replaced = deepcopy(children)
+        replaced["fresh"]["args"][-1] = replaced["control"]["args"][-1]
+        with self.assertRaisesRegex(ValueError, "changed its policy"):
+            checks.verify_example_forks(examples, branches, replaced)
+        fresh_history = examples / "branches/fresh/history.rcm"
+        fresh_history.write_bytes(b"recorded")
+        with self.assertRaisesRegex(ValueError, "reused the same recorded history"):
+            checks.verify_example_forks(examples, branches, children)
+        fresh_history.unlink()
+        with self.assertRaises((ValueError, OSError)):
+            checks.verify_example_forks(examples, branches, children)
+
+    def test_non_suite_gameplay_c5_and_u45_use_only_current_verified_results(self):
+        review = dict(caseBindings=[], allDueResolved=False, nonSuiteCases=checkout.non_suite_gameplay_cases(),
+                      dispatchCoverage=dict(routes={}, execution={}),
+                      openingCoverage=dict(templates={}), supplemental=dict(caseBindings=[]))
+        scope = {"ordinary"}
+        before = checkout.portable_gameplay_outcomes(review, scope)
+        self.assertEqual(list(before.values()), ["incomplete"]*5)
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        self.log.write_text("current examples invocation\n")
+        provider = {"scenario-examples": dict(status=0, evidence=str(self.log))}
+        proof = {name: dict(first=first, last=last, final="A"*64, history="b"*64)
+                 for name, first, last in (("fork-recorded", 89, 179), ("fork-both", 89, 179),
+                                           ("clock", 89, 91), ("admin", 0, 2), ("rally", 1, 1))}
+        with patch.object(checks, "verify_examples", return_value=proof) as verify:
+            checkout.verify_non_suite(self.folder, provider, {}, {}, catalogue, reviewed=review)
+        verify.assert_called_once_with(self.log.with_suffix("") / "examples", complete=True)
+
+        self.assertEqual(set(checkout.portable_gameplay_outcomes(review, scope, required=set(before)).values()),
+                         {"passed"})
+        totals = review["timingCoverage"]
+        self.assertEqual(totals["nonSuite"], dict(originalOrdinary=4, replayControls=1, eligibleCases=1,
+                                                 shortDirectCases=2, shortDirectCovered=2, supplementary=1,
+                                                 held=9, realClockExempt=1, atOrAboveThreshold=0))
+        self.assertEqual(totals["unresolved"], 1)
+        self.assertEqual(totals["allAtOrAboveThreshold"], 0)
+        self.assertIsNone(totals["allDue"])
+        self.assertTrue(all(row["timing"]["disposition"] != "at-or-above-threshold"
+                            for row in review["nonSuiteCases"]))
+        with self.assertRaisesRegex(ValueError, "Missing or substituted non-suite"):
+            checkout.non_suite_gameplay_cases({key: row for key, row in proof.items() if key != "admin"})
+        claimed_timing = deepcopy(proof)
+        claimed_timing["fork-both"].update(LiveTicks=90, LiveUs=1)
+        with self.assertRaisesRegex(ValueError, "Missing or substituted non-suite"):
+            checkout.non_suite_gameplay_cases(claimed_timing)
+        checkout.verify_non_suite(self.folder, {}, {}, {}, catalogue, reviewed=review)
+        with self.assertRaisesRegex(ValueError, "Incomplete portable gameplay"):
+            checkout.portable_gameplay_outcomes(review, scope, required=set(before))
+
+    def test_original_root_gate_requires_each_route_and_exact_counterpart_evidence(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        _, _, _, review = checkout.inventory(catalogue, catalogue["inventory"])
+        coverage = review["dispatchCoverage"]
+        roots = coverage["originalRootDispositions"]
+        self.assertEqual(len(roots), 38)
+        self.assertEqual(sum(row["classification"] == "counterpart" for row in roots.values()), 21)
+        self.assertEqual(sum(row["classification"] == "direct-verifier" for row in roots.values()), 8)
+        self.assertEqual(sum(row["classification"] == "real-service" for row in roots.values()), 8)
+        pipe = "case:public/DRILL/CheckPipeBoundary"
+        self.assertEqual(roots[pipe]["classification"], "pipe-control")
+        self.assertEqual(roots[pipe]["selectors"], ["DRILL.CheckPipeBoundary"])
+        self.assertEqual(roots[pipe]["unresolvedSelectors"], ["DRILL.CheckPipeBoundary"])
+        self.assertEqual(roots["case:public/DRILL_MANAGED/DrillScenarios.Managed"]["identity"], "distinct-mode")
+        bad = deepcopy(coverage)
+        del bad["routes"][pipe]
+        with self.assertRaisesRegex(ValueError, "substituted original root"):
+            checkout.bind_original_roots(bad, catalogue)
+        missing = checkout.portable_gameplay_outcomes(review, set(catalogue["scope"]["portable"]))
+        self.assertEqual(missing[pipe, "original-execution"], "incomplete")
+
+        source = "case:public/RIDGE_OPENINGS/DuelChecks.CoastExpedition"
+        target = "case:public/COAST_EXPEDITION/DuelChecks.CoastExpedition"
+        source_keys = checkout.root_selectors(coverage, source)
+        target_keys = checkout.root_selectors(coverage, target)
+        self.assertTrue(source_keys and target_keys)
+        self.assertEqual(sorted(key.partition(".")[2] for key in source_keys),
+                         sorted(key.partition(".")[2] for key in target_keys))
+        exact = dict(owner="DuelChecks.CoastExpedition", resource="native", source="build-source",
+                     histories=dict(count=1, sha256="a"*64), observations={"delivered": 4})
+        current = coverage["execution"]
+        for provider, keys in (("RIDGE_OPENINGS", source_keys), ("COAST_EXPEDITION", target_keys)):
+            current[provider] = dict(cases={key: dict(status="passed", counterpartEvidence=deepcopy(exact))
+                                            for key in keys})
+        checkout.settle_original_roots(coverage, catalogue)
+        self.assertEqual(roots[source]["identity"], "same-input-and-outcome")
+        self.assertEqual(roots[source]["execution"], "passed")
+        for field, value in (("resource", "managed"), ("source", "changed-source"),
+                             ("histories", dict(count=1, sha256="f"*64)), ("observations", {"delivered": 3})):
+            with self.subTest(field=field):
+                case = current["RIDGE_OPENINGS"]["cases"][source_keys[0]]
+                original = case["counterpartEvidence"][field]
+                case["counterpartEvidence"][field] = value
+                checkout.settle_original_roots(coverage, catalogue)
+                self.assertEqual(roots[source]["identity"], "unproved-input-or-outcome")
+                case["counterpartEvidence"][field] = original
+        for provider in ("RIDGE_OPENINGS", "COAST_EXPEDITION"):
+            for case in current[provider]["cases"].values():
+                case["counterpartEvidence"]["owner"] = "Different.Consumer"
+        checkout.settle_original_roots(coverage, catalogue)
+        self.assertEqual(roots[source]["identity"], "unproved-input-or-outcome")
+        current["RIDGE_OPENINGS"]["cases"][source_keys[0]]["status"] = "reused"
+        checkout.settle_original_roots(coverage, catalogue)
+        self.assertEqual(roots[source]["identity"], "incomplete")
+        self.assertEqual(roots[source]["unresolvedSelectors"], source_keys[:1])
+
+    def test_counterpart_proof_requires_actual_history_and_typed_owned_observation(self):
+        import feature_evidence
+
+        case = self.folder
+        history = case / "history.rcm"
+        history.write_bytes(b"exact history")
+        log = case / "output.log"
+        selector = "COAST_EXPEDITION.Case"
+        row = dict(Schema=1, CaseId=selector, Name="Delivery", Facts=dict(Delivered=4))
+        raw = ("SCENARIO_OBSERVATION " + json.dumps(row) + "\n").encode()
+        log.write_bytes(raw)
+        outcomes = dict(simulation=dict(families={selector: dict(
+            count=1, sha256=checkout.scenario.fingerprint([workspace.sha(history)]))}))
+        job = dict(key=selector, owner="DuelChecks.CoastExpedition", resource="native")
+        ticket = dict(log=workspace.sha(log))
+        batch = dict(source="source", build="build", purpose="local")
+        def evidence():
+            with patch.object(checkout.scenario, "case_histories", return_value=([history], [])):
+                return checkout.counterpart_evidence(job, ticket, outcomes, case, batch)
+        with patch.object(feature_evidence, "observed_case", return_value=True):
+            self.assertEqual(evidence()["observations"], {"Delivery": {"Delivered": 4}})
+            history.write_bytes(b"changed history")
+            self.assertIsNone(evidence())
+            history.write_bytes(b"exact history")
+            log.write_bytes(raw.replace(b'"Delivered": 4', b'"Delivered": 3'))
+            self.assertIsNone(evidence())
+            log.write_bytes(raw.replace(selector.encode(), b"OTHER.Case"))
+            ticket["log"] = workspace.sha(log)
+            self.assertIsNone(evidence())
+            job["privateHost"] = True
+            self.assertIsNone(evidence())
+
     def test_route_verdict_needs_this_invocations_witnesses(self):
         catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
         providers = {"scenario-examples", "SAVE_HOST"}

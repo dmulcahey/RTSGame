@@ -738,7 +738,7 @@ def verify_examples(cases, *, complete=False):
     verify_example_wrong_tick(cases, history, point, producer, retry_all=complete)
 
     if complete:
-        verify_example_commands(cases, producer)
+        return verify_example_commands(cases, producer)
 
 
 def verify_example_wrong_tick(cases, history, point, producer, *, retry_all):
@@ -881,19 +881,38 @@ def verify_example_commands(cases, producer):
 
     branch_rows = verify_example_batch(cases, "branches", branch_args, producer)
     child_rows = verify_example_batch(cases, "children", children, producer)
-    for name in children:
-        result = example_json(cases, f"children/{name}/output.log", expected_sha256=child_rows[name]["log"])
-        workspace.require(child_rows[name]["log"] == branch_rows[name]["log"]
-                          and (result["StartTick"], result["EndTick"]) == (89, 179),
-                          f"Scenario example fork changed its recorded continuation: {name}")
-    workspace.require(child_rows["control"]["log"] != child_rows["fresh"]["log"]
-                      and example_json(cases, "menu-replay.json", expected_sha256=branch_rows["history"]["log"]),
-                      "Scenario example replay changed its prepared inputs or policy")
+    forks = verify_example_forks(cases, branch_rows, child_rows)
+    example_json(cases, "menu-replay.json", expected_sha256=branch_rows["history"]["log"])
 
     verify_example_roster_replays(cases, producer)
-    verify_example_recordings(cases)
+    recordings = verify_example_recordings(cases)
     verify_example_why(cases)
     verify_example_positions(cases)
+    return forks | recordings
+
+
+def verify_example_forks(cases, branches, children):
+    source = cases / "game.rcm"
+    histories = {}
+    for name, policy in (("control", "recorded"), ("fresh", "both")):
+        branch, reopened = branches[name], children[name]
+        history = cases / "branches" / name / "history.rcm"
+        result = example_json(cases, f"children/{name}/output.log", expected_sha256=reopened["log"])
+        expected = ["fork", str(source), "--at", "89", "--ticks", "90", "--ai", policy]
+        workspace.require(branch["args"] == expected and reopened["args"] == ["verify", str(history)]
+                          and reopened["log"] == branch["log"]
+                          and (result["StartTick"], result["EndTick"]) == (89, 179)
+                          and result["Solo"] is False and result["Staged"] is False
+                          and re.fullmatch("[0-9A-F]{64}", result["FinalFingerprint"]),
+                          f"Scenario example fork changed its policy or recorded continuation: {name}")
+        histories[f"fork-{policy}"] = dict(first=89, last=179, final=result["FinalFingerprint"],
+                                           history=example_digest(cases, history.relative_to(cases).as_posix()))
+
+    # Legal fresh and recorded branches can converge on identical final state.
+    # Their independently reopened history must still witness distinct work.
+    workspace.require(len({row["history"] for row in histories.values()}) == len(histories),
+                      "Scenario example branches reused the same recorded history")
+    return histories
 
 
 def verify_example_roster_replays(cases, producer):
@@ -959,6 +978,7 @@ def verify_example_recordings(cases):
                               == example_digest(cases, f"{name}.rcm"),
                               f"Scenario example verified recording bytes changed: {name}")
     prior = None
+    cases_checked = {}
     for name, script, source, count, first, last in (
         ("first", "clock.json", "game.rcm", 3, 89, 91),
         ("check", "clock.json", "game.rcm", 3, 89, 91),
@@ -976,6 +996,10 @@ def verify_example_recordings(cases):
                           and baseline["recording"].lower() == example_digest(run, "original.rcm") == example_digest(cases, source)
                           and baseline["history"].lower() == example_digest(run, "history.rcm"),
                           f"Scenario example run changed inputs or output: {name}")
+        if name in {"first", "edited", "rally"}:
+            workspace.require(re.fullmatch("[0-9A-F]{64}", baseline["final"]),
+                              f"Missing scenario example final fingerprint: {name}")
+            cases_checked[Path(script).stem] = {key: baseline[key] for key in ("first", "last", "final", "history")}
         if name == "rally":
             evidence = baseline["evidence"]
             workspace.require(evidence["Solo"] is True and evidence["Staged"] is False
@@ -989,6 +1013,7 @@ def verify_example_recordings(cases):
                               and {key: value for key, value in baseline.items() if key != "replay"}
                               == {key: value for key, value in prior.items() if key != "replay"},
                               f"Scenario example run failed its original clock regression: {name}")
+    return cases_checked
 
 
 def verify_example_why(cases):
