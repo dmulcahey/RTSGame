@@ -613,7 +613,14 @@ namespace Crossing
             if(HarvestFacts(0).Count!=2 || standRows!=2 || team.Sensitive.Single()!=actors[^1])
                 throw new InvalidOperationException("Bulk cancellation left a stale or sparse claim list");
             var last=actors[^1];
-            var held=HarvestFacts(0,carrier:carrier.Id);
+            // Only the published cut may outlive these roster edits. Confirm
+            // the live quote and that report start from the same actors.
+            var held=new RidgeHarvestFacts(View(0));
+            var borrowed=HarvestFacts(0,carrier:carrier.Id);
+            if(borrowed.Carrier(carrier.Id)?.Id!=carrier.Id || !borrowed.Receiver(0,out var first) ||
+                first.Id!=home.Id || held.Carrier(carrier.Id)?.Id!=carrier.Id ||
+                !held.Receiver(0,out var shown) || shown.Id!=first.Id)
+                throw new InvalidOperationException("Live and published supply actors disagreed");
             home.BuildTicks=1;
             if(HarvestFacts(0).Count!=1) throw new InvalidOperationException("Foundation accepted a load");
             home.BuildTicks=0;
@@ -627,6 +634,9 @@ namespace Crossing
                 HarvestFacts(0,carrier:carrier.Id).Carrier(carrier.Id)!=null || HarvestFacts(0).Count!=0 ||
                 held.Carrier(carrier.Id)?.Id!=carrier.Id || !held.Receiver(0,out var previous) || previous.Id!=home.Id)
                 throw new InvalidOperationException("Detached actor crossed a quote boundary");
+            if(!DuelChecks.ExpiredRuleRead(()=>borrowed.Carrier(carrier.Id)) ||
+                !DuelChecks.ExpiredRuleRead(()=>borrowed.Receiver(0,out _)))
+                throw new InvalidOperationException("A live quote outlasted its roster");
             units.Add(home);
             units.Add(carrier);
             if(!HarvestFacts(0).Receiver(0,out var current) || current.Id!=home.Id)

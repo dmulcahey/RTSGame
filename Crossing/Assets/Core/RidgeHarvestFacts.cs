@@ -23,30 +23,41 @@ namespace Crossing
 
         private readonly Duel.RuleSurface surface;
         private readonly RidgeMap? published;
-        internal RidgeMap Layout => published ?? surface.Ground;
-        internal readonly RidgeConfig Config;
-        internal readonly Side Own;
-        internal readonly int Seat;
-        internal readonly Duel.SeamObservation Reading;
-        internal readonly PassageSet Warnings;
-        internal readonly bool Closed;
+        private readonly RidgeConfig config;
+        private readonly Side own;
+        private readonly int seat;
+        private readonly Duel.SeamObservation reading;
+        private readonly PassageSet warnings;
+        private readonly bool closed;
         private readonly DuelView.ContactList contacts;
-        private Duel? live => published==null ? surface.Writer : null;
         private readonly List<Stand>? stands;
         private readonly int count, hostiles, firstClaim;
         private readonly Contact? carrier;
 
+        // Even a refusal can be decided from a copied value before any
+        // route is queried. Only a published report owns a lasting copy.
+        private Duel? live => published==null ? surface.Writer : null;
+        private T Read<T>(T value) { _=live; return value; }
+        internal RidgeMap Layout => published ?? surface.Ground;
+        internal RidgeConfig Config => Read(config);
+        internal Side Own => Read(own);
+        internal int Seat => Read(seat);
+        internal Duel.SeamObservation Reading => Read(reading);
+        internal PassageSet Warnings => Read(warnings);
+        internal bool Closed => Read(closed);
+        internal int Count => Read(count);
+
         internal RidgeHarvestFacts(DuelView report,int node=-1)
         {
             surface=default;
-            Seat=report.Seat; Own=report.Own; published=report.Layout; Config=report.Config;
-            Closed=RidgeActions.KilnClosed(report.HomeWorks);
-            Reading=Duel.SeamObservation.From(report,node);
+            seat=report.Seat; own=report.Own; published=report.Layout; config=report.Config;
+            closed=RidgeActions.KilnClosed(report.HomeWorks);
+            reading=Duel.SeamObservation.From(report,node);
             hostiles=report.HostileMask;
             contacts=report.Units; count=contacts.Length; firstClaim=0; stands=null; carrier=null;
-            Warnings=default;
+            warnings=default;
             for(int i=0;i<report.Passages.Length;i++)
-                if(report.Passages[i].Warning>0) Warnings=Warnings.With(i);
+                if(report.Passages[i].Warning>0) warnings=warnings.With(i);
         }
 
         internal RidgeHarvestFacts(in Duel.RuleSurface surface,int hostileMask,Side own,bool closed,
@@ -56,8 +67,8 @@ namespace Crossing
             published=null;
             hostiles=hostileMask;
             this.firstClaim=firstClaim;
-            Seat=surface.Seat.Index; Own=own; Config=surface.Writer.Config; Closed=closed;
-            Warnings=surface.Warnings; Reading=reading;
+            seat=surface.Seat.Index; this.own=own; config=surface.Writer.Config; this.closed=closed;
+            warnings=surface.Warnings; this.reading=reading;
             stands=positions; count=positions?.Count ?? 0; carrier=target; contacts=default;
         }
 
@@ -65,15 +76,15 @@ namespace Crossing
         {
             if(live!=null) return carrier?.Id==id ? carrier : null;
             foreach(var c in contacts)
-                if(c.Id==id && c.Seat==Seat && c.Kind==Hull.Thimble && c.Health>0) return c;
+                if(c.Id==id && c.Seat==seat && c.Kind==Hull.Thimble && c.Health>0) return c;
             return null;
         }
 
         // Failed jobs and direct trips need no weapon projection. Live
         // quotes borrow the same authorized cut as other route consumers.
         internal bool Safe(int speed,int x,int y,Stack<(int X,int Y)> path) =>
-            live!=null ? live.HarvestSafe(Seat,Layout,speed,x,y,path) :
-                FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
+            live is Duel game ? game.HarvestSafe(seat,Layout,speed,x,y,path) :
+                FrontierCampus.Safe(Layout,config,hostiles,contacts,speed,x,y,path);
 
         internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,RidgeSite? departure,int x,int y)
         {
@@ -87,12 +98,13 @@ namespace Crossing
 
         internal RidgeSite? Departure(Contact mover)
         {
+            var game=live;
             if(mover.Kind!=Hull.Thimble || mover.Cargo<=0) return null;
-            if(live!=null) return live.HarvestChute(Seat,mover.Detail.Partner,mover.X,mover.Y);
+            if(game!=null) return game.HarvestChute(seat,mover.Detail.Partner,mover.X,mover.Y);
             RidgeSite? fallback=null;
             foreach(var c in contacts)
             {
-                if(c.Seat!=Seat || c.Kind!=Hull.Sifter || c.Health<=0) continue;
+                if(c.Seat!=seat || c.Kind!=Hull.Sifter || c.Health<=0) continue;
                 var rig=new RidgeSite(c);
                 if(!RidgeActions.InsideChute(Layout,rig,mover.X,mover.Y)) continue;
                 if(c.Id==mover.Detail.Partner) return rig;
@@ -101,20 +113,20 @@ namespace Crossing
             return fallback;
         }
 
-        internal int Count => count;
         internal bool Receiver(int index,out RidgeSite site)
         {
+            var ground=Layout;
             site=default;
             if(stands!=null)
             {
                 var s=stands[index];
                 if(!RidgeStanding.Producer(s.Kind)) return false;
-                site=new RidgeSite(s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale);
+                site=new RidgeSite(s.Id,seat,s.Kind,s.X,s.Y,s.Heading,ground.Scale);
             }
             else
             {
                 var c=contacts[index];
-                if(c.Seat!=Seat || !Stand.Receiver(c.Kind,c.BuildTicks,c.Health)) return false;
+                if(c.Seat!=seat || !Stand.Receiver(c.Kind,c.BuildTicks,c.Health)) return false;
                 site=new RidgeSite(c);
             }
             return true;
@@ -132,7 +144,7 @@ namespace Crossing
 
         internal bool Taken(Contact mover,Contact? source,int x,int y)
         {
-            if(live!=null && live.DeliveryReserved(Seat,mover,source,x,y)) return true;
+            if(live is Duel game && game.DeliveryReserved(seat,mover,source,x,y)) return true;
             for(int i=firstClaim;i<count;i++)
             {
                 StandVisited();
@@ -141,7 +153,7 @@ namespace Crossing
                 else
                 {
                     var c=contacts[i];
-                    if(c.Seat!=Seat) continue;
+                    if(c.Seat!=seat) continue;
                     s=new Stand(c.Id,c.Kind,c.TargetX,c.TargetY);
                 }
                 if(Blocks(Layout,mover,source,x,y,s)) return true;

@@ -97,10 +97,12 @@ namespace Crossing
             Func<RidgeMap,int,int,Stack<(int X,int Y)>?>? approach=null)
         {
             bool risk=((source??mover).Flags&OrderFlags.Direct)!=0;
-            var mask=v.Layout.OpenMask;
-            for(int i=0;!risk && i<v.Layout.SpanCount;i++)
-                if(v.Warnings.Contains(i) && !v.Layout.OnFailedSection(i,mover.X,mover.Y)) mask=mask.Without(i);
-            var board=v.Layout.WithPassages(mask);
+            var layout=v.Layout;
+            var mask=layout.OpenMask;
+            var warnings=v.Warnings;
+            for(int i=0;!risk && i<layout.SpanCount;i++)
+                if(warnings.Contains(i) && !layout.OnFailedSection(i,mover.X,mover.Y)) mask=mask.Without(i);
+            var board=layout.WithPassages(mask);
             var options=new List<(bool RearBlocked,long Bound,int Host,int Face,int X,int Y)>();
             void Offer(RidgeSite site,int i)
             {
@@ -135,7 +137,7 @@ namespace Crossing
                     scale:board.Scale);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
-            else for(int n=0;n<v.Count;n++)
+            else for(int n=0,count=v.Count;n<count;n++)
                 if(v.Receiver(n,out var receiver))
                     for(int i=0;i<RidgeSite.Faces;i++) Offer(receiver,i);
 
@@ -343,7 +345,7 @@ namespace Crossing
             if(leg.Path==null)
             {
                 var reason=Standby.NoReceiver;
-                for(int i=0;i<facts.Count;i++)
+                for(int i=0,count=facts.Count;i<count;i++)
                     if(facts.Receiver(i,out _)) { reason=Standby.NoLane; break; }
                 RidgeStop(u);
                 u.Standby=reason;

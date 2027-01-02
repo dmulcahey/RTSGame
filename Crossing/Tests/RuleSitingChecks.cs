@@ -33,6 +33,13 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        internal static bool ExpiredRuleRead(Action read)
+        {
+            try { read(); }
+            catch(InvalidOperationException e) when(e.Message=="Expired live rule surface.") { return true; }
+            return false;
+        }
+
         private static bool SubmitSiting(Duel game,Directive order)
         {
             int before=game.ReportConstructions;
@@ -119,6 +126,21 @@ namespace Crossing
             var heldPacket=SeatPacket(after);
             var rowsBefore=query.Construction;
             var cargo=query.HarvestFacts(0);
+            var published=held.HarvestFacts(0);
+            var builderReport=held.Contact(id)!;
+            int homeNode=HomeNode(after.HomePad);
+            var harvest=lots.HarvestFacts(0,homeNode);
+            var remembered=new RidgeHarvestFacts(after,homeNode);
+            string Unload(RidgeHarvestFacts facts) =>
+                RidgeActions.CargoQuote(facts,builderReport,FieldOp.Unload,0,out _);
+            // An ordinary worker is refused before any route is requested.
+            // That refusal is still a ruling and requires a valid quote.
+            const string refusal="Select your collector.";
+            Require(cargo.Closed && published.Closed && cargo.Count>0 &&
+                harvest.Reading.Known && harvest.Reading.Node==homeNode &&
+                harvest.Reading.Amount==remembered.Reading.Amount &&
+                Unload(cargo)==refusal && Unload(published)==refusal,
+                "Missing live and published controls for the closed kiln");
             Require(cargo.Layout==query.Layout && cargo.Layout.SurveyStamp==after.Layout.SurveyStamp &&
                 cargo.Config==after.Config && cargo.Layout.Scale==after.Layout.Scale &&
                 RidgeCapacity.SiteCount(held)==RidgeCapacity.SiteCount(before)+1,
@@ -127,15 +149,24 @@ namespace Crossing
                 RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
                 "Cancelled site still reserved");
             var saved=lots.SaveState();
-            static bool Expired(Action read)
-            {
-                try { read(); }
-                catch(InvalidOperationException) { return true; }
-                return false;
-            }
-            Require(lots.Tick==after.Tick && Expired(()=>_=query.Stock) && Expired(()=>_=query.Layout) &&
-                Expired(()=>rowsBefore.MoveNext()) && Expired(()=>_=cargo.Layout) &&
-                Expired(()=>query.HarvestFacts(0)) && Expired(()=>_=default(RuleQuery).Layout) &&
+            string? stale=null;
+            bool expired=ExpiredRuleRead(()=>stale=Unload(cargo));
+            Require(expired,$"Expired cargo returned a ruling at tick {lots.Tick}: {stale}");
+            Require(ExpiredRuleRead(()=>RidgeActions.CargoOperation(cargo,builderReport,FieldOp.Unload,0,out _)) &&
+                ExpiredRuleRead(()=>RidgeActions.HarvestQuote(harvest,builderReport,homeNode,out _)) &&
+                ExpiredRuleRead(()=>_=cargo.Seat) && ExpiredRuleRead(()=>_=cargo.Own) && ExpiredRuleRead(()=>_=cargo.Config) &&
+                ExpiredRuleRead(()=>_=cargo.Closed) && ExpiredRuleRead(()=>_=harvest.Reading) &&
+                ExpiredRuleRead(()=>_=cargo.Warnings) && ExpiredRuleRead(()=>_=cargo.Count) &&
+                ExpiredRuleRead(()=>cargo.Departure(builderReport)) && ExpiredRuleRead(()=>Unload(default)),
+                "Expired or missing harvest facts supplied a decision");
+            var fresh=new RuleQuery(lots,0).HarvestFacts(0);
+            Require(Unload(fresh)==refusal && Unload(published)==refusal && published.Closed &&
+                published.Count==after.Units.Length && remembered.Reading.Node==homeNode &&
+                remembered.Reading.Amount==after.Remaining[homeNode],
+                "Expiring live facts invalidated the new quote or a retained report");
+            Require(lots.Tick==after.Tick && ExpiredRuleRead(()=>_=query.Stock) && ExpiredRuleRead(()=>_=query.Layout) &&
+                ExpiredRuleRead(()=>rowsBefore.MoveNext()) && ExpiredRuleRead(()=>_=cargo.Layout) &&
+                ExpiredRuleRead(()=>query.HarvestFacts(0)) && ExpiredRuleRead(()=>_=default(RuleQuery).Layout) &&
                 RidgeCapacity.SiteCount(held)==RidgeCapacity.SiteCount(before)+1 &&
                 held.Contact(id)!.Placement && !new RuleQuery(lots,0).Contact(id)!.Placement &&
                 heldPacket.SequenceEqual(SeatPacket(after)) && saved.SequenceEqual(lots.SaveState()),
