@@ -229,6 +229,8 @@ namespace Crossing
                     sea.TryProspect(i,out var area) && Math.Abs(area.X-order.TargetX)<=DuelView.ProspectHalfWidth &&
                     Math.Abs(area.Y-order.TargetY)<=DuelView.ProspectHalfWidth),
                 $"{chart.Code} seat {seat} did not patrol toward its own port after reaching {point}");
+            Scenario.ObserveOutcome($"ai/cutter-sweep/seat-{seat}",
+                new { Seat=seat, chart.SurveyStamp, MapSpan=chart.Span, Cutter=cutter, d.Tick, order.TargetX, order.TargetY }, casePrefix: "ESTUARY.");
         }
 
         // A cutter that cannot survive another exchange should cover
@@ -253,6 +255,7 @@ namespace Crossing
             int peer=d.StageEstuary(1-seat,Hull.Cutter,port.At(offshore+gap));
             Order(d,1-seat,Maneuver.Stance,peer,(int)FirePolicy.Hold);
             Require(d.View(seat).Units.Any(c=>c.Id==peer),"Missing offshore threat");
+            using var gameplay=Scenario.TimedGameplay(d,$"ai/cutter-withdrawal/seat-{seat}");
             d.Think(seat);
             var order=Actor(d,seat,ship);
             var guard=(X:order.TargetX,Y:order.TargetY);
@@ -263,6 +266,9 @@ namespace Crossing
             Until(d,deadline,()=>At(Actor(d,seat,ship),guard),"Cutter did not return to port");
             d.Think(seat);
             Require(Actor(d,seat,ship).State==Work.Idle,"Wounded cutter abandoned the port");
+            Scenario.ObserveOutcome($"ai/cutter-withdrawal/seat-{seat}",
+                new { Seat=seat, chart.SurveyStamp, MapSpan=chart.Span, Cutter=ship, Rival=peer,
+                     d.Tick, GuardX=guard.X, GuardY=guard.Y, Stays=Actor(d,seat,ship).State==Work.Idle }, casePrefix: "ESTUARY.");
         }
 
         internal static void EstuaryAI()
@@ -311,16 +317,29 @@ namespace Crossing
                 var hand=Actor(first,seat,build.Unit);
                 Require(hand.Placement && hand.PlannedKind==Hull.Dock && hand.PaidAlloy==setup.Price(Hull.Dock) &&
                     (hand.PlannedX,hand.PlannedY,hand.PlannedHeading)==(build.X,build.Y,build.Heading),"Dock escrow or coordinate changed");
-                var other=Enumerable.Range(1,chart.PairedDrawCount-1).First(i=>
-                {
-                    var pair=chart.PairedHomes(i);
-                    return (seat==0 ? pair.First : pair.Second)==opening.HomePad;
-                });
+                // A requested draw can be reassigned. Select a legal contrast on
+                // the same private chart before making a second AI decision.
+                var deployment=first.Deployment!;
+                var home=deployment[seat];
+                int rival=1-seat;
+                int opposing=deployment[rival].Pad;
+                int other=Enumerable.Range(0,chart.PairedDrawCount)
+                    .Where(draw=>chart.PairedHome(draw,seat)==home.Pad && chart.PairedHome(draw,rival)!=opposing)
+                    .Where(draw=>
+                    {
+                        var candidate=RidgeDeployment.CreatePair(deployment.Roster,chart,setup,draw);
+                        var own=candidate[seat];
+                        return candidate.AssignedDraw==draw &&
+                            (own.Pad,own.X,own.Y,own.Heading)==(home.Pad,home.X,home.Y,home.Heading);
+                    }).DefaultIfEmpty(-1).First();
+                Require(other>=0,$"No legal private rival contrast on {chart.Code} seat {seat}, draw {deployment.AssignedDraw}");
                 var twin=Start(other);
-                Require(twin.View(seat).HomePad==opening.HomePad &&
-                    twin.View(1-seat).HomePad!=first.View(1-seat).HomePad &&
-                    ObservationBytes(opening).SequenceEqual(ObservationBytes(twin.View(seat))) &&
-                    initial.SequenceEqual(Decide(twin)),"Unseen land start altered coastal decisions");
+                var twinView=twin.View(seat);
+                Require(twin.Deployment!.AssignedDraw==other && twinView.HomePad==opening.HomePad &&
+                    twin.View(rival).HomePad!=first.View(rival).HomePad,"Private rival contrast was reassigned");
+                Require(ObservationBytes(opening).SequenceEqual(ObservationBytes(twinView)),
+                    "Unseen land start altered the coastal report");
+                Require(initial.SequenceEqual(Decide(twin)),"Unseen land start altered coastal decisions");
 
                 // Use an exposed real stand. Only authorized new sight can
                 // let a felling order displace the worker's other assignment.
@@ -441,6 +460,10 @@ namespace Crossing
                     RidgeFleet.Route(shoreMap,ramp.LandingBerth.X,ramp.LandingBerth.Y,
                         target.LandingBerth.X,target.LandingBerth.Y,seat)!=null),
                     "Ferry failed to depart with a passenger for another usable landing");
+                Scenario.ObserveOutcome($"ai/coastal-order-chain/seat-{seat}",
+                    new { Seat=seat, chart.SurveyStamp, MapSpan=chart.Span, Builder=build.Unit, Node=node, Ferry=ferry, Patrol=patrol,
+                         landing.Tick, Resident=landing.View(seat).Residents.Any(g=>g.Id==patrol && g.Host==ferry),
+                         LandOrders=voyage.Count(o=>o.Action==Maneuver.Land && o.Unit==ferry) }, casePrefix: "ESTUARY.");
             }
             Console.WriteLine("PASS staged coastal decisions for both seats, hidden start, observed felling, dock escrow, ship orders, scouting, wet gather, observed target, boarding and loaded departure");
         }

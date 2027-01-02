@@ -172,6 +172,24 @@ class ReachCommandEvidence(unittest.TestCase):
 
 
 class FeatureEvidence(unittest.TestCase):
+    def test_estuary_children_require_the_original_predicate_and_its_live_facts(self):
+        selector = "ESTUARY.DuelChecks.PortDenial"
+        result = dict(CaseId=selector, Passed=True)
+        west = dict(Seat=0, SurveyStamp=154, MapSpan=0, Delayed=False, LostDock=12, Receiver=13,
+                    HitTick=600, PaidTick=624, Delivered=40, Credits=1)
+        east = dict(west, Seat=1, SurveyStamp=229, MapSpan=40000, Delayed=True, PaidTick=800)
+        rows = [("port-denial/seat-0-early", west), ("port-denial/seat-1-delayed", east)]
+        self.assertTrue(evidence.observed_case(selector))
+        self.assertEqual(evidence.verify_observations(selector, rows, result),
+                         {"children": ["port-denial/seat-0-early", "port-denial/seat-1-delayed"]})
+        for altered in (rows[:-1], rows[::-1], [rows[0], rows[0]],
+                        [rows[0], (rows[1][0], west)],
+                        [rows[0], (rows[1][0], dict(east, Credits=2))]):
+            with self.subTest(altered=altered), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, altered, result)
+        with self.assertRaisesRegex(ValueError, "executable result"):
+            evidence.verify_observations(selector, rows, dict(result, CaseId="ESTUARY.DuelChecks.BeachConvoy"))
+
     def test_classify_observations_without_confusing_configuration_and_verification(self):
         for log, expected in ((BATCH, "environment unavailable"), (WINDOW, "inconclusive"),
                               (INCOMPATIBLE, "confirmed unsupported")):

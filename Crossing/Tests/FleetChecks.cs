@@ -158,6 +158,9 @@ namespace Crossing
                 March(pier,seat,boat,far);
                 Advance(pier,cfg.RepairTicks+3);
                 Require(pier.View(seat).Stock==money-cfg.RepairCost,"Repair paid after departure");
+                Scenario.ObserveOutcome($"fleet/seat-{seat}",
+                    new { Seat=seat, board.SurveyStamp, MapSpan=board.Span, Ferry=ferry, Held=held.Residents.Length, end.LostCrew,
+                         Boat=boat, BoardingEnd=d.Tick, RepairEnd=pier.Tick, RepairSpend=money-pier.View(seat).Stock }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS sea seat {seat} weighted ramp, private crew, sinking, slip round trip and paid repair");
             }
         }

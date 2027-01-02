@@ -129,6 +129,9 @@ namespace Crossing
                 $"seat {seat} paid {sent} hulls across two open yards");
             Decide();
             Require(sent==2,"Duplicate order on a paid slip");
+            Scenario.ObserveOutcome($"dock/parallel-production/{(map.Span==RidgeMap.CompactInset ? "C" : "W")}-seat-{seat}",
+                new { Seat=seat, map.SurveyStamp, MapSpan=map.Span, FirstDock=first, SecondDock=second, d.Tick,
+                     Paid=paid.Sum(j=>j.Alloy), Orders=sent }, casePrefix: "ESTUARY.");
             Console.WriteLine($"PASS seat={seat} parallel shipyards={sent} paid={paid.Sum(j=>j.Alloy)}");
         }
 
@@ -290,6 +293,9 @@ namespace Crossing
                     crew=Actor(d,seat,hand.Id);
                     Require(mouth && Math.Abs(p.Across(ship.X,ship.Y))>=p.Marine.HullRadius &&
                         wall.Distance(crew.X,crew.Y)>wall.LocalHalfX,"Dock trapped builder or departure");
+                    Scenario.ObserveOutcome($"dock/occupied-{(side==Side.Custodians ? "custodians" : "far-shore")}",
+                        new { Seat=seat, map.SurveyStamp, MapSpan=map.Span, Faction=v.Own.ToString(), d.Tick,
+                             Dock=Kind(Hull.Dock)!.Id, Ship=ship.Id, ClearedMouth=mouth }, casePrefix: "ESTUARY.");
                     Console.WriteLine($"PASS {map.Code} {side} rejected cliff, paid dock {p.X}/{p.Y}/{p.Heading}, " +
                         $"released crew and cleared skimmer turn at {d.Tick}");
                     cleared=true;
@@ -416,6 +422,9 @@ namespace Crossing
                 d.StrikeSite(hq);
                 d.Step();
                 Require(d.Winner==1-seat && Actor(d,seat,id).Health>0,"A dock alone prevented defeat");
+                Scenario.ObserveOutcome($"dock/{(compact ? "compact" : "wide")}-seat-{seat}",
+                    new { Seat=seat, opening.Layout.SurveyStamp, MapSpan=opening.Layout.Span, Dock=id, d.Tick, d.Winner, clear.Stock,
+                         Ferries=clear.Units.Count(c=>c.Kind==Hull.Ferry), DockHealth=Actor(d,seat,id).Health }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS {opening.Layout.Code} seat {seat} dock {s.X}/{s.Y} escrow, blocked dry face, resume, launch, paid blockage, exact rally and land loss");
             }
         }

@@ -9,7 +9,7 @@ namespace Crossing
     {
         // Start with NorthConvoy's seven alloy, a patrol and an empty ferry.
         // A friendly worker occupies the first return beach under rival sight.
-        // No actors are placed, moved or repaired by the fixture after Commit.
+        // Stage the in-play convoy at tick zero before any gameplay orders.
         public static void BeachConvoy()
         {
             foreach (bool compact in new[] { false, true })
@@ -115,8 +115,17 @@ namespace Crossing
             }
             var (safe,receiver,stand,allowance)=Receive();
             var lot=(receiver.X,receiver.Y);
-            int Stage(Hull kind,(int X,int Y) p,bool load=false) =>
-                d.SpanFixture(seat,kind,0,p.X-OriginX,p.Y-map.SpanY(0),load);
+            int Stage(Hull kind,(int X,int Y) p,bool load=false)
+            {
+                bool open=kind==Hull.Ferry ? RidgeFleet.Navigable(d.OccupiedFixtureGround,p.X,p.Y,seat)
+                    : d.OpenProjectStand(kind,p.X,p.Y);
+                Require(open,$"Blocked {kind} convoy stand at {p}");
+                int id=d.StageCrossingActor(seat,kind,p.X,p.Y,load);
+                Require(At(Actor(d,seat,id),p),$"Displaced {kind} convoy at {p}");
+                return id;
+            }
+            // Commit the founding crews before staging a hostile firing lane.
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady && cfg.Fog,"Beach convoy readiness");
             d.StageReach(builder,stand);
             d.StageReach(Own(d,rival,Hull.Worker).Id,Observer(blocked,Hull.Worker)!.Value);
             d.StageReach(gun,Observer(away,Hull.Patrol)!.Value);
@@ -124,12 +133,13 @@ namespace Crossing
             int ferry = Stage(Hull.Ferry,away.Exit);
             int worker = Stage(Hull.Worker,away.At(-5300),true);
             int guard = Stage(Hull.Patrol,away.At(-8100));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && cfg.Fog,"Beach convoy readiness");
             var initial = Actor(d,seat,worker);
             var patrol = Actor(d,seat,guard);
             Require(initial.Cargo==7 && initial.Health==initial.Maximum && initial.Crew.Lineage>0 &&
                 patrol.Crew.Lineage>0 && d.View(rival).Units.All(u=>u.Id!=ferry),"Initial convoy or visibility");
 
+            string predicate=$"beach-convoy/{(chart.Span==RidgeMap.CompactInset ? "C" : "W")}-seat-{seat}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
@@ -280,6 +290,10 @@ namespace Crossing
             Require(end.Stock==paid.Stock && end.Delivered==gain && end.Evacuated==2 && end.Residents.Length==0 &&
                 other.Stock==cfg.StartAlloy && other.Delivered==0 && other.Units.All(c=>c.Id!=worker && c.Id!=guard),
                 "Duplicated, foreign or exposed landing credit");
+            Scenario.ObserveOutcome(predicate,
+                new { Seat=seat, chart.SurveyStamp, MapSpan=chart.Span, Ferry=ferry, Worker=worker, Guard=guard,
+                     LoadedTick=departure.Tick, ReleaseTick=release, LandedTick=landed.Tick,
+                     PaidTick=paid.Tick, end.Delivered, end.Evacuated }, casePrefix: "ESTUARY.");
             Console.WriteLine($"PASS beach {chart.Code} bank={seat} ferry={ferry} crew={worker}/{guard} hit={approaching.Tick} hp={carrier.Health} loaded={departure.Tick} blocked={arrival} redirect={release} dry={landed.Tick} depot={depot.Id}@{paid.Tick} cargo=7 rack={bonus} stock={balance}->{paid.Stock}");
         }
     }

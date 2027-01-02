@@ -147,6 +147,7 @@ namespace Crossing
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,rare)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,hidden)),
                     "Cross-role or unseen gathering");
+                using var gameplay=Scenario.TimedGameplay(d,$"harvest/seat-{seat}");
                 Order(d,seat,Maneuver.Gather,worker,rare);
                 Order(d,seat,Maneuver.Gather,boat,wet);
                 d.Step();
@@ -225,6 +226,9 @@ namespace Crossing
                     Ship().NodeId<0 && (seat==0 || At(Ship(),shore.Berth)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,wet)),
                     "Exhausted shoal paid or reopened");
+                Scenario.ObserveOutcome($"harvest/seat-{seat}",
+                    new { Seat=seat, m.SurveyStamp, MapSpan=m.Span, d.Tick, Worker=worker, Boat=boat, Shoal=wet,
+                         Delivered=d.View(seat).Delivered, Reserve=d.View(seat).Remaining[wet], Cargo=Cargo() }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS Estuary harvest seat {seat} {m.SiteTotal} sites, dry renewal, finite sea, quoted 40+7 at berth");
             }
         }

@@ -39,12 +39,15 @@ namespace Crossing
                 Contact Dock()=>Actor(d,seat,dock);
                 double Range(int x,int y)=>Math.Sqrt((double)(x-s.Exit.X)*(x-s.Exit.X)+
                     (double)(y-s.Exit.Y)*(y-s.Exit.Y));
+                string predicate=offshore ? "hull-priority/offshore-cutter" : withdraw ? "hull-priority/withdraw-ferry" :
+                    $"hull-priority/seat-{seat}-{(kind==Hull.Ferry ? "ferry" : "cutter")}";
                 // Ferry becomes ready with 27 m to the mouth. Cutter either
                 // launches while ore is being lifted, or after a far pickup.
                 int travel=kind==Hull.Ferry ? (int)((Range(source.X,source.Y)-FerryRangeMm)*Duel.Rate/Boat().Speed) :
                     offshore ? OffshoreTicks : -11;
                 int ready=cfg.Duration(kind)+cfg.DeployTicks;
                 int work=cfg.SkimmerTicks+travel;
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 if(ready>=work) Order(d,seat,Maneuver.Train,dock,(int)kind);
                 else Order(d,seat,Maneuver.Gather,boat,node);
                 Advance(d,Math.Abs(ready-work));
@@ -128,6 +131,9 @@ namespace Crossing
                 var end=d.View(seat);
                 Require(end.Units.Count(c=>c.Seat==seat && c.Kind==kind)==1 && Dock().Queued==0 &&
                     end.Stock==1200-cost+47 && end.Delivered==47 && Boat().Cargo==0,"Launch or payment repeated");
+                Scenario.ObserveOutcome(predicate,
+                    new { Seat=seat, chart.SurveyStamp, MapSpan=chart.Span, d.Tick, Kind=kind.ToString(), Offshore=offshore,
+                         Withdraw=withdraw, end.Stock, end.Delivered, Cargo=Boat().Cargo }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS berth traffic seat {seat}, {kind} with pickup offset {travel}, withdrawn={withdraw}, one paid launch and 40+7");
             }
         }

@@ -634,10 +634,136 @@ MIXED_SCENARIO_CONTROLS = {
 }
 
 
+# These observations follow the original Estuary child probes in execution order.
+# A passing nested ticket never establishes a missing or malformed predicate.
+ESTUARY_COUPLED = {f"ESTUARY.DuelChecks.{owner}": predicates for owner, predicates in {
+    "WoodlandChecks": ("woodland/occupied-wide-seat-0", "woodland/occupied-compact-seat-1",
+                       "woodland/shallow-face-refusal"),
+    "WorkerClearing": (
+        *(f"worker/{probe}/seat-{seat}" for seat in (0, 1)
+          for probe in ("fell-and-build", "fell-race", "second-stand")),
+        "worker/lane/seat-0", "worker/lane/seat-1", "worker/arrival-terms", "worker/hidden-felling",
+        *(f"worker/publication/{width}-bank-{bank}" for width in ("wide", "compact") for bank in (0, 1)),
+    ),
+    "DockOrders": ("dock/occupied-custodians", "dock/occupied-far-shore", "dock/wide-seat-0",
+                   "dock/parallel-production/W-seat-1", "dock/wide-seat-1",
+                   "dock/parallel-production/C-seat-0", "dock/compact-seat-0", "dock/compact-seat-1"),
+    "PlacementSelection": tuple(f"placement/{width}-seat-{seat}" for width in ("W", "C") for seat in (0, 1)),
+    "FleetChecks": ("fleet/seat-0", "fleet/seat-1"),
+    "HullPriority": (*(f"hull-priority/seat-{seat}-{hull}" for seat in (0, 1) for hull in ("ferry", "cutter")),
+                     "hull-priority/offshore-cutter", "hull-priority/withdraw-ferry"),
+    "EstuaryHarvest": ("harvest/seat-0", "harvest/seat-1"),
+    "PortDenial": ("port-denial/seat-0-early", "port-denial/seat-1-delayed"),
+    "BeachConvoy": tuple(f"beach-convoy/{width}-seat-{seat}" for width in ("W", "C") for seat in (0, 1)),
+    "EstuaryAI": tuple(f"ai/{probe}/seat-{seat}" for seat in (0, 1)
+                       for probe in ("cutter-sweep", "cutter-withdrawal", "coastal-order-chain")),
+}.items()}
+
+
+def verify_estuary_outcomes(selector, observations, result):
+    names = ESTUARY_COUPLED[selector]
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or changed executable result for {selector}")
+    rows = probe_observations(observations, selector, *names)
+    p = positive_int
+    n = nonnegative_int
+    for name, row in zip(names, rows):
+        domain, probe, *_ = name.split("/")
+        seat = int(name.split("seat-")[1][0]) if "seat-" in name else 0
+        # Radius and dimensions come from the survey. Group membership fixes
+        # which width and seat are due before any observations are supplied.
+        compact = ("compact-" in name or "C-seat" in name or
+                   (seat == 1 and (domain in {"fleet", "hull-priority", "harvest", "port-denial", "ai"} or
+                                   (domain == "worker" and probe in {"fell-and-build", "fell-race", "second-stand", "lane"}))))
+        def check(**facts):
+            verify_probe_facts(row, f"{selector}/{name}", SurveyStamp=p, MapSpan=40000 if compact else 0, **facts)
+
+        if domain == "woodland":
+            if probe == "shallow-face-refusal":
+                check(Seat=0, Feature=n, Worker=p, Dry=True, StartFits=False, Allowed=bool, OfferedFaceFits=bool)
+                require(row["Allowed"] == row["OfferedFaceFits"], "Unusable offered woodland face")
+            else:
+                check(Seat=seat, GroveCount=p, Tick=p, OwnerCleared=p, RivalCleared=0)
+                require(row["OwnerCleared"].bit_count() == 1, "Occupied woodland changed multiple stands")
+        elif domain == "worker":
+            if probe == "publication":
+                bank = int(name[-1])
+                check(Bank=bank, RequestedDraw=n, AssignedDraw=n, Feature=n, Worker=p, Observer=p,
+                      StartTick=0, EndTick=p, Staged=False, Stops=list)
+                expected = ("contact", "lost", "ordered", "cutting", "stale", "revealed")
+                stops = row["Stops"]
+                require(len(stops) == len(expected) and all(type(stop) is dict for stop in stops)
+                        and row["Worker"] != row["Observer"], "Missing private clearing cursors")
+                for stop, state in zip(stops, expected):
+                    verify_probe_facts(stop, name, Name=state, Tick=n, Applied=p, Cut=state in {"stale", "revealed"})
+                require(all((a["Tick"], a["Applied"]) < (b["Tick"], b["Applied"])
+                            and a["Applied"] <= b["Applied"] for a, b in zip(stops, stops[1:]))
+                        and stops[-1]["Tick"] == row["EndTick"], "Changed private clearing cursors")
+            elif probe == "second-stand":
+                check(Seat=seat, First=n, Second=n, Worker=p, Tick=p, ClearedMask=p)
+                require(row["First"] != row["Second"] and row["ClearedMask"].bit_count() == 1
+                        and row["ClearedMask"].bit_length() == row["Second"] + 1,
+                        "Clearing changed the adjacent stand")
+            elif probe == "fell-and-build":
+                check(Seat=seat, Feature=n, Worker=p, Tick=p, Stock=n, Delivered=0, RivalCleared=True)
+            elif probe == "fell-race":
+                check(Seat=seat, Feature=n, LethalTick=p, LostBeforeCut=True, LoadedCargo=7, JointMask=p, VolleyMask=p)
+                require(row["Feature"] < 64 and row["JointMask"] == row["VolleyMask"] == 1 << row["Feature"],
+                        "Competing woodland jobs changed the cut")
+            elif probe == "lane":
+                check(Seat=seat, Feature=n, Worker=p, Width=p, Tick=p, RivalArrived=True, RivalKnowsLane=True)
+            elif probe == "arrival-terms":
+                check(Seat=0, Feature=n, Worker=p, Tick=p, FellTicks=3, Cleared=True)
+            else:
+                check(Seat=0, Feature=n, Worker=p, LiveCleared=True, ControlCleared=False, Released=True)
+        elif domain == "dock":
+            if probe.startswith("occupied-"):
+                faction = "Custodians" if probe.endswith("-custodians") else "FarShore"
+                check(Seat=0, Faction=faction, Tick=p, Dock=p, Ship=p, ClearedMouth=True)
+                require(row["Dock"] != row["Ship"], "Dock and its launched vessel share an ID")
+            elif probe == "parallel-production":
+                check(Seat=seat, FirstDock=p, SecondDock=p, Tick=p, Paid=190, Orders=2)
+                require(row["FirstDock"] != row["SecondDock"], "Parallel production used one berth")
+            else:
+                check(Seat=seat, Dock=p, Tick=p, Winner=1-seat, Stock=870, Ferries=1, DockHealth=p)
+        elif domain == "placement":
+            check(Seat=seat, Tick=p, Worker=p, RivalWorker=p, InitiallyHidden=True, Revealed=True)
+            require(row["Worker"] != row["RivalWorker"], "Apron report substituted the builder for the rival")
+        elif domain == "fleet":
+            check(Seat=seat, Ferry=p, Held=2, LostCrew=2, Boat=p, BoardingEnd=p, RepairEnd=p, RepairSpend=p)
+        elif domain == "hull-priority":
+            ferry = name.endswith("ferry")
+            check(Seat=seat, Tick=p, Kind="Ferry" if ferry else "Cutter", Offshore=probe == "offshore-cutter",
+                  Withdraw=probe == "withdraw-ferry", Stock=1157 if ferry else 1117, Delivered=47, Cargo=0)
+        elif domain == "harvest":
+            check(Seat=seat, Tick=p, Worker=p, Boat=p, Shoal=n, Delivered=47, Reserve=0, Cargo=0)
+            require(row["Worker"] != row["Boat"], "Gather test substituted a land worker for a vessel")
+        elif domain == "port-denial":
+            check(Seat=seat, Delayed=seat == 1, LostDock=p, Receiver=p, HitTick=p, PaidTick=p, Delivered=40, Credits=1)
+            require(row["LostDock"] != row["Receiver"] and row["PaidTick"] > row["HitTick"],
+                    "Replacement credited before the occupied port was lost")
+        elif domain == "beach-convoy":
+            check(Seat=seat, Ferry=p, Worker=p, Guard=p, LoadedTick=p, ReleaseTick=p,
+                  LandedTick=p, PaidTick=p, Delivered=lambda value: p(value) and value >= 7, Evacuated=2)
+            require(len({row["Ferry"], row["Worker"], row["Guard"]}) == 3
+                    and row["LoadedTick"] < row["ReleaseTick"] < row["LandedTick"] < row["PaidTick"],
+                    "Convoy lost its independent passengers or physical landing")
+        elif probe == "cutter-sweep":
+            check(Seat=seat, Cutter=p, Tick=p, TargetX=int, TargetY=int)
+        elif probe == "cutter-withdrawal":
+            check(Seat=seat, Cutter=p, Rival=p, Tick=p, GuardX=int, GuardY=int, Stays=True)
+            require(row["Cutter"] != row["Rival"], "Cutter withdrawal substituted the rival vessel")
+        else:
+            check(Seat=seat, Builder=p, Node=n, Ferry=p, Patrol=p, Tick=p, Resident=True, LandOrders=p)
+            require(len({row["Builder"], row["Ferry"], row["Patrol"]}) == 3,
+                    "Coastal decision chain substituted an actor")
+    return dict(children=list(names))
+
+
 def observed_case(selector):
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
             selector in TACTICAL_DETAIL_OUTCOMES or
-            selector in MIXED_SCENARIO_CONTROLS or selector in RIDGE_FOCUS_COUPLED or
+            selector in MIXED_SCENARIO_CONTROLS or selector in RIDGE_FOCUS_COUPLED or selector in ESTUARY_COUPLED or
             (selector.startswith("NORTH_REPORT.") and selector.removeprefix("NORTH_REPORT.") in NORTH_REPORT_CASES) or selector in SIGHT_ROSTER_DIRECT or
             selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
@@ -655,6 +781,8 @@ def observed_case(selector):
 def verify_observations(selector, observations, result):
     if selector in TACTICAL_DETAIL_OUTCOMES:
         return verify_tactical_detail(selector, observations, result)
+    if selector in ESTUARY_COUPLED:
+        return verify_estuary_outcomes(selector, observations, result)
     if carrying_case(selector):
         return verify_carrying(selector, observations, result)
     if selector in SIGHT_ROSTER_DIRECT:

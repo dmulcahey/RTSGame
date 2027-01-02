@@ -214,6 +214,9 @@ namespace Crossing
                     RidgeSiting.Probe(seen,ids[1],Hull.Dock,dock.X,dock.Y,dock.Heading).Length==0 &&
                     game.Apply(seat,new Directive(Maneuver.PlaceDock,ids[1],dock.X,dock.Y,dock.Heading)),
                     "A visible apron occupant must warn without vetoing dispatch");
+                Scenario.ObserveOutcome($"placement/{(map.Span==RidgeMap.CompactInset ? "C" : "W")}-seat-{seat}",
+                    new { Seat=seat, map.SurveyStamp, MapSpan=map.Span, game.Tick, Worker=ids[1], RivalWorker=other,
+                         InitiallyHidden=!hidden.Units.Any(c=>c.Id==other), Revealed=seen.Units.Any(c=>c.Id==other) }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS {map.Code} seat {seat} held island order, reachable mainland depot and dock, private apron warning");
             }
         }

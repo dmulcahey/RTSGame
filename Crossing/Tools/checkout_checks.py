@@ -30,7 +30,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               MIXED_ENGINE_CONTROLS, MIXED_SCENARIO_CONTROLS,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
-                              RIDGE_FOCUS_COUPLED, REACH_COUPLED, CARRYING_ROOT,
+                              RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
                               WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
                               LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case,
@@ -391,6 +391,7 @@ COUPLED_PROBES = {
     REACH_ROOT: REACH_COUPLED,
     **{f"case:public/SCENARIOS/{selector.split('.', 1)[1]}": {selector: names}
        for selector, names in MIXED_SCENARIO_CONTROLS.items()},
+    "case:public/ESTUARY/Checks.Estuary": ESTUARY_COUPLED,
     TRAIL_ROOT: TRAIL_PROBE_COUPLED,
     SITING_ROOT: {SITING_BANK: SITING_COUPLED},
     "case:public/" + FAR_SHORE_SERVICES.replace(".", "/", 1): {FAR_SHORE_SERVICES: FAR_SHORE_SERVICE_COUPLED},

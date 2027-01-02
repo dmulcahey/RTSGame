@@ -45,6 +45,9 @@ namespace Crossing
                 Require(map.Cleared(second) && !map.Cleared(id) && map.Blueprint()==survey.Blueprint() &&
                     !other.Apply(bank,new Directive(Maneuver.ClearSite,hand,RidgeFeature.Limit)),
                     "Clearing changed a neighbouring stand or accepted an invalid feature");
+                Scenario.ObserveOutcome($"worker/second-stand/seat-{bank}",
+                    new { Seat=bank, survey.SurveyStamp, MapSpan=survey.Span, First=id, Second=second, Worker=hand,
+                         map.ClearedMask, other.Tick }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS worker clearing bank {bank}, wood {id}, approach, Stop, dry access, paid depot, " +
                     "hidden seat, simultaneous volley and competing hands");
             }
@@ -269,6 +272,9 @@ namespace Crossing
             AtWood(d,survey,rival,id,1900,Hull.Scout,3700);
             d.Step();
             Require(ShelterPacket(d,rival).Layout.Cleared(id),"A scout failed to learn the opened grove");
+            Scenario.ObserveOutcome($"worker/fell-and-build/seat-{seat}",
+                new { Seat=seat, survey.SurveyStamp, MapSpan=survey.Span, Feature=id, Worker=worker, d.Tick,
+                     finished.Stock, finished.Delivered, RivalCleared=d.View(rival).Layout.Cleared(id) }, casePrefix: "ESTUARY.");
         }
 
         private static void FellRace(RidgeMap survey,int seat,int id)
@@ -327,6 +333,10 @@ namespace Crossing
             Require(volley.Layout.ClearedMask==(1UL<<id) && volley.Stock==1000 &&
                 Actor(armed,seat,cutter).AimSite==-1 && Actor(armed,seat,guard).AimSite==-1,
                 "Gun and worker contest changed the single terrain result");
+            Scenario.ObserveOutcome($"worker/fell-race/seat-{seat}",
+                new { Seat=seat, survey.SurveyStamp, MapSpan=survey.Span, Feature=id, LethalTick=strike.Tick,
+                     LostBeforeCut=!lost.Layout.Cleared(id), LoadedCargo=Actor(together,seat,loaded).Cargo,
+                     JointMask=single.Layout.ClearedMask, VolleyMask=volley.Layout.ClearedMask }, casePrefix: "ESTUARY.");
         }
 
         private static void FellTerms()
@@ -346,6 +356,9 @@ namespace Crossing
                 "Retune shortened an active cut");
             d.Step();
             Require(ShelterPacket(d,0).Layout.Cleared(id),"Pinned quote failed");
+            Scenario.ObserveOutcome("worker/arrival-terms",
+                new { Seat=0, survey.SurveyStamp, MapSpan=survey.Span, Feature=id, Worker=worker, d.Tick,
+                     d.Config.FellTicks, Cleared=d.View(0).Layout.Cleared(id) }, casePrefix: "ESTUARY.");
             Console.WriteLine("PASS worker clearing, live terms at arrival and retained final tick");
         }
 
@@ -408,6 +421,10 @@ namespace Crossing
             live.Step();
             Require(ShelterPacket(live,0).Layout.Cleared(id) && Actor(live,0,worker).State==Work.Idle,
                 "Revealed empty grove did not release the approach");
+            Scenario.ObserveOutcome("worker/hidden-felling",
+                new { Seat=0, survey.SurveyStamp, MapSpan=survey.Span, Feature=id, Worker=worker,
+                     LiveCleared=live.View(0).Layout.Cleared(id), ControlCleared=control.View(1).Layout.Cleared(id),
+                     Released=Actor(live,0,worker).State==Work.Idle }, casePrefix: "ESTUARY.");
             Console.WriteLine("PASS accepted worker route survives unseen rival clearing, matched packet, released on legal sight");
         }
 
@@ -1044,6 +1061,10 @@ namespace Crossing
                         open.Overhead(x,y)==RidgeMap.Canopy.Open &&
                         !done.Layout.CanopyCutAt(x,y),"Wide clearance retained cover or changed the old layer.");
                 }
+                Scenario.ObserveOutcome($"worker/lane/seat-{seat}",
+                    new { Seat=seat, survey.SurveyStamp, MapSpan=survey.Span, Feature=id, Worker=hand, Width=width, d.Tick,
+                         RivalArrived=At(Actor(d,1-seat,rival),seat==0 ? (x-2200,y+1900) : (x2,y2)),
+                         RivalKnowsLane=discovered.Layout.CutAt(x2,y2) }, casePrefix: "ESTUARY.");
                 Console.WriteLine($"PASS durable lane seat {seat} width {width} mm, approach {lane.TravelTicks}, work {lane.Ticks}, broad {wide.Ticks}, interruption, hostile traversal, observation and replay");
             }
         }

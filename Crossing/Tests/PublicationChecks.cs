@@ -633,6 +633,10 @@ namespace Crossing
                     ScenarioFiles.Hash(history.Fork(stop.Tick,stop.Applied).SaveState())==stop.Hash,
                     $"Watch cut {label} at {stop.Name} tick {stop.Tick}/{stop.Applied}");
             }
+            Scenario.ObserveOutcome($"worker/publication/{(survey.Span==RidgeMap.CompactInset ? "compact" : "wide")}-bank-{bank}",
+                new { Bank=bank, survey.SurveyStamp, MapSpan=survey.Span, RequestedDraw=requested, AssignedDraw=draw, Feature=id,
+                     Worker=hand, Observer=observer, history.StartTick, history.EndTick, history.Staged,
+                     Stops=stops.Select(s=>new { s.Name,s.Tick,s.Applied,s.Cut }).ToArray() }, casePrefix: "ESTUARY.");
             string cursors=string.Join(" ",stops.Select(s=>$"{s.Name}={s.Tick}/{s.Applied}"));
             Console.WriteLine($"PASS {label} unstaged {cursors} archive {ScenarioFiles.Hash(bytes)}");
         }

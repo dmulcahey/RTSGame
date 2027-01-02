@@ -155,6 +155,9 @@ namespace Crossing
                 Require(ReachedStand(closed,id),$"Lost woodland access {closed.Code} stand {id}");
             }
             CutSurveyStand(game,seat);
+            Scenario.ObserveOutcome($"woodland/occupied-{(seat==0 ? "wide" : "compact")}-seat-{seat}",
+                new { Seat=seat, closed.SurveyStamp, MapSpan=closed.Span, closed.GroveCount, game.Tick,
+                     OwnerCleared=game.View(seat).Layout.ClearedMask, RivalCleared=game.View(1-seat).Layout.ClearedMask }, casePrefix: "ESTUARY.");
         }
 
         // A centre may be dry but leave too little room to turn. Find
@@ -177,6 +180,10 @@ namespace Crossing
                 var offer=RidgeFelling.Preview(view,worker,id);
                 Require(!offer.Allowed || RidgeConvoy.Fits(map,Hull.Worker,offer.X,offer.Y),
                     $"Worker offered an unusable edge {map.Code} {offer.X}/{offer.Y}");
+                Scenario.ObserveOutcome("woodland/shallow-face-refusal",
+                    new { Seat=0, map.SurveyStamp, MapSpan=map.Span, Feature=id, Worker=worker, Dry=!map.Blocked(x,y),
+                         StartFits=RidgeConvoy.Fits(map,Hull.Worker,x,y), offer.Allowed,
+                         OfferedFaceFits=offer.Allowed && RidgeConvoy.Fits(map,Hull.Worker,offer.X,offer.Y) }, casePrefix: "ESTUARY.");
                 return;
             }
             throw new InvalidOperationException("Missing shallow woodland control "+map.Code);

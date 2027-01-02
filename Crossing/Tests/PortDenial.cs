@@ -29,7 +29,10 @@ namespace Crossing
             var shoal = sea.Shoals[seat];
             int node = Enumerable.Range(0, map.SiteTotal).Single(i => map.WetNode(i) &&
                 (map.Site(i).X, map.Site(i).Y) == shoal);
-            var ore = map.Site(node);
+            // The public bar identifies the resource; the retained match owns its actual coordinates.
+            var deposits = d.ResourceFixtureMap;
+            var ore = deposits.Site(node);
+            int initialStock = Duel.InitialDeposit(deposits, cfg, node, d.SeatCount);
             // The same public deposit must be invisible at both docks.
             // Use actual headings, dry service stands, a clear patrol stand
             // and two distinct slips in order of navigable return length.
@@ -51,7 +54,8 @@ namespace Crossing
                 var receiver = new Contact(map.Scale){Seat=seat,Kind=Hull.Dock,Heading=p.Heading,X=p.X,Y=p.Y};
                 return RidgeTargeting.Shot(gunView,gunner,receiver).InReach;
             }
-            var options = sea.Beaches(seat, ore.X, ore.Y, true)
+            // Search the surveyed coast. Seat authority still governs launch and return.
+            var options = sea.Beaches(ore.X, ore.Y, true)
                 .Where(p => Range(p.Berth) > sight && Range(p.Service) > sight &&
                     Range((p.X,p.Y)) > sight + p.Pier.DockHalf &&
                     RidgeFleet.CanLaunch(field, p, seat) && field.Fits(Lot(p)) &&
@@ -86,12 +90,12 @@ namespace Crossing
             var (near, spare, battery) = Receivers();
             int[] hands = d.View(seat).Units.Where(u => u.Seat == seat && u.Kind == Hull.Worker).Select(u => u.Id).ToArray();
             int gun = Own(d, rival, Hull.Patrol).Id, lead = Own(d, seat, Hull.Lead).Id;
-            // Stage only opening actors before either player commits. Every
-            // building, vessel, load and lethal hit comes from a public order.
+            // Validate the original founding lanes before moving the opening actors.
+            // Buildings, vessels, loads and lethal hits still require public orders.
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Port admission");
             d.StageReach(hands[0], Worker(near));
             d.StageReach(hands[1], Worker(spare));
             d.StageReach(gun, battery);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Port admission");
             Order(d, rival, Maneuver.Stance, gun, (int)FirePolicy.Hold);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
             Order(d, rival, Maneuver.Found, 0, (int)WorksAction.Commission);
@@ -147,27 +151,39 @@ namespace Crossing
                 throw new InvalidOperationException($"Port {seat} {label} stalled at {prev} tick {d.Tick}");
             }
 
-            // A public channel is navigable blind. A live extraction order
-            // requires a sighting, including after a successful delivery.
+            // A public channel is navigable blind. A shoal needs a current survey
+            // for a fresh claim even when a dated measurement remains visible.
+            int surveyedAt = -1;
+            bool LastSurvey(DuelView view, int expected) =>
+                !view.Observed(node) && view.KnownSeam(node) && view.Remaining[node] == expected &&
+                view.SurveyTick(node) >= surveyedAt && view.SurveyTick(node) < view.Tick;
+
             void Survey(int expected)
             {
                 var hidden = d.View(seat);
-                Require(!hidden.Observed(node) && hidden.Remaining[node] == -1 &&
-                    !d.Apply(seat, new Directive(Maneuver.Gather, id, node)), "Unseen shoal authorized a fresh claim");
+                bool noLiveReading = surveyedAt < 0
+                    ? !hidden.Observed(node) && hidden.Remaining[node] == -1 && hidden.SurveyTick(node) == -1
+                    : LastSurvey(hidden, expected);
+                Require(noLiveReading && !d.Apply(seat, new Directive(Maneuver.Gather, id, node)),
+                    "Unseen shoal authorized a fresh claim or let its reading drift");
                 var channel = (ore.X, ore.Y);
                 March(d, seat, id, channel);
                 SailUntil((x, y, _) => (x, y) == channel, "survey");
                 var seen = d.View(seat);
-                Require(seen.Observed(node) && seen.Remaining[node] == expected && !d.View(rival).Observed(node) &&
-                    d.View(rival).Remaining[node] == -1, "Shoal disclosure or depletion mismatch");
+                var opponent = d.View(rival);
+                Require(seen.Observed(node) && seen.Remaining[node] == expected &&
+                    seen.SurveyTick(node) == seen.Tick && seen.Tick > surveyedAt &&
+                    !opponent.Observed(node) && opponent.Remaining[node] == -1 && opponent.SurveyTick(node) == -1,
+                    "Shoal disclosure or depletion mismatch");
+                surveyedAt = seen.Tick;
                 Order(d, seat, Maneuver.Gather, id, node);
             }
-            Survey(cfg.ShoalAlloy);
+            Survey(initialStock);
             SailUntil((_, _, cargo) => cargo > 0, "harvest");
             var loaded = Actor(d, seat, id);
             Require(At(loaded, (ore.X, ore.Y)) && loaded.State == Work.Return && loaded.Cargo == load &&
                 (loaded.TargetX, loaded.TargetY) == near.Berth && d.View(seat).Delivered == 0 &&
-                d.View(seat).Remaining[node] == cfg.ShoalAlloy - load, "Wrong extraction, destination or premature payment");
+                d.View(seat).Remaining[node] == initialStock - load, "Wrong extraction, destination or premature payment");
 
             // Measure the two independent outcomes from the same admitted
             // approach. A real guard shot can travel for several ticks. Keep
@@ -175,11 +191,15 @@ namespace Crossing
             SailUntil((x, y, _) => Math.Abs(near.Across(x,y)) <= 1 &&
                 near.Along(x,y) > near.Pier.BerthDistance &&
                 near.Along(x,y) - near.Pier.BerthDistance <= boat.Speed, "inbound");
+            bool DockImpact(DuelView report, BattleEvent hit) => hit.Tick == report.Tick &&
+                hit.Phase == RidgeEventPhase.Impact && hit.Target == first.Id && hit.Lethal;
             bool DockHit(DuelView report) => report.Events.Any(hit =>
-                hit.Tick == report.Tick && hit.Phase == RidgeEventPhase.Impact &&
-                hit.Target == first.Id && hit.Lethal && hit.LaunchSerial > 0 &&
+                DockImpact(report, hit) && hit.LaunchSerial > 0 &&
                 report.Events.Any(launch => launch.Phase == RidgeEventPhase.Launch &&
                     launch.Serial == hit.LaunchSerial && launch.Source == gun && launch.Tick < hit.Tick));
+            // The private lenses can report a neutral hit after loss of flight disclosure.
+            // Use the full authority history to correlate the launch and impact.
+            Scenario.Audience(d);
             var approach = d.CaptureCheckpoint();
             var ordinary = Scenario.Staged(approach.Restore());
             Until(ordinary, Duel.Rate + 1, () => ordinary.View(seat).Delivered == load, "No ordinary delivery");
@@ -187,18 +207,19 @@ namespace Crossing
                 "Ordinary return did not settle at first port");
             var strike = Scenario.Staged(approach.Restore());
             Order(strike, rival, Maneuver.Attack, gun, first.Id);
-            Until(strike, Duel.Rate, () => DockHit(strike.View(seat)), "No port strike");
+            Until(strike, Duel.Rate, () => DockHit(strike.AudienceView()), "No port strike");
             int leadTicks = strike.Tick - d.Tick;
             int fire = ordinary.Tick - leadTicks;
             Require(leadTicks > 0 && fire >= d.Tick && strike.View(seat).Delivered == 0, "Late denial control");
             if (fire > d.Tick) SailUntil((_, _, _) => d.Tick == fire, "launch window");
-            Require(!d.View(seat).Observed(node) && d.View(seat).Remaining[node] == -1 &&
+            Require(LastSurvey(d.View(seat), initialStock - load) &&
                 d.View(rival).Units.Any(u => u.Id == first.Id && u.Kind == Hull.Dock), "Missing fog transition or dock sight");
             Order(d, rival, Maneuver.Attack, gun, first.Id);
             SailUntil((_, _, _) => d.Tick == ordinary.Tick, "lethal volley");
             var hit = d.View(seat);
             Require((prev.X, prev.Y) == near.Berth && prev.Cargo == load && hit.Delivered == 0 &&
-                hit.Units.All(u => u.Id != first.Id) && DockHit(hit),
+                hit.Units.All(u => u.Id != first.Id) && hit.Events.Any(e => DockImpact(hit, e)) &&
+                DockHit(d.AudienceView()),
                 $"Seat {seat} receiver must die on physical arrival without settling cargo");
             if (second == null)
             {
@@ -226,9 +247,12 @@ namespace Crossing
                 Actor(d, seat, id).Crew.Credits == 1, "Skimmer receipt did not settle exactly once");
             Order(d, seat, Maneuver.Stop, id);
             Advance(d, 2 * Duel.Rate);
-            Survey(cfg.ShoalAlloy - load);
+            Survey(initialStock - load);
             Require(d.View(seat).Delivered == load && Actor(d, seat, id).Crew.Credits == 1 &&
                 Actor(d, seat, id).NodeId == node, "Reacquisition repeated a receipt or lost the order");
+            Scenario.ObserveOutcome($"port-denial/seat-{seat}-{(delayed ? "delayed" : "early")}",
+                new { Seat=seat, map.SurveyStamp, MapSpan=map.Span, Delayed=delayed, LostDock=first.Id, Receiver=receiver,
+                     HitTick=hit.Tick, PaidTick=paid.Tick, paid.Delivered, Credits=Actor(d,seat,id).Crew.Credits }, casePrefix: "ESTUARY.");
             Console.WriteLine($"PASS port seat {seat} {map.Code} dock {first.Id} fell at berth tick {hit.Tick}, " +
                 $"{(delayed ? "held until rebuild" : "diverted")} to {receiver}, cargo {load} paid once, shoal rediscovered");
         }
