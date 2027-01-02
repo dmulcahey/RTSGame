@@ -1292,12 +1292,14 @@ namespace Crossing
             // report only, recomputed after restore. A public search tile
             // reveals neither the commodity nor an undiscovered position.
             private int prospector;
+            private bool separateProspector;
             private readonly HashSet<(int X,int Y)> prospectTiles=new();
             private readonly HashSet<(int X,int Y)> inspections=new();
 
             private Contact? ChooseProspects(DuelView view,Decision? plan)
             {
                 prospector=0;
+                separateProspector=false;
                 prospectTiles.Clear();
                 inspections.Clear();
                 if(!view.Config.Fog || plan==null || plan.Scouts.Length==0) return null;
@@ -1319,12 +1321,14 @@ namespace Crossing
                     foreach(var scout in plan.Scouts)
                         if(Distance(scout,home.X,home.Y)<Distance(explorer,home.X,home.Y)) explorer=scout;
                 prospector=explorer.Id;
+                separateProspector=plan.Scouts.Length>1;
                 for(int id=0;id<map.DrySites;id++)
                 {
                     if(view.KnownSeam(id))
                     {
                         if(view.Remaining[id]>=0 || !map.TrySite(id,out var s)) continue;
-                        if(IsRare(s.Type) ? rare : alloy)
+                        // A founding seam belongs to the normal survey, not a separate expansion assignment.
+                        if((!separateProspector || s.Type!=0) && (IsRare(s.Type) ? rare : alloy))
                             inspections.Add((s.X,s.Y));
                     }
                     else if(view.TryProspect(id,out var area))
@@ -1445,16 +1449,18 @@ namespace Crossing
                         if(area.Last<=observedTick || sensor!=null &&
                             distance<=Squared(2*sensor.Range.Limit) &&
                             !new RidgeVision.Source(scout.Id,scout.X,scout.Y,sensor).Covers(view,p.X,p.Y))
-                            priority=-2;
+                            priority=-3;
                     }
                     else if(area.Last==0)
                     {
                         bool inspection=inspections.Contains(p);
-                        if(district) priority=-3;
-                        // A newly discovered stock check may be useful, but
-                        // it should not pull a scout away from a nearer contact.
-                        else if(scout.Id==prospector && inspection) priority=-2;
-                        else if(scout.Id==prospector && area.Prospect) priority=-1;
+                        bool supplyScout=scout.Id==prospector;
+                        // With another scout available, keep a district as the
+                        // supply scout's fallback after closer contacts and ore.
+                        if(district && !(supplyScout && separateProspector)) priority=-4;
+                        else if(supplyScout && inspection) priority=-3;
+                        else if(supplyScout && area.Prospect) priority=-2;
+                        else if(district) priority=-1;
                         else if(!shareProspects && prospector!=0 && (inspection || area.Prospect)) continue;
                     }
                     if (priority>oldest || priority==oldest && distance>=nearest) continue;
