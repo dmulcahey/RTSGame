@@ -384,6 +384,39 @@ class CompilerTimelinePreparation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "absolute original capture root"):
                     convert_preparation.captured_recipes(Path("original"), [key])
 
+    def test_retirement_recovers_all_generated_wrappers_before_checking_source(self):
+        path = "Crossing/Tests/Cases.cs"
+        registry_path = "Crossing/Tests/ScenarioSaved.cs"
+        catalogue_path = "Crossing/Tests/Fixtures/Situations/catalogue.json"
+        second = {**self.plan, "method": "Visit",
+                  "exactHeader": self.plan["exactHeader"].replace("Check(", "Visit("),
+                  "exactOriginal": self.plan["exactOriginal"].replace("Check(", "Visit("),
+                  "variants": [{**row, "recipe": "other-" + row["recipe"]} for row in self.plan["variants"]]}
+        second["prefixSha256"] = hashlib.sha256(second["exactOriginal"].encode()).hexdigest()
+        independent = self.source + second["exactOriginal"] + self.suffix
+        expected = hashlib.sha256(independent.encode()).hexdigest()
+        plans = [{**plan, "source": "Cases.cs", "sourceSha256": expected, "retireGenericTimeline": True}
+                 for plan in (self.plan, second)]
+        generated, registry, catalogue = independent, self.registry, self.catalogue
+        for plan in plans:
+            generated, registry, catalogue = compiler_timeline(generated, registry, catalogue, plan)
+        original_reads = {path: generated, registry_path: registry, catalogue_path: json.dumps(catalogue)}
+        proof = ({path: expected}, path, "Check(0,false)", "SUITE.Cases")
+
+        def verify(files=original_reads, requested=plans):
+            with patch.object(convert_preparation, "compiler_source", side_effect=files.__getitem__):
+                convert_preparation.verify_retirement_sources(requested, [proof])
+
+        verify()
+        with self.assertRaisesRegex(ValueError, "Changed compiler aggregate source"):
+            verify({**original_reads, path: generated.replace("Require(actor>0", "Require(actor>1", 1)})
+        with self.assertRaisesRegex(ValueError, "Changed compiler aggregate source"):
+            verify({**original_reads, path: generated.replace("Check(0,false)", "Check(1,false)", 1)})
+        with self.assertRaisesRegex(ValueError, "Changed compiler aggregate source"):
+            verify(requested=plans[:1])
+        with self.assertRaises(ValueError):
+            verify({**original_reads, path: generated.replace("LoadTimeline<CheckOutputs>", "LoadTimeline<VisitOutputs>", 1)})
+
     def test_full_retirement_requires_exact_complete_domain_anchor(self):
         source, registry, catalogue = compiler_timeline(self.source,self.registry,self.catalogue,self.plan)
         with self.assertRaises(ValueError):

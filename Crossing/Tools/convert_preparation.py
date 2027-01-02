@@ -710,9 +710,37 @@ def aggregate_domain(row, variants, facts):
     return [call["anchor"] if types else row["header"]], True
 
 
-def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested):
-    """Bind the compiler's exact callback or finite-loop proof to frozen members."""
+def verify_aggregate_source(sources, path, anchor, selector, read):
     from preparation_source import digest
+    if any(digest(read(name)) != expected for name, expected in sources.items()):
+        raise ValueError(f"Changed compiler aggregate source: {selector}")
+    if read(path).count(anchor) != 1:
+        raise ValueError(f"Missing, repeated or changed compiler aggregate call: {selector}")
+
+
+def verify_retirement_sources(plans, proofs):
+    """Undo only exact installed wrappers in memory to check the discovery input."""
+    from preparation_source import digest
+    paths = {path for sources, _, _, _ in proofs for path in sources}
+    sources = {path: compiler_source(path) for path in paths}
+    ordered = []
+    for plan in plans:
+        path = f"Crossing/Tests/{plan['source']}"
+        if (plan["retireGenericTimeline"] and path in sources
+                and digest(sources[path]) != plan["sourceSha256"]):
+            ordered.append((path, plan))
+    if ordered:
+        registry = compiler_source("Crossing/Tests/ScenarioSaved.cs")
+        catalogue = strict_json(compiler_source("Crossing/Tests/Fixtures/Situations/catalogue.json"))
+        for path, plan in reversed(ordered):
+            sources[path], registry, catalogue = compiler_timeline(
+                sources[path], registry, catalogue, {**plan, "qualified": []}, retire=True)
+    for proof in proofs:
+        verify_aggregate_source(*proof, sources.__getitem__)
+
+
+def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested, deferred=None):
+    """Bind the compiler's exact callback or finite-loop proof to frozen members."""
 
     selector = variants[0]["selector"]
     provider, _, case = selector.partition(".")
@@ -728,11 +756,7 @@ def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested)
     if len(targets) != 1 or registrations and callbacks:
         raise ValueError(f"Ambiguous compiler aggregate delegate: {selector}")
 
-    def exact_sources(sources):
-        if not sources or any(Path(path).parent != Path("Crossing/Tests")
-                              or digest(compiler_source(path)) != expected
-                              for path, expected in sources.items()):
-            raise ValueError(f"Changed compiler aggregate source: {selector}")
+    sources = {}
 
     def frozen_members(root):
         groups = [eligible for key, eligible, _ in inventory["reviewedGameplayDue"]["unbound"] if key == root]
@@ -759,7 +783,9 @@ def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested)
         proof, = loops
         if [p for p in facts["nestedProbeBindings"] if p["method"] == registration["method"]] != registrations:
             raise ValueError(f"Ambiguous compiler nested case delegate: {selector}")
-        exact_sources(registration["sources"])
+        if not registration["sources"]:
+            raise ValueError(f"Missing compiler aggregate sources: {selector}")
+        sources.update(registration["sources"])
         values = proof["values"]
         expected = [[str(value)] for value in values]
         if (not values or any(type(value) is not int or value < 0 for value in values)
@@ -788,12 +814,20 @@ def proved_aggregate(row, variants, facts, inventory, grouped, graph, requested)
         if len(set(members)) != len(members) or set(members) != {p for p in frozen_members(root) if p.startswith(prefix)}:
             raise ValueError(f"Incomplete frozen compiler callback membership: {selector}")
 
-    exact_sources({proof["path"]: proof["sourceSha256"]})
+    path, expected = proof["path"], proof["sourceSha256"]
+    if sources.setdefault(path, expected) != expected:
+        raise ValueError(f"Conflicting compiler aggregate source: {selector}")
+    if any(Path(name).parent != Path("Crossing/Tests") for name in sources):
+        raise ValueError(f"Invalid compiler aggregate source: {selector}")
     edges = graph.incoming.get(target, [])
     if ([(edge["from"], edge["kind"], edge["line"], edge["dynamicDispatch"]) for edge in edges]
-            != [(origin, kind, proof["line"], False)]
-            or compiler_source(proof["path"]).count(proof["anchor"]) != 1):
+            != [(origin, kind, proof["line"], False)]):
         raise ValueError(f"Missing, repeated or changed compiler aggregate call: {selector}")
+    source_proof = (sources, path, proof["anchor"], selector)
+    if deferred is None:
+        verify_aggregate_source(*source_proof, compiler_source)
+    else:
+        deferred.append(source_proof)
     return [proof["anchor"]], root, predicates, cases
 
 
@@ -843,7 +877,7 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             if not row["startGameplay"]:
                 explicitly_timed.add(selector)
     graph = compiler_graph(facts)
-    plans = []
+    plans, deferred = [], []
     for request, row in zip(requests, candidates, strict=True):
         method = request["method"]
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
@@ -852,7 +886,8 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         aggregate = any(len(runs[key]) > 1 for key in selectors)
         if aggregate and len(selectors) != 1:
             raise ValueError(f"Mixed aggregate selectors for {method}")
-        binding = (proved_aggregate(row, request["variants"], facts, inventory, grouped, graph, requested[selectors[0]])
+        binding = (proved_aggregate(row, request["variants"], facts, inventory, grouped, graph,
+                                     requested[selectors[0]], deferred if request.get("retire") else None)
                    if len(selectors) == 1 else None)
         aggregate = aggregate or binding is not None
         anchors, complete = ((binding[0], True) if binding else
@@ -890,6 +925,8 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             "assertionTrace": request.get("assertionTrace", True),
             "completeVariants": complete, "callerAnchors": anchors,
             "retireGenericTimeline": request.get("retire", False)})
+    if deferred:
+        verify_retirement_sources(plans, deferred)
     return plans
 
 
