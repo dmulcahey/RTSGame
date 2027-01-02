@@ -67,6 +67,9 @@ namespace Crossing
             foreach(var block in SiteTrialBlocks()) block.Run();
         }
 
+        private static void ObserveSiting(string owner,string predicate,object facts) =>
+            Scenario.ObserveOutcome(predicate,facts,$"SITING.DuelChecks.SiteTrial.{owner}");
+
         internal static IEnumerable<(string Name,Action Run)> SiteTrialBlocks()
         {
             yield return ("CompactCrossing",CompactCrossing);
@@ -690,7 +693,10 @@ namespace Crossing
                             $"seed {seed} private deployment {seat}");
                     }
                     game.Step();
+                    string predicate=$"FreeSites/PaidDeploymentLots/{(compact?"compact":"wide")}/{seed}";
+                    using var gameplay=Scenario.TimedGameplay(game,predicate);
                     var builders=new (int Seat,int Id,(int X,int Y) Site)[2];
+                    var debits=new int[2];
                     foreach(int seat in new[]{0,1})
                     {
                         var view=game.View(seat);
@@ -704,6 +710,7 @@ namespace Crossing
                         streams[seat].ReadSnapshot(game.View(seat),out var report);
                         var builder=report.Units.Single(c=>c.Id==hand.Id);
                         builders[seat]=(seat,hand.Id,p);
+                        debits[seat]=cash-report.Stock;
                         Require(report.Stock==cash-report.Config.Price(Hull.Depot) && builder.Placement &&
                             builder.PlannedX==p.X && builder.PlannedY==p.Y && report.Layout.FreePlacement &&
                             report.Layout.Structures.All(s=>s.Id>0),"Paid ground order");
@@ -713,13 +720,18 @@ namespace Crossing
                     // paid work, even when one seat reached the site first.
                     var foundations=PaidDepotFoundations(game,builders);
                     Advance(game,foundations.Max(c=>c.BuildTicks));
+                    var completed=new Contact[2];
                     foreach(var (seat,_,site) in builders)
                     {
                         streams[seat].ReadSnapshot(game.View(seat),out var built);
                         Require(built.Layout.Structures.Length==2 && built.Units.Any(c=>c.Seat==seat &&
                             c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1 && At(c,site)),
                             "Completed walls must match built sites");
+                        completed[seat]=built.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot && At(c,site));
                     }
+                    ObserveSiting(nameof(PaidDeploymentLots),predicate,new { Seed=survey.SourceSeed,Compact=compact,
+                        Ids=completed.Select(c=>c.Id),Pads=completed.Select(c=>c.Pad),WorkLeft=completed.Select(c=>c.BuildTicks),
+                        Paid=debits,Quote=game.Config.Price(Hull.Depot) });
                     Console.WriteLine($"PASS seed {seed} {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each seat");
                 }
             }
@@ -815,6 +827,8 @@ namespace Crossing
                 const int openingWindow=Duel.Rate*90;
                 var deadline=new[]{openingWindow,openingWindow};
                 int cadence=game.Config.ThinkTicks;
+                string predicate=$"FreeSites/AutonomousSites/{(compact?"compact":"wide")}";
+                using var gameplay=Scenario.TimedGameplay(game,predicate);
                 for(int n=0;n<Math.Max(deadline[0],deadline[1]);n++)
                 {
                     game.Think(0);game.Think(1);game.Step();
@@ -860,6 +874,8 @@ namespace Crossing
                 Require(starts.All(t=>t>0) && built.All(t=>t>0) && shipped.All(t=>t>0),
                     $"Autonomous physical opening {board.Code} dispatch {string.Join("/",starts)} " +
                     $"built {string.Join("/",built)} first paid shipment {string.Join("/",shipped)}");
+                ObserveSiting(nameof(AutonomousSites),predicate,new { Seed=board.SourceSeed,Compact=compact,
+                    Dispatch=starts,Completion=built,Delivery=shipped,Tick=game.Tick });
                 Console.WriteLine($"AI {board.Code} first paid shipment by {string.Join("/",shipped)}");
             }
             Console.WriteLine("PASS both funded unassisted CPU openings through first free structure on both widths and seats");

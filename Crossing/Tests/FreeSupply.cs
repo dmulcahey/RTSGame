@@ -69,6 +69,7 @@ namespace Crossing
             ((int X,int Y) Lot,(int X,int Y) Builder) Fit(int owner,int builder,(int X,int Y) anchor,
                 (int X,int Y)? start,RidgeSite? nearer=null,RidgeSite? farther=null,bool receiving=false)
             {
+                using var fixture=Scenario.TimingFixture(d);
                 var physical=d.OccupiedFixtureGround;
                 var view=d.View(owner);
                 string readiness=RidgeSiting.Ready(view,builder,Hull.Depot);
@@ -134,6 +135,7 @@ namespace Crossing
             // Fit the ambush once the paid footprints are actually present.
             ((int X,int Y) Hold,(int X,int Y) Flank) Assault(Contact target)
             {
+                using var fixture=Scenario.TimingFixture(d);
                 var mark=Own(d,rival,Hull.Patrol);
                 var occupied=d.OccupiedFixtureGround;
                 var enemyView=d.View(rival);
@@ -152,6 +154,8 @@ namespace Crossing
                 }
                 throw new InvalidOperationException($"No legal guard approach on {survey.Code} bank {seat} at {near}");
             }
+            string predicate=$"FreeSupply/{seat}";
+            using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,rival,Maneuver.Found,0,(int)WorksAction.Commission);
@@ -372,6 +376,9 @@ namespace Crossing
             var redirected=Cycle(backup,first);
             Require(d.View(rival).Stock==cfg.StartAlloy-cfg.Price(Hull.Depot) && d.View(rival).Delivered==0,
                 "Foreign depot received our cargo");
+            ObserveSiting(nameof(FreeSupply),predicate,new { Seat=seat,Primary=first.Id,Backup=backup.Id,
+                LocalLoaded=local.Loaded,LocalEmpty=local.Empty,ControlLoaded=control.Loaded,ControlEmpty=control.Empty,
+                RedirectedLoaded=redirected.Loaded,Delivered=d.View(seat).Delivered,ForeignDelivered=d.View(rival).Delivered });
             Console.WriteLine($"PASS supply {survey.Code} bank={seat} node={node} pickup={pickup} near={near} backup={spare} "+
                 $"loaded+empty mm {(recoverLocal ? "backup" : "home")}={control.Loaded:F0}+{control.Empty:F0} " +
                 $"local={local.Loaded:F0}+{local.Empty:F0} "+

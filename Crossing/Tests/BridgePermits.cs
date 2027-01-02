@@ -255,6 +255,10 @@ namespace Crossing
                     old.Stock==(cancel?1000:1000-price) && recent.Stock==(cancel?1000-other:1000) &&
                     old.Config.OuterLimit==1 && !recent.Passages[N].Built,
                     "Reduced limit did not leave one stable paid footing");
+                ObserveTrail($"BridgePermits/ReducedLimitRaces/{(near ? "near" : "far")}/{(cancel ? "cancel" : "retain")}",
+                    new { Near=near, Cancel=cancel, Limit=old.Config.OuterLimit, OldOpen=old.Layout.Open(N),
+                        NewOpen=recent.Layout.Open(S), OldStock=old.Stock, NewStock=recent.Stock,
+                        PrimaryTick=d.Tick, ControlTick=control.game.Tick });
                 Console.WriteLine($"PASS reduced limit first={west} near={near} cancelled={cancel} hidden until contact, stocks {old.Stock}/{recent.Stock}");
             }
         }
@@ -307,6 +311,10 @@ namespace Crossing
                 Require(firstDifference<0 && afterOne==Work.Idle &&
                     Actor(test.game,seat,test.gun).Rounds==0 && Actor(quiet.game,seat,quiet.gun).State==Work.Idle,
                     $"Empty breach leak bank {seat}, state at first sight loss {afterOne}, packet diverged at {firstDifference}");
+                ObserveTrail($"BridgePermits/EmptyBreachSight/{seat}",
+                    new { Seat=seat, PrimaryTick=test.game.Tick, ControlTick=quiet.game.Tick,
+                        FirstDifference=firstDifference, Breached=!test.game.View(1-seat).Layout.Open(slot),
+                        Intact=quiet.game.View(1-seat).Layout.Open(slot), Rounds=Actor(test.game,seat,test.gun).Rounds });
                 Console.WriteLine($"PASS empty Heavy bank {seat}, withdrew spotter, orders cleared before hidden warning, 56 ticks identical against intact control");
             }
         }
@@ -590,6 +598,10 @@ namespace Crossing
                 OuterEdits(seat==0 ? Side.FarShore : Side.Custodians,board,first,second);
                 CompetingArrivals(seat,board,first);
                 LocalEngineering(seat,board,first,second);
+                ObserveTrail($"BridgePermits/FieldPermits/{seat}",
+                    new { Seat=seat, Outer=outer, Lower=low, Price=price, BuildTicks=ticks,
+                        OccupiedBankStock=arrived.Stock, AvailableBankStock=empty.View(rival).Stock,
+                        Restarted=retry.State==Work.Engineer, Hidden=!arrived.Passages[outer].Seen });
                 Console.WriteLine($"PASS bridge permits bank {seat} separate field reaches, shared permit, cancellation, hidden work and contested footing");
             }
             BridgeQuoteChange();

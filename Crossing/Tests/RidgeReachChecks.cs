@@ -636,6 +636,9 @@ namespace Crossing
                 Scenario.Probe(family.Test, family.ProbeTitle ?? family.Name);
         }
 
+        private static void ObserveTrail(string predicate, object facts) =>
+            Scenario.ObserveOutcome(predicate,facts,"TRAIL.DuelChecks.TrailChecks.");
+
         internal static IEnumerable<Checks.Family> TrailFamilies()
         {
             // Keep the unpartitioned owners and the original probe scopes.

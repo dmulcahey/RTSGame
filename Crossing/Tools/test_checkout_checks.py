@@ -209,7 +209,10 @@ class Dispatch(unittest.TestCase):
                 row = cases[root, predicate]
                 self.assertEqual((row["selector"], row["execution"]), (selector, "not-selected"))
                 self.assertNotIn("assertedWith", row)
-        self.assertEqual(cases["SITING/DuelChecks.SiteTrial", "FreeSupply/0"]["execution"], "unbound")
+        self.assertEqual(cases["SITING/DuelChecks.SiteTrial", "FreeSupply/0"]["selector"],
+                         "SITING.DuelChecks.SiteTrial.FreeSupply")
+        self.assertEqual(cases["SITING/DuelChecks.SiteTrial", "FreeBankChecks/CompetingLandings/0"]["assertedWith"],
+                         "SITING.DuelChecks.SiteTrial.FreeBankChecks")
         self.assertEqual(cases["RIDGE_ROLES/DuelChecks.TacticalIntegration", "TacticalVolley/lethal"]["execution"], "unbound")
 
         bindings = catalogue["reviewedGameplayDue"]["childSelectors"]
@@ -276,13 +279,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 510, 536), (emitted, 540, 506)):
+        for state, exact, unbound in ((original, 531, 487), (emitted, 561, 457)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
                              (1127, 637, 490))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 81)
+            self.assertEqual(report["coupledAssertionBindings"], 109)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -302,7 +305,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 510 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 531 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -2742,7 +2745,13 @@ class Dispatch(unittest.TestCase):
         flight, trail = checkout.FLIGHT_ROOT, checkout.TRAIL_ROOT
         cases = [row for row in review["caseBindings"] if row["root"] in (flight, trail)]
         self.assertEqual(sum(row["root"] == flight and row["selector"] is not None for row in cases), 31)
-        self.assertEqual(sum(row["root"] == trail and row["selector"] is not None for row in cases), 8)
+        timed = [row["predicate"] for row in cases if row["root"] == trail and row["selector"] is not None]
+        self.assertEqual(sum(name.startswith(("NorthConvoy/", "CrewThrough/")) for name in timed), 8)
+        self.assertCountEqual([name for name in timed if not name.startswith(("NorthConvoy/", "CrewThrough/"))],
+                              ["RecruitmentChecks/RecruitmentFloor/0", "RecruitmentChecks/RecruitmentFloor/1",
+                               "RecruitmentChecks/RecruitmentEscrow/0", "RecruitmentChecks/RecruitmentEscrow/1",
+                               "ConvoyDecision/ConvoyDeliveryLane"])
+        self.assertEqual(sum("assertedWith" in row for row in cases if row["root"] == trail), 24)
         convoy = "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Compact.0"
         crew = "TRAIL.DuelChecks.TrailChecks.CrewThrough.1.West"
         dock = "FLIGHT_CONTACTS.dock-approach.seat-1.canted"

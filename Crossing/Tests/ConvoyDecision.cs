@@ -106,6 +106,8 @@ namespace Crossing
             }
 
             var (yard,departure)=Yard();
+            int startTick=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,"ConvoyDecision/ConvoyDeliveryLane");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,seat,Maneuver.PlaceDepot,builder,yard.X,yard.Y);
             int Receiver() => d.View(seat).Units.SingleOrDefault(c=>c.Seat==seat && c.Kind==Hull.Depot &&
@@ -149,6 +151,10 @@ namespace Crossing
             Advance(d,Duel.Rate);
             Require(d.View(seat).Delivered==receipt.Delivered && d.View(seat).Stock==receipt.Stock,
                 "Numbered delivery credited twice");
+            ObserveTrail("ConvoyDecision/ConvoyDeliveryLane",
+                new { Seat=seat, Depot=depot, Lane=lane, Cargo=carrier.Cargo, Rack=before.HomeWorks.Rack-receipt.HomeWorks.Rack,
+                    Delivered=receipt.Delivered-before.Delivered, FinalDelivered=d.View(seat).Delivered,
+                    RivalDelivered=other.Delivered, StartTick=startTick, ReceiptTick=receipt.Tick, EndTick=d.Tick });
             Console.WriteLine($"PASS convoy numbered Depot {depot} lane={lane} {departure}->{target} " +
                 $"ticks={receipt.Tick-before.Tick} cargo={load} rack={rack} stock={before.Stock}->{receipt.Stock}");
         }
@@ -545,6 +551,11 @@ namespace Crossing
             Travel("settle",()=>d.Tick==finish);
             Require(prev.Status==Standby.Ready && d.View(seat).Delivered==total &&
                 d.View(rival).Stock==cfg.StartAlloy && d.View(rival).Delivered==0,"Duplicated or rival payment");
+            ObserveTrail($"ConvoyDecision/{seat}",
+                new { Seat=seat, Bridge=link, Approach=main, ScoutTick=spotted.Tick, InterruptedTick=interrupted.Tick,
+                    CounterTick=fight.Tick, CarrierTick=crossed, EscortTick=followed, ReceiptTick=receipt.Tick,
+                    Load=convoy.Units.Single(c=>c.Id==worker).Cargo, Rack=open.HomeWorks.Rack-receipt.HomeWorks.Rack,
+                    Delivered=receipt.Delivered, RivalDelivered=d.View(rival).Delivered, EndTick=d.Tick });
             Console.WriteLine($"PASS convoy seat={seat} slot={link} approach={main} y={y} quote={price}/{duration} scout={spotted.Tick} interrupted={interrupted.Tick} counter={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
         }
     }

@@ -100,6 +100,8 @@ namespace Crossing
             Adjust(d, yard, 0);
             Require(Allowed() && d.Apply(0, order) && !RidgeAdvance.CanTrain(study.View(0), Hull.Base, Hull.Heavy),
                 "HQ did not reopen or shared progression across matches");
+            ObserveTrail("RecruitmentChecks/RecruitmentRules",new { Reopened=Allowed(),
+                Tickets=Actor(d,0,home).Jobs.Length, Locked=!RidgeAdvance.CanTrain(study.View(0),Hull.Base,Hull.Heavy) });
         }
 
         // Two banks of storage for 17 mobiles + 2 sites, shared by three
@@ -171,6 +173,8 @@ namespace Crossing
                     ledger.SiteClaims==2&&v.ReportedContact(lot.Unit)!.Placement&&!game.Apply(0,job)&&
                     game.View(0).Stock==held,"Live reductions must keep paid tickets and dispatches through restore");
             }
+            ObserveTrail("RecruitmentChecks/CombinedClaims",new { ledger.Occupied, ledger.Queued,
+                ledger.MobileLimit, ledger.SiteClaims, ledger.SiteLimit, Stock=v.Stock, Held=held });
             Console.WriteLine("PASS combined crew/site claims and retained Solo paid work");
         }
 
@@ -193,6 +197,8 @@ namespace Crossing
             Contact Yard() => Actor(d,seat,yard);
             RidgeRecruitment Roster() => RidgeRecruitment.From(d.View(seat));
             d.StageDoor(home,worker);
+            int startTick=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,$"RecruitmentChecks/RecruitmentFloor/{seat}");
             Order(d,seat,Maneuver.Shelter,worker,home);
             Require(Roster().Mobile==9 && Roster().Housed==0, "Boarding counted twice");
             Until(d,4*Rate,()=>d.View(seat).Residents.Length==1,"Crew never reached shelter");
@@ -236,6 +242,9 @@ namespace Crossing
             Advance(d,Rate);
             Require(Yard().Queued==1 && Yard().Standby==Standby.Enough && d.View(seat).Stock==370,
                 "Raising reserves revoked or recharged a paid job");
+            ObserveTrail($"RecruitmentChecks/RecruitmentFloor/{seat}",
+                new { Seat=seat, Housed=Roster().Housed, Strength=Roster().Strength(Hull.Worker),
+                    Paid=Yard().Jobs.Single().Alloy, Queued=Yard().Queued, Stock=d.View(seat).Stock, StartTick=startTick, EndTick=d.Tick });
         }
 
         private static void RecruitmentConversion(int seat)
@@ -300,6 +309,9 @@ namespace Crossing
             d.Step();
             Require(same() && Actor(d,seat,home).Queued==0 && d.View(seat).Stock==0 &&
                 RidgeRecruitment.From(ShelterPacket(d,seat)).Occupied==full-1,"Reopening lost or cloned a crew");
+            ObserveTrail($"RecruitmentChecks/RecruitmentConversion/{seat}",
+                new { Seat=seat, Occupied=RidgeRecruitment.From(d.View(seat)).Occupied, Full=full,
+                    DonorRestored=same(), Queued=Actor(d,seat,home).Queued, Stock=d.View(seat).Stock });
         }
 
         private static void RecruitmentStudy(int seat)
@@ -314,12 +326,16 @@ namespace Crossing
             Require(d.Apply(seat,begin) && !d.Apply(seat,train),"Idle study accepted a new recruit");
             var v=ShelterPacket(d,seat);
             var roster=RidgeRecruitment.From(v);
-            Require(roster.Check(Actor(d,seat,lab),Hull.Worker)==Standby.Study &&
+            bool studyHeld=roster.Check(Actor(d,seat,lab),Hull.Worker)==Standby.Study;
+            Require(studyHeld &&
                 roster.Check(Actor(d,seat,home),Hull.Worker)==Standby.Ready &&
                 roster.Check(Actor(d,seat,home),Hull.Heavy)==Standby.Research,
                 "Local study or siege prerequisite disagreed with preview");
             Order(d,seat,Maneuver.CancelResearch,lab);
             Require(d.Apply(seat,train) && d.View(seat).Stock==470,"Study cancellation did not reopen the depot");
+            ObserveTrail($"RecruitmentChecks/RecruitmentStudy/{seat}",
+                new { Seat=seat, Queued=Actor(d,seat,lab).Queued, Stock=d.View(seat).Stock,
+                    StudyHeld=studyHeld });
         }
 
         private static void RecruitmentEscrow(int seat)
@@ -359,40 +375,45 @@ namespace Crossing
                          select face).First();
             var build=RidgeBridgePermit.Place(field.Layout,worker,span,y,farY);
             d.StageReach(worker,landing);
-            var ready=d.View(seat);
-            var hq=Own(d,seat,Hull.Base);
-            Require(!d.Apply(seat,new Directive(Maneuver.SiteWorks,worker,hq.X,hq.Y)) &&
-                !d.View(seat).HomeWorks.Pending,"Occupied plant site took a reservation");
-            Held(0,260);
-            Require(CampusReport.TryDestination(ready,worker,false,out int x,out int plantY) &&
-                CampusReport.Preview(ready,worker,x,plantY)=="",$"No independent plant on {map.Code}, seat {seat}");
-            Order(d,seat,Maneuver.Found,worker,(int)WorksAction.TravelOrBuild);
-            var claim=d.View(seat).HomeWorks;
-            Require(claim.Pending && claim.Builder==worker && (claim.TargetX,claim.TargetY)==(x,plantY),
-                "Worker did not reserve the offered plant");
-            Held(260,0);
-            // A quote alone neither claims a wreck nor releases a reservation.
-            var report=ShelterPacket(d,seat);
-            var roster=RidgeRecruitment.From(report);
-            var chassis=new Wreck { Kind=Hull.Patrol, Reusable=true };
-            var other=report.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=worker);
-            Require(roster.CheckCapture(Packet(seat),chassis)==Standby.Ready &&
-                roster.CheckCapture(other,chassis)==Standby.Budget &&
-                RidgeRecruitment.From(ShelterPacket(d,1-seat)).CheckCapture(Packet(seat),chassis)==Standby.NoWork,
-                "Capture preview borrowed another worker's escrow or accepted another seat's worker");
-            Held(260,0);
-            // A changed far anchor must leave the paid reservation intact.
-            var shifted=new Directive(Maneuver.SiteBridge,worker,span,y,flags:OrderFlags.Exact,
-                x2:build.X2+1,y2:farY);
-            Require(!RidgeBridgePermit.Allows(report,shifted) && !d.Apply(seat,shifted) &&
-                d.View(seat).HomeWorks.Pending,"Invalid anchor replaced a live plant reservation");
-            Held(260,0);
-            Require(RidgeBridgePermit.Allows(report,build),"Exact bridge preview lost the worker's escrow");
-            Scenario.Order(d,seat,build);
-            Held(150,110);
-            Require(!d.View(seat).HomeWorks.Pending,"Bridge retained an independent plant claim");
-            Order(d,seat,Maneuver.Stop,worker);
-            Held(0,260);
+            int escrowTick=d.Tick;
+            using (Scenario.TimedGameplay(d,$"RecruitmentChecks/RecruitmentEscrow/{seat}/reservation"))
+            {
+                var ready=d.View(seat);
+                var hq=Own(d,seat,Hull.Base);
+                Require(!d.Apply(seat,new Directive(Maneuver.SiteWorks,worker,hq.X,hq.Y)) &&
+                    !d.View(seat).HomeWorks.Pending,"Occupied plant site took a reservation");
+                Held(0,260);
+                Require(CampusReport.TryDestination(ready,worker,false,out int x,out int plantY) &&
+                    CampusReport.Preview(ready,worker,x,plantY)=="",$"No independent plant on {map.Code}, seat {seat}");
+                Order(d,seat,Maneuver.Found,worker,(int)WorksAction.TravelOrBuild);
+                var claim=d.View(seat).HomeWorks;
+                Require(claim.Pending && claim.Builder==worker && (claim.TargetX,claim.TargetY)==(x,plantY),
+                    "Worker did not reserve the offered plant");
+                Held(260,0);
+                // A quote alone neither claims a wreck nor releases a reservation.
+                var report=ShelterPacket(d,seat);
+                var roster=RidgeRecruitment.From(report);
+                var chassis=new Wreck { Kind=Hull.Patrol, Reusable=true };
+                var other=report.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=worker);
+                Require(roster.CheckCapture(Packet(seat),chassis)==Standby.Ready &&
+                    roster.CheckCapture(other,chassis)==Standby.Budget &&
+                    RidgeRecruitment.From(ShelterPacket(d,1-seat)).CheckCapture(Packet(seat),chassis)==Standby.NoWork,
+                    "Capture preview borrowed another worker's escrow or accepted another seat's worker");
+                Held(260,0);
+                // A changed far anchor must leave the paid reservation intact.
+                var shifted=new Directive(Maneuver.SiteBridge,worker,span,y,flags:OrderFlags.Exact,
+                    x2:build.X2+1,y2:farY);
+                Require(!RidgeBridgePermit.Allows(report,shifted) && !d.Apply(seat,shifted) &&
+                    d.View(seat).HomeWorks.Pending,"Invalid anchor replaced a live plant reservation");
+                Held(260,0);
+                Require(RidgeBridgePermit.Allows(report,build),"Exact bridge preview lost the worker's escrow");
+                Scenario.Order(d,seat,build);
+                Held(150,110);
+                Require(!d.View(seat).HomeWorks.Pending,"Bridge retained an independent plant claim");
+                Order(d,seat,Maneuver.Stop,worker);
+                Held(0,260);
+            }
+            int reservationTicks=d.Tick-escrowTick;
 
             d=DeployedMatch(cfg);
             worker=Own(d,seat,Hull.Worker).Id;
@@ -400,6 +421,8 @@ namespace Crossing
             // run needs an open retreat away from HQ. Any legal working face with
             // a clear courier lane to the Heavy serves this transaction.
             int gun=d.EmptyGun(seat,worker);
+            int packTick=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,$"RecruitmentChecks/RecruitmentEscrow/{seat}/ammunition");
             Order(d,seat,Maneuver.Resupply,worker,gun);
             Held(8,252);
             Order(d,seat,Maneuver.Stop,worker);
@@ -410,6 +433,9 @@ namespace Crossing
             Held(0,252);
             Order(d,seat,Maneuver.Stop,worker);
             Held(0,252);
+            ObserveTrail($"RecruitmentChecks/RecruitmentEscrow/{seat}",
+                new { Seat=seat, ReservationTicks=reservationTicks, PackTicks=d.Tick-packTick,
+                    Stock=d.View(seat).Stock, OwnerPaid=Packet(seat).PaidAlloy, RivalPaid=Packet(1-seat).PaidAlloy });
         }
     }
 }

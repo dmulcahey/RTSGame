@@ -95,6 +95,8 @@ namespace Crossing
                 var drive=new Directive(Maneuver.SiteWorks,0,p.X,p.Y);
                 var unseen=SeatPacket(shop.View(rival));
                 var folded=board.Scale.Get("FS-Travelling");
+                string predicate=$"FreeCampus/{seat}";
+                var shopClock=Scenario.TimedGameplay(shop,predicate+"/drive-and-recover");
                 Require(first.Layout.FreePlacement && first.HomeWorks.Width(Side.FarShore)==folded.Width &&
                     first.HomeWorks.Depth(Side.FarShore)==folded.Depth &&
                     CampusReport.Preview(first,0,p.X,p.Y)=="" && CampusReport.AnchorPreview(first,p.X,p.Y)=="" &&
@@ -129,7 +131,8 @@ namespace Crossing
                     spotted.Rack==0 && spotted.Builder==0,"Observed shop reports private fields");
                 Order(shop,rival,Maneuver.Found,heavy,5);
                 shop.Step();
-                Require(shop.View(seat).HomeWorks.Phase==SitePhase.Disabled,"Off-bay attack");
+                var disabled=shop.View(seat).HomeWorks.Phase;
+                Require(disabled==SitePhase.Disabled,"Off-bay attack");
                 shop.StageFarDeparture(heavy);
                 int repair=Own(shop,seat,Hull.Worker).Id;
                 shop.StageReach(repair,door);
@@ -139,6 +142,7 @@ namespace Crossing
                 Require(restored.HomeWorks.Online && restored.HomeWorks.Point(restored.Layout,seat)==p &&
                     restored.HomeWorks.Rack==active.Rack && restored.Stock==cfg.StartAlloy-cfg.WorksRecovery,
                     "Off-bay recovery changed site or paid twice");
+                shopClock.Dispose();
 
                 // An unseen blocker along the journey must stop the folded
                 // hull at contact without refusing the remote destination.
@@ -155,6 +159,7 @@ namespace Crossing
                     $"Seat {seat} can see the surveyed destination {far} from {departure} on {board.Code}");
                 int obstacle=blocked.CivicFixture(rival,Hull.Worker,tx,ty);
                 Require(blocked.View(seat).Units.All(c=>c.Id!=obstacle),"Parked worker already visible");
+                var blockedClock=Scenario.TimedGameplay(blocked,predicate+"/held-and-released");
                 Order(blocked,seat,Maneuver.SiteWorks,0,far.X,far.Y);
                 int trip=blocked.ShopDriveTicks(seat);
                 Require(trip>=DriveTicks(shortSight,departure,far),"Shop path shorter than the direct sweep");
@@ -167,7 +172,9 @@ namespace Crossing
                     $"Folded shop lost the order or missed physical contact, gap {gap}");
                 blocked.StageFarDeparture(obstacle);
                 Until(blocked,trip,()=>blocked.View(seat).HomeWorks.Phase==SitePhase.Cold,"Drive did not resume");
-                Require(blocked.View(seat).HomeWorks.Point(board,seat)==far,"Released drive missed the seam");
+                var arrival=blocked.View(seat).HomeWorks.Point(board,seat);
+                Require(arrival==far,"Released drive missed the seam");
+                blockedClock.Dispose();
 
                 var cu=Start(Side.Custodians);
                 var original=cu.View(seat);
@@ -187,6 +194,7 @@ namespace Crossing
                 });
                 var buy=new Directive(Maneuver.SiteWorks,worker,target.X,target.Y);
                 var clear=SeatPacket(cu.View(rival));
+                using var plantClock=Scenario.TimedGameplay(cu,predicate+"/plant-escrow");
                 Require(CampusReport.Preview(original,worker,target.X,target.Y)=="" &&
                     !cu.Apply(rival,buy) && cu.Apply(seat,buy) && !cu.Apply(seat,buy),"Free plant request");
                 var pending=ShelterPacket(cu,seat);
@@ -221,6 +229,11 @@ namespace Crossing
                     built.HomeWorks.Width(Side.Custodians)==plant.Width && built.HomeWorks.Depth(Side.Custodians)==plant.Depth,
                     "Plant centre, dimensions or one-time settlement");
 
+                ObserveSiting(nameof(FreeCampus),predicate,new { Seat=seat,Disabled=disabled.ToString(),
+                    Recovered=restored.HomeWorks.Online,Rack=active.Rack,RecoveredRack=restored.HomeWorks.Rack,
+                    Held=held.Phase.ToString(),Arrived=arrival==far,Plant=built.HomeWorks.Phase.ToString(),
+                    PlantHeld=waiting.HomeWorks.Builder==worker && waiting.HomeWorks.Pending,
+                    PlantDebit=cfg.StartAlloy-built.Stock,PlantQuote=cfg.WorksBuildPrice });
                 Console.WriteLine($"PASS free works seat {seat} independent XY, hidden orders, real swept stop, resume, attack, rebuild and plant escrow");
             }
         }

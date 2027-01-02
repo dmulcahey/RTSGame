@@ -225,6 +225,8 @@ namespace Crossing
                     RidgeBridgePermit.Preview(opening,extra).Select(opening.Units,selected,out _)?.Id==b &&
                     RidgeBridgePermit.Preview(opening,slot).SelectAt(opening.Units,selected,map.BridgeBand(slot).Min-1,out _)==null,
                     "Wrong work face or an unsupported location selected");
+                string predicate=$"FreeBankChecks/FieldAndExtras/seat-{seat}/{(single?"single":"multiple")}";
+                using var gameplay=Scenario.TimedGameplay(d,predicate);
                 var order=RidgeBridgePermit.Place(map,a,slot,y,y);
                 CheckPermit(d,1-seat,order,false);
                 CheckPermit(d,seat,order,true);
@@ -245,7 +247,15 @@ namespace Crossing
                     v.Layout.SpanNearY(slot)==y && v.Layout.SpanFarY(slot)==y &&
                     v.Stock==opening.Stock-debit && v.Layout.SameSurvey(map) && !opening.Layout.Open(slot),
                     "A deck moved, the held report changed or the crew paid twice");
-                if(single) continue;
+                void Observe(bool crossed,bool collapsed,int? repairDebit) =>
+                    ObserveSiting(nameof(FreeBankChecks),predicate,new { Seat=seat,Quote=cost,
+                        Debit=opening.Stock-v.Stock,FirstOpen=v.Layout.Open(slot),ExtraOpen=v.Layout.Open(extra),
+                        Crossed=crossed,Collapsed=collapsed,RepairDebit=repairDebit });
+                if(single)
+                {
+                    Observe(false,false,null);
+                    continue;
+                }
                 Require(v.Layout.SpanNearY(extra)==map.SpanNearY(extra) && v.Layout.SpanFarY(extra)==map.SpanFarY(extra),
                     "Translated an independent project to a different reach");
                 var exit=RidgeBridgePermit.BridgeFace(map,slot,1-seat,y,y,Hull.Worker,0);
@@ -279,6 +289,7 @@ namespace Crossing
                 var repaired=ShelterPacket(d,seat);
                 Require(repaired.Layout.OpenMask==mask && repaired.Layout.SpanNearY(slot)==y &&
                     repaired.Stock==opening.Stock-debit-cost,"Paid repair moved or charged wrong rate");
+                Observe(used,!gap.Open(slot),v.Stock-repaired.Stock);
             }
         }
 
@@ -316,12 +327,17 @@ namespace Crossing
                 held.Passages[slot].FarY==map.SpanFarY(slot) &&
                 RidgeBridgePermit.Preview(held,slot).UnavailableAtBank(Actor(live,rival,team.Second)),
                 "Contested footing leaked an occupant or failed to give a persistent generic refund");
+            var refused=Actor(live,rival,team.Second).Standby;
             Order(live,seat,Maneuver.Stop,team.First);
             CheckPermit(live,rival,second,true);
             Advance(live,live.Config.BridgeTicks(held.Own,true));
             var retry=ShelterPacket(live,rival);
             Require(retry.Stock==held.Stock-live.Config.BridgePrice(held.Own,true) && retry.Layout.Open(slot) &&
                 retry.Layout.SpanNearY(slot)==y && retry.Layout.SpanFarY(slot)==y,"Released shoe could not be reused");
+            ObserveSiting(nameof(FreeBankChecks),$"FreeBankChecks/CompetingLandings/{seat}",new { Seat=seat,
+                Refusal=refused.ToString(),HeldBuilder=held.Passages[slot].Builder,
+                HeldDebit=live.Config.StartAlloy-held.Stock,RetryDebit=held.Stock-retry.Stock,
+                Quote=live.Config.BridgePrice(held.Own,true),Opened=retry.Layout.Open(slot) });
         }
 
         private readonly struct FacilitySite
@@ -459,6 +475,7 @@ namespace Crossing
                 bounced.Layout.Structures.All(s=>!FarSupport(s)),
                 $"Late tower race {field.Code} shoes={west}/{east}, seat={seat}, stock={live.View(seat).Stock}/{bounced.Stock} " +
                 $"crew={Actor(live,rival,team.Away).Standby} builder={bounced.Passages[slot].Builder}");
+            var heldTower=builder.Standby;
             Order(live,rival,Maneuver.Stop,team.Away);
             Require(live.View(rival).Stock==start && Actor(live,rival,team.Away).PaidAlloy==0,
                 "Cancelling a blocked tower failed to refund exactly once");
@@ -478,6 +495,7 @@ namespace Crossing
                 engineer.Standby==Standby.Unsafe && engineer.State==Work.Engineer &&
                 noLane.Layout.CanBridge(slot,west,east) && noLane.Layout.Structures.All(s=>!FarSupport(s)),
                 $"Hidden foundation {field.Code} stock={noLane.Stock} crew={engineer.Standby} escrow={engineer.PaidAlloy}");
+            var heldBridge=engineer.Standby;
             Order(live,seat,Maneuver.Stop,team.Crew);
             Require(live.View(seat).Stock==spent,"Hidden foundation consumed the bridge escrow");
             var building=foundation.Layout.Structures.Single(FarSupport);
@@ -489,6 +507,11 @@ namespace Crossing
             Require(spotted.Layout.Structures.Any(s=>s.Id==building.Id) && !spotted.Layout.CanBridge(slot,west,east),
                 "Scouted foundation did not obstruct the landing");
             CheckPermit(live,seat,bridge,false);
+            ObserveSiting(nameof(FreeBankChecks),$"FreeBankChecks/FacilityLanding/{seat}",new { Seat=seat,
+                HeldTower=heldTower.ToString(),HeldBridge=heldBridge.ToString(),Foundation=building.Id,
+                FoundationDebit=start-foundation.Stock,TowerQuote=live.Config.Price(Hull.Tower),
+                RefundedBridge=live.View(seat).Stock==spent,Scouted=spotted.Layout.Structures.Any(s=>s.Id==building.Id),
+                Allowed=spotted.Layout.CanBridge(slot,west,east) });
         }
     }
 }

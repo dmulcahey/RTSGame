@@ -19,6 +19,8 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               ARCHIVE_ASYNC, ARCHIVE_ASYNC_OWNER,
                               WATCH_PRESSURE, WATCH_PRESSURE_OWNER, WATCH_PRESSURE_CHILDREN,
                               FLIGHT_TIMED, FLIGHT_DIRECT, FLIGHT_CASES, TRAIL_OWNER, TRAIL_CASES, TRAIL_GROUPS,
+                              SITING_ROOT, SITING_SPANS, SITING_COUPLED, SITING_BANK,
+                              TRAIL_PROBE_PREDICATES, TRAIL_PROBE_SPANS, TRAIL_PROBE_DIRECT, TRAIL_PROBE_COUPLED,
                               ROLE_SURVEY_DRAWS, LANDING_OBSTACLES, SCOUT_CASES, ROSTER_CASES,
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
@@ -255,6 +257,8 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector in SITING_SPANS:
+        return SITING_SPANS[selector]
     if selector in ENDINGS_OWNERS:
         return ENDINGS_OWNERS[selector]
     if selector in STANDING_CONTRACTS:
@@ -339,10 +343,13 @@ FLIGHT_OWNER = "DuelChecks.FlightContacts"
 FLIGHT_ROOT = f"case:public/FLIGHT_CONTACTS/{FLIGHT_OWNER}"
 TRAIL_ROOT = f"case:public/TRAIL/{TRAIL_OWNER}"
 FLIGHT_TRAIL_BINDINGS = {(FLIGHT_ROOT, name): selector for selector, name in FLIGHT_CASES.items()} | {
-    (TRAIL_ROOT, name): selector for selector, (name, _) in TRAIL_CASES.items()}
+    (TRAIL_ROOT, name): selector for selector, (name, _) in TRAIL_CASES.items()} | {
+    (TRAIL_ROOT, name): selector for selector, cases in TRAIL_PROBE_SPANS.items() for name in cases}
 
 
 def flight_trail_span_owners(selector):
+    if selector in TRAIL_PROBE_SPANS:
+        return {(TRAIL_ROOT, name): spans for name, spans in TRAIL_PROBE_SPANS[selector].items()}
     if selector in FLIGHT_CASES:
         name = FLIGHT_CASES[selector]
         return {(FLIGHT_ROOT, name): (name,)} if name in FLIGHT_TIMED else {}
@@ -367,6 +374,8 @@ COUPLED_CHILDREN = {
 COUPLED_PROBES = {
     FOCUS_GAMEPLAY_ROOT: RIDGE_FOCUS_COUPLED,
     REACH_ROOT: REACH_COUPLED,
+    TRAIL_ROOT: TRAIL_PROBE_COUPLED,
+    SITING_ROOT: {SITING_BANK: SITING_COUPLED},
 }
 ACTIVE_ROSTER_ROOT = f"case:public/ACTIVE_ROSTER/{ACTIVE_ROSTER_OWNER}"
 ACTIVE_ROSTER_SEAT_CASES = {
@@ -633,14 +642,16 @@ def reviewed_gameplay(catalogue, admissions):
                               for arm in arms if arm != name),
                       "Missing, split or reclassified original roster AI predicate")
     short_partitions = {FIELD_ANGLES: FIELD_ANGLE_SPANS, **LIVE_OPENING_SPANS}
-    eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS}
+    eligible_partitions = {WORKS_RECOVERY: WORKS_RECOVERY_SPANS, **DOCTRINE_SPANS, **SITING_SPANS}
     reviewed_partitions = {key: selector for selector, owners in
                            (short_partitions | eligible_partitions).items() for key in owners}
     expected_classes = {key: (short if selector in short_partitions else eligible)
                         for key, selector in reviewed_partitions.items()}
     observed_classes = {(root, name): kind for root, name, kind in additional
                         if (root == FOCUS_GAMEPLAY_ROOT and name.startswith(("FieldAngles/", "CheckAllDoctrines/"))
-                            or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/")))}
+                            or root == REACH_ROOT and name.startswith(("LiveOpening/", "WorksRecoveryEdges/"))
+                            or root == SITING_ROOT and name.startswith(("FreeSites/PaidDeploymentLots/",
+                                "FreeSites/AutonomousSites/", "FreeSupply/", "FreeCampus/", "FreeBankChecks/FieldAndExtras/")))}
     workspace.require(observed_classes == expected_classes, "Missing or reclassified original timed gameplay case")
     standing = {(root, name): kind for root, name, kind in additional
                 if root == FOCUS_GAMEPLAY_ROOT and name.startswith("StandingChecks/")}
@@ -655,10 +666,11 @@ def reviewed_gameplay(catalogue, admissions):
     workspace.require(flight == {(FLIGHT_ROOT, name): short if name in FLIGHT_DIRECT else eligible
                                  for name in FLIGHT_CASES.values()},
                       "Missing or reclassified original FlightContacts case")
-    trail = {(root, name): kind for root, name, kind in additional
-             if root == TRAIL_ROOT and name.startswith(("NorthConvoy/", "CrewThrough/"))}
-    workspace.require(trail == {(TRAIL_ROOT, name): eligible for name, _ in TRAIL_CASES.values()},
-                      "Missing or reclassified original Trail convoy case")
+    trail = {name: kind for root, name, kind in additional if root == TRAIL_ROOT}
+    workspace.require(trail == ({name: eligible for name, _ in TRAIL_CASES.values()} |
+                                {name: short if name in TRAIL_PROBE_DIRECT else eligible
+                                 for names in TRAIL_PROBE_PREDICATES.values() for name in names}),
+                      "Missing or reclassified original Trail predicate")
     active_roster = {name: kind for root, name, kind in additional if root == ACTIVE_ROSTER_ROOT}
     workspace.require(active_roster == {name: short if name in ACTIVE_ROSTER_SHORT else eligible
                                        for name in ACTIVE_ROSTER_BINDINGS},
@@ -821,7 +833,7 @@ def reviewed_gameplay(catalogue, admissions):
         if selector == TACTICAL_GROUP:
             workspace.require(len(predicates) == len(TACTICAL_SPANS) and set(predicates) == TACTICAL_SPANS.keys(),
                               "Incomplete reviewed tactical target group")
-        elif selector in short_partitions or selector in eligible_partitions:
+        elif selector in short_partitions or selector in eligible_partitions or selector in TRAIL_PROBE_SPANS:
             owners = shared_span_owners(selector)
             workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
                               f"Incomplete reviewed gameplay group for {selector}")
@@ -1166,7 +1178,8 @@ def require_case_result(path, selector, expected=None):
 
 
 def verify_reviewed_probe_outcomes(path, selector, expected=None):
-    if (selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES or selector in SCOUT_CASES
+    if (selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES
+            or selector in TRAIL_PROBE_PREDICATES or selector in SCOUT_CASES
             or selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES
             or selector in STANDING_CONTRACTS or selector in ENDINGS_SPANS
             or selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS
@@ -1317,6 +1330,16 @@ def verify_partition_transitions(selector, owners, by_name):
                           and (not stable_rows or span["ActorRows"] > 0 and span["ActorRows"] % moved == 0),
                           f"Unexpected gameplay transition for {selector}/{span['Name']}")
 
+    if selector in SITING_SPANS:
+        for name, span in by_name.items():
+            workspace.require(span["ActorRows"] > 0, f"Missing occupied siting work for {name}")
+            if name.startswith("FreeSites/PaidDeploymentLots/"):
+                require_span(span, accepted=2, rejected=0)
+            elif selector == SITING_BANK and name.endswith("/single"):
+                require_span(span, ticks=91 if "/seat-0/" in name else 61, accepted=1, rejected=2)
+            else:
+                require_span(span)
+        return
     if selector == LAND_ADMISSION:
         require_span(by_name["evacuation-and-paid-ticket"], ticks=1, accepted=2, rejected=0)
         return
@@ -1402,6 +1425,20 @@ def verify_partition_transitions(selector, owners, by_name):
                               and decision["LiveTicks"] == decision["ActorRows"] == decision["HeldSteps"] == 0
                               and decision["LiveUs"] > 0 and decision["AcceptedOrders"] >= 1,
                               f"Missing legal exposure or controller decision for {selector}/{predicate}")
+        return
+    if selector in TRAIL_PROBE_SPANS:
+        for name, span in by_name.items():
+            if name.endswith("/reservation"):
+                require_span(span, ticks=0, minimum=0, accepted=3, rejected=2)
+                workspace.require(span["ActorRows"] == 0, f"Added gameplay steps to {name}")
+            elif name.endswith("/ammunition"):
+                require_span(span, ticks=6)
+                workspace.require(span["ActorRows"] > 0 and span["AcceptedOrders"] >= 4,
+                                  f"Missing paid pack or cancellation for {name}")
+            else:
+                require_span(span, minimum=122 if "/RecruitmentFloor/" in name else 31)
+                workspace.require(span["ActorRows"] > 0 and span["AcceptedOrders"] >= 4,
+                                  f"Missing occupied Trail work for {name}")
         return
     if selector in FLIGHT_CASES or selector in TRAIL_CASES:
         span, = by_name.values()

@@ -75,10 +75,11 @@ namespace Crossing
                 // One millimetre outside the running lane in projected
                 // section space must not receive support from this span.
                 int outside=(int)Math.Ceiling(ground.LaneClearance(slot)/steel.Cos)+2;
+                bool hiddenAtOpening=SameHiddenView();
                 Require(deck.Stock==stock-price && ground.Open(slot) && steel.Y==y && steel.TY==far &&
                     RidgeConvoy.Clear(ground,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
                     steel.Contains(cx,cy) && !steel.Contains(cx,cy+outside) &&
-                    SameHiddenView() && !map.Open(slot),"Opening moved, leaked or changed the base survey");
+                    hiddenAtOpening && !map.Open(slot),"Opening moved, leaked or changed the base survey");
                 int step=RidgeMap.ReliefPitch;
                 bool Lookout()
                 {
@@ -97,7 +98,8 @@ namespace Crossing
                     }
                     return false;
                 }
-                Require(Lookout(),"No legal scout observation of the selected deck");
+                bool scouted=Lookout();
+                Require(scouted,"No legal scout observation of the selected deck");
                 var seen=ShelterPacket(live,rival);
                 Require(seen.Layout.Open(slot) && seen.Layout.SpanNearY(slot)==y && seen.Layout.SpanFarY(slot)==far &&
                     seen.Passages[slot].Y==y && seen.Passages[slot].FarY==far &&
@@ -119,6 +121,12 @@ namespace Crossing
                     if(At(a,to))break;
                 }
                 Require(used && At(Actor(live,seat,worker),to),"Worker failed to traverse its new deck");
+                var finished=Actor(live,seat,worker);
+                ObserveTrail($"PlayerSpan/{(compact ? "compact" : "wide")}/seat-{seat}",
+                    new { Seat=seat, Compact=compact, Shift=steel.Y-map.SpanNearY(slot),
+                        FarShift=steel.TY-map.SpanFarY(slot), HiddenAtOpening=hiddenAtOpening,
+                        Scouted=scouted, Paid=stock-deck.Stock,
+                        ConstructionTicks=idle.Tick, Finished=At(finished,to), Used=used, Tick=live.Tick });
                 Console.WriteLine($"PASS player bridge {map.Code} seat={seat} span={slot} y={y}/{far} paid={price} ticks={ticks} hidden=equal revealed=1 crossed=1");
             }
         }

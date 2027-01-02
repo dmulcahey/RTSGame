@@ -128,6 +128,11 @@ namespace Crossing
                 Advance(d,ticks);
                 Require(ShelterPacket(d,seat).Layout.Open(slot) && d.View(seat).Stock==1000-2*cost &&
                     d.View(seat).Layout.SpanY(slot)==spanY,"field restoration");
+                var restored=ShelterPacket(d,seat);
+                ObserveTrail($"FreeTerrain/span/{seat}",
+                    new { Seat=seat, Displacement=restored.Layout.SpanNearY(slot)-board.SpanNearY(slot),
+                        HeavyCrossed=used, Scouted=seen.Passages[slot].Seen, Restored=restored.Layout.Open(slot),
+                        Paid=1000-restored.Stock, ControlTicks=quiet.Tick, Tick=d.Tick });
                 Console.WriteLine($"PASS surveyed field crossing {slot}, seat {seat}, {spanY} mm, heavy, scouting, hidden loss and repair");
                 OpenGrove(seat,board);
                 FreeTurns(seat,board);
@@ -166,6 +171,10 @@ namespace Crossing
             Require(ShelterPacket(d,1-seat).Layout.Cleared(id),"forgot lawful clearing");
             for(int tick=0;tick<700 && !At(Actor(d,seat,fighter),(g.X,b));tick++)d.Step();
             Require(At(Actor(d,seat,fighter),(g.X,b)),"failed to use cleared grove");
+            ObserveTrail($"FreeTerrain/OpenGrove/{seat}",
+                new { Seat=seat, Feature=id, Depleted=v.Features[id].Health, OwnerCleared=v.Layout.Cleared(id),
+                    Hidden=!unseen.Cleared(id), Scouted=scouted.Cleared(id), Traversed=At(Actor(d,seat,fighter),(g.X,b)),
+                    ControlTicks=control.Tick, Tick=d.Tick });
             Console.WriteLine($"PASS grove bank {seat} feature {id}, real attack, unseen packets equal, visible opening, one direct march through centre and stale report");
         }
         private static void FreeTurns(int seat,RidgeMap map)

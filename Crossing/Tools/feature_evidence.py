@@ -163,6 +163,37 @@ TRAIL_CASES = {
        (f"CrewThrough/seat-{seat}/side-{sign}", "crew-through")
        for seat in (1, 0) for side, sign in (("West", -1), ("East", 1))},
 }
+TRAIL_PREFIX = f"TRAIL.{TRAIL_OWNER}."
+TRAIL_PROBE_PREDICATES = {
+    TRAIL_PREFIX + "BridgePermits": (
+        *(f"BridgePermits/EmptyBreachSight/{seat}" for seat in (0, 1)),
+        *(f"BridgePermits/ReducedLimitRaces/{distance}/{policy}"
+          for distance in ("far", "near") for policy in ("retain", "cancel")),
+        *(f"BridgePermits/FieldPermits/{seat}" for seat in (0, 1))),
+    TRAIL_PREFIX + "RecruitmentChecks": (
+        "RecruitmentChecks/RecruitmentRules", "RecruitmentChecks/CombinedClaims",
+        *(f"RecruitmentChecks/{method}/{seat}" for seat in (0, 1) for method in
+          ("RecruitmentFloor", "RecruitmentConversion", "RecruitmentStudy", "RecruitmentEscrow"))),
+    TRAIL_PREFIX + "PlayerSpan": tuple(f"PlayerSpan/{width}/seat-{seat}"
+                                      for width in ("wide", "compact") for seat in (0, 1)),
+    TRAIL_PREFIX + "FreeTerrain": tuple(f"FreeTerrain/{method}/{seat}"
+                                       for seat in (0, 1) for method in ("span", "OpenGrove")),
+    TRAIL_PREFIX + "ConvoyDecision": ("ConvoyDecision/0", "ConvoyDecision/1",
+                                      "ConvoyDecision/ConvoyDeliveryLane"),
+}
+TRAIL_PROBE_SPANS = {
+    TRAIL_PREFIX + "RecruitmentChecks": {
+        predicate: ((predicate,) if "/RecruitmentFloor/" in predicate else
+                    (predicate + "/reservation", predicate + "/ammunition"))
+        for predicate in TRAIL_PROBE_PREDICATES[TRAIL_PREFIX + "RecruitmentChecks"]
+        if "/RecruitmentFloor/" in predicate or "/RecruitmentEscrow/" in predicate},
+    TRAIL_PREFIX + "ConvoyDecision": {"ConvoyDecision/ConvoyDeliveryLane":
+                                       ("ConvoyDecision/ConvoyDeliveryLane",)},
+}
+TRAIL_PROBE_COUPLED = {selector: tuple(name for name in names if name not in TRAIL_PROBE_SPANS.get(selector, {}))
+                       for selector, names in TRAIL_PROBE_PREDICATES.items()}
+TRAIL_PROBE_DIRECT = frozenset(TRAIL_PROBE_COUPLED[TRAIL_PREFIX + "RecruitmentChecks"])
+
 # Reach invokes the same TrailFamilies in order, inside one enclosing case.
 # Their observations stay bound to that case, without separate timing credit.
 TRAIL_GROUPS = frozenset({f"REACH.{TRAIL_OWNER}", "RIDGE_MANAGED.DuelChecks.ReachChecks",
@@ -248,11 +279,41 @@ def live_opening_spans(seat, faction):
 LIVE_OPENING_SPANS = {f"REACH.{REACH_OWNER}.LiveOpening.{seat}.{faction}": live_opening_spans(seat, faction)
                       for seat in (0, 1) for faction in ("FarShore", "Custodians")}
 
+SITING_ROOT = "case:public/SITING/DuelChecks.SiteTrial"
+SITING_PREFIX = "SITING.DuelChecks.SiteTrial."
+SITING_BANK = SITING_PREFIX + "FreeBankChecks"
+SITING_BANK_OUTCOMES = tuple(predicate for seat in (0, 1) for predicate in (
+    f"FreeBankChecks/FieldAndExtras/seat-{seat}/single",
+    f"FreeBankChecks/FieldAndExtras/seat-{seat}/multiple",
+    f"FreeBankChecks/CompetingLandings/{seat}",
+    f"FreeBankChecks/FacilityLanding/{seat}",
+))
+SITING_COUPLED = tuple(predicate for predicate in SITING_BANK_OUTCOMES if "/FieldAndExtras/" not in predicate)
+SITING_OUTCOMES = {
+    SITING_PREFIX + "PaidDeploymentLots": tuple(
+        f"FreeSites/PaidDeploymentLots/{width}/{seed}"
+        for width, seeds in (("wide", (0, 68231, 905595137)), ("compact", (0, 615, 119)))
+        for seed in seeds),
+    SITING_PREFIX + "AutonomousSites": tuple(f"FreeSites/AutonomousSites/{width}" for width in ("compact", "wide")),
+    SITING_PREFIX + "FreeSupply": ("FreeSupply/0", "FreeSupply/1"),
+    SITING_BANK: SITING_BANK_OUTCOMES,
+    SITING_PREFIX + "FreeCampus": ("FreeCampus/0", "FreeCampus/1"),
+}
+SITING_SPANS = {
+    selector: {(SITING_ROOT, predicate):
+               (tuple(f"{predicate}/{phase}" for phase in ("drive-and-recover", "held-and-released", "plant-escrow"))
+                if predicate.startswith("FreeCampus/") else (predicate,))
+               for predicate in predicates if predicate not in SITING_COUPLED}
+    for selector, predicates in SITING_OUTCOMES.items()
+}
+
+
 OBSERVED_SPANS = {
     FIELD_ANGLES: FIELD_ANGLE_SPANS,
     WORKS_RECOVERY: WORKS_RECOVERY_SPANS,
     **DOCTRINE_SPANS,
     **LIVE_OPENING_SPANS,
+    **SITING_SPANS,
 }
 
 
@@ -480,6 +541,7 @@ def observed_case(selector):
             observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
             selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES or
+            selector in TRAIL_PROBE_PREDICATES or
             selector in ROSTER_CASES or selector in SCOUT_CASES or selector == DETACHED_RAMP or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
@@ -606,6 +668,8 @@ def verify_observations(selector, observations, result):
         return verify_roster_outcomes(selector, observations, result)
     if selector in SCOUT_CASES:
         return verify_scout_outcomes(observations, selector, result)
+    if selector in TRAIL_PROBE_PREDICATES:
+        return verify_trail_probe(observations, selector, result)
     if selector in TRAIL_GROUPS:
         start = 0
         for predicate, kind in TRAIL_CASES.values():
@@ -757,6 +821,8 @@ def verify_reach_service_courier(name, seat, row):
 def verify_span_outcomes(selector, observations, result):
     reason = f"Missing or changed executable result for {selector}"
     require(result.get("CaseId") == selector and result.get("Passed") is True, reason)
+    if selector in SITING_OUTCOMES:
+        return verify_siting_outcomes(selector, observations)
     names = tuple(predicate for _, predicate in OBSERVED_SPANS[selector])
     rows = probe_observations(observations, selector, *names)
     for name, row in zip(names, rows, strict=True):
@@ -775,6 +841,67 @@ def verify_span_outcomes(selector, observations, result):
             require(by_name[f"FieldAngles/moving/seat-{seat}"]["Damage"] == front,
                     f"Invalid moving armour damage for seat {seat}")
     return {"observations": len(rows)}
+
+
+def verify_siting_outcomes(selector, observations):
+    names = SITING_OUTCOMES[selector]
+    for name, row in zip(names, probe_observations(observations, selector, *names), strict=True):
+        parts = name.split("/")
+        if parts[0] == "FreeSites" and parts[1] == "PaidDeploymentLots":
+            verify_probe_facts(row, name, Seed=int(parts[3]), Compact=parts[2] == "compact",
+                               Ids=list, Pads=list, WorkLeft=list, Paid=list, Quote=positive_int)
+            require(len(row["Ids"]) == 2 and all(positive_int(actor) for actor in row["Ids"])
+                    and row["Ids"][0] != row["Ids"][1] and len(row["Pads"]) == len(row["WorkLeft"]) == len(row["Paid"]) == 2
+                    and all(type(value) is int and value == -1 for value in row["Pads"])
+                    and all(type(value) is int and value == 0 for value in row["WorkLeft"])
+                    and all(type(value) is int and value == row["Quote"] for value in row["Paid"]),
+                    f"Invalid paid off-lot construction for {name}")
+        elif parts[0] == "FreeSites":
+            compact = parts[2] == "compact"
+            verify_probe_facts(row, name, Seed=615 if compact else 68231, Compact=compact,
+                               Dispatch=list, Completion=list, Delivery=list, Tick=positive_int)
+            ticks = (row["Dispatch"], row["Completion"], row["Delivery"])
+            require(all(len(pair) == 2 and all(positive_int(tick) and tick <= row["Tick"] for tick in pair)
+                        for pair in ticks)
+                    and all(start < done for start, done in zip(*ticks[:2], strict=True))
+                    and all(delivered <= 90 * 30 for delivered in row["Delivery"]),
+                    f"Invalid autonomous work or shipment for {name}")
+        elif parts[0] == "FreeSupply":
+            def distance(value):
+                return (type(value) is int or type(value) is float and isfinite(value)) and value > 0
+
+            verify_probe_facts(row, name, Seat=int(parts[1]), Primary=positive_int, Backup=positive_int,
+                               LocalLoaded=distance, LocalEmpty=distance, ControlLoaded=distance, ControlEmpty=distance,
+                               RedirectedLoaded=distance, Delivered=positive_int, ForeignDelivered=0)
+            require(row["Primary"] != row["Backup"] and 2 * row["LocalLoaded"] < row["ControlLoaded"]
+                    and 2 * (row["LocalLoaded"] + row["LocalEmpty"]) < row["ControlLoaded"] + row["ControlEmpty"],
+                    f"Invalid local or redirected supply for {name}")
+        elif parts[0] == "FreeCampus":
+            verify_probe_facts(row, name, Seat=int(parts[1]), Disabled="Disabled", Recovered=True,
+                               Rack=positive_int, RecoveredRack=positive_int, Held="Moving", Arrived=True,
+                               Plant="Isolated", PlantHeld=True, PlantDebit=positive_int, PlantQuote=positive_int)
+            require(row["Rack"] == row["RecoveredRack"] and row["PlantDebit"] == row["PlantQuote"],
+                    f"Invalid workshop recovery or plant payment for {name}")
+        elif parts[1] == "FieldAndExtras":
+            single = parts[3] == "single"
+            seat = int(parts[2].removeprefix("seat-"))
+            verify_probe_facts(row, name, Seat=seat, Quote=120 if seat == 0 else 150,
+                               Debit=positive_int, FirstOpen=True, ExtraOpen=not single, Crossed=not single,
+                               Collapsed=not single, RepairDebit=None if single else positive_int)
+            require(row["Debit"] == (1 if single else 2) * row["Quote"]
+                    and (single or row["RepairDebit"] == row["Quote"]),
+                    f"Invalid independent bridge or repair payment for {name}")
+        elif parts[1] == "CompetingLandings":
+            seat = int(parts[2])
+            verify_probe_facts(row, name, Seat=seat, Refusal="NoLane", HeldBuilder=0, HeldDebit=0,
+                               RetryDebit=positive_int, Quote=150 if seat == 0 else 120, Opened=True)
+            require(row["RetryDebit"] == row["Quote"], f"Invalid released bridge payment for {name}")
+        else:
+            verify_probe_facts(row, name, Seat=int(parts[2]), HeldTower="NoLane", HeldBridge="Unsafe",
+                               Foundation=positive_int, FoundationDebit=positive_int, TowerQuote=positive_int,
+                               RefundedBridge=True, Scouted=True, Allowed=False)
+            require(row["FoundationDebit"] == row["TowerQuote"], f"Invalid released tower payment for {name}")
+    return {"observations": len(names), "children": list(SITING_COUPLED) if selector == SITING_BANK else []}
 
 
 def verify_field_angle(row, name):
@@ -1684,6 +1811,114 @@ def verify_flight_trail_outcomes(observations, selector, result):
         return
 
     verify_trail_group(observations, selector, TRAIL_CASES[selector][0])
+
+
+def verify_trail_probe(observations, selector, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing or changed executable result for {selector}")
+    names = TRAIL_PROBE_PREDICATES[selector]
+    rows = probe_observations(observations, selector, *names)
+    for name, row in zip(names, rows, strict=True):
+        owner, method, *variant = name.split("/")
+        if owner == "BridgePermits":
+            verify_trail_permit(name, method, variant, row)
+        elif owner == "RecruitmentChecks":
+            verify_trail_recruitment(name, method, variant, row)
+        elif owner == "ConvoyDecision":
+            verify_trail_convoy(name, method, row)
+        elif owner == "PlayerSpan":
+            compact, seat = method == "compact", int(variant[0][-1])
+            shift = 237 if seat == 0 else -679
+            verify_probe_facts(row, name, Seat=seat, Compact=compact, Shift=shift, FarShift=shift,
+                               HiddenAtOpening=True, Scouted=True, Paid=positive_int,
+                               ConstructionTicks=positive_int, Finished=True, Used=True, Tick=positive_int)
+            require(row["Tick"] > row["ConstructionTicks"], f"Missing crossing movement for {name}")
+        elif method == "span":
+            seat = int(variant[0])
+            verify_probe_facts(row, name, Seat=seat, Displacement=127 if seat == 0 else -113,
+                               HeavyCrossed=True, Scouted=True, Restored=True, Paid=240 if seat == 0 else 300,
+                               ControlTicks=90 if seat == 0 else 60, Tick=positive_int)
+            require(row["Tick"] > 2 * row["ControlTicks"], f"Missing breach and repair for {name}")
+        else:
+            verify_probe_facts(row, name, Seat=int(variant[0]), Feature=nonnegative_int, Depleted=0,
+                               OwnerCleared=True, Hidden=True, Scouted=True, Traversed=True,
+                               ControlTicks=positive_int, Tick=positive_int)
+            require(row["Tick"] > row["ControlTicks"], f"Missing grove traversal for {name}")
+    if result.get("Complete") and selector in TRAIL_PROBE_SPANS:
+        expected = []
+        for name, row in zip(names, rows, strict=True):
+            spans = TRAIL_PROBE_SPANS[selector].get(name, ())
+            if len(spans) == 1:
+                expected.append((spans[0], row["EndTick"]-row["StartTick"]))
+            elif spans:
+                expected.extend(zip(spans, (row["ReservationTicks"], row["PackTicks"]), strict=True))
+        actual = [(span["Name"], span["LiveTicks"]) for span in result.get("Spans", ())]
+        require(actual == expected and result.get("LiveTicks") == sum(ticks for _, ticks in expected),
+                f"Missing, reordered or padded Trail gameplay ticks for {selector}")
+    return {"children": list(TRAIL_PROBE_COUPLED[selector])}
+
+
+def verify_trail_permit(name, method, variant, row):
+    if method == "ReducedLimitRaces":
+        near, cancel = variant[0] == "near", variant[1] == "cancel"
+        old_price, new_price = (150, 120) if near else (120, 150)
+        verify_probe_facts(row, name, Near=near, Cancel=cancel, Limit=1, OldOpen=not cancel,
+                           NewOpen=cancel, OldStock=1000 if cancel else 1000-old_price,
+                           NewStock=1000-new_price if cancel else 1000, PrimaryTick=positive_int,
+                           ControlTick=1)
+        require(row["PrimaryTick"] > row["ControlTick"], f"Missing paid footing settlement for {name}")
+    elif method == "EmptyBreachSight":
+        verify_probe_facts(row, name, Seat=int(variant[0]), PrimaryTick=56, ControlTick=56,
+                           FirstDifference=-1, Breached=True, Intact=True, Rounds=0)
+    else:
+        seat = int(variant[0])
+        verify_probe_facts(row, name, Seat=seat, Outer=nonnegative_int, Lower=nonnegative_int,
+                           Price=120 if seat == 0 else 150, BuildTicks=90 if seat == 0 else 60,
+                           OccupiedBankStock=1000, AvailableBankStock=850 if seat == 0 else 880,
+                           Restarted=True, Hidden=True)
+        require(row["Outer"] != row["Lower"], f"Reused the same field permit for {name}")
+
+
+def verify_trail_recruitment(name, method, variant, row):
+    if method == "RecruitmentRules":
+        verify_probe_facts(row, name, Reopened=True, Tickets=2, Locked=True)
+    elif method == "CombinedClaims":
+        verify_probe_facts(row, name, Occupied=11, Queued=2, MobileLimit=9, SiteClaims=2, SiteLimit=1,
+                           Stock=nonnegative_int, Held=nonnegative_int)
+        require(row["Stock"] == row["Held"], "Paid claims changed the retained stock")
+    elif method == "RecruitmentFloor":
+        verify_probe_facts(row, name, Seat=int(variant[0]), Housed=1, Strength=6, Paid=60, Queued=1,
+                           Stock=370, StartTick=nonnegative_int, EndTick=positive_int)
+        require(row["EndTick"]-row["StartTick"] >= 4*30+2, f"Missing recruitment floor intervals for {name}")
+    elif method == "RecruitmentConversion":
+        verify_probe_facts(row, name, Seat=int(variant[0]), Occupied=nonnegative_int, Full=positive_int,
+                           DonorRestored=True, Queued=0, Stock=0)
+        require(row["Occupied"] == row["Full"]-1, f"Converted donor changed the surviving roster for {name}")
+    elif method == "RecruitmentStudy":
+        verify_probe_facts(row, name, Seat=int(variant[0]), Queued=1, Stock=470, StudyHeld=True)
+    else:
+        verify_probe_facts(row, name, Seat=int(variant[0]), ReservationTicks=0, PackTicks=6,
+                           Stock=252, OwnerPaid=0, RivalPaid=0)
+
+
+def verify_trail_convoy(name, method, row):
+    if method == "ConvoyDeliveryLane":
+        verify_probe_facts(row, name, Seat=1, Depot=positive_int, Lane=nonnegative_int, Cargo=7,
+                           Rack=positive_int, Delivered=positive_int, FinalDelivered=positive_int,
+                           RivalDelivered=0, StartTick=nonnegative_int, ReceiptTick=positive_int, EndTick=positive_int)
+        require(row["Cargo"]+row["Rack"] == row["Delivered"] == row["FinalDelivered"] and
+                row["StartTick"] < row["ReceiptTick"] == row["EndTick"]-30,
+                "Numbered convoy delivery was not settled exactly once")
+        return
+    verify_probe_facts(row, name, Seat=int(method), Bridge=nonnegative_int, Approach=nonnegative_int,
+                       ScoutTick=positive_int, InterruptedTick=positive_int, CounterTick=positive_int,
+                       CarrierTick=positive_int, EscortTick=positive_int, ReceiptTick=positive_int, Load=7,
+                       Rack=nonnegative_int, Delivered=positive_int, RivalDelivered=0, EndTick=positive_int)
+    require(row["Bridge"] != row["Approach"] and
+            row["ScoutTick"] < row["InterruptedTick"] <= row["CounterTick"] <
+                min(row["CarrierTick"], row["EscortTick"]) and
+            max(row["CarrierTick"], row["EscortTick"]) < row["ReceiptTick"] == row["EndTick"]-30 and
+            row["Delivered"] == row["Load"]+row["Rack"], f"Missing paid escorted convoy progression for {name}")
 
 
 def verify_trail_group(observations, selector, predicate):

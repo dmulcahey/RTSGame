@@ -241,6 +241,89 @@ def drill_link_observations(passage, serial=None, *, pause_tick=2):
     ]
 
 
+class SitingEvidence(unittest.TestCase):
+    @staticmethod
+    def controls():
+        yield "PaidDeploymentLots", [
+            (f"FreeSites/PaidDeploymentLots/{width}/{seed}",
+             dict(Seed=seed, Compact=width == "compact", Ids=[21, 22], Pads=[-1, -1],
+                  WorkLeft=[0, 0], Paid=[125, 125], Quote=125))
+            for width, seed in (("wide", 0), ("wide", 68231), ("wide", 905595137),
+                                ("compact", 0), ("compact", 615), ("compact", 119))
+        ], "Paid", [125, 0]
+        yield "AutonomousSites", [
+            (f"FreeSites/AutonomousSites/{width}",
+             dict(Seed=seed, Compact=width == "compact", Dispatch=[10, 12],
+                  Completion=[80, 83], Delivery=[90, 95], Tick=96))
+            for width, seed in (("compact", 615), ("wide", 68231))
+        ], "Delivery", [90, 2701]
+        yield "FreeSupply", [
+            (f"FreeSupply/{seat}", dict(Seat=seat, Primary=21, Backup=22, LocalLoaded=4.5, LocalEmpty=5,
+                                       ControlLoaded=10, ControlEmpty=11, RedirectedLoaded=14,
+                                       Delivered=20, ForeignDelivered=0))
+            for seat in (0, 1)
+        ], "ForeignDelivered", 1
+        yield "FreeCampus", [
+            (f"FreeCampus/{seat}", dict(Seat=seat, Disabled="Disabled", Recovered=True, Rack=30,
+                                       RecoveredRack=30, Held="Moving", Arrived=True, Plant="Isolated",
+                                       PlantHeld=True, PlantDebit=260, PlantQuote=260))
+            for seat in (0, 1)
+        ], "PlantDebit", 0
+        rows = []
+        for seat, quote, rival_quote in ((0, 120, 150), (1, 150, 120)):
+            for mode, multiple in (("single", False), ("multiple", True)):
+                rows.append((f"FreeBankChecks/FieldAndExtras/seat-{seat}/{mode}", dict(
+                    Seat=seat, Quote=quote, Debit=quote * (1 + multiple), FirstOpen=True, ExtraOpen=multiple,
+                    Crossed=multiple, Collapsed=multiple, RepairDebit=quote if multiple else None)))
+            rows.append((f"FreeBankChecks/CompetingLandings/{seat}", dict(
+                Seat=seat, Refusal="NoLane", HeldBuilder=0, HeldDebit=0, RetryDebit=rival_quote,
+                Quote=rival_quote, Opened=True)))
+            rows.append((f"FreeBankChecks/FacilityLanding/{seat}", dict(
+                Seat=seat, HeldTower="NoLane", HeldBridge="Unsafe", Foundation=25, FoundationDebit=120,
+                TowerQuote=120, RefundedBridge=True, Scouted=True, Allowed=False)))
+        yield "FreeBankChecks", rows, "ExtraOpen", True
+
+    def test_siting_binds_distinct_gameplay_and_keeps_paired_controls_coupled(self):
+        from itertools import chain
+
+        timed, coupled = set(), set()
+        for owner, rows, _, _ in self.controls():
+            selector = evidence.SITING_PREFIX + owner
+            with self.subTest(selector=selector):
+                self.assertTrue(evidence.observed_case(selector))
+                result = evidence.verify_observations(selector, rows, dict(CaseId=selector, Passed=True))
+                self.assertEqual(result["observations"], len(rows))
+                self.assertEqual(result["children"], [name for name, _ in rows if name.startswith(
+                    ("FreeBankChecks/CompetingLandings/", "FreeBankChecks/FacilityLanding/"))])
+                spans = evidence.SITING_SPANS[selector]
+                self.assertEqual(tuple(name for _, name in spans), tuple(name for name, _ in rows
+                                                                        if name not in result["children"]))
+                self.assertEqual(len(set(chain.from_iterable(spans.values()))), 6 if owner == "FreeCampus" else len(spans))
+                timed.update(spans)
+                coupled.update(result["children"])
+        self.assertEqual((len(timed), len(coupled)), (16, 4))
+
+    def test_siting_refuses_missing_repeated_or_wrong_typed_results(self):
+        for owner, rows, field, invalid in self.controls():
+            selector = evidence.SITING_PREFIX + owner
+            result = dict(CaseId=selector, Passed=True)
+            name, values = rows[0]
+            adverse = (rows[1:], rows[:1] + rows, rows[::-1],
+                       [(name, dict(values, **{field: invalid})), *rows[1:]])
+            for index, observations in enumerate(adverse):
+                with self.subTest(selector=selector, adverse=index), self.assertRaises(ValueError):
+                    evidence.verify_observations(selector, observations, result)
+            with self.subTest(selector=selector, adverse="identity"), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, rows, dict(result, CaseId=selector+".other"))
+        selector = evidence.SITING_BANK
+        rows = list(self.controls())[-1][1]
+        for index, field, invalid in ((2, "HeldDebit", 1), (3, "HeldBridge", "None"), (7, "Scouted", False)):
+            name, values = rows[index]
+            altered = [*rows[:index], (name, dict(values, **{field: invalid})), *rows[index + 1:]]
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, altered, dict(CaseId=selector, Passed=True))
+
+
 class DrillEvidence(unittest.TestCase):
     def verify(self, selector, rows, **changes):
         self.assertIn(selector, evidence.DRILL_CASES)
@@ -783,6 +866,64 @@ def archive_observations(version=5):
                 Recovered=dict(Complete=True, Segments=1, EndTick=2, EndApplied=3, Applied=3),
                 Replay=archive_replay(2))
     return [("status-pipe", status), ("held-writes", held), ("terminal-seal", terminal), ("publication-loss", loss)]
+
+
+class TrailEvidence(unittest.TestCase):
+    def test_trail_convoy_coupling_and_measured_delivery_use_exact_outcomes(self):
+        selector = evidence.TRAIL_PREFIX + "ConvoyDecision"
+        names = evidence.TRAIL_PROBE_PREDICATES[selector]
+        rows = [
+            dict(Seat=0, Bridge=23, Approach=4, ScoutTick=1161, InterruptedTick=1630, CounterTick=1741,
+                 CarrierTick=3743, EscortTick=3810, ReceiptTick=5449, Load=7, Rack=0,
+                 Delivered=7, RivalDelivered=0, EndTick=5479),
+            dict(Seat=1, Bridge=23, Approach=4, ScoutTick=853, InterruptedTick=1251, CounterTick=1331,
+                 CarrierTick=3280, EscortTick=3346, ReceiptTick=5327, Load=7, Rack=2,
+                 Delivered=9, RivalDelivered=0, EndTick=5357),
+            dict(Seat=1, Depot=22, Lane=0, Cargo=7, Rack=2, Delivered=9, FinalDelivered=9,
+                 RivalDelivered=0, StartTick=0, ReceiptTick=100, EndTick=130),
+        ]
+        result = dict(CaseId=selector, Passed=True, Complete=True, LiveTicks=130,
+                      Spans=[dict(Name=names[-1], LiveTicks=130)])
+        observations = list(zip(names, rows, strict=True))
+        self.assertEqual(evidence.verify_observations(selector, observations, result), {"children": list(names[:2])})
+        for invalid in (observations[::-1], observations[:-1], [observations[0], observations[0], observations[2]],
+                        [*observations[:2], (names[2], dict(rows[2], FinalDelivered=18))],
+                        [(names[0], dict(rows[0], CounterTick=4000)), *observations[1:]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, invalid, result)
+        for invalid in (dict(result, CaseId=evidence.TRAIL_PREFIX+"RecruitmentChecks"),
+                        dict(result, Passed=False), dict(result, LiveTicks=131),
+                        dict(result, Spans=[dict(Name=names[0], LiveTicks=130)])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, observations, invalid)
+        # A complete assertion case may have incomplete timing. It gives
+        # the coupled historical predicates no individual time credit.
+        self.assertEqual(evidence.verify_observations(selector, observations,
+            dict(result, Complete=False, Spans=[])), {"children": list(names[:2])})
+
+    def test_trail_bridge_controls_owe_both_worlds_and_each_original_variant(self):
+        selector = evidence.TRAIL_PREFIX + "BridgePermits"
+        names = evidence.TRAIL_PROBE_PREDICATES[selector]
+        rows = [
+            *(dict(Seat=seat, PrimaryTick=56, ControlTick=56, FirstDifference=-1,
+                    Breached=True, Intact=True, Rounds=0) for seat in (0, 1)),
+            *(dict(Near=near, Cancel=cancel, Limit=1, OldOpen=not cancel, NewOpen=cancel,
+                    OldStock=1000 if cancel else 1000-(150 if near else 120),
+                    NewStock=1000-(120 if near else 150) if cancel else 1000,
+                    PrimaryTick=290, ControlTick=1) for near in (False, True) for cancel in (False, True)),
+            *(dict(Seat=seat, Outer=10, Lower=11, Price=(120, 150)[seat],
+                    BuildTicks=(90, 60)[seat], OccupiedBankStock=1000,
+                    AvailableBankStock=(850, 880)[seat], Restarted=True, Hidden=True) for seat in (0, 1)),
+        ]
+        observations = list(zip(names, rows, strict=True))
+        result = dict(CaseId=selector, Passed=True, Complete=False)
+        self.assertEqual(evidence.verify_observations(selector, observations, result), {"children": list(names)})
+        for index, mutation in ((1, dict(FirstDifference=1)), (2, dict(NewOpen=True)),
+                                (4, dict(OldStock=880)), (7, dict(Hidden=False))):
+            changed = list(observations)
+            changed[index] = names[index], dict(rows[index], **mutation)
+            with self.subTest(index=index, mutation=mutation), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, changed, result)
 
 
 class ArchiveAsyncEvidence(unittest.TestCase):
