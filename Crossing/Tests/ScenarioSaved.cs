@@ -701,6 +701,19 @@ namespace Crossing
                     "A returning worker holds a pickup reservation as another worker accepts Gather",
                     DuelChecks.AtTravelClaim, historyInputs: 1,
                     verifyHistory: (_, cut) => RecordedCut(claim, script, cut)));
+                const string ramp = DuelChecks.RampRecipe;
+                const string detached = "COAST_EXPEDITION.DetachedRamp";
+                recipes.Add(ramp, Define(
+                    () => AuthorRecordedCut<DuelChecks.RampOpening>(ramp, detached,
+                        history => (history.Fork(1, 2), DuelChecks.RampControl)),
+                    "Occupied shore after both players commit and before checking worker and Patrol routes",
+                    DuelChecks.AtRampOpening, historyInputs: 2, verifyHistory: (_, cut) =>
+                    {
+                        RecordedCut(ramp, detached, cut);
+                        if (cut.StartTick != 0 || cut.EndTick != 1 || cut.InputCount != 2 || cut.Staged)
+                            throw new InvalidDataException("Changed ramp opening.");
+                        DuelChecks.VerifyPairedOpeningCommits(cut);
+                    }));
                 recipes.Add("port-inbound-launch", Define(
                     () => AuthorRecordedCut<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
                     "Inbound cargo and paid launch sharing the original berth before deployment",

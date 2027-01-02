@@ -187,24 +187,42 @@ namespace Crossing
         // foundation nor a dry lip alone proves a route for a home crew.
         // Check one real approach per role before spending a full match.
         // Revisit these probes when worker or patrol clearance changes.
-        private static bool ExpeditionAccess(DuelView v,ShoreSite? onlyRamp=null)
+        private static Contact OwnCrew(DuelView v,Hull kind)=>v.Units.First(c=>c.Seat==v.Seat && c.Kind==kind);
+
+        // Found needs a real worker route to a dock work face and a real Patrol
+        // route to a legal boarding lip on the same view. Nearness and ground
+        // separation only order the candidates. Every physically eligible target
+        // is queried before Unreachable; any Incomplete search stays Incomplete.
+        private static (Battlefield.RouteResolution Result,(int X,int Y)? Face,(int X,int Y)? Lip)
+            ExpeditionAccess(DuelView v,Contact hand,Contact guard)
         {
             var map=v.Layout;
-            Contact OwnCrew(Hull kind)=>v.Units.First(c=>c.Seat==v.Seat && c.Kind==kind);
-            var hand=OwnCrew(Hull.Worker);
-            var guard=OwnCrew(Hull.Patrol);
-            bool Walk(Contact crew,(int X,int Y) q)=>RidgeConvoy.Fits(map,crew.Kind,q.X,q.Y) &&
-                Duel.FieldRoute(crew.X,crew.Y,q.X,q.Y,map,crew.Kind)!=null;
-            bool WorkFace(ShoreSite p)
+            static long Near((int X,int Y) a,(int X,int Y) b)=>(long)(a.X-b.X)*(a.X-b.X)+(long)(a.Y-b.Y)*(a.Y-b.Y);
+            Battlefield.RouteResolution Scan(Contact crew,(int X,int Y) near,IEnumerable<(int X,int Y)> targets,
+                out (int X,int Y)? hit)
             {
-                var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
-                return RidgeSiting.WorkFaces(map,lot).Any(q=>Walk(hand,q));
+                hit=null;
+                var result=Battlefield.RouteResolution.Unreachable;
+                foreach(var q in targets.Distinct()
+                    .OrderBy(t=>map.Coast.Disconnected(crew.X,crew.Y,t.X,t.Y)).ThenBy(t=>Near(t,near)))
+                {
+                    if(!RidgeConvoy.Fits(map,crew.Kind,q.X,q.Y)) continue;
+                    var found=RidgeConvoy.PlanLeg(null,map,crew.Kind,crew.X,crew.Y,q.X,q.Y).Resolution;
+                    if(found==Battlefield.RouteResolution.Found)
+                    {
+                        hit=q;
+                        return found;
+                    }
+                    if(found==Battlefield.RouteResolution.Incomplete) result=found;
+                }
+                return result;
             }
-            System.Collections.Generic.IEnumerable<ShoreSite> ramps=onlyRamp.HasValue ? new[]{onlyRamp.Value} : map.Coast.Beaches(guard.X,guard.Y,false);
-            return DockCandidates(v,hand).Any(WorkFace) &&
-                ramps
-                    .OrderBy(p=>Battlefield.Length(p.Landing.X-guard.X,p.Landing.Y-guard.Y))
-                    .Any(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) && Walk(guard,p.Landing));
+            var work=Scan(hand,(hand.X,hand.Y),DockCandidates(v,hand).SelectMany(p=>
+                RidgeSiting.WorkFaces(map,RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading))),out var face);
+            if(face is not { } start) return (work,null,null);
+            var boarding=Scan(guard,start,map.Coast.Beaches(guard.X,guard.Y,false)
+                .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _)).Select(p=>p.Landing),out var lip);
+            return (boarding,face,lip);
         }
 
         internal static IEnumerable<Checks.Family> CoastExpeditionFamilies()
@@ -223,34 +241,69 @@ namespace Crossing
             FerryRecovery(choke,seat);
         }
 
+        internal const string RampRecipe = "coast-ramp-access";
+        internal sealed record RampOpening(int Seed,int Draw);
+        internal static readonly RampOpening RampControl=new(0,22);
+
+        internal static bool AtRampOpening(Duel game,RampOpening inputs)=>
+            inputs==RampControl && game.Tick==1 && game.Participants.Paired &&
+            game.StartDraw==inputs.Draw && !game.Solo && !game.StagedSource &&
+            game.Participants[0].Faction==Side.FarShore && game.Participants[1].Faction==Side.Custodians &&
+            game.AllActiveSeatsReady && game.Config.Equals(RidgeConfig.Standard) &&
+            game.CheckpointSurvey.SameSurvey(RidgeMap.Generate(inputs.Seed,false,game.Config.CoverCount));
+
+        // A public seed alone cannot restore occupied approaches. Keep the
+        // exact two opening commits and recheck all three routes live.
         private static void DetachedRamp()
         {
-            var cfg=RidgeConfig.Standard;
-            // Isolate a detached ramp on a survey with a working departure.
-            // A legal empty lip cannot substitute for the occupied approach.
-            var inland=RidgeMap.Generate(0,false,cfg.CoverCount);
-            var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,inland);
-            Scenario.Order(control,0,Ready);
-            Scenario.Order(control,1,Ready);
-            control.Step();
+            var (control,inputs)=Scenario.Situation.Load<RampOpening>(RampRecipe);
+            int seed=inputs.Seed;
+            var inland=control.CheckpointSurvey;
             bool rejected=false;
+            var unproved=new List<string>();
             for(int seat=0;seat<control.SeatCount && !rejected;seat++)
             {
                 var view=control.View(seat);
-                if(!ExpeditionAccess(view)) continue;
-                var patrol=view.Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
+                var hand=OwnCrew(view,Hull.Worker);
+                var patrol=OwnCrew(view,Hull.Patrol);
                 var map=view.Layout;
+                // The occupied view must first offer a real work face and boarding walk.
+                var (positive,face,boarding)=ExpeditionAccess(view,hand,patrol);
+                if(positive!=Battlefield.RouteResolution.Found || face is not { } work || boarding is not { } connected)
+                {
+                    unproved.Add($"seat {seat} positive {positive}");
+                    continue;
+                }
+                // Then a legal, physically detached lip needs a completed travel rejection.
                 foreach(var p in map.Coast.Beaches(patrol.X,patrol.Y,false))
                 {
                     var lip=p.Landing;
                     if(!RidgeFleet.TryLanding(map,p.X,p.Y,out _) || !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y) ||
                         !map.Coast.Disconnected(patrol.X,patrol.Y,lip.X,lip.Y)) continue;
-                    Require(!ExpeditionAccess(view,p),$"{inland.Code} detached pickup admitted at {lip}");
+                    var negative=RidgeConvoy.PlanLeg(null,map,Hull.Patrol,patrol.X,patrol.Y,lip.X,lip.Y).Resolution;
+                    Require(negative!=Battlefield.RouteResolution.Found,$"{inland.Code} detached pickup admitted at {lip}");
+                    if(negative==Battlefield.RouteResolution.Incomplete)
+                    {
+                        unproved.Add($"seat {seat} detached {lip} incomplete");
+                        continue;
+                    }
+                    Scenario.ObserveOutcome("detached-ramp",new
+                    {
+                        Board=inland.Code,
+                        Survey=inland.SurveyStamp,
+                        Seed=seed,Draw=control.StartDraw,Seat=seat,
+                        Worker=hand.Id,WorkerX=hand.X,WorkerY=hand.Y,
+                        Patrol=patrol.Id,PatrolX=patrol.X,PatrolY=patrol.Y,
+                        FaceX=work.X,FaceY=work.Y,
+                        LipX=connected.X,LipY=connected.Y,
+                        DetachedX=lip.X,DetachedY=lip.Y,
+                        Positive=positive.ToString(),Negative=negative.ToString()
+                    });
                     rejected=true;
                     break;
                 }
             }
-            Require(rejected,$"{inland.Code} missing connected and detached pickup controls");
+            Require(rejected,$"{inland.Code} missing connected and detached pickup controls {string.Join(", ",unproved)}");
         }
 
         // Opt in to the longer opening. No fixture actors, privileged orders,
@@ -267,7 +320,12 @@ namespace Crossing
             var evidence=new[]{new Expedition(),new Expedition()};
             d.Step();
             for(int seat=0;seat<2;seat++)
-                Require(ExpeditionAccess(d.View(seat)),$"{board.Code} seat {seat} lost mainland port or ramp");
+            {
+                var view=d.View(seat);
+                Require(ExpeditionAccess(view,OwnCrew(view,Hull.Worker),OwnCrew(view,Hull.Patrol)).Result==
+                    Battlefield.RouteResolution.Found,
+                    $"{board.Code} seat {seat} lost mainland port or ramp");
+            }
             while(d.Winner<0 && evidence.All(e=>e.Ready || d.Tick<=e.Deadline))
             {
                 for(int seat=0;seat<2;seat++)

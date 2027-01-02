@@ -87,7 +87,7 @@ namespace Crossing
             Require(AtBridgePaidNavigation(game,inputs) && history.StartTick==0 && history.EndTick==inputs.EndTick &&
                 history.InputCount==inputs.Applied && history.Seed==119 && history.Staged && !history.StagedAtStart,
                 "Changed paid navigation history or boundary");
-            VerifyBridgeNavigationReadiness(history);
+            VerifyPairedOpeningCommits(history);
             int gun=21+inputs.Seat,worker=23+inputs.Seat;
             var breach=history.Input(3);
             var withdraw=history.Input(4);
@@ -124,17 +124,17 @@ namespace Crossing
             Require(history.StartTick==0 && history.EndTick==1 && history.InputCount==2 &&
                 history.Seed==905595137 && !history.Staged && game.Tick==1,
                 "Changed detached Patrol navigation history");
-            VerifyBridgeNavigationReadiness(history);
+            VerifyPairedOpeningCommits(history);
         }
 
-        private static void VerifyBridgeNavigationReadiness(RecordedMatch history)
+        internal static void VerifyPairedOpeningCommits(RecordedMatch history)
         {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var input=history.Input(seat);
                 Require(input.Seat==seat && input.Tick==0 && input.Accepted &&
                     input.Origin==InputOrigin.Player && input.Order.Same(Ready),
-                    "Missing original bridge navigation readiness");
+                    "Missing original paired readiness");
             }
         }
 

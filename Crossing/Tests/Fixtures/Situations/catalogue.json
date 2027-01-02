@@ -73,6 +73,9 @@
     "CARGO_PROJECTION.SoloStandingSalvage": [
       "cargo-projection-solo"
     ],
+    "COAST_EXPEDITION.DetachedRamp": [
+      "coast-ramp-access"
+    ],
     "COAST_OPENING.ClosedShortLane": [
       "coast-covered-shoal"
     ],

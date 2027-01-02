@@ -752,6 +752,76 @@ class Dispatch(unittest.TestCase):
             with self.subTest(case=case, bad=bad), self.assertRaises(ValueError):
                 verify(case, bad)
 
+    def test_detached_ramp_uses_route_proof(self):
+        log = self.folder / "detached-ramp.log"
+        selector = "COAST_EXPEDITION.DetachedRamp"
+        facts = {"Board": "FB8F4EE4", "Survey": 12084889038674815081, "Seed": 0, "Draw": 22, "Seat": 0,
+                 "Worker": 5, "WorkerX": 1448816, "WorkerY": -841755, "Patrol": 15, "PatrolX": 1431100,
+                 "PatrolY": -848700, "FaceX": 1495816, "FaceY": -779149, "LipX": 1500352, "LipY": -770685,
+                 "DetachedX": -867366, "DetachedY": -1281007, "Positive": "Found", "Negative": "Unreachable"}
+
+        def verify(rows, prose="", *, source=None, footer=""):
+            self.write_probe(log, selector, rows, prose, source=source)
+            if footer:
+                with log.open("a") as output:
+                    output.write(footer)
+            return checkout.require_case_result(log, selector)
+
+        def assertion_identity():
+            assertions = []
+            evidence, _, _ = checkout.scenario.case_log(log, assertions=assertions)
+            return evidence["pass_lines"], assertions
+
+        ramp = ("detached-ramp", facts)
+        verify((ramp,))
+        expected = assertion_identity()
+        verify((ramp,), "PASS entirely rewritten prose\n", footer="PASS rewritten footer\n")
+        self.assertEqual(assertion_identity(), expected)
+        # Another legal view: different seat, actors and coordinates on a consistent stamp.
+        survey = 0x0123456789ABCDEF
+        verify((("detached-ramp", dict(facts, Board=f"{(survey ^ (survey >> 32)) & 0xffffffff:08X}",
+                                       Survey=survey, Seat=1, Worker=7, Patrol=9, LipX=1,
+                                       LipY=2)),))
+
+        without = {key: value for key, value in facts.items() if key != "Draw"}
+        bad_rows = {
+            "missing": (),
+            "substituted": (("detached-ramps", facts),),
+            "duplicate": (ramp, ramp),
+            "other observation first": (("apron-open-decks", facts), ramp),
+            "missing field": (("detached-ramp", without),),
+            "extra field": (("detached-ramp", dict(facts, Tick=1)),),
+        }
+        for changes in (
+            dict(Negative="Incomplete"), dict(Positive="Incomplete"), dict(Negative="Found"),
+            dict(Positive="Unreachable"), dict(Board="FB8F4EE5"), dict(Survey=12084889038674815080),
+            dict(Survey=str(facts["Survey"])), dict(Survey=0, Board="00000000"), dict(Survey=1 << 64),
+            dict(Seat=True), dict(Seed=False), dict(Draw=True), dict(Worker=True), dict(WorkerX=True),
+            dict(Patrol=1.0), dict(FaceY=-779149.0), dict(Seat=-1), dict(Draw=-1), dict(Worker=0),
+            dict(Patrol=-15), dict(Patrol=5), dict(LipX=1495816, LipY=-779149),
+            dict(DetachedX=1500352, DetachedY=-770685), dict(PatrolX=1448816, PatrolY=-841755),
+            dict(FaceX=1431100, FaceY=-848700),
+            # The tracked public start is seed 0, paired draw 22, on a paired seat.
+            dict(Seed=1), dict(Draw=0), dict(Draw=21), dict(Seat=2),
+        ):
+            bad_rows[repr(changes)] = (("detached-ramp", dict(facts, **changes)),)
+        for name, rows in bad_rows.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                verify(rows, "PASS family execution\n", footer="PASS all requested checks\n")
+        with self.subTest("other source"), self.assertRaises(ValueError):
+            verify((ramp,), source="COAST_EXPEDITION.AutonomousExpedition")
+        # The expectation is the tracked fixture, and its own schema is checked.
+        import feature_evidence
+        self.assertEqual(feature_evidence.detached_ramp_inputs(), dict(Seed=0, Draw=22))
+        for inputs in (dict(Seed=0, Draw=22, Seat=0), dict(Seed=0), [0, 22], dict(Seed=0, Draw=22.0)):
+            with self.subTest(inputs=inputs), self.assertRaises(ValueError), \
+                    patch("feature_evidence.detached_ramp_inputs", return_value=inputs):
+                verify((ramp,))
+        self.assertFalse(feature_evidence.observed_case("COAST_EXPEDITION.AutonomousExpedition"))
+        with self.subTest("other selector"), self.assertRaises(ValueError):
+            feature_evidence.verify_observations(
+                "COAST_EXPEDITION.AutonomousExpedition", [ramp], dict(CaseId=selector, Passed=True))
+
     def check_role_coast_tickets(self, catalogue):
         for provider, owner, count in (("ROLE_SURVEY", "NetworkChecks.RoleSurvey", 482),
                                        ("COAST_OPENING", "DuelChecks.CoastOpening", 16),

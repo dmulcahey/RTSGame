@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "coast-ramp-access",
+  "selector": "COAST_EXPEDITION.DetachedRamp",
+  "seed": null,
+  "through": 1,
+  "applied": 2,
+  "archiveSha256": "C47427C193C90193DFF9615086BDECEBD99D78931888A2BCC47A45612AAF2516"
+}

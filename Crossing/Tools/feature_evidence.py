@@ -174,6 +174,7 @@ OFF_CHART_OPENINGS = {
     "OffChart.Mainland68231.1": (68231, True, 1, False),
     "OffChart.Mainland0.1": (0, True, 1, False),
 }
+DETACHED_RAMP = "COAST_EXPEDITION.DetachedRamp"
 # This regression covers the reopened 68231 wide survey. Each executed draw
 # also reports the live count so a change to the survey cannot go unnoticed.
 ROLE_SURVEY_DRAWS = 240
@@ -450,7 +451,7 @@ def observed_case(selector):
             observed_target_case(selector) or
             selector in DUE_OUTCOME_CASES or selector in ORDER_BATCH_OUTCOME_CASES or
             selector in TRAIL_GROUPS or selector in FLIGHT_CASES or selector in TRAIL_CASES or
-            selector in ROSTER_CASES or selector in SCOUT_CASES or
+            selector in ROSTER_CASES or selector in SCOUT_CASES or selector == DETACHED_RAMP or
             selector.startswith(("COAST_OPENING.", "ROLE_SURVEY.", "OPPOSED_COAST.")))
 
 
@@ -764,6 +765,15 @@ def covered_region_expectations():
         raise ValueError("Missing tracked coastal region expectations") from exc
 
 
+def detached_ramp_inputs():
+    path = (Path(__file__).resolve().parents[1] / "Tests" / "Fixtures" / "Situations"
+            / "coast-ramp-access" / "inputs.json")
+    try:
+        return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    except OSError as exc:
+        raise ValueError("Missing tracked detached ramp inputs") from exc
+
+
 def verify_coast_opening_outcome(observations, selector, error):
     suffix = selector.removeprefix("COAST_OPENING.")
     position = 0
@@ -965,6 +975,20 @@ def verify_coast_opening_outcome(observations, selector, error):
             require(boarding["Paid"] < boarding["Tick"] < delivery["Tick"]
                               and len({boarding["Ferry"], boarding["Passenger"], delivery["Dock"],
                                        delivery["Skimmer"]}) == 4, error)
+    elif selector == DETACHED_RAMP:
+        # The simulator and fixture own the exact actors and coordinates.
+        # Here the one view must join distinct actors, targets and route results
+        # on the tracked public start.
+        start = detached_ramp_inputs()
+        require(type(start) is dict and start.keys() == {"Seed", "Draw"}
+                and nonnegative(start["Seed"]) and nonnegative(start["Draw"]), error)
+        ramp = take("detached-ramp", Seed=start["Seed"], Draw=start["Draw"], Seat=lambda seat: seat in (0, 1)
+                    and type(seat) is int,
+                    Worker=positive, WorkerX=int, WorkerY=int, Patrol=positive, PatrolX=int, PatrolY=int,
+                    FaceX=int, FaceY=int, LipX=int, LipY=int, DetachedX=int, DetachedY=int,
+                    Positive="Found", Negative="Unreachable")
+        points = {(ramp[name + "X"], ramp[name + "Y"]) for name in ("Worker", "Patrol", "Face", "Lip", "Detached")}
+        require(ramp["Worker"] != ramp["Patrol"] and len(points) == 5, error)
     else:
         require(False, error)
 
@@ -1245,7 +1269,7 @@ def survey_identity(facts, selector):
 def verify_role_coast_outcome(observations, selector):
     provider, _, suffix = selector.partition(".")
     error = f"Missing or changed original probe outcomes for {selector}"
-    if provider == "COAST_OPENING":
+    if provider == "COAST_OPENING" or selector == DETACHED_RAMP:
         return verify_coast_opening_outcome(observations, selector, error)
     parts = suffix.split(".")
     method = parts[0]
