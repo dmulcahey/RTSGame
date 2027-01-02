@@ -507,13 +507,56 @@ def verify_denial(selector, observations):
 FRONTIER_PAIR = "FRONTIER.NetworkChecks.Frontier"
 
 
-def verify_frontier_pair(selector, observations):
-    fogged, clear = probe_observations(observations, selector, "frontier/pair-unfunded-fog",
-                                      "frontier/pair-unfunded-clear")
+NATIVE_TRAIL = "TRAIL_HOST.NetworkChecks.LiveCrossings"
+NATIVE_SITING = "SITING_HOST.NetworkChecks.FreeHost"
+
+
+def frontier_pair_names(funded):
+    mode = "funded" if funded else "unfunded"
+    return (f"frontier/pair-{mode}-fog", f"frontier/pair-{mode}-clear")
+
+
+def frontier_pair_arguments(fog, *, funded):
+    fields = dict(Wire=str, Board=str, Survey=positive_int, Fog=fog,
+                  SiteTotal=positive_int, FoundingSites=positive_int, DrySites=positive_int, Seats=list)
+    if funded:
+        fields.update(StartAlloy=500, OuterLimit=2, Permits=list)
+    return fields
+
+
+def verify_funded_permits(selector, state, fog):
+    permits = state["Permits"]
+    require(len(permits) == (2 if fog else 0), "Missing or unexpected funded Frontier permits")
+
+    def pair_of_ids(check):
+        return lambda items: (type(items) is list and len(items) == 2
+                              and all(check(value) for value in items) and items[0] != items[1])
+
+    def zero_pair(items):
+        return type(items) is list and len(items) == 2 and all(type(value) is int and value == 0 for value in items)
+
+    def closed_pair(items):
+        return type(items) is list and len(items) == 2 and all(value is False for value in items)
+
+    used_workers = {row["Worker"] for row in state["Seats"]}
+    for seat, row in enumerate(permits):
+        require(type(row) is dict, "Malformed funded Frontier permit")
+        verify_probe_facts(row, selector, Seat=seat, Spans=pair_of_ids(nonnegative_int),
+                           Builders=pair_of_ids(positive_int), Price=positive_int,
+                           Escrow=positive_int, PeerBuilders=zero_pair, PeerRemaining=zero_pair,
+                           PeerTotals=zero_pair, Refund=positive_int, FinalBuilders=zero_pair,
+                           FinalPaid=zero_pair, Open=closed_pair)
+        require(row["Escrow"] == row["Refund"] == 2 * row["Price"],
+                "Funded Frontier deposits or refunds changed")
+        require(used_workers.isdisjoint(row["Builders"]), "Reused funded Frontier builder")
+        used_workers.update(row["Builders"])
+
+
+def verify_frontier_pair(selector, observations, *, funded=False):
+    fogged, clear = probe_observations(observations, selector, *frontier_pair_names(funded))
     identity = ("Wire", "Board", "Survey", "SiteTotal", "FoundingSites", "DrySites")
     for fog, state in ((True, fogged), (False, clear)):
-        verify_probe_facts(state, selector, Wire=str, Board=str, Survey=positive_int, Fog=fog,
-                           SiteTotal=positive_int, FoundingSites=positive_int, DrySites=positive_int, Seats=list)
+        verify_probe_facts(state, selector, **frontier_pair_arguments(fog, funded=funded))
         total, homes, dry = (state[k] for k in identity[3:])
         require(re.fullmatch(r"[A-Z0-9]{4}", state["Wire"]) and re.fullmatch(r"[0-9A-F]{8}", state["Board"])
                 and state["Survey"] < 1 << 64 and homes < dry < total and len(state["Seats"]) == 2,
@@ -535,8 +578,13 @@ def verify_frontier_pair(selector, observations):
                         and row["ControlSurveyTick"] >= 0 and homes <= row["AssignedNode"] < dry,
                         f"Frontier wet refusal or surveyed assignment changed on seat {seat}")
         require(state["Seats"][0]["Worker"] != state["Seats"][1]["Worker"], "Repeated Frontier worker")
+        if funded:
+            verify_funded_permits(selector, state, fog)
     require(all(fogged[k] == clear[k] for k in identity), "Changed Frontier survey across fog and clear")
     return {"hostPairs": 2, "gatherClaims": 4}
+
+
+
 
 
 ACCESS_CHECKS = {f"REACH.DuelChecks.SurveyAccess.{seed}": seed for seed in range(671, 687)}
@@ -871,7 +919,7 @@ def observed_case(selector):
             (selector.startswith("NORTH_REPORT.") and selector.removeprefix("NORTH_REPORT.") in NORTH_REPORT_CASES) or selector in SIGHT_ROSTER_DIRECT or
             selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
-            selector in (LAND_ADMISSION, FRONTIER_PAIR) or selector in DENIAL_OBSERVATIONS or
+            selector == LAND_ADMISSION or selector in DENIAL_OBSERVATIONS or
             site_trial_deployment(selector) is not None or
             observed_span_case(selector) or selector in STANDING_CASES or selector in ENDINGS_SPANS or
             observed_target_case(selector) or
@@ -1021,8 +1069,6 @@ def verify_observations(selector, observations, result):
         return verify_reach_command(selector, observations, result)
     if deployment := site_trial_deployment(selector):
         return verify_site_trial_draws(selector, deployment, observations)
-    if selector == FRONTIER_PAIR:
-        return verify_frontier_pair(selector, observations)
     if selector in DENIAL_OBSERVATIONS:
         return verify_denial(selector, observations)
     if selector == LAND_ADMISSION:
@@ -2354,9 +2400,39 @@ BROKEN_SUPPLY = "TACTICS.DuelChecks.BrokenSupply"
 OUTPOST_CASE = "OUTPOST.DuelChecks.OutpostChecks"
 SPATIAL_CASE = "SPATIAL_RANGES.SpatialRangeChecks.Run"
 FRONTIER_ROUTES = "FRONTIER.DuelChecks.FrontierRoutes"
+# Ordered logical coverage. The joined construction member independently
+# validates both actual Ridge observations and represents one frozen case.
+NATIVE_NETWORK_CONTROLS = {
+    **{selector: {name: frontier_pair_arguments(fog, funded=funded)
+                  for name, fog in zip(frontier_pair_names(funded), (True, False), strict=True)}
+       for selector, funded in ((FRONTIER_PAIR, False), (NATIVE_TRAIL, True))},
+    NATIVE_SITING: {"native-ridge/joined-paid-construction": {}},
+}
+
+
+def verify_native_network_control(selector, observations, metric):
+    if selector == FRONTIER_PAIR:
+        require(metric and metric.get("CaseId") == selector and metric.get("Passed") is True
+                and metric.get("Complete") is False and metric.get("Reason") == "no-gameplay-boundary"
+                and all(type(metric.get(key)) is int and metric[key] == 0
+                        for key in ("SpanCount", "LiveTicks", "LiveUs")) and not metric.get("Spans"),
+                "Missing Frontier completion or unexpected native timing")
+        claim = verify_frontier_pair(selector, observations)
+    else:
+        require(metric is None, "Unexpected timing for coupled native controls")
+        if selector == NATIVE_TRAIL:
+            claim = verify_frontier_pair(selector, observations, funded=True)
+        else:
+            require(selector == NATIVE_SITING, "Unknown native network control")
+            verify_observations(RIDGE_NETWORK, observations, None)
+            claim = {}
+    return dict(claim, children=list(NATIVE_NETWORK_CONTROLS[selector]))
+
+
 UNTIMED_DIRECT = ("AUDIENCE_PROJECTION.DuelChecks.AudienceProjection", "REPORT_DEMAND.NetworkChecks.ReportDemandChecks",
                   SPATIAL_CASE, "EVENT_BATCH.EventBatchChecks.Run", "ROSTER_SITES.DuelChecks.DeploymentLimits",
-                  "RULE_SITING.DuelChecks.RuleSitingChecks", "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks")
+                  "RULE_SITING.DuelChecks.RuleSitingChecks", "SURVEY_STORAGE.DuelChecks.SurveyStorageChecks",
+                  NATIVE_TRAIL, NATIVE_SITING)
 DIRECT_CONTROLS = {name.partition(".")[0]: name for name in
                    (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE, "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks",
                     "ROSTER_AVAILABILITY.DuelChecks.DeploymentAvailability", *UNTIMED_DIRECT)}
@@ -2508,7 +2584,8 @@ def role_arguments():
                 Child=positive_int, Tick=nonnegative_int)
         for mode, cable in (("field", False), ("cable", True)):
             specialist[f"SpecialistBridge/seat-{seat}/{mode}"] = dict(Seat=seat, Cable=cable, Slot=nonnegative_int,
-                Rig=positive_int, Stock=nonnegative_int, Tick=nonnegative_int)
+                Rig=positive_int, Stock=nonnegative_int, StartTick=nonnegative_int, WarningTick=positive_int,
+                BreachTick=positive_int, WithdrewGun=bool, CasualtyTicks=nonnegative_int, Tick=positive_int)
         patrol[f"HomePatrol/seat-{seat}"] = dict(Seat=seat, Guard=positive_int, Raider=positive_int,
             FastTick=nonnegative_int, LinkedTick=nonnegative_int, SlowTick=nonnegative_int, MissedTick=nonnegative_int)
         reports[f"ForeignOrders/seat-{seat}"] = dict(Seat=seat, Faction=("Custodians", "FarShore")[seat],
@@ -2852,7 +2929,7 @@ def control_members():
     impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
     return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls(),
             **storage_and_report_arguments(),
-            **role_arguments(), **FOCUS_ARGUMENTS, **admin_arguments(), **siting_arguments(), **recording_arguments()}
+            **role_arguments(), **FOCUS_ARGUMENTS, **admin_arguments(), **siting_arguments(), **recording_arguments(), **NATIVE_NETWORK_CONTROLS}
 
 
 CONTROL_MEMBERS = control_members()
@@ -2878,9 +2955,31 @@ CONTROL_COUPLED = {selector: tuple(name for name in members
                    for selector, members in CONTROL_MEMBERS.items()}
 
 
+SPECIALIST_BRIDGES = "RIDGE_ROLES.DuelChecks.SpecialistBridges"
+
+
+def specialist_spans(owners, casualties):
+    # A collapse can include a second, unwithdrawn run from the warning.
+    # Charge its ticks and time to the same original field or cable case.
+    def stages(name):
+        repair = name + "/withdraw-and-repair"
+        if name in casualties:
+            return name, name + "/unwithdrawn-casualty", repair
+        return name, repair
+
+    return {key: stages(name) for key, (name,) in owners.items()}
+
+
 def verify_control_members(selector, observations, metric):
+    if selector in NATIVE_NETWORK_CONTROLS:
+        return verify_native_network_control(selector, observations, metric)
     members = CONTROL_MEMBERS[selector]
     intervals = CONTROL_SPANS[selector]
+    rows = probe_observations(observations, selector, *members)
+    for row, fields in zip(rows, members.values(), strict=True):
+        verify_probe_facts(row, selector, **fields)
+    if selector == SPECIALIST_BRIDGES:
+        intervals = specialist_spans(intervals, {name for name, row in observations if row["WithdrewGun"]})
     # The retained FreightProfiles method is a single live invocation. Its
     # observations and spans are required, but none is an independent ticket.
     names = list(members) if selector == FREIGHT_TICKET else [
@@ -2897,10 +2996,21 @@ def verify_control_members(selector, observations, metric):
         require(metric and metric.get("Passed") is True and metric.get("CaseId") == case and
                 ((metric.get("Complete") is True and [row["Name"] for row in metric["Spans"]] == names)
                  or (case == selector and metric.get("Complete") is False and not metric.get("Spans"))), reason)
-    rows = probe_observations(observations, selector, *members)
-    for row, fields in zip(rows, members.values(), strict=True):
-        verify_probe_facts(row, selector, **fields)
-    if selector == "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks":
+    if selector == SPECIALIST_BRIDGES:
+        expected_ticks = []
+        for row in rows:
+            start, warning, collapse, end = (row[k] for k in ("StartTick", "WarningTick", "BreachTick", "Tick"))
+            require(start < warning < collapse < end and
+                    row["CasualtyTicks"] == (collapse - warning if row["WithdrewGun"] else 0),
+                    "Inconsistent bridge collapse or casualty branch")
+            expected_ticks.append(warning - start)
+            if row["WithdrewGun"]:
+                expected_ticks.append(row["CasualtyTicks"])
+            expected_ticks.append(end - warning)
+        if metric["Complete"] is True:
+            require([span["LiveTicks"] for span in metric["Spans"]] == expected_ticks,
+                    "Wrong tick count at bridge warning, casualty or repair")
+    elif selector == "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks":
         row, = rows
         require(row["Moving"] == row["PerSeat"] * row["Seats"]
                 and row["AcceptedMarches"] == 2 * row["Moving"] <= row["InputCount"]
@@ -4222,8 +4332,6 @@ def verify_direct_outcomes(provider, owners, observations, metric=None):
                                HeldPacket=True, HeldOwnerPacket=True, CurrentPrivate=True, FormerPrivate=False)
             require(second["HeldTick"] == second["CurrentTick"] and
                     second["HeldSighting"] != second["CurrentSighting"], reason)
-    elif provider == "SITING_HOST":
-        verify_observations(RIDGE_NETWORK, outcomes, None)
     elif provider == "SAVE_HOST":
         # Each actual host exit follows its own request and recording policy.
         expected = {

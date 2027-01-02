@@ -514,9 +514,9 @@ internal static partial class NetworkChecks
         // The linked yards can lie far beyond every legal opening district.
         // Pair a blind refusal with the same two expansion orders on an open
         // survey. Neither match can lift fog for the other's crossing orders.
-        FrontierPair(exe,loaded,config,free);
+        FrontierPair(exe,loaded,config,funded:free,checkPermits:free);
         Require(config.TrySet(RidgeConfig.FogIndex,0,out var clear),"Open expansion survey");
-        FrontierPair(exe,loaded,clear,false);
+        FrontierPair(exe,loaded,clear,funded:free,checkPermits:false);
     }
 
     // Select two real survey projects using only this seat's knowledge.
@@ -667,7 +667,7 @@ internal static partial class NetworkChecks
         return decision.Stage;
     }
 
-    private static void FrontierPair(string exe,RidgeMap survey,RidgeConfig config,bool free)
+    private static void FrontierPair(string exe,RidgeMap survey,RidgeConfig config,bool funded,bool checkPermits)
     {
         using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,survey);
         WaitForLobby(host, "Frontier host");
@@ -740,7 +740,8 @@ internal static partial class NetworkChecks
                 Accepted=accepted.ToString(),Work=assigned.State.ToString(),PickupBerth=pickupBerth
             });
         }
-        if(free)
+        var permits=new List<object>(2);
+        if(checkPermits)
         {
             var packetControls=new List<(DuelView View,int Span)>();
             foreach(var pair in new[]{(owner:a,peer:b),(owner:b,peer:a)})
@@ -789,7 +790,10 @@ internal static partial class NetworkChecks
                 // A same-tick peer report can predate the accepted command.
                 Wait(()=>pair.peer.Latest!.Tick>request.Tick,"Hidden landing");
                 var remote=pair.peer.Latest!;
-                foreach(int i in new[]{first.X,angled.X})
+                var booked=request;
+                int[] spans={first.X,angled.X};
+                int[] builders={id,other};
+                foreach(int i in spans)
                 {
                     var hidden=remote.Passages[i];
                     Require(hidden.Builder==0 && hidden.Total==0 && hidden.Left==0 &&
@@ -818,6 +822,18 @@ internal static partial class NetworkChecks
                 request=Refund(first,0,"First refund");
                 Require(Held(request,angled)==(0,0,0),"First refund reopened the cancelled booking");
                 Wait(()=>pair.peer.Latest!.Tick>request.Tick,"order barrier");
+                permits.Add(new
+                {
+                    own.Seat,Spans=spans,Builders=builders,Price=price,
+                    Escrow=own.Stock-booked.Stock+booked.Delivered-own.Delivered,
+                    PeerBuilders=spans.Select(i=>remote.Passages[i].Builder).ToArray(),
+                    PeerRemaining=spans.Select(i=>remote.Passages[i].Left).ToArray(),
+                    PeerTotals=spans.Select(i=>remote.Passages[i].Total).ToArray(),
+                    Refund=request.Stock-booked.Stock-(request.Delivered-booked.Delivered),
+                    FinalBuilders=spans.Select(i=>request.Passages[i].Builder).ToArray(),
+                    FinalPaid=builders.Select(i=>Actor(request,i).PaidAlloy).ToArray(),
+                    Open=spans.Select(i=>request.Layout.Open(i)).ToArray()
+                });
             }
             // Each read uses a captured pre-Stop view. Expensive reconstruction
             // and malformed packet controls need no live host or game clock.
@@ -825,9 +841,8 @@ internal static partial class NetworkChecks
             host.Dispose();
             foreach(var (view,span) in packetControls) CrossingFrames(view,span);
             Console.WriteLine($"PASS {WireLabel} survey {survey.Code} native pair, two private outer coordinates and payments, independent refunds for both seats");
-            return;
         }
-        if(!config.Fog)
+        else if(!config.Fog)
         {
             // These packet checks consume immutable prior reports and do not
             // keep the live authority running while the tests decode them.
@@ -835,14 +850,24 @@ internal static partial class NetworkChecks
             host.Dispose();
             foreach(var view in shoalControls) SurveyedShoal(view);
         }
-        Scenario.ObserveOutcome(config.Fog ? "frontier/pair-unfunded-fog" : "frontier/pair-unfunded-clear",new
-        {
-            Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
-            survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes
-        },casePrefix:"FRONTIER."+nameof(NetworkChecks)+"."+nameof(Frontier));
-        Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
-            (config.Fog ? "both blind claims refused and home berths assigned" :
-                "both wet claims refused and surveyed expansion berths assigned"));
+        if(funded)
+            Scenario.ObserveDirectOutcome("TRAIL_HOST",
+                config.Fog ? "frontier/pair-funded-fog" : "frontier/pair-funded-clear",new
+                {
+                    Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
+                    survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes,
+                    config.StartAlloy,config.OuterLimit,Permits=permits
+                });
+        else
+            Scenario.ObserveOutcome(config.Fog ? "frontier/pair-unfunded-fog" : "frontier/pair-unfunded-clear",new
+            {
+                Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
+                survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes
+            },casePrefix:"FRONTIER."+nameof(NetworkChecks)+"."+nameof(Frontier));
+        if(!checkPermits)
+            Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
+                (config.Fog ? "both blind claims refused and home berths assigned" :
+                    "both wet claims refused and surveyed expansion berths assigned"));
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)

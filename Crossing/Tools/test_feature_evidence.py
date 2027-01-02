@@ -1779,3 +1779,69 @@ class ArchiveAsyncEvidence(unittest.TestCase):
         for label, edited in invalid.items():
             with self.subTest(label=label), self.assertRaises(ValueError):
                 self.direct(edited)
+
+
+class NativeFrontierEvidence(unittest.TestCase):
+    @staticmethod
+    def pair(funded):
+        rows = []
+        for fog in (True, False):
+            seats = [dict(Seat=seat, Worker=seat + 10, ControlNode=5 if fog else 9,
+                          ControlObserved=not fog, ControlRemaining=-1 if fog else 40,
+                          ControlSurveyTick=-1 if fog else 12, Refused="Refused", UnassignedNode=-1,
+                          HomeNode=seat, AssignedNode=seat if fog else seat + 3, Accepted="Accepted",
+                          Work="Gather", PickupBerth=True)
+                     for seat in (0, 1)]
+            facts = dict(Wire="DL46", Board="51B2E7A5", Survey=25, Fog=fog, SiteTotal=10,
+                         FoundingSites=2, DrySites=8, Seats=seats)
+            if funded:
+                permits = [dict(Seat=seat, Spans=[1, 2], Builders=[20 + 2 * seat, 21 + 2 * seat],
+                                Price=20, Escrow=40, PeerBuilders=[0, 0], PeerRemaining=[0, 0],
+                                PeerTotals=[0, 0], Refund=40, FinalBuilders=[0, 0], FinalPaid=[0, 0],
+                                Open=[False, False])
+                           for seat in (0, 1)] if fog else []
+                facts.update(StartAlloy=500, OuterLimit=2, Permits=permits)
+            mode = "funded" if funded else "unfunded"
+            rows.append((f"frontier/pair-{mode}-{'fog' if fog else 'clear'}", facts))
+        return rows
+
+    def test_unfunded_pair_requires_both_seats_arms_and_no_timing(self):
+        owner = "FRONTIER.NetworkChecks.Frontier"
+        metric = dict(CaseId=owner, Passed=True, Complete=False, Reason="no-gameplay-boundary",
+                      SpanCount=0, LiveTicks=0, LiveUs=0)
+        rows = self.pair(funded=False)
+        result = evidence.verify_observations(owner, rows, metric)
+        self.assertEqual(result, dict(hostPairs=2, gatherClaims=4,
+                                      children=["frontier/pair-unfunded-fog", "frontier/pair-unfunded-clear"]))
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+            evidence.verify_observations(owner, rows[:1], metric)
+        with self.assertRaisesRegex(ValueError, "unexpected native timing"):
+            evidence.verify_observations(owner, rows, dict(metric, LiveTicks=1))
+        rows[0][1]["Seats"][1]["AssignedNode"] = 4
+        with self.assertRaisesRegex(ValueError, "hidden prospect or home assignment"):
+            evidence.verify_observations(owner, rows, metric)
+
+    def test_funded_pair_requires_ordered_arms_escrow_privacy_and_refund(self):
+        owner = "NetworkChecks.LiveCrossings"
+        completion = ("case-complete", dict(Owner=owner, Passed=True))
+
+        def verify(rows, metric=None):
+            return evidence.verify_direct_outcomes("TRAIL_HOST", (owner,), [*rows, completion], metric)
+
+        rows = self.pair(funded=True)
+        self.assertEqual(verify(rows), (owner,))
+        for altered in ([], rows[:1], rows[::-1], rows + rows[:1], self.pair(funded=False)):
+            with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+                verify(altered)
+        with self.assertRaisesRegex(ValueError, "Unexpected timing"):
+            verify(rows, {"LiveTicks": 1})
+        for key, value, reason in (("Refund", 39, "deposits or refunds"), ("PeerBuilders", [0, False], "PeerBuilders"),
+                                   ("Spans", [1, 1], "Spans"), ("Open", [False, 0], "Open")):
+            with self.subTest(field=key):
+                altered = self.pair(funded=True)
+                altered[0][1]["Permits"][0][key] = value
+                with self.assertRaisesRegex(ValueError, reason):
+                    verify(altered)
+        rows[1][1]["Permits"] = rows[0][1]["Permits"]
+        with self.assertRaisesRegex(ValueError, "unexpected funded Frontier permits"):
+            verify(rows)

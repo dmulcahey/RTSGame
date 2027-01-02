@@ -381,13 +381,42 @@ class Dispatch(unittest.TestCase):
         names = tuple(f"{predicate}/{phase}-window" for phase in ("first", "second", "restored"))
         active_owners = {("case:public/ACTIVE_SCALE/DuelChecks.ActiveScaleChecks", predicate): names}
         active_live = [span(name, 4, 4000) for name in names]
-        with patch.dict(checkout.CONTROL_SPANS, {active: active_owners}):
-            self.assertEqual(checkout.partition_gameplay_timing(active, active_owners, metric(active, active_live)),
-                             {next(iter(active_owners)): dict(SetupTicks=13, LiveTicks=12, LiveUs=12_000)})
-            for invalid in (span(names[0], 3, 4000), span(names[0], 4, 4000, held=1),
-                            dict(active_live[0], ActorRows=0)):
-                with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
-                    checkout.partition_gameplay_timing(active, active_owners, metric(active, [invalid, *active_live[1:]]))
+        self.assertEqual(checkout.CONTROL_SPANS[active], active_owners)
+        self.assertEqual(checkout.partition_gameplay_timing(active, active_owners, metric(active, active_live)),
+                         {next(iter(active_owners)): dict(SetupTicks=13, LiveTicks=12, LiveUs=12_000)})
+        for invalid in (span(names[0], 3, 4000), span(names[0], 4, 4000, held=1),
+                        dict(active_live[0], ActorRows=0)):
+            with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+                checkout.partition_gameplay_timing(active, active_owners, metric(active, [invalid, *active_live[1:]]))
+
+        from feature_evidence import verify_control_members
+        bridge = "RIDGE_ROLES.DuelChecks.SpecialistBridges"
+        owners = checkout.CONTROL_SPANS[bridge]
+        observations, spans = [], []
+        for seat in range(2):
+            for mode in ("field", "cable"):
+                name = f"SpecialistBridge/seat-{seat}/{mode}"
+                withdraw = seat == 1 and mode == "cable"
+                observations.append((name, dict(Seat=seat, Cable=mode == "cable", Slot=3, Rig=4, Stock=760,
+                                                StartTick=1, WarningTick=11, BreachTick=41, Tick=51,
+                                                WithdrewGun=withdraw, CasualtyTicks=30 if withdraw else 0)))
+                spans.append(span(name, 10, 1000))
+                if withdraw:
+                    spans.append(span(name + "/unwithdrawn-casualty", 30, 3000))
+                spans.append(span(name + "/withdraw-and-repair", 40, 4000))
+        full = metric(bridge, spans)
+        verify_control_members(bridge, observations, full)
+        parts = checkout.partition_gameplay_timing(bridge, owners, full)
+        self.assertEqual([r["LiveTicks"] for r in parts.values()], [50, 50, 50, 80])
+        self.assertEqual([r["LiveUs"] for r in parts.values()], [5000, 5000, 5000, 8000])
+        self.assertEqual(sum(r["SetupTicks"] for r in parts.values()), 13)
+        for invalid in (spans[:-2] + spans[-1:], spans[:-1] + spans[-2:],
+                        spans[:-2] + [dict(spans[-2], LiveTicks=31), spans[-1]]):
+            with self.assertRaises(ValueError):
+                verify_control_members(bridge, observations, metric(bridge, invalid))
+        observations[-1][1]["WithdrewGun"] = False
+        with self.assertRaises(ValueError):
+            verify_control_members(bridge, observations, full)
 
     def test_carrying_preserves_hulls_and_direct_boundaries(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
@@ -543,13 +572,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1285, 39), (emitted, 1315, 4)):
+        for state, exact, unbound in ((original, 1285, 35), (emitted, 1315, 0)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1723, 1142, 581))
+                             (1724, 1142, 582))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 404 if state is emitted else 399)
+            self.assertEqual(report["coupledAssertionBindings"], 409 if state is emitted else 404)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -3120,10 +3149,19 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(leaves["Ridge"]["identity"], "distinct-mode")
         self.assertEqual(leaves["Transport"]["heldOriginalAssertions"], ["OpeningDeadline"])
         self.assertEqual(leaves["Transport"]["hostSessions"], 0)
+        self.assertEqual(leaves["RidgeAdmission"]["identity"], "admission-only")
+        held_admission = "case:public/NETWORK/OpeningAvailability"
+        self.assertEqual(mixed["heldOriginalAdmission"], held_admission)
+        for field, wrong in (("owner", "NetworkChecks.RidgeAdmission"), ("admission", "ordinary")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "held focused opening admission"):
+                damaged = deepcopy(coverage)
+                damaged["routes"][held_admission][field] = wrong
+                checkout.bind_original_roots(damaged, catalogue)
         crossing = leaves["LiveCrossings"]
         self.assertEqual(crossing["identity"], "unproved-input-or-outcome")
         self.assertEqual(crossing["counterpart"], "case:public/TRAIL_HOST/NetworkChecks.LiveCrossings")
-        self.assertEqual(crossing["unboundOriginalCases"], ["frontier/pair-funded-clear"])
+        self.assertEqual(crossing["counterpartCases"], ["frontier/pair-funded-fog", "frontier/pair-funded-clear"])
+        self.assertEqual(crossing["identity"], "unproved-input-or-outcome")
         self.assertEqual(crossing["hostSessions"], 2)
         for mode in ("missing-compiled-case", "wrong-counterpart"):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "original focused network family|held network counterpart"):

@@ -53,7 +53,8 @@ namespace Crossing
             int surveyX=shoeX+sign*survey.Scale.Service(Hull.Thimble);
             var order=RidgeBridgePermit.Place(survey,rig,slot,y,y);
             string predicate=$"SpecialistBridge/seat-{seat}/{(cable ? "cable" : "field")}";
-            using var gameplay=Scenario.TimedGameplay(d,predicate);
+            int began=d.Tick;
+            var gameplay=Scenario.TimedGameplay(d,predicate);
             VerifyAnchorOrder(survey,rig,slot,y,y);
             CheckPermit(d,seat,order,false);
             if (cable)
@@ -229,21 +230,24 @@ namespace Crossing
             int breachDeadline=d.Tick+30*Duel.Rate;
             Until(d,breachDeadline-d.Tick,()=>d.View(seat).Passages[slot].Warning>0,
                 "Specialist did not trigger a collapse warning");
+            int warningTick=d.Tick,casualtyTicks=0;
+            gameplay.Dispose();
             var exposed=Actor(d,seat,gun);
             bool withdrawGun=ground.OnFailedSection(slot,exposed.X,exposed.Y);
             if(withdrawGun)
             {
                 // Retain the casualty on the unchanged warning cut. The
                 // successful repair arm stages withdrawal after real fire.
-                using(Scenario.TimingVerification())
+                var unwithdrawn=d.CaptureCheckpoint().Restore();
+                unwithdrawn.RestoreKnowledge(d.CaptureKnowledge());
+                Scenario.Staged(unwithdrawn);
+                using(Scenario.TimedGameplay(unwithdrawn,predicate+"/unwithdrawn-casualty"))
                 {
-                    var unwithdrawn=d.CaptureCheckpoint().Restore();
-                    unwithdrawn.RestoreKnowledge(d.CaptureKnowledge());
-                    Scenario.Staged(unwithdrawn);
                     Until(unwithdrawn,breachDeadline-unwithdrawn.Tick,
                         ()=>!unwithdrawn.View(seat).Layout.Open(slot),"Unwithdrawn breach did not collapse");
                     Require(unwithdrawn.View(seat).ReportedContact(gun)==null,
                         "Heavy survived the unsupported deck section");
+                    casualtyTicks=unwithdrawn.Tick-warningTick;
                 }
                 d.StageReach(gun,Park(gun));
             }
@@ -254,6 +258,7 @@ namespace Crossing
                 withdrawSpotter=ground.OnFailedSection(slot,eye.X,eye.Y);
                 if(withdrawSpotter) d.StageReach(spotter,Park(spotter));
             }
+            using var completion=Scenario.TimedGameplay(d,predicate+"/withdraw-and-repair");
             Until(d,breachDeadline-d.Tick,()=>!d.View(seat).Layout.Open(slot),"Specialist did not breach");
             var breach=ShelterPacket(d,seat);
             Require(!breach.Layout.Open(slot) && breach.Layout.Cable(slot)==cable && breach.Layout.SpanY(slot)==y,
@@ -268,7 +273,9 @@ namespace Crossing
             var fixedDeck=ShelterPacket(d,seat);
             Require(fixedDeck.Stock==opening.Stock-2*cost && fixedDeck.Layout.Cable(slot)==cable &&
                 fixedDeck.Layout.SpanY(slot)==y,"Repair changed alignment, rating or price");
-            Scenario.ObserveOutcome(predicate,new { Seat=seat, Cable=cable, Slot=slot, Rig=rig, Stock=fixedDeck.Stock, d.Tick },
+            Scenario.ObserveOutcome(predicate,new { Seat=seat, Cable=cable, Slot=slot, Rig=rig, Stock=fixedDeck.Stock,
+                StartTick=began, WarningTick=warningTick, BreachTick=breach.Tick,
+                WithdrewGun=withdrawGun, CasualtyTicks=casualtyTicks, d.Tick },
                 "RIDGE_ROLES.DuelChecks.SpecialistBridges");
         }
     }

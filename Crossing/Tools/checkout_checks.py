@@ -31,6 +31,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               NORTH_REPORT_OWNER, NORTH_REPORT_CASES, NORTH_REPORT_ORDERS, MIXED_PUBLICATIONS,
                               MIXED_ENGINE_CONTROLS, MIXED_SCENARIO_CONTROLS,
                               CONTROL_MEMBERS, CONTROL_COUPLED, CONTROL_ROOTS, CONTROL_SPANS, DIRECT_CONTROLS,
+                              SPECIALIST_BRIDGES, specialist_spans,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
@@ -882,7 +883,7 @@ def reviewed_gameplay(catalogue, admissions):
                                      "ShelterChecks/", "EscortChecks/", "GridChecks/", "SpacingChecks/")) or
                     name in ("ConcurrentLiftRestoreCheck", "PatrolWatch", "two-seat-controller-restore",
                              "ReplayWatchCues", "recorded-fresh-held-ai-341") or name.startswith(("FreightProfiles/", "observer-parity/")))
-            control_classes[identity] = eligible if live else short
+            control_classes[identity] = eligible if live or selector == DIRECT_CONTROLS.get("SITING_HOST") else short
         expected.extend((root, name, selector) for _, name in CONTROL_SPANS[selector])
     original = {(root, name): kind for root, name, kind in additional if (root, name) in control_classes}
     workspace.require(original == control_classes, "Missing or reclassified original control predicate")
@@ -1357,9 +1358,24 @@ def bind_original_roots(coverage, catalogue):
                 # Focus no longer executes the original packet deadline
                 # assertion. The preserved official Transport branch still does.
                 leaves["Transport"]["heldOriginalAssertions"] = ["OpeningDeadline"]
+                # Both frozen entries included OpeningAvailability. Its
+                # authenticated positive view stays at tick zero, so the held
+                # owner owes the control without adding a gameplay case.
+                admission = f"{prefix}NETWORK/OpeningAvailability"
+                held_route = routes.get(admission, {})
+                workspace.require(admission in catalogue["originalManagedAdmissions"]["official-aggregate-held"]
+                                  and held_route.get("admission") == "official-aggregate-held"
+                                  and held_route.get("owner") == "NetworkChecks.OpeningAvailability"
+                                  and sources.get(admission) == sources[root],
+                                  "Missing or substituted held focused opening admission")
+                workspace.require(leaves["RidgeAdmission"]["hostSessions"] == 0,
+                                  "Changed focused Ridge admission control")
+                leaves["RidgeAdmission"]["identity"] = "admission-only"
+                row["heldOriginalAdmission"] = admission
                 # Both original LiveCrossings branches retain the raised
                 # funding, including the fog-off branch without permit work.
-                leaves["LiveCrossings"]["unboundOriginalCases"] = ["frontier/pair-funded-clear"]
+                leaves["LiveCrossings"]["counterpartCases"] = list(
+                    CONTROL_MEMBERS[DIRECT_CONTROLS["TRAIL_HOST"]])
                 row["compiledLeaves"] = leaves
             elif root == HISTORY_HOST_ROOT:
                 # The native reader checks valid and corrupted histories.
@@ -2215,6 +2231,10 @@ def partition_gameplay_timing(selector, owners, row):
     spans = row.get("Spans", ())
     # The delivery loading span belongs to the retained-dock leaf, with
     # the lost-dock control executed between those two stages.
+    original = owners
+    if selector == SPECIALIST_BRIDGES:
+        owners = specialist_spans(owners, {s["Name"].removesuffix("/unwithdrawn-casualty")
+                                            for s in spans if s["Name"].endswith("/unwithdrawn-casualty")})
     assigned = [name for names in owners.values() for name in names]
     expected = ENDINGS_SPANS.get(selector, assigned)
     workspace.require(len(assigned) == len(expected) == len(set(assigned)) and set(assigned) == set(expected)
@@ -2222,7 +2242,7 @@ def partition_gameplay_timing(selector, owners, row):
                       and all(sum(s[k] for s in spans) == row[k] for k in scenario.SPAN_TOTALS),
                       f"Missing, reordered or inconsistent gameplay spans for {selector}")
     by_name = {span["Name"]: span for span in spans}
-    verify_partition_transitions(selector, owners, by_name)
+    verify_partition_transitions(selector, original, by_name)
     parts = {}
     for i, (key, names) in enumerate(owners.items()):
         # Count commissioning only once across both doctrine branches.
@@ -2647,11 +2667,20 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
         log = Path(row["evidence"])
         workspace.require(log.is_relative_to(folder), f"Foreign direct invocation for {provider}")
         claims = {}
-        evidence, errors, _ = scenario.case_log(log, claims=claims)
+        native_count = {"TRAIL_HOST": 2, "SITING_HOST": 3}.get(provider)
+        hosts = [] if native_count is not None else None
+        evidence, errors, _ = scenario.case_log(log, claims=claims, hosts=hosts)
         workspace.require(claims == {provider: tuple(owners)} and row.get("status") == 0
                           and evidence["log"] == row.get("log")
                           and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
                           f"Missing or changed direct result for {provider}")
+        if hosts is not None:
+            scenario.verify_host_evidence(log.parent, hosts)
+            workspace.require(catalogue["inventory"][provider]["provider"] == "native"
+                              and len(hosts) == native_count and all(
+                                  Path(scenario.HOST_DECLARATION.fullmatch(line)[1]).parent.name == "completed"
+                                  for line in hosts),
+                              f"Missing or unexpected completed histories for {provider}")
         if managed_execution is not None:
             managed_execution[provider] = dict(workerWidthLimit=1, cases={
                 f"{provider}.{name}": dict(status="passed", resourceClass=catalogue["inventory"][provider]["provider"],
