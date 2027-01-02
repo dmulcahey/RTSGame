@@ -142,6 +142,53 @@ class Dispatch(unittest.TestCase):
             markers.append(f"FAMILY {selector} {'passed' if passed else 'failed'} elapsed_us={timing['WallUs']}")
         log.write_text(prose + "\n".join(markers) + "\n")
 
+    def test_direct_control_timing_binds_returned_owner_to_its_exact_selector(self):
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        _, _, _, reviewed = checkout.inventory(catalogue, catalogue["inventory"])
+        provider = "ACTIVE_SCALE"
+        owner = "DuelChecks.ActiveScaleChecks"
+        selector = f"{provider}.{owner}"
+        predicate = "full-ordered-movement-and-resume"
+        original, = [case for case in reviewed["caseBindings"] if case["selector"] == selector]
+        review = dict(caseBindings=[original], allDueResolved=False)
+        log = self.folder / "active-scale.log"
+        facts = dict(PerSeat=12, Seats=2, Moving=24, AcceptedMarches=48, StartTick=0,
+                     Window=4, EndTick=8, RestoredTick=8, InputCount=48, Staged=True)
+
+        def join(case_id, returned_owner=owner):
+            spans = [dict(Name=f"{predicate}/{phase}-window", LiveTicks=4, LiveUs=16_000,
+                          HeldSteps=0, ActorRows=96, AcceptedOrders=24 if phase != "restored" else 0,
+                          RejectedOrders=0) for phase in ("first", "second", "restored")]
+            timing = dict(Schema=2, CaseId=case_id, Passed=True, Complete=True, Reason=None, SpanCount=3,
+                          WallUs=48_000, SetupTicks=0, SetupUs=0, VerifyUs=0,
+                          **{key: sum(span[key] for span in spans) for key in checkout.scenario.SPAN_TOTALS})
+            observations = [(predicate, facts), ("case-complete", dict(Owner=returned_owner, Passed=True))]
+            rows = [("SCENARIO_OBSERVATION", dict(Schema=1, CaseId=provider, Name=name, Facts=fields))
+                    for name, fields in observations]
+            rows.append(("SCENARIO_TIMING", timing))
+            rows.extend(("SCENARIO_SPAN", dict(Schema=1, CaseId=case_id, **span)) for span in spans)
+            log.write_text("".join(f"{marker} {json.dumps(row)}\n" for marker, row in rows))
+            results = {provider: dict(status=0, evidence=str(log), log=workspace.sha(log))}
+            execution = {}
+            checkout.verify_non_suite(self.folder, results, {}, {}, catalogue,
+                                      managed_execution=execution, reviewed=review)
+            return execution
+
+        execution = join(provider)
+        metric = execution[provider]["cases"][selector]["timing"]
+        self.assertEqual(metric["CaseId"], selector)
+        self.assertEqual(checkout.scenario.case_log(log)[0]["caseMetrics"][0]["CaseId"], provider)
+        self.assertEqual(review["timingCoverage"]["atOrAboveThreshold"], 1)
+        metric["CaseId"] = f"{provider}.Substituted"
+        checkout.account_gameplay_timing(review, execution)
+        self.assertEqual(original["timing"]["disposition"], "unmatched-timing")
+        self.assertEqual(review["timingCoverage"]["atOrAboveThreshold"], 0)
+        for forged in ("WORLD_PUBLICATION", selector):
+            with self.subTest(case_id=forged), self.assertRaisesRegex(ValueError, "substituted control timing"):
+                join(forged)
+        with self.assertRaisesRegex(ValueError, "Invalid Owner observation"):
+            join(provider, "DuelChecks.Unrelated")
+
     def test_sighting_and_roster_direct_tickets_require_exact_typed_evidence(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         admissions = {route[0]: route[4] for route in catalogue["managedRoutes"]}
@@ -314,19 +361,26 @@ class Dispatch(unittest.TestCase):
         self.assertEqual([totals[k] for k in ("eligibleCases", "covered", "reused", "atOrAboveThreshold",
                                              "shortDirectCases", "shortDirectCovered",
                                              "shortDirectAtOrAboveThreshold", "allAtOrAboveThreshold")],
-                         [3, 2, 1, 1, 1, 1, 1, 2])
+                         [3, 2, 1, 1, 1, 1, 1, 1])
         self.assertEqual([totals[k] for k in ("setupTicks", "liveTicks", "liveUs")], [6, 48, 200_001])
         self.assertIsNone(totals["strictMajorityVerified"])
         review.update(allDueResolved=True, allDue=4)
         self.assertIs(report()["strictMajorityVerified"], False)
         outcomes["ROUTE.Return"] = verified("Return")
+        self.assertIs(report()["strictMajorityVerified"], False)
+        outcomes["ROUTE.Haul"] = verified("Haul")
         self.assertIs(report()["strictMajorityVerified"], True)
         for changes in (dict(Complete=False, Reason="unfinished"), dict(CaseId="ROUTE.Other"), dict(Passed=False),
                         dict(LiveUs=0), dict(LiveTicks=True), dict(SetupTicks=-1), dict(LiveTicks=0)):
             with self.subTest(changes=changes):
                 outcomes["ROUTE.Turn"] = verified("Turn", **changes)
+                self.assertEqual(report()["shortDirectAtOrAboveThreshold"], 0)
+                self.assertIs(report()["strictMajorityVerified"], True)
+                outcomes["ROUTE.Haul"] = verified("Haul", **changes)
                 self.assertIs(report()["strictMajorityVerified"], False)
+                outcomes["ROUTE.Haul"] = verified("Haul")
         outcomes["ROUTE.Turn"] = verified("Turn")
+        outcomes["ROUTE.Haul"] = verified("Haul")
         cases[2]["selector"] = "ROUTE.Pickup"
         self.assertEqual(report()["allAtOrAboveThreshold"], 1)
         outcomes.clear()
@@ -337,6 +391,102 @@ class Dispatch(unittest.TestCase):
         cases[2]["predicate"] = "Pickup"
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             report()
+
+    def test_frozen_managed_gameplay_can_earn_each_independent_clock_once(self):
+        catalogue = checkout.record(checkout.ROOT / checkout.CATALOGUE)
+        _, _, _, reviewed = checkout.inventory(catalogue, catalogue["inventory"])
+        cases = reviewed["caseBindings"]
+        eligible = [case for case in cases if case["classification"] == "eligible-candidate"]
+        self.assertEqual((len(cases), len(eligible)), (1724, 1142))
+
+        # Synthetic clock values exercise attribution only. The targeted
+        # owner tests independently exercise gameplay transition constraints.
+        dispatch, clocks, groups = {}, set(), {}
+
+        def add(selector, spans=()):
+            row = dict(CaseId=selector, Complete=True, Passed=True,
+                       SetupTicks=0, LiveTicks=24, LiveUs=100_000)
+            if spans:
+                rows = [dict(Name=name, LiveTicks=24, LiveUs=100_000, HeldSteps=0,
+                             ActorRows=48, AcceptedOrders=1, RejectedOrders=0) for name in spans]
+                row.update(SpanCount=len(rows), Spans=rows,
+                           **{key: sum(span[key] for span in rows) for key in checkout.scenario.SPAN_TOTALS})
+            cases_by_selector = dispatch.setdefault(selector.split(".", 1)[0], dict(cases={}))["cases"]
+            self.assertNotIn(selector, cases_by_selector)
+            result = dict(status="passed", timing=row)
+            cases_by_selector[selector] = result
+            return result
+
+        for case in eligible:
+            key = case["root"], case["predicate"]
+            if "assertedWith" in case or key in checkout.STANDING_DIRECT:
+                continue
+            clocks.add(key)
+            if "selectors" in case:
+                for selector in case["selectors"]:
+                    add(selector)
+            elif (selector := case["selector"]) is None:
+                self.fail(f"Missing independent clock for {key}")
+            elif owners := checkout.shared_span_owners(selector):
+                groups[selector] = owners
+            else:
+                add(selector)
+        for selector, owners in groups.items():
+            if selector == checkout.SPECIALIST_BRIDGES:
+                owners = checkout.specialist_spans(owners, set())
+            ordered = checkout.ENDINGS_SPANS.get(selector, [name for spans in owners.values() for name in spans])
+            add(selector, ordered)
+        for case in cases:
+            ticket = case.get("assertedWith")
+            children = checkout.COUPLED_PROBES.get(case["root"], {}).get(ticket)
+            if children:
+                outcome = dispatch.get(ticket.split(".", 1)[0], {}).get("cases", {}).get(ticket)
+                if outcome:
+                    outcome["verifiedChildren"] = list(children)
+
+        short = "BOARD_LIBRARY.carrying.ward-unsupported"
+        self.assertTrue(any(case["selector"] == short and case["classification"] == "short-direct"
+                            for case in cases))
+        add(short)
+
+        def earned():
+            checkout.account_gameplay_timing(reviewed, dispatch)
+            return {(case["root"], case["predicate"]) for case in eligible
+                    if case["timing"]["disposition"] == "at-or-above-threshold"}
+
+        # Keep the real partition reader, exact ordered names, totals, ownership,
+        # eligibility and timing checks. Abstract only the gameplay-specific values.
+        with patch.object(checkout, "verify_partition_transitions"):
+            self.assertEqual(len(clocks), 960)
+            totals = reviewed["timingCoverage"]
+            self.assertEqual(totals["executionScope"], "ordinary")
+            self.assertEqual(totals["opening"]["standardEconomy"], "official-held")
+            self.assertEqual(totals["nonSuite"]["held"], 10)
+            self.assertEqual(totals["timingRoutes"], dict(individual=705, ownedSpans=253, bundles=2))
+            self.assertEqual((totals["allDue"], totals["strictMajorityRequired"],
+                              totals["independentlyAttributable"]), (1788, 895, len(clocks)))
+            self.assertEqual(earned(), clocks)
+            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 960)
+            self.assertEqual(reviewed["timingCoverage"]["shortDirectAtOrAboveThreshold"], 1)
+
+            role = dispatch["ROLE_SURVEY"]["cases"]
+            withheld = sorted(selector for selector in role if selector.startswith("ROLE_SURVEY.Open."))[:66]
+            self.assertEqual(len(withheld), 66)
+            for selector in withheld:
+                role[selector]["status"] = "reused"
+            self.assertEqual(len(earned()), 894)
+            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 894)
+            self.assertIs(reviewed["timingCoverage"]["strictMajorityVerified"], False)
+            self.assertEqual(reviewed["timingCoverage"]["reused"], 66)
+            role[withheld[0]]["status"] = "passed"
+            self.assertEqual(len(earned()), 895)
+            self.assertEqual(reviewed["timingCoverage"]["atOrAboveThreshold"], 895)
+            self.assertIs(reviewed["timingCoverage"]["strictMajorityVerified"], True)
+
+            broken = dispatch["TACTICS"]["cases"]["TACTICS.DuelChecks.BrokenSupply"]["timing"]
+            broken["Spans"].pop()
+            with self.assertRaisesRegex(ValueError, "gameplay spans"):
+                earned()
 
     def test_registered_control_spans_earn_only_their_own_verified_time(self):
         selector = "TACTICS.DuelChecks.BrokenSupply"
@@ -1972,7 +2122,7 @@ class Dispatch(unittest.TestCase):
                 transition = (1, 0, 1) if name.endswith("-1-player") else (1, 1, 0)
             parts.append(span(name, 1000 if index else 500_000, *transition))
         totals = measured(group, parts)
-        self.assertEqual((totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (42, 41))
+        self.assertEqual((totals["shortDirectCovered"], totals["shortDirectAtOrAboveThreshold"], totals["allAtOrAboveThreshold"]), (42, 41, 0))
         self.assertEqual(measured(group, parts, "reused")["shortDirectCovered"], 0)
         self.assertEqual(measured(group, parts, omit=True)["shortDirectCovered"], 0)
         self.assertEqual(measured(group, [])["shortDirectCovered"], 0)
@@ -2186,7 +2336,7 @@ class Dispatch(unittest.TestCase):
 
         timing, totals = report(dict(reversed(tuple(outcomes.items()))))
         self.assertEqual(timing, dict(disposition="at-or-above-threshold", setupTicks=10, liveTicks=6, liveUs=25_000))
-        self.assertEqual((totals["shortDirectCovered"], totals["allAtOrAboveThreshold"]), (1, 1))
+        self.assertEqual((totals["shortDirectCovered"], totals["shortDirectAtOrAboveThreshold"], totals["allAtOrAboveThreshold"]), (1, 1, 0))
         for fault, disposition in (("missing", "no-current-evidence"), ("reused", "reused"),
                                    ("swapped", "unmatched-timing"), ("fake-ticks", "invalid-timing"),
                                    ("slow", "below-threshold")):
@@ -3303,7 +3453,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(sum(row["classification"] == "counterpart" for row in roots.values()), 21)
         self.assertEqual(sum(row["classification"] == "direct-verifier" for row in roots.values()), 8)
         self.assertEqual(sum(row["classification"] == "real-service" for row in roots.values()), 8)
-        self.assertEqual(sum(len(row.get("knownGameplayCases", ())) for row in roots.values()), 16)
+        self.assertEqual(sum(len(row.get("knownGameplayCases", ())) for row in roots.values()), 61)
         history = roots[checkout.HISTORY_HOST_ROOT]
         self.assertEqual(history["gameplayScope"], "replay-and-source-reconciliation")
         self.assertEqual(history["sourceCounterpart"], [checkout.ACTIVE_ROSTER_ROOT, "packed-eight-seat-crossfire"])
@@ -3369,8 +3519,8 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(history["currentSourceIdentity"], expected)
                 self.assertEqual(history["originalSourceIdentity"], "independently-generated-unproved")
                 self.assertEqual("currentInputFiles" in history, mode == "exact-seal")
-        self.assertEqual(review["timingCoverage"]["nativeClock"], dict(due=16, atOrAboveThreshold=0))
-        self.assertIsNone(review["timingCoverage"]["allDue"])
+        self.assertEqual(review["timingCoverage"]["serviceCases"], dict(due=61, atOrAboveThreshold=0))
+        self.assertEqual(review["timingCoverage"]["allDue"], 1788)
         for state in ("held", "reused", "passed"):
             with self.subTest(native_execution=state):
                 mixed["execution"] = state
@@ -3380,7 +3530,7 @@ class Dispatch(unittest.TestCase):
                                                         Passed=True, Complete=True, SetupTicks=0, LiveTicks=30, LiveUs=1))
                 checkout.account_gameplay_timing(review, {"RIDGE_FOCUS": {"cases": {
                     "RIDGE_FOCUS.NetworkChecks.Run": result}}})
-                self.assertEqual(review["timingCoverage"]["nativeClock"], dict(due=16, atOrAboveThreshold=0))
+                self.assertEqual(review["timingCoverage"]["serviceCases"], dict(due=61, atOrAboveThreshold=0))
                 self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 0)
         for mutation in ("drop", "alias", "duplicate"):
             damaged = deepcopy(review)
@@ -3396,9 +3546,26 @@ class Dispatch(unittest.TestCase):
                 checkout.account_gameplay_timing(damaged, {})
         self.assertEqual(roots["case:public/WATCH_READBACK/WatchReadbackChecks.Run"]["gameplayScope"],
                          "technical-control")
-        self.assertEqual(coverage["unresolvedGameplayProvenance"], [checkout.HISTORY_HOST_ROOT, checkout.FOCUS_NETWORK_ROOT])
+        self.assertEqual(coverage["unresolvedGameplayProvenance"], [])
+        damaged = deepcopy(review)
+        damaged["dispatchCoverage"]["unresolvedGameplayProvenance"].append(checkout.HISTORY_HOST_ROOT)
         with self.assertRaisesRegex(ValueError, "Unresolved original gameplay provenance"):
-            checkout.account_gameplay_timing(dict(review, allDueResolved=True, allDue=len(review["caseBindings"])+29), {})
+            checkout.account_gameplay_timing(damaged, {})
+        with self.assertRaisesRegex(ValueError, "denominator"):
+            checkout.account_gameplay_timing(dict(review, ordinaryDue=1787), {})
+        with self.assertRaisesRegex(ValueError, "mixed ordinary"):
+            checkout.account_gameplay_timing(dict(review, allDueResolved=True, allDue=1788), {})
+        for fault in ("drop", "duplicate", "substitute"):
+            changed = deepcopy(catalogue)
+            rows = changed["originalServiceGames"]["groups"]
+            if fault == "drop":
+                rows.pop()
+            elif fault == "duplicate":
+                rows[1][-1][0] = rows[0][-1][0]
+            else:
+                rows[-1][1] = rows[0][1]
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "service"):
+                checkout.inventory(changed, changed["inventory"])
         pipe = "case:public/DRILL/CheckPipeBoundary"
         self.assertEqual(roots[pipe]["classification"], "pipe-control")
         self.assertEqual(roots[pipe]["selectors"], ["DRILL.CheckPipeBoundary"])

@@ -186,6 +186,12 @@ def inventory(catalogue, providers):
     gameplay["openingCoverage"] = opening_inventory(catalogue, official)
     gameplay["nonSuiteCases"] = non_suite_gameplay_cases()
     bind_original_roots(gameplay["dispatchCoverage"], catalogue)
+    # Freeze the requested ordinary scope before dispatch. Official openings
+    # and long services remain inventoried under their own commission.
+    ordinary = sum(c["gameplayDue"] and c["admission"] == "ordinary" for c in gameplay["nonSuiteCases"])
+    services = sum(len(row.get("knownGameplayCases", ())) for row in
+                   gameplay["dispatchCoverage"]["originalRootDispositions"].values())
+    gameplay["ordinaryDue"] = len(gameplay["caseBindings"]) + ordinary + services
     account_gameplay_timing(gameplay, {})
     return selected, held, blocked, gameplay
 
@@ -1302,12 +1308,32 @@ ROOT_CLOCK_CASES = {
     "ESTUARY_HOST/NetworkChecks.CoastHost": ("TransitSolo", "DockOrders/wide", "DockOrders/compact"),
     "ROLE_HOST/NetworkChecks.RoleHost": ("RoleOrders/open", "RoleOrders/fog"),
     "SAVE_HOST/SaveHostChecks.Run": ("SavedSolo", "SavedPractice", "SavedVolley"),
-    # RIDGE_FOCUS uses the original NETWORK families, but forces the
-    # non-siege Ridge arm. These five live scenarios are distinct. The other
-    # families still owe leaf scope and counterpart identity where applicable.
-    "RIDGE_FOCUS/NetworkChecks.Run": ("PresetLimits", "Ridge/no-siege", "RidgeRematch", "FirstAdmission",
-                                    "StalledReader"),
 }
+
+
+def service_games(catalogue, coverage):
+    # Count original independent worlds, even when two entrypoints now read
+    # the same recipe. A recipe cannot prove equal private opening bytes.
+    evidence = catalogue["originalServiceGames"]
+    groups = {FOCUS_NETWORK_ROOT: {}, HISTORY_HOST_ROOT: {}}
+    workspace.require(re.fullmatch(r"[0-9a-f]{40}", evidence["source"]), "Missing service source revision")
+    for root, selector, source, names in evidence["groups"]:
+        workspace.require(root in groups and selector in root_selectors(coverage, root)
+                          and re.fullmatch(r"Crossing/Tests/\w+\.cs:\d+(?:,\d+)*", source)
+                          and isinstance(names, list) and names and all(type(n) is str and n for n in names),
+                          "Missing or substituted original service case")
+        groups[root].setdefault(selector, []).extend(names)
+    focus = groups[FOCUS_NETWORK_ROOT]
+    expected = {s.rsplit(".", 1)[-1]: n for s, n in scenario.focused_sessions(catalogue).items()}
+    expected.update(Transport=29, Volley=6)
+    expected.pop("RidgeAdmission")
+    workspace.require({s.rsplit(".", 1)[-1]: len(m) for s, m in focus.items()} == expected
+                      and groups[HISTORY_HOST_ROOT] == {"HISTORY_HOST.DuelChecks.HistoryHost": ["fresh-crossfire-source"]},
+                      "Changed original service gameplay membership")
+    for families in groups.values():
+        names = [n for members in families.values() for n in members]
+        workspace.require(len(names) == len(set(names)), "Duplicate original service gameplay case")
+    return groups
 
 
 def bind_original_roots(coverage, catalogue):
@@ -1404,7 +1430,11 @@ def bind_original_roots(coverage, catalogue):
     coverage["originalRootDispositions"] = roots
     workspace.require(SITUATION_CONTROL_ROOT in frozen, "Missing portable situation control admission")
     routes[SITUATION_CONTROL_ROOT]["gameplayScope"] = "supplemental-preparation-control"
-    coverage["unresolvedGameplayProvenance"] = [HISTORY_HOST_ROOT, FOCUS_NETWORK_ROOT]
+    groups = service_games(catalogue, coverage)
+    for root, families in groups.items():
+        roots[root]["knownGameplayCases"] = [n for members in families.values() for n in members]
+    coverage["originalServiceGames"] = groups
+    coverage["unresolvedGameplayProvenance"] = []
     settle_original_roots(coverage, catalogue)
 
 
@@ -2435,6 +2465,7 @@ def non_suite_gameplay_cases(evidence=None):
 
 def account_gameplay_timing(reviewed, managed_execution):
     """Measure reviewed gameplay against the current validated dispatch only."""
+    ordinary = "ordinaryDue" in reviewed
     cases = reviewed["caseBindings"]
     workspace.require(len({(case["root"], case["predicate"]) for case in cases}) == len(cases),
                       "Duplicate original gameplay case in timing report")
@@ -2452,6 +2483,7 @@ def account_gameplay_timing(reviewed, managed_execution):
                   fresh=0, reused=0, setupTicks=0, liveTicks=0, liveUs=0, atOrAboveThreshold=0,
                   shortDirectCases=0, shortDirectCovered=0, shortDirectAtOrAboveThreshold=0,
                   coupledAssertions=0, coupledAssertionsCovered=0)
+    routes = Counter()
     standing_direct_count = standing_direct_covered = 0
     for case in cases:
         selector = case["selector"]
@@ -2493,6 +2525,8 @@ def account_gameplay_timing(reviewed, managed_execution):
                                   and set(members) == set(required),
                                   "Invalid roster AI timing selectors")
                 independent = all(selectors[member.casefold()] == 1 for member in required)
+                if independent:
+                    routes["bundles"] += 1
                 timing = (roster_ai_timing(outcomes, required) if independent
                           else dict(disposition="shared-selector"))
                 case["timing"] = timing
@@ -2524,9 +2558,14 @@ def account_gameplay_timing(reviewed, managed_execution):
             standing_direct_count += 1
             workspace.require(eligible and selector == STANDING_DIRECT[identity],
                               "Misbound direct StandingChecks assertion")
-        if not selector or not (selector.startswith(provider + ".") or short_direct and selector == provider):
+        bound = selector and (selector.startswith(provider + ".") or short_direct and selector == provider)
+        shared = bound and selector not in partitions and (
+            selectors[selector.casefold()] != 1 or shared_span_owners(selector))
+        if eligible and bound and not shared and not standing_direct:
+            routes["ownedSpans" if selector in partitions else "individual"] += 1
+        if not bound:
             disposition = "unbound"
-        elif selector not in partitions and (selectors[selector.casefold()] != 1 or shared_span_owners(selector)):
+        elif shared:
             disposition = "shared-selector"
         elif result is None:
             disposition = "no-current-evidence"
@@ -2639,21 +2678,29 @@ def account_gameplay_timing(reviewed, managed_execution):
                                    realClockExempt=sum(case["classification"] == "real-clock-exempt"
                                                        for case in non_suite_due),
                                    atOrAboveThreshold=0)
-        for field in ("eligibleCases", "shortDirectCases", "shortDirectCovered"):
-            totals[field] += totals["nonSuite"][field]
+        if ordinary:
+            non_suite_due = [case for case in non_suite_due if case["admission"] == "ordinary"]
+        for case in non_suite_due:
+            if case["classification"] == "eligible-candidate":
+                totals["eligibleCases"] += 1
+            elif case["classification"] == "short-direct":
+                totals["shortDirectCases"] += 1
+                totals["shortDirectCovered"] += case["execution"] == "passed"
     root_dispositions = reviewed.get("dispatchCoverage", {}).get("originalRootDispositions")
     native_clock = []
     if root_dispositions is not None:
         native_clock = [(root, name) for root, row in root_dispositions.items()
                         for name in row.get("knownGameplayCases", ())]
         expected_native = {(f"case:public/{root}", name) for root, names in ROOT_CLOCK_CASES.items() for name in names}
+        services = reviewed["dispatchCoverage"]["originalServiceGames"]
+        expected_native.update((root, name) for root, groups in services.items()
+                               for names in groups.values() for name in names)
         other_cases = {(case["root"], case["predicate"]) for case in (*cases, *non_suite_due)}
         workspace.require(len(native_clock) == len(expected_native) and set(native_clock) == expected_native
                           and expected_native.isdisjoint(other_cases),
                           "Missing, duplicate or substituted original real-clock gameplay case")
-        # Native service cases remain due independently of their root's
-        # execution. None supplies an eligible accelerated gameplay interval.
-        totals["nativeClock"] = dict(due=len(native_clock), atOrAboveThreshold=0)
+        # These sources have real clocks or no independent eligible spans.
+        totals["serviceCases"] = dict(due=len(native_clock), atOrAboveThreshold=0)
     opening_due = 0
     opening = reviewed.get("openingCoverage")
     if opening and opening["templates"]:
@@ -2681,8 +2728,9 @@ def account_gameplay_timing(reviewed, managed_execution):
         counts = dict(eligibleCases=opening_classes["eligible-candidate"], shortDirectCases=opening_classes["short-direct"])
         totals["opening"] = dict(knownDue=opening_due, managedAlias=len(overlap), pendingTemplates=len(pending),
                                  standardEconomy=economy["state"], atOrAboveThreshold=0, **counts)
-        for field, count in counts.items():
-            totals[field] += count
+        if not ordinary:
+            for field, count in counts.items():
+                totals[field] += count
         measured = opening.get("freshTimings", {})
         partition = opening["executedPartition"]
         for identity, timing in measured.items():
@@ -2695,29 +2743,38 @@ def account_gameplay_timing(reviewed, managed_execution):
                               and timing["setupTicks"] >= 0 and timing["liveTicks"] > 0 and timing["liveUs"] > 0,
                               f"Invalid opening timing for {identity}")
             meets = timing["liveTicks"] * 1_000_000 >= GAMEPLAY_TICKS_PER_SECOND * timing["liveUs"]
-            for key, value in timing.items():
-                totals[key] += value
-            totals["covered"] += 1
-            totals["fresh"] += 1
-            totals["atOrAboveThreshold"] += meets
-            totals["opening"]["atOrAboveThreshold"] += meets
+            if not ordinary:
+                for key, value in timing.items():
+                    totals[key] += value
+                totals["covered"] += 1
+                totals["fresh"] += 1
+                totals["atOrAboveThreshold"] += meets
+                totals["opening"]["atOrAboveThreshold"] += meets
         if measured:
             totals["opening"]["measured"] = len(measured)
     else:
         opening = None
     totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
-    earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
-    # The reviewed subset and its timing rows cannot establish the denominator.
-    all_due = reviewed.get("allDue") if reviewed["allDueResolved"] else None
-    if reviewed["allDueResolved"]:
+    earned = totals["atOrAboveThreshold"]
+    # Live speed belongs to eligible original cases only. Short checks,
+    # repeated results and wall-clock controls cannot earn majority credit.
+    if ordinary:
+        workspace.require(root_dispositions is not None and opening is not None and non_suite
+                          and not reviewed["allDueResolved"], "Missing or mixed ordinary gameplay scope")
+        all_due = reviewed["ordinaryDue"]
+        totals.update(executionScope="ordinary", timingRoutes=dict(routes),
+                      independentlyAttributable=sum(routes.values()))
+    else:
+        all_due = reviewed.get("allDue") if reviewed["allDueResolved"] else None
+    if ordinary or reviewed["allDueResolved"]:
         workspace.require(not reviewed.get("dispatchCoverage", {}).get("unresolvedGameplayProvenance"),
                           "Unresolved original gameplay provenance")
-        workspace.require(opening is None
+        workspace.require(ordinary or opening is None
                           or opening["allDueResolved"] and not pending and opening["executedPartition"] is not None
                           and economy["state"] == "recorded",
                           "Original opening gameplay membership is unresolved")
         workspace.require(type(all_due) is int
-                          and all_due == len(cases) + len(non_suite_due) + len(native_clock) + opening_due
+                          and all_due == len(cases) + len(non_suite_due) + len(native_clock) + (0 if ordinary else opening_due)
                           and all_due > 0,
                           "Missing independently resolved gameplay denominator")
     totals.update(allAtOrAboveThreshold=earned, allDue=all_due,
@@ -2865,7 +2922,9 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                     if CONTROL_SPANS[selector]:
                         metric, = evidence["caseMetrics"]
                         workspace.require(metric["CaseId"] == provider, "Substituted direct control timing")
-                        case["timing"] = metric
+                        # Direct suite evidence uses the suite ID on disk. The
+                        # verified owner identifies its sole accounting selector.
+                        case["timing"] = dict(metric, CaseId=selector)
                 family = COUPLED_CHILDREN.get(f"case:public/{provider}/{name}")
                 if family is not None:
                     ticket, children = family
