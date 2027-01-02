@@ -234,36 +234,41 @@ namespace Crossing
             // detour. A bare survey route can graze a tree or rock that
             // physical movement rejects, leaving the load stuck in place.
             // Traffic and every live threat retry are outside the static cut.
-            var path=traffic==null ? board.PickupApproach(game,Hull.Worker,x,y,tx,ty) :
-                RidgeConvoy.Plan(game,board,Hull.Worker,x,y,tx,ty,traffic);
-            return AvoidThreats(view,speed,x,y,tx,ty,path,traffic,game);
+            var leg=traffic==null ? board.PickupLeg(game,Hull.Worker,x,y,tx,ty) :
+                RidgeConvoy.PlanLeg(game,board,Hull.Worker,x,y,tx,ty,traffic);
+            return AvoidThreats(view,speed,x,y,tx,ty,leg,traffic,game).AsStack();
         }
 
         // A receiving stand can reuse a failed terrain search. No disclosed
         // weapon, including one that blocks the origin, is a terrain miss.
-        internal static Stack<(int X,int Y)>? AvoidThreats(Survey view,int speed,double x,double y,int tx,int ty,
-            Stack<(int X,int Y)>? path,List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
+        // Unreachable here covers the present weapons and traffic. A detour
+        // search that stopped early remains Incomplete.
+        internal static Battlefield.Leg AvoidThreats(Survey view,int speed,double x,double y,int tx,int ty,
+            Battlefield.Leg leg,List<(int L,int T,int R,int B)>? traffic=null,Duel? game=null)
         {
             var board=view.Layout;
             List<(int L,int T,int R,int B)>? blocked=null;
-            while(path!=null && Threat(board,view.Config,view.Hostiles,view.Units,speed,x,y,path,null) is { } gun)
+            while(true)
             {
+                var path=leg.AsStack();
+                if(path==null) return leg;
+                if(Threat(board,view.Config,view.Hostiles,view.Units,speed,x,y,path,null) is not { } gun)
+                    return new Battlefield.Leg(path);
                 // Only a weapon that actually threatens this polyline contributes
                 // a temporary exclusion. Recheck the alternative against every
                 // disclosed weapon. Never alter the caller's traffic snapshot.
                 int reach=Reach(view.Config,gun,speed);
                 if(RidgeTargeting.Within(board,gun,(int)Math.Round(x),(int)Math.Round(y),reach) ||
-                    RidgeTargeting.Within(board,gun,tx,ty,reach)) return null;
+                    RidgeTargeting.Within(board,gun,tx,ty,reach)) return default;
                 int r=reach+RidgeBody.Bound(gun.Kind,gun.Scale);
                 var bounds=(gun.X-r,gun.Y-r,gun.X+r,gun.Y+r);
                 blocked??=traffic==null ? new List<(int,int,int,int)>() : new List<(int,int,int,int)>(traffic);
                 // Each retry removes at least one new firing envelope. No
                 // stationary weapon can force an unbounded replanning loop.
-                if(blocked.Contains(bounds)) return null;
+                if(blocked.Contains(bounds)) return default;
                 blocked.Add(bounds);
-                path=RidgeConvoy.Plan(game,board,Hull.Worker,x,y,tx,ty,blocked);
+                leg=RidgeConvoy.PlanLeg(game,board,Hull.Worker,x,y,tx,ty,blocked);
             }
-            return path;
         }
     }
 

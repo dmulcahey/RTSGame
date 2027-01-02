@@ -200,12 +200,101 @@ namespace Crossing
                             straight!=Bid.Accepted || shifted!=Bid.Accepted || turned!=Bid.Accepted || closed!=Bid.Refused ||
                             DeliveryLeg(node,site,plain,Cut,out _)!=direct)
                             throw new Exception("Missed an open side lane, detour, closure or reopening.");
+                        if(SinglePage(detourGround,site,sources,stands,(pickup,to)) is not {} page)
+                        {
+                            Console.WriteLine($"No single-page detour at {(site.X,site.Y)} heading {heading}");
+                            continue;
+                        }
+                        CompareUnfinished(node,site,page.Ground,page.AllShort,sealedRow);
                         Console.WriteLine($"PASS rotated depot on {map.Code}/{node}: alternate door, routed detour, closed and reopened frontage");
                         return true;
                     }
                     Console.WriteLine($"No rotated test frontage on {map.Code}/{node}: "+
                         $"{fitted} fitted, {directFits} direct, {alternateFits} alternate, {isolated} separated.");
                     return false;
+                }
+
+                private Battlefield.Leg? serviceFault;
+                private int serviceFound;
+                partial void ServiceLeg(ref Battlefield.Leg leg)
+                {
+                    if(leg.Resolution==Battlefield.RouteResolution.Found) serviceFound++;
+                    if(serviceFault is {} fault) leg=fault;
+                }
+
+                // More than one page is Deferred whatever its legs answered.
+                // Close spare pickups and doors on the real detour until one
+                // page reads every short leg, keeping one routed haul open.
+                private (RidgeMap Ground,bool AllShort)? SinglePage(RidgeMap detour,RidgeSite site,
+                    (int X,int Y)[] sources,(int X,int Y)[] stands,((int X,int Y) From,(int X,int Y) To) known)
+                {
+                    int wall=detour.Scale.Wall(Hull.Worker);
+                    bool Free(RidgeMap m,(int X,int Y) q)=>!m.Blocked(q.X,q.Y) && RidgeConvoy.Fits(m,Hull.Worker,q.X,q.Y);
+                    bool Start(RidgeMap m,(int X,int Y) p)=>!site.Blocks(p.X,p.Y,wall) && Free(m,p);
+                    bool Door(RidgeMap m,(int X,int Y) q)=>Free(m,q) && m.Visible(q.X,q.Y,site.X,site.Y);
+                    bool Short(RidgeMap m,(int X,int Y) p,(int X,int Y) q)=>Start(m,p) && Door(m,q) &&
+                        FieldRoute(p.X,p.Y,q.X,q.Y,m) is {Count:>1} path &&
+                        RidgeStanding.RouteLength(p.X,p.Y,path)<=local;
+                    long limit=(long)local*local;
+                    var centre=sources[SlotCount/2];
+                    bool north=site.ToLocal(centre.X,centre.Y).Y<0;
+                    var preferred=site.Delivery(ReceivingLane(site,centre,north,SlotCount/2),north);
+                    var hauls=(from p in sources where Start(detour,p) from q in stands where Door(detour,q)
+                        orderby RidgeSpan(p.X,p.Y,q.X,q.Y) select (From:p,To:q)).Take(SlotCount).ToArray();
+                    foreach(var haul in hauls.Prepend(known).Distinct())
+                    {
+                        if(!Short(detour,haul.From,haul.To)) continue;
+                        var ground=detour;
+                        int id=-2;
+                        foreach(var spare in sources.Concat(stands).Distinct())
+                        {
+                            if(spare==haul.From || spare==haul.To || !Free(ground,spare)) continue;
+                            var block=new RidgeSite(id--,view.Seat,Hull.Tower,spare.X,spare.Y,1,1,scale:detour.Scale);
+                            var next=ground.WithSites(ground.Structures.Append(block).ToArray(),ground.Supports);
+                            if(Short(next,haul.From,haul.To)) ground=next;
+                        }
+                        // A clear long preferred lane is already direct proof.
+                        if(RidgeConvoy.Clear(ground,Hull.Worker,centre.X,centre.Y,preferred.X,preferred.Y)) continue;
+                        var spans=(from p in sources where Start(ground,p) from q in stands where Door(ground,q)
+                            select RidgeSpan(p.X,p.Y,q.X,q.Y)).ToArray();
+                        if(spans.Count(span=>span<=limit)>SlotCount) continue;
+                        return (ground,spans.All(span=>span<=limit));
+                    }
+                    return null;
+                }
+
+                // One reader sees the same ground answered, interrupted and
+                // denied, then a changed chart. No earlier answer may linger.
+                private void CompareUnfinished(int node,RidgeSite site,RidgeMap ground,bool allShort,RidgeMap sealedRow)
+                {
+                    (double Cost,Bid Result) Expect(RidgeSite receiver,RidgeMap chart,Battlefield.Leg? fault,
+                        Bid expected,bool routed,string step)
+                    {
+                        serviceFound=0;
+                        serviceFault=fault;
+                        try
+                        {
+                            double cost=DeliveryLeg(node,receiver,chart,Cut,out var result);
+                            if(result!=expected || (serviceFound>0)!=routed ||
+                                (expected==Bid.Accepted ? cost>local : !double.IsPositiveInfinity(cost)))
+                                throw new Exception($"{step} haul was {result} at {cost} after {serviceFound} routes, expected {expected}.");
+                            return (cost,result);
+                        }
+                        finally { serviceFault=null; }
+                    }
+                    var open=Expect(site,ground,null,Bid.Accepted,true,"Routed");
+                    Expect(site,ground,Battlefield.Leg.Incomplete,Bid.Deferred,true,"Interrupted");
+                    if(Expect(site,ground,null,Bid.Accepted,true,"Retried")!=open)
+                        throw new Exception("An interrupted haul changed its retry.");
+                    Expect(site,ground,default(Battlefield.Leg),allShort ? Bid.Refused : Bid.Unknown,true,"Denied");
+                    Expect(site,sealedRow,null,Bid.Refused,false,"Sealed");
+                    if(Expect(site,ground,null,Bid.Accepted,true,"Reopened")!=open)
+                        throw new Exception("A sealed report changed the reopened haul.");
+                    var centre=ground.PickupAt(node,SlotCount/2);
+                    var remote=new RidgeSite(0,view.Seat,Hull.Depot,centre.X+4*ground.Margin,centre.Y,scale:ground.Scale);
+                    Expect(remote,ground,null,Bid.Unknown,false,"Remote");
+                    Console.WriteLine($"PASS single haul page on {ground.Code}/{node}: routed {open.Cost}, interrupted, retried, "+
+                        $"denied {(allShort ? Bid.Refused : Bid.Unknown)}, sealed, reopened and remote");
                 }
             }
 

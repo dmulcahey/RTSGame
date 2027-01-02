@@ -22,15 +22,16 @@ namespace Crossing
             internal Frontage At(RidgeSite site)
             {
                 if(!sites.TryGetValue(site.Id,out var row) || !site.SameOccupancy(row.Site))
-                    sites[site.Id]=row=new Frontage(site);
+                    sites[site.Id]=row=new Frontage(Map,site);
                 return row;
             }
         }
 
         private sealed class Frontage
         {
+            internal readonly RidgeMap Map;
             internal readonly RidgeSite Site;
-            internal Frontage(RidgeSite site) => Site=site;
+            internal Frontage(RidgeMap map,RidgeSite site) { Map=map; Site=site; }
             // Evaluate only requested faces and receiving lanes. Each entry
             // is terrain only. Occupation, paid stock and safety still
             // belong to the live order.
@@ -73,30 +74,49 @@ namespace Crossing
             return access.Construction??=new List<(int X,int Y)>(RidgeSiting.WorkFaces(map,site));
         }
 
+        // What the planner's answer covers. Terrain is physical. Obstacles
+        // adds present traffic or disclosed weapons, so its miss says nothing
+        // about the ground. Invalid and Stale requests have no answer.
+        private enum FaceScope : byte { Invalid, Stale, Terrain, Obstacles }
+
+        private readonly struct DeliveryFace
+        {
+            internal readonly FaceScope Scope;
+            internal readonly Battlefield.Leg Leg;
+            internal DeliveryFace(FaceScope scope,Battlefield.Leg leg=default) { Scope=scope; Leg=leg; }
+            // A default leg alone reads as unreachable. Decide from this
+            // answer, which is absent when the planner examined nothing.
+            internal Battlefield.RouteResolution? Resolution =>
+                Scope is FaceScope.Terrain or FaceScope.Obstacles ? Leg.Resolution : null;
+        }
+
         // A stranded crew retries every receiving lane and work face.
         // The warning uses the public survey clearance, which can give a
         // different answer from the worker's swept footprint. Keep both
         // failures separate. Never retain a path or an incomplete search.
-        private Stack<(int X,int Y)>? DeliveryRoute(Frontage? access,RidgeMap map,int x,int y,
+        private DeliveryFace DeliveryRoute(Frontage? access,RidgeMap map,int x,int y,
             int tx,int ty,bool survey)
         {
+            // The planner reports an off-map point like a sealed one. Neither
+            // that nor another map's frontage may answer for this face.
+            if(!map.Contains(x,y) || !map.Contains(tx,ty)) return default;
+            if(access!=null && access.Map!=map) return new DeliveryFace(FaceScope.Stale);
             var key=(tx,ty,survey);
             if(access?.Misses is { } rows && rows.TryGetValue(key,out var origin) && origin==(x,y))
-                return null;
+                return new DeliveryFace(FaceScope.Terrain);
             DeliverySearch(survey);
             var leg=survey ? map.RouteLeg(x,y,tx,ty,game:this) :
-                RidgeConvoy.PlanLeg(this,map,Hull.Worker,x,y,tx,ty);
+                FieldLeg(x,y,tx,ty,map,Hull.Worker,this);
             DeliveryResolution(ref leg);
             if(access!=null && leg.Resolution==Battlefield.RouteResolution.Unreachable)
                 (access.Misses??=new())[key]=(x,y);
-            var path=leg.AsStack();
-            return path!=null && !survey && UsesTrafficLanes(map) ? TrafficLanes(path,x,y,map,Hull.Worker) : path;
+            return new DeliveryFace(FaceScope.Terrain,leg);
         }
 
         private static bool ClosedReceivingLane(Frontage? access,RidgeMap map,
             (int X,int Y) origin,(int X,int Y) stand,bool survey=false)
         {
-            if(access==null || Battlefield.CornerRows.WithinReach(origin.X,origin.Y,stand.X,stand.Y))
+            if(access==null || access.Map!=map || Battlefield.CornerRows.WithinReach(origin.X,origin.Y,stand.X,stand.Y))
                 return false;
             var rows=access.LoadingPockets??=new();
             var key=(stand.X,stand.Y,survey);
@@ -251,22 +271,30 @@ namespace Crossing
                         if((usable || preferredDetoured) && p.Bound>length*length) break;
                         bool closed=probeLoading && worker.Kind==Hull.Worker &&
                             ClosedReceivingLane(access,map,(x,y),(p.X,p.Y));
-                        var route=closed ? null : traffic is {Count:>0} ?
-                            RidgeConvoy.Plan(this,map,worker.Kind,x,y,p.X,p.Y,traffic) :
+                        var face=closed ? new DeliveryFace(FaceScope.Terrain) : traffic is {Count:>0} ?
+                            new DeliveryFace(FaceScope.Obstacles,
+                                RidgeConvoy.PlanLeg(this,map,worker.Kind,x,y,p.X,p.Y,traffic)) :
                             DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
-                        if(!direct && !automatic && FrontierCampus.Applies(x,y,p.X,p.Y))
+                        // An unexamined face supports neither a trip nor an
+                        // advisory about its approach.
+                        if(face.Resolution==null) continue;
+                        bool manual=!direct && !automatic && FrontierCampus.Applies(x,y,p.X,p.Y);
+                        if(manual)
                         {
-                            if(route!=null)
+                            if(face.Resolution==Battlefield.RouteResolution.Found)
                             {
                                 report??=NorthReport(worker,map);
-                                route=FrontierCampus.AvoidThreats(report.Value,worker.Speed,x,y,p.X,p.Y,route,traffic,this);
+                                face=new DeliveryFace(FaceScope.Obstacles,FrontierCampus.AvoidThreats(report.Value,
+                                    worker.Speed,x,y,p.X,p.Y,face.Leg,traffic,this));
                             }
                             // An advisory route is only useful when no real
                             // receiving lane succeeds. Keep its original order.
-                            if(advisory && route==null && id<=0) (warnings??=new()).Add((access,site.Id,p.X,p.Y,closed));
+                            if(advisory && face.Resolution!=Battlefield.RouteResolution.Found && id<=0)
+                                (warnings??=new()).Add((access,site.Id,p.X,p.Y,closed));
                         }
-                        else if(automatic && !SafeTrip(worker,route,x,y)) continue;
-                        if(route==null) continue;
+                        if(face.Resolution!=Battlefield.RouteResolution.Found) continue;
+                        var route=face.Leg.AsStack()!;
+                        if(!manual && automatic && !SafeTrip(worker,route,x,y)) continue;
                         usable=true;
                         if(pass==0) preferredDetoured=traffic is { Count:>0 } && route.Count>1;
                         double cost=RidgeStanding.RouteLength(x,y,route);
@@ -287,7 +315,8 @@ namespace Crossing
                 {
                     if(warning.WorkerClosed && ClosedReceivingLane(warning.Access,map,(x,y),(warning.X,warning.Y),
                         survey:true)) continue;
-                    if(DeliveryRoute(warning.Access,map,x,y,warning.X,warning.Y,survey:true)==null) continue;
+                    if(DeliveryRoute(warning.Access,map,x,y,warning.X,warning.Y,survey:true).Resolution!=
+                        Battlefield.RouteResolution.Found) continue;
                     id=warning.Receiver;
                     dest=(warning.X,warning.Y);
                     break;

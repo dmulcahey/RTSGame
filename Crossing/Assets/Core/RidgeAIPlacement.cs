@@ -511,7 +511,11 @@ namespace Crossing
                 // The receiver and pickup are taken from this cut's seat report.
                 // Only an open endpoint and a checked worker route can establish
                 // service. Traffic and final slot assignment belong to delivery.
+                // Unknown is an unproved estimate beyond the short haul.
+                // Deferred has unread or unfinished legs. Refused has no
+                // usable endpoint, or a proven miss on every possible leg.
                 private enum Bid { Unknown, Deferred, Refused, Accepted }
+                partial void ServiceLeg(ref Battlefield.Leg leg);
                 private int Cut => Math.Max(0,view.Tick-1)/view.Config.ThinkTicks;
 
                 private static double EstimateLeg(int id,RidgeSite receiver,RidgeMap chart)
@@ -565,11 +569,12 @@ namespace Crossing
                     if(starts.Count==0 || doors.Count==0) { result=Bid.Refused; return double.PositiveInfinity; }
 
                     var legs=new List<((int X,int Y) From,(int X,int Y) To,long Cost,bool Same)>();
+                    bool unread=false,incomplete=false;
                     foreach(var p in starts)
                     foreach(var q in doors)
                     {
                         long cost=Squared(p.X-q.X)+Squared(p.Y-q.Y);
-                        if(cost>Squared(local)) continue;
+                        if(cost>Squared(local)) { unread=true; continue; }
                         if(RidgeConvoy.Clear(chart,Hull.Worker,p.X,p.Y,q.X,q.Y))
                         {
                             result=Bid.Accepted;
@@ -586,14 +591,18 @@ namespace Crossing
                     foreach(var leg in legs.OrderBy(t=>t.Cost).ThenByDescending(t=>t.Same).Skip(offset).Take(SlotCount))
                     {
                         var p=leg.From; var q=leg.To;
-                        var path=FieldRoute(p.X,p.Y,q.X,q.Y,chart);
-                        if(path==null) continue;
-                        double length=RidgeStanding.RouteLength(p.X,p.Y,path);
+                        var trip=FieldLeg(p.X,p.Y,q.X,q.Y,chart);
+                        ServiceLeg(ref trip);
+                        incomplete|=trip.Resolution==Battlefield.RouteResolution.Incomplete;
+                        if(trip.Resolution!=Battlefield.RouteResolution.Found) continue;
+                        double length=RidgeStanding.RouteLength(p.X,p.Y,trip.AsStack()!);
                         best=Math.Min(best,length);
                         if(best<=local) break;
                     }
                     if(!double.IsPositiveInfinity(best)) result=Bid.Accepted;
-                    else if(legs.Count>SlotCount) result=Bid.Deferred;
+                    else if(incomplete || legs.Count>SlotCount) result=Bid.Deferred;
+                    // A longer leg was never asked for, so it stays unproved.
+                    else if(!unread) result=Bid.Refused;
                     return best;
                 }
 

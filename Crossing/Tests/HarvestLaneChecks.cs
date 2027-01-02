@@ -255,7 +255,7 @@ namespace Crossing
                 !map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,host.X,host.Y) &&
                 !Assigned(worker,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y));
             bool Trip(RidgeMap board,int x,int y,bool survey) =>
-                DeliveryRoute(AccessFor(board,host),board,x,y,stand.X,stand.Y,survey)!=null;
+                DeliveryRoute(AccessFor(board,host),board,x,y,stand.X,stand.Y,survey).Leg.AsStack()!=null;
             // A real stand on the same site becomes usable at a new origin.
             // Closing and reopening that stand replaces only terrain data.
             var wall=new RidgeSite(-1,seat,Hull.Tower,stand.X,stand.Y,scale:Scale);
@@ -280,6 +280,116 @@ namespace Crossing
                     deliverySurveys!=(survey ? 2 : 0))
                     throw new InvalidOperationException($"Incomplete delivery poisoned the warm {(survey ? "survey" : "worker")} query");
             }
+
+            // Name every answer on one held row. Count its own profile's
+            // searches and require the other profile to stay idle.
+            void Demand(bool valid,string reason)
+            {
+                if(!valid) throw new InvalidOperationException($"Seat {seat} delivery face: {reason}");
+            }
+            const Battlefield.RouteResolution Open=Battlefield.RouteResolution.Found,
+                Shut=Battlefield.RouteResolution.Unreachable,Cut=Battlefield.RouteResolution.Incomplete;
+            Demand(default(DeliveryFace).Scope==FaceScope.Invalid && default(DeliveryFace).Resolution==null,
+                "a missing answer claimed a resolution");
+            foreach(bool survey in new[]{false,true})
+            {
+                string profile=survey ? "survey" : "worker";
+                var held=AccessFor(map,host)!;
+                var key=(stand.X,stand.Y,survey);
+                var sealedOrigin=(X:host.X,Y:host.Y);
+                deliveryWalks=deliverySurveys=0;
+                void Face(Frontage access,RidgeMap board,(int X,int Y) from,(int X,int Y) to,
+                    FaceScope scope,Battlefield.RouteResolution? expected,int searches,string step)
+                {
+                    var face=DeliveryRoute(access,board,from.X,from.Y,to.X,to.Y,survey);
+                    var path=face.Leg.AsStack();
+                    int own=survey ? deliverySurveys : deliveryWalks,other=survey ? deliveryWalks : deliverySurveys;
+                    Demand(face.Scope==scope && face.Resolution==expected && (path!=null)==(expected==Open) &&
+                        (path==null || path.Last()==to) && own==searches && other==0,
+                        $"{profile} {step} was {face.Scope}/{face.Resolution} after {own}/{other} searches, " +
+                        $"expected {scope}/{expected} after {searches}");
+                }
+                void Proof(string step) => Demand(held.Misses is { } rows && rows.TryGetValue(key,out var origin) &&
+                    origin==sealedOrigin,$"{profile} {step} changed the proven origin");
+
+                Face(held,map,sealedOrigin,stand,FaceScope.Terrain,Shut,1,"cold closed");
+                Demand(ReferenceEquals(PassagePlan(worker,host.X,host.Y),map) && AccessFor(map,host)==held,
+                    "an unchanged map replaced its frontage");
+                Face(held,map,sealedOrigin,stand,FaceScope.Terrain,Shut,1,"warm closed");
+                Face(held,map,stand,stand,FaceScope.Terrain,Open,2,"cold open");
+                Face(held,map,stand,stand,FaceScope.Terrain,Open,3,"repeated open");
+                Proof("open route");
+
+                interruptDelivery=true;
+                try { Face(held,map,stand,stand,FaceScope.Terrain,Cut,4,"interrupted"); }
+                finally { interruptDelivery=false; }
+                Proof("interruption");
+                Face(held,map,stand,stand,FaceScope.Terrain,Open,5,"retry");
+
+                var outside=(X:int.MaxValue,Y:stand.Y);
+                Face(held,map,stand,outside,FaceScope.Invalid,null,5,"outside target");
+                Face(held,map,outside,stand,FaceScope.Invalid,null,5,"outside origin");
+                Demand(!held.Misses!.ContainsKey((outside.X,outside.Y,survey)),"an invalid target became a proof");
+                Proof("invalid request");
+
+                // The held proof and the sealed board belong to different
+                // maps. Neither may answer for the other.
+                Face(held,sealedMap,sealedOrigin,stand,FaceScope.Stale,null,5,"stale closed");
+                Face(held,sealedMap,stand,stand,FaceScope.Stale,null,5,"stale open");
+                Proof("stale request");
+                Face(AccessFor(sealedMap,host)!,sealedMap,stand,stand,FaceScope.Terrain,Shut,6,"sealed");
+                Face(AccessFor(map,host)!,map,stand,stand,FaceScope.Terrain,Open,7,"reopened");
+            }
+
+            // Interrupt the first face in the real receiver choice. The
+            // crew takes another bay now and the original choice on retry.
+            (int Id,(int X,int Y) Dest,(int X,int Y)[] Path,double Length,int Walks) Choose(string step)
+            {
+                deliveryWalks=deliverySurveys=0;
+                bool found=TryReceiver(worker,node,SlotCount/2,stand.X,stand.Y,
+                    out int id,out var dest,out var path,out double length);
+                Demand(found && id==host.Id && path!=null && path.Last()==dest &&
+                    length==RidgeStanding.RouteLength(stand.X,stand.Y,path),
+                    $"{step} choice found={found} receiver={id} dest={dest}");
+                return (id,dest,path!.ToArray(),length,deliveryWalks);
+            }
+            var cold=Choose("cold");
+            interruptDelivery=true;
+            try
+            {
+                var diverted=Choose("interrupted");
+                Demand(!interruptDelivery && diverted.Dest!=cold.Dest,"an interrupted bay was still selected");
+            }
+            finally { interruptDelivery=false; }
+            Demand(AccessFor(map,host)!.Misses?.ContainsKey((cold.Dest.X,cold.Dest.Y,false))!=true,
+                "an interrupted bay was recorded as closed");
+            void Same(string step)
+            {
+                var again=Choose(step);
+                Demand(again.Id==cold.Id && again.Dest==cold.Dest && again.Path.SequenceEqual(cold.Path) &&
+                    again.Length==cold.Length && again.Walks==cold.Walks,$"the {step} search changed the receiver choice");
+            }
+            Same("retried");
+
+            // Known traffic over the whole site misses every open bay. The
+            // manual crew keeps its advisory receiver and the terrain row
+            // learns nothing, so the cleared site gives the first choice.
+            int cover=2*(host.HalfX+host.HalfY+RidgeSite.Access);
+            var crowd=new List<(int L,int T,int R,int B)>{(host.X-cover,host.Y-cover,host.X+cover,host.Y+cover)};
+            int Proofs() => AccessFor(map,host)!.Misses?.Keys.Count(row=>!row.Survey) ?? 0;
+            int proven=Proofs();
+            deliveryWalks=deliverySurveys=0;
+            bool passed=ChooseReceiver(worker,node,SlotCount/2,stand.X,stand.Y,crowd,false,
+                out int waiting,out _,out var through,out _);
+            Demand(!passed && through==null && waiting==host.Id && deliveryWalks==0 && deliverySurveys>0 &&
+                Proofs()==proven,
+                $"traffic became a closed face: found={passed} receiver={waiting} worker={deliveryWalks} survey={deliverySurveys}");
+            Same("cleared");
+
+            // The weapon detour owner must return an unfinished leg as such.
+            Demand(FrontierCampus.AvoidThreats(NorthReport(worker,map),worker.Speed,stand.X,stand.Y,
+                cold.Dest.X,cold.Dest.Y,Battlefield.Leg.Incomplete,null,this).Resolution==Cut,
+                "an unfinished detour became a weapon refusal");
         }
 
         // Deliberately staged clearance and stale-read controls. Actual door
@@ -1244,6 +1354,36 @@ namespace Crossing
             Require(control.SequenceEqual(indexed) && scoped.Receivers>0 && scoped.Receivers<full.Receivers &&
                 scoped.Stands>0 && scoped.Stands<full.Stands,
                 "The producer selection changed recorded orders or retained the all-seat scan");
+
+            // Compare the completed host cut with the actual, independently
+            // decoded player inputs. These are also the fields returned by
+            // the native history verifier, in seat order.
+            var state=game.SaveState();
+            for(int seat=0;seat<game.SeatCount;seat++)
+            {
+                var report=game.View(seat);
+                var packet=SeatPacket(report,out var decoded);
+                int seam=HomeNode(report.HomePad);
+                var facts=game.HarvestFacts(seat,seam);
+                var reading=Duel.SeamObservation.From(decoded,seam);
+                Require(decoded.Seat==seat && decoded.Tick==game.Tick &&
+                    facts.Layout.SameSurvey(decoded.Layout) && facts.Layout.SameDeposits(decoded.Layout) &&
+                    reading.Known && reading.Node==seam && reading.Knowledge==facts.Reading.Knowledge &&
+                    reading.Tick==facts.Reading.Tick && reading.Amount==facts.Reading.Amount &&
+                    decoded.Stock==report.Stock && decoded.Delivered==report.Delivered,
+                    $"Host and player disagreed about the completed haul on seat {seat}");
+                if(seat==0)
+                {
+                    int worker=RidgeHomestead.OpeningId(seat,1);
+                    Require(RidgeStanding.WorkerGatherEligibility(decoded,decoded.ReportedContact(worker)!,seam)=="" &&
+                        RidgeStanding.WorkerGatherEligibility(decoded,report.ReportedContact(worker)!,seam)!="",
+                        "The player lost a legal worker or borrowed one from another report");
+                }
+                Console.WriteLine($"SUPPLY seat={seat} survey={decoded.Layout.SurveyStamp:X16} packet={ScenarioFiles.Hash(packet)}");
+            }
+            Require(state.SequenceEqual(game.SaveState()) && indexed.SequenceEqual(journal.Capture().Encode()),
+                "Inspecting the delivered supply changed command history or game state");
+            Console.WriteLine($"SUPPLY recorded={ScenarioFiles.Hash(indexed)} tick={game.Tick} applied={journal.InputCount} state={ScenarioFiles.Hash(state)}");
         }
 
         // Staged competition at a single yard covers manual and automatic

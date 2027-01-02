@@ -74,11 +74,8 @@ namespace Crossing
                 // into the actor's inline goal. Keep lane composition and
                 // chassis alignment on their existing planning paths.
                 var map=PassagePlan(u,u.X,u.Y);
-                var leg=RidgeConvoy.PlanLeg(this,map,u.Kind,u.X,u.Y,x,y,
+                var leg=FieldLeg(u.X,u.Y,x,y,map,u.Kind,this,
                     heading:RidgeConvoy.Large(u.Kind) ? TravelHeading(u) : -1);
-                if(leg.Resolution==Battlefield.RouteResolution.Found &&
-                    !RidgeConvoy.Large(u.Kind) && UsesTrafficLanes(map))
-                    leg=new Battlefield.Leg(TrafficLanes(leg.AsStack()!,u.X,u.Y,map,u.Kind));
                 if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
                 else if(leg.Path!=null) u.SetPath(leg.Path);
                 result=leg.Resolution;
@@ -942,11 +939,16 @@ namespace Crossing
         // flows only on segments that actually cross a reported deck. Keep
         // the original leg whenever an offset would miss a turn or a shoe.
         internal static Stack<(int X,int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
-            Hull kind=Hull.Worker,Duel? game=null)
+            Hull kind=Hull.Worker,Duel? game=null) => FieldLeg(sx,sy,x,y,map,kind,game).AsStack();
+
+        // The same route with the planner's answer. A caller that ranks or
+        // remembers a miss can tell a closed leg from an unfinished search.
+        private static Battlefield.Leg FieldLeg(double sx,double sy,int x,int y,RidgeMap map,
+            Hull kind=Hull.Worker,Duel? game=null,int heading=-1)
         {
-            var path=RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
-            return path==null || !UsesTrafficLanes(map) || RidgeConvoy.Large(kind)
-                ? path : TrafficLanes(path,sx,sy,map,kind);
+            var leg=RidgeConvoy.PlanLeg(game,map,kind,sx,sy,x,y,heading:heading);
+            return leg.Resolution!=Battlefield.RouteResolution.Found || !UsesTrafficLanes(map) || RidgeConvoy.Large(kind)
+                ? leg : new Battlefield.Leg(TrafficLanes(leg.AsStack()!,sx,sy,map,kind));
         }
 
         private static Stack<(int X,int Y)> TrafficLanes(Stack<(int X,int Y)> path,double sx,double sy,RidgeMap map,Hull kind)
