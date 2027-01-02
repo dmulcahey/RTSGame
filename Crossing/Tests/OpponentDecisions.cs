@@ -16,14 +16,53 @@ namespace Crossing
             return (view,submit)=>bot.Think(view,submit);
         }
 
+        private sealed partial class RidgeOpponent
+        {
+            internal const long TrialAlertSquare=(long)AlertRange*AlertRange;
+        }
+
+        internal sealed record OpponentGround(int X,int Y,bool AlongY)
+        {
+            internal (int X,int Y) Offset(int along,int across=0) =>
+                AlongY ? (X+across,Y+along) : (X+along,Y+across);
+
+            internal (int X,int Y) Patrol(int rank,int count,int pitch) =>
+                Offset(pitch,(2*rank-count+1)*pitch/2);
+        }
+
         internal (RidgeSite Yard,RidgeSite Front) StaffTrial(int seat, int armed, int tick, int sightings,
-            (int X,int Y) centre,int offset)
+            OpponentGround field,int offset)
         {
             using var edit = new Scenario.Edit(this);
             Tick = tick;
-            RidgeSite Post(int dx) => SiteOf(Find(StageLandmarkActor(seat,Hull.Depot,centre.X+dx,centre.Y))!);
-            var depot=Post(-offset);
-            var front=Post(offset);
+            RidgeSite Post(int dx)
+            {
+                var point=field.Offset(dx);
+                return SiteOf(Find(StageLandmarkActor(seat,Hull.Depot,point.X,point.Y))!);
+            }
+            var first=Post(-offset);
+            var second=Post(offset);
+            // The old signed-X labels can reverse the posts on a diagonal
+            // or displaced river. Name the raid target from the settled
+            // geometry while preserving both physical sites and their IDs.
+            var known=View(seat);
+            var ground=known.Layout;
+            long CrossingDistance(RidgeSite site)
+            {
+                long nearest=long.MaxValue;
+                foreach(int span in ground.OpenMask)
+                {
+                    if(known.Passages[span].Warning>0) continue;
+                    var (x,y)=ground.BridgeAnchor(span,RidgeBridgePermit.EndOf(ground,span,site.X,site.Y));
+                    long dx=(long)x-site.X,dy=(long)y-site.Y;
+                    nearest=Math.Min(nearest,dx*dx+dy*dy);
+                }
+                return nearest;
+            }
+            long nearFirst=CrossingDistance(first),nearSecond=CrossingDistance(second);
+            if(nearFirst==long.MaxValue || nearSecond==long.MaxValue || nearFirst==nearSecond)
+                throw new InvalidOperationException($"No distinct front and inland posts on {ground.Code}");
+            var (front,depot)=nearFirst<nearSecond ? (first,second) : (second,first);
             // Keep the force between the two posts, off either muster.
             // Every patrol needs its own legal, unoccupied turning space.
             var guards=units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).ToArray();
@@ -31,7 +70,7 @@ namespace Crossing
             int pitch=Scale.Gap(Hull.Patrol,Hull.Patrol);
             for(int i=0;i<required;i++)
             {
-                var pos=(X:centre.X,Y:centre.Y+(2*i-required+1)*pitch/2);
+                var pos=field.Patrol(i,required,pitch);
                 if(i<guards.Length) StageReach(guards[i].Id,pos);
                 else StageLandmarkActor(seat,Hull.Patrol,pos.X,pos.Y);
             }
@@ -41,21 +80,40 @@ namespace Crossing
             if(raiders.Length!=2) throw new Exception("Two raiders required");
             if(sightings!=0)
             {
-                // Pick both depot approaches before applying the mask so
-                // each intruder holds the same ground alone and in a pair.
-                var posts=new (int X,int Y)[raiders.Length];
-                int count=0, gap=Gap(raiders[0],raiders[1]);
-                for(int i=0;i<RidgeSite.ExitCount && count<posts.Length;i++)
+                // Arrange the stimulus from occupied surfaces and lawful
+                // sight. The controller has no say in selecting these stands.
+                var producers=View(seat).Units.Where(c=>c.Seat==seat && RidgeStanding.Producer(c.Kind))
+                    .Select(c=>(c.Id,Body:RidgeBody.From(c))).ToArray();
+                var doors=Enumerable.Range(0,RidgeSite.ExitCount)
+                    .Select(i=>RidgeConvoy.Door(depot,Hull.Patrol,i)).ToArray();
+                bool Eligible(int id,(int X,int Y) p)
                 {
-                    var p=RidgeConvoy.Door(depot,Hull.Patrol,i);
-                    if(CurrentPassages.Blocked(p.X,p.Y) || !RidgeOpen(raiders[count],p.X,p.Y) ||
-                        !RidgeVisible(seat,p.X,p.Y)) continue;
-                    if(count>0 && Battlefield.Length(p.X-posts[0].X,p.Y-posts[0].Y)<gap) continue;
-                    posts[count++]=p;
+                    if(CurrentPassages.Blocked(p.X,p.Y) || !RidgeOpen(Find(id)!,p.X,p.Y) ||
+                        !RidgeVisible(seat,p.X,p.Y)) return false;
+                    var patrol=RidgeBody.Point(p.X,p.Y);
+                    return producers.All(producer=>
+                        (patrol.To(producer.Body).Square<=RidgeOpponent.TrialAlertSquare)==(producer.Id==depot.Id));
                 }
-                if(count!=posts.Length) throw new Exception($"No clear pair at yard {depot.Id} on {layout.Code}");
-                for(int i=0;i<posts.Length;i++)
-                    if((sightings&(1<<i))!=0) StageReach(raiders[i].Id,posts[i]);
+                var firstId=raiders[0].Id;
+                var secondId=raiders[1].Id;
+                int gap=Gap(raiders[0],raiders[1]);
+                ((int X,int Y) First,(int X,int Y) Second)? chosen=null;
+                foreach(var approach in doors)
+                {
+                    if(!Eligible(firstId,approach)) continue;
+                    foreach(var alternative in doors)
+                    {
+                        if(Battlefield.Length(approach.X-alternative.X,approach.Y-alternative.Y)<gap ||
+                            !Eligible(secondId,alternative)) continue;
+                        chosen=(approach,alternative);
+                        break;
+                    }
+                    if(chosen!=null) break;
+                }
+                if(chosen is not {} pair)
+                    throw new InvalidOperationException($"No isolated pair of legal raid approaches at yard {depot.Id} on {layout.Code}");
+                if((sightings&1)!=0) StageReach(firstId,pair.First);
+                if((sightings&2)!=0) StageReach(secondId,pair.Second);
             }
             var observed=View(seat).Units.Where(c=>c.Seat!=seat).Select(c=>c.Id).OrderBy(id=>id);
             var expected=raiders.Where((u,i)=>(sightings&(1<<i))!=0).Select(u=>u.Id).OrderBy(id=>id);
@@ -71,26 +129,61 @@ namespace Crossing
 
         internal static void OpponentDecisions()
         {
+            int[] forces = { 9, 12 };
+            var board=Scenario.Situation.DepositSurvey(RidgeMap.Reference,"opponent-retained",
+                "RIDGE_SCENARIOS.DuelChecks.OpponentDecisions/retained-authority");
             foreach (int seat in new[] { 0, 1 })
             {
                 var brain = Duel.TrialOpponent();
-                var board=RidgeMap.Reference.WithPrivateDeposits();
                 // Separate two occupied depots by 32 m so a raid can
                 // threaten the inland one alone. Reuse the same physical
                 // ground across the style, sighting and hidden-start draws.
                 int offset=seat==0 ? 16000 : -16000;
-                (int X,int Y)? field=null;
-                (int X,int Y) ReserveGround(RidgeMap map)
+                Duel.OpponentGround? field=null;
+                Duel.OpponentGround ReserveGround(Duel game)
                 {
-                    const int length=30000,width=15000;
-                    return OpenStrip(map,length,width,across:true,anchor:FleetOrigin(map,seat),accept:(x,y)=>
+                    var view=game.View(seat);
+                    var map=game.OccupiedFixtureGround;
+                    var home=map.Pad(view.HomePad);
+                    int leads=view.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Lead);
+                    int pitch=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                    double Distance((int X,int Y) p)=>Battlefield.Length(p.X-home.X,p.Y-home.Y);
+                    var centres=map.MainlandSites(view.HomePad).OrderBy(Distance).ToArray();
+                    foreach(bool alongY in new[]{false,true})
+                    foreach(var (x,y) in centres)
                     {
-                        var strip=new RidgeSite(-1,seat,Hull.Patrol,x,y,length,width);
-                        bool Fits(int px)=>map.Fits(new RidgeSite(0,seat,Hull.Depot,px,y,scale:map.Scale));
-                        return map.SiteObstaclesClear(strip) && map.GroundBox(x,y,length,width,map.TurnGrade(Hull.Patrol)) &&
-                            Fits(x-offset) && Fits(x+offset);
-                    });
+                        // A north-south pair beside the HQ can crowd the same
+                        // receiving frontage. Keep that opportunity beyond one
+                        // pair separation from the occupied HQ.
+                        if(alongY && Distance((x,y))<2*Math.Abs(offset)) continue;
+                        var ground=new Duel.OpponentGround(x,y,alongY);
+                        var patrols=forces.SelectMany(armed=>Enumerable.Range(0,armed-leads)
+                            .Select(rank=>ground.Patrol(rank,armed-leads,pitch))).Distinct().ToArray();
+                        if(patrols.Any(p=>!map.InHomeland(view.HomePad,p.X,p.Y) ||
+                            !game.OpenProjectStand(Hull.Patrol,p.X,p.Y))) continue;
+                        var first=ground.Offset(-offset);
+                        var second=ground.Offset(offset);
+                        var a=new RidgeSite(0,seat,Hull.Depot,first.X,first.Y,scale:map.Scale);
+                        var b=new RidgeSite(0,seat,Hull.Depot,second.X,second.Y,scale:map.Scale);
+                        if(!map.Fits(a) || !map.Fits(b) ||
+                            RidgeSiting.InUse(view,a,-1) || RidgeSiting.InUse(view,b,-1)) continue;
+                        var posts=map.WithSites(map.Structures.Append(a).Append(b).ToArray(),map.Supports);
+                        if(patrols.Any(p=>!RidgeConvoy.Fits(posts,Hull.Patrol,p.X,p.Y))) continue;
+                        bool CanMuster(RidgeSite site)
+                        {
+                            var stations=Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster).ToArray();
+                            if(patrols.Any(p=>stations.Contains(p))) return false;
+                            var berths=stations.Where(p=>RidgeConvoy.Fits(posts,Hull.Patrol,p.X,p.Y) &&
+                                    game.OpenProjectStand(Hull.Patrol,p.X,p.Y)).ToArray();
+                            return berths.Length>=forces.Max()-leads && patrols.All(from=>berths.Any(to=>
+                                RidgeConvoy.Clear(posts,Hull.Patrol,from.X,from.Y,to.X,to.Y)) ||
+                                berths.Any(to=>RidgeConvoy.Plan(posts,Hull.Patrol,from.X,from.Y,to.X,to.Y)!=null));
+                        }
+                        if(CanMuster(a) && CanMuster(b)) return ground;
+                    }
+                    throw new InvalidOperationException($"No legal occupied muster opportunity on {map.Code} home {view.HomePad} near {home}");
                 }
+
                 // Unit ids, own producers and current orders are identical
                 // across comparison branches. Only the controller remembers.
                 (int Home, int Yard, Directive[] Orders, byte[] Input) Decision(int force, int style,
@@ -119,8 +212,8 @@ namespace Crossing
                     }
                     var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, board, pair);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Opponent readiness");
-                    field??=ReserveGround(d.View(seat).Layout);
-                    var posts=d.StaffTrial(seat, force, tick, sightings,field.Value,offset);
+                    field??=ReserveGround(d);
+                    var posts=d.StaffTrial(seat, force, tick, sightings,field,offset);
                     Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id, RidgeLayout.HomeNode(d.View(seat).HomePad));
                     var v = d.View(seat);
                     var input = SeatPacket(v);
@@ -149,7 +242,7 @@ namespace Crossing
                     return (Posted(posts.Front)+held, held, sent.ToArray(), input);
                 }
 
-                foreach (int force in new[] { 9, 12 })
+                foreach (int force in forces)
                 {
                     var expected = force == 9 ? new[] { 3, 1, 8 } : new[] { 4, 2, 6 };
                     for (int style = 0; style < expected.Length; ++style)

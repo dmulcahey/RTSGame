@@ -64,11 +64,14 @@
     }
   },
   "scenarioInputs": {
+    "DUEL_MANAGED.OpponentDecisions": {"opponent-retained": ["deposits.json"]},
+    "RIDGE_MANAGED.DuelChecks.OpponentDecisions": {"opponent-retained": ["deposits.json"]},
+    "RIDGE_SCENARIOS.DuelChecks.OpponentDecisions": {"opponent-retained": ["deposits.json"]},
     "CHECK_PARTITION.Checks.CheckOpeningPartition": {"standard-first-return-origin": ["deposits.json"]},
     "STANDARD.DuelChecks.StandardChecks": {"standard-first-return-origin": ["deposits.json"]},
     "DUEL_MANAGED.DelegatedSupply": {"delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
     "RIDGE_MANAGED.DuelChecks.DelegatedSupply": {"delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
-    "RIDGE_FOCUS.DuelChecks.RidgeFocus": {"mixed-passage-seat-0": ["deposits.json"], "mixed-passage-seat-1": ["deposits.json"], "delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
+    "RIDGE_FOCUS.DuelChecks.RidgeFocus": {"mixed-passage-seat-0": ["deposits.json"], "mixed-passage-seat-1": ["deposits.json"], "delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"], "opponent-retained": ["deposits.json"]},
     "DUEL_MANAGED.MixedPassage": {"mixed-passage-seat-0": ["deposits.json"], "mixed-passage-seat-1": ["deposits.json"]},
     "RIDGE_MANAGED.DuelChecks.MixedPassage": {"mixed-passage-seat-0": ["deposits.json"], "mixed-passage-seat-1": ["deposits.json"]},
     "RIDGE_SCENARIOS.DuelChecks.DelegatedSupply": {"delegated-supply-seat-0": ["deposits.json"], "delegated-supply-seat-1": ["deposits.json"]},
