@@ -989,9 +989,9 @@ namespace Crossing
             }
 
             internal static (Duel Game,T Outputs) LoadTimeline<T>(string id,
-                Func<(Duel Game,T Outputs)>? original = null) where T : class
+                Func<(Duel Game,T Outputs)>? original = null, bool startGameplay = true) where T : class
             {
-                var saved = Load<TimelineInputs<T>>(id,
+                var saved = Load<TimelineInputs<T>>(id, startGameplay,
                     captureAuthor:original == null ? null : () => CaptureTimeline(original));
                 // A later named marker in an already loaded data-backed
                 // world inherits that exact verified semantic journal.

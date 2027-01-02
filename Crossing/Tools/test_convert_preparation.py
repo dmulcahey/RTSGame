@@ -35,7 +35,7 @@ class CompilerTimelinePreparation(unittest.TestCase):
                          "originalRoot":"root","originalPredicate":"check-1"}],
             "outputs":[{"type":"int","name":"Actor","expression":"actor"}],
             "bindings":[{"local":"actor","expression":"values.Actor"}],
-            "boundary":"Before original assertion", "completeVariants":True,
+            "boundary":"Before original assertion", "completeVariants":True, "startGameplay":True,
             "callerAnchors":[self.caller]}
 
     def test_compiler_variants_keep_suffix_and_exact_owner(self):
@@ -84,6 +84,44 @@ class CompilerTimelinePreparation(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "Duplicate preparation JSON field"):
                             convert_preparation.main()
                     self.assertEqual({path: path.read_text() for path in paths}, paths)
+
+    def test_timing_choice_survives_authoring_and_retirement(self):
+        plan = dict(self.plan, startGameplay=False)
+        source, registry, catalogue = compiler_timeline(self.source, self.registry, self.catalogue, plan)
+        self.assertIn('LoadTimeline<CheckOutputs>(prepared, startGameplay:false)', source)
+        self.assertTrue(source.endswith(self.suffix))
+        retired, _, _ = compiler_timeline(source, registry, catalogue, plan, retire=True)
+        self.assertIn('LoadTimeline<CheckOutputs>(__preparedRecipe, startGameplay:false)', retired)
+        self.assertTrue(retired.endswith(self.suffix))
+
+        legacy = dict(plan)
+        del legacy["startGameplay"]
+        for malformed in (legacy, dict(plan, startGameplay=None), dict(plan, startGameplay=0),
+                          dict(plan, startGameplay="false")):
+            with self.subTest(start=malformed.get("startGameplay")), \
+                    self.assertRaisesRegex(ValueError, "compiler gameplay timing choice"):
+                compiler_timeline(self.source, self.registry, self.catalogue, malformed)
+
+        from convert_inherited_preparation import transform
+        header = "        private static void Check(Duel d, int seat)\n        {\n"
+        prefix = header + "            int actor=Own(d,seat);\n"
+        caller = "        private static void Cases() { foreach (int seat in new[]{0,1}) Check(OpenBoard(),seat); }\n"
+        anchor = "Check(OpenBoard(),seat)"
+        variants = [dict(row, args=[str(seat)], openingArgument="OpenBoard()",
+                         callSite=dict(anchor=anchor, anchorSha256=hashlib.sha256(anchor.encode()).hexdigest(),
+                                       arguments=[dict(expression="OpenBoard()"), dict(expression="seat", symbol="int seat")],
+                                       loops=[dict(variable="seat")]))
+                    for seat, row in enumerate(plan["variants"])]
+        inherited = dict(plan, exactOriginal=prefix, exactHeader=header,
+                         prefixSha256=hashlib.sha256(prefix.encode()).hexdigest(),
+                         parameters=[dict(name="d", type="Duel"), dict(name="seat", type="int")],
+                         variants=variants)
+        suffix = "            Require(actor>0);\n        }\n"
+        source, registry, catalogue = transform(caller+prefix+suffix, self.registry, self.catalogue, inherited)
+        self.assertIn('original:() => AuthorCheck(originalGame(),seat), startGameplay:false)', source)
+        retired, _, _ = transform(source, registry, catalogue, inherited, retire=True)
+        self.assertIn('LoadTimeline<CheckOutputs>(__preparedRecipe, startGameplay:false)', retired)
+        self.assertTrue(retired.endswith(suffix))
 
     def test_partial_compiler_retirement_keeps_unexecuted_original(self):
         source, registry, catalogue = compiler_timeline(self.source,self.registry,self.catalogue,self.plan)
@@ -137,7 +175,7 @@ class CompilerTimelinePreparation(unittest.TestCase):
         original = prefix + "            Require(actor>0);\n        }\n"
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
         candidate = {"path":"Crossing/Tests/Cases.cs","method":"Build","declaringType":"Crossing.DuelChecks",
-                     "game":"d","inherited":False,"parameters":[],"invalid":[],"header":header,"prefix":prefix,
+                     "game":"d","inherited":False,"startGameplay":True,"parameters":[],"invalid":[],"header":header,"prefix":prefix,
                      "outputs":self.plan["outputs"],"bindings":self.plan["bindings"],"prefixSha256":sha(prefix),
                      "sourceSha256":sha(original),"qualification":"typed-liveout-candidate"}
         facts = {"schema":1,"compilerErrors":0,"candidates":[candidate]}
@@ -238,7 +276,7 @@ class CompilerTimelinePreparation(unittest.TestCase):
                 "forLoops":["for(int seat=0;seat<2;seat++)"],
                 "loops":[{"variable":"mode","domain":"new[]{false,true}"}]}
         candidate = {"path":"Crossing/Tests/Cases.cs","method":"Check","declaringType":"Crossing.DuelChecks","game":"d",
-                     "inherited":False,"invalid":[],"qualification":"typed-liveout-candidate","callers":[call],
+                     "inherited":False,"startGameplay":True,"invalid":[],"qualification":"typed-liveout-candidate","callers":[call],
                      "parameters":self.plan["parameters"],"header":self.header,"prefix":self.prefix,
                      "outputs":self.plan["outputs"],"bindings":self.plan["bindings"],
                      "prefixSha256":self.plan["prefixSha256"],"sourceSha256":"0"*64}
@@ -374,7 +412,7 @@ class CompilerPartitionCases(unittest.TestCase):
         call = {"path":"Crossing/Tests/Cases.cs","anchor":f"{method}(seat)",
                 "arguments":[{"expression":n,"constant":False} for _, n in parameters],"forLoops":[loop],"loops":[]}
         return {"path":"Crossing/Tests/Cases.cs","method":method,"declaringType":"Crossing.DuelChecks","game":"d",
-                "inherited":False,"invalid":[],"qualification":"typed-liveout-candidate","callers":[call],
+                "inherited":False,"startGameplay":True,"invalid":[],"qualification":"typed-liveout-candidate","callers":[call],
                 "parameters":[{"type":t,"name":n} for t, n in parameters],"header":header,"prefix":prefix,
                 "outputs":[{"type":"int","name":"Actor","expression":"actor"}],
                 "bindings":[{"local":"actor","expression":"values.Actor"}],
@@ -662,7 +700,12 @@ class CompilerPartitionCases(unittest.TestCase):
         source, registry, catalogue = original, "                return recipes;\n", {"version":1,"cases":{}}
         for plan in derive():
             self.assertIs(plan["completeVariants"], True)
+            self.assertIs(plan["startGameplay"], True)
             source, registry, catalogue = compiler_timeline(source, registry, catalogue, plan)
+        # One explicitly timed member owns the case's clock. Other converted
+        # branches in that same case cannot open an implicit timing scope.
+        grouped = derive(rows=(dict(arm, startGameplay=False), alone, last))
+        self.assertEqual([plan["startGameplay"] for plan in grouped], [False, False, False])
         # Every owner of the one parent binds every preparation, in request order.
         self.assertEqual(catalogue["cases"], {case: list(names) for case in (
             key, "RIDGE_MANAGED.DuelChecks.TrainingChecks", "RIDGE_FOCUS.DuelChecks.RidgeFocus",

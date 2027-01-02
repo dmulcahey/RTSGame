@@ -186,11 +186,18 @@ namespace Crossing
             return game.StageLandmarkActor(seat, Hull.Depot, lot.X, lot.Y);
         }
 
+        internal sealed record RecruitmentFloorOutputs();
+
         private static void RecruitmentFloor(int seat)
         {
-            var setup = Preset((GridField("startAlloy"),500), (GridField("capacity"),12),
-                (GridField("queueLimit"),2));
-            var d = DeployedMatch(setup,solo:true);
+            string __preparedRecipe=seat switch
+            {
+                0 => "recruitment-floor-0",
+                1 => "recruitment-floor-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<RecruitmentFloorOutputs>(__preparedRecipe, startGameplay:false);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
             int home=Own(d,seat,Hull.Base).Id, worker=Own(d,seat,Hull.Worker).Id;
             int yard=RecruitmentDepot(d,seat,worker);
             Contact Hq() => Actor(d,seat,home);

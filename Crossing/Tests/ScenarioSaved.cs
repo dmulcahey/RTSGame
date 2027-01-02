@@ -849,6 +849,10 @@ namespace Crossing
                     "At deployment completion before original actor and service queries", assertionTrace:true));
                 recipes.Add("shelter-crew-opening", DefineTimeline<global::Crossing.DuelChecks.ShelterChecksOutputs>("shelter-crew-opening",
                     "At deployment completion before original actor and service queries", assertionTrace:true));
+                recipes.Add("recruitment-floor-0", DefineTimeline<global::Crossing.DuelChecks.RecruitmentFloorOutputs>("recruitment-floor-0",
+                    "After original opening", assertionTrace:true));
+                recipes.Add("recruitment-floor-1", DefineTimeline<global::Crossing.DuelChecks.RecruitmentFloorOutputs>("recruitment-floor-1",
+                    "After original opening", assertionTrace:true));
                 return recipes;
             }
 

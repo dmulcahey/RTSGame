@@ -80,6 +80,13 @@ def typed_binding(expression, names, game):
     return used
 
 
+def timeline_start_argument(plan):
+    start = plan.get("startGameplay")
+    if type(start) is not bool:
+        raise ValueError("Missing or invalid compiler gameplay timing choice")
+    return "" if start else ", startGameplay:false"
+
+
 def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
     """Install/retire compiler-described preparation cuts; the unchanged
     suffix compiles with exact typed projections. Unknown variants remain
@@ -137,6 +144,8 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
              original.removeprefix(header) + f"            return ({game},new {typ}(" +
              ",".join(o["expression"] for o in outputs) + "));\n        }\n\n")
 
+    timing = timeline_start_argument(plan)
+
     def wrapper(selected, *, fallback):
         chosen = [row for row in variants if row["recipe"] in selected]
         if not chosen:
@@ -146,7 +155,7 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
                 raise ValueError("Parameterless method has ambiguous variants")
             marker = (f'            using var __assertions=Scenario.Situation.PreparationAssertions("{chosen[0]["recipe"]}");\n'
                       if plan.get("assertionTrace") else "")
-            return (header + f'            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>("{chosen[0]["recipe"]}");\n' +
+            return (header + f'            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>("{chosen[0]["recipe"]}"{timing});\n' +
                     marker + "".join(rebuilt))
         key = params[0] if len(params) == 1 else "(" + ",".join(params) + ")"
         arms = []
@@ -157,10 +166,10 @@ def compiler_timeline(source, registry, catalogue, plan, *, retire=False):
         mapping = f"            string{'?' if fallback else ''} __preparedRecipe={key} switch\n            {{\n" + "".join(arms) + "            };\n"
         if fallback:
             load = (f"            var ({game},values)=__preparedRecipe is string prepared\n" +
-                    f"                ? Scenario.Situation.LoadTimeline<{typ}>(prepared)\n" +
+                    f"                ? Scenario.Situation.LoadTimeline<{typ}>(prepared{timing})\n" +
                     f"                : {author}({','.join(params)});\n")
         else:
-            load = f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe);\n"
+            load = f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe{timing});\n"
         marker = ("            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);\n"
                   if plan.get("assertionTrace") else "")
         return header + mapping + load + marker + "".join(rebuilt)
@@ -822,17 +831,21 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
         raise ValueError("Expected nonempty conversion requests")
     if not all(valid_request(request) for request in requests):
         raise ValueError("Invalid conversion request field")
-    runs, requested = {}, {}
-    for request in requests:
+    candidates = [compiler_candidate(facts, request["method"]) for request in requests]
+    runs, requested, explicitly_timed = {}, {}, set()
+    for request, row in zip(requests, candidates, strict=True):
+        if type(row.get("startGameplay")) is not bool:
+            raise ValueError("Missing or invalid compiler gameplay timing choice")
         for variant in request["variants"]:
             selector = variant["selector"]
             runs.setdefault(selector, []).append(variant["recipe"])
             requested.setdefault(selector, []).append(request["method"])
+            if not row["startGameplay"]:
+                explicitly_timed.add(selector)
     graph = compiler_graph(facts)
     plans = []
-    for request in requests:
+    for request, row in zip(requests, candidates, strict=True):
         method = request["method"]
-        row = compiler_candidate(facts, method)
         if row["invalid"] or row["inherited"] or row["qualification"] != "typed-liveout-candidate":
             raise ValueError(f"Unsupported compiler candidate for {method}")
         selectors = list(dict.fromkeys(v["selector"] for v in request["variants"]))
@@ -873,6 +886,7 @@ def compiler_plans(facts, inventory, requests, grouped, captured=None):
             "exactHeader": row["header"], "exactOriginal": row["prefix"], "prefixSha256": row["prefixSha256"],
             "parameters": row["parameters"], "outputs": row["outputs"], "bindings": row["bindings"],
             "variants": variants, "boundary": request["boundary"],
+            "startGameplay": not explicitly_timed.intersection(selectors),
             "assertionTrace": request.get("assertionTrace", True),
             "completeVariants": complete, "callerAnchors": anchors,
             "retireGenericTimeline": request.get("retire", False)})

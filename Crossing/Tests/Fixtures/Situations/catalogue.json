@@ -1580,6 +1580,10 @@
     ],
     "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Wide.1": [
       "trail-north-convoy-wide-1"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.RecruitmentChecks": [
+      "recruitment-floor-0",
+      "recruitment-floor-1"
     ]
   },
   "version": 1

@@ -108,6 +108,9 @@ bool FixedSoloMode(SemanticModel model,InvocationExpressionSyntax call) =>
     !op.Arguments.Any(arg=>arg.Parameter?.Name=="solo" &&
         arg.Value.ConstantValue is not { HasValue:true,Value:bool });
 bool Same(ISymbol? left,ISymbol? right) => left!=null && SymbolEqualityComparer.Default.Equals(left,right);
+var scenarioType=compilation.GetTypeByMetadataName("Crossing.Scenario");
+bool GameplayBoundary(IMethodSymbol? method) => method is { IsStatic:true } &&
+    Same(method.ContainingType,scenarioType) && method.Name is "StartTimedGameplay" or "TimedGameplay";
 // Only these two production getters were reviewed as stable. This binds their
 // identity and shape, not their bodies: review them again if either changes.
 IPropertySymbol? ReviewedGetter(INamedTypeSymbol? owner,string name) =>
@@ -831,6 +834,9 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             }
         }
         if(statements.Count<2)continue;
+        // An unchanged suffix with its own timing boundary must start it
+        // itself. Resolve the compiler symbols even for qualified calls.
+        bool startGameplay=!CompilerFacts.Calls(body).Any(call=>GameplayBoundary(Method(model,call)));
         var opened = new List<ISymbol>(); var fixtures=0; var readyFrontier=false; string? openingFactory=null;
         var methodSymbol=model.GetDeclaredSymbol(method);
         bool inherited=methodSymbol?.Parameters.Length>0 && methodSymbol.Parameters[0].Type.ToDisplayString()=="Crossing.Duel";
@@ -845,7 +851,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             foreach(var c in calls)
             {
                 var name=Opener(model,c);
-                if(name==null){failed=true;break;}
+                if(name==null || GameplayBoundary(name)){failed=true;break;}
                 // An unrecognized factory may hide a staged or impure world.
                 if(name.ContainingType.ToDisplayString()=="Crossing.DuelChecks" && ReturnsGame(name.ReturnType) && !openings.Contains(name.Name)){failed=true;break;}
                 if(SupportedMethod(name) && !SupportedCall(model,c)){failed=true;break;}
@@ -953,7 +959,7 @@ foreach(var tree in trees.Where(t=>Path.GetDirectoryName(t.FilePath)==tests))
             }
             string prefix=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,st.FullSpan.End));
             string header=text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(sourceStart,body.OpenBraceToken.FullSpan.End));
-            all.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,parameters=method.ParameterList.Parameters.Select(p=>new{name=p.Identifier.ValueText,type=p.Type?.ToString()}),line=Line(method),cutLine=Line(st),game=opened[0].Name,inherited,openingFactory,factoryCut,callers=methodSymbol!=null && callers.TryGetValue(methodSymbol,out var sites)?sites:new List<object>(),references=methodSymbol is { IsStatic:true,Parameters.Length:0 }?Mentions(methodSymbol):null,fixtures,live,invalid,outputs,bindings,header,declaringType=model.GetDeclaredSymbol(method)?.ContainingType.ToDisplayString(),sourceSha256=Hash(text.ToString()),prefixSha256=Hash(prefix),prefix,qualification=invalid.Count==0?"typed-liveout-candidate":"unsupported-liveouts"});
+            all.Add(new {path=Path.GetRelativePath(root,tree.FilePath),method=method.Identifier.ValueText,parameters=method.ParameterList.Parameters.Select(p=>new{name=p.Identifier.ValueText,type=p.Type?.ToString()}),line=Line(method),cutLine=Line(st),game=opened[0].Name,inherited,startGameplay,openingFactory,factoryCut,callers=methodSymbol!=null && callers.TryGetValue(methodSymbol,out var sites)?sites:new List<object>(),references=methodSymbol is { IsStatic:true,Parameters.Length:0 }?Mentions(methodSymbol):null,fixtures,live,invalid,outputs,bindings,header,declaringType=model.GetDeclaredSymbol(method)?.ContainingType.ToDisplayString(),sourceSha256=Hash(text.ToString()),prefixSha256=Hash(prefix),prefix,qualification=invalid.Count==0?"typed-liveout-candidate":"unsupported-liveouts"});
         }
     }
 }

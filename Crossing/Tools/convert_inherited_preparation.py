@@ -13,7 +13,8 @@ from hashlib import sha256
 def transform(source, registry, catalogue, plan, *, retire=False):
     # Reuse the generic compiler projection validator rather than maintain
     # a second type grammar or saved-situation contract.
-    from convert_preparation import one, typed_binding, IDENTIFIER, SCALAR_TYPE, PROPERTY, LITERAL, RECIPE, MARKER
+    from convert_preparation import (one, typed_binding, timeline_start_argument,
+                                     IDENTIFIER, SCALAR_TYPE, PROPERTY, LITERAL, RECIPE, MARKER)
     method, game, declaring = (plan[k] for k in ("method", "gameLocal", "declaringType"))
     original, header = (plan[k] for k in ("exactOriginal", "exactHeader"))
     if not IDENTIFIER.fullmatch(method) or not IDENTIFIER.fullmatch(game) or not SCALAR_TYPE.fullmatch(declaring):
@@ -84,6 +85,8 @@ def transform(source, registry, catalogue, plan, *, retire=False):
     declaration=f"        internal sealed record {typ}("+", ".join(o["type"]+" "+o["name"] for o in outputs)+");\n\n"
     setup=(f"        private static (Duel Game,{typ} Outputs) {author}(Duel {game}, {signature})\n        {{\n"+original.removeprefix(header)+
            f"            return ({game},new {typ}("+",".join(o["expression"] for o in outputs)+"));\n        }\n\n")
+    timing = timeline_start_argument(plan)
+
     def wrapper(selected, *, fallback, original_callback):
         select=[r for r in variants if r["recipe"] in selected]
         key=keys[0] if len(keys)==1 else "("+",".join(keys)+")"
@@ -98,10 +101,10 @@ def transform(source, registry, catalogue, plan, *, retire=False):
             # Retired variants use data; other original variants retain a
             # single exact shared author, never a fake fixture or result.
             load=(f"            var ({game},values)=__preparedRecipe is string prepared\n"+
-                  f"                ? Scenario.Situation.LoadTimeline<{typ}>(prepared{callback})\n"+
+                  f"                ? Scenario.Situation.LoadTimeline<{typ}>(prepared{callback}{timing})\n"+
                   f"                : {author}(originalGame(),{','.join(params)});\n")
         else:
-            load=f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe{callback});\n"
+            load=f"            var ({game},values)=Scenario.Situation.LoadTimeline<{typ}>(__preparedRecipe{callback}{timing});\n"
         assertions="            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);\n" if plan.get("assertionTrace") else ""
         if not fallback and not original_callback:
             # Fully retired methods no longer accept a supplier or caller
