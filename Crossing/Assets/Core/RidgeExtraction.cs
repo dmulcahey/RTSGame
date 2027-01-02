@@ -34,7 +34,7 @@ namespace Crossing
             if(actor.NodeId==node && actor.State is Work.Gather or Work.Return) return "";
             if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
             if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
-            string reason=RidgeStanding.SupplyReason(v.Layout,node,v.Amount,v.Observed);
+            string reason=RidgeStanding.SupplyReason(v.Layout,node,v.Reading);
             if(reason.Length!=0) return reason;
             leg=HarvestRoute(v,actor,node);
             return leg.Path==null ? "No open approach for this collector." : "";
@@ -342,10 +342,11 @@ namespace Crossing
                 alternate ? (u.DeliveryX,u.DeliveryY) : null);
             if(leg.Path==null)
             {
-                RidgeStop(u);
-                u.Standby=Standby.NoReceiver;
+                var reason=Standby.NoReceiver;
                 for(int i=0;i<facts.Count;i++)
-                    if(facts.Receiver(i,out _)) { u.Standby=Standby.NoLane; break; }
+                    if(facts.Receiver(i,out _)) { reason=Standby.NoLane; break; }
+                RidgeStop(u);
+                u.Standby=reason;
                 return;
             }
             u.Receiver=leg.Host;

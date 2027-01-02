@@ -9,6 +9,26 @@ namespace Crossing
     {
         internal long RuleRowsVisited;
         partial void RuleRowVisited() => RuleRowsVisited++;
+
+        // Stage just the physical writer. A clock or phase comparison alone
+        // cannot distinguish a newly occupied footprint within the same cut.
+        internal bool RejectChangedGround()
+        {
+            var previous=physicalSpans;
+            var surface=new RuleSurface(this,0,-1,out _);
+            var held=surface.Ground;
+            var epoch=(Tick,Phase,Revision);
+            var actor=units[0];
+            var block=new RidgeSite(-1,0,Hull.Tower,actor.MapX,actor.MapY,scale:Scale);
+            try
+            {
+                physicalSpans=CurrentPassages.WithSites(CurrentPassages.Structures.Append(block).ToArray(),
+                    CurrentPassages.Supports);
+                return epoch==(Tick,Phase,Revision) && !surface.Current &&
+                    physicalSpans.Structures.Contains(block) && !held.Structures.Contains(block);
+            }
+            finally { physicalSpans=previous; }
+        }
     }
 
     public static partial class DuelChecks
@@ -57,6 +77,7 @@ namespace Crossing
                 new { Slot=slot,Builder=builder,game.SeatCount,game.Tick });
             var lots=LotGame(0,false,3);
             var before=lots.View(0);
+            Require(lots.RejectChangedGround(),"A live query ignored a change of physical ground in the same phase");
             // TravelOrBuild needs a known, reachable premium berth. Keep
             // the untouched lot opening as a refusal before reserving a site.
             var travel=new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
@@ -91,9 +112,34 @@ namespace Crossing
                 "Empty assembly query described non-producers");
             foreach(var actor in query.Visible) Require(actor.Health>0,"Invalid disclosure control");
             Require(lots.RuleRowsVisited-start>claims,"Full rule scan failed to expose excess work");
+            // The same-tick cancellation changes the owner's reservation.
+            // A suspended live query must not join the old ground to new
+            // claims. The published report is still a complete historical read.
+            var held=new RuleQuery(after);
+            var heldPacket=SeatPacket(after);
+            var rowsBefore=query.Construction;
+            var cargo=query.HarvestFacts(0);
+            Require(cargo.Layout==query.Layout && cargo.Layout.SurveyStamp==after.Layout.SurveyStamp &&
+                cargo.Config==after.Config && cargo.Layout.Scale==after.Layout.Scale &&
+                RidgeCapacity.SiteCount(held)==RidgeCapacity.SiteCount(before)+1,
+                "A supply quote or old report lost its authorized rule surface");
             Require(SubmitSiting(lots,new Directive(Maneuver.Stop,id)) &&
                 RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
                 "Cancelled site still reserved");
+            var saved=lots.SaveState();
+            static bool Expired(Action read)
+            {
+                try { read(); }
+                catch(InvalidOperationException) { return true; }
+                return false;
+            }
+            Require(lots.Tick==after.Tick && Expired(()=>_=query.Stock) && Expired(()=>_=query.Layout) &&
+                Expired(()=>rowsBefore.MoveNext()) && Expired(()=>_=cargo.Layout) &&
+                Expired(()=>query.HarvestFacts(0)) && Expired(()=>_=default(RuleQuery).Layout) &&
+                RidgeCapacity.SiteCount(held)==RidgeCapacity.SiteCount(before)+1 &&
+                held.Contact(id)!.Placement && !new RuleQuery(lots,0).Contact(id)!.Placement &&
+                heldPacket.SequenceEqual(SeatPacket(after)) && saved.SequenceEqual(lots.SaveState()),
+                "A cancelled claim survived a live borrow, changed history or disturbed authority");
             Scenario.ObserveDirectOutcome("RULE_SITING","lot-cancel-and-private-works",
                 new { Worker=id,Claims=claims,lots.Tick });
 

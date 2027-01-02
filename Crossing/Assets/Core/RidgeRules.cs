@@ -1361,6 +1361,40 @@ namespace Crossing
 
         private readonly SeamReading[,] seamHistory;
 
+        internal enum SeamKnowledge : byte { Unknown, Located, Starter, Remembered, Observed }
+
+        // A reading belongs to a single disclosed node. Only the current
+        // observer knows live stock. A discovery date alone is not a balance.
+        internal readonly struct SeamObservation
+        {
+            private readonly SeamReading reading;
+            private readonly int node;
+            internal readonly SeamKnowledge Knowledge;
+            internal bool Known => Knowledge!=SeamKnowledge.Unknown;
+            internal bool Observed => Knowledge==SeamKnowledge.Observed;
+            internal int Node => Known ? node : -1;
+            internal int Amount => Known ? reading.Amount : -1;
+            internal int Tick => Known ? reading.Tick : -1;
+
+            internal SeamObservation(int node,int amount,int tick,bool observed)
+            {
+                if(amount<0 && tick<0) { this=default; return; }
+                this.node=node;
+                reading=new SeamReading(amount,tick);
+                Knowledge=observed ? SeamKnowledge.Observed : amount<0 ? SeamKnowledge.Located :
+                    tick<0 ? SeamKnowledge.Starter : SeamKnowledge.Remembered;
+            }
+
+            internal static SeamObservation From(DuelView report,int node)
+            {
+                if(!report.KnownSeam(node)) return default;
+                bool observed=report.Observed(node);
+                // SurveyTick deliberately hides dates without a measurement.
+                int date=observed ? report.Tick : (uint)node<report.SurveyTicks.Length ? report.SurveyTicks[node] : -1;
+                return new SeamObservation(node,report.Remaining[node],date,observed);
+            }
+        }
+
         // Line of sight identifies a deposit. A close observer must be able
         // to see the same point to report its balance. The selected starter
         // is already surveyed for its owner. Never promote a far contact
@@ -1405,19 +1439,16 @@ namespace Crossing
             }
         }
 
-        private int ReportedSeam(int seat,int node,bool opening,bool all,out bool observed) =>
-            ReportedReading(seat,node,opening,all,out observed,default).Amount;
-
-        private SeamReading ReportedReading(int seat,int node,bool opening,bool all,out bool observed,MapSight sight)
+        private SeamObservation ReportedReading(int seat,int node,bool opening,bool all,MapSight sight)
         {
-            observed=false;
             if(!layout.Active(Config,node) || !all && opening &&
                 node!=RidgeLayout.HomeNode(homePads[seat]))
-                return new SeamReading(-1,-1);
+                return default;
             bool visible=all;
-            observed=all || InspectsSeam(seat,node,sight,out visible);
-            return observed ? new SeamReading(remaining[node],Tick) :
-                UnseenSeam(layout,Config,node,homePads[seat],SeatCount,seamHistory[seat,node],visible,Tick);
+            if(all || InspectsSeam(seat,node,sight,out visible))
+                return new SeamObservation(node,remaining[node],Tick,true);
+            var last=UnseenSeam(layout,Config,node,homePads[seat],SeatCount,seamHistory[seat,node],visible,Tick);
+            return new SeamObservation(node,last.Amount,last.Tick,false);
         }
 
         private static SeamReading UnseenSeam(RidgeMap layout,RidgeConfig rules,int node,int pad,int seats,
@@ -1850,10 +1881,10 @@ namespace Crossing
                 observed=default;
                 for(int i=0;i<amounts.Length;i++)
                 {
-                    var reading=game.ReportedReading(seat,i,opening,all,out bool seen,sight);
+                    var reading=game.ReportedReading(seat,i,opening,all,sight);
                     amounts[i]=reading.Amount;
                     dates[i]=reading.Tick;
-                    if(seen) observed=observed.With(i);
+                    if(reading.Observed) observed=observed.With(i);
                 }
                 features=game.SurveyFeatures(seat,all,sight);
                 passages=new RidgePassage[game.layout.SpanCount];

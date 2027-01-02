@@ -7,31 +7,27 @@ namespace Crossing
     // Never retain the query across a mutation or transfer it to a worker.
     internal readonly partial struct RuleQuery
     {
-        private readonly Duel? game;
+        private readonly Duel.RuleSurface surface;
         private readonly DuelView? view;
-        internal int Seat { get; }
+        private Duel? game => view==null ? surface.Writer : null;
+        internal int Seat => view?.Seat ?? surface.Seat.Index;
 
         internal RuleQuery(Duel game,int seat)
         {
-            if(!game.IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
-            this.game=game;
-            this.view=null;
-            Layout=game.RuleMap(seat);
-            Seat=seat;
+            view=null;
+            surface=new Duel.RuleSurface(game,seat,-1,out _);
         }
 
         // Borrow the supplied report. The caller owns its publication,
         // session and audience checks. This constructor grants no access.
         internal RuleQuery(DuelView view)
         {
-            this.game=null;
+            surface=default;
             this.view=view;
-            Seat=view.Seat;
-            Layout=view.Layout;
         }
 
         internal RidgeConfig Config => game?.Config ?? view!.Config;
-        internal RidgeMap Layout { get; }
+        internal RidgeMap Layout => view?.Layout ?? surface.Ground;
         internal Side Own => game!=null ? game.RuleSide(Seat) : view!.Own;
         internal Side FactionOf(int seat) => game!=null ? game.RuleSide(seat) : view!.FactionOf(seat);
         internal bool Hostile(int seat) => game!=null ? game.Hostile(Seat,seat) : view!.Hostile(seat);
@@ -83,9 +79,9 @@ namespace Crossing
             public Contact Current => current!;
             public bool MoveNext()
             {
-                if(query.game!=null)
+                if(query.game is Duel writer)
                 {
-                    current=query.game.NextRuleContact(query.Seat,selection,ref position,ref budget);
+                    current=writer.NextRuleContact(query.Seat,selection,ref position,ref budget);
                     return current!=null;
                 }
                 var rows=query.view!.Contacts;
@@ -110,25 +106,65 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal RidgeMap RuleMap(int seat)
+        // The immutable map owns its survey stamp, physical profile, disclosed
+        // deposits, passages and site geometry. Keep its reference, never a
+        // second table or a truncated hash. Only this invocation may combine
+        // that ground with live balances, contacts or destination claims.
+        internal readonly struct RuleSurface
         {
-            var sensors=PrepareSensors(redirect:true);
-            using var queryStorage=new RidgeCapacity.Scratch<uint>(sensors?.Words ?? 0);
-            return RuleMap(seat,new MapSight(sensors,queryStorage.Items),out _);
+            private readonly Duel owner;
+            private readonly RidgeMap ground,reported;
+            private readonly SensorStamp sensors;
+            private readonly long revision;
+            private readonly RidgePhase phase;
+            private readonly ulong writes;
+            internal readonly SeatId Seat;
+            internal readonly PassageSet Warnings;
+
+            internal RuleSurface(Duel game,int seat,int node,out SeamObservation reading)
+            {
+                if(!SeatId.TryCreate(seat,game.SeatCount,out Seat))
+                    throw new ArgumentOutOfRangeException(nameof(seat));
+                if(game.Phase==RidgePhase.Interrupted)
+                    throw new InvalidOperationException("Interrupted match has no live rule surface.");
+                owner=game;
+                revision=game.Revision;
+                phase=game.Phase;
+                sensors=new SensorStamp(game);
+                reported=game.HostRoute(seat);
+                writes=game.units.Hot.ReportVersion;
+                var sources=game.PrepareSensors(redirect:true);
+                using var storage=new RidgeCapacity.Scratch<uint>(sources?.Words ?? 0);
+                ground=game.RuleMap(seat,new MapSight(sources,storage.Items),node,out Warnings,out reading);
+            }
+
+            // A command can start and finish at the same tick. A body or
+            // passage can also change before the current phase has ended.
+            // Neither event invalidates the immutable map held by a reader.
+            internal bool Current => owner!=null && owner.Revision==revision && owner.Phase==phase &&
+                owner.units.Hot.ReportVersion==writes && owner.HostRoute(Seat.Index)==reported && sensors.Matches(owner);
+            internal Duel Writer => Current ? owner :
+                throw new InvalidOperationException("Expired live rule surface.");
+            internal RidgeMap Ground { get { _=Writer; return ground; } }
+            internal RidgeHarvestFacts CargoFacts(int carrier) => Writer.HarvestFacts(this,default,carrier);
         }
 
-        private RidgeMap RuleMap(int seat,MapSight eyes) => RuleMap(seat,eyes,out _);
+        internal RidgeMap RuleMap(int seat) => new RuleSurface(this,seat,-1,out _).Ground;
 
-        private RidgeMap RuleMap(int seat,MapSight eyes,out PassageSet warnings)
+        private RidgeMap RuleMap(int seat,MapSight eyes) => RuleMap(seat,eyes,-1,out _,out _);
+
+        private RidgeMap RuleMap(int seat,MapSight eyes,int node,out PassageSet warnings,out SeamObservation selected)
         {
             // Position checks may see only the same survey as a direct
             // player preview. A failed placement cannot probe hidden ore.
             SeamMask fields=default;
+            selected=default;
             bool opening=layout.FreePlacement && !AllActiveSeatsReady;
             for(int id=0;id<layout.SiteTotal;id++)
             {
-                var reading=ReportedReading(seat,id,opening,false,out _,eyes);
-                if(reading.Tick>=0 || reading.Amount>=0) fields=fields.With(id);
+                var reading=ReportedReading(seat,id,opening,false,eyes);
+                if(reading.Known) fields=fields.With(id);
+                if(id==node) selected=reading;
             }
             return ReportedPassages(seat,false,null,null,out warnings,eyes).WithDisclosedDeposits(fields);
         }

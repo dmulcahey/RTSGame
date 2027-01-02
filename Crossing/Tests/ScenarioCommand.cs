@@ -1241,7 +1241,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 string reason = elig.Length != 0 ? elig : !knownSeam ? "seam-undisclosed"
                     : !targetIsOpenPickup ? "pickup-stand-unavailable" : "legal-pickup-order";
                 service = new ServiceGoalStatus("pickup", legal, reason, node, knownSeam,
-                    hasDryNode ? harvest.Amount : -1, -1, openPickups, openDeliveries);
+                    hasDryNode ? harvest.Reading.Amount : -1, -1, openPickups, openDeliveries);
             }
             else if (loadedWorker && (me.State == Work.Return || me.RouteHeld))
             {
@@ -1249,14 +1249,14 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 bool legal = !closed && matchedReceiver > 0;
                 string reason = closed ? "cold-shop" : legal ? "legal-delivery-order" : "delivery-stand-unavailable";
                 service = new ServiceGoalStatus("delivery", legal, reason, node, knownSeam,
-                    hasDryNode ? harvest.Amount : -1, matchedReceiver, openPickups, openDeliveries);
+                    hasDryNode ? harvest.Reading.Amount : -1, matchedReceiver, openPickups, openDeliveries);
             }
             else
             {
                 string kind = me.State == Work.Move ? "march" : "none";
                 string reason = me.State == Work.Move ? "geometric-march-only" : "no-active-service-order";
                 service = new ServiceGoalStatus(kind, false, reason, node, knownSeam,
-                    hasDryNode ? harvest.Amount : -1, -1, openPickups, openDeliveries);
+                    hasDryNode ? harvest.Reading.Amount : -1, -1, openPickups, openDeliveries);
             }
 
             bool participantActive = view.InPlay(view.Seat) && view.Winner < 0 &&

@@ -62,8 +62,8 @@ namespace Crossing
             carrier.Returning=false;
         }
 
-        private bool SkimKnown(int seat,int node) => layout.Active(Config,node) &&
-            ReportedSeam(seat,node,false,false,out bool measured)>0 && measured;
+        private bool SkimKnown(int seat,int node) =>
+            ReportedReading(seat,node,false,false,default) is { Observed:true, Amount:>0 };
 
         // A fresh claim needs a current survey. A stopped loaded boat can
         // always resume its return, even when its source is now closed.

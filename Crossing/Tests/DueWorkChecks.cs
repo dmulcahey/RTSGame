@@ -274,18 +274,39 @@ namespace Crossing
         internal void CheckTickGraph()
         {
             bool blocked=false;
+            RuleSurface source=default;
+            RidgeMap? ground=null;
+            RidgeMap.ClearanceLayer? walls=null;
+            int at=-1;
+            bool reused=false;
             void InvalidEdge(RidgePhase phase)
             {
+                if(phase==RidgePhase.Pursuit)
+                {
+                    // The grid writer yielded within this tick. Only the
+                    // immutable clearance layer may cross the boundary.
+                    var current=new RuleSurface(this,0,-1,out _);
+                    reused=Tick==at && !source.Current && current.Current &&
+                        ground!=null && ground.ConvoyWalls(Hull.Worker)==walls &&
+                        current.Ground.ConvoyWalls(Hull.Worker)==walls;
+                    return;
+                }
                 if(phase!=RidgePhase.Grid) return;
+                at=Tick;
+                source=new RuleSurface(this,0,-1,out _);
+                ground=source.Ground;
+                walls=ground.ConvoyWalls(Hull.Worker);
                 try { EnterPhase(RidgePhase.Combat); }
                 catch(InvalidOperationException error) when(error.Message.StartsWith("Unmet phase dependency",StringComparison.Ordinal))
-                { blocked=Phase==RidgePhase.Grid; }
+                { blocked=Phase==RidgePhase.Grid && source.Current; }
             }
             PhaseChanged+=InvalidEdge;
             try { Step(); }
             finally { PhaseChanged-=InvalidEdge; }
             if(!blocked || Phase!=RidgePhase.Idle)
                 throw new InvalidOperationException("A tick skipped pursuit or travel");
+            if(!reused || source.Current)
+                throw new InvalidOperationException("A grid lease survived pursuit or unchanged worker clearance was rebuilt");
         }
 
         internal void CheckDueInputs(bool scan)

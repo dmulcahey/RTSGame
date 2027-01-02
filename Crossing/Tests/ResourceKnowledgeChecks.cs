@@ -2,6 +2,7 @@
 using System;
 using System.Linq;
 using static Crossing.RidgeLayout;
+using SeamKnowledge=Crossing.Duel.SeamKnowledge;
 
 namespace Crossing
 {
@@ -67,6 +68,20 @@ namespace Crossing
             Require(MatchFixtures.Rules(people.Length).TrySet(gather,RidgeConfig.Setting(gather).Min,out var rules),
                 "Missing short extraction control");
             var start=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,rules));
+            // Withdraw before deployment on a separate copy. This seat
+            // retains its declared starter but has no observers or orders.
+            var withdrawn=start.CaptureCheckpoint().Restore();
+            Require(withdrawn.Apply(seat,new Directive(Maneuver.Concede)) && !withdrawn.InPlay(seat),
+                "Opening observer was not withdrawn");
+            SeatPacket(withdrawn.View(seat),out var proposal);
+            int home=HomeNode(proposal.HomePad);
+            int budget=Duel.InitialDeposit(withdrawn.ResourceFixtureMap,rules,home,withdrawn.SeatCount);
+            Require(budget>0 && proposal.KnownSeam(home) && !proposal.Observed(home) &&
+                proposal.Remaining[home]==budget && proposal.SurveyTicks[home]==-1 &&
+                RidgeStanding.SupplyReason(proposal,home)=="Bring this deposit into sight.",
+                "A declared starter became an observation or conferred mining rights");
+            CheckReading(withdrawn,proposal,home,SeamKnowledge.Starter,budget,-1);
+
             CommitRoster(start);
             var map=start.ResourceFixtureMap;
             int node=map.Homelands.ToArray().Select(HomeNode)
@@ -76,6 +91,7 @@ namespace Crossing
             int miner=Own(start,rival,Hull.Worker).Id;
             start.HarvestRemainder(node,1);
             Denied(start,seat,node,false);
+            CheckDiscovery(start.CaptureCheckpoint().Restore(),seat,witness.Id,node);
             start.SetObserverFixture(witness.Id,pickup);
             start.Step();
             int reading=start.Tick;
@@ -86,6 +102,9 @@ namespace Crossing
             var saved=start.CaptureCheckpoint();
             var full=Scenario.Staged(saved.Restore());
             var empty=Scenario.Staged(saved.Restore());
+            var retained=empty.View(rival);
+            var original=SeatPacket(retained,out var retainedWire);
+            CheckReading(empty,retainedWire,node,SeamKnowledge.Observed,1,empty.Tick);
             Order(empty,rival,Maneuver.Gather,miner,node);
             Until(empty,empty.Config.GatherTicks+Duel.Rate,()=>empty.HarvestSample(miner).Cargo==1,
                 "Rival never took the final unit");
@@ -93,6 +112,11 @@ namespace Crossing
             Require(empty.View(rival).Remaining[node]==0 && full.View(rival).Remaining[node]==1 &&
                 empty.HarvestSample(miner).Source==node && full.HarvestSample(miner).Cargo==0,
                 "Hidden worlds did not differ by one real extraction");
+            Require(retained.Tick<empty.Tick && original.SequenceEqual(SeatPacket(retained)) &&
+                new RidgeHarvestFacts(retainedWire,node).Reading is { Knowledge:SeamKnowledge.Observed, Amount:1 } prior &&
+                prior.Tick==retained.Tick && RidgeStanding.SupplyReason(retained,node)=="" &&
+                RidgeStanding.SupplyReason(empty.View(rival),node)=="Deposit exhausted.",
+                "A real extraction changed a retained observation or failed to update the new one");
             bool hiddenSame=Same(full,empty,seat,"hidden exhaustion");
             foreach(var game in new[]{full,empty})
             {
@@ -102,6 +126,7 @@ namespace Crossing
                     view.SurveyTick(node)==reading && view.ReportedContact(miner)==null &&
                     RidgeStanding.WorkerGatherEligibility(view,view.ReportedContact(witness.Id)!,node)=="",
                     "Stale inland reading leaked live stock or became unavailable");
+                CheckReading(game,view,node,SeamKnowledge.Remembered,1,reading);
                 Order(game,seat,Maneuver.RallyNode,Own(game,seat,Hull.Base).Id,node);
                 Order(game,seat,Maneuver.Gather,witness.Id,HomeNode(view.HomePad));
                 Require(game.Apply(seat,new Directive(Maneuver.Gather,witness.Id,node,flags:OrderFlags.Append),
@@ -126,6 +151,7 @@ namespace Crossing
                     view.Observed(node) && view.SurveyTick(node)==game.Tick && game.Tick>reading &&
                     view.KnownSeam(node) && view.Remaining[node]==(game==full ? 1 : 0),
                     "Resurvey conflated a measured zero with an undiscovered deposit");
+                CheckReading(game,view,node,SeamKnowledge.Observed,game==full ? 1 : 0,game.Tick,rig);
                 if(game==empty) Denied(game,seat,node,true,rig);
                 else
                 {
@@ -143,6 +169,53 @@ namespace Crossing
                 Empty = empty.View(seat).Remaining[node], Before = reading, After = empty.View(seat).SurveyTick(node)
             }, "RIDGE_SCENARIOS.DuelChecks.ResourceKnowledgeChecks");
             Console.WriteLine("PASS hidden deployment and extraction twins, dated rally, queue, resurvey and competing claims");
+
+            // Stage a clear sight line just outside the survey radius on a
+            // separate copy. The twins keep their original discovery history.
+            static void CheckDiscovery(Duel copy,int viewer,int observer,int id)
+            {
+                var site=copy.ResourceFixtureMap.Site(id);
+                var ground=copy.OccupiedFixtureGround;
+                int reach=copy.View(viewer).SeamSurveyRange(id)+1;
+                var edge=Enumerable.Range(0,RidgeHeading.Turn).Select(heading=>
+                {
+                    var axis=RidgeHeading.At(heading);
+                    return (X:site.X+(int)Math.Round(reach*axis.Cos),Y:site.Y+(int)Math.Round(reach*axis.Sin));
+                }).First(p=>!ground.Blocked(p.X,p.Y) && ground.FireLine(p.X,p.Y,site.X,site.Y));
+                copy.SetObserverFixture(observer,edge);
+                SeatPacket(copy.View(viewer),out var located);
+                Require(located.KnownSeam(id) && !located.Observed(id) && located.SurveyTicks[id]==copy.Tick &&
+                    located.SurveyTick(id)==-1 && located.Remaining[id]==-1 &&
+                    RidgeStanding.SupplyReason(located,id)=="Move closer to survey this deposit.",
+                    "Distant observer surveyed stock or lost the discovery date");
+                CheckReading(copy,located,id,SeamKnowledge.Located,-1,copy.Tick);
+            }
+
+            static void CheckReading(Duel game,DuelView wire,int id,SeamKnowledge kind,int amount,int date,int rig=-1)
+            {
+                var state=game.SaveState();
+                var live=game.HarvestFacts(wire.Seat,id);
+                var decoded=new RidgeHarvestFacts(wire,id);
+                int expectedNode=kind==SeamKnowledge.Unknown ? -1 : id;
+                bool Matches(Duel.SeamObservation reading) => reading.Knowledge==kind &&
+                    reading.Node==expectedNode && reading.Amount==amount && reading.Tick==date;
+                Require(Matches(live.Reading) && live.Reading.Equals(decoded.Reading) &&
+                    live.Layout.DisclosedDeposits==wire.Layout.DisclosedDeposits,
+                    $"Live and decoded {kind} readings disagreed for seat {wire.Seat}, deposit {id} at {wire.Tick}");
+                Require(RidgeStanding.SupplyReason(live.Layout,id,default)=="Bring this deposit into sight.",
+                    "The default observation disclosed or authorized a deposit");
+                if(rig>=0)
+                {
+                    var collector=wire.ReportedContact(rig)!;
+                    string expected=amount==0 ? "Deposit exhausted." : "";
+                    Require(RidgeActions.HarvestQuote(live,collector,id,out var actual)==expected &&
+                        RidgeActions.HarvestQuote(decoded,collector,id,out var quoted)==expected &&
+                        (actual.Path!=null)==(amount>0) && (quoted.Path!=null)==(amount>0) &&
+                        RidgeStanding.SupplyReason(live.Layout,HomeNode(wire.HomePad),live.Reading)=="Bring this deposit into sight.",
+                        "Collector used a different balance, approach or deposit from the disclosed reading");
+                }
+                Require(state.SequenceEqual(game.SaveState()),"Reading or quoting a deposit altered host state");
+            }
 
             static bool Same(Duel left,Duel right,int viewer,string why)
             {
@@ -167,6 +240,7 @@ namespace Crossing
                     RidgeStanding.SupplyReason(wire,id)==reason &&
                     (rig<0 || RidgeActions.HarvestReason(wire,wire.ReportedContact(rig)!,id)==reason),
                     $"Wrong disclosure or resource advice for {viewer} at {id}");
+                if(!depleted) CheckReading(game,wire,id,SeamKnowledge.Unknown,-1,-1);
                 var replies=new System.Collections.Generic.List<RidgeOrderResult>();
                 void Refuse(Directive order)
                 {

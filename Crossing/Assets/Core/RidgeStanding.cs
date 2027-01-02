@@ -88,8 +88,8 @@ namespace Crossing
         // No layout reservation, sponsor or bank confers a mining right.
         public static string SupplyReason(DuelView view,int id)
         {
-            if(view.IsAllSeatsObserver || !view.InPlay(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
-            return SupplyReason(view.Layout,id,view.Remaining[id],view.Observed(id));
+            if(view.IsAllSeatsObserver || !view.InPlay(view.Seat)) return "Bring this deposit into sight.";
+            return SupplyReason(view.Layout,id,Duel.SeamObservation.From(view,id));
         }
 
         // Read the actor and the deposit from one immutable seat cut. A
@@ -100,22 +100,22 @@ namespace Crossing
             if(view.IsAllSeatsObserver || !view.InPlay(view.Seat) || worker.Seat!=view.Seat ||
                 worker.Kind!=Hull.Worker || worker.Health<=0 || worker.BuildTicks!=0 ||
                 !ReferenceEquals(view.ReportedContact(worker.Id),worker)) return "Select your worker.";
-            if(!view.KnownSeam(id)) return "Bring this deposit into sight.";
-            return WorkerGatherEligibility(view.Layout,id,view.Remaining[id],view.Observed(id),
-                worker.Cargo,worker.AmmoPack);
+            var reading=Duel.SeamObservation.From(view,id);
+            if(!reading.Known) return "Bring this deposit into sight.";
+            return WorkerGatherEligibility(view.Layout,id,reading,worker.Cargo,worker.AmmoPack);
         }
 
-        internal static string WorkerGatherEligibility(RidgeMap map,int id,int amount,
-            bool observed,int cargo,int ammunition) => ammunition>0 ? "Deliver or return ammunition first." :
-            SupplyReason(map,id,amount,observed,cargo>0);
+        internal static string WorkerGatherEligibility(RidgeMap map,int id,Duel.SeamObservation reading,
+            int cargo,int ammunition) => ammunition>0 ? "Deliver or return ammunition first." :
+            SupplyReason(map,id,reading,cargo>0);
 
-        internal static string SupplyReason(RidgeMap map,int id,int amount,bool observed,bool loaded=false)
+        internal static string SupplyReason(RidgeMap map,int id,Duel.SeamObservation reading,bool loaded=false)
         {
-            if((uint)id>=map.DrySites) return "Bring this deposit into sight.";
-            if(amount<0) return "Move closer to survey this deposit.";
-            if(!loaded && map.CoastNode(id) && !observed) return "Bring this deposit into sight.";
-            if(amount==0 && !loaded)
-                return observed ? "Deposit exhausted." : "Last survey was empty. Scout again.";
+            if((uint)id>=map.DrySites || reading.Node!=id) return "Bring this deposit into sight.";
+            if(reading.Amount<0) return "Move closer to survey this deposit.";
+            if(!loaded && map.CoastNode(id) && !reading.Observed) return "Bring this deposit into sight.";
+            if(reading.Amount==0 && !loaded)
+                return reading.Observed ? "Deposit exhausted." : "Last survey was empty. Scout again.";
             return "";
         }
 
@@ -288,16 +288,16 @@ namespace Crossing
         // Settling a load must not disclose that somebody else took the
         // last unit while this hauler was away. Skip sight work on full seams.
         private bool SeamExhausted(int seat,int node) => remaining[node]==0 &&
-            ReportedSeam(seat,node,false,false,out bool measured)==0 && measured;
+            ReportedReading(seat,node,false,false,default) is { Observed:true, Amount:0 };
 
         private bool SupplyKnown(int seat,int id,Unit? worker=null)
         {
             if(!InPlay(seat) || (uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
-            int amount=ReportedSeam(seat,id,layout.FreePlacement && !AllActiveSeatsReady,false,out bool observed);
+            var reading=ReportedReading(seat,id,layout.FreePlacement && !AllActiveSeatsReady,false,default);
             return worker==null ?
-                RidgeStanding.SupplyReason(layout,id,amount,observed).Length==0 :
+                RidgeStanding.SupplyReason(layout,id,reading).Length==0 :
                 worker.Seat==seat && worker.Kind==Hull.Worker && worker.Health>0 && worker.BuildTicks==0 &&
-                RidgeStanding.WorkerGatherEligibility(layout,id,amount,observed,worker.Cargo,worker.AmmoPack).Length==0;
+                RidgeStanding.WorkerGatherEligibility(layout,id,reading,worker.Cargo,worker.AmmoPack).Length==0;
         }
 
         // Final observation usually left this exact cut for standing orders.

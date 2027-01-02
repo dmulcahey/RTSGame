@@ -191,7 +191,8 @@ namespace Crossing
             }
             // A Skimmer that yielded to this launch may temporarily have
             // no task. Its disclosed working approach stays open.
-            var sources=KnownSlipSources(map,Config,seat,site,node=>ReportedSeam(seat,node,false,false,out _)>0);
+            var sources=KnownSlipSources(map,Config,seat,site,
+                node=>ReportedReading(seat,node,false,false,default).Amount>0);
             bool Free((int X,int Y) p)
             {
                 if(!RidgeFleet.Clear(map,seat,b.X,b.Y,p.X,p.Y)) return false;

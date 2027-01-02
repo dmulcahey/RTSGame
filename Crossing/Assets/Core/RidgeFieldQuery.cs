@@ -7,7 +7,7 @@ namespace Crossing
             game!=null ? game.Recruitment(Seat) : RidgeRecruitment.From(view!);
 
         internal RidgeHarvestFacts HarvestFacts(int carrier) =>
-            game!=null ? game.HarvestFacts(Seat,carrier:carrier) : new RidgeHarvestFacts(view!);
+            view!=null ? new RidgeHarvestFacts(view) : surface.CargoFacts(carrier);
 
         internal (int Power,int Compute) Supplies =>
             game!=null ? game.FieldSupplies(Seat) : (view!.PowerSupply,view!.ComputeSupply);
