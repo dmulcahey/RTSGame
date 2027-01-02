@@ -121,7 +121,7 @@ class IntegratedRoster(unittest.TestCase):
 
     def test_site_readers_cover_live_rows(self):
         # Two full seats cross the old aggregate byte boundary at 128 sites.
-        # Include both byte crossings and the installed per-seat maximum.
+        # Include both byte crossings and the source profile's per-seat maximum.
         # ROSTER_WIRE separately covers identity and packed reader bounds.
         last = self.base["capacity"]["sites"]
         for sites in (127, 128, 255, 256, last):
@@ -170,14 +170,14 @@ class IntegratedRoster(unittest.TestCase):
         # The first even pool below the eight-seat requirement rules out both.
         smaller = scale.decode(scale.encode(doc))["capacity"]
         smaller["mobile"] = 32763
-        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+        with self.assertRaisesRegex(ValueError, "outside the selected profile's capacity"):
             scale.inspect_capacity(scale.ROOT, smaller)
         for bad in (last_combined + 1, 0, True, "100"):
             with self.subTest(total=bad), self.assertRaises(ValueError):
                 self.profile(bad)
         # The staged fixture needs the lead, five workers, three guards, one
         # front patrol and one HQ. The first short total must actually refuse.
-        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+        with self.assertRaisesRegex(ValueError, "outside the selected profile's capacity"):
             self.profile(21)
         first = self.profile(22)
         rows = scale.trial_rosters(22, self.limits)
@@ -191,7 +191,7 @@ class IntegratedRoster(unittest.TestCase):
         cap["render"]["mobile"] += 1
         cap["render"]["apertures"] += 1
         cap["integratedTrial"] = 65537
-        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+        with self.assertRaisesRegex(ValueError, "outside the selected profile's capacity"):
             scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(doc))["capacity"])
 
     def test_diagnostic_only_and_no_relayer(self):

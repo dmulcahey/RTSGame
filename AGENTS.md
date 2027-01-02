@@ -4,7 +4,7 @@ Stay on Revision 1. Film work is stopped.
 
 ## Current authority
 
-Before resuming coordinated work, read **Current authority** in the private Ridge Foundry waves index at `design/review/ridge-foundry/waves/README.md`. In an isolated copy, use the integrator’s verified instructions for that assignment. Verify the authorized scope, source revision, plan and checkpoint against the handoff. If a required input is missing or conflicts, hold the affected action and resolve it with the integrator. Archived boards, interviews and past approvals grant no fresh permission, even under a “Current” or “Active” heading.
+Before resuming coordinated work, read **Current authority** in the integrator’s verified private Ridge Foundry waves index at `design/review/ridge-foundry/waves/README.md`. During the reset, use the candidate copy identified by the live handoff. The original checkout can still point to earlier instructions. In an isolated copy, use the integrator’s verified instructions for that assignment. Match the scope, source revision, plan and checkpoint to the handoff. If a required input is missing or conflicts, hold the affected action and resolve it with the integrator. Archived boards, interviews and past approvals grant no fresh permission, even under a “Current” or “Active” heading.
 
 Keep real player history, protected originals, rights records, credentials and private QA evidence out of Git and publications. Leave user files and sessions untouched.
 

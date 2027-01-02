@@ -6,7 +6,7 @@ From Crossing use a fresh external output directory.
 Stage "$profile/overlay.json" last with workspace.py on the same base inputs.
 --mobile tests a larger managed-only envelope on a smaller source profile.
 It cannot enlarge a profile that already exhausts the encoded order budget.
---integrated plans a combined mobile and building total within installed capacity.
+--integrated plans a combined mobile and building total within the selected profile's capacity.
 The optional --shares list adds one combined opening at the requested total.
 qualification.json also lists eligible preset and mobile stress controls.
 Record each row with --combined-roster or --active-roster as named by kind.
@@ -24,7 +24,7 @@ def base(source):
     doc = scale.decode(source)
     cap = doc["capacity"]
     scale.require(not cap.get("headlessTrial") and not cap.get("integratedTrial"),
-                  "Start each trial from the installed profile.")
+                  "Start each trial from the unmodified source profile.")
     return doc
 
 
@@ -33,7 +33,7 @@ def qualification(source, mobile, orders):
     doc = base(source)
     cap = doc["capacity"]
     scale.require(type(mobile) is int and mobile > max(cap["mobile"], cap["render"]["mobile"])
-                  and type(orders) is int, "The managed-only trial must exceed the installed mobile allowance.")
+                  and type(orders) is int, "The managed-only trial must exceed the source profile's mobile allowance.")
     cap["headlessTrial"] = True
     reserve(cap, mobile, orders)
     proposed = scale.decode(scale.encode(doc))
@@ -51,7 +51,7 @@ def reserve(cap, mobile, orders):
 
 
 def integrated_profile(source, maximum, limits, shares=None):
-    """Mark the installed envelope for private, admissible staged openings."""
+    """Mark the selected capacity profile for private, admissible staged openings."""
     doc = base(source)
     cap = doc["capacity"]
     cap["integratedTrial"] = maximum
@@ -121,7 +121,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mobile", type=int)
     mode.add_argument("--integrated", type=int,
-                      help="Combined population within installed capacity (presets: " +
+                      help="Combined population within the selected profile's capacity (presets: " +
                            ", ".join(map(str, scale.TRIAL_TOTALS)) + ")",
                       metavar="TOTAL")
     parser.add_argument("--shares", type=seat_counts)
