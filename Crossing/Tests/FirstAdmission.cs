@@ -126,12 +126,19 @@ internal static class FirstAdmission
                 while(Read(seat).Tick<=ack.Tick) { }
             }
             Send(0,Maneuver.Concede);
+            var finals=new DuelView[2];
             for(int seat=0;seat<2;seat++)
             {
                 DuelView end;
                 do { end=Read(seat); } while(end.Winner<0);
                 if(end.Winner!=1) throw new InvalidOperationException("Seats disagree on concession");
+                finals[seat]=end;
             }
+            Scenario.ObserveOutcome("FirstAdmission",new
+            {
+                Tick=finals[0].Tick, PeerTick=finals[1].Tick, Winner=finals[0].Winner, PeerWinner=finals[1].Winner,
+                Health=finals[0].Config.HealthPercent, Reserves=finals.Select(v=>v.KeepAlloy).ToArray()
+            },"RIDGE_FOCUS.NetworkChecks.Run.FirstAdmission");
             Console.WriteLine("PASS invited guest connected first, both PvP seats denied admin, accepted private orders and advanced under agreed HP");
         }
         finally

@@ -910,8 +910,10 @@ def verify_estuary_outcomes(selector, observations, result):
     return dict(children=list(names))
 
 
+FOCUS_TRANSPORT = "RIDGE_FOCUS.NetworkChecks.Run.Transport"
+FOCUS_VOLLEY = "RIDGE_FOCUS.NetworkChecks.Run.Volley"
 FOCUS_OPENING_ASSERTIONS = {
-    "RIDGE_FOCUS.NetworkChecks.Run.Transport": "OpeningDeadline",
+    FOCUS_TRANSPORT: "OpeningDeadline",
     "RIDGE_FOCUS.NetworkChecks.Run.RidgeAdmission": "OpeningAvailability",
 }
 
@@ -919,7 +921,8 @@ FOCUS_OPENING_ASSERTIONS = {
 def observed_case(selector):
     if selector == SELECTED_CROSSING:
         return True
-    if selector in FOCUS_OPENING_ASSERTIONS or selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
+    if (selector in FOCUS_OPENING_ASSERTIONS or selector in (FOCUS_VOLLEY, PASSAGE_COVERAGE)
+            or selector in PASSAGE_GEOMETRY or selector in FOCUS_HOST_MEMBERS):
         return True
     if selector in CONTROL_MEMBERS and selector not in DIRECT_CONTROLS.values():
         return True
@@ -943,12 +946,14 @@ def observed_case(selector):
 def verify_observations(selector, observations, result):
     if selector == SELECTED_CROSSING:
         return verify_compact_crossing(selector, observations, result)
-    if selector in FOCUS_OPENING_ASSERTIONS:
-        return verify_focus_opening(selector, observations, result)
+    if selector == FOCUS_VOLLEY or selector in FOCUS_OPENING_ASSERTIONS:
+        return verify_focus_network(selector, observations, result)
     if selector == PASSAGE_COVERAGE or selector in PASSAGE_GEOMETRY:
         return verify_passage_geometry(selector, observations, result)
     if selector in CONTROL_MEMBERS:
         return verify_control_members(selector, observations, result)
+    if selector in FOCUS_HOST_MEMBERS:
+        return verify_focus_host_members(selector, observations, result)
     if selector in TACTICAL_DETAIL_OUTCOMES:
         return verify_tactical_detail(selector, observations, result)
     if selector in ESTUARY_COUPLED:
@@ -1076,7 +1081,7 @@ def verify_observations(selector, observations, result):
                 "Missing forward progress on the accepted Guard orders")
         require(survey_identity(approach, selector) == survey_identity(exchange, selector) and
                 exchange["Tick"] > approach["Tick"], "Changed paired Guard evidence")
-        return exchange
+        return dict(exchange, children=["Ridge/no-siege"])
     if selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS:
         return verify_reach_sample(selector, observations)
     if selector in REACH_COUPLED:
@@ -2149,11 +2154,108 @@ def verify_coast_opening_outcome(observations, selector, error):
     require(position == len(observations), error)
 
 
-def verify_focus_opening(selector, observations, result):
-    name = FOCUS_OPENING_ASSERTIONS[selector]
+def focus_transport_facts():
+    p = positive_int
+    return {
+        "CommandHistory/paid-completion-and-destruction": dict(
+            Tick=p, CompletionTick=p, Completed="Completed", Destroyed="Destroyed",
+            Worker=p, Producer=p, CompletedTicket=p, DestroyedTicket=p),
+        "MixedPeers/paired-controller-cut": dict(
+            BeforeTick=p, Tick=p, Controllers=p, Attacks=p, ExpectedWinner=p, Winner=p),
+        "MixedPeers/solo-explicit-step": dict(
+            BeforeTick=p, Tick=p, Controllers=1, Paused=True, StepPending=False),
+        **{f"RemappedPaidOrders/payer-{seat}": dict(
+            Payer=seat, Ally=2-seat, Tick=1, InitialStock=p, PaidStock=nonnegative_int, Price=p,
+            InputCount=5, InPlay=False) for seat in (0, 2)},
+        "StateRecovery/newer-private-report": dict(BeforeTick=p, Tick=p, BeforeAudience=p, Audience=p),
+        "StateRecovery/ScoutSightings": dict(BeforeTick=p, Tick=p, Scout=p, BeforeSighting=p, AfterSighting=p),
+        "SightShot/natural": dict(Tick=p, LaunchTick=p, Shooter=p, Target=-1),
+        "SightShot/downhill": dict(Tick=p, LaunchTick=p, ImpactTick=p, Damage=p, Source=-1),
+        **{f"SightShot/hold-seat-{seat}": dict(
+            Tick=p, LaunchTick=p, HeldSeat=seat, Shooter=p, Target=-1, Retained=True) for seat in (0, 1)},
+        "SightShot/retreat-and-return": dict(Tick=p, LaunchTick=p, Retained=False),
+        "SightShot/paused-tune": dict(Tick=p, LaunchTick=p, Retained=False, Paused=True),
+        "ReceiptGapControl": dict(Tick=1, Events=p, EventSerial=p),
+        "LostTerminal": dict(Tick=1, Sent=0, Received=-1, SentEvents=p, ReceivedEvents=0),
+        "ReportChange/DelayedFrames": dict(Tick=p, DelayTicks=p, Commands=p, Operations=p),
+    }
+
+
+def focus_volley_facts():
+    p = positive_int
+    return {
+        "PlannedVolley": dict(BeforeTick=p, Tick=p, Paused=False, KeepAlloy=20, KeepRare=10,
+                              Held="Hold", Launches=1, Shooter=p, Target=-1),
+        "BoundedWriter": dict(OpeningTick=0, Tick=2701, Winner=1, OpeningStock=p, Stock=p),
+        "SingleVolley": dict(Tick=1, Events=p, IsPublished=True, Closed=True, CopyDelta=0),
+        "ReliableVolley": dict(Tick=92, Winner=0, EventSerial=p, EffectsThrough=p, Delivered=p, Repairs=1),
+        **{f"EventOverflow/{mode}": dict(Server=server, AuthorityTick=1, Launches=70, Tick=p, Winner=0,
+                                        EventSerial=p, EffectsThrough=1, Retained=p)
+           for mode, server in (("server", True), ("client", False))},
+    }
+
+
+def verify_focus_network(selector, observations, result):
     require(result and result.get("CaseId") == selector and result.get("Passed") is True,
             f"Missing or substituted opening assertion owner for {selector}")
+    if selector == FOCUS_VOLLEY:
+        fields = focus_volley_facts()
+        rows = dict(zip(fields, probe_observations(observations, selector, *fields), strict=True))
+        for name, row in rows.items():
+            verify_probe_facts(row, selector, **fields[name])
+        planned, bounded, _, reliable, server, client = rows.values()
+        require(planned["Tick"] == planned["BeforeTick"] + 1 and bounded["Stock"] == bounded["OpeningStock"]
+                and reliable["EventSerial"] == reliable["EffectsThrough"] + reliable["Delivered"]
+                and all(row["Tick"] > row["AuthorityTick"]
+                        and row["EventSerial"] == row["EffectsThrough"] + row["Retained"]
+                        for row in (server, client)),
+                "Changed Focus Volley transition")
+        return {"children": list(fields)}
+    name = FOCUS_OPENING_ASSERTIONS[selector]
+    if selector == FOCUS_TRANSPORT:
+        endings = CONTROL_MEMBERS[DEAD_POSITION]
+        transport = focus_transport_facts()
+        names = (*endings, name, *transport)
+        rows = dict(zip(names, probe_observations(observations, selector, *names), strict=True))
+        for member, fields in (endings | transport).items():
+            verify_probe_facts(rows[member], selector, **fields)
+        verify_focus_opening(selector, name, rows[name])
+        verify_focus_transport_transitions(rows)
+        return {"children": list(names)}
     row, = probe_observations(observations, selector, name)
+    verify_focus_opening(selector, name, row)
+    return {"children": [name]}
+
+
+def verify_focus_transport_transitions(rows):
+    job = rows["CommandHistory/paid-completion-and-destruction"]
+    paired = rows["MixedPeers/paired-controller-cut"]
+    solo = rows["MixedPeers/solo-explicit-step"]
+    recovery = rows["StateRecovery/newer-private-report"]
+    scout = rows["StateRecovery/ScoutSightings"]
+    downhill = rows["SightShot/downhill"]
+    paused = rows["SightShot/paused-tune"]
+    gap = rows["ReceiptGapControl"]
+    delay = rows["ReportChange/DelayedFrames"]
+    require(job["Tick"] == job["CompletionTick"] + 1 and job["Worker"] != job["Producer"]
+            and job["CompletedTicket"] != job["DestroyedTicket"] and paired["Winner"] == paired["ExpectedWinner"]
+            and all(row["Tick"] == row["BeforeTick"] + 1 for row in (paired, solo, recovery))
+            and recovery["Audience"] == recovery["BeforeAudience"]
+            and scout["Tick"] == scout["BeforeTick"] and scout["BeforeSighting"] != scout["AfterSighting"]
+            and downhill["LaunchTick"] < downhill["ImpactTick"] <= downhill["Tick"]
+            and paused["Tick"] == paused["LaunchTick"]
+            and 2 < gap["Events"] <= gap["EventSerial"]
+            and delay["Tick"] == delay["DelayTicks"] + 1 and delay["Operations"] == delay["Commands"],
+            "Changed Focus Transport transition")
+    for seat in (0, 2):
+        payer = rows[f"RemappedPaidOrders/payer-{seat}"]
+        require(payer["InitialStock"] == payer["PaidStock"] + payer["Price"], "Changed remapped payment")
+    for name in ("SightShot/natural", "SightShot/hold-seat-0", "SightShot/hold-seat-1", "SightShot/retreat-and-return"):
+        shot = rows[name]
+        require(shot["Tick"] > shot["LaunchTick"], "Focus Sight Shot never advanced past launch")
+
+
+def verify_focus_opening(selector, name, row):
     if name == "OpeningDeadline":
         verify_probe_facts(row, selector, FrameMs=positive_int, StartupMs=positive_int,
                            Admissions=lambda values: type(values) is list and len(values) == 5
@@ -2176,7 +2278,6 @@ def verify_focus_opening(selector, observations, result):
             require(type(view) is dict, "Invalid opening seat evidence")
             verify_probe_facts(view, selector, Seat=seat, Tick=0, Own=own, Rival=rival, Survey=row["Survey"],
                                WorksEnabled=False, OwnHome=nonnegative_int, RivalHome=-1)
-    return {"children": [name]}
 
 
 def probe_observations(observations, selector, *names):
@@ -2476,6 +2577,71 @@ NATIVE_NETWORK_CONTROLS = {
        for selector, funded in ((FRONTIER_PAIR, False), (NATIVE_TRAIL, True))},
     NATIVE_SITING: {"native-ridge/joined-paid-construction": {}},
 }
+
+
+FOCUS_HOST_PREFIX = "RIDGE_FOCUS.NetworkChecks.Run."
+FOCUS_HOST_MEMBERS = {
+    FOCUS_HOST_PREFIX + family: names for family, names in {
+        "PresetLimits": ("PresetLimits",),
+        "Frontier": frontier_pair_names(False),
+        "LiveCrossings": frontier_pair_names(True),
+        "CoastHost": ("TransitSolo", "DockOrders/wide", "DockOrders/compact"),
+        "RoleHost": ("RoleOrders/open", "RoleOrders/fog"),
+        "RidgeRematch": ("RidgeRematch",),
+        "FirstAdmission": ("FirstAdmission",),
+        "StalledReader": ("StalledReader",),
+    }.items()
+}
+
+
+def verify_focus_host_members(selector, observations, metric):
+    require(metric and metric.get("CaseId") == selector and metric.get("Passed") is True
+            and metric.get("Complete") is False and metric.get("Reason") == "no-gameplay-boundary"
+            and all(type(metric.get(key)) is int and metric[key] == 0
+                    for key in ("SpanCount", "LiveTicks", "LiveUs")) and not metric.get("Spans"),
+            f"Missing Focus host completion or unexpected timing for {selector}")
+    names = FOCUS_HOST_MEMBERS[selector]
+    family = selector.removeprefix(FOCUS_HOST_PREFIX)
+    if family in ("Frontier", "LiveCrossings"):
+        return dict(verify_frontier_pair(selector, observations, funded=family == "LiveCrossings"),
+                    children=list(names))
+    rows = probe_observations(observations, selector, *names)
+    first = rows[0]
+    positive = positive_int
+    board = lambda value: type(value) is str and re.fullmatch(r"[0-9A-F]{8}", value) is not None
+    survey = lambda value: positive(value) and value < 1 << 64
+    if family == "CoastHost":
+        verify_probe_facts(first, selector, Tick=lambda value: positive(value) and value > 2, Solo=True,
+                           GuardSpeedMmPerSecond=60_000, Board=board, Survey=survey)
+        wide, compact = rows[1:]
+        for pair in (wide, compact):
+            verify_probe_facts(pair, selector, Tick=positive, Winner=1, PeerWinner=1, Board=board, Survey=survey)
+        require(wide["Survey"] != compact["Survey"], "Coast Host reused a survey across its distinct dock worlds")
+    elif family == "RoleHost":
+        for fog, row in zip((False, True), rows, strict=True):
+            winner = int(not fog)
+            verify_probe_facts(row, selector, Tick=positive, Winner=winner, PeerWinner=winner,
+                               Board=board, Survey=survey, Fog=fog, West="FarShore" if fog else "Custodians")
+        require((first["Board"], first["Survey"]) == (rows[1]["Board"], rows[1]["Survey"]),
+                "Role Host changed its public survey across fog modes")
+    elif family == "PresetLimits":
+        verify_probe_facts(first, selector, Tick=positive, PeerTick=positive, Winner=0, PeerWinner=0,
+                           Settings=positive, Expected=board, Actual=first.get("Expected"),
+                           Peer=first.get("Expected"))
+    elif family == "FirstAdmission":
+        verify_probe_facts(first, selector, Tick=positive, PeerTick=positive, Winner=1, PeerWinner=1, Health=110,
+                           Reserves=lambda values: type(values) is list and len(values) == 2
+                           and all(type(value) is int for value in values) and values == [10, 20])
+    elif family == "StalledReader":
+        verify_probe_facts(first, selector, Issued=positive, Tick=positive, PeerTick=first.get("Tick"),
+                           Winner=1, PeerWinner=1, Guard=positive, Accepted=True)
+        require(first["Tick"] >= first["Issued"] + 15, "Stalled reader did not allow the active Guard to advance")
+    else:
+        verify_probe_facts(first, selector, Solo=True, FrozenTick=positive, StepTick=positive, ConfigRevision=5,
+                           Tick=positive, Winner=1)
+        require(first["StepTick"] == first["FrozenTick"] + 1 and first["Tick"] >= first["StepTick"] + 2,
+                "Rematch lost its single-step or live resume")
+    return dict(children=list(names))
 
 
 def verify_native_network_control(selector, observations, metric):
@@ -4381,6 +4547,12 @@ def verify_direct_outcomes(provider, owners, observations, metric=None):
         selector = DIRECT_CONTROLS[provider]
         require(tuple(owners) == (selector.partition(".")[2],), reason)
         verify_control_members(selector, outcomes, metric)
+    elif provider == "HISTORY_HOST":
+        require(tuple(owners) == ("DuelChecks.HistoryHost",) and metric is None, reason)
+        row, = probe_observations(outcomes, provider, "fresh-crossfire-source")
+        verify_probe_facts(row, provider, Archive=drill_fingerprint, EndTick=positive_int, InputCount=positive_int,
+                           Fingerprint=drill_fingerprint, SeatCount=8, Damage=positive_int)
+        return dict(owners=tuple(owners), children=["fresh-crossfire-source"], sourceArchive=row["Archive"])
     elif provider == "CHECK_PARTITION":
         # This is a public membership query, never credit for the held games.
         from checkout_checks import opening_census

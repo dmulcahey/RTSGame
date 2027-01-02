@@ -642,6 +642,12 @@ internal static partial class NetworkChecks
                 (test,why,walkTicks)=>Wait(test,why,20+(walkTicks+Duel.Rate-1)/Duel.Rate));
             Require(!links[1].Send(new Directive(Maneuver.Operate,1,(int)FieldOp.Deploy)),
                 "new assignment accepted after the final result");
+            var report=links[0].Latest!;
+            Scenario.ObserveOutcome(fog ? "RoleOrders/fog" : "RoleOrders/open",new
+            {
+                report.Tick, report.Winner, PeerWinner=links[1].Latest!.Winner,
+                Board=report.Layout.Code, Survey=report.Layout.SurveyStamp, report.Config.Fog, West=report.Own.ToString()
+            },"RIDGE_FOCUS.NetworkChecks.Run.RoleHost");
             Console.WriteLine($"PASS {WireLabel} workshop pair {map.Code}, {west} west, fog {fog}, paid Cradle and Thimble actions");
         }
     }

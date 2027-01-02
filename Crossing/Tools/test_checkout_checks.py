@@ -3444,6 +3444,32 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete portable gameplay"):
             checkout.portable_gameplay_outcomes(review, scope, required=set(before))
 
+    def check_history_source(self, catalogue, reviewed):
+        provider = "HISTORY_HOST"
+        digest = "4a" * 32
+        log = self.folder / "native-source.log"
+        observations = [
+            ("fresh-crossfire-source", dict(Archive=digest.upper(), EndTick=80, InputCount=38,
+                                             Fingerprint="B"*64, SeatCount=8, Damage=12)),
+            ("case-complete", dict(Owner="DuelChecks.HistoryHost", Passed=True))]
+        log.write_text("".join("SCENARIO_OBSERVATION " + json.dumps(
+            dict(Schema=1, CaseId=provider, Name=name, Facts=facts)) + "\n" for name, facts in observations))
+        results = {provider: dict(evidence=str(log), status=0, log=checkout.scenario.digest(log))}
+        for source in (digest, "f"*64, None):
+            review = deepcopy(reviewed)
+            entry = review["dispatchCoverage"]["originalRootDispositions"][checkout.HISTORY_HOST_ROOT]
+            entry["currentInputFiles"] = {"original.rcm": source} if source else {}
+            execution = {}
+            if source == digest:
+                checkout.verify_non_suite(self.folder, results, {}, {}, catalogue, reviewed=review,
+                                          managed_execution=execution)
+                case = execution[provider]["cases"][checkout.HISTORY_HOST_SELECTOR]
+                self.assertEqual(case["verifiedChildren"], ["fresh-crossfire-source"])
+            else:
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "crossfire source"):
+                    checkout.verify_non_suite(self.folder, results, {}, {}, catalogue, reviewed=review,
+                                              managed_execution=execution)
+
     def test_original_root_gate_requires_each_route_and_exact_counterpart_evidence(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         _, _, _, review = checkout.inventory(catalogue, catalogue["inventory"])
@@ -3474,11 +3500,22 @@ class Dispatch(unittest.TestCase):
         focus = deepcopy(coverage)
         results = {leaf["selector"]: dict(status="passed") for leaf in leaves.values()}
         focus["execution"]["RIDGE_FOCUS"] = dict(cases=results)
+        members = focus["originalServiceGames"][checkout.FOCUS_NETWORK_ROOT]
+        for token, names in members.items():
+            results[token]["verifiedChildren"] = names.copy()
         for leaf in ("Transport", "RidgeAdmission"):
             token = leaves[leaf]["selector"]
             with self.assertRaisesRegex(ValueError, "ordinary opening assertion"):
                 checkout.settle_original_roots(focus, catalogue)
-            results[token]["verifiedChildren"] = [leaves[leaf]["openingAssertion"]]
+            results[token].setdefault("verifiedChildren", []).append(leaves[leaf]["openingAssertion"])
+        for token in members:
+            with self.subTest(token=token):
+                exact = results[token]["verifiedChildren"]
+                for changed in (exact[1:], [*exact, exact[0]], ["wrong", *exact[1:]]):
+                    results[token]["verifiedChildren"] = changed
+                    with self.assertRaisesRegex(ValueError, "original service member"):
+                        checkout.settle_original_roots(focus, catalogue)
+                results[token]["verifiedChildren"] = exact
         checkout.settle_original_roots(focus, catalogue)
         self.assertEqual(focus["originalRootDispositions"][checkout.FOCUS_NETWORK_ROOT]["execution"], "passed")
         for field, wrong in (("owner", "NetworkChecks.RidgeAdmission"), ("admission", "ordinary")):
@@ -3519,6 +3556,7 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(history["currentSourceIdentity"], expected)
                 self.assertEqual(history["originalSourceIdentity"], "independently-generated-unproved")
                 self.assertEqual("currentInputFiles" in history, mode == "exact-seal")
+        self.check_history_source(catalogue, review)
         self.assertEqual(review["timingCoverage"]["serviceCases"], dict(due=61, atOrAboveThreshold=0))
         self.assertEqual(review["timingCoverage"]["allDue"], 1788)
         for state in ("held", "reused", "passed"):

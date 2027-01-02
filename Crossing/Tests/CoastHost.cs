@@ -264,6 +264,11 @@ internal static partial class NetworkChecks
         var running=solo.Link.Latest!;
         Require(running.GuardSpeedMmPerSecond==rule.Min && running.Config.Equals(config),
             "Solo speed setting changed on commit");
+        Scenario.ObserveOutcome("TransitSolo",new
+        {
+            running.Tick, running.Solo, running.GuardSpeedMmPerSecond, Board=running.Layout.Code,
+            Survey=running.Layout.SurveyStamp
+        },"RIDGE_FOCUS.NetworkChecks.Run.CoastHost");
         Console.WriteLine("PASS native Solo Guard launch, relief map, saved preset boundaries and actual progress");
     }
 
@@ -308,6 +313,12 @@ internal static partial class NetworkChecks
             Require(a.Send(new Directive(Maneuver.Concede)),"coastal concession");
             Wait(()=>a.Latest!.Winner==1 && b.Latest!.Winner==1,"coastal result");
             RidgePair(a.Latest!,b.Latest!);
+            var report=a.Latest!;
+            Scenario.ObserveOutcome(compact ? "DockOrders/compact" : "DockOrders/wide",new
+            {
+                report.Tick, report.Winner, PeerWinner=b.Latest!.Winner, Board=report.Layout.Code,
+                Survey=report.Layout.SurveyStamp
+            },"RIDGE_FOCUS.NetworkChecks.Run.CoastHost");
             Console.WriteLine($"PASS {WireLabel} coastal native pair {map.Code}, both seats exact 1 mm dock shifts, hidden orders, payments and refunds");
         }
     }

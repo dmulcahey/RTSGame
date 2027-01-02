@@ -1453,11 +1453,20 @@ def settle_original_roots(coverage, catalogue):
         keys = root_selectors(coverage, root)
         cases = execution.get(provider, {}).get("cases", {})
         missing = [key for key in keys if cases.get(key, {}).get("status") != "passed"]
-        if root == FOCUS_NETWORK_ROOT:
-            for selector, assertion in FOCUS_OPENING_ASSERTIONS.items():
-                if selector not in missing:
-                    workspace.require(cases[selector].get("verifiedChildren") == [assertion],
-                                      f"Missing ordinary opening assertion for {selector}")
+        if root in (FOCUS_NETWORK_ROOT, HISTORY_HOST_ROOT):
+            families = coverage["originalServiceGames"][root]
+            for selector in keys:
+                if selector in missing:
+                    continue
+                children = cases[selector].get("verifiedChildren", ())
+                opening = FOCUS_OPENING_ASSERTIONS.get(selector)
+                if opening:
+                    workspace.require(opening in children, f"Missing ordinary opening assertion for {selector}")
+                # The typed reader checks the current execution order. The old
+                # source inventory groups by owner and can have a different order.
+                expected = families.get(selector, []) + ([opening] if opening else [])
+                workspace.require(expected and Counter(children) == Counter(expected),
+                                  f"Missing or substituted original service member for {selector}")
         row["execution"] = "unsupported" if not keys else "incomplete" if missing else "passed"
         row["selectors"] = keys
         row["unresolvedSelectors"] = missing
@@ -2899,6 +2908,16 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
             if reviewed is not None:
                 reviewed["openingCoverage"] = claim["openingCoverage"]
             claims[provider] = claim["owners"]
+        elif provider == "HISTORY_HOST":
+            claim = claims.get(provider)
+            coverage = (reviewed or {}).get("dispatchCoverage", {})
+            history = coverage.get("originalRootDispositions", {}).get(HISTORY_HOST_ROOT, {})
+            source = history.get("currentInputFiles", {}).get("original.rcm")
+            workspace.require(isinstance(claim, dict) and workspace.is_digest(source)
+                              and claim.get("sourceArchive") == source.upper()
+                              and claim.get("children") == ["fresh-crossfire-source"],
+                              "Missing or substituted native crossfire source")
+            claims[provider] = claim["owners"]
         workspace.require(claims == {provider: tuple(owners)} and row.get("status") == 0
                           and evidence["log"] == row.get("log")
                           and not any(line.startswith(scenario.FATAL_MARKERS) for line in errors),
@@ -2916,6 +2935,8 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                                            timing=None) for name in owners})
             for name in owners:
                 selector = f"{provider}.{name}"
+                if selector == HISTORY_HOST_SELECTOR:
+                    managed_execution[provider]["cases"][selector]["verifiedChildren"] = claim["children"]
                 if selector == DIRECT_CONTROLS.get(provider):
                     case = managed_execution[provider]["cases"][selector]
                     case["verifiedChildren"] = list(CONTROL_COUPLED[selector])

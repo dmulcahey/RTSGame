@@ -147,6 +147,10 @@ internal static partial class NetworkChecks
             var fresh = Read(first, ok, 5, first.Events.Length, 2);
             Require(fresh.Events.Length == 0 && fresh.EventSerial == ok.EventSerial, "recovery after overlap");
         }
+        ObserveFocusTransport(nameof(ReceiptGapControl),new
+        {
+            first.Tick,Events=first.Events.Length,first.EventSerial
+        });
         Console.WriteLine("PASS raw and gzip marked omission, unmarked and partial gaps, overlap, rewind, valid recovery");
     }
 }

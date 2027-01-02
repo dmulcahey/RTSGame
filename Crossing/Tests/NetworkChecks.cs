@@ -861,19 +861,28 @@ internal static partial class NetworkChecks
             foreach(var view in shoalControls) SurveyedShoal(view);
         }
         if(funded)
-            Scenario.ObserveDirectOutcome("TRAIL_HOST",
-                config.Fog ? "frontier/pair-funded-fog" : "frontier/pair-funded-clear",new
-                {
-                    Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
-                    survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes,
-                    config.StartAlloy,config.OuterLimit,Permits=permits
-                });
+        {
+            string member=config.Fog ? "frontier/pair-funded-fog" : "frontier/pair-funded-clear";
+            var outcome=new
+            {
+                Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
+                survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes,
+                config.StartAlloy,config.OuterLimit,Permits=permits
+            };
+            Scenario.ObserveDirectOutcome("TRAIL_HOST",member,outcome);
+            Scenario.ObserveOutcome(member,outcome,"RIDGE_FOCUS.NetworkChecks.Run.LiveCrossings");
+        }
         else
-            Scenario.ObserveOutcome(config.Fog ? "frontier/pair-unfunded-fog" : "frontier/pair-unfunded-clear",new
+        {
+            string member=config.Fog ? "frontier/pair-unfunded-fog" : "frontier/pair-unfunded-clear";
+            var outcome=new
             {
                 Wire=WireLabel,Board=survey.Code,Survey=survey.SurveyStamp,config.Fog,
                 survey.SiteTotal,survey.FoundingSites,survey.DrySites,Seats=seatOutcomes
-            },casePrefix:"FRONTIER."+nameof(NetworkChecks)+"."+nameof(Frontier));
+            };
+            Scenario.ObserveOutcome(member,outcome,"FRONTIER.NetworkChecks.Frontier");
+            Scenario.ObserveOutcome(member,outcome,"RIDGE_FOCUS.NetworkChecks.Run.Frontier");
+        }
         if(!checkPermits)
             Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
                 (config.Fog ? "both blind claims refused and home berths assigned" :
@@ -1688,9 +1697,19 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS paired Ridge concession, shared result and postgame command lock");
     }
 
-    internal static void DeadPosition()
+    private const string FocusNetwork = "RIDGE_FOCUS." + nameof(NetworkChecks) + "." + nameof(Run) + ".";
+    private const string DeadPositionOwner = "RIDGE_SCENARIOS." + nameof(NetworkChecks) + "." + nameof(DeadPosition);
+
+    internal static void ObserveFocusTransport(string name, object facts) =>
+        Scenario.ObserveOutcome(name, facts, casePrefix:FocusNetwork + "Transport");
+
+    private static void ObserveFocusVolley(string name, object facts) =>
+        Scenario.ObserveOutcome(name, facts, casePrefix:FocusNetwork + "Volley");
+
+    internal static void DeadPosition() => DeadPosition(DeadPositionOwner);
+
+    private static void DeadPosition(string owner)
     {
-        const string owner = "RIDGE_SCENARIOS." + nameof(NetworkChecks) + "." + nameof(DeadPosition);
         foreach (bool exhausted in new[] { false, true })
         {
             var d = Duel.NoForces(-1, exhausted);
@@ -1728,7 +1747,7 @@ internal static partial class NetworkChecks
         {
             var d = Duel.NoForces(seat, false);
             string delivery = $"PaidWorkerDelivery/seat-{seat}";
-            var gameplay = Scenario.TimedGameplay(d, delivery, owner);
+            var gameplay = Scenario.TimedGameplay(d, delivery, DeadPositionOwner);
             d.Step();
             var opening=d.View(seat);
             int node=RidgeLayout.HomeNode(opening.HomePad);
@@ -1960,6 +1979,12 @@ internal static partial class NetworkChecks
             first.Events[0].Source==rival && first.Events[0].Target==-1 && first.Events[0].Phase==RidgeEventPhase.Launch &&
             Actor(first,rival).Health==Actor(first,rival).Maximum, "unwanted first volley on resume");
         Read(fence.Action,fence.Unit,fence.X);
+        ObserveFocusVolley(nameof(PlannedVolley),new
+        {
+            BeforeTick=tick,first.Tick,first.Paused,first.KeepAlloy,first.KeepRare,
+            Held=Actor(first,guard).Fire.ToString(),Launches=first.Events.Length,
+            Shooter=first.Events[0].Source,Target=first.Events[0].Target
+        });
         Console.WriteLine("Two commands once before resume, only the opposing guard fired on the first tick.");
     }
 
@@ -1978,12 +2003,18 @@ internal static partial class NetworkChecks
         Require(wire.IsPublished && wire.Events.Closed && wire.Events.Length > 0 &&
             first == wire && link.Consume() == null && ReportRows<BattleEvent>.CopiedRows == copies &&
             wire.Events.SequenceEqual(frame.Events), "single volley copied, changed or redelivered");
+        long copyDelta=ReportRows<BattleEvent>.CopiedRows-copies;
         var source = wire.Events.ToArray();
         var attached = wire.WithEvents(source);
         source[0] = default;
         Require(attached.IsPublished && attached.Events.Closed && attached.Units == wire.Units &&
             attached.Events != wire.Events && attached.Events.SequenceEqual(frame.Events),
             "borrowed array escaped or event attachment copied contacts");
+        ObserveFocusVolley(nameof(SingleVolley),new
+        {
+            frame.Tick,Events=wire.Events.Length,wire.IsPublished,Closed=wire.Events.Closed,
+            CopyDelta=copyDelta
+        });
     }
 
     // Use exactly the same authority, sender, TCP client and consumer that play
@@ -2086,6 +2117,11 @@ internal static partial class NetworkChecks
             "paid service missing or replayed across skipped snapshots");
         Require(link.Consume() == null, "consumer replayed an unchanged terminal batch");
         RepairFrame(service.Before, service.Owner, service.Rival, service.RivalSerial);
+        ObserveFocusVolley(nameof(ReliableVolley),new
+        {
+            delivered.Tick,delivered.Winner,delivered.EventSerial,delivered.EffectsThrough,
+            Delivered=delivered.Events.Length,Repairs=expected.Count(e=>e.Repaired>0)
+        });
         Console.WriteLine($"PASS 70 simultaneous shooters, destruction and paid repair preserved, {retired} cues expired, {delivered.Events.Length} delivered once");
     }
 
@@ -2169,6 +2205,11 @@ internal static partial class NetworkChecks
             saved.EventSerial==BattleEvent.NetworkLimit+1 && saved.EffectsThrough==1 &&
             saved.Events.Length==BattleEvent.NetworkLimit && saved.Events[0].Serial==2 &&
             saved.Winner==0 && link.Consume()==null, "overflow lost terminal state or replayed an expired event");
+        ObserveFocusVolley(server ? "EventOverflow/server" : "EventOverflow/client",new
+        {
+            Server=server,AuthorityTick=first.Tick,Launches=first.Events.Length,saved.Tick,saved.Winner,
+            saved.EventSerial,saved.EffectsThrough,Retained=saved.Events.Length
+        });
         Console.WriteLine($"PASS {(server ? "sender" : "client")} pressure at {BattleEvent.NetworkLimit+1}, oldest cue retired and winner delivered once");
     }
 
@@ -2211,6 +2252,10 @@ internal static partial class NetworkChecks
         Require(final.Tick == 2701 && final.Winner == 1 && final.Stock == first.Stock &&
             stream.Position == stream.Length,
             "expected only the in-flight view and latest result");
+        ObserveFocusVolley(nameof(BoundedWriter),new
+        {
+            OpeningTick=first.Tick,final.Tick,final.Winner,OpeningStock=first.Stock,final.Stock
+        });
         Console.WriteLine("PASS no idle relay deadline or income, bounded production writer drained only first and result");
     }
 
@@ -2409,6 +2454,10 @@ internal static partial class NetworkChecks
         Require(decisions.TryGetValue(rallyOrder, out var response) && response.Stage == RidgeOrderStage.Accepted &&
             response.Unit == baseSite.Id && baseSite.HasRally && (baseSite.RallyX, baseSite.RallyY) == (rally.X, rally.Y),
             $"Guest rally on {last.Layout.Code} at {(rally.X,rally.Y)}: {response.Stage} {response.Reason}");
+        Scenario.ObserveOutcome(nameof(StalledReader),new
+        {
+            Issued=issued,result.Tick,PeerTick=last.Tick,result.Winner,PeerWinner=last.Winner,Guard=mover.Id,Accepted=accepted
+        },"RIDGE_FOCUS.NetworkChecks.Run.StalledReader");
         Console.WriteLine($"PASS legacy, stale readiness and guest admin denied, stalled reader, shared result at {last.Tick}");
     }
 
@@ -2505,6 +2554,11 @@ internal static partial class NetworkChecks
         Require(link.Send(new Directive(Maneuver.Concede)), "Ridge rematch end");
         Wait(() => link.Closed, "Ridge rematch closure");
         Require(link.Latest!.Winner == 1, "Ridge closure hid the final result");
+        var final=link.Latest!;
+        Scenario.ObserveOutcome(nameof(RidgeRematch),new
+        {
+            initial.Solo,FrozenTick=frozen.Tick,StepTick=held.Tick,reset.ConfigRevision,final.Tick,final.Winner
+        },"RIDGE_FOCUS.NetworkChecks.Run.RidgeRematch");
         Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and queued plan before resume");
     }
 
@@ -3361,6 +3415,13 @@ internal static partial class NetworkChecks
         Require(b.Send(new Directive(Maneuver.Concede)), "maximum preset finish");
         Wait(() => a.Latest!.Winner == 0 && b.Latest!.Winner == 0, "maximum preset result");
         RidgePair(a.Latest!, b.Latest!);
+        var west=a.Latest!;
+        var east=b.Latest!;
+        Scenario.ObserveOutcome(nameof(PresetLimits),new
+        {
+            west.Tick,PeerTick=east.Tick,west.Winner,PeerWinner=east.Winner,Settings=values.Length,
+            Expected=maximum.Digest,Actual=west.Config.Digest,Peer=east.Config.Digest
+        },"RIDGE_FOCUS.NetworkChecks.Run.PresetLimits");
         Console.WriteLine($"PASS helper rejected malformed settings before READY and sent all {values.Length} maxima to both seats");
     }
 
@@ -3383,7 +3444,7 @@ internal static partial class NetworkChecks
         yield return new("Transport", () =>
         {
             CheckWireLabel();
-            DeadPosition();
+            DeadPosition(officialOpenings ? DeadPositionOwner : FocusNetwork + "Transport");
             OpeningDeadline();
             ImmediateOrders();
             TransportChecks();

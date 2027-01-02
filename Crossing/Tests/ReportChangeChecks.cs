@@ -591,6 +591,10 @@ internal static partial class NetworkChecks
                 r.Result.Stage==RidgeOrderStage.Accepted, "unexpected decision");
         }
         Require(!link.TryReadReceipt(out _) && !link.Retry(1) && !link.Closed, "extra receipt or stale retry");
+        ObserveFocusTransport("ReportChange/DelayedFrames",new
+        {
+            game.Tick,DelayTicks=delayed,Commands=peer.ReceivedOrders,Operations=game.Operation-before
+        });
         Console.WriteLine($"PASS bounded polls, {delayed} delayed acknowledgements, {cap} ordered decisions and one retry");
     }
 }

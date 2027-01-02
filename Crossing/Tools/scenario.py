@@ -2928,7 +2928,7 @@ def family_host_evidence(folder, job, declarations, status=0):
         if not status and job.get("suite") == "RIDGE_FOCUS":
             counts = focused_sessions(runner.read(PROJECT / SCENARIO_SOURCE_INDEX))
             count = counts.get(job["key"].removeprefix("RIDGE_FOCUS."), 0)
-            if (required != bool(count) or len(files) != count or
+            if (required != bool(count) or len(files) != count or len(set(files.values())) != count or
                     any(p.parent.name != "completed" or p.suffix not in (".rcm", ".rcmc") for p in files)):
                 raise ValueError("Missing or unexpected focused host session")
         if not status and job.get("suite") == "FRONTIER":

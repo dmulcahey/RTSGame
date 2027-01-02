@@ -360,6 +360,15 @@ internal static partial class NetworkChecks
         var step = paused.CheckControllerCut(() => solo.Advance(false));
         Require(step.Length == 1 && paused.Participants[step[0].Seat].Controller == RidgeController.Computer &&
             paused.Paused && !paused.StepPending && paused.Tick == tick + 1, "wrong controller or repeated solo step");
+        ObserveFocusTransport("MixedPeers/paired-controller-cut",new
+        {
+            BeforeTick=beforeTick,game.Tick,Controllers=inputs.Length,Attacks=attacks.Length,
+            ExpectedWinner=other,game.Winner
+        });
+        ObserveFocusTransport("MixedPeers/solo-explicit-step",new
+        {
+            BeforeTick=tick,paused.Tick,Controllers=step.Length,paused.Paused,paused.StepPending
+        });
         Console.WriteLine($"PASS roster peers {last}, {other}, AI cut, ordered commands, retries, private decisions, delta recovery, departure and terminal replay");
     }
 
@@ -852,6 +861,11 @@ internal static partial class NetworkChecks
                 paidAgain.View(payer).Rare == ownerView.Rare - rare &&
                 departed.SaveState().SequenceEqual(game.SaveState()),
                 "Exact paid and departed cursors did not restore the two wallets and job");
+            ObserveFocusTransport($"RemappedPaidOrders/payer-{payer}",new
+            {
+                Payer=payer,Ally=ally,game.Tick,InitialStock=ownerView.Stock,
+                PaidStock=paidAgain.View(payer).Stock,Price=price,recorded.InputCount,InPlay=game.InPlay(payer)
+            });
             string delivery = payer == 0 ? "discarded before publication" : "equivalent retry delivered";
             Console.WriteLine($"PASS remapped paid orders {payer}->{ally}, one debit at tick {tick}, {delivery}, grant withdrawn");
         }
@@ -991,6 +1005,11 @@ internal static partial class NetworkChecks
         Require(link.Status.Contains("lost") && link.Latest!.Winner == -1 && link.Latest.EventSerial == 0 &&
             opening.IsPublished && link.Consume() == opening && opening.Events.Length == 0,
             "partial terminal published or silent loss");
+        ObserveFocusTransport(nameof(LostTerminal),new
+        {
+            end.Tick,Sent=end.Winner,Received=link.Latest!.Winner,
+            SentEvents=end.Events.Length,ReceivedEvents=link.Latest.Events.Length
+        });
         Console.WriteLine("PASS missing final byte disconnects before any launches or the result publish");
     }
 
@@ -1183,6 +1202,10 @@ internal static partial class NetworkChecks
                 Reject(() => Receive(new DuelTransport.Receiver(),current,null),"oversized output");
             }
         }
+        ObserveFocusTransport("StateRecovery/newer-private-report",new
+        {
+            BeforeTick=last.Tick,later.Tick,BeforeAudience=last.ActiveMask,Audience=later.ActiveMask
+        });
         var (seen,returned,scout) = DuelChecks.ScoutSightings();
         foreach (bool gzip in new[] { false, true })
         {
@@ -1238,6 +1261,11 @@ internal static partial class NetworkChecks
         BadSighting(1,0,(long)uint.MaxValue+1);
         Require(Actor(Receive(reader,valid,initial),scout).SameSighting(Actor(returned,scout)),
             "valid sighting failed after rejected reports");
+        ObserveFocusTransport("StateRecovery/ScoutSightings",new
+        {
+            BeforeTick=seen.Tick,returned.Tick,Scout=scout,
+            BeforeSighting=Actor(seen,scout).Sighting,AfterSighting=Actor(returned,scout).Sighting
+        });
         Console.WriteLine("PASS paused scout loss and reacquisition across skipped observation and raw or compressed delivery");
         Scenario.Audience(game);
         var spectator = game.WatchReport(RidgeWatch.All);
@@ -1673,6 +1701,12 @@ internal static partial class NetworkChecks
                 client.TryRead(out var delivery) && !delivery.Decision && delivery.Result.Equals(timely[0].Result) &&
                 client.TryRead(out var loss) && !loss.Decision && loss.Result.Equals(destroyed) &&
                 !client.TryRead(out _),"JOB1 valid batch lost a decision or expired origin after refusal");
+            ObserveFocusTransport("CommandHistory/paid-completion-and-destruction",new
+            {
+                late.Tick,CompletionTick=occupied.Tick,Completed=completed.Stage.ToString(),
+                Destroyed=destroyed.Stage.ToString(),Worker=completed.Actor,Producer=producer,
+                CompletedTicket=completed.Ticket,DestroyedTicket=destroyed.Ticket
+            });
         }
         finally { game.OrderChanged-=changes.Add; }
         Console.WriteLine("PASS JOB1 role-specific actor and queue fields, delayed settlements, and rejection before publication");
@@ -2091,7 +2125,7 @@ namespace Crossing
                 return practice ? encounter.Practice(tick,verified:cursor) : cursor.VerifiedGame;
             }
 
-            void Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false,bool deferred=false)
+            bool Check(RecordedMatch clip,DuelView live,BattleEvent hit,bool keeps,string path,bool slow=false,bool deferred=false)
             {
                 using var verification=Scenario.TimingVerification();
                 var watch=new RidgeWatch(clip);
@@ -2120,7 +2154,13 @@ namespace Crossing
                     actual.InSighting(hit)==keeps && actual.SeenFrom==expected.SeenFrom && actual.SeenAfter==expected.SeenAfter,
                     $"{path} shot {hit.Tick}/{hit.Serial}, host {expected.SeenFrom}/{expected.SeenAfter}, " +
                     $"Watch {actual.SeenFrom}/{actual.SeenAfter}");
+                return actual.InSighting(hit);
             }
+            NetworkChecks.ObserveFocusTransport("SightShot/natural",new
+            {
+                host.Tick,LaunchTick=shot.Tick,Shooter=shot.Source,Target=shot.Target
+            });
+
             // Replay the same legal approach with normal downhill vision.
             // The higher Guard shoots first. Withdraw before the round lands
             // so neither seat can use the impact to track a hidden opponent.
@@ -2161,6 +2201,10 @@ namespace Crossing
                     slope.View(0).Events.All(e=>e.Tick<=launch.Tick ||
                         e.Phase==RidgeEventPhase.Segment && e.LaunchSerial==launch.Serial && e.Target==-1),
                     "Hidden Guard impact lost damage, identified the shooter or exposed the victim");
+                NetworkChecks.ObserveFocusTransport("SightShot/downhill",new
+                {
+                    slope.Tick,LaunchTick=launch.Tick,ImpactTick=impact.Tick,impact.Damage,impact.Source
+                });
                 Console.WriteLine($"PASS downhill shot {launch.Tick}, contact lost, private impact {impact.Tick} damage {impact.Damage}");
             }
 
@@ -2185,7 +2229,11 @@ namespace Crossing
                 Require(lone.Phase==RidgeEventPhase.Launch && lone.Source==(hold==0?east:west) && lone.Target==-1,
                     "one-way launch exposed a target or named the wrong shooter");
                 one.Step();
-                Check(record.Freeze().Export(ground),one.View(0),lone,true,mode);
+                bool retained=Check(record.Freeze().Export(ground),one.View(0),lone,true,mode);
+                NetworkChecks.ObserveFocusTransport($"SightShot/hold-seat-{hold}",new
+                {
+                    one.Tick,LaunchTick=lone.Tick,HeldSeat=hold,Shooter=lone.Source,Target=lone.Target,Retained=retained
+                });
             }
 
             // An unrelated same-tick order must not exclude the new hit.
@@ -2206,7 +2254,11 @@ namespace Crossing
                 branch.Step();
                 var returned=orders.Freeze().Export(ground);
                 Check(returned,branch.View(0),shot,false,"retreat and return");
-                Check(returned,branch.View(0),shot,false,"unread retreat and return",deferred:true);
+                bool retained=Check(returned,branch.View(0),shot,false,"unread retreat and return",deferred:true);
+                NetworkChecks.ObserveFocusTransport("SightShot/retreat-and-return",new
+                {
+                    branch.Tick,LaunchTick=shot.Tick,Retained=retained
+                });
             }
 
             // Stop one step short and open sight with the live solo rules.
@@ -2227,7 +2279,11 @@ namespace Crossing
             Order(paused,0,Maneuver.Tune,sight,60,paused.ConfigRevision);
             var narrowed=edits.Freeze().Export(ground);
             Check(narrowed,paused.View(0),hit,false,"paused loss");
-            Check(narrowed,paused.View(0),hit,false,"unread paused loss",deferred:true);
+            bool afterPause=Check(narrowed,paused.View(0),hit,false,"unread paused loss",deferred:true);
+            NetworkChecks.ObserveFocusTransport("SightShot/paused-tune",new
+            {
+                paused.Tick,LaunchTick=hit.Tick,Retained=afterPause,paused.Paused
+            });
             Console.WriteLine("PASS first launches survive 8x Watch and Reserve, retire on a hidden tick or paused sight loss");
         }
 

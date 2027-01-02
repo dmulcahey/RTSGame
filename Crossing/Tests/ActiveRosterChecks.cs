@@ -1426,10 +1426,11 @@ namespace Crossing
             VerifyOrderBatchesHistory(end,history);
             Require(end.SeatCount==seats && end.WatchDamage>openingDamage,
                 "Tracked native crossfire changed its roster or dealt no damage.");
+            var archive=System.Security.Cryptography.SHA256.HashData(bytes);
             using var receipt=new MemoryStream();
             using(var writer=new BinaryWriter(receipt,System.Text.Encoding.UTF8,true))
             {
-                writer.Write(System.Security.Cryptography.SHA256.HashData(bytes));
+                writer.Write(archive);
                 writer.Write(history.EndTick);
                 writer.Write(history.InputCount);
                 writer.Write(Convert.FromHexString(history.FinalFingerprint));
@@ -1468,6 +1469,11 @@ namespace Crossing
             Check(true);
             bytes[^1]^=1;
             Check(false);
+            Scenario.ObserveDirectOutcome("HISTORY_HOST","fresh-crossfire-source",new
+            {
+                Archive=Convert.ToHexString(archive), history.EndTick, history.InputCount,
+                Fingerprint=history.FinalFingerprint, end.SeatCount, Damage=end.WatchDamage-openingDamage
+            });
             Console.WriteLine($"PASS Native history, {seats} private packets and corrupt recording rejection.");
         }
 

@@ -1836,6 +1836,8 @@ class NativeFrontierEvidence(unittest.TestCase):
         result = evidence.verify_observations(owner, rows, metric)
         self.assertEqual(result, dict(hostPairs=2, gatherClaims=4,
                                       children=["frontier/pair-unfunded-fog", "frontier/pair-unfunded-clear"]))
+        focus = evidence.FOCUS_HOST_PREFIX + "Frontier"
+        self.assertEqual(evidence.verify_observations(focus, rows, dict(metric, CaseId=focus)), result)
         with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
             evidence.verify_observations(owner, rows[:1], metric)
         with self.assertRaisesRegex(ValueError, "unexpected native timing"):
@@ -1865,6 +1867,99 @@ class NativeFrontierEvidence(unittest.TestCase):
                 altered[0][1]["Permits"][0][key] = value
                 with self.assertRaisesRegex(ValueError, reason):
                     verify(altered)
+        focus = evidence.FOCUS_HOST_PREFIX + "LiveCrossings"
+        self.assertEqual(self.verify_focus(focus, rows),
+                         dict(hostPairs=2, gatherClaims=4, children=[name for name, _ in rows]))
         rows[1][1]["Permits"] = rows[0][1]["Permits"]
         with self.assertRaisesRegex(ValueError, "unexpected funded Frontier permits"):
             verify(rows)
+        self.check_other_focus_hosts()
+        self.check_history_host()
+
+    @staticmethod
+    def verify_focus(selector, rows):
+        metric = dict(CaseId=selector, Passed=True, Complete=False, Reason="no-gameplay-boundary",
+                      SpanCount=0, LiveTicks=0, LiveUs=0)
+        return evidence.verify_observations(selector, rows, metric)
+
+    def check_other_focus_hosts(self):
+        first = dict(Tick=103, PeerTick=103, Winner=1, PeerWinner=1, Health=110, Reserves=[10,20])
+        role = dict(Tick=99, Winner=1, PeerWinner=1, Board="51B2E7A5", Survey=90, Fog=False, West="Custodians")
+        dock = dict(Tick=200, Winner=1, PeerWinner=1, Board="51B2E7A5", Survey=90)
+        groups = {
+            "FirstAdmission": [("FirstAdmission", first)],
+            "CoastHost": [("TransitSolo", dict(Tick=3, Solo=True, GuardSpeedMmPerSecond=60_000,
+                                               Board="51B2E7A5", Survey=90)),
+                          ("DockOrders/wide", dock),
+                          ("DockOrders/compact", dict(dock, Board="A8D8C49D", Survey=91))],
+            "RoleHost": [("RoleOrders/open", role),
+                         ("RoleOrders/fog", dict(role, Winner=0, PeerWinner=0, Fog=True, West="FarShore"))],
+            "PresetLimits": [("PresetLimits", dict(Tick=40, PeerTick=40, Winner=0, PeerWinner=0,
+                                                   Settings=302, Expected="AABBCCDD", Actual="AABBCCDD",
+                                                   Peer="AABBCCDD"))],
+            "RidgeRematch": [("RidgeRematch", dict(Solo=True, FrozenTick=14, StepTick=15,
+                                                   ConfigRevision=5, Tick=20, Winner=1))],
+            "StalledReader": [("StalledReader", dict(Issued=4, Tick=22, PeerTick=22,
+                                                     Winner=1, PeerWinner=1, Guard=5, Accepted=True))],
+        }
+        for family, rows in groups.items():
+            selector = evidence.FOCUS_HOST_PREFIX + family
+            self.assertEqual(self.verify_focus(selector, rows), dict(children=[name for name, _ in rows]))
+            for bad in (rows[1:], [*rows, rows[0]], [(rows[0][0], {"Tick": 1}), *rows[1:]]):
+                with self.assertRaises(ValueError):
+                    self.verify_focus(selector, bad)
+        coast = groups["CoastHost"]
+        with self.assertRaisesRegex(ValueError, "reused a survey"):
+            self.verify_focus(evidence.FOCUS_HOST_PREFIX + "CoastHost", [*coast[:2], (coast[2][0], dock)])
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+            self.verify_focus(evidence.FOCUS_HOST_PREFIX + "CoastHost", [coast[0], coast[2], coast[1]])
+
+    def check_history_host(self):
+        owner = "DuelChecks.HistoryHost"
+        completion = ("case-complete", dict(Owner=owner, Passed=True))
+        facts = dict(Archive="A"*64, EndTick=80, InputCount=38, Fingerprint="B"*64, SeatCount=8, Damage=12)
+        source = "fresh-crossfire-source", facts
+
+        def verify(rows):
+            return evidence.verify_direct_outcomes("HISTORY_HOST", (owner,), [*rows, completion])
+
+        self.assertEqual(verify([source]), dict(owners=(owner,), children=[source[0]], sourceArchive=facts["Archive"]))
+        for bad in ([], [source,source], [(source[0], dict(facts, Archive="bad"))],
+                    [(source[0], dict(facts, Damage=0))]):
+            with self.assertRaises(ValueError):
+                verify(bad)
+
+
+class FocusNetworkMembers(unittest.TestCase):
+    def test_volley_requires_all_six_distinct_completed_worlds(self):
+        selector = evidence.FOCUS_VOLLEY
+        rows = [
+            ("PlannedVolley", dict(BeforeTick=1, Tick=2, Paused=False, KeepAlloy=20, KeepRare=10,
+                                   Held="Hold", Launches=1, Shooter=15, Target=-1)),
+            ("BoundedWriter", dict(OpeningTick=0, Tick=2701, Winner=1, OpeningStock=100, Stock=100)),
+            ("SingleVolley", dict(Tick=1, Events=70, IsPublished=True, Closed=True, CopyDelta=0)),
+            ("ReliableVolley", dict(Tick=92, Winner=0, EventSerial=127, EffectsThrough=70, Delivered=57, Repairs=1)),
+            *[(f"EventOverflow/{mode}", dict(Server=server, AuthorityTick=1, Launches=70, Tick=4, Winner=0,
+                                              EventSerial=101, EffectsThrough=1, Retained=100))
+              for mode, server in (("server", True), ("client", False))],
+        ]
+        result = {"CaseId": selector, "Passed": True}
+        self.assertEqual(evidence.verify_observations(selector, rows, result),
+                         {"children": [name for name, _ in rows]})
+        for wrong in (rows[:-1], [*rows[:-1], rows[-2]]):
+            with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+                evidence.verify_observations(selector, wrong, result)
+        rows[-1][1]["Server"] = True
+        with self.assertRaisesRegex(ValueError, "Invalid Server"):
+            evidence.verify_observations(selector, rows, result)
+
+    def test_transport_requires_scout_world_as_well_as_recovered_packet(self):
+        selector = evidence.FOCUS_TRANSPORT
+        members = [*evidence.CONTROL_MEMBERS[evidence.DEAD_POSITION], "OpeningDeadline",
+                   *evidence.focus_transport_facts()]
+        self.assertEqual(len(members), 30)
+        self.assertTrue({"StateRecovery/newer-private-report", "StateRecovery/ScoutSightings"} <= set(members))
+        with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+            evidence.verify_observations(selector,
+                [(name, {}) for name in members if name != "StateRecovery/ScoutSightings"],
+                {"CaseId": selector, "Passed": True})

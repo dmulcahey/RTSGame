@@ -2869,6 +2869,12 @@ class Batches(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "focused host session"):
                     scenario.family_host_evidence(self.root, focus, declarations)
         self.assertEqual(len(scenario.family_host_evidence(self.root, focus, declarations)), 2)
+        history.write_bytes(b"a")
+        duplicate = declarations[1].split()
+        duplicate[2] = scenario.digest(history).upper()
+        with self.assertRaisesRegex(ValueError, "focused host session"):
+            scenario.family_host_evidence(self.root, focus, [declarations[0], " ".join(duplicate)])
+        history.write_bytes(b"b")
         for name in ("CoastHost", "RidgeRematch"):
             with self.assertRaisesRegex(ValueError, "focused host session"):
                 scenario.family_host_evidence(self.root, dict(focus, key="RIDGE_FOCUS.NetworkChecks.Run." + name),
