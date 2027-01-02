@@ -206,6 +206,7 @@ namespace Crossing
             foreach(bool near in new[]{false,true})
             foreach(bool cancel in new[]{false,true})
             {
+                string predicate=$"BridgePermits/ReducedLimitRaces/{(near ? "near" : "far")}/{(cancel ? "cancel" : "retain")}";
                 int run=near ? ShortRun : ObserverRun;
                 // Vary which faction would otherwise finish first.
                 var west=near?Side.Custodians:Side.FarShore;
@@ -217,11 +218,15 @@ namespace Crossing
                     Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Limit race readiness");
                     int high=highSite.Stage(game,0,0,run);
                     int lower=lowSite.Stage(game,1,1);
+                    // Both worlds reach the first legal tuning tick before any test order.
                     game.Step();
-                    if(pending)Require(game.Apply(0,highSite.OrderAt(high)),"Initial field dispatch rejected");
-                    Order(game,0,Maneuver.Tune,GridField("outerLimit"),1,0);
-                    if (pending && cancel) Order(game,0,Maneuver.Stop,high);
-                    Require(game.Apply(1,lowSite.OrderAt(lower)),"Second field dispatch rejected");
+                    using (Scenario.TimedGameplay(game,predicate+(pending ? "/dispatch" : "/control"),"TRAIL.DuelChecks.TrailChecks.BridgePermits"))
+                    {
+                        if(pending)Require(game.Apply(0,highSite.OrderAt(high)),"Initial field dispatch rejected");
+                        Order(game,0,Maneuver.Tune,GridField("outerLimit"),1,0);
+                        if (pending && cancel) Order(game,0,Maneuver.Stop,high);
+                        Require(game.Apply(1,lowSite.OrderAt(lower)),"Second field dispatch rejected");
+                    }
                     return (game,high,lower);
                 }
                 var (d,upper,lower)=Scene(true);
@@ -235,6 +240,7 @@ namespace Crossing
                     DuelWire.WriteView(writer,game.View(1));
                     return bytes.ToArray();
                 }
+                using var gameplay=Scenario.TimedGameplay(d,predicate+"/settlement","TRAIL.DuelChecks.TrailChecks.BridgePermits");
                 Require(BotOrders(d).SequenceEqual(BotOrders(control.game)) &&
                     d.View(1).Stock==1000-other && Actor(d,1,lower).PaidAlloy==other,
                     "A lower-limit order remotely probed a previous reservation");
@@ -255,7 +261,7 @@ namespace Crossing
                     old.Stock==(cancel?1000:1000-price) && recent.Stock==(cancel?1000-other:1000) &&
                     old.Config.OuterLimit==1 && !recent.Passages[N].Built,
                     "Reduced limit did not leave one stable paid footing");
-                ObserveTrail($"BridgePermits/ReducedLimitRaces/{(near ? "near" : "far")}/{(cancel ? "cancel" : "retain")}",
+                ObserveTrail(predicate,
                     new { Near=near, Cancel=cancel, Limit=old.Config.OuterLimit, OldOpen=old.Layout.Open(N),
                         NewOpen=recent.Layout.Open(S), OldStock=old.Stock, NewStock=recent.Stock,
                         PrimaryTick=d.Tick, ControlTick=control.game.Tick });

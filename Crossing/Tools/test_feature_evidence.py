@@ -1729,7 +1729,16 @@ class TrailEvidence(unittest.TestCase):
         ]
         observations = list(zip(names, rows, strict=True))
         result = dict(CaseId=selector, Passed=True, Complete=False)
-        self.assertEqual(evidence.verify_observations(selector, observations, result), {"children": list(names)})
+        shared = [*names[:2], *names[6:]]
+        self.assertEqual(evidence.verify_observations(selector, observations, result), {"children": shared})
+        spans = [dict(Name=name + suffix, LiveTicks=ticks) for name in names[2:6]
+                 for suffix, ticks in (("/dispatch", 0), ("/control", 0), ("/settlement", 289))]
+        result.update(Complete=True, Spans=spans, LiveTicks=4*289)
+        self.assertEqual(evidence.verify_observations(selector, observations, result), {"children": shared})
+        for wrong in (spans[1:], [spans[1], *spans[1:]],
+                      [dict(spans[0], LiveTicks=1), spans[1], dict(spans[2], LiveTicks=288), *spans[3:]]):
+            with self.assertRaisesRegex(ValueError, "Trail gameplay ticks"):
+                evidence.verify_observations(selector, observations, dict(result, Spans=wrong))
         for index, mutation in ((1, dict(FirstDifference=1)), (2, dict(NewOpen=True)),
                                 (4, dict(OldStock=880)), (7, dict(Hidden=False))):
             changed = list(observations)

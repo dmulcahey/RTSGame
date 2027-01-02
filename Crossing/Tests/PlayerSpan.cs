@@ -49,25 +49,37 @@ namespace Crossing
                 int price=cfg.BridgePrice(side,true),ticks=cfg.BridgeTicks(side,true);
                 bool SameHiddenView()=>SeatPacket(live.View(rival)).SequenceEqual(SeatPacket(idle.View(rival)));
                 var build=RidgeBridgePermit.Place(map,worker,slot,y,far);
-                VerifyAnchorOrder(map,worker,slot,y,far);
-                CheckPermit(live,rival,build,false);
-                CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,slot,lo-1,far),false);
-                CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,slot,y,hi+1),false);
-                foreach(int p in Enumerable.Range(0,map.PublicCount))
-                    CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,p,map.SpanNearY(p),map.SpanFarY(p)),false);
-                CheckPermit(live,seat,new Directive(Maneuver.SiteBridge,worker,map.SpanCount,y),false);
-                Require(SameHiddenView() && live.View(seat).Stock==stock,"Invalid placement altered job or stock");
-                CheckPermit(live,seat,build,true);
-                var owner=ShelterPacket(live,seat);
-                var job=owner.Passages[slot];
-                Require(job.Builder==worker && job.Y==y && job.FarY==far &&
-                    owner.Stock==stock-price && job.Total==ticks && !owner.Layout.Open(slot) &&
-                    SameHiddenView(),"Private bridge quote or chosen point lost");
-                Advance(live,ticks-1);Advance(idle,ticks-1);
-                Require(live.View(seat).Passages[slot].Left==1 &&
-                    !RidgeConvoy.Clear(live.View(seat).Layout,Hull.Worker,from.X,from.Y,to.X,to.Y) && SameHiddenView(),
-                    "A site opened early or was disclosed from under fog");
-                live.Step();idle.Step();
+                string predicate=$"PlayerSpan/{(compact ? "compact" : "wide")}/seat-{seat}";
+                using (Scenario.TimedGameplay(live,predicate+"/construction","TRAIL.DuelChecks.TrailChecks.PlayerSpan"))
+                {
+                    VerifyAnchorOrder(map,worker,slot,y,far);
+                    CheckPermit(live,rival,build,false);
+                    CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,slot,lo-1,far),false);
+                    CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,slot,y,hi+1),false);
+                    foreach(int p in Enumerable.Range(0,map.PublicCount))
+                        CheckPermit(live,seat,RidgeBridgePermit.Place(map,worker,p,map.SpanNearY(p),map.SpanFarY(p)),false);
+                    CheckPermit(live,seat,new Directive(Maneuver.SiteBridge,worker,map.SpanCount,y),false);
+                    Require(SameHiddenView() && live.View(seat).Stock==stock,"Invalid placement altered job or stock");
+                    CheckPermit(live,seat,build,true);
+                    var owner=ShelterPacket(live,seat);
+                    var job=owner.Passages[slot];
+                    Require(job.Builder==worker && job.Y==y && job.FarY==far &&
+                        owner.Stock==stock-price && job.Total==ticks && !owner.Layout.Open(slot) &&
+                        SameHiddenView(),"Private bridge quote or chosen point lost");
+                    Advance(live,ticks-1);
+                }
+                using (Scenario.TimedGameplay(idle,predicate+"/idle-construction","TRAIL.DuelChecks.TrailChecks.PlayerSpan"))
+                    Advance(idle,ticks-1);
+                using (Scenario.TimedGameplay(live,predicate+"/opening","TRAIL.DuelChecks.TrailChecks.PlayerSpan"))
+                {
+                    Require(live.View(seat).Passages[slot].Left==1 &&
+                        !RidgeConvoy.Clear(live.View(seat).Layout,Hull.Worker,from.X,from.Y,to.X,to.Y) && SameHiddenView(),
+                        "A site opened early or was disclosed from under fog");
+                    live.Step();
+                }
+                using (Scenario.TimedGameplay(idle,predicate+"/idle-opening","TRAIL.DuelChecks.TrailChecks.PlayerSpan"))
+                    idle.Step();
+                using var gameplay=Scenario.TimedGameplay(live,predicate+"/sight-and-crossing","TRAIL.DuelChecks.TrailChecks.PlayerSpan");
                 var deck=ShelterPacket(live,seat);
                 var ground=deck.Layout;
                 var steel=ground.Deck(slot);
@@ -122,7 +134,7 @@ namespace Crossing
                 }
                 Require(used && At(Actor(live,seat,worker),to),"Worker failed to traverse its new deck");
                 var finished=Actor(live,seat,worker);
-                ObserveTrail($"PlayerSpan/{(compact ? "compact" : "wide")}/seat-{seat}",
+                ObserveTrail(predicate,
                     new { Seat=seat, Compact=compact, Shift=steel.Y-map.SpanNearY(slot),
                         FarShift=steel.TY-map.SpanFarY(slot), HiddenAtOpening=hiddenAtOpening,
                         Scouted=scouted, Paid=stock-deck.Stock,

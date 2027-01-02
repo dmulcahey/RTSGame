@@ -182,6 +182,16 @@ TRAIL_PROBE_PREDICATES = {
                                       "ConvoyDecision/ConvoyDeliveryLane"),
 }
 TRAIL_PROBE_SPANS = {
+    TRAIL_PREFIX + "BridgePermits": {
+        name: (name + "/dispatch", name + "/control", name + "/settlement")
+        for name in TRAIL_PROBE_PREDICATES[TRAIL_PREFIX + "BridgePermits"] if "/ReducedLimitRaces/" in name},
+    TRAIL_PREFIX + "PlayerSpan": {
+        name: tuple(f"{name}/{step}" for step in ("construction", "idle-construction", "opening",
+                                                   "idle-opening", "sight-and-crossing"))
+        for name in TRAIL_PROBE_PREDICATES[TRAIL_PREFIX + "PlayerSpan"]},
+    TRAIL_PREFIX + "FreeTerrain": {
+        name: (name + "/construction", name + "/control", name + "/crossing-and-repair")
+        for name in TRAIL_PROBE_PREDICATES[TRAIL_PREFIX + "FreeTerrain"] if "/span/" in name},
     TRAIL_PREFIX + "RecruitmentChecks": {
         predicate: ((predicate,) if "/RecruitmentFloor/" in predicate else
                     (predicate + "/reservation", predicate + "/ammunition"))
@@ -3977,10 +3987,21 @@ def verify_trail_probe(observations, selector, result):
         expected = []
         for name, row in zip(names, rows, strict=True):
             spans = TRAIL_PROBE_SPANS[selector].get(name, ())
-            if len(spans) == 1:
-                expected.append((spans[0], row["EndTick"]-row["StartTick"]))
-            elif spans:
-                expected.extend(zip(spans, (row["ReservationTicks"], row["PackTicks"]), strict=True))
+            if not spans:
+                continue
+            if name.startswith("BridgePermits/"):
+                ticks = (0, 0, row["PrimaryTick"] - row["ControlTick"])
+            elif name.startswith("PlayerSpan/"):
+                build = row["ConstructionTicks"]
+                ticks = (build - 1, build - 1, 1, 1, row["Tick"] - build)
+            elif name.startswith("FreeTerrain/"):
+                build = row["ControlTicks"]
+                ticks = (build, build, row["Tick"] - build)
+            elif len(spans) == 1:
+                ticks = (row["EndTick"] - row["StartTick"],)
+            else:
+                ticks = (row["ReservationTicks"], row["PackTicks"])
+            expected.extend(zip(spans, ticks, strict=True))
         actual = [(span["Name"], span["LiveTicks"]) for span in result.get("Spans", ())]
         require(actual == expected and result.get("LiveTicks") == sum(ticks for _, ticks in expected),
                 f"Missing, reordered or padded Trail gameplay ticks for {selector}")

@@ -417,7 +417,7 @@ COUPLED_PROBES = {
     **{f"case:public/SCENARIOS/{selector.split('.', 1)[1]}": {selector: names}
        for selector, names in MIXED_SCENARIO_CONTROLS.items()},
     "case:public/ESTUARY/Checks.Estuary": ESTUARY_COUPLED,
-    TRAIL_ROOT: TRAIL_PROBE_COUPLED,
+    TRAIL_ROOT: {key: children for key, children in TRAIL_PROBE_COUPLED.items() if children},
     SITING_ROOT: {SITING_BANK: SITING_COUPLED},
     "case:public/" + FAR_SHORE_SERVICES.replace(".", "/", 1): {FAR_SHORE_SERVICES: FAR_SHORE_SERVICE_COUPLED},
 }
@@ -2344,7 +2344,26 @@ def verify_partition_transitions(selector, owners, by_name):
         return
     if selector in TRAIL_PROBE_SPANS:
         for name, span in by_name.items():
-            if name.endswith("/reservation"):
+            if name.startswith("BridgePermits/"):
+                if name.endswith("/settlement"):
+                    require_span(span, accepted=0, rejected=0)
+                    workspace.require(span["ActorRows"] > 0, f"Missing settlement for {name}")
+                else:
+                    orders = 2 if name.endswith("/control") else 3 + ("/cancel/" in name)
+                    require_span(span, minimum=0, ticks=0, accepted=orders, rejected=0)
+                    workspace.require(span["ActorRows"] == 0, f"Unexpected steps during orders for {name}")
+            elif name.startswith("PlayerSpan/"):
+                placing = name.endswith("/construction")
+                accepted = int(placing or name.endswith("/sight-and-crossing"))
+                require_span(span, accepted=accepted, rejected=None if placing else 0)
+                workspace.require(span["ActorRows"] > 0 and (not placing or span["RejectedOrders"] >= 4),
+                                  f"Missing construction control for {name}")
+            elif name.startswith("FreeTerrain/"):
+                orders = {"construction": (1, 0), "control": (0, 0), "crossing-and-repair": (6, 3)}
+                accepted, refused = orders[name.rsplit("/", 1)[1]]
+                require_span(span, accepted=accepted, rejected=refused)
+                workspace.require(span["ActorRows"] > 0, f"Missing free crossing for {name}")
+            elif name.endswith("/reservation"):
                 require_span(span, ticks=0, minimum=0, accepted=3, rejected=2)
                 workspace.require(span["ActorRows"] == 0, f"Added gameplay steps to {name}")
             elif name.endswith("/ammunition"):

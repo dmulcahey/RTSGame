@@ -5675,7 +5675,17 @@
       ["case:public/SCENARIOS/DuelChecks.MatchCapacityChecks", "CapacityDecisions/watch-one-minute-and-resume", "SCENARIOS.DuelChecks.CapacityDecisions"],
       ["case:public/SCENARIOS/DuelChecks.ScenarioScriptChecks", "production-paid-release", "SCENARIOS.DuelChecks.ScenarioScriptChecks"],
       ["case:public/SCENARIOS/DuelChecks.ScenarioScriptChecks", "selected-ai-fresh-replay-disabled", "SCENARIOS.DuelChecks.ScenarioScriptChecks"],
-      ["case:public/ACTIVE_SCALE/DuelChecks.ActiveScaleChecks", "full-ordered-movement-and-resume", "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks"]
+      ["case:public/ACTIVE_SCALE/DuelChecks.ActiveScaleChecks", "full-ordered-movement-and-resume", "ACTIVE_SCALE.DuelChecks.ActiveScaleChecks"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "BridgePermits/ReducedLimitRaces/far/retain", "TRAIL.DuelChecks.TrailChecks.BridgePermits"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "BridgePermits/ReducedLimitRaces/far/cancel", "TRAIL.DuelChecks.TrailChecks.BridgePermits"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "BridgePermits/ReducedLimitRaces/near/retain", "TRAIL.DuelChecks.TrailChecks.BridgePermits"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "BridgePermits/ReducedLimitRaces/near/cancel", "TRAIL.DuelChecks.TrailChecks.BridgePermits"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "PlayerSpan/wide/seat-0", "TRAIL.DuelChecks.TrailChecks.PlayerSpan"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "PlayerSpan/wide/seat-1", "TRAIL.DuelChecks.TrailChecks.PlayerSpan"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "PlayerSpan/compact/seat-0", "TRAIL.DuelChecks.TrailChecks.PlayerSpan"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "PlayerSpan/compact/seat-1", "TRAIL.DuelChecks.TrailChecks.PlayerSpan"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "FreeTerrain/span/0", "TRAIL.DuelChecks.TrailChecks.FreeTerrain"],
+      ["case:public/TRAIL/DuelChecks.TrailChecks", "FreeTerrain/span/1", "TRAIL.DuelChecks.TrailChecks.FreeTerrain"]
     ],
     "contentionReadback": {"stepsPerArm": 19, "offsetTicks": 6, "shiftedPairs": [3, 4, 7]},
     "wholeShortDirect": [
