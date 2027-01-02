@@ -668,7 +668,7 @@ namespace Crossing
                     () => AuthorRecordedCut<RenewalHalfEightInputs>(RenewalHalfEightRecipe, RenewalHalfEightCase,
                         AuthorRenewalHalfEight),
                     "Original staged 256-mobile eight-seat renewal through its last owner input and final tick",
-                    AtRenewalHalfEightCut, historyInputs:2613, verifyHistory:VerifyRenewalHalfEightHistory));
+                    AtRenewalHalfEightCut, historyInputs:2614, verifyHistory:VerifyRenewalHalfEightHistory));
                 recipes.Add(DuelChecks.FactionScoutLookoutRecipe, Define(
                     () => AuthorRecordedCut<DuelChecks.FactionScoutLookoutInputs>(DuelChecks.FactionScoutLookoutRecipe,
                         "RIDGE_OPENINGS.DuelChecks.FactionOpponent.SurveyDispatch", AuthorScoutLookout),
@@ -991,7 +991,7 @@ namespace Crossing
                     history.EndTick != game.Tick || history.Seed != ScenarioRules.DefaultSeed ||
                     history.Timeline.Knowledge.WindowBytes == 0 ||
                     history.Inputs.Count(input => input.Origin == InputOrigin.Decision) != 24 ||
-                    history.Inputs.Count(input => input.Origin == InputOrigin.Controller) != 89 ||
+                    history.Inputs.Count(input => input.Origin == InputOrigin.Controller) != 90 ||
                     history.Inputs.Count(input => input.Origin == InputOrigin.Player && input.Accepted &&
                         input.Order.Action == Maneuver.March) != 2500 ||
                     history.Inputs.First(input => input.Origin == InputOrigin.Player).Tick != 81)

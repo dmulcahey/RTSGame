@@ -806,6 +806,7 @@ namespace Crossing
             bool crossfire,bool workerShuttle,HashSet<int>? founders,bool harvestRenewal,
             HarvestRetargetInputs? retarget=null)
         {
+            using var harvest=Scenario.TimedGameplay(game,"harvest-journey",casePrefix:"ACTIVE_ROSTER.HarvestJourney.2");
             for(int i=0;i<ticks && game.Winner<0;i++) game.WatchTick();
             var match=recording.Capture();
             Require(match.StagedAtStart && match.StartTick==1 && match.EndTick-match.StartTick==ticks &&
@@ -953,7 +954,7 @@ namespace Crossing
         }
 
         private static RecordedMatch RunRenewal(Duel game,int active,int steps,int? snapshotEvery=null,
-            int? fingerprintEvery=null)
+            int? fingerprintEvery=null,string timingBranch="renewal-source")
         {
             var jobs=new Renewals(game,active,steps);
             int[] planners=Enumerable.Range(0,game.SeatCount).ToArray();
@@ -963,6 +964,7 @@ namespace Crossing
                 Console.Error.WriteLine($"All-survivor plan could request {optional} player commands. " +
                     $"Only {journal.RemainingEntries} journal entries remain before controller inputs and marks.");
             game.StartWatchActivity();
+            using var gameplay=Scenario.TimedGameplay(game,timingBranch,casePrefix:"ACTIVE_ROSTER.Renewal");
             for(int i=0;i<steps;i++)
             {
                 int before=game.Tick,start=journal.InputCount;
@@ -1038,7 +1040,7 @@ namespace Crossing
             var original=RecordedMatch.Read(bytes);
             var live=original.Fork(original.StartTick,0);
             var fresh=RunRenewal(live,active,original.EndTick-original.StartTick,
-                original.SnapshotEvery,original.FingerprintEvery);
+                original.SnapshotEvery,original.FingerprintEvery,timingBranch:"renewal-fresh");
             if(!fresh.Encode().AsSpan().SequenceEqual(bytes))
                 throw new InvalidDataException("Regenerated renewal commands, AI decisions or outcomes differ.");
         }
@@ -2390,7 +2392,8 @@ namespace Crossing
 
             // The untouched controller sequence must agree up to the first
             // player order. Check actual displacement, not the accepted flag.
-            var standard=ScenarioCommand.Branch(history,history.StartTick,0,ticks,"all");
+            var standard=ScenarioCommand.Branch(history,history.StartTick,0,ticks,"all",
+                timingBranch:"renewal-controller-only");
             var prefix=history.Position(first.Tick,beforeOrders:true);
             var cut=history.Fork(first.Tick,prefix);
             var other=standard.Fork(first.Tick,standard.Position(first.Tick,beforeOrders:true));

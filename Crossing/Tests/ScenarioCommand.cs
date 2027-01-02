@@ -955,13 +955,14 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
         }
 
         internal static RecordedMatch Branch(RecordedMatch source, int tick, int applied, int ticks, string policy,
-            int end = -1, RidgeMap? openingTerrain = null)
+            int end = -1, RidgeMap? openingTerrain = null, string? timingBranch = null)
         {
             if (policy == "recorded")
                 return source.Window(tick, checked(tick + ticks), applied, ticks == 0 && end == -1 ? applied : end);
             var game = source.Timeline.Open(source.Timeline.At(tick, applied), openingTerrain).VerifiedGame;
             int[] seats = Controllers(game, policy);
             using var recording = game.Record(source.SnapshotEvery, source.FingerprintEvery);
+            using var gameplay = timingBranch == null ? default : Scenario.TimedGameplay(game, timingBranch);
             for (int i = 0; i < ticks; i++)
             {
                 int before = game.Tick;
