@@ -388,8 +388,12 @@ namespace Crossing
                     if (!DirectiveCodec.ValidExtension(order))
                         throw b.Failure($"invalid {action} heading, flags or secondary point for this recording");
                     b.Detach();
-                    if (!b.Game.Apply(issuer, order))
-                        throw b.Failure($"seat {issuer} {action} {order.Unit} ({order.X},{order.Y}) expected accepted, actual rejected");
+                    // Report the issuer's own authoritative result, never a guessed cause.
+                    if (!b.Game.Apply(issuer, order, out var result))
+                        throw b.Failure($"seat {issuer} {action} {order.Unit} ({order.X},{order.Y}) expected accepted, actual rejected " +
+                            $"(stage {result.Stage}, reason {result.Reason})",
+                            mismatches: new[] { new Mismatch($"order.{issuer}.{action}.{order.Unit}.reason", "eq", null,
+                                nameof(RidgeReason.None), result.Reason.ToString()) });
                 };
             }
 

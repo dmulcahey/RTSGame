@@ -323,7 +323,7 @@ namespace Crossing
                 catch (InvalidDataException) { }
             }
 
-            void Failure(string json, int at, params string[] fragments)
+            ScenarioScript.AssertionFailure? Failure(string json, int at, params string[] fragments)
             {
                 try { ScenarioScript.Run(json, source); throw new Exception("Missed scenario failure"); }
                 catch (InvalidOperationException ex)
@@ -333,14 +333,18 @@ namespace Crossing
                     var failed = (RecordedMatch)ex.Data["ScenarioRun"]!;
                     Require(failed.EndTick == at, "Stale failure tick");
                     failed.Verify();
+                    return ex.Data[typeof(ScenarioScript.AssertionFailure)] as ScenarioScript.AssertionFailure;
                 }
             }
             Failure(Script(@"{""expect"":{""view.IsAllSeatsObserver"":true}}"), 1,
                 "view.IsAllSeatsObserver expected eq True, actual False");
             Failure(Script("{\"waitUntil\":{\"timeout\":3,\"expect\":{\"view.Tick\":8}}}"), 4,
                 "step 1, tick 4", "timeout", "expected eq 8, actual 4", "Stock=");
-            Failure(Script("{\"order\":{\"seat\":1,\"action\":\"Pause\",\"unit\":1}}," + tick), 1,
+            var denied = Failure(Script("{\"order\":{\"seat\":1,\"action\":\"Pause\",\"unit\":1}}," + tick), 1,
                 "step 1, tick 1", "actual rejected");
+            Require(denied is { Step: 1, Tick: 1, Seat: 0 } && denied.Mismatches.Length == 1 &&
+                denied.Mismatches[0] == new ScenarioScript.Mismatch("order.1.Pause.1.reason", "eq", null,
+                    "None", "Unavailable"), "Refused order lost the issuing seat or the authority reason");
             Failure(Script("{\"actors\":{\"a\":{\"kind\":\"Worker\"}}}," + tick), 1, "one match");
             Failure(Script("{\"advance\":5}," + tick), 5, "recording ends at tick 5");
             Failure(Script("{\"ai\":[]},{\"advance\":1}," + tick).Replace("\"tick\":1", "\"tick\":1,\"applied\":1"), 1,
