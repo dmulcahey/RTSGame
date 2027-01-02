@@ -30,6 +30,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES, SIGHT_ROSTER_DIRECT,
                               NORTH_REPORT_OWNER, NORTH_REPORT_CASES, NORTH_REPORT_ORDERS, MIXED_PUBLICATIONS,
                               MIXED_ENGINE_CONTROLS, MIXED_SCENARIO_CONTROLS,
+                              CONTROL_MEMBERS, CONTROL_COUPLED, CONTROL_SPANS, DIRECT_CONTROLS,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
                               RIDGE_FOCUS_COUPLED, REACH_COUPLED, ESTUARY_COUPLED, CARRYING_ROOT,
@@ -269,6 +270,8 @@ STANDING_DIRECT = {key: selector for selector, (key, spans) in STANDING_CONTRACT
 
 
 def shared_span_owners(selector):
+    if selector in CONTROL_SPANS:
+        return CONTROL_SPANS[selector]
     if selector in PLAY_ORDERS_SPANS:
         return PLAY_ORDERS_SPANS[selector]
     if selector in FOCUS_ENGINEERING_SPANS:
@@ -398,6 +401,8 @@ COUPLED_CHILDREN = {
 # Only these leaves of each larger owner share an invocation. Each leaf
 # must prove its own ordered predicates without claiming a clock per arm.
 COUPLED_PROBES = {
+    **{"case:public/" + selector.replace(".", "/", 1): {selector: names}
+       for selector, names in CONTROL_COUPLED.items() if names},
     TACTICAL_ROOT: TACTICAL_DETAIL_COUPLED,
     FOCUS_GAMEPLAY_ROOT: {**RIDGE_FOCUS_COUPLED, **FOCUS_ENGINEERING_COUPLED},
     REACH_ROOT: REACH_COUPLED,
@@ -572,6 +577,11 @@ SIGHT_ROSTER_BINDINGS = {sight_roster_identity(selector, owner): selector
                         for selector, owner in SIGHT_ROSTER_DIRECT.items()}
 
 
+SITUATION_CONTROL_ROOT = "case:public/SCENARIOS/Scenario.SituationChecks"
+SITUATION_CONTROL_CASES = ("paid-worker-fork-cancel-and-step", "authored-gather-commission-and-refund",
+                           "three-seat-grant-and-step")
+
+
 def reviewed_gameplay(catalogue, admissions):
     """Report the independently reviewed subset without treating routes as a complete denominator."""
     review = catalogue["reviewedGameplayDue"]
@@ -603,6 +613,15 @@ def reviewed_gameplay(catalogue, admissions):
     retake_owners = RETAKE_OWNERS
     retake_roots = {f"case:public/RETAKE/{owner}" for owner in retake_owners}
     routes = {row[0]: row for row in catalogue["managedRoutes"]}
+    situation = [case for case in additional if case[0] == SITUATION_CONTROL_ROOT]
+    # The three preparation controls first entered dispatch at 14d9240f,
+    # after the independent 2665cc05 gameplay freeze. They remain due in C5.
+    workspace.require(routes.get(SITUATION_CONTROL_ROOT) ==
+                      [SITUATION_CONTROL_ROOT, "SCENARIOS", "Scenario.SituationChecks",
+                       "Crossing/Tests/ScenarioSituations.cs", "ordinary", None]
+                      and set(situation) == {(SITUATION_CONTROL_ROOT, name, short) for name in SITUATION_CONTROL_CASES}
+                      and sum(root == SITUATION_CONTROL_ROOT for root, _, _ in cases) == len(SITUATION_CONTROL_CASES),
+                      "Missing, substituted or reclassified situation control")
     workspace.require(retake_roots.isdisjoint(frozen), "Supplemental Retake routes cannot replace frozen routes")
     workspace.require(all(root in frozen | retake_roots and admissions.get(root) == "ordinary" and isinstance(name, str)
                           and bool(name) and kind in classes
@@ -834,7 +853,18 @@ def reviewed_gameplay(catalogue, admissions):
         root = f"case:public/SCENARIOS/{owner}"
         workspace.require({name: kind for original, name, kind in additional if original == root}
                           == dict.fromkeys(names, short), f"Changed original coupled scenario predicates for {selector}")
+    for selector, members in CONTROL_MEMBERS.items():
+        root = "case:public/" + selector.replace(".", "/", 1)
+        original = {name: kind for original, name, kind in additional if original == root}
+        workspace.require(original.keys() == members.keys() and
+                          all(kind == (eligible if (root, name) in CONTROL_SPANS[selector] or
+                                       name.startswith(("RepairDecision/", "defeat/seat-", "bank/seat-")) else short)
+                              for name, kind in original.items()),
+                          f"Missing or reclassified control for {selector}")
+        expected.extend((root, name, selector) for _, name in CONTROL_SPANS[selector])
     for root, name, kind in additional + roster_fixed:
+        if root.replace("case:public/", "").replace("/", ".", 1) in CONTROL_MEMBERS:
+            continue
         if f"SCENARIOS.{root.rsplit('/', 1)[-1]}" in MIXED_SCENARIO_CONTROLS and root.startswith("case:public/SCENARIOS/"):
             # These predicates belong to the existing unsplit authored ticket.
             continue
@@ -978,7 +1008,8 @@ def reviewed_gameplay(catalogue, admissions):
         if selector == TACTICAL_GROUP:
             workspace.require(len(predicates) == len(TACTICAL_SPANS) and set(predicates) == TACTICAL_SPANS.keys(),
                               "Incomplete reviewed tactical target group")
-        elif selector in short_partitions or selector in eligible_partitions or selector in TRAIL_PROBE_SPANS:
+        elif (selector in short_partitions or selector in eligible_partitions or selector in TRAIL_PROBE_SPANS
+              or selector in CONTROL_SPANS):
             owners = shared_span_owners(selector)
             workspace.require(len(predicates) == len(owners) and set(predicates) == owners.keys(),
                               f"Incomplete reviewed gameplay group for {selector}")
@@ -1028,7 +1059,7 @@ def reviewed_gameplay(catalogue, admissions):
         for ticket, expected in probes.items():
             children = {(owner, name) for name in expected}
             suite, _, suffix = ticket.partition(".")
-            unsplit = ticket in MIXED_SCENARIO_CONTROLS and suffix == parent and not expansion
+            unsplit = (ticket in MIXED_SCENARIO_CONTROLS or ticket in CONTROL_MEMBERS) and suffix == parent and not expansion
             workspace.require(suite == provider and (unsplit or expansion.count(suffix) == 1) and expected
                               and len(children) == len(expected) and children <= identities
                               and children.isdisjoint(coupled) and children.isdisjoint(bindings)
@@ -1051,8 +1082,12 @@ def reviewed_gameplay(catalogue, admissions):
                     caseBindings=case_bindings, reviewedRoots=sorted({root for root, _, _ in group}),
                     allDueResolved=False)
 
-    return dict(**report(originals), **counts, wholeSelectorOnly=len(whole) - len(pairs),
-                aliases=sorted(aliases), supplemental=dict(**report(supplemental), executionOnly=True),
+    # The tracked review totals include the later scenario-tool controls.
+    # Validate those exact rows above, then exclude them from gameplay accounting.
+    counts["shortDirect"] -= len(situation)
+    original_gameplay = [case for case in originals if case[0] != SITUATION_CONTROL_ROOT]
+    return dict(**report(original_gameplay), **counts, wholeSelectorOnly=len(whole) - len(pairs),
+                aliases=sorted(aliases), supplemental=dict(**report(supplemental + situation), executionOnly=True),
                 heldAggregateRoutes=sum(mode == "official-aggregate-held" for mode in admissions.values()),
                 dynamicManagedRoutes=sum(row[0].startswith("case:") for row in catalogue["dynamicSources"]),
                 crossRouteOverlapCandidates=sum(bool(ref and ref != key)
@@ -1104,6 +1139,11 @@ def managed_dispatch_coverage(catalogue, providers, reviewed_roots):
     expanded_owners = set()
     for root, provider, owner, source, admission, counterpart in catalogue["managedRoutes"]:
         selectors = bindings.get(root, [])
+        if f"{provider}.{owner}" == DIRECT_CONTROLS.get(provider):
+            direct = DIRECT_CONTROLS[provider]
+            workspace.require(selectors == [direct] * len(CONTROL_SPANS[direct]),
+                              f"Changed direct timing membership for {provider}")
+            selectors = []
         if provider in scenario.RECORDED_CASE_SUITES:
             partitioned_owner = (provider in scenario.OWNER_BOUND_CASE_SUITES or owner in scenario.grouped_probes(provider)
                                  or root in partition_roots)
@@ -1205,6 +1245,18 @@ ROOT_SERVICES = (
 
 # Native service roots may contain direct wire or storage controls as well as
 # genuinely advancing matches. Keep the identified live inputs separate.
+HISTORY_HOST_ROOT = "case:public/HISTORY_HOST/DuelChecks.HistoryHost"
+HISTORY_HOST_SELECTOR = "HISTORY_HOST.DuelChecks.HistoryHost"
+HISTORY_GAMEPLAY_SELECTOR = "ACTIVE_ROSTER.PackedCrossfire"
+FOCUS_NETWORK_ROOT = "case:public/RIDGE_FOCUS/NetworkChecks.Run"
+FOCUS_NETWORK_LEAVES = ("Transport", "Volley", "RidgeAdmission", "PresetLimits", "Frontier", "LiveCrossings",
+                        "CoastHost", "RoleHost", "Ridge", "RidgeRematch", "FirstAdmission", "StalledReader")
+FOCUS_HOST_COUNTERPARTS = {
+    "Frontier": "case:public/FRONTIER/NetworkChecks.Frontier",
+    "LiveCrossings": "case:public/TRAIL_HOST/NetworkChecks.LiveCrossings",
+    "CoastHost": "case:public/ESTUARY_HOST/NetworkChecks.CoastHost",
+    "RoleHost": "case:public/ROLE_HOST/NetworkChecks.RoleHost",
+}
 ROOT_CLOCK_CASES = {
     "DRILL/CheckLink.Closed": ("closed",),
     "DRILL/CheckLink.Safe": ("safe",),
@@ -1212,6 +1264,11 @@ ROOT_CLOCK_CASES = {
     "ESTUARY_HOST/NetworkChecks.CoastHost": ("TransitSolo", "DockOrders/wide", "DockOrders/compact"),
     "ROLE_HOST/NetworkChecks.RoleHost": ("RoleOrders/open", "RoleOrders/fog"),
     "SAVE_HOST/SaveHostChecks.Run": ("SavedSolo", "SavedPractice", "SavedVolley"),
+    # RIDGE_FOCUS uses the original NETWORK families, but forces the
+    # non-siege Ridge arm. These five live scenarios are distinct. The other
+    # families still owe leaf scope and counterpart identity where applicable.
+    "RIDGE_FOCUS/NetworkChecks.Run": ("PresetLimits", "Ridge/no-siege", "RidgeRematch", "FirstAdmission",
+                                    "StalledReader"),
 }
 
 
@@ -1236,11 +1293,46 @@ def bind_original_roots(coverage, catalogue):
             row = roots[root] = dict(classification=kind)
             if name in ROOT_CLOCK_CASES:
                 row.update(gameplayScope="native-clock", knownGameplayCases=list(ROOT_CLOCK_CASES[name]))
-            elif name == "HISTORY_HOST/DuelChecks.HistoryHost":
-                row["gameplayScope"] = "replay-control"
-            elif name == "RIDGE_FOCUS/NetworkChecks.Run":
+            if root == FOCUS_NETWORK_ROOT:
                 row["gameplayScope"] = "mixed-leaf-reconciliation"
-            else:
+                sessions = scenario.focused_sessions(catalogue)
+                expected = {f"RIDGE_FOCUS.NetworkChecks.Run.{leaf}" for leaf in FOCUS_NETWORK_LEAVES}
+                workspace.require(expected == set(routes[root]["cataloguedSelectors"]),
+                                  "Missing or substituted original focused network family")
+                leaves = {}
+                for leaf in FOCUS_NETWORK_LEAVES:
+                    suffix = leaf + "-inline" if leaf in ("Transport", "Volley") else leaf
+                    official = "case:public/NETWORK/" + suffix
+                    counterpart = FOCUS_HOST_COUNTERPARTS.get(leaf)
+                    workspace.require(routes.get(official, {}).get("admission") == "official-aggregate-held"
+                                      and routes[official].get("counterpart") == counterpart
+                                      and (counterpart is None or counterpart in frozen
+                                           and routes[counterpart]["owner"] == routes[official]["owner"]
+                                           and sources[counterpart] == sources[official]),
+                                      f"Missing or substituted held network counterpart for {leaf}")
+                    leaves[leaf] = dict(selector=f"RIDGE_FOCUS.NetworkChecks.Run.{leaf}",
+                                        hostSessions=sessions[f"NetworkChecks.Run.{leaf}"],
+                                        heldRoot=official, counterpart=counterpart,
+                                        identity="unproved-input-or-outcome")
+                # The focused case adds the Guard path. The held Ridge can
+                # also select siege, so sharing the method cannot establish parity.
+                leaves["Ridge"]["identity"] = "distinct-mode"
+                # Focus no longer executes the original packet deadline
+                # assertion. The preserved official Transport branch still does.
+                leaves["Transport"]["heldOriginalAssertions"] = ["OpeningDeadline"]
+                # Both original LiveCrossings branches retain the raised
+                # funding, including the fog-off branch without permit work.
+                leaves["LiveCrossings"]["unboundOriginalCases"] = ["frontier/pair-funded-clear"]
+                row["compiledLeaves"] = leaves
+            elif root == HISTORY_HOST_ROOT:
+                # The native reader checks valid and corrupted histories.
+                # This invocation still generates its own occupied crossfire
+                # source, so the recipe alone cannot establish shared identity.
+                row.update(gameplayScope="replay-and-source-reconciliation",
+                           sourceCounterpart=[ACTIVE_ROSTER_ROOT, "packed-eight-seat-crossfire"],
+                           originalSourceIdentity="independently-generated-unproved",
+                           currentSourceIdentity="unproved")
+            elif name not in ROOT_CLOCK_CASES:
                 row["gameplayScope"] = "technical-control"
     for target, providers in ROOT_COUNTERPARTS:
         canonical = prefix + target
@@ -1257,10 +1349,9 @@ def bind_original_roots(coverage, catalogue):
     workspace.require(roots.keys() <= frozen and all(routes[root]["admission"] == "ordinary" for root in roots),
                       "Missing or reclassified frozen ordinary roots")
     coverage["originalRootDispositions"] = roots
-    # The test entered dispatch after the independent R2 freeze. Its portable
-    # assertions remain due; the later admission proves no U45 predecessor.
-    situation = "case:public/SCENARIOS/Scenario.SituationChecks"
-    coverage["unresolvedGameplayProvenance"] = [situation] if situation in frozen else []
+    workspace.require(SITUATION_CONTROL_ROOT in frozen, "Missing portable situation control admission")
+    routes[SITUATION_CONTROL_ROOT]["gameplayScope"] = "supplemental-preparation-control"
+    coverage["unresolvedGameplayProvenance"] = [HISTORY_HOST_ROOT, FOCUS_NETWORK_ROOT]
     settle_original_roots(coverage, catalogue)
 
 
@@ -1351,6 +1442,21 @@ def attach_saved_situations(coverage, catalogue, scenario_inputs, sealed_files):
         else:
             route.setdefault("savedSituations", {})[selector] = inputs
     coverage["savedSituationSelectorsWithoutCataloguedBinding"] = sorted(unbound)
+
+    history = coverage.get("originalRootDispositions", {}).get(HISTORY_HOST_ROOT)
+    if history is not None:
+        native_inputs = catalogue.get(HISTORY_HOST_SELECTOR, ())
+        gameplay_inputs = catalogue.get(HISTORY_GAMEPLAY_SELECTOR, ())
+        history.pop("currentInputFiles", None)
+        history["currentSourceIdentity"] = "unproved"
+        if (len(native_inputs) == 1 and native_inputs == gameplay_inputs
+                and HISTORY_HOST_SELECTOR in bindings and HISTORY_GAMEPLAY_SELECTOR in bindings):
+            prefix = f"{workspace.SITUATIONS}{native_inputs[0]}/"
+            inputs = {leaf: sealed_files.get(prefix + leaf) for leaf in workspace.SITUATION_FILES}
+            if all(workspace.is_digest(digest) for digest in inputs.values()):
+                # This proves the current consumers share sealed input bytes.
+                # It does not identify either of the frozen generated histories.
+                history.update(currentSourceIdentity="same-sealed-situation", currentInputFiles=inputs)
 
     bound_sources = set()
     for selector, route in bindings.items():
@@ -2294,6 +2400,19 @@ def account_gameplay_timing(reviewed, managed_execution):
                                    atOrAboveThreshold=0)
         for field in ("eligibleCases", "shortDirectCases", "shortDirectCovered"):
             totals[field] += totals["nonSuite"][field]
+    root_dispositions = reviewed.get("dispatchCoverage", {}).get("originalRootDispositions")
+    native_clock = []
+    if root_dispositions is not None:
+        native_clock = [(root, name) for root, row in root_dispositions.items()
+                        for name in row.get("knownGameplayCases", ())]
+        expected_native = {(f"case:public/{root}", name) for root, names in ROOT_CLOCK_CASES.items() for name in names}
+        other_cases = {(case["root"], case["predicate"]) for case in (*cases, *non_suite_due)}
+        workspace.require(len(native_clock) == len(expected_native) and set(native_clock) == expected_native
+                          and expected_native.isdisjoint(other_cases),
+                          "Missing, duplicate or substituted original real-clock gameplay case")
+        # Native service cases remain due independently of their root's
+        # execution. None supplies an eligible accelerated gameplay interval.
+        totals["nativeClock"] = dict(due=len(native_clock), atOrAboveThreshold=0)
     totals["unresolved"] = totals["eligibleCases"] - totals["covered"]
     earned = totals["atOrAboveThreshold"] + totals["shortDirectAtOrAboveThreshold"]
     # The reviewed subset and its timing rows cannot establish the denominator.
@@ -2301,7 +2420,8 @@ def account_gameplay_timing(reviewed, managed_execution):
     if reviewed["allDueResolved"]:
         workspace.require(not reviewed.get("dispatchCoverage", {}).get("unresolvedGameplayProvenance"),
                           "Unresolved original gameplay provenance")
-        workspace.require(type(all_due) is int and all_due == len(cases) + len(non_suite_due) and all_due > 0,
+        workspace.require(type(all_due) is int and all_due == len(cases) + len(non_suite_due) + len(native_clock)
+                          and all_due > 0,
                           "Missing independently resolved gameplay denominator")
     totals.update(allAtOrAboveThreshold=earned, allDue=all_due,
                   strictMajorityRequired=None if all_due is None else all_due // 2 + 1,
@@ -2420,6 +2540,14 @@ def verify_non_suite(folder, results, routes, blocked, catalogue, *, managed_exe
                 f"{provider}.{name}": dict(status="passed", resourceClass=catalogue["inventory"][provider]["provider"],
                                            timing=None) for name in owners})
             for name in owners:
+                selector = f"{provider}.{name}"
+                if selector == DIRECT_CONTROLS.get(provider):
+                    case = managed_execution[provider]["cases"][selector]
+                    case["verifiedChildren"] = list(CONTROL_COUPLED[selector])
+                    if CONTROL_SPANS[selector]:
+                        metric, = evidence["caseMetrics"]
+                        workspace.require(metric["CaseId"] == provider, "Substituted direct control timing")
+                        case["timing"] = metric
                 family = COUPLED_CHILDREN.get(f"case:public/{provider}/{name}")
                 if family is not None:
                     ticket, children = family

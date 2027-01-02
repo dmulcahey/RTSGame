@@ -170,6 +170,8 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static string PaidImpactCase(int seat,bool tie) => $"paid-impact/seat-{seat}/{(tie ? "tie" : "zero")}";
+
         // Replay the complete legal command stream through the actual
         // constructor and recorded dispatcher. A changed survey, staging,
         // refusal or dropped command invalidates the paired comparison.
@@ -315,6 +317,7 @@ namespace Crossing
             int other=1-seat;
             const int faceOffset=2000;
             var (gx,gy)=destination;
+            using var gameplay=Scenario.TimedGameplay(game,PaidImpactCase(seat,tie));
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
             // Hold all friendly shooters before giving the hostile Guard
@@ -380,6 +383,7 @@ namespace Crossing
             Require(impact.Tick>second && impact.Target==tank && impact.Damage==(tie ? 1 : 0) &&
                 impact.Outcome==(tie ? RidgeImpactOutcome.Hull : RidgeImpactOutcome.ZeroHull),
                 "The second launch did not reach the intended hull");
+            using var verification=Scenario.TimingVerification();
             var tape=history.Capture();
             Require(tape.StartTick==0 && tape.InputCount==15 && tape.EndTick==impact.Tick+1 && !tape.Staged &&
                 tape.Inputs.All(i=>i.Accepted && i.Origin==InputOrigin.Player) &&
@@ -486,6 +490,8 @@ namespace Crossing
             int killCredit=Actor(game,1,lethal).Crew.Credits;
             Require(zeroCredit==0 && killCredit==1 && !game.View(0).Units.Any(u=>u.Id==tank),
                 $"Expected exclusive kill credit 0/1, got {zeroCredit}/{killCredit}, zeroFirst={zeroFirst}");
+            Scenario.ObserveOutcome(zeroFirst ? "credit/zero-first" : "credit/hit-first",
+                new { ZeroFirst = zeroFirst, FirstActor = first, SecondActor = last });
             Console.WriteLine($"PASS staged progression on, zeroFirst={zeroFirst}, credits={zeroCredit}/{killCredit}");
         }
 
@@ -527,6 +533,7 @@ namespace Crossing
 
         internal static void ImpactPilot()
         {
+            using var timing = Scenario.MeasureTiming("IMPACT_PILOT");
             BraceProtocol();
             Require(!RuntimeHelpers.IsReferenceOrContainsReferences<RidgeLaunchContext>(),"Payload retained a reference");
             var c=RidgeConfig.Standard;
@@ -589,8 +596,12 @@ namespace Crossing
                 Require(replay.Encode().AsSpan().SequenceEqual(bytes),"Paid recording changed");
                 first??=replay;
                 before.LaunchLossPilot(gun,tank,expected);
+                string derived=$"paid-derived/{s}/{(tie ? "tie" : "zero")}";
+                Scenario.ObserveOutcome(derived+"/launch-loss",new { Seat = s, Tie = tie, Gun = gun, Tank = tank, Tick = ready });
                 Require(Actor(replay.Fork(replay.EndTick),s,tank).Health==180-2*expected,
                     "Second fire lost after replay or recharge");
+                Scenario.ObserveOutcome(PaidImpactCase(s,tie),
+                    new { Seat = s, Tie = tie, StartTick = tape.StartTick, EndTick = tape.EndTick, tape.InputCount });
                 foreach(bool indexed in new[]{false,true})
                 {
                     var game=replay.Fork(ready);
@@ -619,6 +630,8 @@ namespace Crossing
                             GuardTrace(restored.View(viewer),gun,tank).Equals(q),
                             "Packet or replay lost authoritative outcome");
                     }
+                    Scenario.ObserveOutcome(derived+(indexed ? "/indexed" : "/scalar"),
+                        new { Seat = s, Tie = tie, Indexed = tankHit.Reused, Gun = gun, Tank = tank, Tick = game.Tick });
                     Console.WriteLine($"PASS paid seat={s} indexedFixture={indexed} prepared={tankHit.Reused} impact={expected} return=6");
                 }
             }
@@ -634,8 +647,10 @@ namespace Crossing
             FinishGuard(building,1);
             Require(GuardTrace(building.View(1),pair.Gun,pair.Base).Outcome==RidgeImpactOutcome.ZeroHull &&
                 Actor(building,0,pair.Base).Health==1,"A swept zero was lost or became lethal");
+            Scenario.ObserveOutcome("one-hull-base-zero",new { Actor = pair.Base, building.Tick });
 
             Console.WriteLine("PASS staged swept zero, 1 HP building survives");
+            timing.Report(true);
         }
 
         private static void StagedImpacts()
@@ -651,6 +666,7 @@ namespace Crossing
             var stopped=staged.ImpactStep().Hits[shooter];
             Require(stopped.Reused && stopped.Result.Outcome==RidgeImpactOutcome.ZeroHull &&
                 Actor(staged,1,target).Health==1,"A prepared zero was lost or became lethal");
+            Scenario.ObserveOutcome("indexed-zero-versus-guard",new { Actor = target, stopped.Reused, staged.Tick });
             Console.WriteLine("PASS staged prepared zero, 1 HP Guard survives");
             ImpactCredit(true);
             ImpactCredit(false);
@@ -708,6 +724,7 @@ namespace Crossing
             witnessReport.Wrecks=authentic;
             DuelWire.WriteView(writer,witnessReport);
             Require(output.Length>0,"Corrected wreck rows could not be sent");
+            Scenario.ObserveOutcome("disclosure-to-real-observer",new { Observer = observer, witnessReport.Seat, multi.SeatCount });
             Console.WriteLine("PASS staged 50/51 identical casualties with and without a witness, private packet disclosure and malformed row refusal");
         }
     }

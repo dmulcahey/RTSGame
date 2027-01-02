@@ -10,8 +10,11 @@ namespace Crossing
         // Survey pad IDs for the two working coasts of compact 68231.
         private static int OpposedPortDraw(RidgeMap compact)=>RidgeDeployment.PairedDraw(compact,34,24);
 
+        internal sealed record OutpostTimingSample(int Speed,int Started,int Ended);
+
         public static void OutpostChecks()
         {
+            using var timing=Scenario.MeasureTiming("OUTPOST");
             var map=RidgeMap.Generate(68231,false);
             Require(RidgeMap.TryBlueprint(map.Blueprint(),out var board) && board.Code==map.Code &&
                 board.SameSurvey(map) && board.Coast!.Shoals.Length==RidgeMap.MaxWaterShoals,
@@ -28,29 +31,46 @@ namespace Crossing
             // draw can be inland. Bind each positive berth encounter to
             // its actual two production settlements on the same survey.
             var compact=Scenario.Situation.Proposals(RidgeMap.Generate(68231,true));
-            static void TimedBerth(RidgeMap chart,int seat,int draw)
+            static void TimedBerth(RidgeMap chart,int seat,int draw,string predicate)
             {
                 Require(draw>=0,$"Missing coastal pair on {chart.Code}");
-                var normal=OutpostBerth(chart,seat,10,draw);
+                var normal=OutpostBerth(chart,seat,10,draw,predicate,out var first);
+                var samples=new OutpostTimingSample[3];
+                samples[0]=first;
+                int index=1;
                 foreach(int speed in new[]{37,80})
-                    Require(OutpostBerth(chart,seat,speed,draw).SequenceEqual(normal),"Playback altered a death at the berth");
+                {
+                    Require(OutpostBerth(chart,seat,speed,draw,predicate,out var sample).SequenceEqual(normal),"Playback altered a death at the berth");
+                    samples[index++]=sample;
+                }
+                Scenario.ObserveOutcome(predicate,new { Seat=seat,Board=chart.Code,Draw=draw,Samples=samples });
             }
             foreach(int seat in new[]{0,1})
             {
                 var loss=OutpostDefeat(board,seat,10);
                 foreach(int speed in new[]{37,80})
                     Require(OutpostDefeat(board,seat,speed).SequenceEqual(loss),"Playback changed a terminal job");
-                var doors=OutpostDoors(board,seat,10);
+                Scenario.ObserveOutcome($"defeat/seat-{seat}",new { Seat=seat,Board=board.Code,ReportBytes=loss.Length });
+                string predicate=$"doors/seat-{seat}";
+                var doors=OutpostDoors(board,seat,10,predicate,out var first);
+                var samples=new OutpostTimingSample[3];
+                samples[0]=first;
+                int index=1;
                 foreach(int speed in new[]{37,80})
-                    Require(OutpostDoors(board,seat,speed).SequenceEqual(doors),"Playback altered a paid release");
+                {
+                    Require(OutpostDoors(board,seat,speed,predicate,out var sample).SequenceEqual(doors),"Playback altered a paid release");
+                    samples[index++]=sample;
+                }
+                Scenario.ObserveOutcome(predicate,new { Seat=seat,Board=board.Code,Samples=samples });
                 OutpostBank(bank,seat);
-                TimedBerth(compact,seat,OpposedPortDraw(compact));
+                TimedBerth(compact,seat,OpposedPortDraw(compact),$"berth/compact-seat-{seat}");
                 if(seat==0)
                 {
                     var wide=Scenario.Situation.Proposals(RidgeMap.Generate(615,false));
-                    TimedBerth(wide,seat,RidgeDeployment.PairedDraw(wide,0,24));
+                    TimedBerth(wide,seat,RidgeDeployment.PairedDraw(wide,0,24),$"berth/wide615-seat-{seat}");
                 }
             }
+            timing.Report(true);
         }
 
         private static bool AtFace(Contact receiver,(int X,int Y) pt)
@@ -540,6 +560,8 @@ namespace Crossing
                     "Destroyed carrier paid, drew from the rack, changed the remainder or replenished the seam");
             }
             OutpostServices(d,seat,lab.Id,successorPost,builder,guard,node);
+            Scenario.ObserveOutcome($"bank/seat-{seat}",new { Seat=seat,Board=board.Code,
+                OriginalDepot=post,Replacement=successor,Hauler=carrier,d.Tick });
             Console.WriteLine($"PASS outpost {board.Code} bank {seat} home/local/redirect (ticks,mm) {longRun}/{shortRun}/{detour} " +
                 $"receiver {post} to {lab.Id}, restored as {successor}");
         }

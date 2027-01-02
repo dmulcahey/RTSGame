@@ -327,30 +327,39 @@ namespace Crossing
             int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
             var p=map.Cover(bank,lane.Id%RidgeFeature.PerBank);
             var edge=lane.At(depth,along);
-            bool Hidden()=>ShelterPacket(game,rival).ReportedContact(agent)==null;
-            var attack=new Directive(Maneuver.Attack,shooter,agent);
-            Require(Hidden() && Actor(game,bank,agent).Concealed && !game.Apply(rival,attack),"Concealment bypass");
-            var clear=new Directive(Maneuver.ClearSite,shooter,lane.Id);
-            Require(game.Apply(rival,clear) && !game.Apply(bank,clear),"Illegal clear authority");
-            game.Step();
-            Require(!game.Apply(rival,clear),"Second clear accepted");
-            var restored=Duel.RestoreState(game.SaveState(),game.Scale);
-            var frozen=game.WatchReports(false);
-            foreach(int seat in new[]{bank,rival})
-            foreach(var view in new[]{game.View(seat),ShelterPacket(game,seat),restored.View(seat),frozen[seat+1]})
+            const string ticket="TACTICS.DuelChecks.Woodland";
+            string predicate=$"canopy-loss/bank-{bank}-{(roof?"roof":"edge")}";
+            int began=game.Tick;
+            using(Scenario.TimedGameplay(game,predicate,casePrefix:ticket))
             {
-                var terrain=view.Layout;
-                Require(view.Features[lane.Id].Health==0 && !terrain.Cleared(lane.Id) && terrain.Blocked(p.X,p.Y) &&
-                    !terrain.FireLine(edge.X,edge.Y,p.X,p.Y) && !terrain.WoodlandSight(edge.X,edge.Y,p.X,p.Y),
-                    "Tree loss removed stone, its collision or ground fire obstruction");
-                Require(terrain.WoodedEdge(settings.EdgeDepth,edge.X,edge.Y,_=>true)<0 &&
-                    (terrain.Overhead(edge.X,edge.Y)!=RidgeMap.Canopy.Open)==roof &&
-                    (seat==bank ? view.ReportedContact(agent)!.Concealed==roof : (view.ReportedContact(agent)==null)==roof),
-                    $"Wrong retained cover after loss of screen {lane.Id}, bank {bank}, viewer {seat}, adjacent canopy {roof}");
+                bool Hidden()=>ShelterPacket(game,rival).ReportedContact(agent)==null;
+                var attack=new Directive(Maneuver.Attack,shooter,agent);
+                Require(Hidden() && Actor(game,bank,agent).Concealed && !game.Apply(rival,attack),"Concealment bypass");
+                var clear=new Directive(Maneuver.ClearSite,shooter,lane.Id);
+                Require(game.Apply(rival,clear) && !game.Apply(bank,clear),"Illegal clear authority");
+                game.Step();
+                Require(!game.Apply(rival,clear),"Second clear accepted");
+                var restored=Duel.RestoreState(game.SaveState(),game.Scale);
+                var frozen=game.WatchReports(false);
+                foreach(int seat in new[]{bank,rival})
+                foreach(var view in new[]{game.View(seat),ShelterPacket(game,seat),restored.View(seat),frozen[seat+1]})
+                {
+                    var terrain=view.Layout;
+                    Require(view.Features[lane.Id].Health==0 && !terrain.Cleared(lane.Id) && terrain.Blocked(p.X,p.Y) &&
+                        !terrain.FireLine(edge.X,edge.Y,p.X,p.Y) && !terrain.WoodlandSight(edge.X,edge.Y,p.X,p.Y),
+                        "Tree loss removed stone, its collision or ground fire obstruction");
+                    Require(terrain.WoodedEdge(settings.EdgeDepth,edge.X,edge.Y,_=>true)<0 &&
+                        (terrain.Overhead(edge.X,edge.Y)!=RidgeMap.Canopy.Open)==roof &&
+                        (seat==bank ? view.ReportedContact(agent)!.Concealed==roof : (view.ReportedContact(agent)==null)==roof),
+                        $"Wrong retained cover after loss of screen {lane.Id}, bank {bank}, viewer {seat}, adjacent canopy {roof}");
+                }
+                Require(Hidden()==roof && game.Apply(rival,attack)!=roof,
+                    $"Wrong scout disclosure after loss of screen {lane.Id}, bank {bank}, adjacent canopy {roof}");
             }
-            Require(Hidden()==roof && game.Apply(rival,attack)!=roof,
-                $"Wrong scout disclosure after loss of screen {lane.Id}, bank {bank}, adjacent canopy {roof}");
-            if(!roof) RememberScreen(settings,bank,lane,edge,range,cuts);
+            (int Started,int Ended)? memory=null;
+            if(!roof) memory=RememberScreen(settings,bank,lane,edge,range,cuts,predicate);
+            Scenario.ObserveOutcome(predicate,new { Bank=bank,Roof=roof,Feature=lane.Id,Scout=agent,
+                Started=began,Ended=game.Tick,MemoryStarted=memory?.Started,MemoryEnded=memory?.Ended },casePrefix:ticket);
         }
 
         // The screen is deliberately sited within high-canopy woodland.
@@ -434,8 +443,8 @@ namespace Crossing
 
         // Keep the same physical strike off the other seat's sight.
         // Its observer arrives later, then withdraws into fog again.
-        private static void RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range,
-            List<Directive> cuts)
+        private static (int Started,int Ended) RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range,
+            List<Directive> cuts,string predicate)
         {
             var game=DeployedMatch(settings);
             Scenario.Audience(game);
@@ -443,6 +452,8 @@ namespace Crossing
             ApplyScreenCuts(game,rival,cuts);
             int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
             var observer=Own(game,bank,Hull.Worker);
+            int began=game.Tick;
+            using var gameplay=Scenario.TimedGameplay(game,predicate+"/memory",casePrefix:"TACTICS.DuelChecks.Woodland");
             game.SetObserverFixture(observer.Id,edge);
             game.Step();
             var intact=ShelterPacket(game,bank);
@@ -482,10 +493,12 @@ namespace Crossing
             foreach(var report in new[]{ShelterPacket(game,bank),saved.View(bank),game.WatchReports(false)[bank+1]})
                 Require(!report.Features[id].Seen && report.Features[id].Health==0 &&
                     report.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open,"Last known crown loss forgotten");
+            return (began,game.Tick);
         }
 
         internal static void Woodland()
         {
+            const string ticket="TACTICS.DuelChecks.Woodland";
             var settings=Preset((GridField("treeHealth"),5),(GridField("relayHealth"),5),
                 (GridField("Patrol.damage"),25),(GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100));
             foreach(int bank in new[]{0,1})
@@ -500,6 +513,9 @@ namespace Crossing
                     int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
                     var victim=Actor(d,bank,tip);
                     var attack=d.View(rival);
+                    string predicate=$"edge/bank-{bank}-{(flank?"flank":"frontal")}";
+                    int began=d.Tick;
+                    using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                     Require(attack.ReportedContact(tip) is {} seen &&
                         RidgeTargeting.Shot(attack,Actor(d,rival,gun),seen).InReach,
                         $"No disclosed woodland shot on bank {bank}, flank {flank}");
@@ -512,6 +528,8 @@ namespace Crossing
                     int scaled=flank?raw:(raw*80+50)/100;
                     Require(hit.Damage==scaled && Actor(d,bank,tip).Health==victim.Health-scaled &&
                         ShelterPacket(d,rival).Events.Single(q=>q.Target==tip).Damage==scaled,"Soft edge failed side test");
+                    Scenario.ObserveOutcome(predicate,new { Bank=bank,Flank=flank,Target=tip,Gun=gun,
+                        Started=began,Ended=d.Tick },casePrefix:ticket);
                 }
                 EdgeLoss(settings,bank,false);
                 EdgeLoss(settings,bank,true);
@@ -549,6 +567,9 @@ namespace Crossing
                 var hostile=ShelterPacket(relay,rival).Features[node];
                 Require(hostile.Seen && hostile.HostileRelay && !hostile.RelaySight &&
                     ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"Missing hostile relay contact");
+                string relayCase=$"relay/bank-{bank}";
+                int relayStart=relay.Tick;
+                using var relayGameplay=Scenario.TimedGameplay(relay,relayCase,casePrefix:ticket);
                 Order(relay,rival,Maneuver.ClearSite,attacker,node);
                 relay.Step();
                 var watch=ShelterPacket(relay,bank);
@@ -561,10 +582,15 @@ namespace Crossing
                 for(int observer=0;observer<relay.SeatCount;observer++)
                     Require(ShelterPacket(restored,observer).Features.SequenceEqual(ShelterPacket(relay,observer).Features),
                         "Relay observation or grants changed across restore");
+                Scenario.ObserveOutcome(relayCase,new { Bank=bank,Relay=node,Attacker=attacker,
+                    Started=relayStart,Ended=relay.Tick },casePrefix:ticket);
             }
             for(int seat=0;seat<2;seat++)
             {
                 var d=CourierBoard(seat,out _,out int gun);
+                string predicate=$"paid-heavy-courier/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                 var brain=Duel.TrialOpponent();
                 int dispatch=0;
                 void Decide()=>brain(d.View(seat),(side,order)=>{
@@ -581,6 +607,8 @@ namespace Crossing
                 }
                 Require(Actor(d,seat,gun).Rounds==4 && dispatch==1 && d.View(seat).Stock==2,
                     "AI interrupted or overpaid a dispatched courier");
+                Scenario.ObserveOutcome(predicate,new { Seat=seat,Gun=gun,Dispatch=dispatch,Started=began,Ended=d.Tick },
+                    casePrefix:ticket);
             }
             Console.WriteLine("PASS both AI seats supply an empty Heavy through a single paid delivery under repeated decisions");
             Console.WriteLine("PASS both banks: 20% incoming edge, unprotected flank, physical canopy loss, exposed scout, retained stone and destroyed civilian watch");

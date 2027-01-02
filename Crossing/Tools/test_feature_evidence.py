@@ -213,6 +213,36 @@ class ReachCommandEvidence(unittest.TestCase):
                 evidence.verify_observations(selector, [*outcomes[:-1], (name, dict(courier, Trips=trips))], result)
 
 
+class ControlMembershipEvidence(unittest.TestCase):
+    def test_original_delivery_calls_require_each_role_and_both_timed_seats(self):
+        selector = "RIDGE_SCENARIOS.NetworkChecks.DeadPosition"
+        facts = [("NoAction/remaining", dict(Exhausted=False, Winner=255, Tick=1)),
+                 ("NoAction/exhausted", dict(Exhausted=True, Winner=255, Tick=1))]
+        for seat in (0, 1):
+            facts.append((f"PaidWorkerDelivery/seat-{seat}", dict(Seat=seat, Winner=1-seat, Tick=120,
+                          Worker=seat+20, Node=0, Stock=8, Delivered=8, Cargo=0)))
+            for role in ("Worker", "Lead", "Heavy", "Patrol"):
+                facts.append((f"Survivor/seat-{seat}/{role}", dict(Seat=seat, Role=role, Winner=-1, Tick=1)))
+        facts.append(("CooldownGun", dict(Winner=-1, Tick=6, Events=1)))
+        first, second = "PaidWorkerDelivery/seat-0", "PaidWorkerDelivery/seat-1"
+        spans = [dict(Name=first), dict(Name=second)]
+        timing = dict(CaseId=selector, Passed=True, Complete=True, Spans=spans)
+
+        def read(rows, **changes):
+            return evidence.verify_observations(selector, rows, {**timing, **changes})
+
+        self.assertEqual(read(facts), {"children": [name for name, _ in facts if name not in (first, second)]})
+        altered = [*facts]
+        altered[2] = (first, dict(facts[2][1], Seat=1))
+        for bad in (facts[:-1], facts * 2, list(reversed(facts)), altered):
+            with self.assertRaises(ValueError):
+                read(bad)
+        for change in (dict(CaseId="NETWORK.Transport"), dict(Passed=False), dict(Spans=spans[:1]),
+                       dict(Spans=spans[::-1]), dict(Spans=spans*2)):
+            with self.assertRaises(ValueError):
+                read(facts, **change)
+
+
 class FeatureEvidence(unittest.TestCase):
     def test_estuary_children_require_the_original_predicate_and_its_live_facts(self):
         selector = "ESTUARY.DuelChecks.PortDenial"

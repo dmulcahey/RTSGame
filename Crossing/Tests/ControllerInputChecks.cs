@@ -713,6 +713,7 @@ namespace Crossing
                 true,MarchPlan.Encode(orders.Length,orders)));
             journal.Add(new MatchInput(1,0,orders[1],InputOrigin.Controller,true));
             CheckPagedMarch(journal.Prefix);
+            Scenario.ObserveOutcome("paged-scout-inputs",new { Inputs = journal.Prefix.Count });
         }
 
         // Stage one real controller run across a page edge. Its annotation
@@ -1080,12 +1081,14 @@ namespace Crossing
                 Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()),"Scout seek lost live sight edits");
             }
             Require(allocator.Storage.Live==0,"Native scout storage survived its owner");
+            Scenario.ObserveOutcome("scout-command-batches",new { game.SeatCount, game.Tick });
         }
 
         internal static void ControllerInputs()
         {
+            using var timing=Scenario.MeasureTiming("CONTROLLER_INPUTS");
             PagedScoutInputs();
-            static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false)
+            static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false,string? predicate=null)
             {
                 var origin=source.CaptureCheckpoint();
                 var actual=origin.Restore();
@@ -1122,6 +1125,10 @@ namespace Crossing
                 Require((lease.AttachedColumns&Duel.ColumnUse.Planning)!=0 &&
                     (lease.WrittenLists&Duel.ColumnUse.Planning)!=0 && allocator.Picks>=source.SeatCount &&
                     allocator.Storage.Live==0,"Missing or unreleased planning columns or seat list");
+                if(predicate!=null)
+                    Scenario.ObserveOutcome(predicate,new { Reverse = reverse, Workers = workers, Invert = invert,
+                        Fail = fail, actual.SeatCount, allocator.Picks,
+                        Opening = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(origin.State)) });
             }
 
             var match=ActiveRoster(100,RidgeCapacity.Participants,2);
@@ -1156,26 +1163,39 @@ namespace Crossing
                 allies.CheckGroupPicks();
                 allies.CheckControllerJoin();
                 grants.Capture().Verify();
+                Scenario.ObserveOutcome("ally-relay-and-command-join",
+                    new { allies.SeatCount, allies.Tick, grants.InputCount });
             }
             multi.CheckSurveyReuse();
+            Scenario.ObserveOutcome("changed-role-and-survey-reuse",new { multi.SeatCount, multi.Tick });
             var dense=ActiveRoster(multi.SeatCount*Duel.SurveyThreshold,multi.SeatCount,2);
             dense.Fork(dense.StartTick,0).CheckObserverRetry();
-            Compare(dense.Fork(dense.StartTick,0),false,2,true,true);
-            Compare(multi,false,1,false);
-            Compare(multi,false,2,true,true);
-            Compare(multi,true,multi.SeatCount,false);
-            Compare(multi,true,1,true);
+            Scenario.ObserveOutcome("dense-observer-retry",new { dense.Seed, dense.StartTick });
+            Compare(dense.Fork(dense.StartTick,0),false,2,true,true,predicate:"dense-fallback");
+            Compare(multi,false,1,false,predicate:"normal-one-worker");
+            Compare(multi,false,2,true,true,predicate:"normal-failed-worker");
+            Compare(multi,true,multi.SeatCount,false,predicate:"reverse-many-workers");
+            Compare(multi,true,1,true,predicate:"reverse-one-worker");
             var rules=Preset((GridField("thinkTicks"),30),(GridField("reactionTicks"),15),(GridField("fog"),1));
             var patrol=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true);
             CapacityStart(patrol);
             patrol.CheckFixedOptics();
-            Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),
-                "Patrol did not reach its own decision boundary");
-            var home=Own(patrol,1,Hull.Patrol);
-            PatrolContact(patrol,0);
+            const string predicate="patrol-decision-boundary-and-reacquisition";
+            int startTick=patrol.Tick;
+            Contact home;
+            using(Scenario.TimedGameplay(patrol,predicate))
+            {
+                Until(patrol,rules.ThinkTicks,()=>rules.PatrolDue(patrol.Tick) && !rules.PlanDue(patrol.Tick),
+                    "Patrol did not reach its own decision boundary");
+                home=Own(patrol,1,Hull.Patrol);
+                PatrolContact(patrol,0);
+            }
             Compare(patrol,false,2,true,true);
             patrol.CheckControllerReacquisition(0,home);
+            Scenario.ObserveOutcome(predicate,new { StartTick = startTick, EndTick = patrol.Tick,
+                PatrolDue = rules.PatrolDue(patrol.Tick), PlanDue = rules.PlanDue(patrol.Tick), ForeignGuard = home.Id });
             ScoutCommandBatches();
+            timing.Report(true);
             Console.WriteLine("PASS committed controller inputs, private references, ordered attacks, memory and replay");
         }
     }

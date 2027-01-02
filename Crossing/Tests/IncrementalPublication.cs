@@ -484,6 +484,7 @@ namespace Crossing
 
         internal static void WorldPublication()
         {
+            using var timing=Scenario.MeasureTiming("WORLD_PUBLICATION");
             DirectiveIdentity();
             OrderedPageWrites();
             PublicationLeases();
@@ -576,6 +577,9 @@ namespace Crossing
                 expired.Tick==alarm.Tick+gap && !expiry.Workload.WorldDense &&
                 SeatPacket(expired).SequenceEqual(SeatPacket(shelter.View(0))),
                 "An unpublished tick lost the evacuation deadline or changed the held alarm");
+            Scenario.ObserveOutcome("evacuation-notice/2",new { Actor = post, StartTick = alarm.Tick,
+                EndTick = expired.Tick, shelter.SeatCount });
+            timing.Report(true);
             Console.WriteLine("PASS frozen worlds, one requested report, concurrent delayed lenses, transfer, authorized demand");
         }
 
@@ -747,6 +751,9 @@ namespace Crossing
             var game=MatchFixtures.Create(RidgeCapacity.Participants,teamSize:2,sight:true);
             using var record=Scenario.Record(game,watch:true);
             CommitRoster(game);
+            const string predicate="recorded-paid-scout-publication";
+            int startTick=game.Tick;
+            using var gameplay=Scenario.TimedGameplay(game,predicate);
             int home=Own(game,owner,Hull.Base).Id;
             Order(game,owner,Maneuver.Train,home,(int)Hull.Scout);
             Advance(game,game.Config.Duration(Hull.Scout));
@@ -804,6 +811,7 @@ namespace Crossing
                 Require(PrivateRows(view) && SeatPacket(view).SequenceEqual(held[i].Packet),
                     "A held scout observation inherited another cut or audience");
             });
+            using var verification=Scenario.TimingVerification();
             var bytes=record.Capture().Encode();
             var replay=RecordedMatch.Decode(bytes,game.Scale,game.Config);
             replay.Verify();
@@ -818,6 +826,8 @@ namespace Crossing
                     "Rewind lost the march, lost the stop or disclosed private scout facts");
             }
             Console.WriteLine($"scout march columns={columns} held={held.Length} recording={ScenarioFiles.Hash(bytes)}");
+            Scenario.ObserveOutcome(predicate,new { StartTick = startTick, EndTick = game.Tick,
+                Seats = held.Length, Owner = owner, Scout = scout, replay.InputCount });
         }
 
         // Deliberately isolate private inputs that can invalidate a
@@ -863,6 +873,8 @@ namespace Crossing
             Require(halted.JammerId==jammer && quiet.JammerId==0 && halted.State==Work.Idle &&
                 posed.View(owner).ReportedContact(id)==moving && moving.JammerId==0 && moving.Reach==first.Reach,
                 "A retained or quiet scout missed a change to private interference");
+            Scenario.ObserveOutcome("scout-jam-and-refit-publication",new { Owner = owner, Rival = rival,
+                Scout = id, Jammer = jammer, game.Tick });
             Console.WriteLine($"scout staged moving={moving.Reach} fitted={fitted.Reach} stopped={halted.JammerId} cleared={quiet.JammerId}");
         }
 
@@ -875,6 +887,9 @@ namespace Crossing
             var game=MatchFixtures.Create(seats,teamSize:2,sight:true);
             using var record=Scenario.Record(game,watch:true);
             CommitRoster(game);
+            const string predicate="recorded-pose-changes";
+            int startTick=game.Tick;
+            using var gameplay=Scenario.TimedGameplay(game,predicate);
             var publish=game.LivePublisher();
             var opening=game.WatchReport(RidgeWatch.All);
             foreach(var group in opening.Units.Where(c=>c.Kind==Hull.Worker).GroupBy(c=>c.Seat))
@@ -944,6 +959,7 @@ namespace Crossing
                 Require(PrivateRows(view) && SeatPacket(view).SequenceEqual(held[i].Packet),
                     "held pose, target or owner projection drift");
             });
+            using var verification=Scenario.TimingVerification();
             var raw=record.Capture().Encode();
             var replay=RecordedMatch.Decode(raw,game.Scale,game.Config);
             replay.Verify();
@@ -969,6 +985,8 @@ namespace Crossing
                 "An ordinary movement read every live actor or mapped every dirty bit");
             Require(moved>0 && reused>=moved && reads+reused==normalized,
                 "pose-only updates rebuilt every private owner input");
+            Scenario.ObserveOutcome(predicate,new { StartTick = startTick, EndTick = game.Tick,
+                Seats = held.Length, Moved = moved, replay.InputCount });
         }
 
         // Follow a real order through a held, unopened world and a seek
@@ -1033,6 +1051,8 @@ namespace Crossing
                     "Restored owner details were stale or visible to another seat");
             }
             Console.WriteLine($"owner recording={ScenarioFiles.Hash(raw)} before={ScenarioFiles.Hash(before)} after={ScenarioFiles.Hash(after)}");
+            Scenario.ObserveOutcome("recorded-owner-duty-detail",new { Owner = owner, Worker = first,
+                BeforeCursor = start, AfterCursor = end, Tick = tick });
         }
 
         // Paid work and queued routes can change between two publications
@@ -1215,6 +1235,8 @@ namespace Crossing
             RetainedQueues(history.Fork(game.Tick,at),owner,baseId);
             RecordedRosterGrowth(history.Fork(game.Tick,at),owner,ally,baseId);
             Console.WriteLine($"inspection recording={ScenarioFiles.Hash(raw)} one={ScenarioFiles.Hash(before)} two={ScenarioFiles.Hash(doublePacket)}");
+            Scenario.ObserveOutcome("queued-orders-and-paid-ticket",new { Owner = owner, Worker = id,
+                paid.Ticket, BeforeCursor = at, AfterCursor = record.InputCount });
         }
 
         // Continue the same verified paid production order through its

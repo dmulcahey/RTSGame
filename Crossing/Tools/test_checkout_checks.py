@@ -492,13 +492,13 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1193, 264), (emitted, 1223, 234)):
+        for state, exact, unbound in ((original, 1239, 150), (emitted, 1269, 120)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1726, 1142, 584))
+                             (1723, 1142, 581))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
-            self.assertEqual(report["coupledAssertionBindings"], 269)
+            self.assertEqual(report["coupledAssertionBindings"], 334)
             reports.append(report)
         reviewed = reports[partitioned]
         self.check_partitioned_originals(emitted, items, *reports)
@@ -519,7 +519,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1193 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1239 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.
@@ -1473,7 +1473,7 @@ class Dispatch(unittest.TestCase):
         focus = "case:public/RIDGE_SCENARIOS/DuelChecks.RidgeFocus"
         supplemental = reviewed["supplemental"]
         self.assertEqual((supplemental["reviewed"], supplemental["exactSelectorAndPredicates"],
-                          supplemental["unboundChildren"]), (14, 14, 0))
+                          supplemental["unboundChildren"]), (17, 14, 3))
         self.assertTrue(supplemental["executionOnly"])
         self.assertNotIn("timingCoverage", supplemental)
         canonical = {row["predicate"]: row for row in reviewed["caseBindings"]
@@ -2119,8 +2119,19 @@ class Dispatch(unittest.TestCase):
         original = {root for roots in catalogue["originalManagedAdmissions"].values() for root in roots}
         self.assertEqual({root for root, row in routes.items() if row["original"]}, original)
         self.assertEqual(coverage["originalRoutes"], len(original))
-        self.assertTrue(routes["case:public/SCENARIOS/Scenario.SituationChecks"]["original"],
-                        "The original paid work, fork and shared-grant case was reclassified as supplemental")
+        situation = checkout.SITUATION_CONTROL_ROOT
+        self.assertTrue(routes[situation]["original"])
+        self.assertEqual(routes[situation]["gameplayScope"], "supplemental-preparation-control")
+        self.assertFalse(any(row["root"] == situation for row in review["caseBindings"]))
+        self.assertEqual({row["predicate"] for row in review["supplemental"]["caseBindings"] if row["root"] == situation},
+                         set(checkout.SITUATION_CONTROL_CASES))
+        self.assertEqual({name: admission[situation, name] for name in checkout.SITUATION_CONTROL_CASES},
+                         dict.fromkeys(checkout.SITUATION_CONTROL_CASES, "unsupported"))
+        substitute = deepcopy(catalogue)
+        _, _, controls = next(row for row in substitute["reviewedGameplayDue"]["unbound"] if row[0] == situation)
+        controls[0] = "substituted-original"
+        with self.assertRaisesRegex(ValueError, "substituted or reclassified situation control"):
+            checkout.inventory(substitute, items)
         self.assertEqual(coverage["supplementalRoutes"], len(routes) - len(original))
         carrier = routes["case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"]
         self.assertIn("BOARD_LIBRARY.carrying.loaded-thimble", carrier["cataloguedSelectors"])
@@ -2970,15 +2981,82 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(sum(row["classification"] == "counterpart" for row in roots.values()), 21)
         self.assertEqual(sum(row["classification"] == "direct-verifier" for row in roots.values()), 8)
         self.assertEqual(sum(row["classification"] == "real-service" for row in roots.values()), 8)
-        self.assertEqual(sum(len(row.get("knownGameplayCases", ())) for row in roots.values()), 11)
-        self.assertEqual(roots["case:public/HISTORY_HOST/DuelChecks.HistoryHost"]["gameplayScope"], "replay-control")
-        self.assertEqual(roots["case:public/RIDGE_FOCUS/NetworkChecks.Run"]["gameplayScope"],
-                         "mixed-leaf-reconciliation")
+        self.assertEqual(sum(len(row.get("knownGameplayCases", ())) for row in roots.values()), 16)
+        history = roots[checkout.HISTORY_HOST_ROOT]
+        self.assertEqual(history["gameplayScope"], "replay-and-source-reconciliation")
+        self.assertEqual(history["sourceCounterpart"], [checkout.ACTIVE_ROSTER_ROOT, "packed-eight-seat-crossfire"])
+        mixed = roots[checkout.FOCUS_NETWORK_ROOT]
+        self.assertEqual(mixed["gameplayScope"], "mixed-leaf-reconciliation")
+        self.assertIn("Ridge/no-siege", mixed["knownGameplayCases"])
+        leaves = mixed["compiledLeaves"]
+        self.assertEqual(set(leaves), {"Transport", "Volley", "RidgeAdmission", "PresetLimits", "Frontier",
+                                      "LiveCrossings", "CoastHost", "RoleHost", "Ridge", "RidgeRematch",
+                                      "FirstAdmission", "StalledReader"})
+        self.assertEqual(leaves["Ridge"]["identity"], "distinct-mode")
+        self.assertEqual(leaves["Transport"]["heldOriginalAssertions"], ["OpeningDeadline"])
+        self.assertEqual(leaves["Transport"]["hostSessions"], 0)
+        crossing = leaves["LiveCrossings"]
+        self.assertEqual(crossing["identity"], "unproved-input-or-outcome")
+        self.assertEqual(crossing["counterpart"], "case:public/TRAIL_HOST/NetworkChecks.LiveCrossings")
+        self.assertEqual(crossing["unboundOriginalCases"], ["frontier/pair-funded-clear"])
+        self.assertEqual(crossing["hostSessions"], 2)
+        for mode in ("missing-compiled-case", "wrong-counterpart"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "original focused network family|held network counterpart"):
+                damaged = deepcopy(coverage)
+                if mode == "missing-compiled-case":
+                    damaged["routes"][checkout.FOCUS_NETWORK_ROOT]["cataloguedSelectors"].remove(crossing["selector"])
+                else:
+                    damaged["routes"][crossing["heldRoot"]]["counterpart"] = crossing["heldRoot"]
+                checkout.bind_original_roots(damaged, catalogue)
+        variants = workspace.situation_catalogue((workspace.ROOT / workspace.SITUATION_CATALOGUE).read_bytes())
+        owners = (checkout.HISTORY_HOST_SELECTOR, checkout.HISTORY_GAMEPLAY_SELECTOR)
+        matching = {name: variants[name] for name in owners}
+        recipe, = matching[owners[0]]
+        paths = [f"{workspace.SITUATIONS}{recipe}/{leaf}" for leaf in workspace.SITUATION_FILES]
+        fingerprints = {name: workspace.sha(workspace.ROOT / name) for name in paths}
+        for mode, expected in (("exact-seal", "same-sealed-situation"), ("missing-companion", "unproved"),
+                               ("other-recipe", "unproved")):
+            with self.subTest(history_input=mode):
+                current = dict(matching)
+                sealed = dict(fingerprints)
+                if mode == "missing-companion":
+                    sealed.pop(paths[0])
+                elif mode == "other-recipe":
+                    current[owners[1]] = ("different-source",)
+                checkout.attach_saved_situations(coverage, current, {}, sealed)
+                self.assertEqual(history["currentSourceIdentity"], expected)
+                self.assertEqual(history["originalSourceIdentity"], "independently-generated-unproved")
+                self.assertEqual("currentInputFiles" in history, mode == "exact-seal")
+        self.assertEqual(review["timingCoverage"]["nativeClock"], dict(due=16, atOrAboveThreshold=0))
+        self.assertIsNone(review["timingCoverage"]["allDue"])
+        for state in ("held", "reused", "passed"):
+            with self.subTest(native_execution=state):
+                mixed["execution"] = state
+                # Even an apparent fast aggregate result cannot certify the
+                # clock of an individual native scenario.
+                result = dict(status=state, timing=dict(CaseId="RIDGE_FOCUS.NetworkChecks.Run",
+                                                        Passed=True, Complete=True, SetupTicks=0, LiveTicks=30, LiveUs=1))
+                checkout.account_gameplay_timing(review, {"RIDGE_FOCUS": {"cases": {
+                    "RIDGE_FOCUS.NetworkChecks.Run": result}}})
+                self.assertEqual(review["timingCoverage"]["nativeClock"], dict(due=16, atOrAboveThreshold=0))
+                self.assertEqual(review["timingCoverage"]["allAtOrAboveThreshold"], 0)
+        for mutation in ("drop", "alias", "duplicate"):
+            damaged = deepcopy(review)
+            root = damaged["dispatchCoverage"]["originalRootDispositions"][checkout.FOCUS_NETWORK_ROOT]
+            names = root["knownGameplayCases"]
+            if mutation == "drop":
+                names.pop()
+            elif mutation == "alias":
+                names[1] = "Ridge/siege"
+            else:
+                names.append(names[0])
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "original real-clock gameplay case"):
+                checkout.account_gameplay_timing(damaged, {})
         self.assertEqual(roots["case:public/WATCH_READBACK/WatchReadbackChecks.Run"]["gameplayScope"],
                          "technical-control")
-        self.assertEqual(coverage["unresolvedGameplayProvenance"], ["case:public/SCENARIOS/Scenario.SituationChecks"])
+        self.assertEqual(coverage["unresolvedGameplayProvenance"], [checkout.HISTORY_HOST_ROOT, checkout.FOCUS_NETWORK_ROOT])
         with self.assertRaisesRegex(ValueError, "Unresolved original gameplay provenance"):
-            checkout.account_gameplay_timing(dict(review, allDueResolved=True, allDue=len(review["caseBindings"])+13), {})
+            checkout.account_gameplay_timing(dict(review, allDueResolved=True, allDue=len(review["caseBindings"])+29), {})
         pipe = "case:public/DRILL/CheckPipeBoundary"
         self.assertEqual(roots[pipe]["classification"], "pipe-control")
         self.assertEqual(roots[pipe]["selectors"], ["DRILL.CheckPipeBoundary"])
@@ -3112,13 +3190,22 @@ class Dispatch(unittest.TestCase):
                 deliver(witness + bad)
         self.assertTrue(checkout.scenario.suite_policy("OfficialSuites").isdisjoint(
             checkout.scenario.direct_owners(catalogue)))
-        owners = ["DuelChecks.DetectorService", "DuelChecks.Woodland", "DuelChecks.BrokenSupply"]
+        owners = ["DuelChecks.ScenarioLimits", "DuelChecks.MatchStorageLimits"]
         def bundle(values):
-            return observation("case-complete", dict(Owners=values, Passed=True), "TACTICS")
-        deliver(bundle(owners), "TACTICS")
+            return observation("case-complete", dict(Owners=values, Passed=True), "SCENARIO_LIMITS")
+        deliver(bundle(owners), "SCENARIO_LIMITS")
         for missing in (owners[:-1], owners + owners[:1], owners[::-1]):
             with self.assertRaises(ValueError):
-                deliver(bundle(missing), "TACTICS")
+                deliver(bundle(missing), "SCENARIO_LIMITS")
+        self.assertNotIn("TACTICS", checkout.scenario.direct_owners(catalogue))
+        # A legacy aggregate completion cannot replace the three family tickets.
+        path = self.folder / "suites" / "receipt.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(complete=True, purpose="local", families={})))
+        (self.folder / "summary.json").write_text(json.dumps(dict(suiteReceipt=workspace.sha(path))))
+        owners = ["DuelChecks.DetectorService", "DuelChecks.Woodland", "DuelChecks.BrokenSupply"]
+        with self.assertRaisesRegex(ValueError, "suite dispatch"):
+            deliver(observation("case-complete", dict(Owners=owners, Passed=True), "TACTICS"), "TACTICS")
         offered["evidence"] = str(self.root / "old" / self.log.name)
         with self.assertRaisesRegex(ValueError, "Foreign scenario"):
             joined("scenario-examples")

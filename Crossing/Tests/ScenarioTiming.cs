@@ -15,7 +15,8 @@ namespace Crossing
 
         internal static CaseTiming MeasureTiming(string caseId) => new(caseId);
         internal static void StartTimedGameplay(Duel game) => timingCase.Value?.Start(game, null);
-        internal static TimingSegment TimedGameplay(Duel game, string branch) => new(timingCase.Value, game, branch);
+        internal static TimingSegment TimedGameplay(Duel game, string branch, string? casePrefix = null) =>
+            timingCase.Value is { } active && active.Owns(casePrefix) ? new(active, game, branch) : default;
         internal static TimingExclusion TimingReplay(MatchCursor cursor) => new(timingCase.Value, cursor);
         internal static TimingExclusion TimingVerification() => new(timingCase.Value, null);
         internal static TimingFixtureScope TimingFixture(Duel game) => new(timingCase.Value, game);
@@ -153,9 +154,12 @@ namespace Crossing
                 timingCase.Value = this;
             }
 
+            internal bool Owns(string? prefix) =>
+                prefix == null || caseId.StartsWith(prefix, StringComparison.Ordinal);
+
             internal void Observe(string name, object facts, string? casePrefix)
             {
-                if (casePrefix == null || caseId.StartsWith(casePrefix, StringComparison.Ordinal))
+                if (Owns(casePrefix))
                     WriteObservation(caseId, name, facts);
             }
 

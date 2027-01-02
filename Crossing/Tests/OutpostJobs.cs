@@ -122,7 +122,7 @@ namespace Crossing
             return SeatPacket(final);
         }
 
-        private static byte[] OutpostDoors(RidgeMap board,int seat,int speed)
+        private static byte[] OutpostDoors(RidgeMap board,int seat,int speed,string predicate,out OutpostTimingSample sample)
         {
             var cfg=Preset((GridField("startAlloy"),2000),(GridField("startingWorkers"),2),
                 (GridField("startingGuards"),0),(GridField("Depot.ticks"),90),(GridField("Tower.ticks"),90),
@@ -131,6 +131,8 @@ namespace Crossing
             var watch=Scenario.Watch(Side.FarShore,cfg,board,0, speed:speed);
             var d=watch.WatchFixture;
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Exit readiness");
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,$"{predicate}/speed-{watch.SpeedTenths}",casePrefix:"OUTPOST");
             d.Step();
             DuelView V()=>d.View(seat);
             var hands=V().Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
@@ -161,8 +163,30 @@ namespace Crossing
             }
             var lot=LotPoint(d,seat,builder,Hull.Depot,0,suitable:Walkouts);
             Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
-            var battery=LotPoint(d,seat,other,Hull.Tower,0,suitable:candidate=>
-                candidate.Distance(lot.X,lot.Y)>=ground.Scale.Site(Hull.Depot).HalfX+RidgeSite.Access+8000);
+            // Give the two builders independent approaches so the door test
+            // starts with both jobs built, without relying on a detour.
+            var depot=RidgeSiting.Site(ground,0,seat,Hull.Depot,lot.X,lot.Y,0);
+            var builtDepot=ground.WithSites(ground.Structures.Append(depot).ToArray(),ground.Supports);
+            var report=V();
+            var towerCrew=report.Units.Single(c=>c.Id==other);
+            bool TowerApproach(RidgeSite candidate)
+            {
+                if(candidate.Distance(lot.X,lot.Y)<ground.Scale.Site(Hull.Depot).HalfX+RidgeSite.Access+8000)
+                    return false;
+                long DistanceSquared((int X,int Y) p)
+                {
+                    long dx=(long)p.X-towerCrew.X,dy=(long)p.Y-towerCrew.Y;
+                    return dx*dx+dy*dy;
+                }
+                var first=RidgeSiting.WorkFaces(ground,candidate)
+                    .Where(p=>!report.Units.Any(u=>u.Id!=other && u.Speed>0 &&
+                        Duel.TargetOverlap(Hull.Worker,p.X,p.Y,u.Kind,u.X,u.Y,ground.Scale)))
+                    .OrderBy(DistanceSquared).ThenBy(p=>p.X).ThenBy(p=>p.Y)
+                    .Select(p=>((int X,int Y)?)p).FirstOrDefault();
+                return first is { } face && RidgeSiting.WorkFaces(builtDepot,candidate).Contains(face) &&
+                    RidgeConvoy.Clear(builtDepot,Hull.Worker,towerCrew.X,towerCrew.Y,face.X,face.Y);
+            }
+            var battery=LotPoint(d,seat,other,Hull.Tower,0,suitable:TowerApproach);
             Order(d,seat,Maneuver.PlaceTower,other,battery.X,battery.Y);
             int Walk(int worker)
             {
@@ -266,6 +290,7 @@ namespace Crossing
             var packet=SeatPacket(V());
             Until(d,500,()=>At(Actor(d,seat,scout.Id),goal),"Local rally unreachable");
             Console.WriteLine($"PASS outpost jobs bank {seat} at {speed/10.0}x paused, cancelled, occupied {doors.Length} doors, evacuated {builder}, released {scout.Id} tick {born}");
+            sample=new OutpostTimingSample(watch.SpeedTenths,began,d.Tick);
             return packet;
         }
     }

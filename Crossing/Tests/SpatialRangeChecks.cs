@@ -307,13 +307,18 @@ namespace Crossing
     {
         internal static void SpatialRanges()
         {
+            const string suite="SPATIAL_RANGES";
             foreach(bool ammunition in new[]{false,true})
             {
                 var game=CapacityGame(CapacityRules(("fog",1)),solo:false);
                 CapacityStart(game);
                 game.CheckSpatialRanges(ammunition);
+                Scenario.ObserveDirectOutcome(suite,$"spatial-ranges/{(ammunition?"live-ammunition":"empty-ammunition")}",
+                    new { Ammunition=ammunition,game.SeatCount,game.Tick });
             }
             foreach(bool shared in new[]{false,true})
+            {
+                object? threat=null,engineering=null;
                 Scenario.Isolated(()=>
                 {
                     var people=MatchFixtures.People(4,teamSize:2,sight:shared);
@@ -326,10 +331,19 @@ namespace Crossing
                     var game=MatchFixtures.Open(new RidgeRoster(people));
                     CommitRoster(game);
                     game.CheckThreatRanges(shared);
+                    threat=new { Shared=shared,game.SeatCount,game.Tick };
                     var passage=MatchFixtures.Create(4,teamSize:2,sight:shared);
                     CommitRoster(passage);
                     passage.CheckEngineeringEyes(shared);
+                    engineering=new { Shared=shared,passage.SeatCount,passage.Tick };
                 });
+                string grant=shared?"shared":"private";
+                if(threat!=null && engineering!=null)
+                {
+                    Scenario.ObserveDirectOutcome(suite,$"threat-authorization/{grant}",threat);
+                    Scenario.ObserveDirectOutcome(suite,$"engineering-eyes/{grant}",engineering);
+                }
+            }
         }
     }
 }

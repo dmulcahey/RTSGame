@@ -23,7 +23,7 @@ namespace Crossing
     {
         // Compare the last approach with and without a lethal volley. Both
         // owners build a dock and launch a real hull from it on the same coast.
-        internal static byte[] OutpostBerth(RidgeMap map,int seat,int speed,int draw)
+        internal static byte[] OutpostBerth(RidgeMap map,int seat,int speed,int draw,string predicate,out OutpostTimingSample sample)
         {
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
@@ -33,6 +33,8 @@ namespace Crossing
             var watch=Scenario.Watch(Side.FarShore,config,map,draw,speed:speed);
             var d=watch.WatchFixture;
             Require(d.StartDraw==draw,$"Expected coastal pairing {draw} on {map.Code}, got {d.StartDraw}");
+            int began=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,$"{predicate}/speed-{watch.SpeedTenths}",casePrefix:"OUTPOST");
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Port readiness");
             foreach(int s in new[]{seat,rival}) Order(d,s,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,config.WorksSeat);
@@ -205,6 +207,7 @@ namespace Crossing
                     "Lethal berth volley missed the boat or settled its cargo");
                 Console.WriteLine($"PASS berth {map.Code} bank {seat} at {speed/10.0}x tick {due} carried {config.SkimmerLoad}, retained {after.AlloyFraction}/100");
             }
+            sample=new OutpostTimingSample(watch.SpeedTenths,began,d.Tick);
             return SeatPacket(d.View(seat));
         }
     }

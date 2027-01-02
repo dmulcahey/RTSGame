@@ -14,6 +14,9 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void ObserveDecisionOrder(string predicate,object control) =>
+            Scenario.ObserveOutcome(predicate,control,"RIDGE_ROLES.DuelChecks.DecisionOrder");
+
         internal static void DecisionOrder()
         {
             Scenario.Probe(BridgeBidControls);
@@ -137,6 +140,8 @@ namespace Crossing
             int winner=laden ? higher : lower;
             int sent=0;
             Console.WriteLine($"CHECK repair bid {map.Code} span {span} laden={laden} ready");
+            string predicate=$"BridgeBidControl/{(laden ? "laden" : "empty")}";
+            using var gameplay=Scenario.TimedGameplay(game,predicate);
             Duel.TrialOpponent()(known,(owner,order)=>
             {
                 if(order.Action==Maneuver.Engineer || order.Action==Maneuver.SiteBridge)
@@ -177,6 +182,7 @@ namespace Crossing
                 "The winning repair did not open a usable crossing");
             if(laden) Require(Actor(game,seat,lower).Cargo==cargo,
                 "Completing another worker's repair changed the held cargo");
+            ObserveDecisionOrder(predicate,new { Seat=seat, Span=span, Laden=laden });
             Console.WriteLine($"PASS repair bid {map.Code} span {span} laden={laden}, worker {winner}");
         }
 
@@ -241,6 +247,8 @@ namespace Crossing
                 Require(order.Action!=Maneuver.Engineer && order.Action!=Maneuver.SiteBridge,"Repair leaked an unseen loss");
                 return false;
             });
+            string predicate=$"IsolatedBridge/seat-{seat}/{(detour ? "detour" : "repair")}";
+            using var gameplay=detour ? default : Scenario.TimedGameplay(d,predicate);
             int sent=0;
             Duel.TrialOpponent()(v,(owner,order)=>{
                 if(order.Action==Maneuver.Engineer || order.Action==Maneuver.SiteBridge)
@@ -270,6 +278,7 @@ namespace Crossing
                 Require(d.View(seat).Layout.OpenMask==map.OpenMask &&
                     RidgeConvoy.Clear(d.View(seat).Layout,Hull.Patrol,near.X,near.Y,far.X,far.Y),"No usable repaired crossing");
             }
+            ObserveDecisionOrder(predicate,new { Seat=seat, Span=span, Detour=detour });
             Console.WriteLine($"PASS {map.Code} seat {seat} repair={sent} detour={detour} hidden loss respected");
         }
 
@@ -345,6 +354,8 @@ namespace Crossing
             }
             Require(game.Winner == (kind == Hull.Base ? RidgeOutcome.Draw : RidgeOutcome.Playing) && !game.View(0).DeadPosition,
                 label + " elimination result");
+            ObserveDecisionOrder($"FireDecision/{west}/{kind}-{(lethal ? "lethal" : "nonlethal")}",
+                new { West=west.ToString(), Kind=kind.ToString(), Lethal=lethal });
             Console.WriteLine($"PASS {label}, reciprocal attacks, both evaluation orders through tick {end}");
         }
 
@@ -397,6 +408,7 @@ namespace Crossing
             int end = 1 + cfg.BridgeTicks(builder, false);
             var game = CompareDecisions(west, cfg, label, end, Stage, Repair, Check, Handoff);
             Require(game.View(0).Layout.Open(span) && game.View(1).Layout.Open(span), label + " bridge completion");
+            ObserveDecisionOrder($"RepairDecision/{west}/first-{first}",new { West=west.ToString(), First=first, Span=span });
             Console.WriteLine($"PASS {label}, both claims legal, one handoff and one refund in both orders through tick {end}");
         }
 

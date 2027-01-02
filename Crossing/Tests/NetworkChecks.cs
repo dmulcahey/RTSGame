@@ -40,8 +40,13 @@ internal static partial class NetworkChecks
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
-    private static void Require(bool ok, string why)
+    private static void Require(bool ok, string why,
+        [System.Runtime.CompilerServices.CallerArgumentExpression("ok")] string? predicate = null,
+        [System.Runtime.CompilerServices.CallerFilePath] string file = "",
+        [System.Runtime.CompilerServices.CallerMemberName] string member = "",
+        [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
+        Scenario.Situation.ObservePreparationAssertion(ok,predicate,why,file,member,line);
         if (!ok) throw new InvalidOperationException(why);
     }
 
@@ -1650,6 +1655,7 @@ internal static partial class NetworkChecks
 
     internal static void DeadPosition()
     {
+        const string owner = "RIDGE_SCENARIOS." + nameof(NetworkChecks) + "." + nameof(DeadPosition);
         foreach (bool exhausted in new[] { false, true })
         {
             var d = Duel.NoForces(-1, exhausted);
@@ -1680,10 +1686,14 @@ internal static partial class NetworkChecks
                 v.Winner = -1;
                 Invalid(v, "Dead position accepted in a live match");
             }
+            Scenario.ObserveOutcome(exhausted ? "NoAction/exhausted" : "NoAction/remaining",
+                new { Exhausted = exhausted, d.Winner, d.Tick }, owner);
         }
         foreach(int seat in new[]{0,1})
         {
             var d = Duel.NoForces(seat, false);
+            string delivery = $"PaidWorkerDelivery/seat-{seat}";
+            var gameplay = Scenario.TimedGameplay(d, delivery, owner);
             d.Step();
             var opening=d.View(seat);
             int node=RidgeLayout.HomeNode(opening.HomePad);
@@ -1743,17 +1753,27 @@ internal static partial class NetworkChecks
                 received.SurveyTicks[node]>=0 && received.Remaining[node]==d.SeamStock(node) && d.Winner<0,
                 $"Seat {seat} tick {d.Tick}, expected {expected}, stock {received.Stock}, delivered {received.Delivered}");
             Require(d.Apply(seat,new Directive(Maneuver.Concede)) && d.IsParticipantSeat(d.Winner) && d.Winner!=seat,"No concession");
+            gameplay.Dispose();
+            Scenario.ObserveOutcome(delivery, new
+            {
+                Seat = seat, d.Winner, d.Tick, Worker = worker.Id, Node = node,
+                received.Stock, received.Delivered, returned.Cargo
+            }, owner);
             foreach(var role in new[]{Hull.Worker,Hull.Lead,Hull.Heavy,Hull.Patrol})
             {
                 d=Duel.NoForces(seat,true,role); d.Step();
                 Require(d.Winner<0, "Last "+role+" was ignored");
+                Scenario.ObserveOutcome($"Survivor/seat-{seat}/{role}",
+                    new { Seat = seat, Role = role.ToString(), d.Winner, d.Tick }, owner);
             }
         }
         var guns=Duel.NoForces(-1,true,null,true);
         guns.Step();
         Require(guns.Winner<0, "Gun on cooldown ignored");
         for(int i=0;i<5;i++) guns.Step();
-        Require(guns.View(0).EventSerial>0 && guns.Winner<0,"Static gun failed to fire");
+        long events = guns.View(0).EventSerial;
+        Require(events>0 && guns.Winner<0,"Static gun failed to fire");
+        Scenario.ObserveOutcome("CooldownGun", new { guns.Winner, guns.Tick, Events = events }, owner);
         Console.WriteLine("PASS mutual incapacity on spent or remaining seams, two-seat reason, affordable orders, pending queue, actual delivery, survivors, guns and concession");
     }
 

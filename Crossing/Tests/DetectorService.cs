@@ -79,6 +79,7 @@ namespace Crossing
         // range but cannot authorize a shot through the intervening wood.
         private static void UnderstoryFire(int seat)
         {
+            const string ticket="TACTICS.DuelChecks.DetectorService";
             var d=DeployedMatch();
             var map=d.View(seat).Layout;
             int wall=map.Scale.Wall(Hull.Patrol),scoutWall=map.Scale.Wall(Hull.Scout);
@@ -111,11 +112,16 @@ namespace Crossing
                     !d.View(other).Units.Any(u=>u.Id==eye),"Stationary scout lost the understory advantage");
                 Require(!RidgeTargeting.Shot(v,Actor(d,seat,gun),Actor(d,seat,target)).InReach,
                     "Friendly scout made a shot through a stem legal");
+                string predicate=$"forest/understory/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                 d.Step();
                 Require(Actor(d,seat,gun).FiringAt!=target && !d.View(seat).Events.Any(e=>e.Source==gun),
                     "Spotting overrode the shooter's physical line");
                 Order(d,seat,Maneuver.Signal,eye,1);
                 Require(d.View(other).Units.Any(u=>u.Id==eye),"Silent cover survived active emission");
+                Scenario.ObserveOutcome(predicate,new { Seat=seat,Eye=eye,Gun=gun,Target=target,Started=began,Ended=d.Tick },
+                    casePrefix:ticket);
                 Console.WriteLine($"PASS ground observer seat {seat}, stem {tree.X},{tree.Y}, automatic fire rejected");
                 return;
             }
@@ -175,6 +181,10 @@ namespace Crossing
                 var broken=HillPair(d,home,RidgeMap.Canopy.Patchy);
                 var full=HillPair(d,home,RidgeMap.Canopy.Continuous);
                 var group=new[]{broken,full};
+                const string ticket="TACTICS.DuelChecks.DetectorService";
+                string predicate=$"forest/patchy-continuous/seat-{home}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                 bool Seen(int id) => d.View(other).Units.Any(u=>u.Id==id);
                 bool Fired(int seat,int gun,int tick) => d.View(seat).Events.Any(e=>e.Source==gun &&
                     e.Tick==tick && e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant);
@@ -209,6 +219,8 @@ namespace Crossing
                 Require(!Seen(broken.Gun) && !Seen(full.Gun) &&
                     !d.Apply(other,new Directive(Maneuver.Attack,broken.Watch,broken.Gun)),
                     "Expired firing contact remained targetable");
+                Scenario.ObserveOutcome(predicate,new { Seat=home,Patchy=broken.Gun,Continuous=full.Gun,
+                    Started=began,First=first,Renewed=next,Ended=d.Tick },casePrefix:ticket);
                 Console.WriteLine($"PASS forest first volley seat {home}, reply {first+1}, renewal {next}, expiry {d.Tick}");
             }
         }
@@ -231,7 +243,7 @@ namespace Crossing
                 1 => "detector-service-arm-1",
                 _ => throw new ArgumentOutOfRangeException("prepared variant")
             };
-            var (d,values)=Scenario.Situation.LoadTimeline<DetectorServiceArmOutputs>(__preparedRecipe);
+            var (d,values)=Scenario.Situation.LoadTimeline<DetectorServiceArmOutputs>(__preparedRecipe,startGameplay:false);
             using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
                 int rival=1-home, dir=home==0?-1:1;
                 var (target,emitter,eye,guard)=d.WatchEdge(home);
@@ -240,6 +252,10 @@ namespace Crossing
                 bool Seen(int id)=>ShelterPacket(d,rival).Units.Any(c=>c.Id==id);
                 void EyeAt(int range)=>d.SetObserverFixture(eye,(t.X+dir*range,t.Y));
                 var shoot=new Directive(Maneuver.Attack,guard,target);
+                const string ticket="TACTICS.DuelChecks.DetectorService";
+                string predicate=$"detector/seat-{home}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                 Require(t.Concealed && j.Concealed && !Seen(target) && !Seen(emitter) &&
                     !d.Apply(rival,shoot),"Scout leaked one millimetre beyond scan range");
                 Require(!d.Apply(rival,new Directive(Maneuver.Signal,emitter,1)) &&
@@ -293,6 +309,8 @@ namespace Crossing
                 Require(!Seen(target) && !d.Apply(rival,shoot),"Moving detector retained long scan");
                 Order(d,rival,Maneuver.Stop,eye);
                 Require(Seen(target),"Stopping failed to restore scan");
+                Scenario.ObserveOutcome(predicate,new { Seat=home,Recipe=__preparedRecipe,Eye=eye,Emitter=emitter,
+                    Guard=guard,Target=target,Started=began,Ended=d.Tick },casePrefix:ticket);
         }
     }
 }

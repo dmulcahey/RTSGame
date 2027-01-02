@@ -87,6 +87,7 @@ namespace Crossing
         // loaded carrier, returning a credit or injecting the replacement.
         internal static void BrokenSupply()
         {
+            const string ticket="TACTICS.DuelChecks.BrokenSupply";
             foreach (int seat in new[] { 0, 1 })
             {
                 int foe=1-seat;
@@ -96,6 +97,9 @@ namespace Crossing
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Supply readiness");
                 int worker=Own(d,seat,Hull.Worker).Id,hq=Own(d,seat,Hull.Base).Id;
                 var (yard,gun,attack)=d.StageDepotSupply(seat,hq,worker);
+                string predicate=$"depot-loss/seat-{seat}";
+                int began=d.Tick;
+                using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                 Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);
                 var source=Actor(d,seat,yard);
                 var receiving=Actor(d,seat,hq);
@@ -162,6 +166,8 @@ namespace Crossing
                     $"Remaining rounds did not reach HQ once seat={seat} pack={returned.AmmoPack} " +
                     $"store={returnedRounds} gun={Battery().Rounds} stock={end.Stock}/{paid} " +
                     $"offset={returned.X-receiving.X},{returned.Y-receiving.Y} wall={fx},{fy} at {d.Tick-start}/{limit}");
+                Scenario.ObserveOutcome(predicate,new { Seat=seat,Depot=yard,Receiver=hq,Worker=worker,
+                    Heavy=gun,Started=began,Ended=d.Tick },casePrefix:ticket);
                 Console.WriteLine($"PASS seat {seat}: lost loaded supply point, safe hold, manual override, one hit, two rounds returned to HQ in {d.Tick-start} ticks for one charge of {cost}");
             }
         }

@@ -839,6 +839,8 @@ def verify_estuary_outcomes(selector, observations, result):
 
 
 def observed_case(selector):
+    if selector in CONTROL_MEMBERS and selector not in DIRECT_CONTROLS.values():
+        return True
     return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
             selector in TACTICAL_DETAIL_OUTCOMES or
             selector in MIXED_SCENARIO_CONTROLS or selector in FOCUS_ENGINEERING_OUTCOMES or selector in RIDGE_FOCUS_COUPLED or selector in ESTUARY_COUPLED or
@@ -857,6 +859,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if selector in CONTROL_MEMBERS:
+        return verify_control_members(selector, observations, result)
     if selector in TACTICAL_DETAIL_OUTCOMES:
         return verify_tactical_detail(selector, observations, result)
     if selector in ESTUARY_COUPLED:
@@ -2268,6 +2272,184 @@ def verify_focus_engineering(selector, observations, result):
         "observations": len(rows)}
 
 
+# Keep the original executable assertions authoritative. Match the actual
+# control identities in invocation order and attribute only distinct live spans.
+DEAD_POSITION = "RIDGE_SCENARIOS.NetworkChecks.DeadPosition"
+DECISION_ORDER = "RIDGE_ROLES.DuelChecks.DecisionOrder"
+IMPACT_PILOT = "IMPACT_PILOT.DuelChecks.ImpactPilot"
+
+
+CONTROLLER = "CONTROLLER_INPUTS.DuelChecks.ControllerInputs"
+PUBLICATION = "WORLD_PUBLICATION.DuelChecks.WorldPublication"
+WOODLAND = "TACTICS.DuelChecks.Woodland"
+DETECTOR = "TACTICS.DuelChecks.DetectorService"
+BROKEN_SUPPLY = "TACTICS.DuelChecks.BrokenSupply"
+OUTPOST_CASE = "OUTPOST.DuelChecks.OutpostChecks"
+SPATIAL_CASE = "SPATIAL_RANGES.SpatialRangeChecks.Run"
+FRONTIER_ROUTES = "FRONTIER.DuelChecks.FrontierRoutes"
+DIRECT_CONTROLS = {name.partition(".")[0]: name for name in
+                   (IMPACT_PILOT, CONTROLLER, PUBLICATION, OUTPOST_CASE, SPATIAL_CASE)}
+
+
+def outpost_samples(rows):
+    return isinstance(rows, list) and len(rows) == 3 and all(
+        isinstance(row, dict) and row.keys() == {"Speed", "Started", "Ended"}
+        and type(row["Speed"]) is int and row["Speed"] == speed
+        and nonnegative_int(row["Started"]) and nonnegative_int(row["Ended"])
+        and row["Started"] <= row["Ended"] for row, speed in zip(rows, (10, 37, 80)))
+
+
+def observed_controls():
+    # Record the arguments that distinguish each original call. The original
+    # assertions still own behavior. Never re-execute game policy in the reader.
+    ticks = dict(Started=nonnegative_int, Ended=nonnegative_int)
+    crew = {"paged-scout-inputs": dict(Inputs=nonnegative_int),
+            "ally-relay-and-command-join": dict(SeatCount=positive_int, Tick=nonnegative_int, InputCount=nonnegative_int),
+            "changed-role-and-survey-reuse": dict(SeatCount=positive_int, Tick=nonnegative_int),
+            "dense-observer-retry": dict(Seed=int, StartTick=nonnegative_int)}
+    for name, reverse, workers, invert, failure in (
+            ("dense-fallback", False, 2, True, True), ("normal-one-worker", False, 1, False, False),
+            ("normal-failed-worker", False, 2, True, True), ("reverse-many-workers", True, positive_int, False, False),
+            ("reverse-one-worker", True, 1, True, False)):
+        crew[name] = dict(Reverse=reverse, Workers=workers, Invert=invert, Fail=failure,
+                          SeatCount=positive_int, Picks=nonnegative_int, Opening=lambda s: type(s) is str and
+                          re.fullmatch(r"[0-9A-F]{64}", s))
+    bounds = dict(StartTick=nonnegative_int, EndTick=nonnegative_int)
+    crew["patrol-decision-boundary-and-reacquisition"] = dict(
+        PatrolDue=bool, PlanDue=bool, ForeignGuard=positive_int, **bounds)
+    crew["scout-command-batches"] = dict(SeatCount=positive_int, Tick=nonnegative_int)
+    replay = dict(Seats=positive_int, InputCount=nonnegative_int, **bounds)
+    cursor = dict(Owner=nonnegative_int, Worker=positive_int, BeforeCursor=nonnegative_int, AfterCursor=nonnegative_int)
+    publication = {
+        "recorded-pose-changes": dict(Moved=nonnegative_int, **replay),
+        "recorded-paid-scout-publication": dict(Owner=nonnegative_int, Scout=positive_int, **replay),
+        "scout-jam-and-refit-publication": dict(Owner=nonnegative_int, Rival=nonnegative_int,
+                                               Scout=positive_int, Jammer=positive_int, Tick=nonnegative_int),
+        "recorded-owner-duty-detail": dict(Tick=nonnegative_int, **cursor),
+        "queued-orders-and-paid-ticket": dict(Ticket=positive_int, **cursor),
+        "evacuation-notice/2": dict(Actor=positive_int, SeatCount=positive_int, **bounds)}
+    woodland, detector, frontier, outpost = {}, {}, {}, {}
+    spatial = {f"spatial-ranges/{kind}-ammunition": dict(Ammunition=live, SeatCount=positive_int, Tick=nonnegative_int)
+               for kind, live in (("empty", False), ("live", True))}
+    for seat in (0, 1):
+        for flank, side in enumerate(("frontal", "flank")):
+            woodland[f"edge/bank-{seat}-{side}"] = dict(Bank=seat, Flank=bool(flank), Target=int, Gun=int, **ticks)
+        for roof, cover in enumerate(("edge", "roof")):
+            stamp = None if roof else nonnegative_int
+            woodland[f"canopy-loss/bank-{seat}-{cover}"] = dict(Bank=seat, Roof=bool(roof), Feature=int, Scout=int,
+                                                                 MemoryStarted=stamp, MemoryEnded=stamp, **ticks)
+        woodland[f"relay/bank-{seat}"] = dict(Bank=seat, Relay=int, Attacker=int, **ticks)
+        detector[f"forest/understory/seat-{seat}"] = dict(Seat=seat, Eye=int, Gun=int, Target=int, **ticks)
+        detector[f"forest/patchy-continuous/seat-{seat}"] = dict(
+            Seat=seat, Patchy=int, Continuous=int, First=int, Renewed=int, **ticks)
+        for area in ("base", "expanded"):
+            for economy in ("normal", "rich"):
+                frontier[f"FrontierRoutes/seat-{seat}/{area}/{economy}"] = dict(
+                    Seat=seat, Expanded=area == "expanded", Rich=economy == "rich", Board=str, **ticks)
+        frontier[f"FrontierSurvey/{seat}"] = dict(Seat=seat, Relay=int, Depot=int, Tick=nonnegative_int)
+        for name in ("threat-authorization", "engineering-eyes"):
+            spatial[name + ("/shared" if seat else "/private")] = dict(Shared=bool(seat), SeatCount=positive_int,
+                                                                       Tick=nonnegative_int)
+        sample = dict(Seat=seat, Board=str)
+        outpost[f"defeat/seat-{seat}"] = dict(ReportBytes=positive_int, **sample)
+        outpost[f"doors/seat-{seat}"] = dict(Samples=outpost_samples, **sample)
+        outpost[f"bank/seat-{seat}"] = dict(OriginalDepot=int, Replacement=int, Hauler=int, Tick=nonnegative_int, **sample)
+        for chart in (("compact", "wide615") if seat == 0 else ("compact",)):
+            outpost[f"berth/{chart}-seat-{seat}"] = dict(Draw=nonnegative_int, Samples=outpost_samples, **sample)
+    for seat in (0, 1):
+        woodland[f"paid-heavy-courier/seat-{seat}"] = dict(Seat=seat, Gun=int, Dispatch=int, **ticks)
+        detector[f"detector/seat-{seat}"] = dict(Seat=seat, Recipe=f"detector-service-arm-{seat}", Eye=int,
+                                                Emitter=int, Guard=int, Target=int, **ticks)
+    supply = {f"depot-loss/seat-{seat}": dict(Seat=seat, Depot=int, Receiver=int, Worker=int, Heavy=int, **ticks)
+              for seat in (0, 1)}
+    return {CONTROLLER: crew, PUBLICATION: publication, WOODLAND: woodland, DETECTOR: detector, BROKEN_SUPPLY: supply,
+            FRONTIER_ROUTES: frontier, SPATIAL_CASE: spatial, OUTPOST_CASE: outpost}
+
+
+def control_intervals(selector, name):
+    if selector == WOODLAND and name.startswith("canopy-loss/") and name.endswith("-edge"):
+        return name, name + "/memory"
+    if selector == OUTPOST_CASE and name.startswith(("doors/", "berth/")):
+        return tuple(f"{name}/speed-{speed}" for speed in (10, 37, 80))
+    if (selector in (WOODLAND, DETECTOR, BROKEN_SUPPLY) or
+            name.startswith(("BridgeBidControl/", "PaidWorkerDelivery/", "paid-impact/", "FrontierRoutes/")) or
+            name.endswith("/repair") or name in {"patrol-decision-boundary-and-reacquisition",
+                                                 "recorded-pose-changes", "recorded-paid-scout-publication"}):
+        return (name,)
+    return ()
+
+
+def control_members():
+    decisions = {}
+    for laden in (False, True):
+        name = "BridgeBidControl/" + ("laden" if laden else "empty")
+        decisions[name] = dict(Seat=0, Span=nonnegative_int, Laden=laden)
+    for seat, detour in ((0, False), (1, False), (1, True)):
+        name = f"IsolatedBridge/seat-{seat}/" + ("detour" if detour else "repair")
+        decisions[name] = dict(Seat=seat, Span=nonnegative_int, Detour=detour)
+    for west in ("FarShore", "Custodians"):
+        for kind, lethal in (("Patrol", False), ("Patrol", True), ("Base", True)):
+            name = f"FireDecision/{west}/{kind}-" + ("lethal" if lethal else "nonlethal")
+            decisions[name] = dict(West=west, Kind=kind, Lethal=lethal)
+        for first in (0, 1):
+            decisions[f"RepairDecision/{west}/first-{first}"] = dict(West=west, First=first, Span=nonnegative_int)
+
+    endings = {"NoAction/remaining": dict(Exhausted=False, Winner=255, Tick=1),
+               "NoAction/exhausted": dict(Exhausted=True, Winner=255, Tick=1)}
+    for seat in (0, 1):
+        endings[f"PaidWorkerDelivery/seat-{seat}"] = dict(Seat=seat, Winner=1-seat, Tick=positive_int,
+            Worker=positive_int, Node=nonnegative_int, Stock=positive_int, Delivered=positive_int, Cargo=0)
+        for role in ("Worker", "Lead", "Heavy", "Patrol"):
+            endings[f"Survivor/seat-{seat}/{role}"] = dict(Seat=seat, Role=role, Winner=-1, Tick=1)
+    endings["CooldownGun"] = dict(Winner=-1, Tick=positive_int, Events=positive_int)
+
+    impacts = {"indexed-zero-versus-guard": dict(Actor=positive_int, Reused=True, Tick=positive_int),
+               "credit/zero-first": dict(ZeroFirst=True, FirstActor=positive_int, SecondActor=positive_int),
+               "credit/hit-first": dict(ZeroFirst=False, FirstActor=positive_int, SecondActor=positive_int),
+               "disclosure-to-real-observer": dict(Observer=positive_int, Seat=2, SeatCount=4)}
+    for seat in (0, 1):
+        for suffix, tie in (("zero", False), ("tie", True)):
+            branch = f"paid-derived/{seat}/{suffix}"
+            actors = dict(Seat=seat, Tie=tie, Gun=positive_int, Tank=positive_int, Tick=positive_int)
+            impacts[branch + "/launch-loss"] = actors
+            impacts[f"paid-impact/seat-{seat}/{suffix}"] = dict(Seat=seat, Tie=tie, StartTick=nonnegative_int,
+                                                               EndTick=positive_int, InputCount=positive_int)
+            impacts[branch + "/scalar"] = dict(actors, Indexed=False)
+            impacts[branch + "/indexed"] = dict(actors, Indexed=True)
+    impacts["one-hull-base-zero"] = dict(Actor=positive_int, Tick=positive_int)
+    return {DECISION_ORDER: decisions, DEAD_POSITION: endings, IMPACT_PILOT: impacts, **observed_controls()}
+
+
+CONTROL_MEMBERS = control_members()
+CONTROL_SPANS = {
+    selector: {("case:public/" + selector.replace(".", "/", 1), name): intervals
+               for name in members if (intervals := control_intervals(selector, name))}
+    for selector, members in CONTROL_MEMBERS.items()
+}
+CONTROL_COUPLED = {selector: tuple(name for name in members
+                                   if ("case:public/" + selector.replace(".", "/", 1), name)
+                                   not in CONTROL_SPANS[selector])
+                   for selector, members in CONTROL_MEMBERS.items()}
+
+
+def verify_control_members(selector, observations, metric):
+    members = CONTROL_MEMBERS[selector]
+    intervals = CONTROL_SPANS[selector]
+    names = [name for group in intervals.values() for name in group]
+    case = selector.partition(".")[0] if selector in DIRECT_CONTROLS.values() else selector
+    reason = f"Missing or substituted control timing for {selector}"
+    if selector == SPATIAL_CASE:
+        require(metric is None, reason)
+    else:
+        require(metric and metric.get("Passed") is True and metric.get("CaseId") == case and
+                ((metric.get("Complete") is True and [row["Name"] for row in metric["Spans"]] == names)
+                 or (case == selector and metric.get("Complete") is False and not metric.get("Spans"))), reason)
+    rows = probe_observations(observations, selector, *members)
+    for row, fields in zip(rows, members.values(), strict=True):
+        verify_probe_facts(row, selector, **fields)
+    return dict(children=list(CONTROL_COUPLED[selector]))
+
+
 def verify_ridge_focus_coupled(selector, observations, result):
     require(result.get("CaseId") == selector and result.get("Passed") is True,
             f"Missing or changed executable result for {selector}")
@@ -3514,7 +3696,7 @@ def verify_mixed_scenario_controls(selector, observations, result):
     return {"children": list(names)}
 
 
-def verify_direct_outcomes(provider, owners, observations):
+def verify_direct_outcomes(provider, owners, observations, metric=None):
     """A returned suite certifies exactly the delegate(s) which ran."""
     reason = f"Missing or substituted direct verdict for {provider}"
     require(owners and observations and observations[-1][0] == "case-complete", reason)
@@ -3524,7 +3706,11 @@ def verify_direct_outcomes(provider, owners, observations):
     outcomes = observations[:-1]
     if provider.startswith("CONTENTION_"):
         return verify_contention(provider, outcomes)
-    if provider == "DRILL_MANAGED":
+    if provider in DIRECT_CONTROLS:
+        selector = DIRECT_CONTROLS[provider]
+        require(tuple(owners) == (selector.partition(".")[2],), reason)
+        verify_control_members(selector, outcomes, metric)
+    elif provider == "DRILL_MANAGED":
         verify_drill_managed(provider, outcomes)
     elif provider == WATCH_PRESSURE:
         require(tuple(owners) == (WATCH_PRESSURE_OWNER,), reason)

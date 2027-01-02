@@ -593,6 +593,10 @@ namespace Crossing
                     var board=RidgeMap.Generate(ProjectSeed,seat!=0,expanded:expanded,rich:rich);
                     var west=seat==0 ? Side.FarShore:Side.Custodians;
                     var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board);
+                    const string ticket="FRONTIER.DuelChecks.FrontierRoutes";
+                    string predicate=$"FrontierRoutes/seat-{seat}/{(expanded?"expanded":"base")}/{(rich?"rich":"normal")}";
+                    int began=d.Tick;
+                    using var gameplay=Scenario.TimedGameplay(d,predicate,casePrefix:ticket);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Frontier readiness");
                     Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
                     Advance(d,cfg.WorksSeat);
@@ -619,7 +623,13 @@ namespace Crossing
                         Require(path!=null,label+$" no route {a} to {b}, blocked {map.Blocked(a.X,a.Y)}/{map.Blocked(b.X,b.Y)}");
                         SurveyTrip(map,a,b,path!,label);
                     }
-                    if(!expanded || !rich) continue;
+                    void Observe() => Scenario.ObserveOutcome(predicate,new { Seat=seat,board.Expanded,board.Rich,
+                        Board=board.Code,Started=began,Ended=d.Tick },casePrefix:ticket);
+                    if(!expanded || !rich)
+                    {
+                        Observe();
+                        continue;
+                    }
                     int carrier=d.FleetActor(seat,Hull.Worker,ore,loaded:true);
                     var gun=CoverWorker(d,seat,carrier,ore.X<home.X ? -1 : 1);
                     Order(d,seat,Maneuver.Gather,carrier,HomeNode(v.HomePad));
@@ -646,6 +656,7 @@ namespace Crossing
                     SurveyTrip(map,(courier.X,courier.Y),ore,d.OrderedNorth(courier.Id),label);
                     Advance(d,2);
                     Require(!At(Actor(d,seat,courier.Id),(courier.X,courier.Y)),label+" crew did not start");
+                    Observe();
                 }
                 Console.WriteLine($"PASS Frontier seat {seat} four surveys, HQ/yard both ways, hidden and seen patrols, cargo hold/release, override and AI");
                 FrontierSurvey(seat);
@@ -762,6 +773,8 @@ namespace Crossing
                 "Concealed depot removal erased a confirmed report");
             game.ApproachSurveyWall(scout.Id,approach);
             Require(Target(false)!=depot.Id,"Scouted empty site retained a stale priority");
+            Scenario.ObserveOutcome($"FrontierSurvey/{seat}",new { Seat=seat,Relay=id,Depot=depot.Id,game.Tick },
+                casePrefix:"FRONTIER.DuelChecks.FrontierRoutes");
             Console.WriteLine($"PASS Frontier seat {seat} {distance} mm elevation sight, occlusion, relay on/off, reported depot retained then cleared");
         }
     }

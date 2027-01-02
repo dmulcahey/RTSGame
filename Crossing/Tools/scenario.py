@@ -174,6 +174,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "NORTH_REP
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
+    "TACTICS": (),
     "FRONTIER": ("DuelChecks.FrontierArea",),
     "RIDGE_FOCUS": ("NetworkChecks.Run", "DuelChecks.SiteTrial"),
     "ESTUARY": ("Checks.Estuary",),
@@ -3004,13 +3005,15 @@ def timing_evidence(line, metrics, outcomes):
     metrics[key.casefold()] = row
 
 
-def verified_timing(metrics, outcomes):
+def verified_timing(metrics, outcomes, direct=()):
     for row in metrics.values():
         spans = row.get("Spans", ())
         if (len(spans) != row["SpanCount"] or len({s["Name"] for s in spans}) != len(spans)
                 or spans and any(sum(s[k] for s in spans) != row[k] for k in SPAN_TOTALS)):
             raise ValueError("Missing, repeated or inconsistent scenario timing span")
-    if any(outcomes.get(row["CaseId"]) != [row["Passed"]] for row in metrics.values()):
+    if any((row["Passed"] is not True or row["CaseId"] in outcomes)
+           if row["CaseId"] in direct else outcomes.get(row["CaseId"]) != [row["Passed"]]
+           for row in metrics.values()):
         raise ValueError("Scenario timing does not match its executable case result")
     return {"caseMetrics": list(metrics.values())} if metrics else {}
 
@@ -3149,7 +3152,7 @@ def assertion_results(metrics, observations, diagnostics, boundaries, claims=Non
         owners = current_direct_owners().get(provider)
         if not owners:
             raise ValueError("Substituted scenario observation")
-        claim = verify_direct_outcomes(provider, owners, facts)
+        claim = verify_direct_outcomes(provider, owners, facts, metrics.get(provider.casefold()))
         if claims is not None:
             claims[provider] = claim
         results.append(fingerprint((provider, facts)))
@@ -3197,7 +3200,10 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
                     tail = (tail + [line.strip()[:320]])[-3:]
     results = assertion_results(metrics, observations, prose, boundaries, validated,
                                 failed_family=failed_family)
-    timing = verified_timing(metrics, outcomes)
+    from feature_evidence import CONTROL_SPANS, DIRECT_CONTROLS
+    direct = {key for key, claim in validated.items()
+              if isinstance(claim, tuple) and key in DIRECT_CONTROLS and CONTROL_SPANS[DIRECT_CONTROLS[key]]}
+    timing = verified_timing(metrics, outcomes, direct)
     if family_contract:
         require_family_results(suite, family_contract[0], validated, outcomes, timing)
     if (check_recordings and not any(line.startswith(FATAL_MARKERS) for line in errors)
