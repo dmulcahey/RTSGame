@@ -178,10 +178,34 @@ namespace Crossing
                 Require(RidgeConvoy.Clear(cable,kind,west,y,east,y)==cablePass &&
                     RidgeConvoy.Fits(cable,kind,centre,y)==(kind==Hull.Thimble),
                     $"{kind} cable body or turn clearance");
-                Require((RidgeConvoy.Plan(steel,kind,from,y,to,y)!=null)==steelPass,
-                    $"{kind} steel route {from} to {to}");
-                Require((RidgeConvoy.Plan(cable,kind,from,y,to,y)!=null)==cablePass,
-                    $"{kind} cable route {from} to {to}");
+                void CheckRoute(RidgeMap field,bool deckPass,string material)
+                {
+                    var leg=RidgeConvoy.PlanLeg(null,field,kind,from,y,to,y);
+                    Require(leg.Resolution!=Battlefield.RouteResolution.Incomplete,
+                        $"{kind} {material} search incomplete from {from} to {to}");
+                    // A Bailiff reaches the opposite cable landing by a
+                    // dry detour even though the cable cannot carry it.
+                    if(leg.Resolution==Battlefield.RouteResolution.Unreachable)
+                    {
+                        Require(!deckPass && kind!=Hull.Bailiff,
+                            $"{kind} {material} lost its passage or dry detour");
+                        return;
+                    }
+                    var closed=field.WithPassages(default);
+                    var last=(X:from,Y:y);
+                    bool usesDeck=false;
+                    foreach(var point in leg.AsStack()!)
+                    {
+                        Require(RidgeConvoy.Clear(field,kind,last.X,last.Y,point.X,point.Y),
+                            $"{kind} {material} planned a blocked segment");
+                        usesDeck|=!RidgeConvoy.Clear(closed,kind,last.X,last.Y,point.X,point.Y);
+                        last=point;
+                    }
+                    Require(last==(to,y) && usesDeck==deckPass,
+                        $"{kind} {material} used the wrong crossing from {from} to {to}");
+                }
+                CheckRoute(steel,steelPass,"steel");
+                CheckRoute(cable,cablePass,"cable");
             }
         }
 
@@ -207,7 +231,7 @@ namespace Crossing
             var reopened=lost.WithPassages(steel.OpenMask);
             var endpoint=new RidgeConvoy.Endpoint();
             int candidates=0,total=0;
-            void Probe(RidgeMap map,bool open)
+            void Probe(RidgeMap map,bool open,bool pointReachesIndex)
             {
                 bool cold=endpoint.Fits(map,kind,centre,edge,out bool reused);
                 var layer=map.ConvoyWalls(kind);
@@ -219,21 +243,36 @@ namespace Crossing
                 foreach(bool direct in new[]{false,true})
                 {
                     using var sample=new Battlefield.ClearanceSample(layer,direct);
+                    int indexedPoints=pointReachesIndex ? 1 : 0;
                     Require(RidgeConvoy.Fits(map,kind,centre,edge)==open &&
-                        map.TurnClear(kind,west,edge,east,edge)==open &&
-                        map.TurnClear(kind,east,edge,west,edge)==open,
-                        "Point or segment changed the last legal centre");
-                    Require(sample.Selected==(open ? 3 : 0) && sample.Unindexed==0,
-                        "Point or segment skipped indexed clearance");
-                    // A wider turning disc is rejected at the river before
-                    // the obstacle index. An aligned body may still fit.
+                        sample.Selected==indexedPoints && sample.Unindexed==0,
+                        "Point changed the last legal centre or its clearance path");
+                    Require(map.TurnClear(kind,west,edge,east,edge)==open &&
+                        map.TurnClear(kind,east,edge,west,edge)==open &&
+                        sample.Selected==indexedPoints+(open ? 2 : 0) && sample.Unindexed==0,
+                        "Ray changed the last legal centre or its clearance path");
+                    // A larger turning disc or missing deck cannot keep the
+                    // original edge; an aligned body may still fit.
                     Require(!map.TurnClear(kind,west,edge+.5,east,edge+.5) &&
                         !RidgeConvoy.Fits(map,kind,centre,edge+1),"Convoy clipped the turning edge");
-                    // Without a survey the fractional broad-phase fallback
-                    // must still inspect the complete obstacle list.
-                    Require(Battlefield.Clear(layer.Boxes,west,edge+.5,east,edge+.5,index:layer.Index) &&
-                        sample.Unindexed==1,"Convoy lost fractional fallback");
+                    // A raw horizontal ray sees closed boxes, including
+                    // water bounds the surveyed query can clear with a deck.
+                    // Check interval overlap independently of segment clipping.
+                    double outside=edge+.5;
+                    int FirstRawHit(double end) => Array.FindIndex(layer.Boxes,w=>
+                        w.L-.5<=end && w.R+.5>=west && w.T-.5<=outside && w.B+.5>=outside);
+                    int first=FirstRawHit(east),beforeRaw=sample.Visits;
+                    Require(Battlefield.Clear(layer.Boxes,west,outside,east,outside,index:layer.Index)==(first<0) &&
+                        sample.Unindexed==1 && sample.Visits-beforeRaw==(first<0 ? layer.Boxes.Length : first+1),
+                        "Convoy lost fractional fallback");
                     if (!open) continue;
+                    // The short ray stays at the dry entrance of the same deck.
+                    double entrance=west+Battlefield.ClipMargin;
+                    int beforeEntrance=sample.Visits;
+                    Require(FirstRawHit(entrance)<0 &&
+                        Battlefield.Clear(layer.Boxes,west,outside,entrance,outside,index:layer.Index) &&
+                        sample.Unindexed==2 && sample.Visits-beforeEntrance==layer.Boxes.Length,
+                        "Clear fractional approach skipped the full fallback scan");
                     int start=sample.Visits;
                     var lanes=new[]{y-room,y,edge};
                     foreach(int at in lanes)
@@ -247,11 +286,13 @@ namespace Crossing
                     else candidates+=visits;
                 }
             }
-            Probe(steel,true);
-            Probe(resized,false);
-            Probe(steel,true);
-            Probe(lost,false);
-            Probe(reopened,true);
+            Probe(steel,true,pointReachesIndex:true);
+            // The resized point reaches the tidal boxes. The entire ray
+            // fails the surveyed passage check before indexing.
+            Probe(resized,false,pointReachesIndex:true);
+            Probe(steel,true,pointReachesIndex:true);
+            Probe(lost,false,pointReachesIndex:false);
+            Probe(reopened,true,pointReachesIndex:true);
             Require(candidates<total,"Short deck crossings scanned every distant obstacle");
             Console.WriteLine($"PASS convoy clearance candidates {candidates}/{total} on clear integer crossings");
         }
@@ -530,16 +571,18 @@ namespace Crossing
         {
             Hull support=kind==Hull.Procession ? Hull.Clinic : Hull.Radiator;
             int padId=game.View(seat).HomePad;
-            RidgeSite Place(Hull role,Func<RidgeSite,bool> usable)
+            RidgeSite? FindLot(Hull role,Func<RidgeSite,bool> usable)
             {
                 foreach(var p in map.MainlandSites(padId))
                 {
                     var lot=new RidgeSite(0,seat,role,p.X,p.Y,scale:map.Scale);
                     if(usable(lot) && map.Fits(lot) && game.IndustrialFootprintClear(lot)) return lot;
                 }
-                throw new InvalidOperationException($"{map.Code} homeland {padId} lacks a usable {role} for {kind}");
+                return null;
             }
-            var bay=Place(host,producer=>
+            InvalidOperationException Missing(Hull role) =>
+                new InvalidOperationException($"{map.Code} homeland {padId} lacks a usable {role} for {kind}");
+            bool Launch(RidgeSite producer,bool southLaunch)
             {
                 if(exact!=null)
                 {
@@ -554,11 +597,23 @@ namespace Crossing
                 var alternate=RidgeConvoy.Door(producer,kind,0);
                 var south=RidgeConvoy.Door(producer,kind,3);
                 int edge=north.Y-map.Scale.Radius(kind)/2;
-                return game.OpenProjectStand(kind,north.X,north.Y) &&
-                    RidgeConvoy.Fits(map,kind,alternate.X,alternate.Y) &&
+                bool northOpen=game.OpenProjectStand(kind,north.X,north.Y);
+                if(southLaunch)
+                {
+                    // The north stand remains an adverse fixture. The actual
+                    // south fabrication lot must fit the body and be clear.
+                    var body=RidgeFabrication.Lot(producer,4);
+                    if(northOpen || body.Overlaps(producer) ||
+                        !RidgeConvoy.Fits(map,kind,body.X,body.Y,body.Heading) ||
+                        !game.IndustrialFootprintClear(body)) return false;
+                }
+                else if(!northOpen) return false;
+                return RidgeConvoy.Fits(map,kind,alternate.X,alternate.Y) &&
                     map.TurnClear(kind,south.X,south.Y,producer.X,producer.Y+ConvoyRun) &&
                     map.Fits(new RidgeSite(0,seat,Hull.Tower,north.X,edge,scale:map.Scale));
-            });
+            }
+            var bay=FindLot(host,p=>Launch(p,false)) ??
+                (kind==Hull.Procession && exact==null ? FindLot(host,p=>Launch(p,true)) : null) ?? throw Missing(host);
             // Pairing and grid power are seat-wide. Site each prerequisite
             // independently, outside the actual body or the rally envelope.
             int sweep=Math.Max(ConvoyRun,Math.Max(bay.HalfX,bay.HalfY)+map.Scale.Service(kind))+
@@ -566,8 +621,8 @@ namespace Crossing
             var reserved=exact!=null ? exact(bay) :
                 new RidgeSite(0,seat,kind,bay.X,bay.Y,sweep,sweep,scale:map.Scale);
             bool Spare(RidgeSite lot)=>!lot.Overlaps(bay) && !lot.Overlaps(reserved);
-            var other=Place(host,Spare);
-            var pad=Place(support,lot=>Spare(lot) && !lot.Overlaps(other));
+            var other=FindLot(host,Spare) ?? throw Missing(host);
+            var pad=FindLot(support,lot=>Spare(lot) && !lot.Overlaps(other)) ?? throw Missing(support);
             return ((bay.X,bay.Y),(other.X,other.Y),support,(pad.X,pad.Y));
         }
 
@@ -582,18 +637,32 @@ namespace Crossing
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Convoy readiness");
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,cfg.WorksSeat+2);
+            PayAndDriveConvoy(d,seat,kind);
+        }
+
+        private static void PayAndDriveConvoy(Duel d,int seat,Hull kind)
+        {
+            var cfg=d.Config;
             int host=d.StageConvoy(seat,kind);
             d.Step();
             var before=d.View(seat);
             var map=before.Layout;
             var bay=new RidgeSite(Actor(d,seat,host));
             var goal=(X:bay.X,Y:bay.Y+ConvoyRun);
+            var north=RidgeConvoy.Door(bay,kind,2);
+            var south=RidgeConvoy.Door(bay,kind,3);
+            bool southLaunch=kind==Hull.Procession && !d.OpenProjectStand(kind,north.X,north.Y);
             string predicate=$"ConvoyPaid/seat-{seat}/{kind}";
             using var gameplay=Scenario.TimedGameplay(d,predicate);
             Order(d,seat,Maneuver.Rally,host,goal.X,goal.Y);
             Order(d,seat,Maneuver.Train,host,(int)kind);
             var paid=d.View(seat);
-            var job=Actor(d,seat,host).Jobs.Single();
+            var producer=Actor(d,seat,host);
+            var job=producer.Jobs.Single();
+            if(southLaunch)
+                Require(!d.OpenProjectStand(kind,north.X,north.Y) &&
+                    RidgeFabrication.Location(producer)==south && producer.PlannedHeading==bay.Heading,
+                    "The paid Procession used a different assembly lot or admitted the blocked north stand.");
             Require(before.Stock-paid.Stock==cfg.Price(kind) && before.Rare-paid.Rare==cfg.RareCost(kind),
                 $"{kind} did not debit one project.");
             int remaining=paid.Units.Single(c=>c.Id==host).QueueTicks;

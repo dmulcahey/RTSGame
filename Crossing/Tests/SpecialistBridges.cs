@@ -78,11 +78,48 @@ namespace Crossing
             }
             else
             {
-                int hall=Add(seat,Hull.Hall,start+sign*20250);
+                var field=d.OccupiedFixtureGround;
+                int hallX=start+sign*20250;
+                var hallSite=new RidgeSite(0,seat,Hull.Hall,hallX,y,0,field.Scale);
+                var refit=(X:start,Y:y);
+                if(!d.OpenProjectStand(Hull.Hall,hallX,y) ||
+                    !RidgeActions.CivicReach(field,new RidgeSite(Actor(d,seat,rig)),hallSite,RidgeActions.RampReach))
+                {
+                    int spacing=field.Scale.Gap(Hull.Hall,kind)+2;
+                    bool found=false;
+                    foreach(var lot in SurveyStands(field,(hallX,y)))
+                    {
+                        if(Math.Abs(lot.X-hallX)>60000 || Math.Abs(lot.Y-y)>60000) break;
+                        if(!d.OpenProjectStand(Hull.Hall,lot.X,lot.Y)) continue;
+                        var site=new RidgeSite(0,seat,Hull.Hall,lot.X,lot.Y,0,field.Scale);
+                        if(RidgeConvoy.Blocks(site,kind,start,y)) continue;
+                        const int bearings=16;
+                        for(int bearing=0;bearing<bearings;bearing++)
+                        {
+                            var axis=RidgeHeading.At(bearing*RidgeHeading.Turn/bearings);
+                            var stand=(X:lot.X+(int)Math.Round(spacing*axis.Cos),
+                                Y:lot.Y+(int)Math.Round(spacing*axis.Sin));
+                            if(Duel.TargetOverlap(Hull.Hall,lot.X,lot.Y,kind,stand.X,stand.Y,field.Scale) ||
+                                !d.OpenForStage(rig,stand.X,stand.Y) || RidgeConvoy.Blocks(site,kind,stand.X,stand.Y))
+                                continue;
+                            var body=new RidgeSite(rig,seat,kind,stand.X,stand.Y,0,field.Scale);
+                            if(!RidgeActions.CivicReach(field,body,site,RidgeActions.RampReach)) continue;
+                            hallSite=site;
+                            refit=stand;
+                            found=true;
+                            break;
+                        }
+                        if(found) break;
+                    }
+                    Require(found,"No lawful Hall and Cradle refit stand beside the original bridge approach");
+                    d.StageReach(rig,refit);
+                }
+                int hall=TerrainStand(d,survey,seat,Hull.Hall,hallSite.X,hallSite.Y);
                 Order(d,seat,Maneuver.Operate,rig,(int)FieldOp.BridgeKit,hall);
                 CheckPermit(d,seat,order,false);
                 Advance(d,cfg.RepairTicks);
                 Require(Actor(d,seat,rig).Detail.Fitted,"Hall did not supply floats");
+                if(refit!=(start,y)) d.StageReach(rig,(start,y));
             }
             int cost=cfg.BridgePrice(side,true), ticks=cfg.BridgeTicks(side,true);
             var opening=ShelterPacket(d,seat);
@@ -152,17 +189,80 @@ namespace Crossing
                 Until(d,35*Duel.Rate,()=>At(Actor(d,seat,runner),(b,y)),"Thimble failed to cross cable");
                 Require(Actor(d,seat,runner).Cargo==7,"Crossing shed the physical load");
                 CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,runner,slot,extra),false);
+                if(!d.OpenProjectStand(Hull.Heavy,farX,y))
+                {
+                    // The completed run can leave the loaded Thimble in
+                    // the firing approach. Keep the same load and shoe.
+                    Require(RidgeConvoy.Fits(d.OccupiedFixtureGround,Hull.Heavy,farX,y),
+                        "The cable shoe cannot fit the demolition gun");
+                    d.StageReach(runner,Park(runner));
+                    Require(Actor(d,seat,runner).Cargo==7 && d.OpenProjectStand(Hull.Heavy,farX,y),
+                        "Clearing the cable approach lost the load or left the gun's stand blocked");
+                }
             }
-            int gun=Add(seat,Hull.Heavy,farX);
-            CheckPermit(d,seat,new Directive(Maneuver.Breach,gun,slot),true);
-            Until(d,30*Duel.Rate,()=>!d.View(seat).Layout.Open(slot),"Specialist did not breach");
+            int gun=TerrainStand(d,survey,seat,Hull.Heavy,farX,y),spotter=0;
+            var demolish=new Directive(Maneuver.Breach,gun,slot);
+            var offered=PermitView(d,seat);
+            var ground=d.OccupiedFixtureGround;
+            if(!RidgeBridgePermit.Target(offered,slot))
+            {
+                CheckPermit(d,seat,demolish,false);
+                int cx=ground.SpanX(slot);
+                var sensor=RidgeAdvance.Observe(cfg,d.Tick,side,Hull.Scout,offered.Fit,offered.NetworkActive);
+                // A known footing need not expose the center. Stage a legal
+                // observer on the running deck while the Heavy approaches.
+                int sight=Math.Min(cfg.Sight(Hull.Scout),sensor.Radius);
+                for(int offset=sight-RidgeMap.ReliefPitch;offset>0;offset-=RidgeMap.ReliefPitch)
+                {
+                    int x=cx+sign*offset;
+                    int z=(int)Math.Round(ground.SpanYAt(slot,x));
+                    long dx=(long)x-cx,dy=(long)z-y;
+                    if(!d.OpenProjectStand(Hull.Scout,x,z) || !ground.FireLine(x,z,cx,y) ||
+                        !sensor.Range.Contains(ground,x,z,cx,y,dx*dx+dy*dy)) continue;
+                    spotter=TerrainStand(d,ground,seat,Hull.Scout,x,z);
+                    break;
+                }
+                Require(spotter>0 && RidgeBridgePermit.Target(PermitView(d,seat),slot),
+                    "No legal spotter for the open deck center");
+            }
+            CheckPermit(d,seat,demolish,true);
+            int breachDeadline=d.Tick+30*Duel.Rate;
+            Until(d,breachDeadline-d.Tick,()=>d.View(seat).Passages[slot].Warning>0,
+                "Specialist did not trigger a collapse warning");
+            var exposed=Actor(d,seat,gun);
+            bool withdrawGun=ground.OnFailedSection(slot,exposed.X,exposed.Y);
+            if(withdrawGun)
+            {
+                // Retain the casualty on the unchanged warning cut. The
+                // successful repair arm stages withdrawal after real fire.
+                using(Scenario.TimingVerification())
+                {
+                    var unwithdrawn=d.CaptureCheckpoint().Restore();
+                    unwithdrawn.RestoreKnowledge(d.CaptureKnowledge());
+                    Scenario.Staged(unwithdrawn);
+                    Until(unwithdrawn,breachDeadline-unwithdrawn.Tick,
+                        ()=>!unwithdrawn.View(seat).Layout.Open(slot),"Unwithdrawn breach did not collapse");
+                    Require(unwithdrawn.View(seat).ReportedContact(gun)==null,
+                        "Heavy survived the unsupported deck section");
+                }
+                d.StageReach(gun,Park(gun));
+            }
+            bool withdrawSpotter=false;
+            if(spotter!=0)
+            {
+                var eye=Actor(d,seat,spotter);
+                withdrawSpotter=ground.OnFailedSection(slot,eye.X,eye.Y);
+                if(withdrawSpotter) d.StageReach(spotter,Park(spotter));
+            }
+            Until(d,breachDeadline-d.Tick,()=>!d.View(seat).Layout.Open(slot),"Specialist did not breach");
             var breach=ShelterPacket(d,seat);
             Require(!breach.Layout.Open(slot) && breach.Layout.Cable(slot)==cable && breach.Layout.SpanY(slot)==y,
                 "Breach lost footing or cable rating");
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,rig,slot,y+1),false);
             // The demolition gun still occupies the surviving shoe.
             // Move it clear before testing restoration.
-            d.StageReach(gun,Park(gun));
+            if(!withdrawGun) d.StageReach(gun,Park(gun));
+            if(spotter!=0 && !withdrawSpotter) d.StageReach(spotter,Park(spotter));
             CheckPermit(d,seat,new Directive(Maneuver.Engineer,rig,slot),true);
             Until(d,ticks+20*Duel.Rate,()=>d.View(seat).Layout.Open(slot),"Specialist failed to restore crossing");
             var fixedDeck=ShelterPacket(d,seat);
