@@ -238,6 +238,25 @@ namespace Crossing
         }
 #endif
 
+        // Plan memory changes before its nested orders are submitted. Refuse
+        // a due decision while every seat is still intact. A patrol check
+        // only issues orders. A full plan can also defer its own work.
+        private void RequirePlanDeadline(int seat) => _=checked(Tick+PlanReach(seat));
+
+        private int PlanReach(int seat) => Config.PlanDue(Tick) ?
+            Math.Max(OrderReach,RidgeOpponent.DeferralReach(Config,sides[seat])) : OrderReach;
+
+        // The host plans at the paused tick before it consumes a step.
+        private int PausedStepReach()
+        {
+            int reach=1+StepReach;
+            if(Config.AIDue(Tick))
+                for(int seat=0;seat<SeatCount;seat++)
+                    if(InPlay(seat) && Participants[seat].Controller==RidgeController.Computer)
+                        reach=Math.Max(reach,PlanReach(seat));
+            return reach;
+        }
+
         // Every eligible seat sees the same cut before any planner can
         // change the position. Settle commands in the chosen input order.
         private void ThinkControllers(bool watch, bool reversed, int[]? selected)
@@ -255,6 +274,7 @@ namespace Crossing
                     if(!InPlay(seat) || selected==null && !both && Participants[seat].Controller!=RidgeController.Computer)
                         continue;
                     if(Tick==0) { Think(seat); continue; }
+                    RequirePlanDeadline(seat);
                     if(!active) { controllerScratch.Begin(this); active=true; }
                     controllerScratch.Add(seat);
                 }

@@ -29,16 +29,6 @@ namespace Crossing
         public static bool Point(int x, int y) =>
             x >= RidgeLayout.MinX && x <= RidgeLayout.MaxX && y >= RidgeMap.LowestY && y <= RidgeLayout.MaxY;
 
-        // The host verifies the agreement and strips it before submitting Ready.
-        // A zero action tag alone is not a commitment. Local commands such as
-        // Build can be recorded even though they are not accepted on the link.
-        internal static bool ValidSubmission(Directive order) => order.Action switch
-        {
-            Maneuver.Commit => order.Same(new Directive(Maneuver.Commit,1)),
-            Maneuver.Concede => order.Same(new Directive(Maneuver.Concede)),
-            _ => order.Action<=RidgeStanding.Last && ValidExtension(order)
-        };
-
         // Bound both coordinates before any distance arithmetic. Reserved
         // fields on heartbeats, commits and administrative frames stay zero.
         public static bool ValidExtension(Directive d)
@@ -82,20 +72,23 @@ namespace Crossing
                 kind == Hull.Depot && construction == 0 && lab.Id > 0 && lab.Id <= RidgeAdvance.LastProject &&
                 lab.Left > 0 && lab.Left <= lab.Total && lab.Paid >= 0 && lab.PaidRare >= 0);
 
-        // The host determines solo mode from its launch, never from a
-        // client field. Duel still checks ownership, visibility and cost.
-        public static bool RidgeFrame(Directive order, bool solo)
+        // Structural grammar for local submissions and accepted history rows.
+        // A replay can seek past an order. Its shape must stand on its own
+        // without consulting the actors, grants or rules of a later position.
+        internal static bool ValidSubmission(Directive order)
         {
-            if (!ValidSubmission(order)) return false;
+            if (!ValidExtension(order)) return false;
             var action = order.Action;
             int unit = order.Unit, x = order.X, y = order.Y;
             return action switch
             {
-                Maneuver.Concede => true,
-                Maneuver.ClearSite when (order.Flags&OrderFlags.Exact)!=0 => RidgeFelling.LaneFrame(order),
+                Maneuver.Commit => unit == 1 && x == 0 && y == 0,
+                Maneuver.Concede => unit == 0 && x == 0 && y == 0,
+                Maneuver.Build => unit > 0 && (uint)x < RidgeLayout.PadCount && y == (int)RidgeLayout.Structure(x),
+                Maneuver.ClearSite when (order.Flags&OrderFlags.Exact)!=0 => true, // LaneFrame checked above.
                 Maneuver.March or Maneuver.Rally => unit > 0 && Point(x,y),
                 Maneuver.FoundHome when unit>0 =>
-                    order.Flags==OrderFlags.Exact && order.Heading==0 && Point(x,y),
+                    order.Flags==OrderFlags.Exact && Point(x,y),
                 Maneuver.Stance or Maneuver.Duty or Maneuver.Maintain or Maneuver.RallyNode or Maneuver.Reserve
                     or Maneuver.Grid or Maneuver.Shelter or Maneuver.HoldPost or Maneuver.Evacuate or Maneuver.Recover or Maneuver.CancelJob or Maneuver.Breach or Maneuver.Engineer or Maneuver.Escort
                     or Maneuver.Face or Maneuver.Signal or Maneuver.Resupply or Maneuver.ClearSite or Maneuver.Found or Maneuver.SiteBridge
@@ -109,16 +102,30 @@ namespace Crossing
                 Maneuver.CancelResearch => unit>0 && x==0 && y==0,
                 Maneuver.Train => unit > 0 && (uint)x <= (int)RidgeDesigns.Last &&
                     RidgeStanding.Recruit((Hull)x) &&
-                    (y == 0 || (x == (int)Hull.Worker && y > 0)),
+                    (y == 0 || (x == (int)Hull.Worker && y > 0)) &&
+                    ((order.Flags & OrderFlags.Exact) == 0 || RidgeDesigns.Landmark((Hull)x)),
                 Maneuver.Stop => unit > 0 && x == 0 && y == 0,
-                Maneuver.TuneActor => solo && unit>0 && RidgeScope.Supported(RidgeScope.Index(x)) && y>=0,
-                Maneuver.TuneFuture => solo && RidgeScope.Renewable(unit) && y>=0,
-                Maneuver.Tune => solo && (uint)unit < RidgeConfig.Count && y >= 0,
-                Maneuver.Pause => solo && (uint)unit <= 1 && x == 0 && y == 0,
-                Maneuver.Step => solo && unit == 0 && x == 0 && y == 0,
+                Maneuver.TuneActor => unit>0 && y>=0 && RidgeScope.Supported(RidgeScope.Index(x)) &&
+                    RidgeConfig.Setting(RidgeScope.Index(x)).Accepts(RidgeScope.Value(x)),
+                Maneuver.TuneFuture => y>=0 && RidgeScope.Renewable(unit) && RidgeConfig.Setting(unit).Accepts(x),
+                Maneuver.Tune => y>=0 && (uint)unit < RidgeConfig.Count && RidgeConfig.Setting(unit).Accepts(x),
+                Maneuver.Pause => (uint)unit <= 1 && x == 0 && y == 0,
+                Maneuver.Step => unit == 0 && x == 0 && y == 0,
                 _ => false
             };
         }
+
+        // Fixed-pad Build is local. The host verifies Ready against the offered
+        // survey and revision before submitting the normalized Commit. Only the
+        // host launch can admit administrative frames on this link.
+        public static bool RidgeFrame(Directive order, bool solo) =>
+            ValidSubmission(order) && (order.Action switch
+            {
+                Maneuver.Commit or Maneuver.Build => false,
+                Maneuver.FoundHome when order.Unit>0 => order.Heading==0,
+                Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Tune or Maneuver.Pause or Maneuver.Step => solo,
+                _ => true
+            });
 
         public static void Write(BinaryWriter writer, Directive d)
         {

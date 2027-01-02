@@ -304,6 +304,10 @@ namespace Crossing
         // the writer, even for an otherwise valid command or active step.
         internal void CheckClockExhaustion()
         {
+            var opening=SaveState();
+            RestoreState(opening).CheckStepDeadline();
+            RestoreState(opening).CheckOrderDeadline();
+            RestoreState(opening).CheckAdminDeadline();
             Tick=int.MaxValue;
             Operation=long.MaxValue;
             var before=SaveState();
@@ -314,6 +318,231 @@ namespace Crossing
             if(Tick!=int.MaxValue || Operation!=long.MaxValue || Phase!=RidgePhase.Idle ||
                 !SaveState().SequenceEqual(before))
                 throw new InvalidOperationException("Exhaustion changed authority.");
+        }
+
+        // Deliberate staging on a detached restore. Recorded observations
+        // are dated, so a fixture may jump forward but never back.
+        private void StageTick(int tick)
+        {
+            if(tick<Tick) throw new InvalidOperationException("Fixture moved an observed clock backwards.");
+            Tick=tick;
+        }
+
+        private void RefuseDeadline(Action attempt,string action)
+        {
+            var before=SaveState();
+            long revision=Revision,operation=Operation;
+            int tick=Tick,entered=0;
+            bool pending=StepPending;
+            Action<RidgePhase> watch=_=>entered++;
+            PhaseChanged+=watch;
+            try
+            {
+                try { attempt(); throw new InvalidOperationException("Accepted an unrepresentable deadline: "+action); }
+                catch(OverflowException) { }
+            }
+            finally { PhaseChanged-=watch; }
+            if(entered!=0 || Revision!=revision || Operation!=operation || Tick!=tick || StepPending!=pending ||
+                Phase!=RidgePhase.Idle || !SaveState().SequenceEqual(before) || View(0).Tick!=tick)
+                throw new InvalidOperationException("Refused deadline changed authority: "+action);
+        }
+
+        // A failing span stores the longest default wait. Its warning lands
+        // on the last Int32 tick at the last lawful step, never beyond it.
+        private void CheckStepDeadline()
+        {
+            int last=int.MaxValue-Config.CollapseTicks;
+            int span=Enumerable.Range(0,layout.SpanCount).First(i=>CurrentPassages.Open(i));
+            StageTick(last-1);
+            Paused=RidgeWillStep=true;
+            damageToSpan[span]=Config.SpanHP-1;
+            spanVolley[span]=1;
+            Step();
+            if(Tick!=last || StepPending || Phase!=RidgePhase.Idle || fallAt[span]!=int.MaxValue)
+                throw new InvalidOperationException("Lost the last lawful step deadline.");
+
+            RidgeWillStep=true;
+            RefuseDeadline(Step,"paused step");
+            var saved=SaveState();
+            var restored=RestoreState(saved);
+            if(restored.Tick!=last || !restored.Paused || !restored.StepPending ||
+                restored.fallAt[span]!=int.MaxValue || !restored.SaveState().SequenceEqual(saved))
+                throw new InvalidOperationException("Late clock did not survive restore.");
+            restored.RefuseDeadline(restored.Step,"restored paused step");
+            restored.Paused=restored.RidgeWillStep=false;
+            restored.RefuseDeadline(restored.Step,"running step");
+
+            // With the shortest warning, evacuation notices become the
+            // longest wait. Admission must follow the live setting.
+            int field=RidgeConfig.IndexOf("collapseTicks");
+            if(!restored.Config.TrySet(field,RidgeConfig.Setting(field).Min,out var brief))
+                throw new InvalidOperationException("Cannot shorten the collapse warning.");
+            restored.Config=brief;
+            restored.StageTick(int.MaxValue-RidgeShelter.EvacuationTicks-1);
+            restored.Step();
+            if(restored.Tick!=int.MaxValue-RidgeShelter.EvacuationTicks)
+                throw new InvalidOperationException("Refused a lawful step under a shorter warning.");
+            restored.RefuseDeadline(restored.Step,"evacuation notice");
+        }
+
+        // A loaded worker's delivery stores a full second from the command.
+        private void CheckOrderDeadline()
+        {
+            int last=int.MaxValue-Rate;
+            var refused=RestoreState(SaveState());
+            var worker=units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
+            int node=Enumerable.Range(0,layout.DrySites).First(n=>n!=worker.NodeId && SupplyKnown(0,n,worker));
+            var gather=new Directive(Maneuver.Gather,worker.Id,node);
+            refused.StageTick(last+1);
+            refused.RefuseDeadline(()=>refused.Apply(0,gather),"gather");
+            var late=RestoreState(refused.SaveState());
+            late.RefuseDeadline(()=>late.Apply(0,gather),"restored gather");
+            // Conceding stores no deadline, so the last tick can still end.
+            late.StageTick(int.MaxValue);
+            if(!late.Apply(0,new Directive(Maneuver.Concede)) || late.InPlay(0))
+                throw new InvalidOperationException("Refused a concession without a deadline.");
+
+            StageTick(last);
+            worker.Cargo=1;
+            long operation=Operation;
+            if(!Apply(0,gather) || Operation!=operation+1 || Tick!=last || worker.ServiceAt!=int.MaxValue)
+                throw new InvalidOperationException("Lost the last lawful order deadline.");
+        }
+
+        // Solo controls on a detached copy. Never queue a step that cannot
+        // run, but keep deadline-free controls on the final tick.
+        private void CheckAdminDeadline()
+        {
+            int last=int.MaxValue-Config.CollapseTicks;
+            var step=new Directive(Maneuver.Step);
+            var human=RestoreState(SaveState());
+            Solo=true;
+            StageTick(last-1);
+            if(!Apply(0,new Directive(Maneuver.Pause,1)) || !Apply(0,step) || !StepPending)
+                throw new InvalidOperationException("Refused the last lawful paused step.");
+            Step();
+            if(Tick!=last || StepPending) throw new InvalidOperationException("Lost the last paused step.");
+            RefuseDeadline(()=>Apply(0,step),"step request");
+            StageTick(int.MaxValue);
+            if(!Apply(0,new Directive(Maneuver.Pause)) || Paused ||
+                !Apply(0,new Directive(Maneuver.Tune,RidgeConfig.IndexOf("fog"),0,ConfigRevision)) || Config.Fog)
+                throw new InvalidOperationException("Refused a final control without a deadline.");
+            // Due tick, but a human roster has no controller to refuse.
+            human.Solo=true;
+            human.StageTick(int.MaxValue-6);
+            if(!human.Config.AIDue(human.Tick)) throw new InvalidOperationException("Expected a due planning tick.");
+            var before=human.SaveState();
+            human.ThinkControllers();
+            if(!human.SaveState().SequenceEqual(before)) throw new InvalidOperationException("Planned for a human seat.");
+        }
+
+        // The last due tick that leaves room for a wait, from the published
+        // cadence of 1+n*every. This never consults the production guard.
+        private static int LastDue(int wait,int every)
+        {
+            int tick=int.MaxValue-wait;
+            return tick-(tick-1)%every;
+        }
+
+        // Every staged tick starts from its own restore of one saved match.
+        internal static void CheckControllerDeadline(byte[] ready)
+        {
+            var original=(byte[])ready.Clone();
+            // Source defaults, before any match configuration is compiled.
+            int plan=RidgeConfig.Setting(RidgeConfig.IndexOf("thinkTicks")).Initial;
+            int reaction=RidgeConfig.Setting(RidgeConfig.IndexOf("reactionTicks")).Step;
+            int wait=new[]{Hull.Depot,Hull.Clinic,Hull.Hall,Hull.Substation,Hull.Radiator,Hull.Workshop,Hull.Crane}
+                .Max(kind=>RidgeEconomy.Duration(kind));
+            int fits=LastDue(wait,plan),refused=fits+plan;
+            int patrolFits=LastDue(Rate,reaction),patrolRefused=patrolFits+reaction;
+            // Independent boundary facts, counted back from Int32's end.
+            if(plan!=60 || reaction!=15 || wait!=390 || fits!=int.MaxValue-426 || refused!=int.MaxValue-366 ||
+                patrolFits!=int.MaxValue-36 || patrolRefused!=int.MaxValue-21)
+                throw new InvalidOperationException(
+                    $"Controller boundary moved: plan {plan}, reaction {reaction}, wait {wait}.");
+
+            Duel Stage(int tick)
+            {
+                var game=RestoreState(ready);
+                if(game.Tick!=0 || !game.AllActiveSeatsReady || Array.Exists(game.opponents,o=>o!=null))
+                    throw new InvalidOperationException("Expected an unplanned ready match.");
+                game.StageTick(tick);
+                return game;
+            }
+            void Plans(Duel game,Action decide,string action)
+            {
+                int tick=game.Tick;
+                long operation=game.Operation;
+                decide();
+                if(game.Phase!=RidgePhase.Idle || game.Tick!=tick || game.Operation==operation ||
+                    !Array.Exists(game.opponents,o=>o!=null))
+                    throw new InvalidOperationException("Lost the last lawful "+action);
+                var saved=game.SaveState();
+                if(!RestoreState(saved).SaveState().SequenceEqual(saved))
+                    throw new InvalidOperationException("Late plan did not survive restore.");
+                game.Step();
+                if(game.Tick!=tick+1 || game.Phase!=RidgePhase.Idle)
+                    throw new InvalidOperationException("Late plan blocked its step.");
+            }
+            foreach(bool batch in new[]{true,false})
+            {
+                Action Decide(Duel game) => batch ? ()=>game.ThinkControllers() : ()=>game.Think(0);
+                string action=batch ? "controller batch" : "single controller";
+                var late=Stage(refused);
+                late.RefuseDeadline(Decide(late),action);
+                if(Array.Exists(late.opponents,o=>o!=null))
+                    throw new InvalidOperationException("Refused plan kept controller memory.");
+                // The same match is intact. Halve its build times in place,
+                // so its plan fits at this tick without moving the clock.
+                if(!late.Config.TrySet(RidgeConfig.IndexOf("buildPercent"),50,out var brisk))
+                    throw new InvalidOperationException("Cannot shorten building times.");
+                late.Config=brisk;
+                Plans(late,Decide(late),"shortened "+action);
+
+                // One tick later nothing is due, so nothing is refused.
+                var idle=Stage(refused+1);
+                var before=idle.SaveState();
+                Decide(idle)();
+                if(!idle.SaveState().SequenceEqual(before))
+                    throw new InvalidOperationException("An idle controller changed state.");
+
+                var last=Stage(fits);
+                Plans(last,Decide(last),action);
+            }
+
+            Duel Patrol(int tick)
+            {
+                var game=Stage(tick);
+                if(!game.Config.TrySet(RidgeConfig.IndexOf("reactionTicks"),reaction,out var quick))
+                    throw new InvalidOperationException("Cannot separate patrol checks.");
+                game.Config=quick;
+                if(!quick.PatrolDue(tick) || quick.PlanDue(tick))
+                    throw new InvalidOperationException("Expected a patrol check without a plan.");
+                return game;
+            }
+            var blocked=Patrol(patrolRefused);
+            blocked.RefuseDeadline(()=>blocked.ThinkControllers(),"patrol check");
+            var patrol=Patrol(patrolFits);
+            patrol.ThinkControllers();
+            if(patrol.Phase!=RidgePhase.Idle || patrol.opponents[0]==null)
+                throw new InvalidOperationException("Refused a patrol check that fits.");
+
+            // The host would plan first, so a step whose own deadline fits
+            // must still not be queued ahead of an impossible plan.
+            var step=new Directive(Maneuver.Step);
+            var held=Stage(refused);
+            held.Solo=held.Paused=true;
+            held.RefuseDeadline(()=>held.Apply(0,step),"step before a due plan");
+            var solo=Stage(fits);
+            solo.Solo=solo.Paused=true;
+            if(!solo.Apply(0,step) || !solo.StepPending)
+                throw new InvalidOperationException("Refused a paused step that fits its plan.");
+            solo.ThinkControllers();
+            solo.Step();
+            if(solo.Tick!=fits+1 || solo.StepPending || solo.Phase!=RidgePhase.Idle)
+                throw new InvalidOperationException("A queued host step was not consumed.");
+            if(!ready.SequenceEqual(original))
+                throw new InvalidOperationException("A controller case changed the ready snapshot.");
         }
 
         internal void WriteInvalidCommitment(int seat,int value)
@@ -397,6 +626,10 @@ namespace Crossing
                 BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).AllActiveSeatsReady,
                 "Legal commitment did not survive both formats");
             Duel.RestoreState(ready).CheckClockExhaustion();
+            var computers=MatchFixtures.Create(3,computers:true);
+            computers.ThinkControllers();
+            Require(computers.AllActiveSeatsReady,"Controllers did not commit.");
+            Duel.CheckControllerDeadline(computers.SaveState());
             Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
             Console.WriteLine($"PASS binary deployment commitments, independent checkpoint and {NetworkChecks.WireLabel} refusals");
         }

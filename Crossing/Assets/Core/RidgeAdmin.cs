@@ -102,16 +102,15 @@ namespace Crossing
         private bool RidgeAdmin(int seat, Directive order)
         {
             if (!Solo || seat != 0 || !AllActiveSeatsReady || Tick == 0 || RidgeWillStep ||
-                DirectiveCodec.Extended(order)) return false;
+                !DirectiveCodec.ValidSubmission(order)) return false;
             switch (order.Action)
             {
                 case Maneuver.Pause:
-                    if ((uint)order.Unit > 1 || order.X != 0 || order.Y != 0) return false;
                     Paused = order.Unit == 1;
                     return true;
 
                 case Maneuver.Step:
-                    if (!Paused || order.Unit != 0 || order.X != 0 || order.Y != 0) return false;
+                    if (!Paused) return false;
                     RidgeWillStep = true;
                     return true;
 
@@ -122,7 +121,7 @@ namespace Crossing
                 case Maneuver.Tune:
                     int index = order.Unit;
                     if (order.Y != ConfigRevision || ConfigRevision == int.MaxValue ||
-                        (uint)index >= RidgeConfig.Count || !RidgeConfig.Setting(index).Live ||
+                        !RidgeConfig.Setting(index).Live ||
                         order.X > RidgeConfig.Setting(index).AtScale(Scale.Profile).Max ||
                         !Config.TrySet(index, order.X, out var next) ||
                         !RidgeCapacity.Admits(SeatCount,next,Scale.Profile) ||

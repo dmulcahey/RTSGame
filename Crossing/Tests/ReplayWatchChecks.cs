@@ -186,6 +186,38 @@ namespace Crossing
                     mark.HasState==(i%snapshotEvery==0);
             });
 
+        private static void LocalCommandHistory(RecordedMatch opening)
+        {
+            // Continue the real four-seat Ready history on its own mutable world.
+            var local=opening.Fork(opening.EndTick);
+            using var journal=local.Continue(opening);
+            var hand=Own(local,0,Hull.Worker);
+            var p=LotPoint(local,0,hand.Id,Hull.Tower,0);
+            var place=new Directive(Maneuver.PlaceTower,hand.Id,p.X,p.Y);
+            var malformed=new Directive(Maneuver.March,0,hand.X,hand.Y);
+            var row=new PlanRow { Revision=local.ConfigRevision };
+            row.Orders.Add(place);
+            using var plan=new BinaryReader(new MemoryStream(PlanRow.Encode(new[]{row}),false));
+            var pause=new Directive(Maneuver.Pause,1);
+            Require(PlanRow.Read(plan).Single().Orders.Single().Same(place) &&
+                !PlanRow.Valid(malformed) && !PlanRow.Valid(Ready) && !PlanRow.Valid(pause) &&
+                DirectiveCodec.RidgeFrame(pause,true) && !DirectiveCodec.RidgeFrame(pause,false),
+                "Plan or host admission changed an order's audience");
+            int stock=local.View(0).Stock;
+            Require(local.Apply(0,place) && !local.Apply(0,malformed),"Unexpected local order decisions");
+            var read=RecordedMatch.Decode(journal.Capture().Encode(),opening.Scale);
+            var paid=read.Input(opening.InputCount);
+            var refused=read.Input(opening.InputCount+1);
+            Require(read.Input(0).Accepted && read.Input(0).Order.Same(Ready) &&
+                paid.Accepted && paid.Order.Same(place) && !refused.Accepted && refused.Order.Same(malformed),
+                "Commit, paid order or refused payload changed in the recording");
+            read.Verify();
+            var restored=read.Fork(read.EndTick);
+            Require(restored.View(0).Stock==stock-local.Config.Price(Hull.Tower) &&
+                Actor(restored,0,hand.Id).Placement && restored.SaveState().SequenceEqual(local.SaveState()),
+                "Restored local construction lost its worker, payment or exact state");
+        }
+
         private static void TimelineCursorChecks()
         {
             static bool Reject(Action attempt)
@@ -235,13 +267,29 @@ namespace Crossing
                 var restart=RecordedMatch.Decode(archive,pair.Scale);
                 Scenario.VerifyHistory(restart,null,terrain);
 
+                LocalCommandHistory(captured);
                 // A seek can skip the accepted order before this checkpoint.
                 // Re-encode a separate copy with an intact envelope for each bad command.
                 var altered=RecordedMatch.Decode(archive,pair.Scale);
                 var issued=altered.Input(opening.Applied);
+
+                // Codec-only control. The fixed-pad local Build is representable
+                // but cannot execute on this free-placement map or travel on the link.
+                int pad=RidgeLayout.Yard(0),worker=Own(game,0,Hull.Worker).Id;
+                var build=new Directive(Maneuver.Build,worker,pad,(int)Hull.Depot);
+                altered.Inputs.SetForTest(opening.Applied,new MatchInput(issued.Tick,0,build,issued.Origin,true));
+                var fixedRow=RecordedMatch.Decode(altered.Encode(),pair.Scale).Input(opening.Applied);
+                Require(fixedRow.Accepted && fixedRow.Order.Same(build) && !DirectiveCodec.RidgeFrame(build,false),
+                    "Local fixed-pad Build was lost or admitted on the wire");
                 var unknown=new Directive((Maneuver)byte.MaxValue);
                 foreach(var order in new[]{unknown,default(Directive),new Directive(Maneuver.Commit,1,1),
-                    new Directive(Maneuver.Concede,1),new Directive(Maneuver.Concede,heading:1)})
+                    new Directive(Maneuver.Concede,1),new Directive(Maneuver.Concede,heading:1),
+                    new Directive(Maneuver.March,0),new Directive(Maneuver.Pause,2),
+                    new Directive(Maneuver.Tune,RidgeConfig.FogIndex,int.MaxValue),
+                    new Directive(Maneuver.Reserve,worker),new Directive(Maneuver.Gather,worker,-1),
+                    new Directive(Maneuver.Build,worker,RidgeLayout.PadCount,(int)Hull.Depot),
+                    new Directive(Maneuver.Build,worker,pad,(int)Hull.Tower),
+                    new Directive(Maneuver.Train,worker,int.MaxValue),new Directive(Maneuver.Stop,worker,1)})
                 {
                     altered.Inputs.SetForTest(opening.Applied,new MatchInput(issued.Tick,issued.Seat,order,issued.Origin,true));
                     var malformed=altered.Encode();

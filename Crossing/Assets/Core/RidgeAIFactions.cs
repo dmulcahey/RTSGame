@@ -14,6 +14,20 @@ namespace Crossing
             // Reconsider the site after another facility could have opened.
             private readonly Dictionary<Hull,int> reconsider=new();
 
+            // Industry and depots are the only roles sent to Facility.
+            private static (Hull Plant,Hull Service,Hull Support) IndustryRoles(Side side) =>
+                side==Side.Custodians ? (Hull.Clinic,Hull.Hall,Hull.Substation) :
+                    (Hull.Radiator,Hull.Workshop,Hull.Crane);
+
+            // The longest wait one plan can store: a refused lookout or a
+            // facility that found no usable lot.
+            internal static int DeferralReach(RidgeConfig rules,Side side)
+            {
+                var (plant,service,support)=IndustryRoles(side);
+                return Math.Max(Math.Max(rules.ThinkTicks,rules.Duration(Hull.Depot)),
+                    Math.Max(rules.Duration(plant),Math.Max(rules.Duration(service),rules.Duration(support))));
+            }
+
             private sealed partial class SupplyMap
             {
                 private readonly Dictionary<Hull,int> reconsider;
@@ -32,13 +46,11 @@ namespace Crossing
                         view.Rare>=view.Config.RareCost(kind) && RidgeDesigns.Need(view,kind).Length==0;
 
                     bool civic=view.Own==Side.Custodians;
+                    var (plant,service,support)=IndustryRoles(view.Own);
                     sponsor=Rear;
-                    var plant=civic ? Hull.Clinic : Hull.Radiator;
                     if (Want(plant)) return plant;
-                    var service=civic ? Hull.Hall : Hull.Workshop;
                     if (Want(service)) return service;
 
-                    var support=civic ? Hull.Substation : Hull.Crane;
                     if (!Want(support,RidgeDesigns.LandmarkProducers) || raid) return null;
                     var yard=ours.FirstOrDefault(c=>c.Kind==service && c.BuildTicks==0);
                     if (yard==null)

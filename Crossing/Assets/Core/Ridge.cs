@@ -1758,11 +1758,15 @@ namespace Crossing
             }
         }
 
+        // Spread retries by actor. Step admission reads the longest wait.
+        private const int RetrySpread=11, LongestRetry=Rate+RetrySpread-1;
+        private static int RetryDelay(Unit u) => Rate+u.Id%RetrySpread;
+
         private bool GiveWayToDelivery(Unit worker,Unit carrier)
         {
             if(searches==0 || worker.Retry>Tick || !YieldToDelivery(worker,carrier,immediate:true)) return false;
             searches--;
-            worker.Retry=Tick+Rate+worker.Id%11;
+            worker.Retry=Tick+RetryDelay(worker);
             worker.Turn=worker.AvoidId=0;
             RouteResult(worker,RidgeRouteSignal.RetryPlanned,true);
             return true;
@@ -1773,7 +1777,7 @@ namespace Crossing
             if (u.Retry > Tick) return false;
             if (searches == 0) return RouteResult(u,RidgeRouteSignal.RetryDeferred,false);
             searches--;
-            int delay=Rate+u.Id%11;
+            int delay=RetryDelay(u);
             int previous=u.Retry-delay;
             u.Retry=Tick+delay;
             if (trappedBy!=null && YieldToDelivery(u,trappedBy))

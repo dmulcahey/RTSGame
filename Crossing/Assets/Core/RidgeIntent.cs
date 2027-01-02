@@ -87,7 +87,7 @@ namespace Crossing
             // unavailable commands disclose no additional detail.
             if (!DirectiveCodec.ValidSubmission(order))
             {
-                if (DirectiveCodec.Extended(order)) return decision.Refuse(RidgeReason.InvalidOrder);
+                if (!DirectiveCodec.ValidExtension(order)) return decision.Refuse(RidgeReason.InvalidOrder);
                 return false;
             }
             var flags = order.Flags;

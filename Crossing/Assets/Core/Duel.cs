@@ -691,6 +691,8 @@ namespace Crossing
             // Operation is the local dependency generation for accepted orders.
             // Refuse exhaustion before entering a writer or changing the journal.
             long nextOperation=checked(Operation+1);
+            // A settled match refuses orders by itself.
+            if(Winner<0) _=checked(Tick+AdmissionReach(order.Action));
             BeginTurn(origin==InputOrigin.Controller);
             try
             {
@@ -783,6 +785,25 @@ namespace Crossing
             return dx * dx + dy * dy;
         }
 
+        // The furthest tick a command can store: harvest, delivery and escort
+        // waits are at most one second, and a turning ferry waits for its gate.
+        private static int OrderReach => Math.Max(Rate,RidgeGangway.OpenTicks);
+
+        // A step also stores traffic retries, evacuation notices, collapse
+        // warnings and firing exposure. The last two are live settings.
+        private int StepReach => Math.Max(Math.Max(OrderReach,LongestRetry),Math.Max(RidgeShelter.EvacuationTicks,
+            Math.Max(Config.CollapseTicks,Config.ShotRevealTicks)));
+
+        // Concession, pause and live tuning store no deadline. A paused step
+        // must fit its tick and any plan due first, or it could never run.
+        private int AdmissionReach(Maneuver action) => action switch
+        {
+            Maneuver.Concede or Maneuver.Pause or
+                Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture => 0,
+            Maneuver.Step => Paused ? PausedStepReach() : 0,
+            _ => OrderReach
+        };
+
         public void Step()
         {
 #if CROSSING_CHECKS
@@ -793,6 +814,7 @@ namespace Crossing
             int before=Tick;
             int next=Winner<0 && AllActiveSeatsReady && (!Paused || StepPending)
                 ? checked(before+1) : before;
+            if(next!=before) _=checked(next+StepReach);
             BeginTurn();
             try
             {
@@ -856,7 +878,9 @@ namespace Crossing
                 if (plans[seat] == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
                 return;
             }
-            if (Config.AIDue(Tick)) RidgeThink(ControllerView(seat));
+            if (!Config.AIDue(Tick)) return;
+            RequirePlanDeadline(seat);
+            RidgeThink(ControllerView(seat));
         }
     }
 }
