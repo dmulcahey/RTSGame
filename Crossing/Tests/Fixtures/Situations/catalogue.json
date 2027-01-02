@@ -114,6 +114,12 @@
       "field-project-0",
       "field-project-1"
     ],
+    "DUEL_MANAGED.GuardScreen": [
+      "run-screen-0-hold",
+      "run-screen-0-armedonly",
+      "run-screen-1-hold",
+      "run-screen-1-armedonly"
+    ],
     "DUEL_MANAGED.RetakeChecks.RECOVERY_FIRST": [
       "retake-recovery-0"
     ],
@@ -431,7 +437,11 @@
       "training-checks-arm-1",
       "unattended-muster",
       "construction-muster-arm-0",
-      "construction-muster-arm-1"
+      "construction-muster-arm-1",
+      "run-screen-0-hold",
+      "run-screen-0-armedonly",
+      "run-screen-1-hold",
+      "run-screen-1-armedonly"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -475,6 +485,12 @@
     "RIDGE_MANAGED.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_MANAGED.DuelChecks.GuardScreen": [
+      "run-screen-0-hold",
+      "run-screen-0-armedonly",
+      "run-screen-1-hold",
+      "run-screen-1-armedonly"
     ],
     "RIDGE_MANAGED.DuelChecks.ReachChecks": [
       "live-opening-0-far",
@@ -974,6 +990,12 @@
     "RIDGE_SCENARIOS.DuelChecks.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.GuardScreen": [
+      "run-screen-0-hold",
+      "run-screen-0-armedonly",
+      "run-screen-1-hold",
+      "run-screen-1-armedonly"
     ],
     "RIDGE_SCENARIOS.DuelChecks.RidgeProduction": [
       "ridge-production"

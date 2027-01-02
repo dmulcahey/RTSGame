@@ -802,6 +802,14 @@ namespace Crossing
                     "After original common opening factory; before next original test operation", assertionTrace:true));
                 recipes.Add("tactical-walking-crest-1", DefineTimeline<global::Crossing.DuelChecks.WalkingCrestOutputs>("tactical-walking-crest-1",
                     "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-0-hold", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-0-hold",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-0-armedonly", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-0-armedonly",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-1-hold", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-1-hold",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("run-screen-1-armedonly", DefineTimeline<global::Crossing.DuelChecks.RunScreenOutputs>("run-screen-1-armedonly",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 
