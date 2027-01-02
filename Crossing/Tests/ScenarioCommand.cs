@@ -30,6 +30,7 @@ namespace Crossing
                   replay MATCH --work-from T --seat ID [--at T] [--applied N | --inputs N] [--sample-forks N]
                   replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
                          [--at T] [--applied N | --inputs N] [--from T] [--from-applied N]
+                  replay MATCH --explain-travel ACTOR [--at T] [--applied N | --inputs N]
                   fork MATCH --at T --output FILE [--applied N | --inputs N] [--ticks N] [--ai recorded|none|all|ID[,ID...]|west|east|both] [--end-applied N]
                   run CASE MATCH [--baseline PRIOR] [--output ROOT]
                   regress BUNDLE [--output ROOT] [--allow-native 1]
@@ -78,6 +79,7 @@ Work digests and optional per-thread allocation samples are private checks, neve
 The default is the first change in the last second. Null means no reportable change.
 Fields include X, Y, Health, Heading and owner-only State, Jamming, RallyX, RallyY,
 TargetX, TargetY, Queued and QueueTicks. A preceding order alone does not establish a cause.
+--explain-travel inspects ACTOR's route, service access and bounded witness at the replay cursor.
 Keep run output private. Check required synthetic test inputs before staging. Exports require new files. Each regression gets a new folder.";
 
         private sealed class Arguments
@@ -509,6 +511,11 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                             var result = RestoreArchive(bytes, source, () =>
                                 ReplayCause.Query(source, seat, actor, field, change, from, start, at, stop, within));
                             Console.Write(Json(new { seat, actor, field, change, at, result }));
+                            break;
+                        }
+                        if (command == "replay" && a.Flag("explain-travel") is string explainFlag)
+                        {
+                            Console.Write(Json(ExplainTravel(bytes, source, terrain, explainFlag, a)));
                             break;
                         }
                         string? script = command == "replay" ? a.Flag("case") : null;
@@ -986,5 +993,632 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             }
             return ids.ToArray();
         }
+
+        internal static Duel.TravelExplanation ExplainTravel(params string[] args) =>
+            ExplainTravel(args, null);
+
+        internal static Duel.TravelExplanation ExplainTravel(string[] args, PreparedReplay? preparedReplay)
+        {
+            var a = new Arguments(args);
+            if (a.Word() != "replay") throw new ArgumentException("Expected replay --explain-travel.");
+            string file = a.Word();
+            string explainFlag = a.Flag("explain-travel") ?? throw new ArgumentException("Missing --explain-travel");
+            byte[] bytes = Read(file);
+            var terrain = preparedReplay?.For(file, bytes);
+            return ExplainTravel(bytes, OpenArchive(bytes, verify: false, openingTerrain: terrain), terrain, explainFlag, a);
+        }
+
+        private static Duel.TravelExplanation ExplainTravel(
+            byte[] bytes, RecordedMatch source, RidgeMap? terrain, string explainFlag, Arguments a)
+        {
+            if (!int.TryParse(explainFlag, NumberStyles.None, CultureInfo.InvariantCulture, out int explainActor) ||
+                explainActor <= 0)
+                throw new ArgumentException("Invalid --explain-travel");
+            int tick = a.Number("at", source.EndTick);
+            if (tick < 0) throw new ArgumentException("Select a replay tick with --at.");
+            var (first, applied, last) = Position(source, tick, a.Number("applied", -1), a.Number("inputs", -1));
+            a.End();
+            return RestoreArchive(bytes, source, () =>
+            {
+                var cursor = source.Timeline.Open(source.Timeline.At(tick, applied), terrain);
+                return cursor.VerifiedGame.ExplainTravel(tick, first, applied, last, cursor.RestoredTick, explainActor);
+            });
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        internal sealed record TravelCursor(
+            int Tick, int First, int Applied, int Last, int Inputs, int RestoredTick, string Rules);
+
+        internal sealed record ServiceGoalStatus(
+            string Kind, bool Legal, string Reason, int NodeId, bool KnownSeam, int ReportedOre,
+            int ReceiverId, int OpenPickups, int OpenDeliveries);
+
+        internal sealed record ParticipantTravel(
+            int Seat, int ActorId, string Kind, int[] Position, int[] Target,
+            string State, string Standby, bool RouteHeld,
+            ServiceGoalStatus Service,
+            string DirectPassage, string PreviewResolution, bool GeometricRoutable,
+            string Blocker, int BlockerId, int MinClearanceMm);
+
+        internal sealed record PhysicalTravel(
+            int[] MapPosition, bool SubMmOffset, string State, string Standby,
+            bool Returning, bool RouteHeld, int Stalled, int AvoidId, int ReceiverId, int Slot,
+            int NodeId, bool DepositActive, int AuthoritativeOre,
+            bool ServicePhysicallyLegal, string ServiceReason,
+            string DirectPassage, bool SupportsTravel, bool CommittedPathClear,
+            string Blocker, int BlockerId, bool? BlockerDisclosedToSeat,
+            int RequiredGapMm, int MinClearanceMm, int[][] CommittedPath);
+
+        internal sealed record TravelWitness(
+            string Status, bool Unknown, string Reason, int ReceiverId, string Face, int Slot,
+            int[]? Goal, int Turns, int MinClearanceMm, int[][] Waypoints);
+
+        internal sealed record TravelExplanation(
+            TravelCursor Cursor, string BeforeStateHash, string AfterStateHash,
+            ParticipantTravel Participant, PhysicalTravel Physical, TravelWitness Witness);
+
+        private readonly struct ObstacleBody
+        {
+            internal readonly int Id, MapX, MapY, Heading;
+            internal readonly Hull Kind;
+            internal readonly double X, Y;
+            internal readonly bool Disclosed;
+            internal readonly RidgeSite Footprint;
+            internal ObstacleBody(int id, Hull kind, double x, double y, int mapX, int mapY, int heading, bool disclosed, RidgeSite footprint)
+            {
+                Id = id; Kind = kind; X = x; Y = y; MapX = mapX; MapY = mapY;
+                Heading = heading; Disclosed = disclosed; Footprint = footprint;
+            }
+        }
+
+        private readonly struct SweepCheck
+        {
+            internal readonly bool Ok, Supports;
+            internal readonly string Blocker;
+            internal readonly int BlockerId, RequiredGap, MinClearance;
+            internal readonly bool? Disclosed;
+            internal SweepCheck(bool ok, bool supports, string blocker, int blockerId, bool? disclosed, int requiredGap, int minClearance)
+            {
+                Ok = ok; Supports = supports; Blocker = blocker; BlockerId = blockerId;
+                Disclosed = disclosed; RequiredGap = requiredGap; MinClearance = minClearance;
+            }
+        }
+
+        internal TravelExplanation ExplainTravel(
+            int tick, int first, int applied, int last, int restoredTick, int actorId)
+        {
+            string beforeStateHash = Hash(SaveState());
+
+            Unit? actor = actorId > 0 ? Find(actorId) : null;
+            if (actor == null || actor.Health <= 0 || !RidgeConvoy.LandMobile(actor.Kind) || !IsParticipantSeat(actor.Seat))
+                throw new ArgumentException("Select a live land-mobile participant actor at this replay cursor.", nameof(actorId));
+
+            int seat = actor.Seat;
+            DuelView view = View(seat);
+            Contact me = new RuleQuery(view).Contact(actor.Id)
+                ?? throw new InvalidOperationException("Owner view omitted its live mobile actor.");
+
+            var participant = BuildParticipantTravel(view, me, out var disclosedObstacles, out var serviceCandidates);
+            var physicalObstacles = BuildPhysicalObstacles(actor, seat, view);
+
+            var rawOrdered = OrderedNorth(actor.Id);
+            if (rawOrdered.Length == 0 && actor.Path != null && actor.Path.Count > 0)
+                rawOrdered = actor.Path.ToArray();
+            var committed = NormalizeTravelSteps(actor.X, actor.Y, rawOrdered);
+            (int X, int Y) physGoal = committed.Length > 0 ? committed[^1]
+                : (actor.Returning && layout.FreePlacement && actor.Receiver > 0 && (actor.DeliveryX != 0 || actor.DeliveryY != 0))
+                    ? (actor.DeliveryX, actor.DeliveryY)
+                    : (actor.TargetX, actor.TargetY);
+
+            int physNode = actor.NodeId >= 0 ? actor.NodeId : actor.LoadNode;
+            bool hasPhysNode = (uint)physNode < (uint)layout.DrySites;
+            bool depositActive = hasPhysNode && layout.Active(Config, physNode);
+            int authOre = hasPhysNode ? remaining[physNode] : -1;
+
+            bool activeReady = AllActiveSeatsReady && Winner < 0 && InPlay(seat) &&
+                actor.BuildTicks == 0 && actor.Speed > 0 && actor.Detail.Mode == FieldOp.None;
+            int baseGap = Scale.Gap(actor.Kind, Hull.Worker);
+            SweepCheck physSweep;
+            if (!activeReady)
+            {
+                physSweep = new SweepCheck(false, false, "actor-or-seat-inactive", -1, true, baseGap, 0);
+            }
+            else if ((actor.MapX, actor.MapY) != physGoal && committed.Length == 0)
+            {
+                physSweep = new SweepCheck(false, CurrentPassages.SupportsTravel(actor.Kind, actor.X, actor.Y, actor.X, actor.Y, TravelHeading(actor)),
+                    actor.RouteHeld ? "route-held" : "no-committed-path", -1, true, baseGap, 0);
+            }
+            else
+            {
+                physSweep = SweepPath(CurrentPassages, actor.Kind, actor.X, actor.Y, actor.MapX, actor.MapY,
+                    TravelHeading(actor), committed, physicalObstacles, hideUndisclosedIds: false);
+                if (physSweep.Ok && NeedsSafeTrip(actor, committed))
+                {
+                    physSweep = new SweepCheck(false, physSweep.Supports, "route-unsafe-or-unseen",
+                        -1, true, physSweep.RequiredGap, physSweep.MinClearance);
+                }
+            }
+
+            var (servicePhysLegal, servicePhysReason) = EvaluatePhysicalService(
+                actor, physGoal, physNode, hasPhysNode, depositActive, authOre);
+
+            string physPassage = CurrentPassages.CheckLandPassage(actor.Kind, actor.MapX, actor.MapY, physGoal.X, physGoal.Y).ToString();
+            var physical = new PhysicalTravel(
+                new[] { actor.MapX, actor.MapY }, actor.X != actor.MapX || actor.Y != actor.MapY,
+                actor.State.ToString(), actor.Standby.ToString(), actor.Returning, actor.RouteHeld,
+                actor.Stalled, actor.AvoidId, actor.Receiver, actor.Slot,
+                physNode, depositActive, authOre, servicePhysLegal, servicePhysReason,
+                physPassage, physSweep.Supports, physSweep.Ok,
+                physSweep.Blocker, physSweep.BlockerId, physSweep.Disclosed,
+                physSweep.RequiredGap, physSweep.MinClearance, ToWaypoints(committed));
+
+            var witness = BuildTravelWitness(actor, activeReady, view, me, participant, physSweep,
+                servicePhysLegal, physNode, hasPhysNode, depositActive, authOre,
+                committed, physGoal, disclosedObstacles, physicalObstacles, serviceCandidates);
+
+            string afterStateHash = Hash(SaveState());
+            if (beforeStateHash != afterStateHash)
+                throw new InvalidOperationException("Private travel inspection changed authoritative match state.");
+
+            return new TravelExplanation(
+                new TravelCursor(tick, first, applied, last, applied - first, restoredTick, Config.Digest),
+                beforeStateHash, afterStateHash, participant, physical, witness);
+        }
+
+        private static ParticipantTravel BuildParticipantTravel(
+            DuelView view, Contact me,
+            out List<ObstacleBody> disclosedObstacles,
+            out List<((int X, int Y) Point, int ReceiverId, string Face, int Slot)> serviceCandidates)
+        {
+            var query = new RuleQuery(view);
+            RidgeMap map = query.Layout;
+            disclosedObstacles = new List<ObstacleBody>();
+            foreach (var c in query.Visible)
+            {
+                if (c.Id == me.Id || c.Health <= 0 || RidgeStats.Marine(c.Kind) || view.ReportedContact(c.Id) == null)
+                    continue;
+                int cHeading = RidgeConvoy.Large(c.Kind) ? RidgeConvoy.TravelHeading(c) : c.Heading;
+                RidgeSite footprint = RidgeStats.Mobile(c.Kind) ? default : new RidgeSite(c);
+                disclosedObstacles.Add(new ObstacleBody(c.Id, c.Kind, c.X, c.Y, c.X, c.Y, cHeading, true, footprint));
+            }
+
+            serviceCandidates = new List<((int X, int Y) Point, int ReceiverId, string Face, int Slot)>();
+            int node = me.NodeId;
+            var harvest = new RidgeHarvestFacts(view, node);
+            bool hasDryNode = (uint)node < (uint)map.DrySites;
+            bool knownSeam = hasDryNode && view.KnownSeam(node) && map.TrySite(node, out _);
+            bool emptyWorker = CampusReport.EmptyWorker(me.Kind, me.Cargo, me.Scrap, me.AmmoPack);
+            bool loadedWorker = me.Kind == Hull.Worker && (me.Cargo > 0 || me.Scrap > 0) && me.AmmoPack == 0;
+            int openPickups = 0, openDeliveries = 0, matchedReceiver = -1;
+            bool targetIsOpenPickup = false;
+
+            if (me.Kind == Hull.Worker)
+            {
+                if (knownSeam)
+                {
+                    var frontage = SharedPickupFrontage(view, node);
+                    for (int pass = 0; pass < 2; pass++)
+                    for (int slot = 0; slot < RidgeLayout.SlotCount; slot++)
+                    {
+                        if ((pass == 0) != ((frontage.Preferred & (1u << slot)) != 0)) continue;
+                        var pt = map.PickupAt(node, slot);
+                        bool slotLegal = RidgeConvoy.Fits(map, Hull.Worker, pt.X, pt.Y) && !harvest.Taken(me, null, pt.X, pt.Y);
+                        if (slotLegal && pt == (me.TargetX, me.TargetY)) targetIsOpenPickup = true;
+                        if (!slotLegal || PointBlocked(map.Scale, Hull.Worker, pt.X, pt.Y, disclosedObstacles)) continue;
+                        openPickups++;
+                        if (emptyWorker) serviceCandidates.Add((pt, -1, "pickup", slot));
+                    }
+                }
+                for (int i = 0; i < harvest.Count; i++)
+                {
+                    if (!harvest.Receiver(i, out RidgeSite rSite)) continue;
+                    Contact? dep = query.Contact(rSite.Id);
+                    if (!map.FreePlacement && (!knownSeam || dep == null)) continue;
+                    bool[] faces = map.FreePlacement ? new[] { true, false } : new[] { map.NorthFace(dep!.Pad, node) };
+                    foreach (bool north in faces)
+                    for (int lane = 0; lane < RidgeLayout.SlotCount; lane++)
+                    {
+                        var door = map.FreePlacement ? rSite.Delivery(lane, north) : map.DeliveryAt(dep!.Pad, lane, north);
+                        bool doorLegal = RidgeConvoy.Fits(map, Hull.Worker, door.X, door.Y) &&
+                            (!map.FreePlacement || map.Visible(door.X, door.Y, rSite.X, rSite.Y)) &&
+                            !harvest.Taken(me, null, door.X, door.Y);
+                        if (doorLegal && door == (me.TargetX, me.TargetY)) matchedReceiver = rSite.Id;
+                        if (!doorLegal || PointBlocked(map.Scale, Hull.Worker, door.X, door.Y, disclosedObstacles)) continue;
+                        openDeliveries++;
+                        if (loadedWorker) serviceCandidates.Add((door, rSite.Id, north ? "N" : "S", lane));
+                    }
+                }
+            }
+
+            ServiceGoalStatus service;
+            if (emptyWorker && (me.State == Work.Gather || (me.RouteHeld && hasDryNode)))
+            {
+                string elig = hasDryNode ? RidgeStanding.WorkerGatherEligibility(view, me, node) : "No dry deposit selected.";
+                bool legal = elig.Length == 0 && knownSeam && targetIsOpenPickup;
+                string reason = elig.Length != 0 ? elig : !knownSeam ? "seam-undisclosed"
+                    : !targetIsOpenPickup ? "pickup-stand-unavailable" : "legal-pickup-order";
+                service = new ServiceGoalStatus("pickup", legal, reason, node, knownSeam,
+                    hasDryNode ? harvest.Amount : -1, -1, openPickups, openDeliveries);
+            }
+            else if (loadedWorker && (me.State == Work.Return || me.RouteHeld))
+            {
+                bool closed = me.Scrap == 0 && harvest.Closed;
+                bool legal = !closed && matchedReceiver > 0;
+                string reason = closed ? "cold-shop" : legal ? "legal-delivery-order" : "delivery-stand-unavailable";
+                service = new ServiceGoalStatus("delivery", legal, reason, node, knownSeam,
+                    hasDryNode ? harvest.Amount : -1, matchedReceiver, openPickups, openDeliveries);
+            }
+            else
+            {
+                string kind = me.State == Work.Move ? "march" : "none";
+                string reason = me.State == Work.Move ? "geometric-march-only" : "no-active-service-order";
+                service = new ServiceGoalStatus(kind, false, reason, node, knownSeam,
+                    hasDryNode ? harvest.Amount : -1, -1, openPickups, openDeliveries);
+            }
+
+            bool participantActive = view.InPlay(view.Seat) && view.Winner < 0 &&
+                me.BuildTicks == 0 && me.Speed > 0 && me.Detail.Mode == FieldOp.None;
+            var sweep = PlanDisclosedRoute(map, me, in harvest, participantActive, (me.TargetX, me.TargetY),
+                disclosedObstacles, out string previewResolution, out _);
+
+            int blockerId = sweep.BlockerId > 0 && view.ReportedContact(sweep.BlockerId) != null ? sweep.BlockerId : -1;
+            string directPassage = map.CheckLandPassage(me.Kind, me.X, me.Y, me.TargetX, me.TargetY).ToString();
+            return new ParticipantTravel(
+                me.Seat, me.Id, me.Kind.ToString(), new[] { me.X, me.Y }, new[] { me.TargetX, me.TargetY },
+                me.State.ToString(), me.Standby.ToString(), me.RouteHeld, service,
+                directPassage, previewResolution, sweep.Ok,
+                sweep.Blocker, blockerId, sweep.MinClearance);
+        }
+
+        private static SweepCheck PlanDisclosedRoute(
+            RidgeMap map, Contact me, in RidgeHarvestFacts harvest, bool active,
+            (int X, int Y) target, List<ObstacleBody> disclosedObstacles,
+            out string previewResolution, out (int X, int Y)[] steps)
+        {
+            int heading = RidgeConvoy.TravelHeading(me);
+            previewResolution = "Stationary";
+            steps = Array.Empty<(int X, int Y)>();
+            if ((me.X, me.Y) != target)
+            {
+                var leg = RidgeConvoy.PlanLeg(null, map, me.Kind, me.X, me.Y, target.X, target.Y,
+                    TrafficBoxes(map.Scale, me.Kind, disclosedObstacles, me.X, me.Y, target.X, target.Y), heading);
+                previewResolution = leg.Resolution.ToString();
+                var stack = leg.AsStack();
+                if (stack != null && stack.Count > 0)
+                    steps = NormalizeTravelSteps(me.X, me.Y, stack.ToArray());
+            }
+
+            int baseGap = map.Scale.Gap(me.Kind, Hull.Worker);
+            if (!active)
+                return new SweepCheck(false, false, "actor-or-seat-inactive", -1, true, baseGap, 0);
+            if ((me.X, me.Y) != target && steps.Length == 0)
+            {
+                return new SweepCheck(false, map.SupportsTravel(me.Kind, me.X, me.Y, me.X, me.Y, heading),
+                    previewResolution == nameof(Battlefield.RouteResolution.Incomplete) ? "planner-incomplete" : "geometric-route-unestablished",
+                    -1, true, baseGap, 0);
+            }
+            var sweep = SweepPath(map, me.Kind, me.X, me.Y, me.X, me.Y, heading, steps, disclosedObstacles, hideUndisclosedIds: true);
+            if (sweep.Ok && steps.Length > 0 && me.Kind == Hull.Worker &&
+                (me.Flags & OrderFlags.Direct) == 0 && FrontierCampus.Applies(me.X, me.Y, target.X, target.Y) &&
+                !harvest.Safe(me.Speed, me.X, me.Y, ToStack(steps)))
+            {
+                return new SweepCheck(false, sweep.Supports, "frontier-unsafe", -1, true, sweep.RequiredGap, sweep.MinClearance);
+            }
+            return sweep;
+        }
+
+        private bool NeedsSafeTrip(Unit actor, (int X, int Y)[] steps) =>
+            steps.Length > 0 && (actor.Duty != Duty.Off || (actor.Flags & OrderFlags.Cautious) != 0) &&
+            !SafeTrip(actor, ToStack(steps));
+
+        private List<ObstacleBody> BuildPhysicalObstacles(Unit actor, int seat, DuelView view)
+        {
+            var list = new List<ObstacleBody>(units.Count);
+            for (int i = 0; i < units.Count; i++)
+            {
+                var u = units[i];
+                if (u == actor || u.Health <= 0 || RidgeStats.Marine(u.Kind)) continue;
+                bool seen = u.Seat == seat || view.ReportedContact(u.Id) != null;
+                int uHeading = RidgeConvoy.Large(u.Kind) ? TravelHeading(u) : u.Heading;
+                RidgeSite footprint = RidgeStats.Mobile(u.Kind) ? default : SiteOf(u);
+                list.Add(new ObstacleBody(u.Id, u.Kind, u.X, u.Y, u.MapX, u.MapY, uHeading, seen, footprint));
+            }
+            return list;
+        }
+
+        private bool PickupSlotClaimed(Unit actor, int node, int slot, (int X, int Y) point)
+        {
+            for (int i = 0; i < units.Count; i++)
+                if (BlocksPickupSlot(actor, units[i], node, slot, point)) return true;
+            return false;
+        }
+
+        private bool PhysicalPickupStandLegal(
+            Unit actor, int physNode, bool hasPhysNode, bool depositActive, int authOre,
+            int slot, (int X, int Y) point, out string reason)
+        {
+            if (!hasPhysNode || !depositActive) { reason = "source-inactive"; return false; }
+            if (authOre <= 0) { reason = "source-exhausted"; return false; }
+            if (!SupplyKnown(actor.Seat, physNode, actor)) { reason = "source-ineligible"; return false; }
+            if ((uint)slot >= RidgeLayout.SlotCount || CurrentPassages.PickupAt(physNode, slot) != point)
+            { reason = "not-at-assigned-pickup-slot"; return false; }
+            if (PickupSlotClaimed(actor, physNode, slot, point)) { reason = "pickup-reserved"; return false; }
+            if (!DestinationFits(CurrentPassages, actor, point.X, point.Y)) { reason = "pickup-blocked"; return false; }
+            reason = "legal-pickup-order";
+            return true;
+        }
+
+        private bool PhysicalDeliveryStandLegal(
+            Unit actor, Unit rec, int physNode, bool hasPhysNode, (int X, int Y) door, int? requiredSlot, out string reason)
+        {
+            if (actor.Scrap == 0 && ColdShop(actor.Seat)) { reason = "cold-shop"; return false; }
+            if (rec.Seat != actor.Seat || !CanReceiveSeam(actor, rec) || (!layout.FreePlacement && !hasPhysNode))
+            { reason = "receiver-ineligible"; return false; }
+            var site = layout.FreePlacement ? SiteOf(rec) : default;
+            bool[] faces = layout.FreePlacement ? new[] { true, false } : new[] { layout.NorthFace(rec.Pad, physNode) };
+            foreach (bool north in faces)
+            for (int lane = 0; lane < RidgeLayout.SlotCount; lane++)
+            {
+                if (requiredSlot.HasValue && lane != requiredSlot.Value) continue;
+                var stand = layout.FreePlacement ? site.Delivery(lane, north) : layout.DeliveryAt(rec.Pad, lane, north);
+                if (stand != door) continue;
+                bool open = layout.FreePlacement
+                    ? StandClear(AccessFor(CurrentPassages, site), CurrentPassages, site,
+                        RidgeSite.Faces + 2 * lane + (north ? 1 : 0), door.X, door.Y) &&
+                      CurrentPassages.Visible(door.X, door.Y, site.X, site.Y)
+                    : DestinationFits(CurrentPassages, actor, door.X, door.Y);
+                if (!open) { reason = "receiver-stand-blocked"; return false; }
+                if (AssignedScan(actor, door.X, door.Y, null, default)) { reason = "delivery-reserved"; return false; }
+                reason = "legal-delivery-order";
+                return true;
+            }
+            reason = "not-at-delivery-stand";
+            return false;
+        }
+
+        private (bool Legal, string Reason) EvaluatePhysicalService(
+            Unit actor, (int X, int Y) goal, int physNode, bool hasPhysNode, bool depositActive, int authOre)
+        {
+            if (!actor.Returning && (actor.State == Work.Gather || (actor.RouteHeld && actor.NodeId >= 0)) &&
+                CampusReport.EmptyWorker(actor.Kind, actor.Cargo, actor.Scrap, actor.AmmoPack))
+            {
+                bool ok = PhysicalPickupStandLegal(actor, physNode, hasPhysNode, depositActive, authOre,
+                    actor.Slot, goal, out string reason);
+                return (ok, reason);
+            }
+            if (actor.Kind == Hull.Worker && (actor.Returning || actor.State == Work.Return) &&
+                (actor.Cargo > 0 || actor.Scrap > 0))
+            {
+                if (Find(actor.Receiver) is not Unit rec) return (false, "receiver-ineligible");
+                bool ok = PhysicalDeliveryStandLegal(actor, rec, physNode, hasPhysNode, goal,
+                    layout.FreePlacement ? (int?)null : actor.Slot, out string reason);
+                return (ok, reason);
+            }
+            return (false, actor.State == Work.Move ? "geometric-march-only" : "no-active-service-order");
+        }
+
+        private static SweepCheck SweepPath(
+            RidgeMap map, Hull moverKind, double sx, double sy, int startMapX, int startMapY,
+            int heading, (int X, int Y)[] steps,
+            List<ObstacleBody> obstacles, bool hideUndisclosedIds)
+        {
+            int wall = map.Scale.Wall(moverKind);
+            int govGap = map.Scale.Gap(moverKind, Hull.Worker), minClear = int.MaxValue;
+            bool supports = map.SupportsTravel(moverKind, sx, sy, sx, sy, heading);
+            double ax = sx, ay = sy;
+            int count = Math.Max(1, steps.Length);
+            for (int s = 0; s < count; s++)
+            {
+                int bx = steps.Length == 0 ? startMapX : steps[s].X;
+                int by = steps.Length == 0 ? startMapY : steps[s].Y;
+                bool lastStep = s == count - 1;
+                int segHeading = steps.Length <= 1 ? heading : -1;
+                supports &= map.SupportsTravel(moverKind, ax, ay, bx, by, segHeading);
+
+                if (!RidgeConvoy.Fits(map, moverKind, bx, by) ||
+                    (steps.Length > 0 && !RidgeConvoy.Clear(map, moverKind, ax, ay, bx, by, steps.Length == 1 ? heading : -1)))
+                {
+                    for (int i = 0; i < obstacles.Count; i++)
+                    {
+                        var obs = obstacles[i];
+                        if (RidgeStats.Mobile(obs.Kind)) continue;
+                        if (obs.Footprint.Blocks((int)Math.Round(ax), (int)Math.Round(ay), wall) ||
+                            obs.Footprint.Blocks(bx, by, wall) ||
+                            obs.Footprint.IntersectsPath(ax, ay, bx, by, wall, wall, false))
+                        {
+                            int id = hideUndisclosedIds && !obs.Disclosed ? -1 : obs.Id;
+                            return new SweepCheck(false, supports, "structure-footprint", id, obs.Disclosed, govGap, 0);
+                        }
+                    }
+                    return new SweepCheck(false, supports, !supports ? "terrain-grade" : "terrain-or-wall", -1, null, govGap, 0);
+                }
+
+                for (int i = 0; i < obstacles.Count; i++)
+                {
+                    var obs = obstacles[i];
+                    if (!RidgeStats.Mobile(obs.Kind)) continue;
+                    int gap = map.Scale.Gap(moverKind, obs.Kind);
+                    double dSq = RidgeFleet.SegmentDistanceSquared(obs.X, obs.Y, ax, ay, bx, by);
+                    if (lastStep)
+                        dSq = Math.Min(dSq, ((double)bx - obs.MapX) * (bx - obs.MapX) + ((double)by - obs.MapY) * (by - obs.MapY));
+                    int dMm = (int)Math.Floor(Math.Sqrt(dSq));
+                    if (dMm - gap < minClear - govGap) { minClear = dMm; govGap = gap; }
+                    if (dSq < (double)gap * gap &&
+                        !(s == 0 && RidgeConvoy.AlignedTrafficClear(
+                            map.Scale, moverKind, sx, sy, bx, by, heading,
+                            obs.Kind, obs.X, obs.Y, obs.X, obs.Y, obs.Heading)))
+                    {
+                        int id = hideUndisclosedIds && !obs.Disclosed ? -1 : obs.Id;
+                        return new SweepCheck(false, supports, "occupied-hull-gap", id, obs.Disclosed, gap, dMm);
+                    }
+                }
+                ax = bx; ay = by;
+            }
+            return new SweepCheck(true, supports, "none", -1, null, govGap, minClear == int.MaxValue ? govGap : minClear);
+        }
+
+        private TravelWitness BuildTravelWitness(
+            Unit actor, bool activeReady, DuelView view, Contact me,
+            ParticipantTravel participant, SweepCheck physSweep, bool servicePhysLegal,
+            int physNode, bool hasPhysNode, bool depositActive, int authOre,
+            (int X, int Y)[] committed, (int X, int Y) physGoal,
+            List<ObstacleBody> disclosedObstacles, List<ObstacleBody> physicalObstacles,
+            List<((int X, int Y) Point, int ReceiverId, string Face, int Slot)> serviceCandidates)
+        {
+            const int WitnessBudget = 6, MaxWitnessTurns = 8;
+            bool isServiceOrder = participant.Service.Kind == "pickup" || participant.Service.Kind == "delivery";
+            if (physSweep.Ok && (!isServiceOrder || servicePhysLegal))
+            {
+                bool stationaryService = isServiceOrder && committed.Length == 0 && (actor.MapX, actor.MapY) == physGoal;
+                return new TravelWitness(
+                    stationaryService ? "at-stand" : "current-route",
+                    false,
+                    stationaryService ? "serviceable-at-position" : "committed-route-clear",
+                    actor.Receiver, "", actor.Slot, new[] { physGoal.X, physGoal.Y },
+                    Math.Max(0, committed.Length - 1), physSweep.MinClearance, ToWaypoints(committed));
+            }
+            if (!activeReady)
+            {
+                return new TravelWitness("unknown", true, "actor-or-seat-inactive",
+                    -1, "", -1, null, 0, 0, Array.Empty<int[]>());
+            }
+
+            var orderedCandidates = new List<((int X, int Y) Point, int ReceiverId, string Face, int Slot)>(serviceCandidates);
+            if (!isServiceOrder && !orderedCandidates.Any(c => c.Point == (me.TargetX, me.TargetY)))
+                orderedCandidates.Add(((me.TargetX, me.TargetY), -1, "march", -1));
+            orderedCandidates.Sort((a, b) =>
+                RidgeSpan(me.X, me.Y, a.Point.X, a.Point.Y).CompareTo(RidgeSpan(me.X, me.Y, b.Point.X, b.Point.Y)));
+
+            RidgeMap viewMap = view.Layout;
+            var harvest = new RidgeHarvestFacts(view, me.NodeId);
+            bool undisclosedBlocked = !physSweep.Ok && physSweep.Disclosed == false;
+
+            int checkedCount = 0;
+            foreach (var cand in orderedCandidates)
+            {
+                bool atCurrentStand = cand.Point == (me.X, me.Y);
+                if (atCurrentStand && (!isServiceOrder || (actor.MapX, actor.MapY) != cand.Point)) continue;
+                if (checkedCount++ >= WitnessBudget) break;
+
+                var viewCand = PlanDisclosedRoute(viewMap, me, in harvest, true, cand.Point,
+                    disclosedObstacles, out _, out var candSteps);
+                if (!viewCand.Ok || (!atCurrentStand && (candSteps.Length == 0 || candSteps.Length > MaxWitnessTurns + 1)))
+                    continue;
+
+                if (cand.Face == "pickup" &&
+                    !PhysicalPickupStandLegal(actor, physNode, hasPhysNode, depositActive, authOre,
+                        cand.Slot, cand.Point, out string pReason))
+                {
+                    if (pReason is "source-inactive" or "source-exhausted" or "pickup-blocked")
+                        undisclosedBlocked = true;
+                    continue;
+                }
+                if (cand.Face == "N" || cand.Face == "S")
+                {
+                    if (Find(cand.ReceiverId) is not Unit rec)
+                    {
+                        undisclosedBlocked = true;
+                        continue;
+                    }
+                    if (!PhysicalDeliveryStandLegal(actor, rec, physNode, hasPhysNode, cand.Point, null, out string dReason))
+                    {
+                        if (dReason == "receiver-stand-blocked") undisclosedBlocked = true;
+                        continue;
+                    }
+                }
+
+                var physCand = SweepPath(CurrentPassages, actor.Kind, actor.X, actor.Y, actor.MapX, actor.MapY,
+                    TravelHeading(actor), candSteps, physicalObstacles, hideUndisclosedIds: false);
+                if (!physCand.Ok)
+                {
+                    if (physCand.Disclosed != true) undisclosedBlocked = true;
+                    continue;
+                }
+                if (!atCurrentStand && NeedsSafeTrip(actor, candSteps)) continue;
+
+                return new TravelWitness(
+                    atCurrentStand ? "at-stand" : "established",
+                    false,
+                    atCurrentStand ? "serviceable-at-position" : "verified-alternative",
+                    cand.ReceiverId, cand.Face, cand.Slot, new[] { cand.Point.X, cand.Point.Y },
+                    atCurrentStand ? 0 : candSteps.Length - 1,
+                    physCand.MinClearance,
+                    atCurrentStand ? Array.Empty<int[]>() : ToWaypoints(candSteps));
+            }
+
+            return new TravelWitness("unknown", true,
+                undisclosedBlocked ? "undisclosed-physical-blocker" : "bounded-search-unestablished",
+                -1, "", -1, null, 0, 0, Array.Empty<int[]>());
+        }
+
+        internal static void AppendTrafficBox(
+            RidgeScaleSnapshot scale, Hull moverKind, Hull obsKind, int obsX, int obsY,
+            double sx, double sy, int gx, int gy, List<(int L, int T, int R, int B)> boxes)
+        {
+            static bool Inside((int L, int T, int R, int B) b, double x, double y) =>
+                x >= b.L && x <= b.R && y >= b.T && y <= b.B;
+            int r = scale.Gap(moverKind, obsKind) + 2;
+            var full = (obsX - r, obsY - r, obsX + r, obsY + r);
+            if (!Inside(full, sx, sy) && !Inside(full, gx, gy)) { boxes.Add(full); return; }
+            int inner = Math.Max(1, (int)(r * 0.7));
+            var h = (obsX - r, obsY - inner, obsX + r, obsY + inner);
+            var v = (obsX - inner, obsY - r, obsX + inner, obsY + r);
+            if (!Inside(h, sx, sy) && !Inside(h, gx, gy)) boxes.Add(h);
+            if (!Inside(v, sx, sy) && !Inside(v, gx, gy)) boxes.Add(v);
+        }
+
+        private static List<(int L, int T, int R, int B)> TrafficBoxes(
+            RidgeScaleSnapshot scale, Hull moverKind, List<ObstacleBody> obstacles,
+            double sx, double sy, int gx, int gy)
+        {
+            var boxes = new List<(int L, int T, int R, int B)>();
+            for (int i = 0; i < obstacles.Count; i++)
+            {
+                var obs = obstacles[i];
+                if (RidgeStats.Mobile(obs.Kind))
+                    AppendTrafficBox(scale, moverKind, obs.Kind, obs.MapX, obs.MapY, sx, sy, gx, gy, boxes);
+            }
+            return boxes;
+        }
+
+        private static bool PointBlocked(RidgeScaleSnapshot scale, Hull moverKind, int x, int y, List<ObstacleBody> obstacles)
+        {
+            for (int i = 0; i < obstacles.Count; i++)
+            {
+                var obs = obstacles[i];
+                if (RidgeStats.Mobile(obs.Kind)
+                    ? TargetOverlap(moverKind, x, y, obs.Kind, obs.MapX, obs.MapY, scale)
+                    : RidgeConvoy.Blocks(obs.Footprint, moverKind, x, y))
+                    return true;
+            }
+            return false;
+        }
+
+        private static Stack<(int X, int Y)> ToStack((int X, int Y)[] steps)
+        {
+            var stack = new Stack<(int X, int Y)>(steps.Length);
+            for (int i = steps.Length - 1; i >= 0; i--) stack.Push(steps[i]);
+            return stack;
+        }
+
+        private static (int X, int Y)[] NormalizeTravelSteps(double sx, double sy, (int X, int Y)[] raw)
+        {
+            if (raw.Length == 0) return Array.Empty<(int X, int Y)>();
+            var list = new List<(int X, int Y)>(raw.Length);
+            double cx = sx, cy = sy;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                var pt = raw[i];
+                if (i < raw.Length - 1 && (pt.X - cx) * (pt.X - cx) + (pt.Y - cy) * (pt.Y - cy) <= 1.0) continue;
+                if (list.Count == 0 || list[^1] != pt) { list.Add(pt); cx = pt.X; cy = pt.Y; }
+            }
+            return list.Count == 1 && (list[0].X - sx) * (list[0].X - sx) + (list[0].Y - sy) * (list[0].Y - sy) <= 1.0
+                ? Array.Empty<(int X, int Y)>() : list.ToArray();
+        }
+
+        private static int[][] ToWaypoints((int X, int Y)[] steps) =>
+            steps.Length == 0 ? Array.Empty<int[]>() : Array.ConvertAll(steps, p => new[] { p.X, p.Y });
     }
 }

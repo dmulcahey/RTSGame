@@ -221,6 +221,18 @@
         "source.json"
       ]
     },
+    "travel-return-claim": {
+      "travel-return-claim": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
+    "SCENARIOS.DuelChecks.ScenarioScriptChecks": {
+      "travel-return-claim": [
+        "original.rcm",
+        "source.json"
+      ]
+    },
     "port-inbound-launch": {
       "port-inbound-launch": [
         "original.rcm",

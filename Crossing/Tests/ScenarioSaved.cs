@@ -693,6 +693,14 @@ namespace Crossing
                         (Duel game, DuelChecks.CrossingInputs inputs) => DuelChecks.AtRecordedCrossingCut(game, inputs, bank),
                         historyInputs:3, verifyHistory: (_, cut) => RecordedCut(id, selector, cut)));
                 }
+                const string claim = DuelChecks.TravelClaimRecipe;
+                const string script = "SCENARIOS.DuelChecks.ScenarioScriptChecks";
+                recipes.Add(claim, Define(
+                    () => AuthorRecordedCut<DuelChecks.TravelClaimInputs>(claim, script,
+                        history => (history.Fork(history.EndTick, history.InputCount), DuelChecks.TravelClaim)),
+                    "A returning worker holds a pickup reservation as another worker accepts Gather",
+                    DuelChecks.AtTravelClaim, historyInputs: 1,
+                    verifyHistory: (_, cut) => RecordedCut(claim, script, cut)));
                 recipes.Add("port-inbound-launch", Define(
                     () => AuthorRecordedCut<DuelChecks.InboundLaunchInputs>("port-inbound-launch", "OPPOSED_COAST.PortRecovery.1", DuelChecks.AuthorInboundLaunch),
                     "Inbound cargo and paid launch sharing the original berth before deployment",

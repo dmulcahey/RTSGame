@@ -184,6 +184,8 @@ Tools/scenario.sh replay "$match" --at "$tick" --applied "$applied" \
   --seat "$seat" --why "$actor" --field Health --from "$start" --change first
 ```
 
+To diagnose travel at this exact cursor, run `Tools/scenario.sh replay "$match" --at "$tick" --applied "$applied" --explain-travel "$actor"`. Keep the output private. Compare `Participant` with the authoritative `Physical` facts and inspect `Witness` for a clear alternative. An unknown result leaves reachability unresolved. Check the before and after state hashes agree.
+
 Use `--change last` for the latest change. A null `result` means no reportable change. `result.PrecedingOrder` gives context. Attribute the change only when `result.ConfirmedCause` names a cause. Private state digests and host traces must stay out of player reports.
 
 For repeatable cases use a private [position index](../Tools/positions.py). Its version 1 format binds a recording and a hashed replay receipt or Watch stop to a purpose, workload, requirements, assertions and staging flag. Search first, then use exact keys from your index. These examples use a seat position named `natural-shot` at least two ticks into the match. Use a fresh absolute output directory for each operation.

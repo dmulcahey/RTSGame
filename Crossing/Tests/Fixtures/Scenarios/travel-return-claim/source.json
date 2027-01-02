@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "travel-return-claim",
+  "selector": "SCENARIOS.DuelChecks.ScenarioScriptChecks",
+  "seed": 0,
+  "through": 158,
+  "applied": 1,
+  "archiveSha256": "BB20E55512DD971830D4C27BA3DA744A1BCAA2DE26DE6A83615BA605DDB2A9A7"
+}

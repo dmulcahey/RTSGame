@@ -49,6 +49,38 @@ namespace Crossing
         internal static int Bearing(double dx,double dy) =>
             ((int)Math.Round(Math.Atan2(dx,-dy)*(RidgeHeading.HalfTurn/Math.PI))+RidgeHeading.Turn)%RidgeHeading.Turn;
 
+        internal static int TravelHeading(Hull kind,int faceX,int faceY) =>
+            Large(kind) ? Bearing(faceX,faceY) : -1;
+
+        internal static int TravelHeading(Contact actor) =>
+            TravelHeading(actor.Kind,actor.FaceX,actor.FaceY);
+
+        // A worker beside a long straight convoy need not stand beyond its
+        // front bumper. In the turning circle, however, the convoy cannot
+        // change heading. Test the exact occupied strip for straight moves.
+        internal static bool AlignedTrafficClear(RidgeScaleSnapshot scale,
+            Hull moverKind,double moverX,double moverY,double x,double y,int moverHeading,
+            Hull otherKind,double fromX,double fromY,double otherX,double otherY,int otherHeading)
+        {
+            bool truck=Large(moverKind);
+            if (!truck && !Large(otherKind)) return false;
+            if (truck && !DirectiveCodec.Bearing(moverHeading) ||
+                Large(otherKind) && !DirectiveCodec.Bearing(otherHeading)) return false;
+            if (truck && (x!=moverX || y!=moverY) &&
+                !RidgeHeading.SameAxis(Bearing(x-moverX,y-moverY),moverHeading)) return false;
+            if (truck)
+            {
+                var body=SweepBody(moverKind,moverX,moverY,x,y,moverHeading,scale);
+                if (Large(otherKind))
+                    return !body.Overlaps(SweepBody(otherKind,fromX,fromY,otherX,otherY,otherHeading,scale));
+                int wall=scale.Wall(otherKind);
+                return !body.IntersectsPath(fromX,fromY,otherX,otherY,wall,wall,false);
+            }
+            var passing=SweepBody(otherKind,fromX,fromY,otherX,otherY,otherHeading,scale);
+            int gap=scale.Wall(moverKind);
+            return !passing.IntersectsPath(moverX,moverY,x,y,gap,gap,false);
+        }
+
         // A stationary assembly only occupies its actual plan. Keep the
         // heading-free Fits query for places where a chassis must turn.
         public static bool Fits(RidgeMap map,Hull kind,int x,int y,int heading)
@@ -276,30 +308,12 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private static int TravelHeading(Unit u) => RidgeConvoy.Large(u.Kind)
-            ? RidgeConvoy.Bearing(u.FaceX,u.FaceY) : -1;
+        private static int TravelHeading(Unit u) => RidgeConvoy.TravelHeading(u.Kind,u.FaceX,u.FaceY);
 
-        // A worker beside a long straight convoy need not stand beyond its
-        // front bumper. In the turning circle, however, the convoy cannot
-        // change heading. Test the exact occupied strip for straight moves.
         private bool AlignedTrafficClear(Unit mover,double x,double y,Unit other,
-            (double X,double Y) from)
-        {
-            bool truck=RidgeConvoy.Large(mover.Kind);
-            if (!truck && !RidgeConvoy.Large(other.Kind)) return false;
-            if (truck && (x!=mover.X || y!=mover.Y) &&
-                !RidgeHeading.SameAxis(RidgeConvoy.Bearing(x-mover.X,y-mover.Y),TravelHeading(mover))) return false;
-            if (truck)
-            {
-                var body=RidgeConvoy.SweepBody(mover.Kind,mover.X,mover.Y,x,y,TravelHeading(mover),Scale);
-                if (RidgeConvoy.Large(other.Kind))
-                    return !body.Overlaps(RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other),Scale));
-                int wall=Scale.Wall(other.Kind);
-                return !body.IntersectsPath(from.X,from.Y,other.X,other.Y,wall,wall,false);
-            }
-            var passing=RidgeConvoy.SweepBody(other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other),Scale);
-            int gap=Scale.Wall(mover.Kind);
-            return !passing.IntersectsPath(mover.X,mover.Y,x,y,gap,gap,false);
-        }
+            (double X,double Y) from) =>
+            RidgeConvoy.AlignedTrafficClear(Scale,
+                mover.Kind,mover.X,mover.Y,x,y,TravelHeading(mover),
+                other.Kind,from.X,from.Y,other.X,other.Y,TravelHeading(other));
     }
 }

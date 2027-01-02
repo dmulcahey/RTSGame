@@ -991,18 +991,21 @@ namespace Crossing
 
         // A worker keeps its physical pickup while returning cargo.
         // Two different deposits can share an approach but never a slot ID.
+        private bool BlocksPickupSlot(Unit worker,Unit other,int node,int slot,(int X,int Y) point)
+        {
+            if(other==worker || other.Seat!=worker.Seat) return false;
+            if(AssignedTarget(worker,other,point.X,point.Y)) return true;
+            if(other.NodeId<0 || other.Slot<0 || other.Kind!=Hull.Worker) return false;
+            // Returning workers still own their pickup, even if their
+            // current destination is a different receiving bay.
+            return other.NodeId==node ? other.Slot==slot :
+                PickupsOverlap(point,layout.PickupAt(other.NodeId,other.Slot),Scale);
+        }
+
         private int RidgeLane(Unit worker, int node,ReadOnlySpan<bool> tried=default)
         {
-            bool Blocks(Unit other,int slot,(int X,int Y) point)
-            {
-                if(other==worker || other.Seat!=worker.Seat) return false;
-                if(AssignedTarget(worker,other,point.X,point.Y)) return true;
-                if(other.NodeId<0 || other.Slot<0 || other.Kind!=Hull.Worker) return false;
-                // Returning workers still own their pickup, even if their
-                // current destination is a different receiving bay.
-                return other.NodeId==node ? other.Slot==slot :
-                    PickupsOverlap(point,layout.PickupAt(other.NodeId,other.Slot),Scale);
-            }
+            bool Blocks(Unit other,int slot,(int X,int Y) point) =>
+                BlocksPickupSlot(worker,other,node,slot,point);
 
             Unit? Scan(int slot,(int X,int Y) point)
             {

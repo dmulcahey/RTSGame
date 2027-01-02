@@ -1382,6 +1382,9 @@
     "SCENARIOS.DuelChecks.RecordingChecks": [
       "recording-watch-prefix"
     ],
+    "SCENARIOS.DuelChecks.ScenarioScriptChecks": [
+      "travel-return-claim"
+    ],
     "SCENARIOS.ScenarioHarnessChecks.PreparationFramework": [
       "framework-preparation-control"
     ],

@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace Crossing
 {
@@ -283,6 +285,8 @@ namespace Crossing
             Require(inactive.InputCount == 0 && inactive.FinalFingerprint != fresh.FinalFingerprint,
                 "Explicitly disabling controllers reused recorded decisions");
             ScriptFailures(source);
+            ExplainTravelChecks(source, archive, home);
+            CheckTravelClaim();
             Require(archive.SequenceEqual(source.Encode()) && game.Tick == 5, "Branch rewrote the original");
             recorder.Staged();
             const string staged = @"{""version"":3,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
@@ -349,6 +353,534 @@ namespace Crossing
             Failure(Script("{\"advance\":5}," + tick), 5, "recording ends at tick 5");
             Failure(Script("{\"ai\":[]},{\"advance\":1}," + tick).Replace("\"tick\":1", "\"tick\":1,\"applied\":1"), 1,
                 "clock held", "Paused=True");
+        }
+
+        private static void ExplainTravelChecks(RecordedMatch source, byte[] archive, int home)
+        {
+            static string Inv(int value) => value.ToString(CultureInfo.InvariantCulture);
+            static long Span(int ax, int ay, int bx, int by) =>
+                (long)(ax - bx) * (ax - bx) + (long)(ay - by) * (ay - by);
+
+            var temp = Directory.CreateTempSubdirectory("crossing-explain-travel-");
+            try
+            {
+                string sourceFile = Path.Combine(temp.FullName, "source.rcm");
+                ScenarioFiles.Save(sourceFile, archive);
+
+                // 1. Reuse existing recording + verified terrain directly: idle stand vs non-service status, --applied/--inputs parity.
+                int first1 = source.Position(1, true), mid1 = first1 + 1;
+                var opened1 = source.Timeline.Open(source.Timeline.At(1, mid1)).VerifiedGame;
+                RidgeMap terrain = opened1.CheckpointTerrain.DepositGround();
+                var sourcePrepared = new ScenarioCommand.PreparedReplay(sourceFile, archive, terrain);
+                var v0 = opened1.View(0);
+                int homeNode = RidgeLayout.HomeNode(v0.HomePad);
+                var seam = v0.Layout.Site(homeNode);
+                var ownWorkers = v0.Units
+                    .Where(c => c.Seat == 0 && c.Kind == Hull.Worker && c.BuildTicks == 0)
+                    .OrderBy(c => Span(c.X, c.Y, seam.X, seam.Y))
+                    .ThenBy(c => c.Id)
+                    .ToArray();
+                Require(ownWorkers.Length >= 2, "Expected founding seat-0 workers");
+                int workerA = ownWorkers[0].Id, workerB = ownWorkers[1].Id;
+                var ownMobiles = v0.Units.Where(c => c.Seat == 0 && RidgeConvoy.LandMobile(c.Kind)).ToArray();
+
+                string expectedState = ScenarioFiles.Hash(opened1.SaveState());
+                var idleApplied = ScenarioCommand.ExplainTravel(
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--at", "1", "--applied", Inv(mid1) },
+                    sourcePrepared);
+                var idleInputs = ScenarioCommand.ExplainTravel(
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--at", "1", "--inputs", "1" },
+                    sourcePrepared);
+                Require(ScenarioFiles.Json(idleApplied) == ScenarioFiles.Json(idleInputs) &&
+                    idleApplied.BeforeStateHash == expectedState &&
+                    idleApplied.AfterStateHash == expectedState &&
+                    idleApplied.Participant.GeometricRoutable &&
+                    idleApplied.Participant.Service.Kind == "none" &&
+                    !idleApplied.Participant.Service.Legal &&
+                    idleApplied.Physical.CommittedPathClear,
+                    "Idle cursor failed determinism, state invariance or service/geometry distinction");
+
+                // 2. Direct 1-order harvest fork of existing recording: legal pickup service order + active slot reservation.
+                var gatherFork = source.Timeline.Open(source.Timeline.At(1, source.Position(1)), terrain).VerifiedGame;
+                RecordedMatch gatherMatch;
+                using (var rec = gatherFork.Record(watch: true))
+                {
+                    Order(gatherFork, 0, Maneuver.Gather, workerA, homeNode);
+                    Advance(gatherFork, 6);
+                    gatherMatch = rec.Capture();
+                }
+                var gatherLive = Scenario.VerifyHistory(gatherMatch, null, terrain).VerifiedGame;
+                string gatherFile = Path.Combine(temp.FullName, "gather.rcm");
+                byte[] gatherBytes = gatherMatch.Encode();
+                ScenarioFiles.Save(gatherFile, gatherBytes);
+
+                var gatherExp = ScenarioCommand.ExplainTravel(
+                    new[] { "replay", gatherFile, "--explain-travel", Inv(workerA) },
+                    new ScenarioCommand.PreparedReplay(gatherFile, gatherBytes, terrain));
+                Require(gatherExp.BeforeStateHash == gatherExp.AfterStateHash &&
+                    gatherExp.Participant.GeometricRoutable &&
+                    gatherExp.Participant.Service.Kind == "pickup" &&
+                    gatherExp.Participant.Service.Legal &&
+                    gatherExp.Physical.CommittedPathClear &&
+                    gatherExp.Physical.ServicePhysicallyLegal &&
+                    !gatherExp.Witness.Unknown &&
+                    gatherLive.BlocksPickupClaim(workerB, workerA, homeNode, gatherExp.Physical.Slot) &&
+                    gatherLive.EvaluatePickupStand(workerB, homeNode, gatherExp.Physical.Slot) == (false, "pickup-reserved"),
+                    "Active gather fork failed legal service, path or active pickup reservation verification");
+
+                // 3. Direct collinear friendly obstacle fork (0 steps): blocked committed path + established detour witness.
+                int moverId = -1, blockerId = -1, marchX = 0, marchY = 0;
+                for (int i = 0; i < ownMobiles.Length && moverId < 0; i++)
+                for (int j = 0; j < ownMobiles.Length && moverId < 0; j++)
+                {
+                    if (i == j) continue;
+                    var a = ownMobiles[i];
+                    var b = ownMobiles[j];
+                    double len = Math.Sqrt(Span(a.X, a.Y, b.X, b.Y));
+                    int gap = v0.Layout.Scale.Gap(a.Kind, b.Kind);
+                    if (len <= gap) continue;
+                    int reach = (gap * 3) / 2 + 400;
+                    int tx = (int)Math.Round(b.X + (b.X - a.X) / len * reach);
+                    int ty = (int)Math.Round(b.Y + (b.Y - a.Y) / len * reach);
+                    if (!RidgeConvoy.Fits(v0.Layout, a.Kind, tx, ty) ||
+                        !RidgeConvoy.Clear(v0.Layout, a.Kind, a.X, a.Y, tx, ty)) continue;
+                    bool thirdNear = ownMobiles.Any(c => c.Id != a.Id && c.Id != b.Id &&
+                        RidgeFleet.Obstructs(c.X, c.Y, a.X, a.Y, tx, ty, v0.Layout.Scale.Gap(a.Kind, c.Kind)));
+                    if (thirdNear) continue;
+                    var boxes = new List<(int L, int T, int R, int B)>();
+                    Duel.AppendTrafficBox(v0.Layout.Scale, a.Kind, b.Kind, b.X, b.Y, a.X, a.Y, tx, ty, boxes);
+                    if (RidgeConvoy.PlanLeg(null, v0.Layout, a.Kind, a.X, a.Y, tx, ty, boxes).Resolution != Battlefield.RouteResolution.Found)
+                        continue;
+                    moverId = a.Id; blockerId = b.Id; marchX = tx; marchY = ty;
+                }
+                Require(moverId > 0 && blockerId > 0, "Expected collinear friendly obstacle pair on opening cut");
+
+                var blockedFork = source.Timeline.Open(source.Timeline.At(1, source.Position(1)), terrain).VerifiedGame;
+                RecordedMatch blockedMatch;
+                using (var rec = blockedFork.Record(watch: true))
+                {
+                    Require(blockedFork.Apply(0, new Directive(Maneuver.March, moverId, marchX, marchY, flags: OrderFlags.Direct)),
+                        "Direct collinear march");
+                    blockedMatch = rec.Capture();
+                }
+                Scenario.VerifyHistory(blockedMatch, null, terrain);
+                string blockedFile = Path.Combine(temp.FullName, "blocked.rcm");
+                byte[] blockedBytes = blockedMatch.Encode();
+                ScenarioFiles.Save(blockedFile, blockedBytes);
+
+                var blockedExp = ScenarioCommand.ExplainTravel(
+                    new[] { "replay", blockedFile, "--explain-travel", Inv(moverId) },
+                    new ScenarioCommand.PreparedReplay(blockedFile, blockedBytes, terrain));
+                Require(!blockedExp.Physical.CommittedPathClear &&
+                    blockedExp.Physical.BlockerId == blockerId &&
+                    blockedExp.Physical.BlockerDisclosedToSeat == true &&
+                    blockedExp.Physical.MinClearanceMm < blockedExp.Physical.RequiredGapMm &&
+                    blockedExp.Participant.GeometricRoutable &&
+                    !blockedExp.Participant.Service.Legal &&
+                    blockedExp.Witness.Status == "established" &&
+                    !blockedExp.Witness.Unknown &&
+                    blockedExp.Witness.Turns >= 1 &&
+                    blockedExp.Witness.MinClearanceMm >= blockedExp.Physical.RequiredGapMm,
+                    "Disclosed obstacle cut missed blocker or verified detour witness");
+
+                // 4. Staged hidden-depot control on one fork only: two genuine Duel.ExplainTravel calls, equal participant, divergent physical, no mutation.
+                int end1 = source.Position(1);
+                var clearWorld = source.Timeline.Open(source.Timeline.At(1, end1), terrain).VerifiedGame;
+                var hiddenWorld = source.Timeline.Open(source.Timeline.At(1, end1), terrain).VerifiedGame;
+                (int X, int Y) patchStart = default, patchEnd = default, depotCenter = default;
+                int clearMover, hiddenMover, hiddenDepot;
+                using (new Scenario.Edit(clearWorld))
+                using (new Scenario.Edit(hiddenWorld))
+                {
+                    clearWorld.StageScaleDuel();
+                    hiddenWorld.StageScaleDuel();
+                    var patchMap = clearWorld.View(0).Layout;
+                    int wall = patchMap.Scale.Wall(Hull.Worker);
+                    int sightReach = clearWorld.Config.Sight(Hull.Worker) + RidgeMap.ReliefPitch * 2;
+                    for (int y = RidgeLayout.MinY + 12000; patchStart == default && y <= RidgeLayout.MaxY - 12000; y += RidgeMap.ReliefPitch)
+                    for (int x = RidgeLayout.OriginX + 30000; x <= RidgeLayout.OriginX + patchMap.LandMargin; x += RidgeMap.ReliefPitch)
+                    {
+                        var candidate = new RidgeSite(0, 1, Hull.Depot, x, y, 0, patchMap.Scale);
+                        int left = x - candidate.HalfX - sightReach, right = x + candidate.HalfX + 3 * wall;
+                        if (!patchMap.Fits(candidate) ||
+                            !RidgeConvoy.Clear(patchMap, Hull.Worker, left, y, right, y) ||
+                            !clearWorld.AuthoritativePatchClear(candidate, left, y, right))
+                            continue;
+                        depotCenter = (x, y); patchStart = (left, y); patchEnd = (right, y);
+                        break;
+                    }
+                    Require(patchStart != default, "Expected local legal hidden-depot patch");
+                    clearMover = clearWorld.StageScaleActor(0, Hull.Worker, patchStart);
+                    hiddenMover = hiddenWorld.StageScaleActor(0, Hull.Worker, patchStart);
+                    hiddenDepot = hiddenWorld.StageScaleActor(1, Hull.Depot, depotCenter);
+                }
+                Require(clearMover == hiddenMover &&
+                    hiddenWorld.View(0).ReportedContact(hiddenDepot) == null &&
+                    hiddenWorld.View(1).ReportedContact(hiddenDepot) != null &&
+                    SeatPacket(clearWorld.View(0)).AsSpan().SequenceEqual(SeatPacket(hiddenWorld.View(0))),
+                    "Unseen depot changed owner-visible view before order");
+
+                var localMarch = new Directive(Maneuver.March, clearMover, patchEnd.X, patchEnd.Y, flags: OrderFlags.Direct);
+                Require(clearWorld.Apply(0, localMarch) && hiddenWorld.Apply(0, localMarch) &&
+                    clearWorld.OrderedNorth(clearMover).SequenceEqual(hiddenWorld.OrderedNorth(hiddenMover)),
+                    "Hidden depot altered guided local march acceptance or path");
+
+                var botBefore = hiddenWorld.View(1);
+                Require(RidgeRoster.PairedReport(botBefore) && !RidgeRoster.PairedLobby(botBefore, botBefore.Own, true),
+                    "Solo bot report admission conflated a recording with a human connection");
+                byte[] clearStateBefore = clearWorld.SaveState();
+                byte[] hiddenStateBefore = hiddenWorld.SaveState();
+                byte[] clearView0Before = SeatPacket(clearWorld.View(0));
+                byte[] hiddenView0Before = SeatPacket(hiddenWorld.View(0));
+                byte[] hiddenView1Before = ObservationBytes(botBefore);
+                Require(clearView0Before.AsSpan().SequenceEqual(hiddenView0Before),
+                    "Hidden depot altered owner-visible report after identical march");
+
+                var clearExp = clearWorld.ExplainTravel(1, first1, end1 + 1, end1 + 1, 1, clearMover);
+                var hiddenExp = hiddenWorld.ExplainTravel(1, first1, end1 + 1, end1 + 1, 1, hiddenMover);
+                var botAfter = hiddenWorld.View(1);
+                Require(ScenarioFiles.Json(clearExp.Participant) == ScenarioFiles.Json(hiddenExp.Participant) &&
+                    clearWorld.SaveState().AsSpan().SequenceEqual(clearStateBefore) &&
+                    hiddenWorld.SaveState().AsSpan().SequenceEqual(hiddenStateBefore) &&
+                    SeatPacket(clearWorld.View(0)).AsSpan().SequenceEqual(clearView0Before) &&
+                    SeatPacket(hiddenWorld.View(0)).AsSpan().SequenceEqual(hiddenView0Before) &&
+                    RidgeRoster.PairedReport(botAfter) && !RidgeRoster.PairedLobby(botAfter, botAfter.Own, true) &&
+                    ObservationBytes(botAfter).AsSpan().SequenceEqual(hiddenView1Before) &&
+                    hiddenWorld.View(0).ReportedContact(hiddenDepot) == null &&
+                    botAfter.ReportedContact(hiddenDepot) != null,
+                    "ExplainTravel mutated state/views or broke participant equivalence across hidden-depot fork");
+                Require(hiddenExp.Participant.GeometricRoutable &&
+                    hiddenExp.Participant.Blocker == "none" &&
+                    hiddenExp.Participant.BlockerId == -1 &&
+                    clearExp.Physical.CommittedPathClear &&
+                    clearExp.Witness.Status == "current-route" &&
+                    !clearExp.Witness.Unknown &&
+                    !hiddenExp.Physical.CommittedPathClear &&
+                    hiddenExp.Physical.Blocker == "structure-footprint" &&
+                    hiddenExp.Physical.BlockerId == hiddenDepot &&
+                    hiddenExp.Physical.BlockerDisclosedToSeat == false &&
+                    hiddenExp.Witness.Status == "unknown" &&
+                    hiddenExp.Witness.Unknown &&
+                    hiddenExp.Witness.Reason == "undisclosed-physical-blocker" &&
+                    hiddenExp.Witness.Goal == null,
+                    "Hidden-depot fork leaked undisclosed blocker or missed physical divergence/unknown");
+
+                // 5. CLI invalid flags, -1 sentinel rejection, structure rejection and file immutability.
+                foreach (var bad in new[]
+                {
+                    new[] { "replay", sourceFile },
+                    new[] { "replay", sourceFile, "--explain-travel" },
+                    new[] { "replay", sourceFile, "--explain-travel", "-1" },
+                    new[] { "replay", sourceFile, "--explain-travel", "0" },
+                    new[] { "replay", sourceFile, "--explain-travel", "-5" },
+                    new[] { "replay", sourceFile, "--explain-travel", "abc" },
+                    new[] { "replay", sourceFile, "--explain-travel", "999999", "--at", "1" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(home), "--at", "1" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--at", "99" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--at", "1", "--applied", "99" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--at", "1", "--applied", Inv(mid1), "--inputs", "1" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--case", sourceFile },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--why", Inv(workerA) },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--seat", "0" },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--with", Inv(home) },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--node", Inv(homeNode) },
+                    new[] { "replay", sourceFile, "--explain-travel", Inv(workerA), "--work-from", "0", "--seat", "0" },
+                    new[] { "verify", sourceFile, "--explain-travel", Inv(workerA) }
+                })
+                {
+                    bool rejected = false;
+                    bool isReplay = bad[0] == "replay";
+                    try
+                    {
+                        _ = isReplay
+                            ? ScenarioCommand.ExplainTravel(bad, sourcePrepared)
+                            : ScenarioCommand.ExplainTravel(bad);
+                    }
+                    catch (ArgumentException) { rejected = true; }
+                    Require(rejected, "Accepted invalid invocation: " + string.Join(' ', bad));
+                }
+
+                var convoySize = v0.Layout.Scale.Site(Hull.Mover);
+                var convoyContact = new Contact(v0.Layout.Scale) { Kind = Hull.Mover, FaceX = 1000, FaceY = 0 };
+                int sideLane = RidgeConvoy.Half(convoySize.Width) + v0.Layout.Scale.Wall(Hull.Worker) + 50;
+                Require(RidgeConvoy.TravelHeading(convoyContact) == RidgeHeading.QuarterTurn &&
+                    RidgeConvoy.TravelHeading(ownWorkers[0]) == -1 &&
+                    sideLane < v0.Layout.Scale.Gap(Hull.Worker, Hull.Mover) &&
+                    RidgeConvoy.AlignedTrafficClear(v0.Layout.Scale, Hull.Worker, sideLane, -200, sideLane, 200, -1,
+                        Hull.Mover, 0, 0, 0, 0, 0) &&
+                    !RidgeConvoy.AlignedTrafficClear(v0.Layout.Scale, Hull.Worker, sideLane, -200, sideLane, 200, -1,
+                        Hull.Mover, 0, 0, 0, 0, RidgeConvoy.TravelHeading(convoyContact)),
+                    "Shared straight convoy strip or vehicle travel heading regression");
+
+                Require(ScenarioFiles.Read(sourceFile).AsSpan().SequenceEqual(archive) &&
+                    ScenarioFiles.Read(gatherFile).AsSpan().SequenceEqual(gatherBytes) &&
+                    ScenarioFiles.Read(blockedFile).AsSpan().SequenceEqual(blockedBytes),
+                    "Archive bytes on disk changed during --explain-travel");
+            }
+            finally
+            {
+                if (temp.Exists) temp.Delete(true);
+            }
+        }
+
+        internal const string TravelClaimRecipe = "travel-return-claim";
+        internal sealed record TravelClaimInputs(int Tick, int Seeker, int Carrier, int Node, int Cargo, int Slot);
+        internal static readonly TravelClaimInputs TravelClaim = new(158, 9, 13, 3, 8, 4);
+
+        internal static bool AtTravelClaim(Duel game, TravelClaimInputs expected)
+        {
+            if (expected != TravelClaim || !game.Solo || game.StagedSource || game.Tick != expected.Tick)
+                return false;
+            var view = game.View(0);
+            return view.ReportedContact(expected.Seeker) is { Seat: 0, Kind: Hull.Worker } &&
+                view.ReportedContact(expected.Carrier) is { Seat: 0, Kind: Hull.Worker, State: Work.Return } carrier &&
+                carrier.Cargo == expected.Cargo && game.HarvestSample(expected.Carrier).Face == expected.Slot;
+        }
+
+        private static void CheckTravelClaim()
+        {
+            var (game, expected) = Scenario.Situation.Load<TravelClaimInputs>(TravelClaimRecipe, startGameplay: false);
+            var match = game.Recording!.Capture();
+            var command = match.Input(0);
+            Require(match.StartTick == expected.Tick && match.InputCount == 1 && command.Seat == 0 &&
+                command.Order.Same(new Directive(Maneuver.Gather, expected.Seeker, expected.Node)),
+                "Wrong recorded pickup claim");
+            string archive = Path.Combine("Tests", "Fixtures", "Situations", TravelClaimRecipe, "original.rcm");
+            Require(match.Encode().AsSpan().SequenceEqual(ScenarioFiles.Read(archive)),
+                "Pickup claim recording differs from its tracked source");
+            VerifyRetainedPickupClaim(match, archive, expected.Tick, match.InputCount, game.CheckpointTerrain.DepositGround());
+        }
+
+        private static void VerifyRetainedPickupClaim(
+            RecordedMatch match, string archiveFile, int tick, int applied, RidgeMap terrain)
+        {
+            static string Inv(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+            byte[] diskBefore = ScenarioFiles.Read(archiveFile);
+            var (first, cursorApplied, _) = ScenarioCommand.Position(match, tick, applied, -1);
+            Require(cursorApplied == applied && cursorApplied > first, "Expected applied player Gather cursor");
+            var gatherInput = match.Input(cursorApplied - 1);
+            Require(gatherInput.Tick == tick && gatherInput.Accepted &&
+                gatherInput.Origin == InputOrigin.Player && gatherInput.Order.Action == Maneuver.Gather,
+                "Expected accepted player Gather order at retained pickup cut");
+
+            int seat = gatherInput.Seat, seekerId = gatherInput.Order.Unit, node = gatherInput.Order.X;
+            var live = match.Timeline.Open(match.Timeline.At(tick, cursorApplied), terrain).VerifiedGame;
+            byte[] stateBefore = live.SaveState();
+
+            var priorLive = match.Timeline.Open(match.Timeline.At(tick, cursorApplied - 1), terrain).VerifiedGame;
+            Require(priorLive.Apply(seat, gatherInput.Order) &&
+                priorLive.SaveState().AsSpan().SequenceEqual(stateBefore),
+                "Independent replay of prior tick state plus recorded Gather order diverged");
+
+            var view = live.View(seat);
+            var carrierContact = view.Units.Single(c =>
+                c.Seat == seat && c.Kind == Hull.Worker && c.State == Work.Return && c.Cargo > 0);
+            int carrierId = carrierContact.Id;
+
+            var prepared = new ScenarioCommand.PreparedReplay(archiveFile, diskBefore, terrain);
+            string expectedHash = ScenarioFiles.Hash(stateBefore);
+            var carrierExp = ScenarioCommand.ExplainTravel(
+                new[] { "replay", archiveFile, "--explain-travel", Inv(carrierId),
+                    "--at", Inv(tick), "--applied", Inv(cursorApplied) }, prepared);
+            var availExp = ScenarioCommand.ExplainTravel(
+                new[] { "replay", archiveFile, "--explain-travel", Inv(seekerId),
+                    "--at", Inv(tick), "--applied", Inv(cursorApplied) }, prepared);
+
+            int claimedSlot = carrierExp.Physical.Slot;
+            var claimedPt = view.Layout.PickupAt(node, claimedSlot);
+            Require(RidgeActions.KilnClosed(view.HomeWorks) &&
+                live.IsColdHome(seat) &&
+                view.HomeWorks.Phase == SitePhase.Cold &&
+                !view.HomeWorks.Online,
+                "Expected Cold offline home works on retained pickup cut");
+            Require(carrierExp.BeforeStateHash == expectedHash &&
+                carrierExp.AfterStateHash == expectedHash &&
+                carrierExp.Physical.Returning &&
+                carrierExp.Physical.State == nameof(Work.Return) &&
+                carrierExp.Physical.NodeId == node &&
+                claimedSlot >= 0 &&
+                (carrierExp.Participant.Target[0], carrierExp.Participant.Target[1]) != claimedPt &&
+                carrierExp.Participant.Service.Kind == "delivery" &&
+                !carrierExp.Participant.Service.Legal &&
+                carrierExp.Participant.Service.Reason == "cold-shop" &&
+                !carrierExp.Physical.ServicePhysicallyLegal &&
+                carrierExp.Physical.ServiceReason == "cold-shop" &&
+                carrierExp.Witness.Status == "unknown" &&
+                carrierExp.Witness.Unknown &&
+                carrierExp.Witness.Reason == "bounded-search-unestablished",
+                "Returning carrier retained-slot or Cold home delivery refusal mismatch");
+
+            int availSlot = availExp.Physical.Slot;
+            var availPt = view.Layout.PickupAt(node, availSlot);
+            var seekerPos = (availExp.Physical.MapPosition[0], availExp.Physical.MapPosition[1]);
+            Require(availExp.BeforeStateHash == expectedHash &&
+                availExp.AfterStateHash == expectedHash &&
+                availSlot >= 0 && availSlot != claimedSlot &&
+                seekerPos == claimedPt &&
+                seekerPos != availPt &&
+                live.BlocksPickupClaim(seekerId, carrierId, node, claimedSlot) &&
+                live.EvaluatePickupStand(seekerId, node, claimedSlot) == (false, "pickup-reserved") &&
+                !live.BlocksPickupClaim(seekerId, carrierId, node, availSlot) &&
+                live.EvaluatePickupStand(seekerId, node, availSlot) == (true, "legal-pickup-order") &&
+                availExp.Participant.Service.Kind == "pickup" &&
+                availExp.Participant.Service.Legal &&
+                availExp.Participant.Service.Reason == "legal-pickup-order" &&
+                availExp.Physical.CommittedPathClear &&
+                availExp.Physical.ServicePhysicallyLegal &&
+                availExp.Physical.ServiceReason == "legal-pickup-order" &&
+                availExp.Witness.Status == "current-route" &&
+                !availExp.Witness.Unknown &&
+                availExp.Witness.Waypoints.Length > 0,
+                "Competing worker failed to reject returning carrier's retained slot or certify open slot");
+
+            var witnessAlt = live.QueryControlledPickupWitness(seekerId);
+            var witnessHeldOnly = live.QueryControlledPickupWitness(seekerId, new[] { claimedSlot });
+            var witnessInactive = live.QueryControlledPickupWitness(seekerId, activeReady: false);
+            Require(availExp.Participant.Service.OpenPickups >= 2 &&
+                witnessAlt.Status == "established" &&
+                !witnessAlt.Unknown &&
+                witnessAlt.Reason == "verified-alternative" &&
+                witnessAlt.Face == "pickup" &&
+                witnessAlt.Slot != claimedSlot &&
+                witnessAlt.Waypoints.Length > 0 &&
+                !live.BlocksPickupClaim(seekerId, carrierId, node, witnessAlt.Slot) &&
+                witnessHeldOnly.Status == "unknown" &&
+                witnessHeldOnly.Unknown &&
+                witnessHeldOnly.Reason == "bounded-search-unestablished" &&
+                witnessHeldOnly.Goal == null &&
+                witnessHeldOnly.Slot == -1 &&
+                witnessInactive.Status == "unknown" &&
+                witnessInactive.Unknown &&
+                witnessInactive.Reason == "actor-or-seat-inactive" &&
+                live.SaveState().AsSpan().SequenceEqual(stateBefore) &&
+                ScenarioFiles.Read(archiveFile).AsSpan().SequenceEqual(diskBefore),
+                "Controlled witness proposed held pickup claim, misreported blocked/incomplete state, or mutated state");
+
+            match.Timeline.Open(match.Timeline.At(tick, cursorApplied), terrain)
+                .VerifiedGame.VerifyRetainedPickupMutations(seekerId, carrierId, node, claimedSlot);
+            Require(ScenarioFiles.Read(archiveFile).AsSpan().SequenceEqual(diskBefore),
+                "Archive bytes on disk changed during retained pickup verification");
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        internal bool IsColdHome(int seat) => ColdShop(seat);
+
+        internal bool AuthoritativePatchClear(RidgeSite site, int left, int y, int right) =>
+            CurrentPassages.Fits(site) && RidgeConvoy.Clear(CurrentPassages, Hull.Worker, left, y, right, y);
+
+        internal bool BlocksPickupClaim(int seekerId, int otherId, int node, int slot) =>
+            Find(seekerId) is Unit seeker && Find(otherId) is Unit other &&
+            (uint)slot < RidgeLayout.SlotCount &&
+            BlocksPickupSlot(seeker, other, node, slot, layout.PickupAt(node, slot));
+
+        internal (bool Legal, string Reason) EvaluatePickupStand(int actorId, int node, int slot)
+        {
+            Unit actor = Find(actorId) ?? throw new ArgumentException("Unknown actor.", nameof(actorId));
+            bool hasNode = (uint)node < (uint)layout.DrySites;
+            bool active = hasNode && layout.Active(Config, node);
+            int ore = hasNode ? remaining[node] : -1;
+            var pt = hasNode && (uint)slot < RidgeLayout.SlotCount ? CurrentPassages.PickupAt(node, slot) : default;
+            bool ok = PhysicalPickupStandLegal(actor, node, hasNode, active, ore, slot, pt, out string reason);
+            return (ok, reason);
+        }
+
+        internal TravelWitness QueryControlledPickupWitness(
+            int actorId, int[]? candidateSlots = null, bool activeReady = true,
+            bool includeHeldSlotCandidate = false, int heldSlot = -1)
+        {
+            Unit actor = Find(actorId) ?? throw new ArgumentException("Unknown actor.", nameof(actorId));
+            int seat = actor.Seat;
+            DuelView view = View(seat);
+            Contact me = new RuleQuery(view).Contact(actor.Id)
+                ?? throw new InvalidOperationException("Owner view omitted its live mobile actor.");
+            var participant = BuildParticipantTravel(view, me, out var disclosedObstacles, out var serviceCandidates);
+
+            int physNode = actor.NodeId >= 0 ? actor.NodeId : actor.LoadNode;
+            bool hasPhysNode = (uint)physNode < (uint)layout.DrySites;
+            if (includeHeldSlotCandidate && hasPhysNode && (uint)heldSlot < RidgeLayout.SlotCount &&
+                !serviceCandidates.Any(c => c.Face == "pickup" && c.Slot == heldSlot))
+            {
+                serviceCandidates.Add((view.Layout.PickupAt(physNode, heldSlot), -1, "pickup", heldSlot));
+            }
+            if (candidateSlots != null)
+                serviceCandidates.RemoveAll(c => c.Face != "pickup" || Array.IndexOf(candidateSlots, c.Slot) < 0);
+
+            var physicalObstacles = BuildPhysicalObstacles(actor, seat, view);
+            bool depositActive = hasPhysNode && layout.Active(Config, physNode);
+            int authOre = hasPhysNode ? remaining[physNode] : -1;
+            var blockedSweep = new SweepCheck(false, true, "occupied-hull-gap", -1, true, Scale.Gap(actor.Kind, Hull.Worker), 0);
+
+            return BuildTravelWitness(actor, activeReady, view, me, participant, blockedSweep,
+                servicePhysLegal: false, physNode, hasPhysNode, depositActive, authOre,
+                Array.Empty<(int X, int Y)>(), (actor.TargetX, actor.TargetY),
+                disclosedObstacles, physicalObstacles, serviceCandidates);
+        }
+
+        internal void VerifyRetainedPickupMutations(int seekerId, int carrierId, int node, int claimedSlot)
+        {
+            Unit seeker = Find(seekerId) ?? throw new ArgumentException("Unknown seeker.", nameof(seekerId));
+            Unit carrier = Find(carrierId) ?? throw new ArgumentException("Unknown carrier.", nameof(carrierId));
+            var pt = layout.PickupAt(node, claimedSlot);
+
+            var heldWitness = QueryControlledPickupWitness(seekerId, new[] { claimedSlot });
+            if (!BlocksPickupSlot(seeker, carrier, node, claimedSlot, pt) ||
+                RidgeLane(seeker, node) == claimedSlot ||
+                EvaluatePickupStand(seekerId, node, claimedSlot) != (false, "pickup-reserved") ||
+                heldWitness.Status != "unknown" || !heldWitness.Unknown ||
+                heldWitness.Reason != "bounded-search-unestablished")
+                throw new InvalidOperationException("Baseline returning carrier pickup claim failed.");
+
+            using (new Scenario.Edit(this))
+            {
+                bool oldDrop = carrier.DropOnly;
+                try
+                {
+                    carrier.DropOnly = true;
+                    var dropWitness = QueryControlledPickupWitness(seekerId, new[] { claimedSlot });
+                    if (!BlocksPickupSlot(seeker, carrier, node, claimedSlot, pt) ||
+                        RidgeLane(seeker, node) == claimedSlot ||
+                        EvaluatePickupStand(seekerId, node, claimedSlot) != (false, "pickup-reserved") ||
+                        dropWitness.Status != "unknown" || !dropWitness.Unknown ||
+                        dropWitness.Reason != "bounded-search-unestablished")
+                        throw new InvalidOperationException("DropOnly retained pickup claim diverged from production owner.");
+                }
+                finally
+                {
+                    carrier.DropOnly = oldDrop;
+                }
+            }
+
+            if (!Apply(carrier.Seat, new Directive(Maneuver.Stop, carrierId)) ||
+                (seeker.MapX, seeker.MapY) != pt)
+                throw new InvalidOperationException("Expected Stop release with seeker positioned at claimed stand.");
+            var releasedWitness = QueryControlledPickupWitness(seekerId, new[] { claimedSlot });
+            if (BlocksPickupSlot(seeker, carrier, node, claimedSlot, pt) ||
+                PickupSlotClaimed(seeker, node, claimedSlot, pt) ||
+                RidgeLane(seeker, node) != claimedSlot ||
+                EvaluatePickupStand(seekerId, node, claimedSlot) != (true, "legal-pickup-order") ||
+                releasedWitness.Status != "at-stand" || releasedWitness.Unknown ||
+                releasedWitness.Reason != "serviceable-at-position" ||
+                releasedWitness.Slot != claimedSlot || releasedWitness.Turns != 0 ||
+                releasedWitness.Waypoints.Length != 0)
+                throw new InvalidOperationException("Releasing carrier task did not free the current pickup stand.");
+
+            if (!Apply(carrier.Seat, new Directive(Maneuver.March, carrierId, pt.X, pt.Y, flags: OrderFlags.Direct)) ||
+                carrier.NodeId >= 0 || carrier.Slot >= 0)
+                throw new InvalidOperationException("Expected direct march onto released pickup stand.");
+            var reclaimWitness = QueryControlledPickupWitness(seekerId, new[] { claimedSlot });
+            var forcedReclaimWitness = QueryControlledPickupWitness(
+                seekerId, new[] { claimedSlot }, includeHeldSlotCandidate: true, heldSlot: claimedSlot);
+            if (!BlocksPickupSlot(seeker, carrier, node, claimedSlot, pt) ||
+                RidgeLane(seeker, node) == claimedSlot ||
+                EvaluatePickupStand(seekerId, node, claimedSlot) != (false, "pickup-reserved") ||
+                reclaimWitness.Status != "unknown" || !reclaimWitness.Unknown ||
+                reclaimWitness.Reason != "bounded-search-unestablished" ||
+                forcedReclaimWitness.Status != "unknown" || !forcedReclaimWitness.Unknown ||
+                forcedReclaimWitness.Reason != "bounded-search-unestablished")
+                throw new InvalidOperationException("AssignedTarget pickup re-claim diverged from production owner.");
         }
     }
 }
