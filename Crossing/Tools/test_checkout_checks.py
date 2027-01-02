@@ -187,6 +187,55 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             report()
 
+    def test_carrying_preserves_hulls_and_direct_boundaries(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        root = "case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"
+        review = checkout.inventory(catalogue, catalogue["inventory"])[3]
+        carrying = {r["predicate"]: r for r in review["caseBindings"] if r["root"] == root}
+        self.assertEqual(len(carrying), 55)
+        self.assertEqual(sum(c["classification"] == "eligible-candidate" for c in carrying.values()), 32)
+        for name, row in carrying.items():
+            self.assertEqual(row["selector"], "BOARD_LIBRARY." + name)
+            self.assertEqual(row["execution"], "not-selected")
+        for name in ("carrying.loaded-thimble", "carrying.C.hull.Ferry", "carrying.W.field-relief"):
+            self.assertEqual(carrying[name]["classification"], "short-direct")
+        for name in ("carrying.C.hull.Worker", "carrying.W.hull.Patrol", "carrying.C.throughput"):
+            self.assertEqual(carrying[name]["classification"], "eligible-candidate")
+        bad = deepcopy(catalogue)
+        admitted = next(r for r in bad["reviewedGameplayDue"]["unbound"] if r[0] == root)
+        admitted[1][0], admitted[2][0] = admitted[2][0], admitted[1][0]
+        with self.assertRaisesRegex(ValueError, "Carrying case"):
+            checkout.inventory(bad, bad["inventory"])
+
+    def test_board_library_preserves_original_and_supplemental_cases(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        root = "case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks"
+        _, _, _, review = checkout.inventory(catalogue, catalogue["inventory"])
+        rows = {row["predicate"]: row for row in review["caseBindings"] if row["root"] == root}
+        self.assertEqual(set(rows), {
+            "private-deposit-geometry", "occupied-deposit", "private-travel", "deposit-activation", "survey-records",
+            "fresh-coast.inlet-1C", "fresh-coast.seed--2147483648W", "fresh-coast.seed--2147483648C",
+            "fresh-coast.seed--76039W", "fresh-coast.seed--76039C", "fresh-coast.seed-2147483647W",
+            "fresh-coast.seed-2147483647C", "saved-boards",
+        })
+        self.assertEqual({name for name, row in rows.items() if row["classification"] == "eligible-candidate"},
+                         {"deposit-activation"})
+        self.assertEqual({name: row["selector"] for name, row in rows.items()},
+                         {name: "BOARD_LIBRARY." + name for name in rows})
+        self.assertTrue(all(row["execution"] == "not-selected" for row in rows.values()))
+        bad = deepcopy(catalogue)
+        bad["managedProbeChildren"]["DuelChecks.BoardLibraryChecks"].remove("occupied-crew")
+        with self.assertRaisesRegex(ValueError, "Board Library case"):
+            checkout.inventory(bad, bad["inventory"])
+        bad = deepcopy(catalogue)
+        due = bad["reviewedGameplayDue"]
+        board = next(row for row in due["unbound"] if row[0] == root)
+        board[1].append(board[2].pop())
+        due["eligibleCandidates"] += 1
+        due["shortDirect"] -= 1
+        with self.assertRaisesRegex(ValueError, "Board Library case"):
+            checkout.inventory(bad, bad["inventory"])
+
     def test_existing_direct_selectors_preserve_frozen_predicates(self):
         catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
         _, _, _, review = checkout.inventory(catalogue, catalogue["inventory"])
@@ -281,10 +330,10 @@ class Dispatch(unittest.TestCase):
         self.assertTrue(partitioned or catalogue == original, "Unreviewed compiler partition inventory")
         verify_partition_source(checkout.ROOT, catalogue)
         reports = []
-        for state, exact, unbound in ((original, 1011, 487), (emitted, 1041, 457)):
+        for state, exact, unbound in ((original, 1068, 487), (emitted, 1098, 457)):
             _, _, _, report = checkout.inventory(state, items)
             self.assertEqual((report["reviewed"], report["eligibleCandidates"], report["shortDirect"]),
-                             (1607, 1117, 490))
+                             (1664, 1141, 523))
             self.assertEqual((report["exactSelectorAndPredicates"], report["wholeSelectorOnly"],
                               report["unboundChildren"], report["allDueResolved"]), (exact, 0, unbound, False))
             self.assertEqual(report["coupledAssertionBindings"], 109)
@@ -308,7 +357,7 @@ class Dispatch(unittest.TestCase):
         generated["reviewedGameplayDue"]["childSelectors"].extend(
             [row[0], row[1], "RIDGE_SCENARIOS." + row[2]] for row in rows)
         _, _, _, same = checkout.inventory(generated, items)
-        self.assertEqual(same["exactSelectorAndPredicates"], 1011 + 4)
+        self.assertEqual(same["exactSelectorAndPredicates"], 1068 + 4)
         swapped = deepcopy(rows)
         swapped[0][2], swapped[1][2] = swapped[1][2], swapped[0][2]
         # Swap the public reviewed child table too; it must still fail.

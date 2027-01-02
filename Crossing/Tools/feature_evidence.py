@@ -530,8 +530,20 @@ RIDGE_FOCUS_COUPLED = {
 }
 
 
+CARRYING_ROOT = "case:public/BOARD_LIBRARY/DuelChecks.CarryingChecks"
+CARRYING_PREFIX = "BOARD_LIBRARY.carrying."
+CARRYING_CASE = re.compile(
+    r"(?:ward-(?:un)?supported|loaded-thimble|[WC]\.(?:survey|field-relief|throughput|leads|detours|"
+    r"evacuation|exits|hull\.[A-Z][a-z]+))"
+)
+
+
+def carrying_case(selector):
+    return selector.startswith(CARRYING_PREFIX) and CARRYING_CASE.fullmatch(selector.removeprefix(CARRYING_PREFIX))
+
+
 def observed_case(selector):
-    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or
+    return (selector == RIDGE_NETWORK or selector in LAYOUT_CASES or selector in DRILL_CASES or carrying_case(selector) or
             selector in RIDGE_FOCUS_COUPLED or
             selector in BRIDGE_NAVIGATION or
             selector in ACCESS_CHECKS or selector in CLEARANCE_CHECKS or selector in REACH_COUPLED or
@@ -547,6 +559,8 @@ def observed_case(selector):
 
 
 def verify_observations(selector, observations, result):
+    if carrying_case(selector):
+        return verify_carrying(selector, observations, result)
     if selector in RIDGE_FOCUS_COUPLED:
         return verify_ridge_focus_coupled(selector, observations, result)
     if selector in DRILL_CASES:
@@ -717,6 +731,10 @@ def verify_site_trial_draws(selector, deployment, observations):
 
 
 def survey_recording_count(selector, claim):
+    if carrying_case(selector):
+        require(claim is not None and nonnegative_int(claim.get("recordings")),
+                f"Missing Carrying recording count for {selector}")
+        return claim["recordings"]
     if selector == "REACH.DuelChecks.ReachClearance.Approaches":
         return 4
     if selector in CLEARANCE_CHECKS:
@@ -816,6 +834,184 @@ def verify_reach_service_courier(name, seat, row):
     for trip, cargo, before in zip(row["Trips"], (8, 2), (0, 8), strict=True):
         verify_probe_facts(trip, name, Cargo=cargo, Stock=before, Delivered=before, Builder=row["Worker"],
                            Rack=10-before-cargo, AfterStock=before+cargo, AfterDelivered=before+cargo)
+
+
+def verify_carrying_clock(result, selector, expected):
+    spans = result.get("Spans", ())
+    names = [name for name, _, _ in expected]
+    require(result.get("SpanCount") == len(expected) and [span.get("Name") for span in spans] == names
+            and len(set(names)) == len(names), f"Missing, repeated or substituted Carrying span for {selector}")
+    if not expected:
+        require(result.get("Complete") is False and result.get("LiveTicks") == 0,
+                f"Credited a Carrying query without simulation for {selector}")
+        return
+    require(result.get("Complete") is True
+            and result.get("LiveTicks") == sum(span.get("LiveTicks", 0) for span in spans),
+            f"Incomplete Carrying gameplay for {selector}")
+    for span, (name, ticks, accepted) in zip(spans, expected, strict=True):
+        verify_probe_facts(span, name, Name=name, LiveTicks=positive_int if ticks is None else ticks,
+                           HeldSteps=0, ActorRows=positive_int, LiveUs=positive_int,
+                           AcceptedOrders=nonnegative_int if accepted is None else accepted,
+                           RejectedOrders=nonnegative_int)
+
+
+def carrying_rows(value):
+    return type(value) is list and all(type(row) is dict for row in value)
+
+
+def verify_carrying_throughput(name, row):
+    verify_probe_facts(row, name, Capacity=12, Draws=carrying_rows)
+    capacity = row["Capacity"]
+    require(row["Draws"], f"Missing original Carrying throughput draws for {name}")
+    expected = []
+    requested = set()
+    for draw in row["Draws"]:
+        verify_probe_facts(draw, name, Requested=nonnegative_int, Assigned=nonnegative_int, Supported=positive_int,
+                           Doors=positive_int, Paid=capacity + 2, Prefix=positive_int, Open=dict, Park=dict)
+        require(draw["Requested"] not in requested and draw["Doors"] <= draw["Supported"] <= capacity,
+                f"Repeated draw or unsupported exit for {name}")
+        requested.add(draw["Requested"])
+        for arm in ("Open", "Park"):
+            release = draw[arm]
+            verify_probe_facts(release, name, Ticks=positive_int, Elapsed=positive_int,
+                               Delay=(lambda ticks: positive_int(ticks) and ticks > 30) if arm == "Park" else 0,
+                               HeldAt=draw["Doors"] if arm == "Park" else 0, Released=draw["Paid"])
+            require(release["Elapsed"] == draw["Prefix"] + release["Ticks"],
+                    f"Repeated setup credited as Carrying gameplay for {name}")
+            expected.append((f"{name}/{draw['Requested']}/{arm.lower()}", release["Ticks"], None))
+        require(draw["Open"]["Elapsed"] == draw["Park"]["Elapsed"] - draw["Park"]["Delay"],
+                f"Wrong open or recovered production cadence for {name}")
+    require(row["Draws"][-1]["Doors"] == capacity
+            and all(draw["Doors"] < capacity for draw in row["Draws"][:-1]),
+            f"Missing or substituted full Carrying exit control for {name}")
+    return expected
+
+
+def verify_carrying_flow(name, row, kind):
+    marine = kind in ("Skimmer", "Cutter", "Ferry")
+    verify_probe_facts(row, name, Kind=kind, Sea=marine, Free=positive_int, Cells=positive_int,
+                       Lanes=None if marine else nonnegative_int, Shots=list, Traffic=carrying_rows)
+    require(row["Free"] < row["Cells"] and len(row["Shots"]) >= 2
+            and all((positive_int if kind in ("Patrol", "Heavy", "Lead") else nonnegative_int)(n)
+                    for n in row["Shots"]), f"Invalid carrying area for {name}")
+    lanes = row["Lanes"]
+    widths = [] if not lanes or kind == "Lead" else [(lanes, False)]
+    if widths and kind == "Patrol":
+        require(lanes <= len(row["Traffic"]), f"Unaccounted mixed widths for {name}")
+        widths.extend((n, True) for n in range(1, lanes + 1))
+    require(len(row["Traffic"]) == len(widths), f"Missing, duplicated or substituted traffic for {name}")
+    expected = []
+    for flow, (width, mixed) in zip(row["Traffic"], widths, strict=True):
+        loaded = mixed or kind == "Worker"
+        verify_probe_facts(flow, name, Lanes=width, Rows=positive_int, Mixed=mixed,
+                           Staged=positive_int if loaded else 0, Legs=carrying_rows)
+        rows = flow["Rows"]
+        require(len(flow["Legs"]) == 3 and (not mixed or rows >= 5), f"Invalid traffic rows for {name}")
+        elapsed = []
+        reference = None
+        for leg, direction in zip(flow["Legs"], (-1, 1, -1), strict=True):
+            verify_probe_facts(leg, name, Direction=direction, Arrival=positive_int, First=list, Last=list, Cargo=list,
+                               Local=positive_int if mixed else nonnegative_int)
+            first, last, cargo = (leg[k] for k in ("First", "Last", "Cargo"))
+            require(all(len(p) == 2 and p[0] == p[1] and all(nonnegative_int(n) for n in p)
+                        for p in (first, last, cargo))
+                    and 0 < first[0] <= last[0] <= leg["Arrival"] <= 60 * 30
+                    and (first[0] < last[0]) == (rows > 1) and cargo[0] == flow["Staged"],
+                    f"Invalid crossing or cargo for {name}")
+            comparison = first[0], last[0], leg["Arrival"]
+            require(reference is None or comparison == reference, f"Unmatched reciprocal traffic for {name}")
+            reference = comparison
+            elapsed.append(leg["Arrival"])
+        expected.append((f"{name}/{'mixed' if mixed else 'formed'}-{width}", sum(elapsed), 6 * width * rows))
+    return expected
+
+
+def verify_carrying(selector, observations, result):
+    require(result.get("CaseId") == selector and result.get("Passed") is True,
+            f"Missing executable Carrying result for {selector}")
+    name = selector.removeprefix("BOARD_LIBRARY.")
+    row, = probe_observations(observations, selector, name)
+    suffix = selector.removeprefix(CARRYING_PREFIX)
+    _, _, leaf = suffix.partition(".")
+    expected = []
+    recordings = 0
+    if suffix == "ward-unsupported":
+        verify_probe_facts(row, name, Span=nonnegative_int, Direct=False,
+                           Turns=lambda value: value is None or positive_int(value))
+    elif suffix == "ward-supported":
+        verify_probe_facts(row, name, Span=nonnegative_int, Turns=list, Wall=positive_int, Width=positive_int)
+        require(row["Wall"] > row["Width"] and len(row["Turns"]) == 4 and all(positive_int(n) for n in row["Turns"]),
+                f"Missing Ward turn or reciprocal approach for {name}")
+    elif suffix == "loaded-thimble":
+        verify_probe_facts(row, name, Cargo=positive_int, Span=nonnegative_int, Closed=True,
+                           Outward=positive_distance, Inward=positive_distance)
+        recordings = 1
+    elif leaf == "survey":
+        verify_probe_facts(row, name, Compact=suffix.startswith("C."), Seed=nonnegative_int,
+                           Stamp=positive_int, Width=positive_int, Height=positive_int, Pair=list)
+        require(row["Stamp"] < 1 << 64 and len(row["Pair"]) == 2 and all(nonnegative_int(i) for i in row["Pair"])
+                and row["Pair"][0] != row["Pair"][1], f"Missing distinct surveyed decks for {name}")
+    elif leaf == "field-relief":
+        verify_probe_facts(row, name, Sites=carrying_rows, Widths=list, Hulls=carrying_rows)
+        require(row["Hulls"] and all(nonnegative_int(width) for width in row["Widths"]), f"Missing field inputs for {name}")
+        hulls = {}
+        for hull in row["Hulls"]:
+            verify_probe_facts(hull, name, Kind=str, Width=positive_int)
+            require(hull["Kind"] and hull["Kind"] not in hulls, f"Repeated field hull for {name}")
+            hulls[hull["Kind"]] = hull["Width"]
+        fitted = [kind for kind, width in hulls.items() if any(width <= span for span in row["Widths"])]
+        observed = []
+        for site in row["Sites"]:
+            verify_probe_facts(site, name, Kind=str, Span=nonnegative_int, Site=int,
+                               Outward=positive_int, Return=positive_int, Overland=nonnegative_int)
+            require(site["Overland"] <= 2 and (suffix.startswith("C.") or site["Kind"] != "Bailiff" or site["Overland"]),
+                    f"Invalid post-breach routes for {name}")
+            observed.append(site["Kind"])
+        require(observed == fitted, f"Missing, repeated or substituted field hull for {name}")
+    elif leaf == "detours":
+        verify_probe_facts(row, name, Direct=positive_int, Distances=list)
+        require(len(row["Distances"]) == 4 and all(positive_int(mm) and mm > row["Direct"] for mm in row["Distances"]),
+                f"Missing reciprocal detours for {name}")
+    elif leaf == "evacuation":
+        verify_probe_facts(row, name, Entry=nonnegative_int, Via=list, Crossed=list, Land=bool, StartTick=1,
+                           CrossingTick=positive_int, ArrivalTick=positive_int, Cargo=positive_int,
+                           Retained=positive_int, LandReturn=bool, Closed=True)
+        via = row["Via"]
+        require((not row["Land"] or suffix.startswith("C.")) and row["Land"] == (not via)
+                and all(nonnegative_int(span) and span != row["Entry"] for span in via)
+                and via == sorted(set(via)) == row["Crossed"] and all(type(span) is int for span in row["Crossed"])
+                and row["StartTick"] < row["CrossingTick"] <= row["ArrivalTick"] and row["Cargo"] == row["Retained"],
+                f"Missing supported evacuation or retained load for {name}")
+        expected = [(name, row["ArrivalTick"] - row["StartTick"], None)]
+        recordings = 1
+    elif leaf == "leads":
+        verify_probe_facts(row, name, Actors=list, Spans=list, AtLanding=list, StartTick=1, Tick=positive_int)
+        require(len(row["Actors"]) == len(row["Spans"]) == 2 and all(positive_int(i) for i in row["Actors"])
+                and all(nonnegative_int(i) for i in row["Spans"]) and row["Actors"][0] != row["Actors"][1]
+                and row["Spans"][0] != row["Spans"][1] and len(row["AtLanding"]) == 2
+                and all(landing is True for landing in row["AtLanding"]) and row["Tick"] - row["StartTick"] > 60 * 30,
+                f"Missing distinct live lead arrivals for {name}")
+        expected = [(name, row["Tick"] - row["StartTick"], 2)]
+        recordings = 1
+    elif leaf == "exits":
+        verify_probe_facts(row, name, Before=nonnegative_int, After=positive_int, Paid=2, Left=0,
+                           StartTick=1, ReleaseTick=positive_int, ArrivalTick=positive_int)
+        require(row["After"] == row["Before"] + 2 and row["ArrivalTick"] > row["ReleaseTick"] > row["StartTick"] + 30,
+                f"Invalid held deployment or recovery for {name}")
+        expected = [(name, row["ArrivalTick"] - row["StartTick"], 2)]
+        recordings = 1
+    elif leaf == "throughput":
+        expected = verify_carrying_throughput(name, row)
+        recordings = len(expected)
+    else:
+        expected = verify_carrying_flow(name, row, leaf.removeprefix("hull."))
+        recordings = len(expected)
+    verify_carrying_clock(result, selector, expected)
+    return {"recordings": recordings}
+
+
+def positive_distance(value):
+    return (type(value) is int or type(value) is float and isfinite(value)) and value > 0
 
 
 def verify_span_outcomes(selector, observations, result):

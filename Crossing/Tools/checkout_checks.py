@@ -25,7 +25,7 @@ from feature_evidence import (FRONTIER_PAIR, LAND_ADMISSION, DENIAL_OBSERVATIONS
                               DUE_OUTCOME_CASES, ORDER_BATCH_OUTCOME_CASES,
                               STANDING_PREFIX, standing_contracts, ENDINGS_ROOT, ENDINGS_PREFIX,
                               ENDINGS_SPANS, ENDINGS_OWNERS, ENDINGS_BINDINGS,
-                              RIDGE_FOCUS_COUPLED, REACH_COUPLED,
+                              RIDGE_FOCUS_COUPLED, REACH_COUPLED, CARRYING_ROOT,
                               FOCUS_GAMEPLAY_ROOT, FIELD_ANGLES, FIELD_ANGLE_SPANS, REACH_ROOT, WORKS_RECOVERY,
                               WORKS_RECOVERY_SPANS, DOCTRINE, DOCTRINE_SPANS, LIVE_OPENING_CUT_TICK,
                               LIVE_OPENING_DECISION_TICK, LIVE_OPENING_SPANS, doctrine_spans, observed_span_case)
@@ -502,7 +502,18 @@ ROLE_COAST_TICKETS = {
 # These original predicates each run one existing, independent ticket.
 # Use the delegates' actual seat, survey and width arguments. Other predicates
 # in the same groups can still require shared or separately qualified evidence.
+BOARD_LIBRARY_ROOT = "case:public/BOARD_LIBRARY/DuelChecks.BoardLibraryChecks"
+BOARD_LIBRARY_LIVE = "deposit-activation"
+BOARD_LIBRARY_SHORT = (
+    "private-deposit-geometry", "occupied-deposit", "private-travel", "survey-records", "fresh-coast.inlet-1C",
+    *(f"fresh-coast.seed-{seed}{width}" for seed in (-2147483648, -76039, 2147483647) for width in ("W", "C")),
+    "saved-boards",
+)
+# These ordinary controls joined Board Library after the original freeze.
+BOARD_LIBRARY_SUPPLEMENTAL = ("deposit-access", "occupied-crew")
+
 DIRECT_GAMEPLAY_BINDINGS = {
+    **{(BOARD_LIBRARY_ROOT, name): name for name in (*BOARD_LIBRARY_SHORT, BOARD_LIBRARY_LIVE)},
     **{("case:public/SCENARIOS/DuelChecks.RecordedCrossings", f"Crossing{arm}"):
        f"DuelChecks.Crossing{arm}" for arm in ("First", "Second")},
     **{("case:public/FRONTIER/DuelChecks.FrontierArea", f"FrontierClaims/{seed}/{width.lower()}"):
@@ -683,6 +694,28 @@ def reviewed_gameplay(catalogue, admissions):
                                 {name: short if name in TRAIL_PROBE_DIRECT else eligible
                                  for names in TRAIL_PROBE_PREDICATES.values() for name in names}),
                       "Missing or reclassified original Trail predicate")
+    # The frozen deployments ran reciprocal traffic only for these land hulls.
+    # The loaded return restores cargo and queries a route without advancing play.
+    traffic = {"Bailiff", "Eccentric", "Heavy", "Parasol", "Patrol", "Scout", "Shuttle", "Sifter",
+               "Sluice", "Thimble", "Ward", "Worker"}
+    carrying = {name: kind for root, name, kind in additional if root == CARRYING_ROOT}
+    carrying_selectors = catalogue["managedProbeChildren"].get(CARRYING_ROOT.rsplit("/", 1)[1], ())
+    live = {f"carrying.{size}.{leaf}" for size in ("W", "C")
+            for leaf in ("throughput", "leads", "evacuation", "exits", *(f"hull.{hull}" for hull in traffic))}
+    direct = {"carrying.ward-unsupported", "carrying.ward-supported", "carrying.loaded-thimble",
+              *(f"carrying.{size}.{leaf}" for size in ("W", "C")
+                for leaf in ("survey", "field-relief", "detours", "hull.Lead", "hull.Skimmer", "hull.Cutter",
+                             "hull.Ferry", "hull.Cradle", "hull.Procession", "hull.Mover"))}
+    workspace.require(carrying == dict.fromkeys(live, eligible) | dict.fromkeys(direct, short),
+                      "Missing or reclassified Carrying case")
+    workspace.require(len(carrying_selectors) == len(carrying) and set(carrying_selectors) == carrying.keys(),
+                      "Missing, duplicate or substituted Carrying catalogued selector")
+    board = {name: kind for root, name, kind in additional if root == BOARD_LIBRARY_ROOT}
+    board_selectors = catalogue["managedProbeChildren"].get(BOARD_LIBRARY_ROOT.rsplit("/", 1)[1], ())
+    board_cases = {*BOARD_LIBRARY_SHORT, BOARD_LIBRARY_LIVE, *BOARD_LIBRARY_SUPPLEMENTAL}
+    workspace.require(board == dict.fromkeys(BOARD_LIBRARY_SHORT, short) | {BOARD_LIBRARY_LIVE: eligible}
+                      and len(board_selectors) == len(board_cases) and set(board_selectors) == board_cases,
+                      "Missing, substituted or reclassified Board Library case")
     active_roster = {name: kind for root, name, kind in additional if root == ACTIVE_ROSTER_ROOT}
     workspace.require(active_roster == {name: short if name in ACTIVE_ROSTER_SHORT else eligible
                                        for name in ACTIVE_ROSTER_BINDINGS},

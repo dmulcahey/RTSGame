@@ -324,6 +324,97 @@ class SitingEvidence(unittest.TestCase):
                 evidence.verify_observations(selector, altered, dict(CaseId=selector, Passed=True))
 
 
+class CarryingEvidence(unittest.TestCase):
+    @staticmethod
+    def metric(selector, spans=()):
+        return dict(CaseId=selector, Passed=True, Complete=bool(spans), SpanCount=len(spans),
+                    LiveTicks=sum(span["LiveTicks"] for span in spans), Spans=list(spans))
+
+    @staticmethod
+    def span(name, ticks, accepted=0):
+        return dict(Name=name, LiveTicks=ticks, LiveUs=12, HeldSteps=0, ActorRows=10,
+                    AcceptedOrders=accepted, RejectedOrders=0)
+
+    def test_carrying_all_frozen_families_require_typed_outcome(self):
+        import json
+        from pathlib import Path
+
+        catalogue = json.loads(Path(__file__).with_name("checkout_inventory.json").read_text())
+        names = catalogue["managedProbeChildren"]["DuelChecks.CarryingChecks"]
+        self.assertEqual(len(names), 55)
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            selector = "BOARD_LIBRARY." + name
+            with self.subTest(selector=selector):
+                self.assertTrue(evidence.observed_case(selector))
+                with self.assertRaisesRegex(ValueError, "Missing, repeated or substituted"):
+                    evidence.verify_observations(selector, [], self.metric(selector))
+        self.assertFalse(evidence.observed_case("SITING.carrying.W.exits"))
+
+    def test_carrying_query_timeline_and_traffic_require_actual_distinct_work(self):
+        name = "carrying.loaded-thimble"
+        selector = "BOARD_LIBRARY." + name
+        rows = [(name, dict(Cargo=8, Span=3, Closed=True, Outward=8950, Inward=9121.4))]
+        self.assertEqual(evidence.verify_observations(selector, rows, self.metric(selector)), {"recordings": 1})
+        with self.assertRaisesRegex(ValueError, "substituted Carrying span"):
+            evidence.verify_observations(selector, rows, self.metric(selector, [self.span(name, 12)]))
+        with self.assertRaisesRegex(ValueError, "Invalid Cargo"):
+            evidence.verify_observations(selector, [(name, dict(rows[0][1], Cargo=False))], self.metric(selector))
+
+        name = "carrying.C.exits"
+        selector = "BOARD_LIBRARY." + name
+        row = dict(Before=2, After=4, Paid=2, Left=0, StartTick=1, ReleaseTick=220, ArrivalTick=401)
+        metric = self.metric(selector, [self.span(name, 400, 2)])
+        self.assertEqual(evidence.verify_observations(selector, [(name, row)], metric), {"recordings": 1})
+        for bad in (dict(row, After=5), dict(row, Left=1), dict(row, ReleaseTick=402)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [(name, bad)], metric)
+        with self.assertRaisesRegex(ValueError, "Invalid LiveTicks"):
+            evidence.verify_observations(selector, [(name, row)], self.metric(selector, [self.span(name, 399, 2)]))
+
+        name = "carrying.W.hull.Patrol"
+        selector = "BOARD_LIBRARY." + name
+        def flow(mixed):
+            rows, cargo = (5, 10) if mixed else (1, 0)
+            return dict(Lanes=1, Rows=rows, Staged=cargo, Mixed=mixed, Legs=[
+                dict(Direction=direction, Arrival=100, First=[20, 20], Last=[20 + mixed, 20 + mixed],
+                     Cargo=[cargo, cargo], Local=int(mixed)) for direction in (-1, 1, -1)])
+        row = dict(Kind="Patrol", Sea=False, Free=150, Cells=200, Lanes=1, Shots=[1, 2],
+                   Traffic=[flow(False), flow(True)])
+        spans = [self.span(name + "/formed-1", 300, 6), self.span(name + "/mixed-1", 300, 30)]
+        self.assertEqual(evidence.verify_observations(selector, [(name, row)], self.metric(selector, spans)),
+                         {"recordings": 2})
+        for bad in (dict(row, Traffic=row["Traffic"][:1]), dict(row, Traffic=row["Traffic"][::-1]),
+                    dict(row, Lanes=2), dict(row, Kind="Heavy"), dict(row, Shots=[0, 2])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [(name, bad)], self.metric(selector, spans))
+        with self.assertRaisesRegex(ValueError, "Invalid AcceptedOrders"):
+            bad_spans = [spans[0], dict(spans[1], AcceptedOrders=29)]
+            evidence.verify_observations(selector, [(name, row)], self.metric(selector, bad_spans))
+
+    def test_carrying_throughput_preserves_both_forks_and_excludes_paid_prefix(self):
+        name = "carrying.W.throughput"
+        selector = "BOARD_LIBRARY." + name
+        draws = [dict(Requested=draw, Assigned=draw, Supported=doors, Doors=doors, Paid=14, Prefix=210,
+                      Open=dict(Ticks=2730, Elapsed=2940, Delay=0, HeldAt=0, Released=14),
+                      Park=dict(Ticks=2782, Elapsed=2992, Delay=52, HeldAt=doors, Released=14))
+                 for draw, doors in ((0, 10), (30, 12))]
+        spans = [self.span(f"{name}/{draw}/{arm}", ticks) for draw in (0, 30)
+                 for arm, ticks in (("open", 2730), ("park", 2782))]
+        row = dict(Capacity=12, Draws=draws)
+        claim = evidence.verify_observations(selector, [(name, row)], self.metric(selector, spans))
+        self.assertEqual(evidence.survey_recording_count(selector, claim), 4)
+        with self.assertRaisesRegex(ValueError, "Missing Carrying recording count"):
+            evidence.survey_recording_count(selector, None)
+        for bad in (draws[:1], draws[::-1], [draws[1], draws[1]], [None, *draws],
+                    [dict(draws[0], Open=dict(draws[0]["Open"], Ticks=2940)), draws[1]]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [(name, dict(row, Draws=bad))], self.metric(selector, spans))
+        for invalid in (spans[::-1], spans[:-1], [spans[0], spans[0], *spans[2:]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                evidence.verify_observations(selector, [(name, row)], self.metric(selector, invalid))
+
+
 class DrillEvidence(unittest.TestCase):
     def verify(self, selector, rows, **changes):
         self.assertIn(selector, evidence.DRILL_CASES)

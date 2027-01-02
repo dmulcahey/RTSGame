@@ -12,6 +12,14 @@ namespace Crossing
         // Test windows and spacing retain the original five-row mixed control.
         private const int CarryingSeconds=60, MixedRows=5, MixedSetbackMm=2000, RowPaddingMm=100;
 
+        private static string CarryingCase(bool compact,string leaf) => $"carrying.{(compact ? "C" : "W")}.{leaf}";
+
+        private static void ObserveCarrying(string name,object facts) =>
+            Scenario.ObserveOutcome(name,facts,"BOARD_LIBRARY."+name);
+
+        private static void ObserveCarrying(RidgeMap map,string leaf,object facts) =>
+            ObserveCarrying(CarryingCase(map.Span!=0,leaf),facts);
+
         // Equal-length horizontal traffic lanes compare physical travel and
         // load timing. Keep permit IDs independent of the two sample indices.
         private static int[] CarryingPair(RidgeMap m)=>Enumerable.Range(0,m.PublicCount)
@@ -28,6 +36,8 @@ namespace Crossing
                 (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
                 (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact) && survey.Playable(),
                 $"Unexpected capacity survey {survey.Code}");
+            ObserveCarrying(survey,"survey",new { Compact=survey.Span!=0, Seed=survey.SourceSeed,
+                Stamp=survey.SurveyStamp, survey.Width,survey.Height, Pair=CarryingPair(survey) });
             Console.WriteLine($"PASS carrying survey {survey.Code} stamp={survey.SurveyStamp:X16} seed={survey.SourceSeed}");
         }
 
@@ -132,7 +142,7 @@ namespace Crossing
         private static void SameBankFreight()
         {
             const Hull kind=Hull.Thimble;
-            var (game,inputs)=Scenario.Situation.Load<SameBankFreightInputs>("same-bank-freight");
+            var (game,inputs)=Scenario.Situation.Load<SameBankFreightInputs>("same-bank-freight",startGameplay:false);
             var rig=Actor(game,0,inputs.Freight);
             var known=game.View(0).Layout;
             var closed=known.WithPassages(default);
@@ -146,8 +156,10 @@ namespace Crossing
                 RidgeConvoy.Clear(known,kind,west.X,west.Y,east.X,east.Y) &&
                 !RidgeConvoy.Clear(closed,kind,west.X,west.Y,east.X,east.Y),
                 "Freight control lost its load or ignored deck damage");
-            SurveyRoute(closed,start,west,kind,"Same-bank freight ");
-            SurveyRoute(closed,west,start,kind,"Same-bank return ");
+            var outward=SurveyRoute(closed,start,west,kind,"Same-bank freight ");
+            var inward=SurveyRoute(closed,west,start,kind,"Same-bank return ");
+            ObserveCarrying("carrying.loaded-thimble",new { rig.Cargo,Span=span,Outward=outward,Inward=inward,
+                Closed=closed.OpenMask.IsEmpty });
         }
 
         private static void WardUnsupportedTurn()
@@ -165,11 +177,12 @@ namespace Crossing
             var t=TurnAt(one,id,kind,0);
             int x=a.X+Battlefield.CornerPad,y=a.Y+one.LaneClearance(id)+Battlefield.CornerPad;
             int arrival=RidgeConvoy.Bearing(a.X-x,a.Y-y);
+            bool direct=RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y,arrival);
             Require(RidgeConvoy.Fits(one,kind,x,y,arrival) && !RidgeConvoy.Fits(one,kind,x,y) &&
                 !RidgeConvoy.Fits(one,kind,a.X,a.Y) && !RidgeConvoy.Fits(one,kind,t.X,t.Y) &&
                 RidgeConvoy.Clear(one,kind,x,y,a.X,a.Y,arrival) &&
                 RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y) &&
-                !RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y,arrival) &&
+                !direct &&
                 !RidgeConvoy.Clear(one,kind,x,y,b.X,b.Y) &&
                 !RidgeConvoy.Clear(one.WithPassages(default),kind,a.X,a.Y,b.X,b.Y),
                 $"Ward lost incompatible-heading control on {one.Code} {id}");
@@ -185,6 +198,7 @@ namespace Crossing
                     (x,y)=p;
                 }
             }
+            ObserveCarrying("carrying.ward-unsupported",new { Span=id,Direct=direct,Turns=alternative?.Count });
         }
 
         // A Ward has to turn on land, then drive straight through the
@@ -235,6 +249,7 @@ namespace Crossing
             Console.WriteLine($"WARD positive survey={map.SurveyStamp:X16} seed={survey.SourceSeed} span={span} "+
                 $"turn={west} offset={offset} goal={east}");
             var traffic=new List<(int,int,int,int)>{(mid.X-1,mid.Y-width,mid.X+1,mid.Y+width)};
+            var turns=new List<int>();
             foreach(var (start,goal) in new[]{(offset,east),(east,offset),(offset,mid),(mid,offset)})
             {
                 int heading=start==mid ? RidgeConvoy.Bearing(-1,0) : -1;
@@ -243,6 +258,7 @@ namespace Crossing
                 Require(path!=null && path.Count>0 && path.Contains(west) && path.Last()==goal,
                     $"Ward missed dry turn {west} on {start} to {goal} survey={map.SurveyStamp:X16} " +
                     $"seed={survey.SourceSeed} span={span} path={trace}");
+                turns.Add(path!.Count);
                 var at=start;
                 foreach(var p in path!)
                 {
@@ -256,6 +272,7 @@ namespace Crossing
                         RidgeConvoy.Plan(map,kind,start.X,start.Y,goal.X,goal.Y,traffic)==null,
                         $"Ward missed the real deck or entered a parked hull from {start}");
             }
+            ObserveCarrying("carrying.ward-supported",new { Span=span,Turns=turns,Wall=map.Scale.Wall(kind),Width=width });
             Console.WriteLine($"PASS Ward turning clearance, reciprocal deck and midpoint routes and occupied refusal on {map.Code}");
         }
 
@@ -289,7 +306,10 @@ namespace Crossing
             long area=(long)map.Width*map.Height*free/cells;
             Console.WriteLine($"CARRY {map.Code} {kind} pitchMm={gap} static={free}/{cells} estM2={area} "+
                 $"bridgeShots={string.Join("/",shots)}");
-            if(!sea) CarryingRoutes(map,kind,gap);
+            var traffic=new List<CarryingFlow>();
+            int? lanes=sea ? null : CarryingRoutes(map,kind,gap,traffic);
+            ObserveCarrying(map,"hull."+kind,new { Kind=kind.ToString(),Sea=sea,Free=free,Cells=cells,Shots=shots,
+                Lanes=lanes,Traffic=traffic });
         }
 
         // The two latitude samples can serve unrelated reaches. Even a
@@ -429,12 +449,17 @@ namespace Crossing
         // before asking for a route.
         private static void FieldRelief(RidgeMap map)
         {
-            foreach(var kind in Enum.GetValues<Hull>().Where(RidgeConvoy.Large))
-                if(Enumerable.Range(map.PublicCount,map.FieldCount).Any(i=>map.Scale.Site(kind).Width<=2*map.LaneClearance(i)))
-                    FieldRelief(map,kind);
+            var kinds=Enum.GetValues<Hull>().Where(RidgeConvoy.Large).ToArray();
+            var widths=Enumerable.Range(map.PublicCount,map.FieldCount).Select(i=>2*map.LaneClearance(i)).ToArray();
+            var eligible=kinds.Where(kind=>widths.Any(width=>map.Scale.Site(kind).Width<=width)).ToArray();
+            var sites=eligible.Select(kind=>FieldRelief(map,kind)).ToArray();
+            ObserveCarrying(map,"field-relief",new { Sites=sites,Widths=widths,
+                Hulls=kinds.Select(kind=>new { Kind=kind.ToString(),Width=map.Scale.Site(kind).Width }) });
         }
 
-        private static void FieldRelief(RidgeMap map,Hull kind)
+        private sealed record CarryingField(string Kind,int Span,int Site,int Outward,int Return,int Overland);
+
+        private static CarryingField FieldRelief(RidgeMap map,Hull kind)
         {
             for(int field=map.PublicCount;field<map.SpanCount;field++)
             {
@@ -457,16 +482,18 @@ namespace Crossing
                             lost.OnFailedSection(field,centre,site) && !RidgeConvoy.Clear(lost,kind,west,site,east,site),
                             $"{map.Code} {kind} missing measured field breach at {centre}/{site}");
                         int overland=0;
+                        var turns=new List<int>();
                         foreach(var (x,tx) in new[]{(west,east),(east,west)})
                         {
                             var path=RidgeConvoy.Plan(built,kind,x,y,tx,y);
                             CheckBypass(built,kind,field,x,y,tx,path);
+                            turns.Add(path!.Count);
                             if(CheckLastBreach(built,lost,kind,field,x,y,tx)) overland++;
                         }
                         if(kind==Hull.Bailiff && map.Span==0)
                             Require(overland>0,$"{map.Code} lost the Bailiff land bypass");
                         Console.WriteLine($"FIELD {map.Code} {kind} site={site} starts={west}/{y} to {east}/{y} land={overland}");
-                        return;
+                        return new CarryingField(kind.ToString(),field,site,turns[0],turns[1],overland);
                     }
                 }
             }
@@ -476,7 +503,7 @@ namespace Crossing
         // Rate the actual deck independently of woodland beyond its
         // footings. Test the same crossing closed, then ask for the real
         // alternate route from a supported pair of bank positions.
-        private static void CarryingRoutes(RidgeMap map,Hull kind,int gap)
+        private static int CarryingRoutes(RidgeMap map,Hull kind,int gap,List<CarryingFlow> outcomes)
         {
             int commonLanes=int.MaxValue;
             int heading=RidgeConvoy.Bearing(1,0);
@@ -559,10 +586,11 @@ namespace Crossing
                 commonLanes=Math.Min(commonLanes,lanes);
                 Console.WriteLine($"ROUTE {map.Code} {kind} span={span} straightLanes={lanes} afterLossMm={mm}");
             }
-            if(commonLanes==0 || kind==Hull.Lead) return;
-            CarryingTraffic(map,kind,commonLanes);
+            if(commonLanes==0 || kind==Hull.Lead) return commonLanes;
+            outcomes.Add(CarryingTraffic(map,kind,commonLanes));
             if(kind==Hull.Patrol)
-                for(int width=1;width<=commonLanes;width++) CarryingTraffic(map,kind,width,mixed:true);
+                for(int width=1;width<=commonLanes;width++) outcomes.Add(CarryingTraffic(map,kind,width,mixed:true));
+            return commonLanes;
         }
 
         // Require two distinct off-road bearings on each bank. Select an
@@ -572,6 +600,7 @@ namespace Crossing
         {
             int half=map.Scale.Gap(Hull.Worker,Hull.Worker);
             int length=4*half;
+            var turns=new List<int>();
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             foreach(bool across in new[]{false,true})
             {
@@ -593,8 +622,10 @@ namespace Crossing
                     a=point;
                 }
                 Require(a==b,"Worker detour ended short of its destination");
+                turns.Add(mm);
                 Console.WriteLine($"DETOUR {map.Code} bank={seat} across={across} workerDetourMm={mm}");
             }
+            ObserveCarrying(map,"detours",new { Direct=2*length,Distances=turns });
         }
 
         // A surveyed bridge can have trees beside its shoes. Find an actual
@@ -643,6 +674,8 @@ namespace Crossing
             d.CutObservedSpans(entry);
             var cut=d.View(0).Layout;
             Require(cut.OpenMask==map.OpenMask.Without(entry),$"{survey.Code} missing breach at {entry}");
+            int started=d.Tick;
+            using var gameplay=Scenario.TimedGameplay(d,CarryingCase(survey.Span!=0,"evacuation"));
             March(d,0,id,goal);
             // The second horizontal traffic sample need not serve this
             // evacuation. Follow each crossing in the actual issued order.
@@ -738,6 +771,9 @@ namespace Crossing
                 Require(!Go(d,0,id,broken.SpanX(entry),broken.SpanY(entry)),$"{survey.Code} accepted the missing deck as a destination");
             }
             Require(Actor(d,0,id).Cargo==load,$"{survey.Code} lost cargo on refusal");
+            ObserveCarrying(survey,"evacuation",new { Entry=entry,Via=via,Crossed=Enumerable.Range(0,cut.PublicCount).Where(crossed.Contains),Land=land,
+                StartTick=started,CrossingTick=crossing,ArrivalTick=d.Tick,Cargo=load,Retained=Actor(d,0,id).Cargo,
+                LandReturn=back!=null,Closed=broken.OpenMask.IsEmpty });
             Console.WriteLine($"PASS EVAC {survey.Code} closed={entry} via={(land?"land":string.Join(",",via))} bypassTick={crossing} "+
                 $"homeBankTick={d.Tick} cargo={load} return={(back==null?"denied":"land")}");
         }
@@ -804,7 +840,7 @@ namespace Crossing
             const Hull kind=Hull.Scout;
             int host=input.Host;
             int Count()=>CarryingScoutIds(d.View(0)).Length;
-            int before=Count();
+            int before=Count(),started=d.Tick;
             using var gameplay=Scenario.TimedGameplay(d,$"carrying.{(compact ? "C" : "W")}.exits");
             Order(d,0,Maneuver.Train,host,(int)kind);
             Order(d,0,Maneuver.Train,host,(int)kind);
@@ -818,6 +854,8 @@ namespace Crossing
             clear();
             Until(d,budget,()=>Actor(d,0,host).Queued==0,$"{survey.Code} failed to clear HQ");
             Require(Count()==before+jobs.Length,$"{survey.Code} wrong deployments after clearance");
+            ObserveCarrying(survey,"exits",new { Before=before,After=Count(),Paid=jobs.Length,
+                Left=Actor(d,0,host).Queued,StartTick=started,ReleaseTick=release,ArrivalTick=d.Tick });
             Console.WriteLine($"EXIT {survey.Code} blockedTicks={Duel.Rate} released={jobs.Length} afterTicks={d.Tick-release}");
             Console.WriteLine($"PASS carrying.{(compact ? "C" : "W")}.exits");
         }
@@ -965,7 +1003,9 @@ namespace Crossing
         private static void CarryingThroughput(bool compact)
         {
             string key=$"carrying-throughput-{(compact ? "compact" : "wide")}";
-            var (offered,first)=Scenario.Situation.Load<CarryingThroughputInputs>(key+"-offered");
+            var (offered,first)=Scenario.Situation.Load<CarryingThroughputInputs>(key+"-offered",startGameplay:false);
+            string predicate=CarryingCase(compact,"throughput");
+            var outcomes=new List<CarryingCadence>();
             var survey=offered.CheckpointTerrain;
             const Hull kind=Hull.Scout;
             const int count=ThroughputOrders;
@@ -997,8 +1037,10 @@ namespace Crossing
                         $"{survey.Code} changed or disclosed seat {seat} knowledge at the fork");
                 }
 
-                int Run(bool park,Duel d)
+                CarryingRelease Run(bool park,Duel d)
                 {
+                    int sinceCut=d.Tick;
+                    using var gameplay=Scenario.TimedGameplay(d,$"{predicate}/{draw}/{(park ? "park" : "open")}");
                     var existing=initialScouts.ToHashSet();
                     int blockedAt=0,delay=0;
                     var parked=new List<int>();
@@ -1074,16 +1116,20 @@ namespace Crossing
                     Console.WriteLine($"FLOW {survey.Code} rules={d.Config.Digest:X8} park={park} released={count} "+
                         $"draw={draw} supported={supported.Length} usable={doors.Length} firstHeldOrder={(park?blockedAt+1:0)} "+
                         $"elapsedTicks={d.Tick-start} delayTicks={delay} recoveryTicks={(park?delay-Duel.Rate:0)}");
-                    return d.Tick-start-delay;
+                    return new CarryingRelease(d.Tick-sinceCut,d.Tick-start,delay,blockedAt,existing.Count-initialScouts.Length);
                 }
-                int open=Run(false,natural),recovered=Run(true,heldGame);
-                Require(open==recovered,$"{survey.Code} production cadence changed after clearing a door");
+                var open=Run(false,natural);
+                var recovered=Run(true,heldGame);
+                Require(open.Elapsed-open.Delay==recovered.Elapsed-recovered.Delay,
+                    $"{survey.Code} production cadence changed after clearing a door");
+                outcomes.Add(new CarryingCadence(draw,assigned,supported.Length,doors.Length,paid.Length,
+                    paid[0].Duration+paid[0].DeployTicks,open,recovered));
             }
 
             Compare(offered,first,saved:true);
             if(first.Doors.Length<RidgeSite.ExitCount)
             {
-                var (full,expected)=Scenario.Situation.Load<CarryingThroughputInputs>(key+"-full");
+                var (full,expected)=Scenario.Situation.Load<CarryingThroughputInputs>(key+"-full",startGameplay:false);
                 Require(full.CheckpointTerrain.SameSurvey(survey) && full.CheckpointTerrain.SameDeposits(survey),
                     "Full exit control changed the occupied survey");
                 bool reached=false;
@@ -1101,9 +1147,13 @@ namespace Crossing
                 }
                 Require(reached,$"{survey.Code} missing full scout capacity control");
             }
+            ObserveCarrying(predicate,new { Capacity=RidgeSite.ExitCount,Draws=outcomes });
             Console.WriteLine($"PASS {survey.Code} open cadence, occupied exits and recovery");
         }
 
+        private sealed record CarryingRelease(int Ticks,int Elapsed,int Delay,int HeldAt,int Released);
+        private sealed record CarryingCadence(int Requested,int Assigned,int Supported,int Doors,int Paid,int Prefix,
+            CarryingRelease Open,CarryingRelease Park);
         internal sealed record CarryingLeadLane(int Lead,int Span,int Y,int West,int East);
         internal sealed record CarryingLeadInputs(CarryingLeadLane First,CarryingLeadLane Second,int SecondStartX,int SecondStartY);
 
@@ -1163,7 +1213,7 @@ namespace Crossing
             var (d,input)=Scenario.Situation.Load<CarryingLeadInputs>(CarryingLeadRecipe(compact),startGameplay:false);
             var survey=d.CheckpointTerrain;
             var rows=new[]{input.First,input.Second};
-            int finish=0;
+            int finish=0,started=d.Tick;
             using var gameplay=Scenario.TimedGameplay(d,$"carrying.{(compact ? "C" : "W")}.leads");
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
@@ -1190,6 +1240,9 @@ namespace Crossing
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 Require(At(Actor(d,seat,rows[seat].Lead),(rows[seat].West,rows[seat].Y)),
                     $"Lead {seat} failed to reach the opposite landing");
+            var ends=rows.Select((row,seat)=>Actor(d,seat,row.Lead)).ToArray();
+            ObserveCarrying(survey,"leads",new { Actors=ends.Select(lead=>lead.Id),Spans=rows.Select(row=>row.Span),
+                AtLanding=ends.Select((lead,seat)=>At(lead,(rows[seat].West,rows[seat].Y))),StartTick=started,Tick=d.Tick });
             Console.WriteLine($"PASS carrying.{(compact ? "C" : "W")}.leads");
         }
 
@@ -1265,7 +1318,10 @@ namespace Crossing
         // Repeat the original mixed journey at increasing concurrent loads.
         // Other ground classes run full-width rows on both bridges. Bound the
         // column by unobstructed travel in the same one-minute leg window.
-        private static void CarryingTraffic(RidgeMap survey, Hull kind, int lanes, bool mixed=false)
+        private sealed record CarryingLeg(int Direction,int Arrival,int[] First,int[] Last,int[] Cargo,int Local);
+        private sealed record CarryingFlow(int Lanes,int Rows,int Staged,bool Mixed,CarryingLeg[] Legs);
+
+        private static CarryingFlow CarryingTraffic(RidgeMap survey, Hull kind, int lanes, bool mixed=false)
         {
             const int budget=CarryingSeconds*Duel.Rate;
             int seat=RidgeDesigns.Supports(Side.Custodians,kind)?0:1;
@@ -1359,6 +1415,9 @@ namespace Crossing
             }
             int staged=d.View(seat).Units.Where(a=>column.TryGetValue(a.Id,out var c) && c.Span==pair[0]).Sum(a=>a.Cargo);
             Require((staged>0)==(mixed || kind==Hull.Worker),$"{label} unexpected starting load");
+            var legs=new List<CarryingLeg>();
+            string predicate=CarryingCase(survey.Span!=0,"hull."+kind);
+            using var gameplay=Scenario.TimedGameplay(d,$"{predicate}/{(mixed ? "mixed" : "formed")}-{lanes}");
             (int Arrival,int First,int Last)? previous=null;
             foreach(int direction in new[]{-1,1,-1})
             {
@@ -1390,10 +1449,13 @@ namespace Crossing
                     (!mixed || local>0) && (previous==null || previous==leg),
                     $"{label} inconsistent traffic or supply from tick {start}");
                 previous=leg;
+                legs.Add(new CarryingLeg(direction,leg.Item1,first.Select(t=>t-start).ToArray(),
+                    last.Select(t=>t-start).ToArray(),cargo,local));
                 Console.WriteLine($"TRAFFIC {label} from={start} to={d.Tick} direction={direction} "+
                     $"perDeck={column.Count/2} first={string.Join("/",first)} last={string.Join("/",last)} "+
                     $"cargo={string.Join("/",cargo)} localDelivered={local}");
             }
+            return new CarryingFlow(lanes,rows,staged,mixed,legs.ToArray());
         }
     }
 }
