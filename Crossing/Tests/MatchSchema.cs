@@ -597,6 +597,24 @@ namespace Crossing
                 {
                     if (Derived(type,field.Name)) continue;
                     var stored = field.FieldType;
+                    // RosterState still encodes Team, Faction and Controller
+                    // directly on each participant. The declaration bit is
+                    // established by construction, never a fourth packet field.
+                    if(type==typeof(RidgeParticipant) && field.Name==nameof(RidgeParticipant.Identity))
+                    {
+                        var members=stored.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+                        if(stored!=typeof(RidgeIdentity) || !field.IsInitOnly || members.Length!=4 ||
+                            members.Any(f=>!f.IsInitOnly || (f.IsPrivate ?
+                                f.Name!="declared" || f.FieldType!=typeof(bool) :
+                                !f.IsPublic || type.GetProperty(f.Name)?.PropertyType!=f.FieldType)))
+                            throw new InvalidOperationException("Review the roster's public identity projection.");
+                        foreach(var member in members.Where(f=>f.IsPublic))
+                        {
+                            schema.Add(Name(type)+"."+member.Name,Name(member.FieldType));
+                            Visit(member.FieldType);
+                        }
+                        continue;
+                    }
                     // Cold values are still serialized individually alongside
                     // the hot row. A wrapper cannot hide a changed field type.
                     if(type.DeclaringType==typeof(Duel) && type.Name=="Unit")

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -670,6 +671,27 @@ namespace Crossing
             try { units.Add(replacement); throw new Exception("dead actor reattached"); }
             catch(InvalidOperationException) { }
             Verify();
+            // Save the moved, compacted survivor after a different actor
+            // reused and retired the vacated slot. Only the persistent ID
+            // crosses the archive. Every earlier key stays in its own world.
+            tail.CompleteStride(tail.X+0.5,tail.Y-0.5);
+            var pose=(tail.Id,tail.Seat,tail.Kind,tail.X,tail.Y);
+            var saved=SaveState();
+            var restored=RestoreState(saved,Scale);
+            var rhot=restored.units.Hot;
+            var copy=restored.Find(tail.Id) ?? throw new InvalidOperationException("Actor columns: moved ID missing after restore");
+            Check(copy!=tail && (copy.Id,copy.Seat,copy.Kind,copy.X,copy.Y)==pose &&
+                copy.Key.Owner==rhot && copy.Generation>0 && rhot.Resolve(copy.Key)==copy &&
+                restored.units.Select(a=>a.Id).SequenceEqual(units.Select(a=>a.Id)) &&
+                restored.SaveState().SequenceEqual(saved),"moved identity lost across saved round trip");
+            Check(rhot.Resolve(previous)==null && rhot.Resolve(first)==null && rhot.Resolve(retired)==null &&
+                rhot.Resolve(new ActorKey(hot,copy.Key.Slot,copy.Generation))==null &&
+                rhot.Resolve(new ActorKey(rhot,copy.Key.Slot,copy.Generation+1))==null &&
+                restored.Find(replacement.Id)==null,"old, foreign or retired identity resolved after restore");
+            bool sequence=restored.nextId.SequenceEqual(nextId);
+            var issued=restored.RidgeAdd(tail.Seat,Hull.Worker,(tail.MapX,tail.MapY));
+            Check(sequence && issued.Id!=replacement.Id && Find(issued.Id)==null,
+                "restored world reused a retired actor ID");
             // Cross a word boundary with active rows on either side of a
             // removal, then rebuild the logical suffix after bulk retirement.
             for(int i=0;i<units.Count;i++)
@@ -772,12 +794,25 @@ namespace Crossing
             int id=worker.Id;
             const int last=int.MaxValue-2; // two creation streams
             worker.Id=last;
-            SeatPacket(own,out var limit);
+            var legal=SeatPacket(own,out var limit);
             Require(limit.ReportedContact(last)?.Kind==Hull.Worker,"Last representable actor ID lost");
-            worker.Id=last+1;
-            Reject("Invalid contact identity.");
-            worker.Id=0;
-            Reject("Invalid contact identity.");
+            // The writer now refuses illegal IDs too. Alter an independently
+            // located ID after encoding to exercise the reader on its own.
+            Span<byte> needle=stackalloc byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(needle,last);
+            int offset=legal.AsSpan().IndexOf(needle);
+            Require(offset>0 && offset==legal.AsSpan().LastIndexOf(needle),"Missing or ambiguous boundary ID.");
+            foreach(int bad in new[]{last+1,0,-1})
+            {
+                worker.Id=bad;
+                Reject("Invalid contact identity.");
+                BinaryPrimitives.WriteInt32LittleEndian(legal.AsSpan(offset),bad);
+                using var reader=new BinaryReader(new MemoryStream(legal,false));
+                Require(reader.ReadByte()==DuelWire.Playing,"Missing contact report.");
+                try { DuelWire.ReadView(reader,scale:own.Layout.Scale,preparedSurvey:limit.Layout.Survey); }
+                catch(InvalidDataException e) when(e.Message=="Invalid contact identity.") { continue; }
+                throw new InvalidOperationException("Decoder accepted an invalid contact ID.");
+            }
             worker.Id=id;
             Require(bytes.SequenceEqual(SeatPacket(staged.View(1))),"Malformed packet changed the source");
             return (own.PackedBuildingId(mover),other.PackedBuildingId(observed),

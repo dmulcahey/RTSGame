@@ -5,19 +5,42 @@ namespace Crossing
 {
     public enum RidgeController : byte { Human, Computer }
 
+    // A validated directory index, never an observer or a geographic ordinal.
+    // Keep seat zero distinct from an uninitialized value, even in native code.
+    internal readonly struct SeatId
+    {
+        private readonly int ordinal;
+        private SeatId(int index) => ordinal=index+1;
+        internal int Index => ordinal!=0 ? ordinal-1 : throw new InvalidOperationException("Missing seat.");
+        internal int Bit => 1<<Index;
+
+        internal static bool TryCreate(int index,int count,out SeatId seat)
+        {
+            if(count<RidgeCapacity.PairedSeats || count>RidgeCapacity.Participants || (uint)index>=count)
+            {
+                seat=default;
+                return false;
+            }
+            seat=new SeatId(index);
+            return true;
+        }
+    }
+
     // A declaration belongs to the host. Grants name whose eyes or units
     // the participant can use. They never grant another treasury or queue.
     public readonly struct RidgeParticipant
     {
-        public readonly int Id, Team;
-        public readonly Side Faction;
-        public readonly RidgeController Controller;
+        public readonly int Id;
+        internal readonly RidgeIdentity Identity;
+        public int Team => Identity.Team;
+        public Side Faction => Identity.Faction;
+        public RidgeController Controller => Identity.Controller;
         public readonly int Neutral, Sight, Control;
 
         public RidgeParticipant(int id, int team, Side faction, RidgeController controller,
             int neutral=0, int sight=0, int control=0)
         {
-            Id=id; Team=team; Faction=faction; Controller=controller;
+            Id=id; Identity=new RidgeIdentity(team,faction,controller);
             Neutral=neutral; Sight=sight; Control=control;
         }
     }
@@ -37,8 +60,9 @@ namespace Crossing
         public int All => (1<<Count)-1;
         public bool Paired { get; }
         public bool Contains(int seat) => (uint)seat<(uint)Count;
-        public RidgeParticipant this[int seat] => Contains(seat) ? players[seat] :
+        internal SeatId Seat(int seat) => SeatId.TryCreate(seat,Count,out var id) ? id :
             throw new ArgumentOutOfRangeException(nameof(seat));
+        public RidgeParticipant this[int seat] => players[Seat(seat).Index];
 
         internal static RidgeParticipant PairedParticipant(int seat,Side faction,bool solo)
         {
@@ -87,8 +111,7 @@ namespace Crossing
             for(int i=0;i<Count;i++)
             {
                 var row=players[i];
-                if(row.Id!=i || (uint)row.Team>=Count ||
-                    row.Faction>Side.FarShore || row.Controller>RidgeController.Computer)
+                if(row.Id!=i || !row.Identity.ValidFor(Count))
                     throw new ArgumentException("Invalid participant identity, team, geography or controller.");
                 for(int j=0;j<Count;j++)
                 {
@@ -174,9 +197,12 @@ namespace Crossing
         public readonly int Team;
         public readonly Side Faction;
         public readonly RidgeController Controller;
+        private readonly bool declared;
+        internal bool ValidFor(int count) => declared && (uint)Team<count &&
+            Faction<=Side.FarShore && Controller<=RidgeController.Computer;
         public RidgeIdentity(int team,Side faction,RidgeController controller)
         {
-            Team=team; Faction=faction; Controller=controller;
+            Team=team; Faction=faction; Controller=controller; declared=true;
         }
     }
 
@@ -193,27 +219,23 @@ namespace Crossing
         public DuelView WithRoster(RidgeRoster roster,int? active=null)
         {
             int live=active ?? roster.All;
-            if(!roster.Contains(Seat) || (live & ~roster.All)!=0)
+            if(!SeatId.TryCreate(Seat,roster.Count,out var viewer) || (live & ~roster.All)!=0)
                 throw new ArgumentOutOfRangeException(nameof(roster));
             Paired=roster.Paired;
             ActiveMask=live;
-            Own=roster[Seat].Faction;
-            FriendlyMask=roster.FriendlyMask(Seat);
-            int visible=(live & (1<<Seat))!=0 ? live : 0;
-            HostileMask=roster.HostileMask(Seat)&visible;
-            SightMask=roster.SightMask(Seat)&visible;
-            ControlMask=roster.ControlMask(Seat)&visible;
+            Own=roster[viewer.Index].Faction;
+            FriendlyMask=roster.FriendlyMask(viewer.Index);
+            int visible=(live & viewer.Bit)!=0 ? live : 0;
+            HostileMask=roster.HostileMask(viewer.Index)&visible;
+            SightMask=roster.SightMask(viewer.Index)&visible;
+            ControlMask=roster.ControlMask(viewer.Index)&visible;
             Participants=new RidgeIdentity[roster.Count];
             Campuses=new CampusReport[roster.Count];
             HomePads=new int[roster.Count];
             for(int i=0;i<roster.Count;i++) HomePads[i]=-1;
-            for(int i=0;i<roster.Count;i++)
-            {
-                var p=roster[i];
-                Participants[i]=new RidgeIdentity(p.Team,p.Faction,p.Controller);
-            }
-            HomePads[Seat]=HomePad;
-            Campuses[Seat]=HomeWorks;
+            for(int i=0;i<roster.Count;i++) Participants[i]=roster[i].Identity;
+            HomePads[viewer.Index]=HomePad;
+            Campuses[viewer.Index]=HomeWorks;
             return this;
         }
 

@@ -3473,7 +3473,17 @@ namespace Crossing
         public int Seat { get; }
         private readonly uint[] bits;
         internal uint[] CloneWords() => (uint[])bits.Clone();
-        internal long Bytes => 80L+4L*bits.Length+24L*buildings.Length;
+
+        // A frozen observation has a managed stride independent of both the
+        // clip and wire layouts. Measure one row so the byte total stays wide.
+        private static readonly int BuildingBytes=BuildingStride();
+        private static int BuildingStride()
+        {
+            Building row=default;
+            return MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref row,1)).Length;
+        }
+        internal long Bytes => checked(80L+sizeof(uint)*bits.LongLength+BuildingBytes*buildings.LongLength);
+
         public static int Columns(RidgeMap map) => (map.Margin*2+Cell-1)/Cell;
         public static int Rows(RidgeMap map) => (map.Bottom-map.Top+Cell-1)/Cell;
         internal RidgeExploration(RidgeMap map,int seat,uint[] cells,Building[] places)

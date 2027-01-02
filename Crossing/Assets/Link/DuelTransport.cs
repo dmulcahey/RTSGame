@@ -112,8 +112,8 @@ namespace Crossing
             int lastId = view.ActorIdLimit;
             if (result.Seat != view.Seat || sequence < 0 || result.Tick < 0 || result.Tick > view.Tick ||
                 result.Reason > RidgeReason.Occupied && result.Reason != RidgeReason.SearchIncomplete || result.Ticket < 0 || result.Alloy < 0 || result.Rare < 0 ||
-                result.Actor < 0 || result.Actor > lastId || result.Pending < 0) return false;
-            bool actorOrder = result.Unit > 0 && result.Unit <= lastId;
+                (result.Actor != 0 && !ActorId.TryCreate(result.Actor,lastId,out _)) || result.Pending < 0) return false;
+            bool actorOrder = ActorId.TryCreate(result.Unit,lastId,out _);
             if (result.Reason == RidgeReason.SearchIncomplete &&
                 (!actorOrder || sequence <= 0 || result.Stage != RidgeOrderStage.Refused ||
                  result.Alloy != 0 || result.Rare != 0)) return false;

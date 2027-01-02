@@ -73,6 +73,30 @@ namespace Crossing
         }
     }
 
+    // Only actual survey edges and cuts contribute identifiers. Islands can
+    // have gaps in their numbering and may have no straight shore at all.
+    internal readonly struct CoastRegionId
+    {
+        private readonly int ordinal;
+        private CoastRegionId(int region)
+        {
+            if(region<0 || region==int.MaxValue) throw new ArgumentOutOfRangeException(nameof(region));
+            ordinal=region+1;
+        }
+        internal int Index => ordinal!=0 ? ordinal-1 : throw new InvalidOperationException("Missing coast region.");
+
+        internal static CoastRegionId[] Survey(ReadOnlySpan<ShoreEdge> edges,ReadOnlySpan<ShoreCut> cuts)
+        {
+            var regions=new SortedSet<int>();
+            foreach(var edge in edges) regions.Add(edge.Region);
+            foreach(var cut in cuts) regions.Add(cut.Region);
+            var ids=new CoastRegionId[regions.Count];
+            int index=0;
+            foreach(int region in regions) ids[index++]=new CoastRegionId(region);
+            return ids;
+        }
+    }
+
     // Absolute millimetres. The outward bank direction is the local +Z of a
     // dock. Starboard becomes world (+X,0,0) when facing due north.
     public readonly struct ShoreSite
@@ -205,7 +229,8 @@ namespace Crossing
         // Moving exclusions and seat-specific docks stay outside the index.
         private readonly Battlefield.WallIndex? sailingIndex;
         private readonly ShoreEdge[] shores;
-        private readonly int[] shoreRegions;
+        private readonly CoastRegionId[] shoreRegions;
+        internal ReadOnlySpan<CoastRegionId> Regions=>shoreRegions;
         // Owned by the published survey. Only cell membership is quantized.
         internal RidgeTileRanges LandIndex { get; }
         internal RidgeTileRanges WaterIndex { get; }
@@ -1118,13 +1143,7 @@ namespace Crossing
                     throw new InvalidOperationException("A tidal cut would cross the inland grade.");
             cutIndex=new RidgeTileRanges(Left,Top,Right,Bottom,patches);
             shores=edges.ToArray();
-            // Stable chart order, including detached ridges whose IDs
-            // occur only on slanted cuts. Region does not imply ownership.
-            var regions=new SortedSet<int>();
-            foreach(var edge in shores) regions.Add(edge.Region);
-            foreach(var cut in cuts) regions.Add(cut.Region);
-            shoreRegions=new int[regions.Count];
-            regions.CopyTo(shoreRegions);
+            shoreRegions=CoastRegionId.Survey(shores,cuts);
             rocks=stone.ToArray();
             land=boxes.ToArray();
             wet=WaterRects();
@@ -1726,12 +1745,13 @@ namespace Crossing
         public List<ShoreSite> Beaches(int x,int y,bool dock)
         {
             var options=new List<ShoreSite>();
-            foreach(int region in shoreRegions) SurveyRegion(region,x,y,dock,options);
+            foreach(var region in Regions) SurveyRegion(region,x,y,dock,options);
             return options;
         }
 
-        private void SurveyRegion(int region,int x,int y,bool dock,List<ShoreSite> options)
+        private void SurveyRegion(CoastRegionId id,int x,int y,bool dock,List<ShoreSite> options)
         {
+            int region=id.Index;
             int margin=dock ? DockFrontHalf : Marine.LandingHalf;
             void Offer((int X,int Y) p)
             {

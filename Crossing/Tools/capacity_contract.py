@@ -61,7 +61,7 @@ CHANNELS = {
 # groups describe who must be rechecked when a boundary changes.
 GROUPS = {
     'Core': '''
-        RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeDocks RidgeSites RidgeRecruitment
+        RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeHomestead RidgeDocks RidgeSites RidgeRecruitment
         RidgeScaleSnapshot RidgeSiting RidgeBoard RidgeFelling RidgeLayout RidgeFrontier RidgeCoast
         RidgeCrossings RidgeCauseways RidgeBridgeGround RidgeEngineering RidgeTidalTravel RidgeRelief RidgeShelf
         RidgeGrid RidgeAdvance RidgeAI RidgeAIPlacement RidgeStanding Duel DuelTypes

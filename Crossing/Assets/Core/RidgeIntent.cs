@@ -83,12 +83,17 @@ namespace Crossing
 
         private bool RidgeIntent(int seat, Directive order, ref OrderDecision decision,bool resuming)
         {
-            if (!DirectiveCodec.ValidExtension(order)) return decision.Refuse(RidgeReason.InvalidOrder);
+            // Preserve the existing reason for malformed extensions. Other
+            // unavailable commands disclose no additional detail.
+            if (!DirectiveCodec.ValidSubmission(order))
+            {
+                if (DirectiveCodec.Extended(order)) return decision.Refuse(RidgeReason.InvalidOrder);
+                return false;
+            }
             var flags = order.Flags;
             var action = order.Action;
 
-            // A commit's Unit field is a plan number. Authority and input
-            // shapes for non-actor orders always belong to RidgeOrder.
+            // A commit's Unit is a plan number. RidgeOrder owns its state check.
             var u = order.Unit > 0 ? OrderActor(order.Unit,ref decision) : null;
             // Activation and retry execute an already accepted leg. Only a
             // new submission may enqueue it, including during replay.

@@ -903,7 +903,8 @@ namespace Crossing
             foreach(var faction in new[]{Side.Custodians,Side.FarShore})
             {
                 RidgeMap? ground=null;
-                var opening=RidgeHomestead.Proposal(survey.ForDeployment(),0,
+                Require(SeatId.TryCreate(0,RidgeCapacity.PairedSeats,out var owner),"Missing opening seat");
+                var opening=RidgeHomestead.Proposal(survey.ForDeployment(),owner,
                     new RidgeStart(pad,location.X,location.Y),config,true,faction,ref ground);
                 Require(opening.Allowed,$"Starter {starter} lost {faction} service on {survey.Code}: {opening.Reason}");
             }

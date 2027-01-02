@@ -65,16 +65,6 @@ namespace Crossing
             u.LastScaledHealth=u.Health;
         }
 
-        // The ordinary server loop still drains commands and publishes views
-        // while paused. A step admits exactly one AI/authority update.
-        private bool RidgeCanStep()
-        {
-            if (!Paused) return true;
-            if (!RidgeWillStep) return false;
-            RidgeWillStep = false;
-            return true;
-        }
-
         // A live Solo edit may expose a previously inactive seam. Its
         // physical wall must never be inserted through an existing body.
         // Validate before changing costs, revision, orders or observation.

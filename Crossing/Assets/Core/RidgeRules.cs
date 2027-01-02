@@ -88,8 +88,8 @@ namespace Crossing
         private Unit RidgeAdd(int seat, Hull kind, (int X, int Y) point, RidgeConfig? stats=null,int heading=0)
         {
             // Only a successful insertion advances the saved identity stream.
-            ref int pending = ref PendingId(seat);
-            var u = new Unit(pending,seat,kind,point.X,point.Y,sides[seat],units.Staging) { Stats=stats, Heading=heading };
+            var pending=PendingId(Participants.Seat(seat),out int stream);
+            var u = new Unit(pending.Value,seat,kind,point.X,point.Y,sides[seat],units.Staging) { Stats=stats, Heading=heading };
             RidgeApplyStats(u);
             ref readonly var facing=ref RidgeHeading.At(heading);
             u.FaceX=(int)Math.Round(1000*facing.Cos);
@@ -103,7 +103,7 @@ namespace Crossing
             if(kind==Hull.Heavy) u.Rounds=Config.Magazine;
             if(RidgeStats.Mobile(kind)) u.SalvageBasis=Config.Price(kind);
             units.Add(u);
-            CommitId(ref pending);
+            CommitId(stream,pending);
             return u;
         }
 
@@ -179,13 +179,12 @@ namespace Crossing
         {
             if (order.Action == Maneuver.Concede)
             {
-                if (order.Unit != 0 || order.X != 0 || order.Y != 0) return false;
                 Withdraw(seat);
                 return true;
             }
             if (order.Action == Maneuver.Commit)
             {
-                if (plans[seat] != 0 || order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
+                if (plans[seat] != 0) return false;
                 plans[seat] = 1;
                 if(AllActiveSeatsReady)
                 {
@@ -385,11 +384,11 @@ namespace Crossing
             return survivors;
         }
 
-        private void RidgeStep()
+        private void RidgeStep(int nextTick)
         {
             EnterPhase(RidgePhase.Clock);
             movingEngines.Clear();
-            Tick++;
+            Tick=nextTick;
             // A snapshot can have zero, one or many readers. Advance every
             // history once, before any new events or reports for this tick.
             foreach (var events in recentShots) BattleEvent.Expire(events, Tick);

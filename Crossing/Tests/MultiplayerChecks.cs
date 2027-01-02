@@ -146,6 +146,38 @@ namespace Crossing
             Console.WriteLine($"PASS retained private terminal reports across restore for conceding seat {loser}");
         }
 
+        private static void CheckDomains(RidgeMap map,RidgeRoster roster)
+        {
+            var regions=map.Coast.Regions.ToArray();
+            var expected=map.Coast.Shores.ToArray().Select(s=>s.Region)
+                .Union(map.Coast.Cuts.ToArray().Select(s=>s.Region)).OrderBy(i=>i);
+            Require(regions.Select(r=>r.Index).SequenceEqual(expected),"Incomplete chart identity directory");
+            var first=roster.Seat(0);
+            Require(first.Index==0 && first.Bit==1 && regions[0].Index==first.Index &&
+                PadId.TryHome(map,0,out var home) && home.Index==first.Index &&
+                !PadId.TryHome(map,-1,out _) && !PadId.TryHome(map,map.ActivePads,out _) &&
+                !SeatId.TryCreate(-1,roster.Count,out _) && !SeatId.TryCreate(roster.Count,roster.Count,out _),
+                "Zero identity or first invalid home or seat");
+            foreach(var missing in new Func<int>[] { ()=>default(SeatId).Index, ()=>default(PadId).Index,
+                ()=>default(ActorId).Value, ()=>default(CoastRegionId).Index })
+            {
+                try { _=missing(); }
+                catch(InvalidOperationException) { continue; }
+                throw new Exception("Unset identity became a valid index.");
+            }
+
+            // Equal numbers cannot bind the two real consumers in reverse.
+            const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var survey=typeof(RidgeCoast).GetMethod("SurveyRegion",flags)!;
+            var proposal=typeof(RidgeHomestead).GetMethod(nameof(RidgeHomestead.Proposal),flags)!;
+            Require(survey.GetParameters()[0].ParameterType==typeof(CoastRegionId) &&
+                proposal.GetParameters()[1].ParameterType==typeof(SeatId),
+                "Coast survey and deployment lost their distinct identity domains.");
+            foreach(var type in new[]{typeof(CoastRegionId),typeof(SeatId),typeof(PadId),typeof(ActorId)})
+                Require(!type.GetMethods().Any(m=>m.Name=="op_Implicit"),"Implicit identity conversion: "+type.Name);
+        }
+
         internal static void ExtendedRoster()
         {
             const int count=RidgeCapacity.Participants;
@@ -159,6 +191,7 @@ namespace Crossing
             var roster=new RidgeRoster(MatchFixtures.People(count,computers:true));
             var deployment=new RidgeDeployment(roster,map,rules);
             var ground=deployment.Map.Survey;
+            CheckDomains(ground,roster);
             // Joining a larger roster assigns real homelands without rewriting
             // the survey. Exercise reports spanning the second resource word.
             Require(ground.SameSurvey(map) && ground.SourceSeed==map.SourceSeed &&

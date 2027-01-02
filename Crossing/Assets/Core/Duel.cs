@@ -650,23 +650,24 @@ namespace Crossing
         // Paired recordings specify two interleaved creation streams. The
         // stream never answers an ownership query or changes on transfer.
         // All simultaneous deployments have one monotone sequence.
-        private ref int PendingId(int creator)
+        private ActorId PendingId(SeatId creator,out int stream)
         {
-            ref int id=ref nextId[Participants.Paired ? creator : 0];
-            if(id<=0 || id>RidgeCapacity.LastId(nextId.Length))
+            stream=Participants.Paired ? creator.Index : 0;
+            if(!ActorId.TryCreate(nextId[stream],RidgeCapacity.LastId(nextId.Length),out var actor))
                 throw new InvalidOperationException("Actor identity exhausted.");
-            return ref id;
+            return actor;
         }
 
-        private int CommitId(ref int pending)
-        {
-            int id=pending;
-            pending=checked(id+nextId.Length);
-            return id;
-        }
+        private void CommitId(int stream,ActorId actor) =>
+            nextId[stream]=checked(actor.Value+nextId.Length);
 
         // Deliberately reserved opening slots consume an ID without an actor.
-        private int AllocateId(int creator) => CommitId(ref PendingId(creator));
+        private int AllocateId(int creator)
+        {
+            var actor=PendingId(Participants.Seat(creator),out int stream);
+            CommitId(stream,actor);
+            return actor.Value;
+        }
 
         internal int FoundingId(int seat) => RidgeHomestead.InitialHQ(seat,Participants.Paired);
 
@@ -687,6 +688,9 @@ namespace Crossing
 #if CROSSING_CHECKS
             Scenario.TimingAuthority(this);
 #endif
+            // Operation is the local dependency generation for accepted orders.
+            // Refuse exhaustion before entering a writer or changing the journal.
+            long nextOperation=checked(Operation+1);
             BeginTurn(origin==InputOrigin.Controller);
             try
             {
@@ -701,7 +705,7 @@ namespace Crossing
                     // Only physical displacement earns movement credit.
                     watchActivity?.Mark(decision.WatchTarget,Participation.Directed);
 #endif
-                    Operation++;
+                    Operation=nextOperation;
                 }
                 bool sameOrigins=accepted && (decision.Queued || decision.LocalSight);
                 FinishDependencies(order,accepted,ref decision);
@@ -784,14 +788,27 @@ namespace Crossing
 #if CROSSING_CHECKS
             Scenario.TimingAuthority(this);
 #endif
+            // A final tick can still be read. Never wrap into an opening or
+            // spend a paused step before discovering clock exhaustion.
+            int before=Tick;
+            int next=Winner<0 && AllActiveSeatsReady && (!Paused || StepPending)
+                ? checked(before+1) : before;
             BeginTurn();
             try
             {
-                int before = Tick;
 #if CROSSING_CHECKS
                 int actorRows = units.Count;
 #endif
-                AdvanceClock();
+                if(next!=before)
+                {
+                    if(Paused) RidgeWillStep=false;
+                    RidgeStep(next);
+                    EnterPhase(RidgePhase.Idle);
+                    CommitKnowledge();
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                    watchActivity?.FinishStep();
+#endif
+                }
                 // The periodic checkpoint writer reads settled state. No
                 // command or observation callback runs during this append.
                 writingTurn=false;
@@ -804,20 +821,6 @@ namespace Crossing
             {
                 InterruptAuthority();
                 throw;
-            }
-        }
-
-        private void AdvanceClock()
-        {
-            if (Winner >= 0) return;
-            if (AllActiveSeatsReady && RidgeCanStep())
-            {
-                RidgeStep();
-                EnterPhase(RidgePhase.Idle);
-                CommitKnowledge();
-#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
-                watchActivity?.FinishStep();
-#endif
             }
         }
 

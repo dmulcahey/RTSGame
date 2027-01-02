@@ -42,6 +42,11 @@ internal static partial class NetworkChecks
     internal static void CheckRosterCapabilities()
     {
         CheckWireLabel();
+        const int modeOffset=6*sizeof(int);
+        const int physicalOffset=modeOffset+3*sizeof(byte);
+        var physical=System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
+        Require(physical.Length>0 && DuelTransport.CapabilityBytes==physicalOffset+physical.Length,
+            "Capability frame width disagrees with the encoded physical revision.");
         bool Read(byte[] frame,bool gzip)
         {
             using var input=new BinaryReader(new MemoryStream(frame,false));
@@ -56,22 +61,68 @@ internal static partial class NetworkChecks
             using var writer=new BinaryWriter(frame);
             DuelTransport.WriteCapabilities(writer,gzip);
             var current=frame.ToArray();
-            Require(current.Length==DuelTransport.CapabilityBytes && Read(current,gzip),
-                "Current capacity and survey versions were rejected.");
-            void Reject(int offset,int expected,string label)
+            byte expectedMode=gzip ? DuelTransport.Changes : DuelTransport.Report;
+            Require(current.Length==DuelTransport.CapabilityBytes &&
+                current[modeOffset]==expectedMode &&
+                current.AsSpan(physicalOffset).SequenceEqual(physical) &&
+                Read(current,gzip),
+                "Current capacity, mode, survey or physical revision was rejected.");
+            void RejectInt(int offset,int expected,string label)
+            {
+                foreach(int delta in new[]{-1,1})
+                {
+                    var other=(byte[])current.Clone();
+                    var field=other.AsSpan(offset,sizeof(int));
+                    Require(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(field)==expected,
+                        "Wrong field in capability control: "+label);
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(field,checked(expected+delta));
+                    Require(!Read(other,gzip),
+                        $"Accepted {(delta<0 ? "lower" : "higher")} {label} with otherwise current capabilities.");
+                }
+            }
+            void RejectMode(byte badMode,string label)
+            {
+                Require(badMode!=DuelTransport.Report && badMode!=DuelTransport.Changes,
+                    "Invalid unknown transport mode control: "+label);
+                var other=(byte[])current.Clone();
+                Require(other[modeOffset]==expectedMode,
+                    "Wrong transport mode in capability control: "+label);
+                other[modeOffset]=badMode;
+                using var input=new BinaryReader(new MemoryStream(other,false));
+                Require(!DuelTransport.Compatible(input,out bool compressed,out _) &&
+                    !compressed && input.BaseStream.Position==other.Length,
+                    "Accepted "+label+" with otherwise current capabilities.");
+            }
+            void RejectPhysical(int index,string label)
             {
                 var other=(byte[])current.Clone();
-                var field=other.AsSpan(offset,sizeof(int));
-                Require(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(field)==expected,
-                    "Wrong field in capability control: "+label);
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(field,expected-1);
-                Require(!Read(other,gzip),"Accepted "+label+" with otherwise current capabilities.");
+                int at=physicalOffset+index;
+                byte original=other[at];
+                other[at]=original==(byte)'0' ? (byte)'1' : (byte)'0';
+                Require(!Read(other,gzip),
+                    "Accepted "+label+" with otherwise current capabilities.");
             }
-            Reject(0,RidgeCapacity.Default.Version,"previous capacity version");
-            Reject(4*sizeof(int),RidgeCapacity.Participants,"undersized participant catalogue");
-            Reject(5*sizeof(int),RidgeMap.Version,"previous survey version");
+            RejectInt(0,RidgeCapacity.Default.Version,"capacity version");
+            RejectInt(sizeof(int),RidgeCapacity.Mobile,"mobile capacity");
+            RejectInt(2*sizeof(int),RidgeCapacity.Sites,"site capacity");
+            RejectInt(3*sizeof(int),RidgeCapacity.Wire.Orders,"wire order capacity");
+            RejectInt(4*sizeof(int),RidgeCapacity.Participants,"participant catalogue");
+            RejectInt(5*sizeof(int),RidgeMap.Version,"survey version");
+            if(gzip)
+            {
+                RejectMode(DuelTransport.Gzip,"compressed-frame tag as transport mode");
+                RejectMode(unchecked((byte)(DuelTransport.Changes+1)),"unknown transport mode above changes");
+            }
+            else
+            {
+                RejectMode(0,"zero transport mode");
+                RejectMode(DuelTransport.OrderFailure,"order-failure tag as transport mode");
+            }
+            RejectPhysical(0,"mismatched physical revision prefix");
+            if(physical.Length>1)
+                RejectPhysical(physical.Length-1,"mismatched physical revision suffix");
         }
-        Console.WriteLine("PASS current raw and gzip capability offers; older versions and short roster refused");
+        Console.WriteLine("PASS current raw and gzip capability offers; mismatched capacity dimensions, versions, transport mode and physical revision refused");
     }
 
     internal static void RejectRememberedOwner(DuelView view,RidgeSite site)
@@ -339,6 +390,9 @@ namespace Crossing
         // readers with a deliberately smaller profile and paid work.
         private static void SeatClaimBounds()
         {
+            var unset=default(RidgeCapacity.SiteLimits);
+            Require(!unset.Fits(0,0) && !unset.FitsReader(0,0,0,RidgeCapacity.Wire.SiteBytes),
+                "Uninitialized site limits admitted an empty report");
             var installed=RidgeCapacity.Default;
             for(int seats=RidgeCapacity.PairedSeats;seats<=RidgeCapacity.Participants;seats++)
             {
@@ -358,6 +412,10 @@ namespace Crossing
                 var rows=new RidgeCapacity.SiteLimits(RidgeMap.Reference,seats,seats==RidgeCapacity.PairedSeats);
                 int live=checked(seats*sites);
                 long bytes=checked((long)live*RidgeCapacity.Wire.SiteBytes);
+                Require(rows.Fits(0,0) && rows.FitsReader(0,0,0,RidgeCapacity.Wire.SiteBytes) &&
+                    rows.FitsReader(live,0,0,RidgeCapacity.Wire.SiteBytes) &&
+                    !rows.FitsReader(0,0,-1,RidgeCapacity.Wire.SiteBytes) && !rows.FitsReader(0,0,0,0),
+                    "Empty memory payload confused with missing limits or invalid framing");
                 Require(rows.Live==live && rows.Fits(live,rows.IdLimit-live) &&
                     !rows.Fits(live+1,0) && !rows.Fits(live,rows.IdLimit-live+1) &&
                     rows.FitsReader(0,live,bytes,RidgeCapacity.Wire.SiteBytes) &&
@@ -635,8 +693,10 @@ namespace Crossing
                 RejectRecording(()=>Read(limit+1,last+width),"first excess observation count");
                 RejectRecording(()=>Read(-1,last),"negative observation count");
             }
-            Check(RidgeCapacity.Save.SiteRows,8*sizeof(int));
-            Check(RidgeCapacity.Save.MarkRows,6*sizeof(int)+sizeof(byte));
+            Require(RidgeCapacity.Save.SiteBytes==8*sizeof(int) && RidgeCapacity.Save.MarkBytes==6*sizeof(int)+sizeof(byte),
+                "Saved footprint or dated clip row width changed");
+            Check(RidgeCapacity.Save.SiteRows,RidgeCapacity.Save.SiteBytes);
+            Check(RidgeCapacity.Save.MarkRows,RidgeCapacity.Save.MarkBytes);
         }
 
         // A paired lobby is not an explicit two-seat roster. The first
@@ -683,6 +743,8 @@ namespace Crossing
             var original=first.ReadSnapshot(held);
             var foreign=second.ReadSnapshot(fog.View(1));
             var visible=held.Layout.Structures;
+            long initialBytes=fog.CaptureKnowledge().Bytes;
+            int stride=System.Runtime.CompilerServices.Unsafe.SizeOf<RidgeExploration.Building>();
             var history=Array.Empty<RidgeSite>();
             var readers=new RidgeCapacity.SiteLimits(map,seats,true);
             foreach(int count in new[]{254,255,256,Math.Max(257,readers.Live+1)}.Distinct())
@@ -692,6 +754,11 @@ namespace Crossing
                 var expected=visible.Concat(history).ToArray();
                 var allowed=fog.View(0);
                 var mixed=first.ReadSnapshot(allowed,out var decoded);
+                // Only this seat gained rows. Count the real packed report and
+                // the retained knowledge separately, including managed padding.
+                Require(mixed.LongLength-original.LongLength==count*(long)RidgeCapacity.Wire.SiteBytes &&
+                    fog.CaptureKnowledge().Bytes-initialBytes==count*(long)stride,
+                    $"Packed or retained building memory accounted incorrectly at {count}");
                 var saved=fog.SaveState();
                 var replay=Duel.RestoreState(saved,map.Scale);
                 Require(allowed.Layout.Structures.SequenceEqual(expected) &&

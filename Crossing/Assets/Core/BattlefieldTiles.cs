@@ -26,21 +26,52 @@ namespace Crossing
             }
             private Scratch? preview;
 
+            // One tile of a survey raster. The default value names no tile
+            // and differs from tile zero. Read Index only where a column
+            // is actually indexed. There is no conversion to or from int.
+            internal readonly struct TileId : IEquatable<TileId>
+            {
+                private readonly int stored; // Index+1. Zero is no tile.
+                internal TileId(int index,int cells)
+                {
+                    if(cells<=0 || (uint)index>=(uint)cells) throw new ArgumentOutOfRangeException(nameof(index));
+                    stored=index+1;
+                }
+                internal bool Valid=>stored!=0;
+                internal int Index=>stored!=0 ? stored-1 : Missing();
+                private static int Missing()=>throw new InvalidOperationException("No survey tile.");
+                public bool Equals(TileId other)=>stored==other.stored;
+                public override bool Equals(object? other)=>other is TileId tile && Equals(tile);
+                public override int GetHashCode()=>stored;
+                public static bool operator==(TileId a,TileId b)=>a.stored==b.stored;
+                public static bool operator!=(TileId a,TileId b)=>a.stored!=b.stored;
+            }
+
             // Shared by turn compilation and the writer's goal histogram.
-            // Both admit only exact positions inside the survey.
+            // The closed survey rectangle is exactly RidgeMap.Contains at
+            // zero clearance. Tiles are half-open from the north-west and
+            // the last column and row are clipped. Anything else is no tile.
             internal readonly struct Raster
             {
-                private readonly int left,top,stride;
+                private readonly int left,top,right,bottom,stride;
                 internal readonly int Cells;
                 internal Raster(RidgeMap map)
                 {
                     left=RidgeLayout.OriginX-map.Margin;
+                    right=RidgeLayout.OriginX+map.Margin;
                     top=map.Top;
-                    stride=1+((2*map.Margin)>>RidgeTileRanges.Shift);
-                    Cells=checked(stride*(1+((map.Bottom-top)>>RidgeTileRanges.Shift)));
+                    bottom=map.Bottom;
+                    if(right<left || bottom<top) throw new ArgumentException("Empty survey raster.",nameof(map));
+                    // Bounded spans keep every in-survey offset below int overflow.
+                    stride=1+(checked(right-left)>>RidgeTileRanges.Shift);
+                    Cells=checked(stride*(1+(checked(bottom-top)>>RidgeTileRanges.Shift)));
                 }
-                internal int Cell(int x,int y)=>((y-top)>>RidgeTileRanges.Shift)*stride+
-                    ((x-left)>>RidgeTileRanges.Shift);
+                // Reject before subtracting, so no outside point can wrap
+                // or alias a column of the adjacent row. A default raster
+                // has no cells and therefore no tiles.
+                internal TileId Cell(int x,int y)=>
+                    Cells==0 || x<left || x>right || y<top || y>bottom ? default :
+                    new TileId(((y-top)>>RidgeTileRanges.Shift)*stride+((x-left)>>RidgeTileRanges.Shift),Cells);
             }
 
             // The owning graph keeps its column wrapper across native
@@ -138,13 +169,16 @@ namespace Crossing
                 var mask=reserved ? scratch.Mask.Span.Slice(0,words) : scratch.Mask.Reserve(game,words);
                 bins.Clear();
                 mask.Clear();
-                int Cell(Turn p)=>raster.Cell(p.X,p.Y);
+                // Every turn was admitted below, so a missing tile throws.
+                int Cell(Turn p)=>raster.Cell(p.X,p.Y).Index;
                 int count=0;
                 for(int i=1;i<points.Length;i++)
                 {
                     var p=points[i];
-                    if(!map.Contains(p.X,p.Y)) return;
-                    int cell=Cell(p);
+                    // An unindexable graph keeps the exact untiled path.
+                    var tile=raster.Cell(p.X,p.Y);
+                    if(!tile.Valid) return;
+                    int cell=tile.Index;
                     if(bins[cell]++==0)
                     {
                         count++;

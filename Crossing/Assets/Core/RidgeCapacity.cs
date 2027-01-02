@@ -4,6 +4,20 @@ using System.Buffers;
 
 namespace Crossing
 {
+    // Match-local lifetime on disk and on the link. Dense rows and the
+    // allocator's slot generations are meaningful only to their current owner.
+    internal readonly struct ActorId
+    {
+        private readonly int value;
+        private ActorId(int id) => value=id;
+        internal int Value => value>0 ? value : throw new InvalidOperationException("Missing actor.");
+        internal static bool TryCreate(int id,int limit,out ActorId actor)
+        {
+            actor=id>0 && id<=limit ? new ActorId(id) : default;
+            return actor.value!=0;
+        }
+    }
+
     // Simulation limits of one current match, independent of a lower match
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
@@ -27,7 +41,8 @@ namespace Crossing
         internal static int LastId(int streams) => streams is 1 or PairedSeats ?
             int.MaxValue-streams : throw new ArgumentOutOfRangeException(nameof(streams));
         internal static bool Issued(int id,ReadOnlySpan<int> next) =>
-            id>0 && id<=LastId(next.Length) && id<next[(id-1)%next.Length];
+            ActorId.TryCreate(id,LastId(next.Length),out var actor) &&
+            actor.Value<next[(actor.Value-1)%next.Length];
         public const int Outer = RidgeMap.MaxPassages;
 
         public readonly struct SiteLimits
@@ -45,7 +60,7 @@ namespace Crossing
             }
 
             public bool Fits(int live,int stale) =>
-                (uint)live<=Live && stale>=0 && checked((long)live+stale)<=IdLimit;
+                IdLimit>0 && (uint)live<=Live && stale>=0 && checked((long)live+stale)<=IdLimit;
 
             // Available bytes are local to the reader. An advertised count
             // is never permission to allocate, disclose or retire a record.

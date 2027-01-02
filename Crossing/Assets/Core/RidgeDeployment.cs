@@ -208,8 +208,10 @@ namespace Crossing
                 for(int seat=0;seat<rows.Length;seat++)
                 {
                     var row=rows[seat];
+                    var owner=Roster.Seat(seat);
+                    var faction=Roster[seat].Faction;
                     for(int k=prepared;k<choices.Count;k++)
-                        row.Add(RidgeHomestead.Proposal(field,seat,choices[k],Config,Roster.Paired,Roster[seat].Faction,ref ground));
+                        row.Add(RidgeHomestead.Proposal(field,owner,choices[k],Config,Roster.Paired,faction,ref ground));
                     var available=eligible[seat]=new BitArray(choices.Count);
                     for(int k=0;k<row.Count;k++) available[k]=row[k].Allowed && (!onlyRequested || k==seat);
                 }

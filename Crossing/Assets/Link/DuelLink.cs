@@ -55,14 +55,14 @@ namespace Crossing
         // The array index is the public participant ID. No deployment or other
         // viewer's permission masks belong in this directory. Validate the
         // reader's count and viewer before allocating, indexing, or shifting.
-        private static void CheckViewer(int count,int seat,bool paired)
+        private static SeatId CheckViewer(int count,int seat,bool paired)
         {
-            if(count<RidgeCapacity.PairedSeats || count>RidgeCapacity.Participants ||
-                (paired && count!=RidgeCapacity.PairedSeats) || (uint)seat>=count)
+            if((paired && count!=RidgeCapacity.PairedSeats) || !SeatId.TryCreate(seat,count,out var viewer))
                 throw new InvalidDataException("Invalid participant count or viewer.");
+            return viewer;
         }
 
-        private static void CheckParticipants(DuelView v,DuelView? previous)
+        private static void CheckParticipants(DuelView v,SeatId viewer,DuelView? previous)
         {
             int all=(1<<v.SeatCount)-1, friendly=0;
             if(previous!=null && (previous.Paired!=v.Paired || previous.Seat!=v.Seat || previous.SeatCount!=v.SeatCount ||
@@ -72,13 +72,12 @@ namespace Crossing
             for(int seat=0;seat<v.SeatCount;seat++)
             {
                 var row=v.Participants[seat];
-                if((uint)row.Team>=v.SeatCount ||
-                    row.Faction>Side.FarShore || row.Controller>RidgeController.Computer ||
+                if(!row.ValidFor(v.SeatCount) ||
                     previous!=null && !row.Equals(previous.Participants[seat]))
                     throw new InvalidDataException("Invalid participant identity.");
-                if(row.Team==v.Participants[v.Seat].Team) friendly|=1<<seat;
+                if(row.Team==v.Participants[viewer.Index].Team) friendly|=1<<seat;
             }
-            int active=v.InPlay(v.Seat) ? v.ActiveMask : 0, self=active & (1<<v.Seat);
+            int active=v.InPlay(viewer.Index) ? v.ActiveMask : 0, self=active & viewer.Bit;
             if((v.ActiveMask & ~all)!=0 || friendly==all || v.FriendlyMask!=friendly ||
                 (v.HostileMask & ~(active & ~friendly))!=0 ||
                 ((v.SightMask | v.ControlMask) & ~(active & friendly))!=0 ||
@@ -98,10 +97,10 @@ namespace Crossing
             {
                 int pad=v.HomeFor(seat);
                 if(pad==-1 && seat!=v.Seat) continue;
-                if(!map.AcceptsHome(pad) || seat!=v.Seat &&
+                if(!PadId.TryHome(map,pad,out var district) || seat!=v.Seat &&
                     (map.FreePlacement && v.Tick==0 && (v.Plan==0 || v.DeploymentConflict) ||
-                     v.Config.Fog && !v.Paired || v.Paired && pad==v.HomePad) ||
-                    previous!=null && previous.HomeFor(seat)>=0 && previous.HomeFor(seat)!=pad)
+                     v.Config.Fog && !v.Paired || v.Paired && district.Index==v.HomePad) ||
+                    previous!=null && previous.HomeFor(seat)>=0 && previous.HomeFor(seat)!=district.Index)
                     throw new InvalidDataException("Invalid disclosed homeland.");
             }
             if(!v.Paired || v.HomeFor(0)<0 || v.HomeFor(1)<0) return;
@@ -208,7 +207,9 @@ namespace Crossing
             bool own = c.Seat == v.Seat;
             if(own && !RidgeStanding.ValidAssignment(c.Kind,c.State,c.Fire,c.Duty,c.Standby))
                 throw new InvalidDataException("Invalid actor assignment.");
-            w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
+            if(!ActorId.TryCreate(c.Id,v.ActorIdLimit,out var actor))
+                throw new InvalidDataException("Invalid contact identity.");
+            w.Write(actor.Value); w.Write(c.Seat); w.Write((byte)c.Kind);
             w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
             // Never serialize the rival's intent or economic state. Visible
             // foundations and the current public firing cue remain observable.
@@ -344,8 +345,9 @@ namespace Crossing
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
             if (!Duel.ValidDeploymentCommitment(v.Plan)) throw new InvalidDataException("Invalid deployment commitment.");
             CheckProjectile(v.Layout.Scale,v.GuardSpeedMmPerSecond);
-            CheckViewer(v.SeatCount,v.Seat,v.Paired);
-            CheckParticipants(v,null);
+            if(v.Tick<0) throw new InvalidDataException("Invalid report tick.");
+            var viewer=CheckViewer(v.SeatCount,v.Seat,v.Paired);
+            CheckParticipants(v,viewer,null);
             if(!v.HasValidOutcome) throw new InvalidDataException("Invalid match result.");
             if((v.Paired ? !RidgeRoster.PairedReport(v) : v.Solo) ||
                 v.HomePads.Length!=v.SeatCount || v.Campuses.Length!=v.SeatCount ||
@@ -1119,7 +1121,7 @@ namespace Crossing
         private const int WreckRowBytes=4*sizeof(int)+2*sizeof(byte);
 
         private static bool ValidWreckRow(DuelView view,in Wreck item) =>
-            item.Id>0 && item.Id<=view.ActorIdLimit && view.Layout.Contains(item.X,item.Y) &&
+            ActorId.TryCreate(item.Id,view.ActorIdLimit,out _) && view.Layout.Contains(item.X,item.Y) &&
             item.Amount>=0 && (item.Amount!=0 || item.Reusable) && item.Kind is (Hull.Patrol or Hull.Heavy);
 
         private static void CheckWrecks(DuelView view)
@@ -1260,7 +1262,7 @@ namespace Crossing
                 u.Detail=ReadDetail(r,u.Kind,u.Seat==v.Seat);
                 // Only an owned mover identifies a second, detached actor.
                 if(u.Seat==v.Seat && u.Kind==Hull.Mover && u.Detail.Load>0 &&
-                    (u.Detail.Load>v.ActorIdLimit || !ids.Add(u.Detail.Load)))
+                    (!ActorId.TryCreate(u.Detail.Load,v.ActorIdLimit,out var packed) || !ids.Add(packed.Value)))
                     throw new InvalidDataException("Invalid packed actor identity.");
                 if(Math.Abs((long)u.FaceX)>1000000 || Math.Abs((long)u.FaceY)>1000000)
                     throw new InvalidDataException();
@@ -1327,11 +1329,11 @@ namespace Crossing
                     Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r) };
                 z.Crew=ReadCrew(r,z.Kind,z.Veteran);
                 z.DeckSlot=Amount(r); z.Ramp=Amount(r);
-                if(z.Id==0 || z.Id>v.ActorIdLimit) throw new InvalidDataException("Invalid resident identity.");
+                if(!ActorId.TryCreate(z.Id,v.ActorIdLimit,out var resident)) throw new InvalidDataException("Invalid resident identity.");
                 if(!RidgeDesigns.Supports(v.Own,z.Kind) || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
                     z.Maximum<z.Health) throw new InvalidDataException();
                 var host=v.ReportedContact(z.Host);
-                if(!ids.Add(z.Id) || host==null || host.Seat!=v.Seat || host.BuildTicks!=0 ||
+                if(!ids.Add(resident.Value) || host==null || host.Seat!=v.Seat || host.BuildTicks!=0 ||
                     !RidgeShelter.CanBoard(z.Kind,host.Kind)) throw new InvalidDataException();
                 bool ferry=host.Kind==Hull.Ferry;
                 if(ferry ? z.DeckSlot==0 || z.DeckSlot>RidgeGangway.Stations ||
@@ -1383,13 +1385,13 @@ namespace Crossing
                 throw new InvalidDataException("Projectile speed changed during the match.");
             int seats=r.ReadInt32();
             v.Paired=Flag(r);
-            CheckViewer(seats,v.Seat,v.Paired);
+            var viewer=CheckViewer(seats,v.Seat,v.Paired);
             v.ActiveMask=r.ReadInt32(); v.FriendlyMask=r.ReadInt32(); v.HostileMask=r.ReadInt32();
             v.SightMask=r.ReadInt32(); v.ControlMask=r.ReadInt32();
             v.Participants=new RidgeIdentity[seats];
             for(int seat=0;seat<seats;seat++)
                 v.Participants[seat]=new RidgeIdentity(r.ReadByte(),(Side)r.ReadByte(),(RidgeController)r.ReadByte());
-            CheckParticipants(v,previous);
+            CheckParticipants(v,viewer,previous);
             v.Own=v.FactionOf(v.Seat);
             if (count > ContactLimit(scale,seats)) throw new InvalidDataException();
             v.Units = new Contact[count];
@@ -1411,7 +1413,7 @@ namespace Crossing
                 };
                 if (!v.InPlay(c.Seat) || c.Kind > RidgeDesigns.Last ||
                     !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind)) throw new InvalidDataException();
-                if(c.Id<=0 || c.Id>v.ActorIdLimit || !ids.Add(c.Id))
+                if(!ActorId.TryCreate(c.Id,v.ActorIdLimit,out var actor) || !ids.Add(actor.Value))
                     throw new InvalidDataException("Invalid contact identity.");
                 bool own = c.Seat == v.Seat;
                 c.Faction = v.FactionOf(c.Seat);
@@ -2040,13 +2042,11 @@ namespace Crossing
                 var view = latest;
                 bool admin = order.Action is Maneuver.Tune or Maneuver.TuneActor or Maneuver.TuneFuture or Maneuver.Pause or Maneuver.Step;
                 if (closed || view == null || view.Winner != -1 || !pending.Fits(1) ||
-                    order.Action > RidgeStanding.Last ||
                     (admin && (!localBot || !view.Solo || view.Seat != 0)) ||
-                    !DirectiveCodec.ValidExtension(order))
+                    !DirectiveCodec.ValidSubmission(order))
                     return false;
                 if (order.Action == Maneuver.Commit)
                 {
-                    if (order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
                     // Bind Ready to this displayed preset before queuing. This
                     // fingerprint detects drift. Only the host grants permissions.
                     order = new Directive(Maneuver.Commit, 1, view.Layout.Agreement(view.Config), view.ConfigRevision);

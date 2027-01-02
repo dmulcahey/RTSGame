@@ -300,6 +300,22 @@ namespace Crossing
             finally { (worker.Duty,worker.Standby)=saved; }
         }
 
+        // Exhaust only a detached restore. Overflow must precede entry to
+        // the writer, even for an otherwise valid command or active step.
+        internal void CheckClockExhaustion()
+        {
+            Tick=int.MaxValue;
+            Operation=long.MaxValue;
+            var before=SaveState();
+            try { Step(); throw new InvalidOperationException("Wrapped the last tick."); }
+            catch(OverflowException) { }
+            try { Apply(0,new Directive(Maneuver.Concede)); throw new InvalidOperationException("Wrapped the last operation."); }
+            catch(OverflowException) { }
+            if(Tick!=int.MaxValue || Operation!=long.MaxValue || Phase!=RidgePhase.Idle ||
+                !SaveState().SequenceEqual(before))
+                throw new InvalidOperationException("Exhaustion changed authority.");
+        }
+
         internal void WriteInvalidCommitment(int seat,int value)
         {
             int original=plans[seat];
@@ -333,6 +349,33 @@ namespace Crossing
                 catch(InvalidDataException) { return; }
                 failures.Add(input);
             }
+            // All-zero fields are legal when explicitly declared for seat
+            // zero. Neither an unset declaration nor a missing row is one.
+            var people=MatchFixtures.People(game.SeatCount);
+            Require(new RidgeRoster(people)[0].Identity.Equals(decoded.Participants[0]),"Lost zero identity.");
+            people[0]=default;
+            try { _=new RidgeRoster(people); throw new Exception("Undeclared first participant."); }
+            catch(ArgumentException) { }
+            using(var writer=new BinaryWriter(Stream.Null))
+            {
+                var firstRow=decoded.Participants[0];
+                decoded.Participants[0]=default;
+                Refuse(()=>DuelWire.WriteView(writer,decoded),"undeclared audience row");
+                decoded.Participants[0]=firstRow;
+                int tick=decoded.Tick;
+                decoded.Tick=-1;
+                Refuse(()=>DuelWire.WriteView(writer,decoded),"negative tick");
+                decoded.Tick=tick;
+                var actor=decoded.Units[0];
+                int id=actor.Id;
+                foreach(int bad in new[]{0,-1,int.MaxValue})
+                {
+                    actor.Id=bad;
+                    Refuse(()=>DuelWire.WriteView(writer,decoded),"contact identity "+bad);
+                }
+                actor.Id=id;
+                DuelWire.WriteView(writer,decoded);
+            }
             foreach(int wrong in new[]{-1,2})
             {
                 var altered=(byte[])state.Clone();
@@ -353,6 +396,7 @@ namespace Crossing
             Require(BitConverter.ToInt32(accepted,wire)==1 && peer.Plan==1 &&
                 BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).AllActiveSeatsReady,
                 "Legal commitment did not survive both formats");
+            Duel.RestoreState(ready).CheckClockExhaustion();
             Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
             Console.WriteLine($"PASS binary deployment commitments, independent checkpoint and {NetworkChecks.WireLabel} refusals");
         }

@@ -1869,7 +1869,8 @@ namespace Crossing
             {
                 int target=GoalX(cx);
                 int[] goals={cy-pitch,cy,cy+pitch};
-                if(raster.Cell(target,goals[0])!=raster.Cell(target,goals[^1]) ||
+                var goalTile=raster.Cell(target,goals[0]);
+                if(!goalTile.Valid || goalTile!=raster.Cell(target,goals[^1]) ||
                     !CurrentPassages.Fits(new RidgeSite(0,seat,Hull.Base,cx,cy,RouteCutHalfWidth,WatchFieldCutDepth,scale:Scale))) return false;
                 int side=RouteCutHalfWidth+wall,end=WatchFieldCutDepth+wall;
                 var central=new[]{(cx-side,cy-end,cx+side,cy+end)};
@@ -3020,6 +3021,70 @@ internal sealed class SharedRouteChecks
         var current=StageDirectory(board,valid);
         var wrong=StageDirectory(board,stale);
         Require(current.Ready && wrong.Ranges.Length>current.Ranges.Length,"Missing cross-tile exit witness");
+
+        // The raster owns exactly the closed survey at zero clearance.
+        // Independent floor division locates each witness, including the
+        // clipped last column and row and negative absolute coordinates.
+        var raster=new Battlefield.TurnTiles.Raster(board);
+        int right=OriginX+board.Margin,bottom=board.Bottom;
+        const long side=1L<<RidgeTileRanges.Shift;
+        long columns=((long)right-x)/side+1,rows=((long)bottom-y)/side+1;
+        Require(x<0 && y<0 && right>0 && bottom>0 && raster.Cells==columns*rows,
+            $"Survey raster lost its exact bounds or negative witness: {raster.Cells} cells for {columns}x{rows}");
+        int lastX=(int)(x+(columns-1)*side),lastY=(int)(y+(rows-1)*side);
+        Require(raster.Cell(x,y).Index==0 && raster.Cell(right,bottom).Index==raster.Cells-1,
+            "Survey corners missed the first or last tile");
+        foreach(var (px,py) in new[]{(x,y),(right,y),(x,bottom),(right,bottom),(-1,-1),(0,0),
+            (lastX,lastY),(lastX-1,lastY-1),(right,lastY),(lastX,bottom)})
+        {
+            var tile=raster.Cell(px,py);
+            long expected=((long)py-y)/side*columns+((long)px-x)/side;
+            Require(board.Contains(px,py) && tile.Valid && tile!=default && tile.Index==expected,
+                $"Survey point ({px},{py}) mapped to {(tile.Valid ? tile.Index : -1)} instead of tile {expected}");
+        }
+        Require(raster.Cell(lastX,lastY)!=raster.Cell(lastX-1,lastY) &&
+            raster.Cell(lastX,lastY)!=raster.Cell(lastX,lastY-1),"Clipped last tile merged with its neighbour");
+        Console.WriteLine($"Survey raster {columns}x{rows}, last tile {right-lastX+1}x{bottom-lastY+1} mm");
+        foreach(var (px,py) in new[]{(x-1,y),(right+1,y),(x,y-1),(x,bottom+1),(right+1,bottom+1),
+            (int.MinValue,int.MinValue),(int.MaxValue,int.MaxValue),(int.MinValue,y),(x,int.MaxValue)})
+        {
+            var tile=raster.Cell(px,py);
+            Require(!board.Contains(px,py) && !tile.Valid && tile==default,
+                $"Outside point ({px},{py}) aliased tile {(tile.Valid ? tile.Index : -1)}");
+        }
+        var empty=default(Battlefield.TurnTiles.Raster);
+        Require(empty.Cells==0 && !empty.Cell(0,0).Valid,"An empty raster produced a tile");
+        // No tile differs from tile zero and never yields an index.
+        var none=default(Battlefield.TurnTiles.TileId);
+        Require(!none.Valid && none!=raster.Cell(x,y) && new Battlefield.TurnTiles.TileId(0,1)==raster.Cell(x,y),
+            "Missing tile compared equal to the first tile");
+        try
+        {
+            _=none.Index;
+            throw new Exception("Missing tile produced an index");
+        }
+        catch(InvalidOperationException) { }
+        foreach(var (index,cells) in new[]{(-1,raster.Cells),(raster.Cells,raster.Cells),(0,0),(0,-1),(1,int.MinValue)})
+        {
+            try
+            {
+                _=new Battlefield.TurnTiles.TileId(index,cells);
+                throw new Exception($"Tile {index} escaped a {cells}-cell raster");
+            }
+            catch(ArgumentOutOfRangeException) { }
+        }
+        // The production directory occupies exactly the raster's tiles.
+        // Its last tile is usable and an outside turn leaves the exact path.
+        int Occupied(Battlefield.Turn[] turns)=>turns.Skip(1).Select(t=>raster.Cell(t.X,t.Y)).Distinct().Count();
+        var corner=valid.ToArray();
+        corner[3]=new Battlefield.Turn(right,bottom,3);
+        var outside=valid.ToArray();
+        outside[2]=new Battlefield.Turn(x-1,y,2);
+        var edge=StageDirectory(board,corner);
+        Require(Occupied(valid)==1 && current.Ranges.Length-1==1 && Occupied(stale)==2 && wrong.Ranges.Length-1==2 &&
+            edge.Ready && Occupied(corner)==2 && edge.Ranges.Length-1==2 && !StageDirectory(board,outside).Ready,
+            "Turn directory disagreed with the survey raster");
+
         Battlefield.IntegrateTurns(current.Points,goal,current,scratch,distance,next,Exit);
         Require(distance[3]==6 && next[3]==2,"Expected the charged exit through C");
         try
@@ -4695,7 +4760,8 @@ internal sealed class SharedRouteChecks
                     mixed[i]=new Directive(Maneuver.March,orders[moving+i].Unit,target,other);
                 Array.Copy(orders,0,mixed,blocked,moving);
                 var raster=new Battlefield.TurnTiles.Raster(board);
-                Require(raster.Cell(target,y)!=raster.Cell(target,other) &&
+                var (leadTile,detourTile)=(raster.Cell(target,y),raster.Cell(target,other));
+                Require(leadTile.Valid && detourTile.Valid && leadTile!=detourTile &&
                     Duel.FieldRoute(start,y-1,target,other,board)?.Count>1,"Missing isolated detour");
                 var prior=game.PreparedMarchWork;
                 game.BeginPreparedMarch(1,mixed);

@@ -109,23 +109,24 @@ namespace Crossing
             return bytes.Slice(stateLength,count*sizeof(int));
         }
 
+        // Keep the exact bytes of a refused request so replay must refuse it
+        // again. An accepted command may be skipped by a later checkpoint.
+        private bool ValidOrder(int seats) =>
+            !Accepted || (uint)Seat < seats && DirectiveCodec.ValidSubmission(Order);
+
         internal void Validate(int index, int seats)
         {
-            bool blank = Order.Action == default && Order.Unit == 0 && Order.X == 0 && Order.Y == 0 &&
-                !DirectiveCodec.Extended(Order);
+            bool blank = Order.Same(default);
             bool ok = Origin switch
             {
-                InputOrigin.Player or InputOrigin.Host => Data == null && (!Accepted || (uint)Seat < seats),
-                InputOrigin.Controller => (!Accepted && Data == null) || (uint)Seat < seats,
+                InputOrigin.Player or InputOrigin.Host => Data == null && ValidOrder(seats),
+                InputOrigin.Controller => (Data == null || (uint)Seat < seats) && ValidOrder(seats),
                 InputOrigin.Decision => Accepted && blank && (uint)Seat < seats && Data != null,
                 InputOrigin.IdleStep => !Accepted && blank && Seat == -1 && Data == null,
                 InputOrigin.Fixture => Accepted && blank && Seat == -1 && Data != null,
                 _ => false
             };
-            // A local negative test can submit a malformed order. Keep its
-            // full bytes and require the authority to reject it again during
-            // playback. Accepted inputs and non-order records stay strict.
-            if (!ok || Accepted && !DirectiveCodec.ValidExtension(Order))
+            if (!ok)
                 throw new InvalidDataException($"Invalid {Origin} at tick {Tick}, operation {index}.");
             if(Origin==InputOrigin.Fixture)
             {

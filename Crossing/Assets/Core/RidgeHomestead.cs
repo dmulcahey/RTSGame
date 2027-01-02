@@ -115,14 +115,20 @@ namespace Crossing
             int heading,int hq,bool paired=false)
         {
             RidgeMap? land=null;
-            return SurveyAt(map,seat,pad,config,x,y,heading,hq,paired,ref land);
+            if(!SeatId.TryCreate(seat,paired ? RidgeCapacity.PairedSeats : RidgeCapacity.Participants,out var owner) ||
+                !PadId.TryHome(map,pad,out var district))
+                return new RidgeHomestead(default,"Unknown starting district.");
+            return SurveyAt(map,owner,district,config,x,y,heading,hq,paired,ref land);
         }
 
         // One immutable rehearsal ground belongs to a single host search.
         // Every pose still needs its own footprint, doors, crew and service.
-        internal static RidgeHomestead Proposal(RidgeMap map,int seat,RidgeStart start,RidgeConfig rules,
+        internal static RidgeHomestead Proposal(RidgeMap map,SeatId owner,RidgeStart start,RidgeConfig rules,
             bool paired,Side side,ref RidgeMap? ground)
         {
+            if(!PadId.TryHome(map,start.Pad,out var district))
+                return new RidgeHomestead(default,"Unknown starting district.");
+            int seat=owner.Index;
             if(CampusReport.Enabled(paired,rules))
             {
                 var equipment=new List<RidgeSite>();
@@ -133,7 +139,7 @@ namespace Crossing
                 map=map.WithSites(Array.Empty<RidgeSite>(),equipment);
                 ground=null;
             }
-            var home=SurveyAt(map,seat,start.Pad,rules,start.X,start.Y,start.Heading,
+            var home=SurveyAt(map,owner,district,rules,start.X,start.Y,start.Heading,
                 InitialHQ(seat,paired),paired,ref ground);
             TrialProbe(seat,start.X,start.Y,home.Allowed);
             return home;
@@ -160,11 +166,10 @@ namespace Crossing
             return ground;
         }
 
-        private static RidgeHomestead SurveyAt(RidgeMap map,int seat,int pad,RidgeConfig config,int x,int y,
+        private static RidgeHomestead SurveyAt(RidgeMap map,SeatId owner,PadId district,RidgeConfig config,int x,int y,
             int heading,int hq,bool paired,ref RidgeMap? land)
         {
-            if(!map.AcceptsHome(pad))
-                return new RidgeHomestead(default,"Unknown starting district.");
+            int seat=owner.Index,pad=district.Index;
             if(!DirectiveCodec.Bearing(heading) || !map.Contains(x,y))
                 return new RidgeHomestead(default,"Choose a position and facing on the map.");
             var site=new RidgeSite(hq,seat,Hull.Base,x,y,heading,map.Scale);

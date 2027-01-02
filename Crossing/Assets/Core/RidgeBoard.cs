@@ -8,6 +8,20 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    // A home is one of the actual surveyed pads. The private -1
+    // (undisclosed) sentinel never becomes a place on the chart.
+    internal readonly struct PadId
+    {
+        private readonly int ordinal;
+        private PadId(int index) => ordinal=checked(index+1);
+        internal int Index => ordinal!=0 ? ordinal-1 : throw new InvalidOperationException("Missing pad.");
+        internal static bool TryHome(RidgeMap map,int index,out PadId pad)
+        {
+            pad=map.AcceptsHome(index) ? new PadId(index) : default;
+            return pad.ordinal!=0;
+        }
+    }
+
     public sealed partial class RidgeMap
     {
         // Two physical outer coasts. They neither partition dry land

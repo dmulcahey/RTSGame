@@ -230,9 +230,31 @@ namespace Crossing
                 var pair=journal.Capture();
                 var marks=pair.Marks.ToList();
                 marks.Insert(marks.Count-1,checkpoint);
-                var restart=RecordedMatch.Decode(new RecordedMatch(pair.Inputs,marks.ToArray(),
-                    pair.SnapshotEvery,pair.FingerprintEvery,pair.Seed,scale:pair.Scale,openingTerrain:terrain).Encode(),pair.Scale);
+                var archive=new RecordedMatch(pair.Inputs,marks.ToArray(),
+                    pair.SnapshotEvery,pair.FingerprintEvery,pair.Seed,scale:pair.Scale,openingTerrain:terrain).Encode();
+                var restart=RecordedMatch.Decode(archive,pair.Scale);
                 Scenario.VerifyHistory(restart,null,terrain);
+
+                // A seek can skip the accepted order before this checkpoint.
+                // Re-encode a separate copy with an intact envelope for each bad command.
+                var altered=RecordedMatch.Decode(archive,pair.Scale);
+                var issued=altered.Input(opening.Applied);
+                var unknown=new Directive((Maneuver)byte.MaxValue);
+                foreach(var order in new[]{unknown,default(Directive),new Directive(Maneuver.Commit,1,1),
+                    new Directive(Maneuver.Concede,1),new Directive(Maneuver.Concede,heading:1)})
+                {
+                    altered.Inputs.SetForTest(opening.Applied,new MatchInput(issued.Tick,issued.Seat,order,issued.Origin,true));
+                    var malformed=altered.Encode();
+                    try { RecordedMatch.Decode(malformed,pair.Scale); }
+                    catch(InvalidDataException e) when(e.Message.Contains($"tick {issued.Tick}, operation {opening.Applied}")) { continue; }
+                    throw new InvalidOperationException($"Decoded accepted action {order.Action} with unit {order.Unit}.");
+                }
+                // A deliberately malformed refusal must still replay as refused.
+                altered.Inputs.SetForTest(opening.Applied,issued);
+                var refused=altered.Input(middle.Applied);
+                altered.Inputs.SetForTest(middle.Applied,new MatchInput(refused.Tick,refused.Seat,unknown,refused.Origin,false));
+                RecordedMatch.Decode(altered.Encode(),pair.Scale).Verify();
+
                 var replay=restart.Timeline.Open(restart.Timeline.At(middle.Tick,middle.Applied),terrain);
                 int expected=early.ActiveMask & ~(1<<(last-1));
                 Require(middle.Applied==opening.Applied+1 && restart.Input(opening.Applied).Accepted &&

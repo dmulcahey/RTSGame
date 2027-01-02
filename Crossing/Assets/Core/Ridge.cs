@@ -393,7 +393,8 @@ namespace Crossing
                 var raster=new Battlefield.TurnTiles.Raster(map);
                 var bins=game.Navigation.TileScratch.Bins.Reserve(game,raster.Cells);
                 bins.Clear();
-                int best=0,tile=-1;
+                int best=0;
+                Battlefield.TurnTiles.TileId tile=default;
                 var rows=requests.Span;
                 foreach(int head in blocks)
                 {
@@ -419,9 +420,12 @@ namespace Crossing
 #endif
                     if(Battlefield.Clear(geometry.Boxes,row.SX,row.SY,row.X,row.Y,survey:map,
                         halfX:wall,halfY:wall,index:geometry.Index)) continue;
-                    int cell=raster.Cell(row.X,row.Y);
-                    row.Terminal=cell+1;
-                    if(++bins[cell]>best) { best=bins[cell]; tile=cell; }
+                    // An endpoint outside the chart has no tile to vote for.
+                    var cell=raster.Cell(row.X,row.Y);
+                    if(!cell.Valid) continue;
+                    // Terminal holds the one-based tile until selection.
+                    row.Terminal=cell.Index+1;
+                    if(++bins[cell.Index]>best) { best=bins[cell.Index]; tile=cell; }
                 }
                 if(best<2) return false;
                 var selected=goals.Reserve(game,best);
@@ -429,7 +433,7 @@ namespace Crossing
                 foreach(int head in blocks)
                 {
                     ref var row=ref rows[head];
-                    if(row.Terminal!=tile+1) { row.Terminal=0; continue; }
+                    if(row.Terminal!=tile.Index+1) { row.Terminal=0; continue; }
                     selected[count++]=new Battlefield.Turn(row.X,row.Y,-1);
                     row.Terminal=count;
                 }

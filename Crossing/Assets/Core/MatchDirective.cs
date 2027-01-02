@@ -29,6 +29,16 @@ namespace Crossing
         public static bool Point(int x, int y) =>
             x >= RidgeLayout.MinX && x <= RidgeLayout.MaxX && y >= RidgeMap.LowestY && y <= RidgeLayout.MaxY;
 
+        // The host verifies the agreement and strips it before submitting Ready.
+        // A zero action tag alone is not a commitment. Local commands such as
+        // Build can be recorded even though they are not accepted on the link.
+        internal static bool ValidSubmission(Directive order) => order.Action switch
+        {
+            Maneuver.Commit => order.Same(new Directive(Maneuver.Commit,1)),
+            Maneuver.Concede => order.Same(new Directive(Maneuver.Concede)),
+            _ => order.Action<=RidgeStanding.Last && ValidExtension(order)
+        };
+
         // Bound both coordinates before any distance arithmetic. Reserved
         // fields on heartbeats, commits and administrative frames stay zero.
         public static bool ValidExtension(Directive d)
@@ -76,12 +86,12 @@ namespace Crossing
         // client field. Duel still checks ownership, visibility and cost.
         public static bool RidgeFrame(Directive order, bool solo)
         {
-            if (!ValidExtension(order)) return false;
+            if (!ValidSubmission(order)) return false;
             var action = order.Action;
             int unit = order.Unit, x = order.X, y = order.Y;
             return action switch
             {
-                Maneuver.Concede => unit == 0 && x == 0 && y == 0,
+                Maneuver.Concede => true,
                 Maneuver.ClearSite when (order.Flags&OrderFlags.Exact)!=0 => RidgeFelling.LaneFrame(order),
                 Maneuver.March or Maneuver.Rally => unit > 0 && Point(x,y),
                 Maneuver.FoundHome when unit>0 =>
