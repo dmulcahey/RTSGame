@@ -3009,6 +3009,11 @@ class Batches(unittest.TestCase):
                 records.mkdir()
                 (records / "recent.json").write_text(json.dumps(dict(
                     schema=1, Tick=1773, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=0, seats=[])))
+                observation = dict(Schema=1, CaseId=key, Name="earlier-seat", Facts=dict(IndependentlyObserved=True))
+                issue = dict(schema=2, suite="M", family="slow", failingTick=1773,
+                             reason="InvalidOperationException", assertion="Required rival delivery", message=None)
+                stdout.write(("PASS earlier diagnostic\n" + scenario.OBSERVATION_MARKER + " "
+                              + json.dumps(observation) + "\n" + scenario.PRIMARY_FAILURE + json.dumps(issue) + "\n").encode())
                 raise subprocess.TimeoutExpired(argv, timeout)
             stdout.write(f"PASS {key}\nFAMILY {key} passed elapsed_us=1\nSTAGE verified {key} {ticket}\n".encode())
             return Namespace(returncode=0)
@@ -3019,6 +3024,10 @@ class Batches(unittest.TestCase):
             failed = fn(first)
             self.assertTrue(failed.row["wallTimeout"])
             self.assertEqual(failed.row["lastKnown"]["state"]["Tick"], 1773)
+            self.assertEqual(failed.row["primaryFailure"]["assertion"], "Required rival delivery")
+            self.assertEqual(failed.row["pass_lines"], 0)
+            self.assertNotIn("caseMetrics", failed.row)
+            self.assertNotIn("simulation", failed.row)
             with self.assertRaisesRegex(RuntimeError, "status 124"):
                 scenario.stop_submissions(failed, official=True)
             yield 0, failed
@@ -3037,7 +3046,38 @@ class Batches(unittest.TestCase):
         self.assertEqual(result.status, 124)
         self.assertEqual([ticket["status"] for ticket in result.row["tickets"]], [124, 0, 0])
         self.assertEqual(completed, ["M.running", "M.pending"])
+        self.assertEqual(result.row["pass_lines"], 2)
         self.assertIn("exceeded 1s wall bound", (self.root / "M/parts/M.slow/output.log").read_text())
+        with self.assertRaisesRegex(ValueError, "assertion or recording totals"):
+            scenario.verify_settled_case(self.root / "M", jobs, dict(result.row, pass_lines=3))
+
+    def test_local_failed_family_rejects_malformed_and_substituted_partial_evidence(self):
+        row = dict(key="M", args=["suite", "M"])
+        key, ticket = "M.Expected", "A" * 64
+        job = dict(key=key, ticket=ticket, command=["--suite-jobs", "M"])
+        path = self.root / "output.log"
+        observation = dict(Schema=1, CaseId=key, Name="earlier-seat", Facts=dict(Observed=True))
+        for text, reason in (("{}", "Invalid scenario observation"),
+                             (json.dumps(dict(observation, CaseId="M.Substituted")), "Substituted scenario observation")):
+            with self.subTest(text=text):
+                path.write_text(f"{scenario.OBSERVATION_MARKER} {text}\n")
+                with patch("builtins.print") as printed:
+                    outcome = scenario.finish_case(row, self.root, row["args"], False, job, 124, 0, {},
+                                                   wall_timeout=True, local=True)
+                self.assertIsInstance(outcome, scenario.CaseEvidenceRejection)
+                self.assertEqual(outcome.key, key)
+                self.assertIn(reason, outcome.reason)
+                self.assertFalse(scenario.stop_submissions(outcome))
+                event, = status_events(printed)
+                self.assertEqual((event["state"], event["status"]), ("evidence-rejected", 1))
+                self.assertNotIn("assertionsObserved", event)
+                with self.assertRaisesRegex(ValueError, reason):
+                    scenario.family_log(path, job, 124, scenario.digest(path))
+        path.write_text(f"{scenario.OBSERVATION_MARKER} {json.dumps(observation)}\n"
+                        f"STAGE verified {key} {ticket}\n")
+        with patch("builtins.print"):
+            outcome = scenario.finish_case(row, self.root, row["args"], False, job, 0, 0, {}, local=True)
+        self.assertIsInstance(outcome, scenario.CaseEvidenceRejection)
 
     def test_local_rejected_evidence_drains_and_keeps_only_verified_siblings(self):
         suite = "RIDGE_ROLES"

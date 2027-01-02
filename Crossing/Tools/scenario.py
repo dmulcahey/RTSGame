@@ -3088,11 +3088,20 @@ def partitioned_opening_result(case):
                                                         "OpeningDeliveries.opportunity."))
 
 
-def assertion_results(metrics, observations, diagnostics, boundaries, claims=None):
+def assertion_results(metrics, observations, diagnostics, boundaries, claims=None, *,
+                      failed_family=None):
     from feature_evidence import observed_case, verify_observations
     # Compare typed facts only for owners with reconciled assertion sets.
     # Preserve every unrelated witness in mixed, reordered or resumed suites.
     results, seen = [], set()
+    if failed_family is not None:
+        if (any(owner != failed_family for owner, _ in observations)
+                or any(owner != failed_family for owner, _, _ in boundaries)):
+            raise ValueError("Substituted scenario observation")
+        if observations and not boundaries:
+            # A failed worker can emit observations before its terminal result.
+            # Preserve the log without counting any of its partial assertions.
+            return []
     first = 0
     for case, passed, through in boundaries:
         if observed_case(case):
@@ -3143,7 +3152,8 @@ def assertion_line(line, observations, diagnostics, boundaries, outcome):
         boundaries.append((outcome[1], outcome[2] == "passed", len(diagnostics)))
 
 
-def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None, check_recordings=True):
+def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, suite=None,
+             check_recordings=True, failed_family=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     family_contract = family_result_contracts().get(suite) if suite else None
@@ -3169,7 +3179,8 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
                     errors.append(line.strip()[:320])
                 if line.strip():
                     tail = (tail + [line.strip()[:320]])[-3:]
-    results = assertion_results(metrics, observations, prose, boundaries, validated)
+    results = assertion_results(metrics, observations, prose, boundaries, validated,
+                                failed_family=failed_family)
     timing = verified_timing(metrics, outcomes)
     if family_contract:
         require_family_results(suite, family_contract[0], validated, outcomes, timing)
@@ -3188,13 +3199,15 @@ def case_log(path, *, copy_to=None, assertions=None, hosts=None, claims=None, su
     return dict(log=checksum.hexdigest(), pass_lines=len(results), recorded=recorded, **timing), errors, tail
 
 
-def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
+def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None,
+                   failed_family=None):
     args = result.get("args", ())
     claims = {}
     direct = not result.get("status") and "ticket" not in result and "tickets" not in result
     suite = args[1] if direct and len(args) > 1 and args[0] == "suite" else None
     evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts, claims=claims,
-                                   suite=suite, check_recordings=not result.get("status"))
+                                   suite=suite, check_recordings=not result.get("status"),
+                                   failed_family=failed_family)
     if direct:
         require_direct_result(args, claims)
     if not result.get("status") and any(line.startswith(FATAL_MARKERS) for line in errors):
@@ -3203,7 +3216,7 @@ def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
         raise ValueError(f"Changed case log or assertion evidence for {path.parent.name}")
 
 
-def verify_case_evidence(folder, row):
+def verify_case_evidence(folder, row, jobs=None):
     if type(row.get("status")) is not int or type(row.get("pass_lines")) is not int:
         raise ValueError("Invalid case status or assertion count")
     if "slotWaitExpired" in row:
@@ -3213,7 +3226,15 @@ def verify_case_evidence(folder, row):
                 or not family and (row["pass_lines"] or row.get("recorded") or "caseMetrics" in row)):
             raise ValueError("Invalid or passing slot wait expiry")
     hosts = []
-    check_case_log(folder / "output.log", row, hosts=hosts)
+    log = folder / "output.log"
+    if row["status"] and jobs:
+        # The individual workers own their log boundaries, including an
+        # interrupted worker with no final marker. Verify those in verify_families.
+        require_case_log(log)
+        if digest(log) != row["log"]:
+            raise ValueError("Changed check family log")
+    else:
+        check_case_log(log, row, hosts=hosts)
     if "tickets" not in row and (not row["status"] or "simulation" in row or "outcome" in row):
         verify_host_evidence(folder, hosts)
     command = row["args"][0]
@@ -3231,7 +3252,7 @@ def verify_case_evidence(folder, row):
 
 def verify_settled_case(folder, jobs, row):
     """Recheck the owned evidence for a previously accepted case."""
-    verify_case_evidence(folder, row)
+    verify_case_evidence(folder, row, jobs)
     verify_families(folder, jobs, row)
 
 
@@ -3437,14 +3458,18 @@ def finish_case(row, folder, args, native, fragment, code, started, timing, *, w
     hosts = []
     claims = {}
     suite = args[1] if not code and not fragment and args[0] == "suite" else None
+    failed_family = fragment["key"] if code and fragment and wait_expired is None else None
     try:
-        evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code)
+        evidence, errors, tail = case_log(log, hosts=hosts, claims=claims, suite=suite, check_recordings=not code,
+                                         failed_family=failed_family)
     except ValueError as error:
-        if not local or type(code) is not int or code or wall_timeout or wait_expired is not None:
+        owned_failure = failed_family is not None and (code, wall_timeout) in ((1, False), (124, True))
+        evidence_rejection = owned_failure or code == 0 and not wall_timeout and wait_expired is None
+        if not local or type(code) is not int or not evidence_rejection:
             raise
         require_case_log(log)
-        # The process returned normally, but its output did not qualify.
-        # Leave the raw evidence intact, without creating a case verdict.
+        # Leave the invalid log unsealed so independently verified siblings
+        # can finish without crediting anything from this case.
         key = fragment["key"] if fragment else row["key"]
         reason = str(error)[:320] or "Invalid case log evidence"
         diagnostic = dict(row, status=1, seconds=time.monotonic()-started,
@@ -3722,7 +3747,8 @@ def joined_family(item, jobs, completed):
             if result.get("output") != str(part):
                 raise ValueError("Missing or substituted case output")
             passes = []
-            check_case_log(part, result, copy_to=stream, assertions=passes)
+            failed_family = job["key"] if result["status"] and "slotWaitExpired" not in result else None
+            check_case_log(part, result, copy_to=stream, assertions=passes, failed_family=failed_family)
             assertions[job["key"]] = fingerprint(passes)
     timings = [r["timing"] for r in results if not r.get("sharedOpeningLease")]
     timing = dict(nested=timings)
@@ -3765,7 +3791,7 @@ def joined_family(item, jobs, completed):
     return CaseCompletion(merged["status"], merged["native"], merged)
 
 
-def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None):
+def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_samples=None, allow_partial=True):
     from feature_evidence import DENIAL_OBSERVATIONS, DRILL_LINK_CASES, LAND_ADMISSION
 
     key, ticket = job["key"], job["ticket"]
@@ -3819,7 +3845,8 @@ def family_log(part, job, status, expected, *, combined=None, hosts=None, reach_
         if recorded != [f"RECORDED {case} 4 verified, 4 staged"] or len(records) != 4 or drills:
             raise ValueError(f"Missing or substituted investment history for {key}")
     claims = {}
-    assertions = assertion_results(metrics, observations, assertions, boundaries, claims)
+    assertions = assertion_results(metrics, observations, assertions, boundaries, claims,
+                                   failed_family=key if status and allow_partial else None)
     if not status:
         verify_survey_histories(part.parent, key, recorded, claims.get(key))
         if reach_samples is not None:
@@ -3872,7 +3899,8 @@ def verify_families(folder, jobs, result):
     independently_failed = any(ticket["status"] for ticket in receipts) or "simulation" not in result
     reach = {} if result["args"] == ["suite", "REACH"] and not result["status"] else None
     combined = hashlib.sha256()
-    metrics = []
+    metrics, recorded = [], []
+    pass_lines = 0
     verified_children = {}
     for job, row in zip(jobs, receipts, strict=True):
         key, ticket = job["key"], job["ticket"]
@@ -3887,10 +3915,12 @@ def verify_families(folder, jobs, result):
         part = folder / "parts" / key / "output.log"
         hosts = []
         report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts,
-                                        reach_samples=reach)
+                                        reach_samples=reach, allow_partial="slotWaitExpired" not in row)
         if "slotWaitExpired" in row and (report["pass_lines"] or report["recorded"] or "caseMetrics" in report):
             raise ValueError("Unexpected execution evidence for check family slot wait expiry")
         metrics.extend(report.get("caseMetrics", ()))
+        recorded.extend(report["recorded"])
+        pass_lines += report["pass_lines"]
         if "verifiedChildren" in report:
             verified_children[key] = report["verifiedChildren"]
         private = job.get("privateHost") is True
@@ -3922,6 +3952,8 @@ def verify_families(folder, jobs, result):
         raise ValueError("Changed check family order or evidence")
     if not same_timing(result, {"caseMetrics": metrics} if metrics else {}):
         raise ValueError("Changed check family timing evidence")
+    if result["status"] and (result.get("pass_lines") != pass_lines or result.get("recorded") != recorded):
+        raise ValueError("Changed check family assertion or recording totals")
     return verified_children
 
 
