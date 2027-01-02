@@ -780,6 +780,10 @@ namespace Crossing
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
                 recipes.Add("landmark-freight-bridge-check-1", DefineTimeline<global::Crossing.DuelChecks.FreightBridgeCheckOutputs>("landmark-freight-bridge-check-1",
                     "After original ProjectRoad typed return; before next original tested operation", assertionTrace:true));
+                recipes.Add("detector-service-arm-0", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-0",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
+                recipes.Add("detector-service-arm-1", DefineTimeline<global::Crossing.DuelChecks.DetectorServiceArmOutputs>("detector-service-arm-1",
+                    "After original common opening factory; before next original test operation", assertionTrace:true));
                 return recipes;
             }
 

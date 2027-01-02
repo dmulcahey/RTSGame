@@ -106,6 +106,10 @@
     "DEPOT_STATE.FieldProjectChecks.Seat1": [
       "field-project-1"
     ],
+    "DUEL_MANAGED.DetectorService": [
+      "detector-service-arm-0",
+      "detector-service-arm-1"
+    ],
     "DUEL_MANAGED.FieldProjectChecks": [
       "field-project-0",
       "field-project-1"
@@ -413,7 +417,9 @@
       "standing-interactions-guard-sight-0",
       "standing-interactions-guard-sight-1",
       "service-again-0",
-      "service-again-1"
+      "service-again-1",
+      "detector-service-arm-0",
+      "detector-service-arm-1"
     ],
     "RIDGE_FOCUS.DuelChecks.SiteTrial.CompactCrossing": [
       "site-trial-compact-crossing"
@@ -438,6 +444,10 @@
     ],
     "RIDGE_MANAGED.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
+    ],
+    "RIDGE_MANAGED.DuelChecks.DetectorService": [
+      "detector-service-arm-0",
+      "detector-service-arm-1"
     ],
     "RIDGE_MANAGED.DuelChecks.FieldAngles": [
       "field-angle-hit-0-east",
@@ -918,6 +928,10 @@
     ],
     "RIDGE_SCENARIOS.DuelChecks.CheckAllDoctrines.Seat1.Doctrine2": [
       "doctrine-funded-1-2"
+    ],
+    "RIDGE_SCENARIOS.DuelChecks.DetectorService": [
+      "detector-service-arm-0",
+      "detector-service-arm-1"
     ],
     "RIDGE_SCENARIOS.DuelChecks.FieldAngles": [
       "field-angle-hit-0-east",
@@ -1410,6 +1424,10 @@
       "doctrine-funded-0-2",
       "doctrine-funded-1-1",
       "doctrine-funded-1-2"
+    ],
+    "TACTICS.DuelChecks.DetectorService": [
+      "detector-service-arm-0",
+      "detector-service-arm-1"
     ],
     "TIMELINE.RetainedKnowledgeChecks": [
       "timeline-retained"

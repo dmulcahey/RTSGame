@@ -217,8 +217,22 @@ namespace Crossing
         {
             Scenario.Probe(ForestContact);
             foreach (int home in new[]{0,1})
+                DetectorServiceArm(home);
+            Console.WriteLine("PASS mirrored scout detector: scan, jam and close limits, explicit lock loss, automatic fire, emitter exposure, Stop and motion");
+        }
+
+        internal sealed record DetectorServiceArmOutputs();
+
+        private static void DetectorServiceArm(int home)
+        {
+            string __preparedRecipe=home switch
             {
-                var d=DeployedMatch();
+                0 => "detector-service-arm-0",
+                1 => "detector-service-arm-1",
+                _ => throw new ArgumentOutOfRangeException("prepared variant")
+            };
+            var (d,values)=Scenario.Situation.LoadTimeline<DetectorServiceArmOutputs>(__preparedRecipe);
+            using var __assertions=Scenario.Situation.PreparationAssertions(__preparedRecipe);
                 int rival=1-home, dir=home==0?-1:1;
                 var (target,emitter,eye,guard)=d.WatchEdge(home);
                 var t=Actor(d,home,target);
@@ -279,8 +293,6 @@ namespace Crossing
                 Require(!Seen(target) && !d.Apply(rival,shoot),"Moving detector retained long scan");
                 Order(d,rival,Maneuver.Stop,eye);
                 Require(Seen(target),"Stopping failed to restore scan");
-            }
-            Console.WriteLine("PASS mirrored scout detector: scan, jam and close limits, explicit lock loss, automatic fire, emitter exposure, Stop and motion");
         }
     }
 }

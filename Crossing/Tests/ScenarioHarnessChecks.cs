@@ -591,18 +591,50 @@ namespace Crossing
             const string recipe="framework-preparation-control";
             // One original game, one restored suffix and the same traced recipe.
             // Reject marker captures and unrelated auxiliary games before replay.
-            Require(Scenario.Situation.AdmitRetiredMember(new[] { recipe }, 1, 1),
+            var single = new[] { recipe };
+            Require(Scenario.Situation.AdmitRetiredMembers(single, single, 1, 1),
                 "A direct one-to-one timeline was not recognized.");
-            static void Refuse(string[] ids, int original, int restored)
+            static void Rejected(Action admit, string reason)
             {
-                try { Scenario.Situation.AdmitRetiredMember(ids, original, restored); }
-                catch (InvalidDataException) { return; }
-                throw new InvalidOperationException("Relocation admitted a mismatched recipe or recording count.");
+                try { admit(); }
+                catch (InvalidDataException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { return; }
+                throw new InvalidOperationException($"Relocation admitted a mismatched recipe or recording count: {reason}.");
             }
-            Refuse(new[] { recipe }, 2, 1);
-            Refuse(new[] { recipe }, 1, 2);
-            Refuse(new[] { recipe, recipe }, 1, 1);
-            Refuse(new[] { "framework-before-admission" }, 1, 1);
+            static void Refuse(string[] ids, string[] registered, int original, int restored, string reason) =>
+                Rejected(() => Scenario.Situation.AdmitRetiredMembers(ids, registered, original, restored), reason);
+            Refuse(single, single, 2, 1, "history count");
+            Refuse(single, single, 1, 2, "history count");
+            Refuse(new[] { recipe, recipe }, single, 1, 1, "distinct");
+            Refuse(new[] { "framework-before-admission" }, new[] { "framework-before-admission" }, 1, 1, "Unsupported retired recipe");
+
+            // A complete direct aggregate keeps its unconverted siblings in both
+            // runs. Equal extra histories never admit a singleton.
+            const string second="ridge-production";
+            var pair = new[] { recipe, second };
+            Require(Scenario.Situation.AdmitRetiredMembers(pair, pair, 2, 2) &&
+                Scenario.Situation.AdmitRetiredMembers(new[] { second, recipe }, pair, 6, 6),
+                "A complete direct aggregate was not recognized.");
+            Refuse(single, single, 6, 6, "history count");
+            Refuse(single, pair, 1, 1, "Partial or unregistered");
+            Refuse(single, pair, 6, 6, "Partial or unregistered");
+            Refuse(pair, single, 2, 2, "Partial or unregistered");
+            Refuse(pair, new[] { recipe, "another-member" }, 2, 2, "Partial or unregistered");
+            Refuse(new[] { recipe, recipe }, pair, 2, 2, "distinct");
+            Refuse(Array.Empty<string>(), pair, 2, 2, "distinct");
+            Refuse(pair, pair, 1, 1, "history count");
+            Refuse(pair, pair, 6, 5, "history count");
+            Refuse(pair, pair, 5, 6, "history count");
+            foreach (string other in new[] { "framework-before-admission", "shared-route-berth-orders" })
+                Refuse(new[] { recipe, other }, new[] { recipe, other }, 2, 2, "Unsupported retired recipe");
+            Refuse(new[] { recipe, "unknown-member" }, new[] { recipe, "unknown-member" }, 2, 2, "Unknown saved situation");
+
+            // Inherited captures keep their own singleton rule and never join a group.
+            Require(!Scenario.Situation.AdmitRetiredHistories(0, 1, 2, 1), "An inherited capture was not recognized.");
+            foreach (var (direct, inherited, before, after, reason) in new[] {
+                (0, 1, 1, 1, "history count"), (0, 1, 2, 2, "history count"), (0, 2, 4, 2, "Unsupported retired group"),
+                (1, 1, 2, 2, "Unsupported retired group"), (2, 1, 6, 6, "Unsupported retired group"),
+                (0, 0, 1, 1, "Unsupported retired group") })
+                Rejected(() => Scenario.Situation.AdmitRetiredHistories(direct, inherited, before, after), reason);
             var (d,values)=Scenario.Situation.LoadTimeline<PreparationFrameworkOutputs>(recipe);
             using var assertions=Scenario.Situation.PreparationAssertions(recipe);
             var recording=d.Recording ?? throw new InvalidDataException("Missing framework control recorder.");
@@ -674,11 +706,55 @@ namespace Crossing
             Require(expected.Count == 0, "Incomplete prerequisite retries.");
         }
 
+        // Real recordings, in different orders and beside an unrelated sibling
+        // that shares an opening but not the member's exact operations.
+        private static void CapturedMemberClaims()
+        {
+            var survey=RidgeMap.Generate(68231);
+            (RecordedMatch Cut,RecordedMatch Full) Play(Side home,Side away,int firstSeat)
+            {
+                var game=new Duel(Arena.Ridge,home,away,survey:survey);
+                using var recording=Scenario.Record(game);
+                foreach (int seat in new[]{firstSeat,1-firstSeat})
+                    Require(game.Apply(seat,new Directive(Maneuver.Commit,1)),"Member control admission");
+                var cut=recording.Capture();
+                for (int step=0;step<3;++step) game.Step();
+                return (cut,recording.Capture());
+            }
+            var first=Play(Side.Custodians,Side.FarShore,0);
+            var second=Play(Side.FarShore,Side.Custodians,0);
+            var sibling=Play(Side.Custodians,Side.FarShore,1).Full;
+            static RecordedMatch Copy(RecordedMatch history) => RecordedMatch.Decode(history.Encode());
+            var original=new[]{first.Full,sibling,second.Full};
+            var restored=new[]{Copy(sibling),Copy(second.Full),Copy(first.Full)};
+            var usedOld=new HashSet<RecordedMatch>();
+            var usedNew=new HashSet<RecordedMatch>();
+            var a=Scenario.Situation.ClaimMember("first",first.Cut,original,restored,usedOld,usedNew);
+            var b=Scenario.Situation.ClaimMember("second",second.Cut,original,restored,usedOld,usedNew);
+            Require(a.Original==original[0] && a.Restored==restored[2] && b.Original==original[2] && b.Restored==restored[1] &&
+                usedOld.Count==2 && usedNew.Count==2,"A member claimed another recording");
+
+            void Refuse(RecordedMatch[] before,RecordedMatch[] after,HashSet<RecordedMatch>? claimedOld=null,
+                HashSet<RecordedMatch>? claimedNew=null)
+            {
+                try { Scenario.Situation.ClaimMember("first",first.Cut,before,after,claimedOld ?? new(),claimedNew ?? new()); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("Claimed a missing, ambiguous or reused member recording.");
+            }
+            Refuse(new[]{sibling,second.Full},restored);
+            Refuse(original,new[]{restored[0],restored[1]});
+            Refuse(new[]{first.Full,Copy(first.Full),second.Full},restored);
+            Refuse(original,new[]{restored[2],Copy(first.Full),restored[1]});
+            Refuse(original,restored,claimedOld:usedOld);
+            Refuse(original,restored,claimedNew:usedNew);
+        }
+
         internal static void ArchiveControls()
         {
             Scenario.Isolated(() =>
             {
                 CheckpointOrigin();
+                CapturedMemberClaims();
                 ExerciseEnvironment(Histories);
                 ExerciseEnvironment(Scenario.Situation.CheckSoloPreparation);
             });

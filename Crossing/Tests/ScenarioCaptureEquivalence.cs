@@ -139,22 +139,55 @@ namespace Crossing
                 recipe.AssertionTrace && !recipe.InheritedCapture && !recipe.CaptureTimeline &&
                 recipe.CaptureOriginal==null && !recipe.MarkerCapture && recipe.MarkerLocals==null;
 
-            // Admit one relocated, retired member by recipe, then by history
-            // count. Returns true for a direct timeline, false for an inherited
-            // capture. An inherited capture drops its auxiliary reference games
-            // on retirement. A direct timeline never had one.
-            internal static bool AdmitRetiredMember(string[] ids, int originalHistories, int restoredHistories)
+            // Admit one relocated, retired member, or the complete registered
+            // membership of one direct aggregate, by recipe and history count.
+            // Returns true for direct timelines, false for an inherited capture.
+            internal static bool AdmitRetiredMembers(string[] ids, IReadOnlyCollection<string> registered,
+                int originalHistories, int restoredHistories)
             {
-                if (ids.Length != 1)
-                    throw new InvalidDataException($"Expected one retired member, found {ids.Length}.");
-                var recipe = ResolveRecipe(ids[0]);
-                bool direct = RetiredDirectTimeline(recipe);
-                if (!direct && (!recipe.InheritedCapture || recipe.CaptureTimeline))
-                    throw new InvalidDataException($"Unsupported retired recipe {ids[0]}: expected a direct traced timeline or an inherited capture.");
-                if (restoredHistories != 1 || (direct ? originalHistories != 1 : originalHistories <= 1))
-                    throw new InvalidDataException($"Wrong retired history count for {(direct ? "direct" : "inherited")} {ids[0]}: " +
-                        $"expected {(direct ? "one original" : "several originals")} and one restored, found {originalHistories} and {restoredHistories}.");
-                return direct;
+                if (ids.Length == 0 || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+                    throw new InvalidDataException("Expected distinct retired members.");
+                int direct = 0;
+                foreach (string id in ids)
+                {
+                    var recipe = ResolveRecipe(id);
+                    if (RetiredDirectTimeline(recipe)) ++direct;
+                    else if (!recipe.InheritedCapture || recipe.CaptureTimeline)
+                        throw new InvalidDataException($"Unsupported retired recipe {id}: expected a direct traced timeline or an inherited capture.");
+                }
+                if (direct != 0 && !registered.ToHashSet(StringComparer.Ordinal).SetEquals(ids))
+                    throw new InvalidDataException($"Partial or unregistered retired membership: expected {registered.Count}, found {ids.Length}.");
+                return AdmitRetiredHistories(direct,ids.Length-direct,originalHistories,restoredHistories);
+            }
+
+            // An inherited capture drops its auxiliary reference games on
+            // retirement, and only ever stands alone. A direct timeline never
+            // had one, so a singleton has exactly one history in each run. A
+            // direct aggregate can also run unconverted siblings. Both runs then
+            // keep the same count, with at least one history for each member.
+            internal static bool AdmitRetiredHistories(int direct, int inherited, int original, int restored)
+            {
+                if (direct < 0 || inherited < 0 || inherited != 0 && direct + inherited != 1 || direct + inherited == 0)
+                    throw new InvalidDataException($"Unsupported retired group: {direct} direct and {inherited} inherited members.");
+                bool fits = inherited != 0 ? original > 1 && restored == 1 :
+                    direct == 1 ? original == 1 && restored == 1 : original >= direct && restored == original;
+                if (!fits)
+                    throw new InvalidDataException($"Wrong retired history count for {direct} direct and {inherited} inherited members: " +
+                        $"found {original} original and {restored} restored.");
+                return inherited == 0;
+            }
+
+            // One member owns one exact recording in each run. Neither can be
+            // shared with another member or chosen from several candidates.
+            internal static (RecordedMatch Original,RecordedMatch Restored) ClaimMember(string id, RecordedMatch cut,
+                RecordedMatch[] original, RecordedMatch[] restored, HashSet<RecordedMatch> usedOld, HashSet<RecordedMatch> usedNew)
+            {
+                var oldRows = original.Where(history => ContainsCut(history,cut)).ToArray();
+                var newRows = restored.Where(history => ContainsCut(history,cut)).ToArray();
+                if (oldRows.Length != 1 || newRows.Length != 1 || !usedOld.Add(oldRows[0]) ||
+                    !usedNew.Add(newRows[0]))
+                    throw new InvalidDataException($"Missing, ambiguous or reused captured member {id}.");
+                return (oldRows[0],newRows[0]);
             }
 
             // The launcher has already executed the exact owner once in each
@@ -176,7 +209,8 @@ namespace Crossing
                 }
                 var original = ReadMembers(originalDirectory);
                 var restored = ReadMembers(restoredDirectory);
-                bool direct = relocation!=null && AdmitRetiredMember(ids,original.Length,restored.Length);
+                bool direct = relocation!=null &&
+                    AdmitRetiredMembers(ids,CatalogueMembers(key),original.Length,restored.Length);
                 if (original.Length != restored.Length)
                 {
                     if (!ids.All(UsesInheritedCapture))
@@ -191,12 +225,8 @@ namespace Crossing
                         throw new InvalidDataException("A captured observation is not a converted assertion-bearing suffix.");
                     string path = Path.GetFullPath(Path.Combine("Tests","Fixtures","Situations",id));
                     var (cut,saved) = ReadCapturedCut(id,Path.Combine(originalCuts,id),path);
-                    var oldRows = original.Where(history => ContainsCut(history,cut)).ToArray();
-                    var newRows = restored.Where(history => ContainsCut(history,cut)).ToArray();
-                    if (oldRows.Length != 1 || newRows.Length != 1 || !usedOld.Add(oldRows[0]) ||
-                        !usedNew.Add(newRows[0]))
-                        throw new InvalidDataException($"Missing, ambiguous or reused captured member {id}.");
-                    int extra = CompareCapturedHistory(id,cut,saved,oldRows[0],newRows[0]);
+                    var (oldRow,newRow) = ClaimMember(id,cut,original,restored,usedOld,usedNew);
+                    int extra = CompareCapturedHistory(id,cut,saved,oldRow,newRow);
                     string Records(string path) => Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(path))!)!;
                     VerifyPreparationAssertions(id,Records(originalDirectory),Records(restoredDirectory),relocation:relocation);
                     // A normal initial qualification proves prefix regeneration.
@@ -205,7 +235,7 @@ namespace Crossing
                     // A retired direct timeline can still regenerate its own
                     // prefix from data, so it is proved again.
                     if (relocation==null || direct) VerifySaved(path);
-                    Console.WriteLine($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRows[0].EndTick} operation={oldRows[0].InputCount} extraCutFingerprints={extra}");
+                    Console.WriteLine($"CAPTURE_EQUIVALENT {key}/{id} tick={oldRow.EndTick} operation={oldRow.InputCount} extraCutFingerprints={extra}");
                 }
             }
         }
